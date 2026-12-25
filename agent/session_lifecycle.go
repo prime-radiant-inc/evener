@@ -2675,6 +2675,15 @@ func (s *Session) batchHookStoppedTurnNow() bool {
 	return s.batchHookStoppedTurn
 }
 
+// directInputIsFromUser reports whether an input that comes without a client
+// mutation is what a person wrote. The harness's own prompts and what a
+// delegate's owner sends it are not.
+func directInputIsFromUser(ctx context.Context) bool {
+	internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool)
+	_, leased := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
+	return !internal && !leased
+}
+
 // acceptUserInputWithSkillSelection is acceptUserInput plus the typed skill
 // selection for a genuine user skill route: the recorded input turn keeps the
 // original text and carries the selection record in its SkillState.
@@ -2702,7 +2711,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		s.mu.Lock()
 		acceptedTurnsFloor = uint64(s.turns)
 		s.mu.Unlock()
-		err := s.claimDirectClientMutationTurn(acceptedTurnsFloor)
+		err := s.claimDirectClientMutationTurn(acceptedTurnsFloor, directInputIsFromUser(ctx))
 		if err != nil {
 			if _, exhausted := budgetExhaustionFromError(err); !exhausted {
 				return fmt.Errorf("reserve user turn budget: %w", err)

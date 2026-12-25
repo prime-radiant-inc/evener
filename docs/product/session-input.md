@@ -277,6 +277,12 @@ Send that runs first. A client that opens or reconnects between the
 acceptance of an ordinary start and its turn, while older messages are parked,
 shows that start as going with the next turn too, until its turn begins.
 
+A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
+is a fresh start as well: it clears both holds, takes the parked steers along,
+and the parked queue runs after it. A prompt the turn limit refuses clears
+nothing. What the harness writes itself and what a delegate's owner sends it are
+not the person's word and leave both holds.
+
 ## Messages from other sessions
 
 A top-level session can write to another on its own hub, or on a hub connected
