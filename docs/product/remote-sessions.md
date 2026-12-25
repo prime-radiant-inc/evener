@@ -59,12 +59,14 @@ bridge.
 Two hubs can each be a host of the other. While a hub's own bridge to the other
 is up, it lists and names that hub once, by host name. When only the other hub's
 bridge is up, it goes by hub ID and the host is listed as unreachable. A ref
-under the hub ID works in both cases. Hubs recognize each other by the ID each
-reports when a bridge opens. That ID never renames a configured host or changes
-where its messages go. A host entry that leads back to the same hub is ignored.
+under the hub ID works while the other hub's bridge is up. Hubs recognize each
+other by the ID each reports when a bridge opens. That ID never renames a
+configured host or changes where its messages go, and an ID that two hosts report
+matches neither. A host entry that leads back to the same hub is ignored.
 
-The receiving hub takes the first part of a sender's ref from the connection, so
-a hub cannot send as another hub's session. `peer_messaging` must be on at both
+The receiving hub takes the first part of a sender's ref from the connection and
+never from the message. For a controller, that part rests on the hub ID it
+reports, which is not proof of identity. `peer_messaging` must be on at both
 ends. A listing names the hosts it could not reach and still returns the rest. A
 message to a host that is not connected is refused. When the bridge drops before
 the answer arrives, the sender is told the message may have been delivered.

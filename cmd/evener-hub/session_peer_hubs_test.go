@@ -503,3 +503,31 @@ func TestAHostCannotTakeAnotherHostsPlace(t *testing.T) {
 		}
 	}
 }
+
+// Copied state gives two machines one hub ID, so the ID says nothing about
+// which of them a bridge came from.
+func TestAHubIDTwoHostsReportNamesNeither(t *testing.T) {
+	t.Parallel()
+	hub, other, copied := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+	connectHubReporting(t, hub.owner, "hub-id", copied.owner, "alpha", "other-id")
+	connectHubReporting(t, hub.owner, "hub-id", other.owner, "beta", "other-id")
+	if _, err := hub.send(t, appwire.SessionMessageRequest{Ref: "other-id" + strings.TrimPrefix(copied.receiver, "local"), ClientMutationID: "to-id", Text: "x"}); err == nil {
+		t.Error("a ref to an ambiguous ID was accepted")
+	}
+	if len(copied.delivered)+len(other.delivered) != 0 {
+		t.Errorf("a ref to an ambiguous ID reached alpha %+v, beta %+v", copied.delivered, other.delivered)
+	}
+
+	connectHubReporting(t, other.owner, "other-id", hub.owner, "hub", "hub-id")
+
+	refs, _ := listedRefs(t, hub.owner, "local:caller", appwire.SessionPeersRequest{})
+	if !slices.Contains(refs, "other-id:caller") {
+		t.Errorf("the attached hub is missing from %v", refs)
+	}
+	if _, err := other.send(t, appwire.SessionMessageRequest{Ref: "hub" + strings.TrimPrefix(hub.receiver, "local"), ClientMutationID: "from-other", Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hub.delivered) != 1 || hub.delivered[0].FromRef != "other-id:caller" {
+		t.Errorf("delivered %+v", hub.delivered)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -79,16 +80,20 @@ func (o *sessionOperations) hosts() []*appsource.RemoteHubSource {
 	return hosts
 }
 
-// attachedHost finds the attached host whose hub reports id. Two hubs can each
-// be a host of the other, and a controller that is also a host goes by its host
-// name. The ID is the hub's own word, so it never renames or reroutes a host.
-func (o *sessionOperations) attachedHost(id string) (*appsource.RemoteHubSource, bool) {
+// attachedHostNames maps the hub ID each attached host reports to that host's
+// name. Two hubs can each be a host of the other, and a controller that is also
+// a host goes by its host name. An ID two hosts report names neither. The ID is
+// the hub's own word, so it never renames or reroutes a host.
+func (o *sessionOperations) attachedHostNames() map[string]string {
+	names, reports := map[string]string{}, map[string]int{}
 	for _, host := range o.hosts() {
-		if id != "" && host.PeerHubID() == id {
-			return host, true
+		if id := host.PeerHubID(); id != "" {
+			names[id] = host.ID()
+			reports[id]++
 		}
 	}
-	return nil, false
+	maps.DeleteFunc(names, func(id, _ string) bool { return reports[id] > 1 })
+	return names
 }
 
 // peerHubs lists each configured host and each other connected hub, by source.
@@ -97,8 +102,9 @@ func (o *sessionOperations) peerHubs() []peerHub {
 	for _, host := range o.hosts() {
 		hubs = append(hubs, peerHub{host.ID(), host.InvokePeer})
 	}
+	names := o.attachedHostNames()
 	for id, client := range o.controllers.live() {
-		if _, ok := o.attachedHost(id); !ok {
+		if _, ok := names[id]; !ok {
 			hubs = append(hubs, peerHub{id, client.Invoke})
 		}
 	}
@@ -107,7 +113,8 @@ func (o *sessionOperations) peerHubs() []peerHub {
 }
 
 // peerHubNamed finds the hub a ref's source names. A controller's hub ID still
-// reaches it after it is listed by host name, because sessions keep old refs.
+// reaches it over its own bridge after it is listed by host name, because
+// sessions keep old refs.
 func (o *sessionOperations) peerHubNamed(source string) (peerHub, bool) {
 	hubs := o.peerHubs()
 	if i := slices.IndexFunc(hubs, func(h peerHub) bool { return h.source == source }); i >= 0 {
@@ -115,9 +122,6 @@ func (o *sessionOperations) peerHubNamed(source string) (peerHub, bool) {
 	}
 	if client, ok := o.controllers.live()[source]; ok {
 		return peerHub{source, client.Invoke}, true
-	}
-	if host, ok := o.attachedHost(source); ok {
-		return peerHub{host.ID(), host.InvokePeer}, true
 	}
 	return peerHub{}, false
 }
@@ -151,8 +155,8 @@ func (o *sessionOperations) registerPeerHubs() {
 			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("that host is this hub; use the session's local ref")
 		}
 		source := peer
-		if host, ok := o.attachedHost(peer); ok {
-			source = host.ID()
+		if name, ok := o.attachedHostNames()[peer]; ok {
+			source = name
 		}
 		return o.answerHub(ctx, source, request)
 	})
