@@ -977,6 +977,32 @@ esac
 	return fakeBin, urlFile
 }
 
+// A binary added to the Makefile's install list but not to install.sh would be
+// built and never installed from a release.
+func TestInstallScriptInstallsTheBinariesTheMakefileInstalls(t *testing.T) {
+	t.Parallel()
+
+	assigned := func(file, prefix string) []string {
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(body)) {
+			if list, ok := strings.CutPrefix(line, prefix); ok {
+				return strings.Fields(strings.ReplaceAll(list, `"`, ""))
+			}
+		}
+		t.Fatalf("%s has no line starting with %q", file, prefix)
+		return nil
+	}
+
+	script := assigned("install.sh", "bins=")
+	makefile := assigned(filepath.Join("make", "building.mk"), "EVENER_INSTALL_BINS :=")
+	if !slices.Equal(script, makefile) {
+		t.Fatalf("install.sh installs %q, the Makefile installs %q", script, makefile)
+	}
+}
+
 // TestInstallScriptWarnsAboutLegacySerf pins install.sh's completion-message
 // nudge toward evener migrate: a machine with an existing ~/.serf or interim
 // ~/.evener gets told to migrate before first launch, and a clean machine
