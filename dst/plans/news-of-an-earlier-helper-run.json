@@ -1,1 +1,124 @@
-{"name": "news-of-an-earlier-helper-run", "guards": "Watch news that a helper saved in one run is delivered after it began the next; refused for ever, it failed every turn and the model was asked again every few seconds.", "seed": 1024026, "clients": [{"id": "ios-1", "kind": "ios"}], "steps": [{"at": 1550, "do": "start", "on": "ios-1", "chat": 2, "text": "m3 [load job_watch] [crew 1007 1 14 1587] [attend 2 1 2] [tell] [run 100] [tell] [say]", "when": {"on": "daemon", "op": 1, "file": "mutations/", "from": "said", "for": 1021, "limit": 5000}}, {"at": 1550, "do": "pause", "chat": 2, "when": {"on": "daemon", "op": 23, "file": "delegates.jsonl", "for": 720, "locks": 23, "limit": 6000}}, {"at": 1550, "do": "pause", "chat": 2, "when": {"on": "daemon", "op": 23, "file": "jobs.jsonl", "after": true, "for": 106, "limit": 6000}}, {"at": 1550, "do": "pause", "chat": 2, "when": {"on": "daemon", "op": 6, "file": "jobs.jsonl", "after": true, "for": 570, "locks": 46, "limit": 6000}}, {"at": 1550, "do": "pause", "chat": 2, "when": {"on": "daemon", "op": 1, "file": "delegates.jsonl", "for": 1326, "locks": 6, "any": true, "limit": 6000}}, {"at": 1550, "do": "open", "on": "ios-1", "chat": 2}, {"at": 20564, "do": "send", "on": "ios-1", "chat": 2, "text": "m4 [meddle 0 0] [follow 2 10 750] [wait 1537]", "mode": "queue"}, {"at": 21154, "do": "send", "on": "ios-1", "chat": 2, "text": "m5 [crew 1008 1 3 1734] [say]"}, {"at": 21154, "do": "pause", "chat": 2, "when": {"on": "daemon", "op": 8, "file": "delegates.jsonl", "from": "helper", "for": 1096, "limit": 9000}}], "uses": ["halt", "observe", "pause", "storage", "tree", "watch"]}
+{
+ "name": "news-of-an-earlier-helper-run",
+ "guards": "^(stuck|lost|repeated|disagree|harness)",
+ "seed": 1024026,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 1550,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m3 [load job_watch] [crew 1007 1 14 1587] [attend 2 1 2] [tell] [run 100] [tell] [say]",
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "file": "mutations/",
+    "from": "said",
+    "for": 1021,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 1550,
+   "do": "pause",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 23,
+    "file": "delegates.jsonl",
+    "for": 720,
+    "locks": 23,
+    "limit": 6000
+   }
+  },
+  {
+   "at": 1550,
+   "do": "pause",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 23,
+    "file": "jobs.jsonl",
+    "after": true,
+    "for": 106,
+    "limit": 6000
+   }
+  },
+  {
+   "at": 1550,
+   "do": "pause",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 6,
+    "file": "jobs.jsonl",
+    "after": true,
+    "for": 570,
+    "locks": 46,
+    "limit": 6000
+   }
+  },
+  {
+   "at": 1550,
+   "do": "pause",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "file": "delegates.jsonl",
+    "for": 1326,
+    "locks": 6,
+    "any": true,
+    "limit": 6000
+   }
+  },
+  {
+   "at": 1550,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 2
+  },
+  {
+   "at": 20564,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m4 [meddle 0 0] [follow 2 10 750] [wait 1537]",
+   "mode": "queue"
+  },
+  {
+   "at": 21154,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m5 [crew 1008 1 3 1734] [say]"
+  },
+  {
+   "at": 21154,
+   "do": "pause",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 8,
+    "file": "delegates.jsonl",
+    "from": "helper",
+    "for": 1096,
+    "limit": 9000
+   }
+  }
+ ],
+ "uses": [
+  "halt",
+  "observe",
+  "pause",
+  "storage",
+  "tree",
+  "watch"
+ ]
+}
