@@ -141,7 +141,7 @@ func settleVersions(r *Runner) {
 		}
 	}
 	for _, c := range w.Clients {
-		if c.Running() && old(c.Proc) && c.Host.Kind != "web" {
+		if c.Running() && old(c.Proc) { // a web page asks to be loaded again, an app to be updated
 			c.Stop(false)
 			delete(v.installed, c.ID)
 			_ = c.Start()
