@@ -134,6 +134,40 @@ func TestPeersSearchMatchesRefsAsTheyAreShown(t *testing.T) {
 	}
 }
 
+// Clear keeps a session's ref and gives it a new session ID.
+func TestPeersNameAClearedSessionByItsReplyAddress(t *testing.T) {
+	t.Parallel()
+	cleared := peerEntry(10, "second")
+	cleared.Entry.WorkspaceRef = "local:original"
+	controller, host := newMessageHub(t), newMessageHub(t, cleared)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	refs, _ := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{Search: "alpha:original"})
+	if !slices.Equal(refs, []string{"alpha:original"}) {
+		t.Errorf("found %v", refs)
+	}
+}
+
+func TestPeersNamesAHubLostBetweenPages(t *testing.T) {
+	t.Parallel()
+	hub := newMessageHub(t)
+	cursor, err := peersCursor{Source: "controller-id"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, page := listedRefs(t, hub.owner, "local:caller", appwire.SessionPeersRequest{Cursor: cursor}); !slices.Equal(page.Unreachable, []string{"controller-id"}) {
+		t.Errorf("unreachable = %v", page.Unreachable)
+	}
+}
+
+func TestPeersWithNoMatchIsAnEmptyList(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	if _, page := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{Search: "matches nothing"}); page.Peers == nil || len(page.Peers) != 0 {
+		t.Errorf("peers = %#v, want an empty list", page.Peers)
+	}
+}
+
 // Two host names can lead to one machine, so one controller can hold two
 // bridges to it.
 func TestControllerOutlivesOneOfItsBridges(t *testing.T) {
@@ -145,6 +179,11 @@ func TestControllerOutlivesOneOfItsBridges(t *testing.T) {
 		defer closeOlder()
 		owner.controllers.add("controller-id", first, older)
 		owner.controllers.add("controller-id", second, newer)
+		// A bridge may identify itself again, which changes nothing.
+		owner.controllers.add("controller-id", first, older)
+		if live := owner.controllers.clients["controller-id"]; len(live) != 2 || live[1] != appwire.SessionHubClient(second) {
+			t.Fatalf("live bridges = %+v", live)
+		}
 		closeNewer()
 		synctest.Wait()
 		if got := owner.peerHubs(); len(got) != 1 || got[0].source != "controller-id" {

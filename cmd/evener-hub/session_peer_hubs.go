@@ -26,12 +26,15 @@ type controllerHubs struct {
 	clients map[string][]appwire.SessionHubClient
 }
 
-// add keeps client until its connection ends.
+// add keeps client until its connection ends. Adding it again changes nothing.
 func (c *controllerHubs) add(id string, client appwire.SessionHubClient, lifetime context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.clients == nil {
 		c.clients = map[string][]appwire.SessionHubClient{}
+	}
+	if slices.Contains(c.clients[id], client) {
+		return
 	}
 	c.clients[id] = append(c.clients[id], client)
 	context.AfterFunc(lifetime, func() {

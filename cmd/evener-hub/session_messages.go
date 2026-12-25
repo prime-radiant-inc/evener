@@ -101,7 +101,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	}
 	sender := appwire.SessionMessageSender{Ref: caller.Ref, Name: caller.Ref}
 	if entry, ok := o.liveEntry(caller.Ref); ok {
-		peer := o.peerFromEntry(peerRef(appwire.LocalSourceID, entry), entry)
+		peer := o.peerFromEntry(caller.Ref, entry)
 		sender.Name, sender.Project = peer.Name, peer.Project
 	}
 	if ref, err := appwire.ParseRef(m.Ref); err == nil && ref.SourceID != appwire.LocalSourceID {
@@ -154,7 +154,7 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 // and changes its ID, so the ref alone does not name the running session.
 func (o *sessionOperations) liveEntry(ref string) (hubcore.LiveEntry, bool) {
 	for _, entry := range o.cfg.Roster.Listing() {
-		if peerRef(appwire.LocalSourceID, entry) == ref {
+		if peerRef(entry) == ref {
 			return entry, true
 		}
 	}

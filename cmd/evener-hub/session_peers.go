@@ -48,7 +48,11 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 			return response, err
 		}
 	}
-	for _, hub := range o.peerHubs() {
+	hubs := o.peerHubs()
+	if at.Source != "" && !slices.ContainsFunc(hubs, func(h peerHub) bool { return h.source == at.Source }) {
+		response.Unreachable = append(response.Unreachable, at.Source)
+	}
+	for _, hub := range hubs {
 		if hub.source < at.Source {
 			continue
 		}
@@ -67,7 +71,7 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		if err != nil {
 			return response, err
 		}
-		merged := appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, page.Peers), Unreachable: response.Unreachable, NextCursor: restart}
+		merged := appwire.SessionPeersResponse{Peers: append(slices.Clip(response.Peers), page.Peers...), Unreachable: response.Unreachable, NextCursor: restart}
 		fits, err := peersPageFits(merged)
 		if err != nil {
 			return response, err
@@ -97,10 +101,11 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 	var rows []appwire.Thread
 	entries := map[string]hubcore.LiveEntry{}
 	for _, entry := range o.cfg.Roster.Listing() {
-		ref := peerRef(source, entry)
+		ref := peerRef(entry)
 		if entry.Crashed || ref == caller {
 			continue
 		}
+		ref, _ = requalifyRef(ref, appwire.LocalSourceID, source)
 		entries[ref] = entry
 		rows = append(rows, appwire.Thread{CreatedAt: entry.StartedAt.UnixMilli(), Evener: appwire.EvenerThread{Ref: ref}})
 	}
@@ -147,8 +152,8 @@ func peersPageFits(page appwire.SessionPeersResponse) (bool, error) {
 	return len(page.Peers) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
-func peerRef(source string, entry hubcore.LiveEntry) string {
-	return appsource.LocalDaemonWorkspaceRef(source, entry.Entry, cmp.Or(entry.SessionID, entry.ThreadID))
+func peerRef(entry hubcore.LiveEntry) string {
+	return appsource.LocalDaemonWorkspaceRef(appwire.LocalSourceID, entry.Entry, cmp.Or(entry.SessionID, entry.ThreadID))
 }
 
 // peerBranch asks git, because a saved branch is the one the session started
