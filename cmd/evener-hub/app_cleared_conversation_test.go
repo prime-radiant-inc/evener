@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -315,6 +316,70 @@ func TestSessionDeleteOfAReplacedReplacementLeavesTheConversation(t *testing.T) 
 	if remain := cfg.Past.All(); len(remain) != 0 {
 		t.Errorf("index still holds %d sessions of the deleted conversation", len(remain))
 	}
+}
+
+// A session deleted alone takes nothing from the conversation it was replaced
+// in, also when this hub stopped and resumed that session earlier: the
+// conversation still resumes, for a person and for a message, and the deleted
+// session does not.
+func TestAConversationResumesAfterAReplacedReplacementWasDeleted(t *testing.T) {
+	for name, resume := range map[string]func(context.Context, hubcore.WebConfig, *appsource.Registry, appwire.ThreadResumeParams) error{
+		"for a person": func(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) error {
+			_, err := hubThreadResume(ctx, cfg, sources, params)
+			return err
+		},
+		"for a message": func(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) error {
+			_, err := hubThreadAutoResumeWithModel(ctx, cfg, sources, params, "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, sources, stateDir := clearedConversationFixture(t)
+			replaced, newest := coldReplacementThreadID, identifier.MustNewSessionID()
+			cfg.RunDir, cfg.Roster, cfg.ResumeLocks = t.TempDir(), hubcore.NewRosterWithEntries(), hubcore.NewResumeLocks()
+			stopAndResume(t, cfg.ResumeLocks, coldPreClearThreadID, replaced)
+			clearAgain(t, cfg, stateDir, newest, 1)
+			var launched []string
+			cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+				launched = append(launched, req.SessionID)
+				return rendezvous.Entry{}, errors.New("launch observed")
+			}}
+			web := NewWebServer(cfg)
+			if response := mustDeleteSession(t, web, replaced); !slices.Equal(response.Deleted, []string{replaced}) {
+				t.Fatalf("delete = %+v, want session %s alone", response, replaced)
+			}
+
+			if err := resume(t.Context(), web.cfg, sources, appwire.ThreadResumeParams{Ref: localAppRef(coldPreClearThreadID)}); err == nil {
+				t.Fatal("the observed launch reported success")
+			}
+			if !slices.Equal(launched, []string{newest}) {
+				t.Fatalf("resume of the conversation launched %q, want its current session %q", launched, newest)
+			}
+			if err := resume(t.Context(), web.cfg, sources, appwire.ThreadResumeParams{Ref: localAppRef(replaced)}); err == nil || len(launched) != 1 {
+				t.Errorf("resume of the deleted session = %v with launches %q, want it refused", err, launched)
+			}
+		})
+	}
+}
+
+// stopAndResume leaves locks as a force stop of the daemon that served current
+// under conversation's ref does, once the conversation was resumed again.
+func stopAndResume(t *testing.T, locks *hubcore.ResumeLocks, conversation, current string) {
+	t.Helper()
+	aliases := []string{conversation, current}
+	fence := locks.BeginForceStop(aliases)
+	if _, err := locks.PersistForceStop(aliases, current, daemonprocess.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := locks.ConfirmForceStop(current); err != nil {
+		t.Fatal(err)
+	}
+	fence.Finish(true)
+	epoch := locks.RecoveryState(conversation).Epoch
+	if err := locks.ExplicitResumeCompleted(conversation, epoch); err != nil {
+		t.Fatal(err)
+	}
+	locks.RecordResolvedSession(conversation, current, epoch)
 }
 
 // The ID of the session that answers now names the conversation as well as its

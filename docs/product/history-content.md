@@ -251,10 +251,10 @@ cleared in turn also stays readable by the ref its own ID forms, as history
 only: a resume under that ref starts the newest session. Deleting the
 conversation, by its ref or by the ID of the session that answers for it,
 removes every session it moved through; deleting a replacement that was cleared
-in turn removes that session alone. A question about what one
-session recorded, such as the receipt of a message, the outcome of a scheduled
-run or the rest of a truncated item, names that session and is answered from its
-journal, also when the ref repeats the ID.
+in turn removes that session alone, and the conversation still resumes. A
+question about what one session recorded, such as the receipt of a message, the
+outcome of a scheduled run or the rest of a truncated item, names that session
+and is answered from its journal, also when the ref repeats the ID.
 
 A claim is worth nothing while another session serves the conversation. When a
 Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses
