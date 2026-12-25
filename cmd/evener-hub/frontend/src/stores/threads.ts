@@ -7270,6 +7270,9 @@ function handleNotification(n: AnyNotification): void {
       n.method === "history/updated" &&
       !historyInvalid &&
       ((acceptedFrameRefs.has(settlementRef) && !staleEpoch && !staleBoot) || frameNamesIdentity);
+    // A read that is still out holds the frame back from `settledModel`, which
+    // then cannot tell where a consumed message went.
+    const withheld = (threads.has(settlementRef) ? pendingRefs : pendingWatchedRefs).has(settlementRef);
     const runtime = getMutationRuntime();
     if (n.method === "thread/queueChanged") {
       // A queue frame proves the transition, not that the replacement is
@@ -7314,7 +7317,16 @@ function handleNotification(n: AnyNotification): void {
         retireIds = transcriptIds ? mutationIdentities.filter((id) => transcriptIds.has(id)) : [];
         retainIds = transcriptIds ? mutationIdentities.filter((id) => queueIds.has(id) && !transcriptIds.has(id)) : [];
       }
+      if (withheld && acceptedFrame) {
+        // A drain or promotion also speaks for the messages it took along.
+        const recorded = (n.params.items ?? []).filter((item) => item.clientMutationId);
+        const inputIds = recorded.flatMap((item) => item.conversationInputIds ?? []);
+        retireIds = [...new Set([...retireIds, ...inputIds.map((id) => id.replace(/^client:/, ""))])];
+      }
       if (runtime && retireIds.length > 0) {
+        // The rows leave storage now, so their messages stay in sight as kept
+        // rows until the model names them.
+        if (withheld) publishRecordedElsewhere({ kind: "recorded", ref: settlementRef, clientMutationIds: retireIds });
         void runtime.dispatcher
           .reconcileIdentities(retireIds)
           .then((removed) => {
@@ -7333,7 +7345,7 @@ function handleNotification(n: AnyNotification): void {
             // A later snapshot or receipt retries the same identity settlement.
           });
       }
-      if (runtime && acceptedFrame && settledModel) {
+      if (runtime && acceptedFrame && settledModel && !withheld) {
         settleConsumedFromModel(runtime, settlementRef, settledModel);
       }
       // A cancellation announces itself as provenance, never as a consumed
@@ -7343,6 +7355,7 @@ function handleNotification(n: AnyNotification): void {
       if (
         runtime &&
         settledModel &&
+        !withheld &&
         n.method === "thread/conversation-provenance/changed" &&
         (settledModel.conversationProvenance?.retiredInputs.length ||
           pendingConsumedSettlements.has(settlementRef) ||
