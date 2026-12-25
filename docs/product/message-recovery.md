@@ -359,6 +359,15 @@ count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
 
+A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
+with the message's text and Discard. As in the browser, the row goes by itself
+once the conversation shows that the message ran or was taken out of the queue,
+whether that evidence or the refusal reaches the phone first. While the message
+still waits in the queue the row stays. The evidence is the submission the queue
+names for the message, which the phone keeps with the steer. A row without one,
+because the queue named none or an older build wrote it, stays until it is
+discarded.
+
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact
 recovery source IDs. Image-only and selection-only work can be sent. Existing

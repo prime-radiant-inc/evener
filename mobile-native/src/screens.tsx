@@ -3357,7 +3357,9 @@ function ConversationScreenView({
 		threadId: string,
 		instanceId: string,
 		texts: readonly string[],
-		request: { kind: "promote"; queueEntry: QueueEntryRef } | { kind: "steer"; expectedQueueRevision: number },
+		request:
+			| { kind: "promote"; queueEntry: QueueEntryRef; sourceMutationId?: string }
+			| { kind: "steer"; expectedQueueRevision: number },
 	): Promise<boolean> {
 		try {
 			await mutationSubmitter.submit({
@@ -3394,6 +3396,9 @@ function ConversationScreenView({
 			const promoted = await steerWithQueued(live.threadId, instanceId, [queuedMessageText(live.queue, target.index)], {
 				kind: "promote",
 				queueEntry: target,
+				// The queue leaves it empty for a message whose submission it
+				// does not know.
+				sourceMutationId: live.queue?.clientMutationIds?.[target.index] || undefined,
 			});
 			return promoted ? null : STEER_FAILED;
 		}

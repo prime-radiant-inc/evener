@@ -44,7 +44,7 @@ import {
 	WireError,
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
-import { appliedMutationIdentities, ownPendingSend } from "@evener/appwire-client/state/mutation";
+import { appliedMutationIdentities, ownPendingSend, settledSourceIds } from "@evener/appwire-client/state/mutation";
 import { create } from "zustand";
 import type { BoundText, MobileConversation, MobileTimelineItem } from "../../projectedRows";
 import {
@@ -1106,6 +1106,19 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	}
 
 	const pendingBinding = createPendingMutationBinding(() => storeGet?.().conversation);
+	// A refused steer with a queued message is over once the conversation shows
+	// that the message ran or was taken out of the queue. Either side can come
+	// first, so this runs when the bound target's storage changes and when an
+	// accepted read or frame brings such evidence.
+	function retireDeliveredPromotes(): void {
+		const retire = pendingBinding.port?.retireDeliveredPromotes;
+		if (retire === undefined) return;
+		const settled = settledSourceIds(storeGet?.().conversation ?? undefined);
+		if (settled.size === 0) return;
+		void retire(settled).catch(() => {
+			// The next storage change, read or frame looks again.
+		});
+	}
 
 	return create<LiveConversationState>((rawSet, get) => {
 		// R1: Wrap set so any write to the mutation markers or error increments
@@ -1607,6 +1620,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						hasLaterItems: hasLaterItems ?? false,
 						latestReadState: historySupportsCanonicalRead(bounded) ? "ready" : "unknown",
 					});
+					if (get().latestReadState === "ready") retireDeliveredPromotes();
 					liveHandler = (n) => {
 						if (gen !== conversationGen) return;
 						routeLiveFrame(n, ref);
@@ -2139,6 +2153,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// null — preserve it (do not spuriously increment errorOwnerRev).
 						set(commitBase);
 					}
+					if (get().latestReadState === "ready") retireDeliveredPromotes();
 				} catch (err) {
 					// R1: failure may set error only if error/page/mutation owners all
 					// remain unchanged. Check binding epoch, generation, token, page
@@ -2592,6 +2607,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// starts (prior rows stay for display, never as a verified empty
 						// snapshot), and canonical authority is fail-closed at once.
 						void demandFreshRead();
+						retireDeliveredPromotes();
 						// Deliberately NOT `ensureLatest()` here. On native that read
 						// takes the runtime's authoritative-read lease, which blocks the
 						// target between the outbox dispatcher's post-mark client recheck
@@ -2849,6 +2865,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						set({ conversation: { ...applied, items: state.conversation.items } });
 					}
 				}
+				if (
+					n.method === "thread/conversation-provenance/changed" ||
+					(n.method === "history/updated" && applied.turns !== state.conversation.turns)
+				)
+					retireDeliveredPromotes();
 				if (state.ref === null) return;
 				// evener/thread/resync is the authoritative refresh path (the store
 				// never re-reads on its own). Any frame about the transcript that the
