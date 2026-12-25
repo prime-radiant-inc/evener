@@ -36,7 +36,8 @@ type Provider struct {
 	Think  int            // the longest time the model takes to begin an answer, in ms
 	rounds map[string]int // answered so far, by session and marker
 	active int
-	away   int // how many of them on the second machine
+	away   int  // how many of them on the second machine
+	other  bool // offers a second model
 	named  int
 }
 
@@ -52,6 +53,7 @@ type Call struct {
 	Done    bool          `json:"done"` // the whole answer was handed to the network
 	Ended   int64         `json:"ended"`
 	Side    bool          `json:"side"` // not part of a conversation, such as naming
+	model   string        // that was asked for
 	bare    bool          // answers with text instead of the communicate tool
 	heard   []chatMessage // the request, until it is answered
 }
@@ -74,7 +76,11 @@ func (p *Provider) run(*kernel.Proc) int {
 
 func (p *Provider) models(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("Content-Type", "application/json")
-	fmt.Fprint(rw, `{"object":"list","data":[{"id":"sim-1","object":"model","context_length":200000}]}`)
+	other := ""
+	if p.other {
+		other = `,{"id":"` + otherModel + `","object":"model","context_length":200000}`
+	}
+	fmt.Fprint(rw, `{"object":"list","data":[{"id":"sim-1","object":"model","context_length":200000}`+other+`]}`)
 }
 
 type chatMessage struct {
@@ -170,6 +176,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Model    string            `json:"model"`
 		Stream   bool              `json:"stream"`
 		Tools    []json.RawMessage `json:"tools"`
 		Messages []chatMessage     `json:"messages"`
@@ -193,7 +200,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		p.away++
 		defer func() { p.away-- }()
 	}
-	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id")}
+	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id"), model: body.Model}
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {
@@ -242,6 +249,8 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	d := directive{verb: "say"}
 	if c.Round < len(script) {
 		d = script[c.Round]
+	} else if more, ok := toward(body.Messages); ok {
+		d = more
 	}
 	c.bare = asker && mix(p.w.Seed^uint64(len(p.Calls)))%4 == 0
 	c.Did = d.verb
@@ -282,23 +291,24 @@ func (p *Provider) side(rw http.ResponseWriter, stream bool, c *Call, prompt str
 		}
 	}
 	if stream {
-		s := sse(rw)
+		s := sse(rw, c.model)
 		s.delta(map[string]any{"role": "assistant", "content": text})
 		s.finish("stop")
 	} else {
 		rw.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(rw, `{"id":"c","model":"sim-1","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, text)
+		fmt.Fprintf(rw, `{"id":"c","model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, c.model, text)
 	}
 	c.Done = true
 }
 
 type stream struct {
-	rw http.ResponseWriter
+	rw    http.ResponseWriter
+	model string // that was asked for
 }
 
-func sse(rw http.ResponseWriter) stream {
+func sse(rw http.ResponseWriter, model string) stream {
 	rw.Header().Set("Content-Type", "text/event-stream")
-	return stream{rw}
+	return stream{rw, model}
 }
 
 func (s stream) send(v any) {
@@ -308,11 +318,11 @@ func (s stream) send(v any) {
 }
 
 func (s stream) delta(d map[string]any) {
-	s.send(map[string]any{"id": "c", "model": "sim-1", "choices": []any{map[string]any{"index": 0, "delta": d, "finish_reason": nil}}})
+	s.send(map[string]any{"id": "c", "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": d, "finish_reason": nil}}})
 }
 
 func (s stream) finish(why string) {
-	s.send(map[string]any{"id": "c", "model": "sim-1", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": why}},
+	s.send(map[string]any{"id": "c", "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": why}},
 		"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
 	fmt.Fprint(s.rw, "data: [DONE]\n\n")
 	s.rw.(http.Flusher).Flush()
@@ -360,7 +370,7 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 		}
 		d = directive{verb: "say"}
 	}
-	s := sse(rw)
+	s := sse(rw, c.model)
 	mark := AnswerMark(c)
 	if model := modelVerb(d.verb); model != nil {
 		t := &Round{Call: c, P: p, Mark: mark, s: s, why: "stop"}

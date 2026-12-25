@@ -184,6 +184,7 @@ type generator struct {
 	open     []int // chat open in each client
 	asked    bool
 	helpers  int
+	goals    int
 	down     map[string]int64
 	races    int // how many steps wait for a process to be busy, in percent
 	last     int // the conversation that somebody spoke in last

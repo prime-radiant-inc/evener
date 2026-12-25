@@ -55,6 +55,7 @@ type World struct {
 	Refusals []Refusal
 	busy     map[string]bool // conversations that run a turn, as last told to any client
 	heeded   []heeded
+	Changes  []*Change          // of what a conversation runs with
 	began    map[string][]int64 // when they became busy
 	at       []alarm
 	burst    struct {
