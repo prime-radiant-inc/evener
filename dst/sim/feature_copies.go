@@ -79,9 +79,10 @@ type copying struct {
 	typed  *Submission // the text that the client itself sends there
 	by     *Client     // who presses for it
 	at     int64
-	params string // what the peer asks the hub for; "" for a client's own request
-	got    string // the session that the hub answered with
-	failed bool   // the client has no control for it
+	made   time.Duration // when the hub was asked for it
+	params string        // what the peer asks the hub for; "" for a client's own request
+	got    string        // the session that the hub answered with
+	failed bool          // the client has no control for it
 }
 
 // copyFor finds the copy that somebody asked the hub for. A person who turned
@@ -256,7 +257,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 			}
 			return
 		}
-		s.got = m.Thread.ID
+		s.got, s.made = m.Thread.ID, asked
 		first := ""
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
@@ -394,7 +395,7 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	for _, e := range source.Entries {
 		if e.Kind == "USER_INPUT" {
 			if whole {
-				if e.At.After(Epoch.Add(c.Born - 2*time.Second)) {
+				if e.At.After(Epoch.Add(c.copying.made - 2*time.Second)) {
 					break
 				}
 			} else if slices.Contains(markersIn(e.Text), c.copying.before) {
