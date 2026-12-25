@@ -1,6 +1,8 @@
 package identifier
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -366,8 +368,8 @@ func TestGitEntryResolvesToCommon_RelativeGitdir(t *testing.T) {
 	}
 }
 
-// TestMainCheckoutLocal_ReadError proves an unreadable `.git` file is an
-// error.
+// TestMainCheckoutLocal_ReadError proves an unreadable `.git` file is reported
+// as the read failure, not as a malformed pointer.
 func TestMainCheckoutLocal_ReadError(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root bypasses filesystem permission checks")
@@ -382,8 +384,19 @@ func TestMainCheckoutLocal_ReadError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(gitFile, 0o644) })
 	_, _, err := mainCheckoutLocal(dir)
-	if err == nil {
-		t.Fatal("expected error when .git file cannot be read")
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("err = %v, want the read failure", err)
+	}
+}
+
+// TestRunGitCmd_Failure proves a git command that exits non-zero is reported
+// as a failure.
+func TestRunGitCmd_Failure(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	if _, ok := runGitCmd(context.Background(), t.TempDir(), "rev-parse", "--git-common-dir"); ok {
+		t.Fatal("expected runGitCmd to return ok=false in a non-git directory")
 	}
 }
 
