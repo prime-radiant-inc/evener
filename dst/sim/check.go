@@ -408,7 +408,9 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 				}
 			}
 			for _, m := range markersIn(p.Draft.Text) {
-				kept[m] = "in the draft of " + id
+				if m != chat.Until { // a fork opens with the message it replaces in the box
+					kept[m] = "in the draft of " + id
+				}
 			}
 		}
 	}
