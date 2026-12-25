@@ -1,5 +1,12 @@
-import type { ComposerMention, InputAttachment, InputItem, MutationReceipt } from "@evener/appwire-client";
+import {
+	type ComposerMention,
+	type InputAttachment,
+	type InputItem,
+	type MutationReceipt,
+	WireError,
+} from "@evener/appwire-client";
 import type { MutationAttachmentRef, MutationPersistenceSnapshot } from "@evener/appwire-client/state/mutation";
+import { isSqliteStorageFailure } from "../../sqliteSync";
 
 export interface ConversationComposerSnapshot {
 	readonly text: string;
@@ -61,6 +68,26 @@ export class MutationNotSentError extends Error {
 		super(message);
 		this.name = "MutationNotSentError";
 	}
+}
+
+/** What the app says when the phone could not keep a request. */
+export const NOT_KEPT_ON_PHONE = "Couldn't save this on the phone. Try again.";
+
+/** A request the phone's own storage refused. Its message is the app's; the
+ * driver's error is the `cause`. */
+export class MutationNotKeptError extends Error {
+	constructor(cause: unknown) {
+		super(NOT_KEPT_ON_PHONE, { cause });
+		this.name = "MutationNotKeptError";
+	}
+}
+
+/** The error to show for a failed request: storage's refusal in the app's
+ * words, any other failure as it is. A hub's answer is never the phone's
+ * storage, whatever it says. */
+export function mutationFailure(error: unknown): Error {
+	if (!(error instanceof WireError) && isSqliteStorageFailure(error)) return new MutationNotKeptError(error);
+	return error instanceof Error ? error : new Error(String(error));
 }
 
 /** The local result of a durable admission: the clientMutationId of the row
