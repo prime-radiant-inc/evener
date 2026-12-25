@@ -1457,6 +1457,11 @@ export interface FeatureSet {
   keybindingsSettings?: boolean;
   threadStartIdempotency?: boolean;
   /**
+   * ThreadForkIdempotency marks a hub that accepts clientMutationId on
+   * thread/fork and answers a repeated request with the fork it already made.
+   */
+  threadForkIdempotency?: boolean;
+  /**
    * FileInput marks a server that accepts {type:"file"} input items on
    * input-bearing mutations and start paths.
    */
@@ -6106,6 +6111,12 @@ export interface ThreadForceStopParams {
 
 export interface ThreadForkParams {
   ref: string;
+  /**
+   * ClientMutationID names this request so that asking again with the same
+   * parameters answers with the session the first request made. Only a server
+   * that announces FeatureSet.ThreadForkIdempotency accepts it.
+   */
+  clientMutationId?: string;
   editedInput?: string;
   label?: string;
   modelProvider?: string;
