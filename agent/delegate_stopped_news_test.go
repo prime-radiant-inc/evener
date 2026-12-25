@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -254,4 +255,24 @@ func TestWatchSendHeldByAStopDoesNotDriveItsSource(t *testing.T) {
 	}
 	testwait.Until(t, "the held send to go out", func() bool { return !source.jobManager.hasPendingWatchSends() })
 	requireWatchSendReceived(t, receiver, state, 1)
+}
+
+func TestWatchSendIsSavedOnceHoweverOftenItIsTried(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	c := root.delegateController
+	state := watchSendOwedTo(f.idleDelegateRestoreInputFixture, "tried", 0)
+	cfg := oweWatchSend(t, root, state)
+	if _, _, _, err := c.StopSubtree(rootDelegateActor(root.ID()), f.delegateID); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := root.jobManager.deliverPendingWatchSend(cfg, state, true); !watchSendMustWait(err) {
+			t.Fatalf("a send under a stop ended with %v, want it to wait", err)
+		}
+	}
+	if got := watchSendEventCount(t, root, jobstore.EventWatchSendPending); got != 1 {
+		t.Fatalf("the journal holds the waiting send %d times, want once", got)
+	}
 }
