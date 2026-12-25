@@ -930,6 +930,24 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 		(pending.ExecutionState == "accepted" || pending.ExecutionState == "incorporated")
 }
 
+// startParked reports whether a Stop's hold keeps a waiting start: a message or
+// a person's steer it parked was accepted first, so the start waits behind it
+// until the hold is released.
+func startParked(snapshot *clientMutationSnapshot, pending appwire.PendingMutation) bool {
+	place, ordered := clientMutationStartSequence(pending.TurnID)
+	if !ordered || pending.ExecutionState != "accepted" {
+		return false
+	}
+	ahead := func(id string) bool {
+		parked, ordered := clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
+		return ordered && parked < place
+	}
+	return snapshot.QueueHeld && slices.ContainsFunc(clientMutationQueueClientMutationIDs(snapshot.InputQueue), ahead) ||
+		snapshot.SteeringHeld && slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
+			return isSentSteering(snapshot.PendingExecutions[id].Method) && ahead(id)
+		})
+}
+
 // claimableClientMutationStartIDs returns the mutation ids of the starts the
 // claim path may claim, in the order the user spoke them: the inherited
 // recovered turn first, then each follow-up in reserved turn sequence order.
@@ -945,7 +963,8 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 //
 // It names none while the queue head may run: that message was accepted before
 // every waiting start (queueHeadClaimable), so it runs first. Nor does it while
-// leftover steering accepted before the oldest start waits for its carrier.
+// leftover steering accepted before the oldest start waits for its carrier. A
+// start behind something a Stop parked waits with it (startParked).
 func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
 	steering.noStartRunner = false // The question is what a runner would claim.
 	if queueHeadClaimable(snapshot, steering) {
@@ -953,7 +972,7 @@ func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapsh
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
 	for id, pending := range snapshot.PendingExecutions {
-		if !isClaimableStartPending(pending) {
+		if !isClaimableStartPending(pending) || startParked(snapshot, pending) {
 			continue
 		}
 		startIDs = append(startIDs, id)
@@ -1937,7 +1956,7 @@ func (s *Session) hasWakeableClientMutationStart() bool {
 			return
 		}
 		for _, pending := range snapshot.PendingExecutions {
-			if !isClaimableStartPending(pending) || pending.TurnID == "" {
+			if !isClaimableStartPending(pending) || pending.TurnID == "" || startParked(snapshot, pending) {
 				continue
 			}
 			if pending.ExecutionState == "incorporated" && snapshot.ActiveTurnID == pending.TurnID {
