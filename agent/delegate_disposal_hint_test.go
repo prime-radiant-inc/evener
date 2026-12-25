@@ -143,10 +143,8 @@ func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T
 				if !strings.Contains(sendOutput, lane) {
 					t.Fatalf("dirty delegate_send output omitted worktree location: %q", sendOutput)
 				}
-			} else {
-				if status != "" {
-					t.Fatalf("clean child worktree status = %q, want clean", status)
-				}
+			} else if status != "" {
+				t.Fatalf("clean child worktree status = %q, want clean", status)
 			}
 			// The finish result carries the signal the parent disposes on, and
 			// finishing never removes the lane.
