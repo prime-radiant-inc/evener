@@ -39,6 +39,10 @@ public protocol MutationThreadSource: AnyObject {
     /// The session as the thread store holds it now; nil before its first
     /// read.
     var thread: ThreadModel? { get }
+    /// While `thread` is nil because a new connection has yet to read the
+    /// session: the thread as this phone still shows it. What it says may be
+    /// out of date, so it can end what is on screen and begin nothing.
+    var awaitingRead: ThreadModel? { get }
     /// What a message sent while `thread` is nil is recorded against: the
     /// identity of what the phone shows of the session (a thread held from
     /// an earlier connection, else the saved checkpoint on screen), else the
@@ -60,6 +64,7 @@ public protocol MutationThreadSource: AnyObject {
 }
 
 public extension MutationThreadSource {
+    var awaitingRead: ThreadModel? { nil }
     var historyUnreadable: Bool { false }
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {}
     func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {}

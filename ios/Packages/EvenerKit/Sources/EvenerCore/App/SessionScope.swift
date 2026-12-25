@@ -18,6 +18,11 @@ extension ThreadStore: MutationThreadSource {
         return model
     }
 
+    public var awaitingRead: ThreadModel? {
+        // A session the hub cannot or will not serve has no read to wait for.
+        thread == nil && provisionalTarget != nil ? model : nil
+    }
+
     public var provisionalTarget: MutationTarget? {
         // No read settles a message while the hub fails the history, or ever
         // for one it never serves.

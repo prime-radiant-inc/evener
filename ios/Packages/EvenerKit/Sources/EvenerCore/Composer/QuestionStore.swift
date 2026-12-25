@@ -49,8 +49,15 @@ public final class QuestionStore {
     }
 
     /// Folds the thread's live questions into the batches. Call it whenever
-    /// the thread changes.
+    /// the thread changes. Until a new connection has read the session, the
+    /// questions on the card stay while the held thread still waits for them,
+    /// and none is added: an answer from elsewhere may not show yet.
     public func reconcile() {
+        if let held = source.awaitingRead {
+            if !missingBodies.isEmpty { missingBodies = [] }
+            let waiting = Set(AskQuestions.pendingCalls(in: held).map(PendingAskCall.init(item:)))
+            return offer(questions.filter { waiting.contains($0.key.call) })
+        }
         let calls = source.thread.map(AskQuestions.pendingCalls) ?? []
         let missing = calls.compactMap { item in
             item.bodyOmitted == true && item.raw == nil ? item.position : nil
@@ -59,7 +66,10 @@ public final class QuestionStore {
         // The numbered reply follows transcript order, even if later calls' arguments arrived first.
         guard missing.isEmpty else { return }
         let live = source.thread.map(AskQuestions.live) ?? []
-        let visible = live.filter { !sentKeys.contains($0.key) }
+        offer(live.filter { !sentKeys.contains($0.key) })
+    }
+
+    private func offer(_ visible: [AskQuestion]) {
         let next = AskBatch.reconcile(batches, live: visible) {
             mintedBatches += 1
             return "ask-batch-\(mintedBatches)"

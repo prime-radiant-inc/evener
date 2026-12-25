@@ -1174,6 +1174,48 @@ struct ThreadStoreTests {
         #expect(session.inConversation == ["c1"])
     }
 
+    @Test func aQuestionStaysOnTheCardWhileANewConnectionReadsTheSession() async throws {
+        let session = await asking(ask())
+        defer { session.handle.release() }
+        let batch = try #require(session.questions.batches.first)
+        let key = try #require(batch.questions.first).key
+        session.questions.setResolution(.option(labels: ["No"]), for: key)
+
+        stores.receive(.connected(generation: 2))
+        #expect(session.handle.store.thread == nil)
+        session.follow()
+        #expect(session.questions.batches == [batch])
+        #expect(session.questions.answers[key]?.resolution == .option(labels: ["No"]))
+        #expect(session.inConversation.isEmpty)
+
+        await settled(session.handle.store, reads: 2)
+        session.follow()
+        #expect(session.questions.batches == [batch])
+        #expect(session.questions.answers[key]?.resolution == .option(labels: ["No"]))
+        #expect(session.inConversation.isEmpty)
+    }
+
+    /// Until the session is read, a later question cannot be told from the
+    /// one that was settled.
+    @Test func aQuestionSettledBeforeTheReadLandsIsNotOfferedAgain() async {
+        let session = await asking(ask())
+        defer { session.handle.release() }
+        stores.receive(.connected(generation: 2))
+        session.follow()
+        for pending in [false, true] {
+            stores.receive(
+                .notification(
+                    .statusChanged(
+                        ThreadStatusChangedParams(
+                            threadId: K.threadId, ref: K.ref, status: ThreadStatus(type: ThreadStatusValue.awaiting),
+                            askPending: pending))))
+            session.follow()
+            #expect(session.handle.store.thread == nil)
+            #expect(session.onCard.isEmpty)
+            #expect(session.inConversation == ["c1"])
+        }
+    }
+
     private func queue(_ ids: [String], revision: UInt, named: Bool = true) -> QueueState {
         QueueState(
             depth: ids.count, revision: revision, ids: ids.map { "entry-\($0)" },
