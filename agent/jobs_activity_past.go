@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -809,8 +810,15 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
+				// Nothing was ever recorded in a transcript without a complete
+				// header: the header is its first record. The child is judged
+				// before the read, so one that starts in between is not mistaken
+				// for a lost one.
+				hadTranscript := delegateChildHadTranscript(stateDir, childSessionID, aggregate)
 				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
-				if err != nil {
+				neverRecorded := errors.Is(err, transcript.ErrMissingHeader) ||
+					errors.Is(err, os.ErrNotExist) && !hadTranscript
+				if err != nil && !neverRecorded {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
 				for _, attentionID := range fold.pendingIDs() {
@@ -828,6 +836,24 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 		rows[id] = row
 	}
 	return rows, diagnostics, nil
+}
+
+// delegateChildHadTranscript reports whether a delegate's child counts as
+// having had a transcript. The journal commits a delegate before its child's
+// transcript exists. A child reports only after its input is recorded there, and
+// its metadata is saved after its transcript is created. A child whose
+// transcript could not be created is saved too, but every input it is sent is
+// then refused and nothing of it runs. Metadata that cannot be looked at counts
+// as saved.
+func delegateChildHadTranscript(stateDir, childSessionID string, aggregate *delegatestore.Aggregate) bool {
+	if packet := aggregate.LatestPacket; packet != nil && packet.Kind == delegatestore.PacketReported {
+		return true
+	}
+	if aggregate.EveryInputRefused && !aggregate.CurrentRunOpen {
+		return false
+	}
+	_, err := os.Stat(schema.SessionMetaPath(stateDir, childSessionID))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func activityRootIDFromMeta(sessionID string, meta schema.SessionMeta) string {

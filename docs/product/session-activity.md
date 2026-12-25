@@ -744,6 +744,17 @@ rows current. A released ancestor gets no live updates; its next thread read
 lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
 
+A delegate is recorded before its own transcript exists, so a process lost in
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. A saved thread read still lists that delegate, with
+only the attention the delegate journal queues, and the conversation stays
+readable. A transcript that has its header but cannot be read, or one that is
+gone although the delegate reported or its session was saved, fails the read:
+its attention is unknown, not absent. A delegate whose every input was refused
+ran nothing and counts as never having had a transcript. The next daemon start
+closes a delegate that has no transcript or header as not resumable and keeps
+the session.
+
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
 and [phone outcome adapter](../../mobile-native/src/subagents/subagentModel.ts)
