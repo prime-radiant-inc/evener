@@ -24,7 +24,8 @@ func TestOnlyPullRequestsAndMergeGroupsSkipLanes(t *testing.T) {
 }
 
 // A merge group skips its lanes, all of them, only for a dispatched run that
-// passed within a day on an ahead/* branch and on exactly the group's tree.
+// passed within a day on an ahead/* branch and on exactly the group's tree. It
+// waits for such a run under way, and for no other.
 func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
@@ -37,29 +38,49 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 		t.Errorf("the step runs if %q for the tree %s", ahead.If, ahead.Env["TREE"])
 	}
 	ago := func(age time.Duration) string { return time.Now().Add(-age).UTC().Format(time.RFC3339) }
-	skips := func(change map[string]any) string {
+	skips := func(change map[string]any, job, end string) (string, bool) {
 		t.Helper()
-		run := map[string]any{"html_url": "https://example.test/runs/1", "run_attempt": 1, "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
+		run := map[string]any{"html_url": "https://example.test/runs/1", "id": 9, "run_attempt": 1, "status": "completed", "conclusion": "success", "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
 		maps.Copy(run, change)
 		run["head_commit"] = map[string]any{"tree_id": tree}
 		if other, ok := change["tree_id"]; ok {
 			run["head_commit"] = map[string]any{"tree_id": other}
 		}
-		data, err := json.Marshal(map[string]any{"workflow_runs": []any{run}})
-		if err != nil {
-			t.Fatal(err)
+		list := func() string {
+			data, err := json.Marshal(map[string]any{"workflow_runs": []any{run}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
 		}
+		runs := list()
+		run["status"], run["conclusion"] = "completed", end
 		shim := t.TempDir()
-		writeTestFile(t, filepath.Join(shim, "gh"), []byte("#!/bin/sh\n[ \"$2\" = 'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100' ] && printf '%s' \"$RUNS\"\n"), 0o755)
+		// The first request fails, the run ends during the second sleep, and the
+		// list of successes lags behind.
+		writeTestFile(t, filepath.Join(shim, "sleep"), []byte("#!/bin/sh\necho >>\"$SLEPT\"\n"), 0o755)
+		writeTestFile(t, filepath.Join(shim, "gh"), []byte(`#!/bin/sh
+sleeps=$(cat "$SLEPT" 2>/dev/null | wc -l)
+case "$2" in
+'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100')
+	[ "$sleeps" -gt 0 ] || exit 1
+	if [ "$sleeps" -gt 1 ]; then printf '%s' "$ENDED"; else printf '%s' "$RUNS"; fi ;;
+'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100&status=success') printf '%s' "$RUNS" ;;
+'repos/o/r/actions/runs/9/jobs?per_page=100') printf '{"jobs": [{"conclusion": "%s"}]}' "$JOB" ;;
+*) exit 1 ;;
+esac
+`), 0o755)
+		slept := filepath.Join(shim, "slept")
 		cmd := exec.Command("bash", "-e", "-c", ahead.Run)
-		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+string(data), "TREE="+tree,
+		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+runs, "ENDED="+list(), "SLEPT="+slept, "JOB="+job, "TREE="+tree,
 			"LANES="+ahead.Env["LANES"], "GITHUB_REPOSITORY=o/r", "GITHUB_OUTPUT="+filepath.Join(shim, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(shim, "summary"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("the step failed: %v\n%s", err, out)
 		}
 		output, _ := os.ReadFile(filepath.Join(shim, "output"))
 		_, skip, _ := strings.Cut(string(output), "skip=")
-		return strings.TrimSpace(skip)
+		sleeps, _ := os.ReadFile(slept)
+		return strings.TrimSpace(skip), len(sleeps) > 1
 	}
 
 	for field, value := range map[string]any{
@@ -68,12 +89,30 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 		"created_at":  ago(25 * time.Hour),
 		"tree_id":     "2222222222222222222222222222222222222222",
 	} {
-		if got := skips(map[string]any{field: value}); got != "" {
+		if got, _ := skips(map[string]any{field: value}, "success", "success"); got != "" {
 			t.Errorf("a run with %s = %v makes the group skip %s", field, value, got)
+		}
+		if got, waited := skips(map[string]any{field: value, "status": "in_progress", "conclusion": nil}, "success", "success"); got != "" || waited {
+			t.Errorf("a run under way with %s = %v: waited %t, skips %s", field, value, waited, got)
 		}
 	}
 
-	skip := skips(nil)
+	skip, waited := skips(nil, "success", "success")
+	if waited {
+		t.Error("the group waits although a run has passed")
+	}
+	for _, end := range []string{"success", "failure", "cancelled"} {
+		want := ""
+		if end == "success" {
+			want = skip
+		}
+		if got, waited := skips(map[string]any{"status": "in_progress", "conclusion": nil}, "success", end); got != want || !waited {
+			t.Errorf("a run under way that ends in %s: waited %t, skips %q, want %q", end, waited, got, want)
+		}
+	}
+	if got, waited := skips(map[string]any{"status": "in_progress", "conclusion": nil}, "failure", "failure"); got != "" || waited {
+		t.Errorf("a run under way with a failed job: waited %t, skips %q", waited, got)
+	}
 	needed := map[string]bool{}
 	for _, check := range []string{"static", "web", "race-root", "race-modules", "tests", "fuzz"} {
 		results := map[string]any{}
@@ -118,7 +157,7 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 
 // A pull request that cannot be merged onto the queue's end takes no place from
 // one that can, a run under way on an old end is cancelled unless its files are
-// still to be tested, and the branch of a merged pull request goes away.
+// a queued group's or still to be tested, and the branch of a merged pull request goes away.
 func TestAheadTestsTheFirstTwoPullRequestsThatMerge(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
@@ -127,8 +166,9 @@ func TestAheadTestsTheFirstTwoPullRequestsThatMerge(t *testing.T) {
 	shim := t.TempDir()
 	if err := os.WriteFile(filepath.Join(shim, "gh"), []byte(`#!/bin/sh
 case "$*" in
-*heads/gh-readonly-queue/main*) ;;
-*git/ref/heads/main*) echo end ;;
+*heads/gh-readonly-queue/main*) echo refs/heads/gh-readonly-queue/main/pr-7-tip end ;;
+*git/commits/end*) echo group ;;
+*git/ref/heads/main*) echo tip ;;
 *search/issues*) echo 1 2 3 4 5 ;;
 "pr view 1 "*) ;;
 "pr view 9 --json state "*) echo MERGED ;;
@@ -144,7 +184,8 @@ case "$*" in
 	{"id": 54, "head_branch": "ahead/6", "status": "completed", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
 	{"id": 55, "head_branch": "someone/ahead/7", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
 	{"id": 56, "head_branch": "ahead/8", "status": "in_progress", "head_sha": "unknown", "head_commit": {"tree_id": "other"}},
-	{"id": 57, "head_branch": "ahead/3", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "tree"}}]}' ;;
+	{"id": 57, "head_branch": "ahead/3", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "tree"}},
+	{"id": 58, "head_branch": "ahead/7", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "group"}}]}' ;;
 *commits/moved*parents\[0\]*) echo old ;;
 *commits/current*parents\[0\]*) echo end ;;
 *commits/*) exit 1 ;;

@@ -94,11 +94,12 @@ jobs:
 
       # A pass counts for a day, because the runner image, the date and the
       # network change without a change to the files. A run that passed only
-      # when some jobs were repeated does not count.
+      # when some jobs were repeated does not count. A run under way has a head
+      # start on the lanes, so the group waits for it until a job in it fails.
       - id: ahead
         if: github.event_name == 'merge_group'
         continue-on-error: true
-        timeout-minutes: 1
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.merge_group.head_commit.tree_id }}
@@ -106,9 +107,24 @@ jobs:
             "fuzz-checks", "go-dependency-review", "race-root-parts", "race-module-shards", "tests-parts", "hub-integration", "fuzz-parts"]'
         run: |
           set -euo pipefail
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
-            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[] | select((.head_branch | startswith("ahead/"))
-              and .head_commit.tree_id == $tree and .run_attempt == 1 and (.created_at | fromdate) > now - 86400).html_url) // ""')"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100"
+          same='(.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree and .run_attempt == 1
+            and (.created_at | fromdate) > now - 86400'
+          tries=3 # an error or an empty answer is not a "none"
+          while [ "$tries" -gt 0 ]; do
+            under_way="$(gh api "$runs" | jq -r --arg tree "${TREE:?}" \
+              "first(.workflow_runs[] | select(.status != \"completed\" and $same).id) // \"none\"")" || under_way=""
+            if [ -z "$under_way" ]; then
+              tries=$((tries - 1))
+            elif [ "$under_way" = none ] || gh api "repos/$GITHUB_REPOSITORY/actions/runs/$under_way/jobs?per_page=100" |
+              jq -e 'any(.jobs[]; .conclusion == "failure")' >/dev/null; then
+              break
+            fi
+            sleep 10
+          done
+          # The list of successes reaches further back, but may lag behind.
+          run="$({ gh api "$runs"; gh api "$runs&status=success"; } |
+            jq -rs --arg tree "$TREE" "first(.[].workflow_runs[] | select(.conclusion == \"success\" and $same).html_url) // \"\"")"
           echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
           [ -n "$run" ] || exit 0
           echo "skip=$LANES" >> "$GITHUB_OUTPUT"
