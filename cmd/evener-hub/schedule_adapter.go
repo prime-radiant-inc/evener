@@ -159,6 +159,10 @@ func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.Laun
 		params.LaunchOverrides = &appwire.LaunchConfigLayer{Sandbox: sandbox}
 	}
 	resp, err := hubThreadStart(ctx, a.cfg, a.sources, params)
+	if _, uncertain := errors.AsType[hubcore.UncertainCreationError](err); uncertain {
+		// Asking again until the slot's grace ends would change nothing.
+		return schedule.LaunchResult{}, fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
+	}
 	if err != nil {
 		return schedule.LaunchResult{}, classifyScheduleTurnError(err)
 	}

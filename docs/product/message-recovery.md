@@ -205,6 +205,9 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   a [refusal that speaks only for its own press](friction.md#c02-uncertain-session-creation)
   keeps the id. An id is not given up because the hub or the list of hosts has not
   yet said whether it is supported.
+- A hub that restarted in the middle of a start answers the repeated request with
+  the one session it is about; see
+  [below](#a-start-that-a-hub-restart-cut-off).
 - A session that was made removes the record and its attachments, also when the
   answer comes after the person left the form. The answer then opens nothing.
   Emptying the form removes them too. What the person typed while Start was
@@ -235,6 +238,36 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   read is repeated.
 - Signing the browser out keeps the record, as it keeps composer drafts. Records
   belong to the page's origin, so a hub at another address does not see them.
+
+### A start that a hub restart cut off
+
+The hub picks the ID of a new session and records it before it launches the
+session program, which takes that ID (`serve --session-id`). The same request
+asked again, from any client or a scheduled job, therefore settles by looking for
+that session:
+
+- A program serves the session, or the session is saved: the answer is that
+  session, and its first message is delivered once.
+- Nothing is saved under the ID: no session was started, and the request starts it
+  now under the same ID. Files that a program left before it saved the session do
+  not count as one.
+- The earlier program is still coming up: it holds the session's lock, so a second
+  program ends by itself. The hub waits for the first one and answers with its
+  session.
+- A program that ended without saving the session is a refused start with the
+  program's own error. The person's text stays, and Start starts anew. A scheduled
+  job ends its slot as `failed` with that error.
+- What cannot be read now, for example after a disk error, stays unconfirmed, and
+  the next try looks again.
+
+Two launches name no session. A program from an earlier version does not know the
+option, and the hub starts it all the same. An external harness can hold a
+conversation of its own before Evener has saved the session, so a missing session
+would not show that nothing was started. When such a launch ends with an error after
+the program ran, or the hub ends during it, nothing can show whether the session was
+started. The answer then asks the person to look for it in the session list and to
+start it again if it is not there. The hub does not start a second one by itself. A
+launch that is still under way is always waited for.
 
 ## Editing a message in the daemon's queue
 

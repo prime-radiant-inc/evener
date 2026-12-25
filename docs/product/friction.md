@@ -83,9 +83,14 @@ and should not be presented as reproduced production incidents.
 (`<HubStateRoot>/creations/state.json`) coalesces concurrent requests, persists
 `spawning`/`spawned`/`completed`/`uncertain` records plus one
 `initialTurnMutationId` so Turn 1 executes at most once, replays completed
-results, finishes `spawned` partial errors without re-spawning, rolls back
-`preExecSpawnError` refusals as `notAccepted`, and marks post-exec spawn
-failures or pre-spawn crashes `uncertain` (`retryDisposition: "blocked"`).
+results, finishes `spawned` partial errors without re-spawning, and rolls back
+refusals as `notAccepted`: a program that did not launch, or that ended without
+saving a session. The hub records the session's id before the launch, so after a
+restart the same request
+[finds that session or starts it](message-recovery.md#a-start-that-a-hub-restart-cut-off).
+Only a launch that names no session, of an older program or an external harness,
+ends as `uncertain` (`retryDisposition: "blocked"`) when it fails after the program
+ran or the hub ends during it.
 Browser (`pendingStart` in the [saved form](message-recovery.md#the-new-session-form)) and the iPhone app (saved with its launch
 draft) reuse the key across transport drops and transient errors
 while the draft stays unchanged, clear or refresh it on edits or host switches,

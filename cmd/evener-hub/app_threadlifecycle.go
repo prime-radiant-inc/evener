@@ -125,8 +125,8 @@ func creationAcquireError(id string, err error) error {
 	return causedWireError{wire: appserver.WireError(err).NotAccepted(id), cause: err}
 }
 
-func acquireCreation(ctx context.Context, cfg hubcore.WebConfig, id, payloadHash string, params appwire.ThreadStartParams, initialTurnMutationID string) (hubcore.CreationAcquireResult, error) {
-	acq, err := cfg.CreationStore.Acquire(ctx, id, payloadHash, len(params.Input) > 0, initialTurnMutationID)
+func acquireCreation(ctx context.Context, cfg hubcore.WebConfig, id, payloadHash string, params appwire.ThreadStartParams, initialTurnMutationID, sessionID string) (hubcore.CreationAcquireResult, error) {
+	acq, err := cfg.CreationStore.Acquire(ctx, id, payloadHash, len(params.Input) > 0, initialTurnMutationID, sessionID)
 	if err != nil {
 		return hubcore.CreationAcquireResult{}, creationAcquireError(id, err)
 	}
@@ -145,7 +145,9 @@ func commitKeyedCompleted(store *hubcore.CreationStore, id string, resp appwire.
 func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadStartParams) (response appwire.ThreadStartResponse, startErr error) {
 	id := params.ClientMutationID
 	var plan localSpawnPlan
-	var initialTurnMutationID string
+	// sessionID is the ID this launch gives its session, empty when the session
+	// program picks its own.
+	var initialTurnMutationID, sessionID string
 	var acq hubcore.CreationAcquireResult
 	if id != "" {
 		if !cfg.CreationIdempotencyAvailable() {
@@ -169,7 +171,14 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 					return startRefused(appwire.InternalError("create initial turn mutation id: "+err.Error()), id)
 				}
 			}
-			if acq, err = acquireCreation(ctx, cfg, id, payloadHash, params, initialTurnMutationID); err != nil {
+			// An ACP harness opens its own conversation before the session is
+			// saved, so an absent session would not show that nothing started.
+			if plan.acpHarness == "" {
+				if sessionID, err = identifier.NewSessionID(); err != nil {
+					return startRefused(appwire.InternalError("create session id: "+err.Error()), id)
+				}
+			}
+			if acq, err = acquireCreation(ctx, cfg, id, payloadHash, params, initialTurnMutationID, sessionID); err != nil {
 				return appwire.ThreadStartResponse{}, err
 			}
 		}
@@ -221,7 +230,38 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		}
 		return commitKeyedCompleted(cfg.CreationStore, id, resp)
 	}
-	entry, err := cfg.Spawner.Spawn(ctx, spawnRequestForPlan(cfg, params, plan))
+	// settleFromSession answers from the session the record names. It reports
+	// false when that session was never started.
+	settleFromSession := func() (appwire.ThreadStartResponse, bool, error) {
+		resp, started, err := answerStartedSession(ctx, cfg, sources, params, *acq.Record)
+		if started {
+			createdRef, attachPartial = acq.Record.CreatedRef, true
+		}
+		if err != nil || !started {
+			return appwire.ThreadStartResponse{}, err != nil, err
+		}
+		resp, err = commitKeyedCompleted(cfg.CreationStore, id, resp)
+		return resp, true, err
+	}
+	if id != "" && acq.Record.CreatedSessionID != sessionID {
+		// The record is of an earlier launch, which may have started its session.
+		if resp, settled, err := settleFromSession(); settled {
+			return resp, err
+		}
+		var err error
+		if plan, err = prepareLocalSpawn(ctx, cfg, params); err != nil {
+			_ = cfg.CreationStore.RollbackSpawning(id)
+			return startRefused(err, id)
+		}
+		sessionID, initialTurnMutationID = acq.Record.CreatedSessionID, acq.Record.InitialTurnMutationID
+	}
+	spawn := spawnRequestForPlan(cfg, params, plan)
+	spawn.SessionID = sessionID
+	spawn.ForgetSessionID = func() error {
+		sessionID = ""
+		return cfg.CreationStore.ForgetSessionName(id)
+	}
+	entry, err := cfg.Spawner.Spawn(ctx, spawn)
 	if err != nil {
 		// A refusal that names an absent program keeps that fact as data.
 		wire := appwire.HubLaunchError(err.Error())
@@ -232,7 +272,18 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		if id == "" {
 			return appwire.ThreadStartResponse{}, withWireDiagnostic(wire, diagnostic, hasDiagnostic)
 		}
-		if spawnRefusedBeforeCreation(err, plan.acpHarness) {
+		refused := spawnRefusedBeforeCreation(err, plan.acpHarness)
+		if !refused && sessionID != "" {
+			if launchRefusalIsOwnership(err) && !awaitSessionRegistration(ctx, cfg, *acq.Record) {
+				return appwire.ThreadStartResponse{}, creationOutcomeUnknown(err, id)
+			}
+			if resp, settled, err := settleFromSession(); settled {
+				return resp, err
+			}
+			// The program has ended and saved nothing.
+			refused = true
+		}
+		if refused {
 			_ = cfg.CreationStore.RollbackSpawning(id)
 			return appwire.ThreadStartResponse{}, causedWireError{wire: withWireDiagnostic(wire.NotAccepted(id), diagnostic, hasDiagnostic), cause: err}
 		}
@@ -287,6 +338,65 @@ func keyedThreadStartPartialError(err error, clientMutationID, ref, instanceID s
 	return causedWireError{wire: wire, cause: err}
 }
 
+// answerStartedSession answers for a keyed start from the session its record
+// names, and reports false when that session was never started. A session whose
+// program died before it saved anything a resume can read was never started.
+func answerStartedSession(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadStartParams, rec hubcore.CreationRecord) (response appwire.ThreadStartResponse, started bool, err error) {
+	id := params.ClientMutationID
+	if err := deletionFenceError(cfg, rec.CreatedRef, rec.CreatedSessionID, id); err != nil {
+		return appwire.ThreadStartResponse{}, true, err
+	}
+	if !sessionRegistered(cfg, rec) {
+		_, saved, err := savedSession(ctx, cfg, rec.CreatedSessionID)
+		if err != nil {
+			return appwire.ThreadStartResponse{}, false, creationOutcomeUnknown(err, id)
+		}
+		if !saved {
+			return appwire.ThreadStartResponse{}, false, nil
+		}
+	}
+	// From here on only this session answers the request, even once its files
+	// are gone. A record that cannot be written still names it.
+	_, _ = cfg.CreationStore.CommitSpawned(id, rec.CreatedRef, rec.CreatedSessionID, "")
+	response, err = finishSpawnedLocalCreation(ctx, cfg, sources, params, rec)
+	if launchRefusalIsOwnership(err) {
+		// The session's program saved it and has yet to register.
+		if !awaitSessionRegistration(ctx, cfg, rec) {
+			return appwire.ThreadStartResponse{}, true, creationOutcomeUnknown(err, id)
+		}
+		response, err = finishSpawnedLocalCreation(ctx, cfg, sources, params, rec)
+	}
+	return response, true, err
+}
+
+// sessionRegistered reports whether a program registered itself for the session
+// rec names.
+func sessionRegistered(cfg hubcore.WebConfig, rec hubcore.CreationRecord) bool {
+	entries, err := rendezvous.List(cfg.RunDir)
+	return err == nil && slices.ContainsFunc(entries, func(e rendezvous.Entry) bool { return entryServesCreation(e, rec) })
+}
+
+func entryServesCreation(e rendezvous.Entry, rec hubcore.CreationRecord) bool {
+	return e.SessionID == rec.CreatedSessionID || e.ThreadID == rec.CreatedSessionID || localSpawnWorkspaceRef(e) == rec.CreatedRef
+}
+
+// awaitSessionRegistration waits, as long as a launch may take, for the program
+// that holds the session rec names to register itself.
+func awaitSessionRegistration(ctx context.Context, cfg hubcore.WebConfig, rec hubcore.CreationRecord) bool {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(cfg.SpawnTimeout, 30*time.Second))
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for !sessionRegistered(cfg, rec) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+	}
+	return true
+}
+
 func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadStartParams, rec hubcore.CreationRecord) (appwire.ThreadStartResponse, error) {
 	if err := deletionFenceError(cfg, rec.CreatedRef, rec.CreatedSessionID, params.ClientMutationID); err != nil {
 		return appwire.ThreadStartResponse{}, err
@@ -316,7 +426,7 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 				if e.Protocol != appwire.ProtocolVersion || e.Endpoint == "" {
 					continue
 				}
-				if e.SessionID != rec.CreatedSessionID && e.ThreadID != rec.CreatedSessionID && localSpawnWorkspaceRef(e) != rec.CreatedRef {
+				if !entryServesCreation(e, rec) {
 					continue
 				}
 				read := func(ctx context.Context) (appwire.ThreadReadResponse, error) {
@@ -1913,10 +2023,22 @@ func forkRefused(err error, clientMutationID string) error {
 	return causedWireError{wire: appserver.WireError(err).NotAccepted(clientMutationID), cause: err}
 }
 
-// forkOutcomeUnknown reports a keyed fork whose session may exist but could not
-// be read. The record that names it stays, so the same request asked again
-// settles it.
-func forkOutcomeUnknown(err error, clientMutationID string) error {
+// savedSession finds the saved session named sessionID. An error means that
+// this cannot be told now.
+func savedSession(ctx context.Context, cfg hubcore.WebConfig, sessionID string) (hubcore.PastEntry, bool, error) {
+	entry, ok, err := persistedEntry(ctx, cfg, sessionID)
+	// With a state directory a miss comes from reading every project. The index
+	// alone also misses metadata that exists but could not be read.
+	if err == nil && !ok && cfg.StateDir == "" && cfg.Past != nil && !cfg.Past.ConfirmAbsent(sessionID) {
+		err = errors.New("cannot verify whether the session exists")
+	}
+	return entry, ok, err
+}
+
+// creationOutcomeUnknown reports a keyed start or fork whose session may exist
+// but could not be read. The record that names it stays, so the same request
+// asked again settles it.
+func creationOutcomeUnknown(err error, clientMutationID string) error {
 	return causedWireError{wire: appwire.WireError{
 		Code:    appwire.CodeInternalError,
 		Message: err.Error(),
@@ -2007,28 +2129,23 @@ func (f forkRequest) finished(ctx context.Context, childID string) (appwire.Thre
 	if err := deletionFenceError(f.cfg, localAppRef(childID), childID, id); err != nil {
 		return appwire.ThreadForkResponse{}, false, err
 	}
-	entry, ok, err := persistedEntry(ctx, f.cfg, childID)
+	entry, ok, err := savedSession(ctx, f.cfg, childID)
 	if err != nil {
-		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
+		return appwire.ThreadForkResponse{}, false, creationOutcomeUnknown(err, id)
 	}
 	if !ok {
-		// With a state directory the miss comes from reading every project. The
-		// index alone also misses metadata that exists but could not be read.
-		if f.cfg.StateDir == "" && f.cfg.Past != nil && !f.cfg.Past.ConfirmAbsent(childID) {
-			return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(errors.New("cannot verify whether the fork exists"), id)
-		}
 		return appwire.ThreadForkResponse{}, false, nil
 	}
 	stateDir, err := forkStateDir(f.cfg, entry)
 	if err != nil {
-		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
+		return appwire.ThreadForkResponse{}, false, creationOutcomeUnknown(err, id)
 	}
 	meta, err := schema.LoadSessionMeta(stateDir, childID)
 	if errors.Is(err, os.ErrNotExist) {
 		return appwire.ThreadForkResponse{}, false, nil
 	}
 	if err != nil {
-		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
+		return appwire.ThreadForkResponse{}, false, creationOutcomeUnknown(err, id)
 	}
 	originalInput := ""
 	if f.params.DeferInput {

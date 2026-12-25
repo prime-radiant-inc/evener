@@ -1522,6 +1522,30 @@ func TestOnChangeFiresForStateTransitions(t *testing.T) {
 	}
 }
 
+func TestRepeatedAttemptWithTheSameOutcomeAnnouncesNoChange(t *testing.T) {
+	def := testDef("job")
+	def.Session = SessionFresh
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) { return LaunchResult{}, errors.New("no answer") }
+	mustTick(t, h)
+	before := h.state(t)
+	if before.Pending == nil || before.Pending.Error == "" {
+		t.Fatalf("state = %+v, want a pending attempt that says why", before)
+	}
+	announced := 0
+	h.loop.SetOnChange(func() { announced++ })
+	for i := range 3 {
+		h.ad.setNow(baseNow.Add(time.Duration(i+1) * 5 * time.Second))
+		mustTick(t, h)
+	}
+	if announced != 0 {
+		t.Fatalf("changes announced = %d, want none", announced)
+	}
+	if after := h.state(t); after.Pending == nil || *after.Pending != *before.Pending || len(h.ad.creates) != 4 {
+		t.Fatalf("state = %+v after %d attempts, want %+v after 4", after.Pending, len(h.ad.creates), before.Pending)
+	}
+}
+
 func TestStartTicksImmediately(t *testing.T) {
 	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
 	dispatched := make(chan struct{}, 1)
