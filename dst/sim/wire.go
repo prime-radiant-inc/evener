@@ -698,6 +698,10 @@ func (r *Runner) checkWire() {
 			continue
 		}
 		what := fmt.Sprintf("the hub refused %s of %s for good: %s (%s)", x.Method, x.Client, x.Message, x.Info)
+		if x.Info == "conflict" && r.versions.tooOld(r.about(x), at) {
+			w.known("refused, as its daemon has an older protocol", what)
+			continue
+		}
 		// A session that did not come up in time, or whose daemon died at once,
 		// leaves the text in the form.
 		if x.Method == "thread/start" && (x.Info == "actionUnavailable" || x.Info == "sessionUnavailable" || x.Info == "hubLaunch") && !r.calm(at, time.Minute, 0) {

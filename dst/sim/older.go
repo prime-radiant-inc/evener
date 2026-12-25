@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/dst/kernel"
@@ -694,4 +695,25 @@ func (h *half) answer(m map[string]any, to asked) (changed bool) {
 		}
 	}
 	return changed
+}
+
+// tooOld reports whether the daemon of a conversation had an older protocol
+// than its hub at a moment. The hub then refuses the conversation's messages
+// and names the way out: that daemon has to be stopped.
+func (v *versions) tooOld(session string, at time.Duration) bool {
+	if v == nil {
+		return false
+	}
+	w := v.r.W
+	return slices.ContainsFunc(v.r.chats(), func(c *Chat) bool {
+		return c.ID == session && slices.ContainsFunc(c.daemons, func(p *kernel.Proc) bool {
+			h := v.hubAt("hub")
+			if w.remote(p) {
+				h = v.hubAt(farHost)
+			}
+			// The hub looks again some seconds after a daemon is gone.
+			gone := p.Exited && p.Fell.Sub(w.Start) < at-10*time.Second
+			return !gone && slices.Contains(v.running[p], protocol) && h != nil && !slices.Contains(v.running[h], protocol)
+		})
+	})
 }

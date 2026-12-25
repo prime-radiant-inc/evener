@@ -293,6 +293,9 @@ func (r *Runner) causeOf(c *Client, g *gaze, what, says string) {
 	}) {
 		return
 	}
+	if _, id, _ := strings.Cut(g.ref, ":"); r.versions.tooOld(id, r.W.Now()) { // it says that the daemon must be stopped
+		return
+	}
 	r.W.fault("error", fmt.Sprintf("%s says about %s, though nothing failed: %s", c.ID, what, says))
 }
 
