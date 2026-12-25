@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -317,7 +318,10 @@ func TestWatchSettlementRetryThatWaitsBlocksNoOther(t *testing.T) {
 			refused, taken, open := watchSendOwedTo(fixture, "refused", 0), watchSendOwedTo(other, "taken", 1), watchSendOwedTo(other, "open", 2)
 			for _, state := range []jobstore.WatchSendState{refused, taken} {
 				cfg := oweWatchSend(t, root, state)
-				root.jobManager.rememberStableWatchSettlementRetry(cfg, state)
+				jm := root.jobManager
+				jm.mu.Lock()
+				jm.rememberStableWatchSettlementRetryLocked(pendingWatchSendDelivery{cfg: cfg, state: state, unarmed: true})
+				jm.mu.Unlock()
 			}
 			oweWatchSend(t, root, open)
 			if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
@@ -549,5 +553,80 @@ func TestWatchSendDoesNotWakeAStoppedRoot(t *testing.T) {
 	}
 	if got := rootPendingAttention(root); len(got) != 0 {
 		t.Fatalf("news still unread after the user's turn = %v", got)
+	}
+}
+
+// Once a receiver has taken a frame, the source owes its journal the record and
+// the receiver nothing: the record needs no receiver and blocks no stop.
+func TestWatchSendThatWasTakenOwesOnlyItsRecord(t *testing.T) {
+	for _, name := range []string{"closed", "stopped", "stopped before the arm"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newStableWatchRuntimeBase(t, nil)
+			c, jm := fixture.controller, fixture.sourceJM
+			const receiverID = "dlg_receiver"
+			seedDelegateControllerIdle(t, c, receiverID, "")
+			state := watchSendOwedBySource(fixture, receiverID, "taken", 1)
+			receiverTranscript := transcriptPath(c.stateDir, state.ReceiverSessionID)
+			writer, err := transcript.NewWriter(receiverTranscript, transcript.Header{SessionID: state.ReceiverSessionID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cfg := oweWatchSend(t, fixture.source, state)
+			failure := errors.New("write failed")
+			appendEvent := jm.appendEvent
+			if name == "stopped before the arm" {
+				jm.stableWatchArmFailure = func(string) error { return failure }
+			} else {
+				jm.appendEvent = func(event jobstore.Event) error {
+					if exactWatchSendEvent(event, jobstore.EventWatchSendDelivered, state) {
+						return failure
+					}
+					return appendEvent(event)
+				}
+			}
+			if _, err := jm.deliverPendingWatchSend(cfg, state, true); !errors.Is(err, failure) {
+				t.Fatalf("the delivery ended with %v, want the failed write", err)
+			}
+			jm.appendEvent, jm.stableWatchArmFailure = appendEvent, nil
+
+			if name == "closed" {
+				appendControllerEvents(t, c, delegatestore.Event{
+					Kind:              delegatestore.EventDelegateAttentionResolved,
+					DelegateID:        receiverID,
+					AttentionResolved: &delegatestore.AttentionResolved{AttentionID: stableWatchAttentionID(state)},
+				}, delegatestore.Event{
+					Kind:               delegatestore.EventDelegateResumabilityClosed,
+					DelegateID:         receiverID,
+					ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test"},
+				})
+				drainSourceWatchSends(t, fixture)
+				requireOwedWatchSends(t, fixture.source)
+				if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(state)); got != 0 {
+					t.Fatalf("the root has news that its receiver had read, %d times", got)
+				}
+				return
+			}
+			if _, _, _, err := c.StopSubtree(rootDelegateActor(fixture.root.ID()), receiverID); err != nil {
+				t.Fatal(err)
+			}
+			drainSourceWatchSends(t, fixture)
+			c.mu.Lock()
+			held, stop := len(c.stop.watchDeliveries), c.stop
+			c.mu.Unlock()
+			if held != 0 {
+				t.Fatalf("the stop waits for %d receipts of a send that waits for the stop", held)
+			}
+			if err := c.drainStop(tripwireCtx(t), stop, fixture.root); err != nil {
+				t.Fatal(err)
+			}
+			drainSourceWatchSends(t, fixture)
+			requireOwedWatchSends(t, fixture.source)
+			if got := countAttentionEntries(t, receiverTranscript, stableWatchAttentionID(state)); got != 1 {
+				t.Fatalf("the receiver has the news %d times, want once", got)
+			}
+		})
 	}
 }

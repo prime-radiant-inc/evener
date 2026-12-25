@@ -335,13 +335,14 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 	return nil
 }
 
-// releaseWaitingWatchReceipt lets go of the receipt of a send that waits on the
-// disk for its receiver: it would keep a stop and the process from ending until
-// then. A send the receiver has already taken keeps it for the settlement.
-func (jm *jobManager) releaseWaitingWatchReceipt(deliveryID string) {
-	if !jm.hasUnsettledWatchSend(deliveryID) {
-		jm.releaseStableWatchReceipt(deliveryID)
-	}
+// watchSendTaken reports whether the receiver holds the frame of the send with
+// its attention armed. Only the acknowledgement is owed then, which asks nothing
+// of the receiver: it may have read the frame and closed since.
+func (jm *jobManager) watchSendTaken(deliveryID string) bool {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	unsettled, noted := jm.unsettledWatchSends[deliveryID]
+	return noted && !unsettled.unarmed
 }
 
 // dropUndeliverableWatchSend ends a send whose receiver never takes news again.
@@ -361,6 +362,12 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	controller := jm.delegateController
 	if controller == nil {
 		return false, errors.New("stable watch controller is unavailable")
+	}
+	if jm.watchSendTaken(state.DeliveryID) {
+		if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	receipt := jm.stableWatchReceipt(state.DeliveryID)
 	acquiredReceipt := false
@@ -417,7 +424,9 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	}
 	if err != nil {
 		if watchSendMustWait(err) {
-			jm.releaseWaitingWatchReceipt(state.DeliveryID)
+			// A stop and the end of the process wait for the receipt, and the
+			// send waits for them. The append under the same id can be repeated.
+			jm.releaseStableWatchReceipt(state.DeliveryID)
 		}
 		return false, err
 	}
@@ -1581,11 +1590,8 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 		return result, nil
 	}
 	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
-		if jm.watchReceiverAway(delivery.state.ReceiverDelegateID) {
-			jm.releaseWaitingWatchReceipt(delivery.state.DeliveryID)
-			continue
-		}
-		if jm.watchSendHeldByStop(&delivery.state) {
+		if jm.watchSendMustRest(&delivery.state) {
+			jm.releaseStableWatchReceipt(delivery.state.DeliveryID)
 			continue
 		}
 		target := delivery.state.Key.ResolvedSendTo
@@ -1719,15 +1725,19 @@ func (jm *jobManager) hasPendingWatchSends() bool {
 // is gone from the controller before the wake goes out, so neither misses it.
 func (jm *jobManager) hasDrivableWatchSends() bool {
 	return jm.hasPendingStableWatchSettlementRetry() || len(jm.pendingWatchSendDeliveries(func(state *jobstore.WatchSendState) bool {
-		return !jm.watchReceiverAway(state.ReceiverDelegateID) && !jm.watchSendHeldByStop(state)
+		return !jm.watchSendMustRest(state)
 	})) != 0
 }
 
-// watchSendHeldByStop reports whether a stop under way refuses the delivery of
-// state. A send that has its receipt goes out all the same: the stop waits for
-// it. The caller must not hold jm.mu.
-func (jm *jobManager) watchSendHeldByStop(state *jobstore.WatchSendState) bool {
-	return state.StableReceiver && jm.delegateController != nil && jm.stableWatchReceipt(state.DeliveryID) == nil &&
+// watchSendMustRest reports whether state cannot go out until something wakes
+// its source: its receiver is away, or a stop under way refuses it. A send with
+// a receipt goes out despite the stop, which waits for it, and one that is only
+// to be acknowledged needs neither. The caller must not hold jm.mu.
+func (jm *jobManager) watchSendMustRest(state *jobstore.WatchSendState) bool {
+	if !state.StableReceiver || jm.delegateController == nil || jm.watchSendTaken(state.DeliveryID) {
+		return false
+	}
+	return jm.watchReceiverAway(state.ReceiverDelegateID) || jm.stableWatchReceipt(state.DeliveryID) == nil &&
 		jm.delegateController.stopHoldsWatchSend(state.SourceDelegateID, state.ReceiverDelegateID)
 }
 
