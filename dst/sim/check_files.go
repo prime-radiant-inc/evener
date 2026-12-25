@@ -75,9 +75,14 @@ func (l *ledger) dropped(left []string) {
 	}
 }
 
+// unsynced is how long a daemon may leave the ordinary records of a transcript
+// to the page cache (transcript.Writer.SyncInterval).
+const unsynced = time.Second
+
 // startOver reads the files of a machine again after a power cut: it took back
-// records that nobody had synced.
+// records that nobody had synced, among them the newest that clients knew.
 func (l *ledger) startOver(m *kernel.Machine) {
+	maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return l.w.Now()-s.At < unsynced })
 	for path, b := range l.books {
 		if strings.HasPrefix(path, m.Root) {
 			b.size, b.lines = 0, nil
