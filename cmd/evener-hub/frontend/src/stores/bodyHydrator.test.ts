@@ -451,6 +451,32 @@ describe("BodyHydrator", () => {
     expect(hydrateThreadModel(live, hydrator).turns[0]?.items[1]?.text).toBe("new");
   });
 
+  test("a resident body keeps the status the display gives its row, until the body is newer", () => {
+    const call = (entry: number, status: string) =>
+      wireItem(entry, "", {
+        type: "commandExecution",
+        toolName: "shell",
+        callId: `call_${entry}`,
+        output: "OUT",
+        status,
+      });
+    const thread = wireThread("ref_1", {
+      status: { type: "notLoaded" },
+      turns: [
+        { id: "turn_1", itemsView: "full", items: [call(1, "inProgress"), call(2, "completed")], status: "inProgress" },
+      ],
+    });
+    const model = hydrateThread({ thread, snapshot: { incarnation: "inc_1", length: 3 } }, "ref_1", 1);
+    const { hydrator } = makeHydrator();
+    hydrator.remember([bodyOf(call(1, "inProgress")), bodyOf(call(2, "completed"))]);
+    const shown = () => hydrateThreadModel(model, hydrator).turns[0]?.items.map((item) => item.status);
+    expect(model.turns[0]?.items.map((item) => item.status)).toEqual(["interrupted", "completed"]);
+    expect(shown()).toEqual(["interrupted", "completed"]);
+
+    hydrator.remember([bodyOf({ ...call(1, "completed"), version: 9 })]);
+    expect(shown()).toEqual(["completed", "completed"]);
+  });
+
   test("streaming a reply reuses hydrated history and the settled items beside it", () => {
     const { hydrator } = makeHydrator();
     const prior = bodyOf(wireItem(1, ""));

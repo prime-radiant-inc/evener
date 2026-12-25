@@ -636,7 +636,9 @@ the transcript, Find and the command palette share. Its budget is 200 items
 and 16 MiB per session. It reads a body from the cache first and then from
 `thread/items/fetch`, coalesces requests, and keeps a resident body only while
 its version is current. It never writes into the thread model: callers layer
-resident bodies over outline items. Pins keep a body resident for a viewport,
+resident bodies over outline items. A body no newer than its row adds content
+and keeps the row's status, because the display can settle a row past its
+[recorded status](lifecycles.md#turn). Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
 leaves the outline row readable and retries on the next demand. Fetched bodies
