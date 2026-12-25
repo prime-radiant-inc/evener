@@ -439,7 +439,9 @@ A message leaves the phone only after a read of its session on the current
 connection. A read that finds the session replaced by another client's Clear
 counts like any other, so the next message goes to the replacement. A message
 written before the Clear names the replaced session; the daemon refuses it, and
-its row offers the text back. When the phone's storage fails while such a read is
+its row offers the text back. The device that pressed Clear shows the Clear's own
+answer at once and then reads the replacement, which brings its title and lets
+messages leave. When the phone's storage fails while such a read is
 being taken in, the client reads the session again by itself, at growing
 intervals, until messages can leave.
 
