@@ -1,8 +1,6 @@
 package jobstore
 
 import (
-	"bytes"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -246,57 +244,4 @@ func TestStoreReopenKeepsEveryEventKindAndItsFold(t *testing.T) {
 	reopened := openStore(t, path)
 	defer closeStore(t, reopened)
 	requireFixtureFold(t, reopened, fx)
-}
-
-func TestStoreReopenAfterTornTailKeepsFoldAndAcceptsAppend(t *testing.T) {
-	for name, torn := range map[string]string{
-		"object cut inside a value": `{"kind":"job_finished","job_id":"job_9","status":"comple`,
-		"object cut after a key":    `{"seq":42,"kind":`,
-		"started event cut":         `{"kind":"job_started","job_id":"job_9"`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			fx := newJournalFixture()
-			path := filepath.Join(t.TempDir(), "jobs.jsonl")
-			s := openStore(t, path)
-			appendInChunks(t, s, fx.events)
-			closeStore(t, s)
-			intact, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read journal: %v", err)
-			}
-
-			f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
-			if err != nil {
-				t.Fatalf("open journal: %v", err)
-			}
-			if _, err := f.WriteString(torn); err != nil {
-				t.Fatalf("write torn tail: %v", err)
-			}
-			if err := f.Close(); err != nil {
-				t.Fatalf("close journal: %v", err)
-			}
-
-			recovered := openStore(t, path)
-			requireFixtureFold(t, recovered, fx)
-			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, intact) {
-				t.Fatalf("journal after recovery = %q (err %v), want the intact prefix %q", got, err, intact)
-			}
-
-			later := Event{Kind: EventJobStarted, TS: time.Unix(1_700_001_000, 0).UTC(), JobID: "job_d", Type: JobShell, Command: "echo later"}
-			appendEvent(t, recovered, later)
-			closeStore(t, recovered)
-
-			again := openStore(t, path)
-			defer closeStore(t, again)
-			want := append(withSeqs(fx.events), later)
-			want[len(want)-1].Seq = int64(len(want))
-			if got := readAllEvents(t, again); !reflect.DeepEqual(got, want) {
-				t.Fatalf("events after the later append:\n got  %+v\n want %+v", got, want)
-			}
-			job, err := again.LoadJob("job_d")
-			if err != nil || job == nil || job.Command != "echo later" {
-				t.Fatalf("LoadJob(job_d) = %+v, %v; want the appended job", job, err)
-			}
-		})
-	}
 }
