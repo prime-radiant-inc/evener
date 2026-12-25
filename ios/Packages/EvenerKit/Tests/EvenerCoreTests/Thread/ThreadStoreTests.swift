@@ -690,27 +690,77 @@ struct ThreadStoreTests {
 
     // MARK: Failures
 
-    @Test func aHistoryFailedReadMarksHistoryFailedOnceAndDoesNotLoop() async throws {
+    /// Opens a conversation, then has the hub refuse its history on the next
+    /// read. Returns once the retry of that read is waiting on the clock.
+    private func openedThenHistoryFailed() async throws -> ThreadStoreHandle {
         let handle = await opened()
-        let error = try hubError(.transcriptHistoryFailed)
-        wire.fail(historyRead, with: error)
+        wire.fail(historyRead, with: try hubError(.transcriptHistoryFailed))
         stores.receive(.notification(K.resync()))
         await settled(handle.store, reads: 2)
-        #expect(handle.store.model?.history?.failed?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
-        #expect(handle.store.readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
-        // No read can settle a message now, so none is taken before one.
-        #expect(handle.store.provisionalTarget == nil)
-        clock.advance(by: .seconds(120))
-        #expect(!handle.store.isReading)
-        #expect(reads.count == 2)
-        // The shown transcript stays; a later event reads again and recovers.
-        #expect(handle.store.model?.turns.map(\.id) == ["t1"])
+        try #require(handle.store.owesRead)
+        await clock.waitForSleeper()
+        return handle
+    }
+
+    @Test func aHistoryFailedReadKeepsTheTranscriptAndRetriesWithBackoffUntilItReads() async throws {
+        let handle = try await openedThenHistoryFailed()
+        var count = 2
+        for wait in [1, 2, 4, 8, 16, 30, 30, 30, 30] {
+            #expect(handle.store.model?.history?.failed?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
+            #expect(handle.store.readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
+            #expect(handle.store.model?.turns.map(\.id) == ["t1"])
+            // No read has said what the session can take, so no message is taken.
+            #expect(handle.store.provisionalTarget == nil)
+            await clock.waitForSleeper()
+            clock.advance(by: .seconds(wait) - .milliseconds(1))
+            #expect(reads.count == count)
+            clock.advance(by: .milliseconds(1))
+            count += 1
+            await settled(handle.store, reads: count)
+        }
         serve([K.turn("t1", 2, [K.item("t1", 0), K.item("t1", 1)])])
-        stores.receive(.notification(K.resync()))
-        await settled(handle.store, reads: 3)
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(30))
+        await settled(handle.store, reads: count + 1)
+        #expect(handle.store.model?.turns.first?.items.count == 2)
         #expect(handle.store.model?.history?.failed == nil)
         #expect(handle.store.readFailure == nil)
         #expect(handle.store.provisionalTarget != nil)
+        // A conversation that reads is not polled.
+        #expect(clock.sleeperCount == 0)
+        handle.release()
+    }
+
+    @Test func anEventThatReadsAFailedHistoryEndsItsRetry() async throws {
+        let handle = try await openedThenHistoryFailed()
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.readFailure == nil)
+        #expect(clock.sleeperCount == 0)
+        handle.release()
+    }
+
+    @Test func leavingAConversationEndsTheRetryOfItsFailedHistory() async throws {
+        let handle = try await openedThenHistoryFailed()
+        handle.release()
+        #expect(clock.sleeperCount == 0)
+        #expect(!handle.store.owesRead)
+        #expect(reads.count == 2)
+    }
+
+    @Test func aFailedHistoryWaitsForTheConnectionWhileThereIsNone() async throws {
+        let handle = try await openedThenHistoryFailed()
+        wire.isConnectionReady = false
+        clock.advance(by: .seconds(1))
+        await eventually { !handle.store.owesRead }
+        #expect(clock.sleeperCount == 0)
+        #expect(reads.count == 2)
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        wire.isConnectionReady = true
+        stores.receive(.connected(generation: 2))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.readFailure == nil)
         handle.release()
     }
 
@@ -730,12 +780,19 @@ struct ThreadStoreTests {
         handle.release()
     }
 
-    @Test func aFirstReadThatFindsTheHistoryFailedTakesNoMessageBeforeARead() async throws {
+    @Test func aFirstReadThatFindsTheHistoryFailedTakesNoMessageAndIsRetried() async throws {
         wire.fail(historyRead, with: try hubError(.transcriptHistoryFailed))
         let handle = stores.open(K.ref)
         await eventually { handle.store.readFailure != nil && !handle.store.isReading }
         #expect(handle.store.model == nil)
         #expect(handle.store.provisionalTarget == nil)
+        try #require(handle.store.owesRead)
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(1))
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.model?.turns.map(\.id) == ["t1"])
+        #expect(handle.store.readFailure == nil)
         handle.release()
     }
 

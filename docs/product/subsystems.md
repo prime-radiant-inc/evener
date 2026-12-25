@@ -302,8 +302,11 @@ its Board row moved since the copy was saved; a live session that comes to rest 
 once more. Refresh reads wait while the open conversation reads and keep at
 most two in flight; a held session rereads after a reconnect as any open
 conversation does, which the hub serves alongside the conversation's read. A
-held session keeps its subscription while it stays live, and one whose history
-the hub refuses is read again only when its row moves. With outline support
+held session keeps its subscription while it stays live. An open or held session
+whose history cannot be read keeps what it shows and reads again with capped
+backoff, without an attempt limit, until a read lands; it stops when its last
+holder leaves and waits for the connection while there is none. A saved copy
+nobody holds is read again only when its row moves. With outline support
 each subscribing or refreshing read sends the held snapshot, so an unchanged
 conversation costs an empty answer. Reading, opening details and searching fetch
 omitted items by position and version. A conversation manifest preserves item
