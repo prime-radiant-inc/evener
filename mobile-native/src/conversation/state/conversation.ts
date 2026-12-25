@@ -853,6 +853,15 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		adoptPageBefore(conversation.capabilities?.pageBefore, false);
 	}
 
+	// The hub takes a read's active turn before its history. So a read can name
+	// a turn that its own history, or a frame that overtook the answer, shows
+	// as ended.
+	function withoutEndedActiveTurn(conversation: MobileConversation): MobileConversation {
+		const active = conversation.turns.find((turn) => turn.id === conversation.activeTurnId);
+		if (active === undefined || active.status === "inProgress") return conversation;
+		return { ...conversation, activeTurnId: undefined };
+	}
+
 	// The rows the timeline keeps: the newest RETAINED_ITEM_CAP while the
 	// reader follows the live end of a thread the hub pages from a before
 	// position, every row otherwise.
@@ -1571,7 +1580,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// Reject if a newer conversation generation was opened during the await.
 					if (gen !== conversationGen) return;
 					adoptRead(conv);
-					const { conversation: bounded, trimmed } = capAndTruncate(conv);
+					const { conversation: bounded, trimmed } = capAndTruncate(withoutEndedActiveTurn(conv));
 					set({
 						conversation: bounded,
 						...trimmedState(trimmed),
@@ -1655,7 +1664,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						replacement ?? (await service.readProjection(ref));
 					if (gen !== conversationGen) return;
 					adoptRead(conversation);
-					const { conversation: bounded, trimmed } = capAndTruncate(conversation);
+					const { conversation: bounded, trimmed } = capAndTruncate(withoutEndedActiveTurn(conversation));
 					set({
 						conversation: bounded,
 						...trimmedState(trimmed),
@@ -2070,6 +2079,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						for (const frame of laterFrames) merged = foldNotification(merged, frame);
 						mergedTurns = [...merged.turns];
 					}
+					merged = withoutEndedActiveTurn(merged);
 					// The wire-truth cursor is applyReadModel's own: it already keeps
 					// the held older cursor when the retained history overlaps this
 					// read's window, and takes the fresh read's own cursor otherwise

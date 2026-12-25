@@ -921,6 +921,23 @@ describe("ConversationStore", () => {
 			}
 		});
 
+		// The hub takes the active turn before the history, so its answer can name
+		// a turn whose end its own history already shows.
+		it("leaves no turn active that the read itself shows as ended", async () => {
+			const ended = makeThread({
+				turns: [makeTurn({ id: "t-live", status: "completed" })],
+				evener: evenerWith({ activeTurnId: "t-live" }),
+			});
+			const service = new FakeConversationService();
+			service.readProjectionResult = makeReadProjectionResult(ended, ALL_TRUE_CAPS, true);
+			const opened = createConversationStore();
+			await opened.getState().openProjected(service, "ref-1");
+			for (const store of [opened, await rereadRacing(() => {}, ended)]) {
+				expect(store.getState().conversation?.turns.map((turn) => turn.id)).toEqual(["t-live"]);
+				expect(store.getState().conversation?.activeTurnId).toBeUndefined();
+			}
+		});
+
 		// A reread belongs to the conversation it was for: closing that
 		// conversation and opening another must leave the next conversation's
 		// frames applied and the dead read's snapshot never committed.
