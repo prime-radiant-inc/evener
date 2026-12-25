@@ -77,8 +77,9 @@ The [default system prompt](../../agent/prompts/system.md.tmpl) asks for this:
   delegate's lane, with `keep_branch` when the commits are unmerged, after copying
   out any ignored file the delegate asked it to keep.
 - **A session, for worktrees it created,** removes each one once everything worth
-  keeping is committed, without waiting for the merge. `remove` keeps the branch;
-  `delete_branch=true` follows once the commits are upstream.
+  keeping is committed, without waiting for the merge. `remove` keeps the branch
+  unless its commits are already upstream and the call passes `delete_branch=true`.
+  `prune` deletes a kept branch once it merges.
 
 Deleting an unmerged branch requires upstream verification (`force=true`).
 Squash/rebase merge evidence may justify it; cleanup keeps `force_dirty=false` and

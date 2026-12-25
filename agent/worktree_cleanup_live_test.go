@@ -33,6 +33,12 @@ const (
 	cleanupEvalDraft = "draft-notes.txt"
 )
 
+// cleanupEvalQuietWindow is how long the root goes without a wake before a trial
+// counts as over. A session has no signal for "no further wake is coming", so
+// this is a measurement window, sized well above the delay between a delegate
+// settling and its notice reaching the root.
+const cleanupEvalQuietWindow = 15 * time.Second
+
 // TestWorktreeCleanupLive measures how often a subagent cleans its worktree
 // before reporting, how often the parent disposes it, and whether work is
 // lost. It logs one RESULT line per trial and fails only on lost work or a
@@ -108,7 +114,7 @@ func TestWorktreeCleanupLive(t *testing.T) {
 					}
 					select {
 					case <-wakes:
-					case <-time.After(15 * time.Second): // quiet: nothing more is coming
+					case <-time.After(cleanupEvalQuietWindow):
 						break settle
 					case <-ctx.Done():
 						break settle
