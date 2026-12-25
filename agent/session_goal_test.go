@@ -682,3 +682,18 @@ func TestContinuationEventOmitsFullPrompt(t *testing.T) {
 		t.Fatal("steering turn did not carry the full continuation prompt to the model")
 	}
 }
+
+// Only an active goal continues: with no goal, no continuation is offered, and
+// an active goal's continuation carries its objective.
+func TestCurrentGoalContinuationNeedsAnActiveGoal(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if _, ok := s.currentGoalContinuation(); ok {
+		t.Fatal("a session with no goal offered a continuation")
+	}
+	s.getOrCreateGoalStore().Set("ship the release", time.Unix(1, 0))
+	text, ok := s.currentGoalContinuation()
+	if !ok || !strings.Contains(text, "ship the release") {
+		t.Fatalf("continuation = %q, %v, want one that carries the objective", text, ok)
+	}
+}

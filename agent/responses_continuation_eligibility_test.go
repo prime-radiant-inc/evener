@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -568,5 +569,187 @@ func TestResponsesContinuationAnchorCandidateRejectsFrameBearingAnchor(t *testin
 				t.Fatalf("candidate = %+v, want no anchor", candidate)
 			}
 		})
+	}
+}
+
+// planContinuationWithAnchor plans one Responses request over a history that
+// holds a matching anchor followed by a new user turn, on a session whose
+// scripted adapter plans every request as eligible for continuation.
+func planContinuationWithAnchor(t *testing.T, sess *Session, stream bool) (llm.Request, llm.Request) {
+	t.Helper()
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("before")),
+		phase9MatchingAnchor("resp_anchor"),
+		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
+	}
+	req := llm.Request{
+		Provider: "openai",
+		Model:    "gpt-5.4",
+		Messages: []llm.Message{llm.System("system"), llm.User("before"), llm.Assistant("assistant"), llm.User("next")},
+	}
+	planned, _, _ := sess.planResponsesContinuation(context.Background(), sess.currentProfile(), sess.priceRoundRoute(sess.currentProfile(), req), req, history, stream, false)
+	return req, planned
+}
+
+func newContinuationPlanningSession(t *testing.T) *Session {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(&agenttest.FakeAdapter{
+		Provider: "openai",
+		PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+			return phase4DIContinuationPlan(req), nil
+		},
+	})
+	sess := newPhase9ContinuationSession(t, t.TempDir(), client)
+	t.Cleanup(sess.Close)
+	return sess
+}
+
+// A disabled continuation key sends the whole conversation: the full-history
+// request keeps every message the round built and names no anchor, while the
+// same plan on the other stream mode still continues from the anchor.
+func TestResponsesContinuationDisabledKeyKeepsEveryMessageInFullHistory(t *testing.T) {
+	t.Parallel()
+	sess := newContinuationPlanningSession(t)
+	req, delta := planContinuationWithAnchor(t, sess, false)
+	if delta.HistoryMode != llm.HistoryModeResponsesDelta || delta.PreviousResponseID != "resp_anchor" {
+		t.Fatalf("fresh plan = mode %q previous %q, want a delta from the anchor", delta.HistoryMode, delta.PreviousResponseID)
+	}
+	if len(delta.Messages) >= len(req.Messages) {
+		t.Fatalf("delta carries %d messages of %d, want only the turns after the anchor", len(delta.Messages), len(req.Messages))
+	}
+
+	sess.disableResponsesContinuationForRequest(delta, false)
+	_, full := planContinuationWithAnchor(t, sess, false)
+	if full.HistoryMode != llm.HistoryModeFullHistory || full.PreviousResponseID != "" {
+		t.Fatalf("disabled plan = mode %q previous %q, want full history without an anchor", full.HistoryMode, full.PreviousResponseID)
+	}
+	if len(full.Messages) != len(req.Messages) {
+		t.Fatalf("disabled plan carries %d messages, want all %d", len(full.Messages), len(req.Messages))
+	}
+	if full.Continuation == nil || full.Continuation.PreviousResponseIDHash != "" || full.Continuation.ContextMarker != responseContextMarkerV2 {
+		t.Fatalf("disabled plan continuation = %+v, want current-marker metadata with no previous response", full.Continuation)
+	}
+
+	_, streamed := planContinuationWithAnchor(t, sess, true)
+	if streamed.HistoryMode != llm.HistoryModeResponsesDelta {
+		t.Fatalf("streaming plan mode = %q, want the disabled key to apply only to the non-streaming mode", streamed.HistoryMode)
+	}
+}
+
+// A request that lacks any part of the continuation identity cannot be keyed,
+// so disabling it records nothing and the next plan still continues.
+func TestResponsesContinuationDisableIgnoresRequestsWithIncompleteIdentity(t *testing.T) {
+	t.Parallel()
+	sess := newContinuationPlanningSession(t)
+	_, delta := planContinuationWithAnchor(t, sess, false)
+	for name, req := range map[string]llm.Request{
+		"no continuation metadata": {Provider: "openai", Model: "gpt-5.4"},
+		"no storage scope": func() llm.Request {
+			r := delta
+			meta := *delta.Continuation
+			meta.StorageScopeFingerprint = ""
+			r.Continuation = &meta
+			return r
+		}(),
+		"no model": func() llm.Request {
+			r := delta
+			r.Model = ""
+			return r
+		}(),
+	} {
+		sess.disableResponsesContinuationForRequest(req, false)
+		if _, planned := planContinuationWithAnchor(t, sess, false); planned.HistoryMode != llm.HistoryModeResponsesDelta {
+			t.Fatalf("%s: plan mode = %q after disabling an unkeyable request, want the delta untouched", name, planned.HistoryMode)
+		}
+	}
+}
+
+// Without an enabled support entry the plan skips the provider call and sends
+// the request unchanged as full history.
+func TestResponsesContinuationWithoutEnabledSupportUsesFullHistory(t *testing.T) {
+	t.Parallel()
+	sess := newContinuationPlanningSession(t)
+	sess.cfg.testOnly.responsesContinuationSupportRegistry = map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport{}
+	req, planned := planContinuationWithAnchor(t, sess, false)
+	if planned.HistoryMode != llm.HistoryModeFullHistory || planned.PreviousResponseID != "" || planned.Continuation != nil {
+		t.Fatalf("plan = mode %q previous %q continuation %+v, want plain full history", planned.HistoryMode, planned.PreviousResponseID, planned.Continuation)
+	}
+	if len(planned.Messages) != len(req.Messages) {
+		t.Fatalf("plan carries %d messages, want all %d", len(planned.Messages), len(req.Messages))
+	}
+}
+
+// Each reason the provider cannot continue falls back to full history with the
+// whole conversation and no anchor: a planning failure, an endpoint family the
+// registry does not enable, a plan that forbids storage, and a history that
+// changed while the plan was being made.
+func TestResponsesContinuationPlanFallsBackToFullHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		plan  func(llm.Request) (llm.ResponsesContinuationPlan, error)
+		stale bool
+	}{
+		{name: "plan failure", plan: func(llm.Request) (llm.ResponsesContinuationPlan, error) {
+			return llm.ResponsesContinuationPlan{}, errors.New("plan failure")
+		}},
+		{name: "endpoint family not enabled", plan: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+			plan := phase4DIContinuationPlan(req)
+			plan.EndpointFamily = llm.ResponsesEndpointFamilyOpenAICodex
+			return plan, nil
+		}},
+		{name: "storage not allowed", plan: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+			plan := phase4DIContinuationPlan(req)
+			plan.ContinuationStorageAllowed = false
+			plan.StoragePolicyLabel = llm.ResponsesStoragePolicyPublicOpenAIStore
+			return plan, nil
+		}},
+		{name: "history changed during planning", plan: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+			return phase4DIContinuationPlan(req), nil
+		}, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := llm.NewClient()
+			client.Register(&agenttest.FakeAdapter{Provider: "openai", PlanResponsesContinuationFunc: tc.plan})
+			sess := newPhase9ContinuationSession(t, t.TempDir(), client)
+			t.Cleanup(sess.Close)
+			if tc.stale {
+				sess.cfg.testOnly.responsesContinuationHistoryCurrentFunc = func(responsesContinuationHistoryReservation, []schema.Turn) bool { return false }
+			}
+			req, planned := planContinuationWithAnchor(t, sess, false)
+			if planned.HistoryMode != llm.HistoryModeFullHistory || planned.PreviousResponseID != "" {
+				t.Fatalf("plan = mode %q previous %q, want full history without an anchor", planned.HistoryMode, planned.PreviousResponseID)
+			}
+			if len(planned.Messages) != len(req.Messages) {
+				t.Fatalf("plan carries %d messages, want all %d", len(planned.Messages), len(req.Messages))
+			}
+		})
+	}
+}
+
+// The full-history request for a plan carries the plan's identity under the
+// current context marker and keeps the request's messages whole.
+func TestResponsesContinuationFullHistoryRequestForPlanCarriesPlanIdentity(t *testing.T) {
+	t.Parallel()
+	req := llm.Request{
+		Provider:           "openai",
+		Model:              "gpt-5.4",
+		HistoryMode:        llm.HistoryModeResponsesDelta,
+		PreviousResponseID: "resp_anchor",
+		Messages:           []llm.Message{llm.User("one"), llm.User("two")},
+	}
+	plan := phase4DIContinuationPlan(req)
+	sess := newContinuationPlanningSession(t)
+	got := responsesContinuationFullHistoryRequestForPlan(sess.priceRoundRoute(sess.currentProfile(), req), req, plan, contextBoundaryNone)
+	if got.HistoryMode != llm.HistoryModeFullHistory || len(got.Messages) != 2 {
+		t.Fatalf("request = mode %q with %d messages, want full history with both messages", got.HistoryMode, len(got.Messages))
+	}
+	meta := got.Continuation
+	if meta == nil || meta.EndpointFamily != string(plan.EndpointFamily) || meta.RequestFingerprint != plan.RequestFingerprint ||
+		meta.StorageScopeFingerprint != plan.StorageScopeFingerprint || meta.StoragePolicyLabel != plan.StoragePolicyLabel ||
+		meta.ContextMarker != responseContextMarkerV2 || meta.ContextBoundary != contextBoundaryNone {
+		t.Fatalf("continuation = %+v, want the plan's identity under the current context marker", meta)
 	}
 }
