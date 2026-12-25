@@ -235,10 +235,11 @@ public final class SessionScope {
         try verify(file)
     }
 
-    /// The session's name: the thread's once read, the Board row's before.
+    /// The session's name: the thread's once it has one, the Board row's before.
     public var title: String {
-        if let name = thread.model?.name, !name.isEmpty { return name }
-        return boardRow?.title.nonEmpty ?? transcript.savedCheckpoint?.title ?? ""
+        let name = thread.model?.name
+        if let name, !name.isEmpty, !SessionTitle.isStandIn(name) { return name }
+        return SessionTitle.best(name, boardRow?.title, transcript.savedCheckpoint?.title)
     }
 
     /// A fork can also have a parent ref. It does not belong to the
@@ -463,7 +464,7 @@ public final class SessionScope {
             return
         }
         guard var record = thread.conversationCheckpoint else { return }
-        if record.title.isEmpty, let title = boardRow?.title { record.title = title }
+        record.title = SessionTitle.best(record.title, boardRow?.title)
         guard record != lastCheckpoint else { return }
         lastCheckpoint = record
         checkpointWrite?.cancel()
