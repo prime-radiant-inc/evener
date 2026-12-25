@@ -126,6 +126,13 @@ func TestWithCommunicateOutputSchema(t *testing.T) {
 				t.Errorf("output.properties still has the default %q after replacement", gone)
 			}
 		}
+		if !reflect.DeepEqual(output, schema) {
+			t.Errorf("output = %#v, want exactly the supplied schema %#v", output, schema)
+		}
+		schema["type"] = "changed by the caller"
+		if got := communicateOutput(t, q)["type"]; got != "object" {
+			t.Errorf("editing the supplied schema changed the bound profile: type = %v", got)
+		}
 	})
 
 	t.Run("nil or empty schema returns the profile itself", func(t *testing.T) {
