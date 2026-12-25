@@ -2,7 +2,7 @@ name: Test ahead
 
 # Runs CI on approved pull requests before they are queued, each merged onto the
 # merge queue's end on its own branch ahead/<number>. A merge group made of
-# exactly those files is then already proven (ci.yml's tested-ahead job). Nothing
+# exactly those files then runs no lane again (ci.yml's changes job). Nothing
 # here checks out or runs a pull request's code.
 on:
   pull_request_review:
@@ -47,10 +47,13 @@ jobs:
           groups="$(gh api --paginate "$api/git/matching-refs/heads/gh-readonly-queue/main" --jq '.[] | "\(.ref) \(.object.sha)"')"
           end="$(gh api "$api/git/ref/heads/main" --jq .object.sha)"
           queued=" "
+          trees=" "
           while group="$(grep -m1 -e "-$end " <<<"$groups")"; do
             number="${group##*/pr-}"
             queued+="${number%%-*} "
             end="${group##* }"
+            # A queued group waits for a run under way on its files.
+            trees+="$(gh api "$api/git/commits/$end" --jq .tree.sha) "
           done
 
           # An approval adds its own pull request. A change of the queue takes the
@@ -76,6 +79,7 @@ jobs:
             # The queue's end holds it already.
             [ -n "$tree" ] || continue
             places=$((places - 1))
+            trees+="$tree "
 
             runs="$(gh api "$api/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=$branch&per_page=100")"
             jq -e --arg tree "$tree" 'any(.workflow_runs[]; .head_commit.tree_id == $tree and .conclusion != "cancelled")' \
@@ -85,6 +89,16 @@ jobs:
             done
             gh api "$api/actions/workflows/ci.yml/dispatches" -f ref="$branch" -f "inputs[base]=$end"
             echo "#$number is being tested on $end."
+          done
+
+          # A run on another commit than the end is of use only if its files are a
+          # group's in the queue or still to be tested, as in a stack whose lower
+          # part has joined.
+          for run in $(gh api "$api/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100" |
+            jq -r --arg trees "$trees" '.workflow_runs[] | select((.head_branch | startswith("ahead/")) and .status != "completed"
+              and (.head_commit.tree_id as $tree | $trees | contains(" \($tree) ") | not)) | "\(.id):\(.head_sha)"'); do
+            base="$(gh api "$api/commits/${run#*:}" --jq '.parents[0].sha')" && [ "$base" != "$end" ] || continue
+            gh api -X POST "$api/actions/runs/${run%:*}/cancel" >/dev/null || echo "Run ${run%:*} had just ended."
           done
 
           # GitHub blocks the event that would say a pull request was closed

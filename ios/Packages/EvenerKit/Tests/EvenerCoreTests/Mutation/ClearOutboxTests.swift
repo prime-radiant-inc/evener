@@ -48,6 +48,62 @@ struct ClearOutboxTests {
         #expect(connection.calls(to: .threadClear).count == 1)
     }
 
+    // MARK: Accepted before the Clear
+
+    /// The conversation in place of the cleared one, as a read shows it.
+    private func replacementRead(authoritative: Bool = true) -> ThreadHistoryReadResponse {
+        var read = historyRead(authoritative: authoritative)
+        read.thread.id = "thread-2"
+        read.thread.evener.instanceId = "instance-2"
+        return read
+    }
+
+    private func acceptMessage(on runtime: MutationRuntime) async throws -> String {
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        let message = try send("first", on: runtime)
+        try #require(await settled { runtime.store.accepted(message.clientMutationId) != nil })
+        return message.clientMutationId
+    }
+
+    @Test func aClearRetiresTheMessagesTheOldConversationAccepted() async throws {
+        let runtime = makeRuntime()
+        let message = try await acceptMessage(on: runtime)
+        connection.on(.threadClear) { ThreadClearResponse(receipt: clearReceipt($0.clientMutationId)) }
+        try runtime.clear(testTarget)
+        #expect(await settled { runtime.store.accepted(message) == nil })
+    }
+
+    @Test func anotherClientsClearRetiresTheMessagesTheOldConversationAccepted() async throws {
+        let runtime = makeRuntime()
+        runtime.start()
+        defer { runtime.close() }
+        #expect(await settled { connection.isFollowed })
+        let message = try await acceptMessage(on: runtime)
+        clock.advance(by: .milliseconds(1))
+        connection.on(.evenerThreadHistoryRead) { _ in replacementRead() }
+        try connection.push(.evenerThreadResync, ThreadResyncParams(threadId: "thread-2", ref: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(message) == nil })
+    }
+
+    /// The hub shows the replacement from its saved record, and no daemon is
+    /// there to say which messages still wait. A view that only stands in for
+    /// a failed live read proves nothing.
+    @Test(arguments: [true, false])
+    func aSavedReplacementRetiresWhatTheOldConversationAccepted(noDaemon: Bool) async throws {
+        let runtime = makeRuntime()
+        let message = try await acceptMessage(on: runtime)
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var read = replacementRead(authoritative: false)
+            read.thread.status = ThreadStatus(type: ThreadStatusValue.notLoaded)
+            read.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+            read.fallbackReason = noDaemon ? "" : "live read failed"
+            return read
+        }
+        await runtime.settle([testTarget.ref])
+        #expect((runtime.store.accepted(message) == nil) == noDaemon)
+    }
+
     /// A daemon on its way out does not know what became of the request.
     @Test func aClearThatMetAClosingDaemonIsAskedAgain() async throws {
         let runtime = makeRuntime()
@@ -76,11 +132,15 @@ struct ClearOutboxTests {
         return (clear, message)
     }
 
-    @Test func aClearWithNoAnswerFromAStoppedSessionWaitsForThePerson() async throws {
+    /// Also where the hub sends no serving facts.
+    @Test(arguments: [ThreadWireValues.ServedFrom.savedIndex, ""])
+    func aClearWithNoAnswerFromAStoppedSessionWaitsForThePerson(servedFrom: String) async throws {
         let runtime = makeRuntime()
         let (clear, message) = try await loseTheAnswer(runtime)
         connection.on(.evenerThreadHistoryRead) { _ in
-            historyRead(status: ThreadStatusValue.notLoaded, authoritative: false)
+            var read = historyRead(status: ThreadStatusValue.notLoaded, authoritative: false)
+            read.servedFrom = servedFrom
+            return read
         }
         let asked = connection.calls(to: .threadClear).count
         await runtime.connected(generation: 1)

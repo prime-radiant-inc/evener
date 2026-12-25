@@ -141,6 +141,46 @@ func TestResumeThenClearKeepsCommitProvenanceOff(t *testing.T) {
 	}
 }
 
+func TestResumeThenClearKeepsWorktreeDir(t *testing.T) {
+	stateDir := t.TempDir()
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	seedResumableSession(t, stateDir, sessionID, sessionID)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("load seeded session: %v", err)
+	}
+	meta.Config.WorktreeDir = "/srv/worktrees"
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("save seeded session: %v", err)
+	}
+
+	deps, state, baseArgs := newClearServeDeps(t)
+	baseArgs[7] = stateDir
+	args := append(append([]string(nil), baseArgs...), "--resume", sessionID)
+	var clearErr error
+	deps.serveHTTP = func(*http.Server, net.Listener) error {
+		read := clearThreadRead(t, state.srv)
+		clearErr = state.srv.clear(context.Background(), appwire.ThreadClearParams{
+			Ref:                read.Thread.Evener.Ref,
+			ClientMutationID:   "resume-clear-worktree-dir",
+			ExpectedInstanceID: sessionID,
+		})
+		if clearErr == nil {
+			if got := state.session(0).Meta().Config.WorktreeDir; got != "/srv/worktrees" {
+				t.Errorf("cleared session worktree_dir = %q, want %q", got, "/srv/worktrees")
+			}
+		}
+		state.srv.shutdown()
+		return http.ErrServerClosed
+	}
+	if err := runServeWithDeps(args, deps); err != nil {
+		t.Fatalf("resume and clear: %v", err)
+	}
+	if clearErr != nil {
+		t.Fatalf("clear: %v", clearErr)
+	}
+}
+
 // A launch with --max-subagent-depth 0 records the disable choice in the
 // session's metadata, and a later resume has no such flag to re-read. Clear
 // replaces the session from the daemon's launch config, so it must take the

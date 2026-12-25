@@ -76,9 +76,7 @@ native:agent:.:FuzzSessionLoopRecoveryProgram
 native:agent:.:FuzzLxClassifyDurableNotifications
 native:agent:.:FuzzWxEvaluateWatchEvent
 native:agent:.:FuzzRootWatchTreeProgram
-native:agent:.:FuzzWatchConfigValidationProgram
 native:agent:.:FuzzWatchRestoreClearHistoryProgram
-native:agent:.:FuzzWatchAttachTerminalProgram
 native:agent:.:FuzzRootParentObserverLifecycleProgram
 native:agent:.:FuzzJobRuntimeRecoveryProgram
 native:agent:.:FuzzResumeTurnQueueProgram
@@ -262,8 +260,6 @@ native:agent:.:FuzzJobtoolsExec
 native:agent:.:FuzzJobtoolsFormat
 native:agent:.:FuzzRawLinesForRange
 native:agent:.:FuzzResolveTranscript
-native:agent:.:FuzzTranscriptRenderLookupExact
-native:agent:.:FuzzTranscriptReadToolsExactCoverage
 native:agent:.:FuzzToolInputSummary
 native:agent:.:FuzzSessionNamerProgram
 native:agent:.:FuzzEvalLifecycleProgram

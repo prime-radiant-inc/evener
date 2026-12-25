@@ -212,7 +212,11 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// unsandboxed. Applied after the writable binds — including the common-dir
 	// grant above — so the protection wins.
 	protectionRoots := bwrapWriteRoots(rp)
+	removed := removedWorktreePins(rp.Git)
 	for _, p := range rp.Git.ProtectedPaths {
+		if removed(p) {
+			continue
+		}
 		maskReadOnly(&a, p, protectionRoots)
 	}
 
@@ -368,6 +372,27 @@ func maskReadOnly(a *[]string, path string, writeRoots []string) {
 		return
 	}
 	*a = append(*a, "--ro-bind", "/dev/null", path)
+}
+
+// removedWorktreePins reports which protected paths belong to a worktree removed
+// since the policy was resolved. bwrap creates every mountpoint, parents included,
+// so pinning one would bring the worktree's registry entry back. The registry is
+// read once here, for all of them. If it cannot be read, nothing in it counts as
+// removed and every pin stays.
+func removedWorktreePins(git GitLayout) func(path string) bool {
+	registry := filepath.Join(git.CommonDir, "worktrees")
+	entries, err := os.ReadDir(registry)
+	if err != nil && !os.IsNotExist(err) {
+		return func(string) bool { return false }
+	}
+	registered := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		registered[e.Name()] = true
+	}
+	return func(path string) bool {
+		entry := filepath.Dir(path)
+		return filepath.Dir(entry) == registry && !registered[filepath.Base(entry)]
+	}
 }
 
 // commonDirWriteGrant returns the shared common git dir when the bwrap argv must

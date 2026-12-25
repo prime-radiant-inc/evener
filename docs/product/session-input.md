@@ -151,8 +151,13 @@ or another request took first is not sent twice, and no other message is steered
 in its place: a drain or promote that finds nothing left is applied with nothing
 to do and releases no hold. A drain is refused when the queue the client saw was
 empty and it brings no words of its own, and a promote when it names a message
-this session never queued. Cancel is refused when the message no longer stands
-where the client saw it.
+this session never queued. Cancel takes out the message it names, wherever that
+stands now, and is refused once the message has left the queue.
+
+Accepted input needs no further message to run. When a daemon crashes with some
+of it left, the hub
+[starts the session again](message-recovery.md#a-session-that-crashed-with-messages-to-run)
+for it, unless a person stopped the session.
 
 Drain, promote and cancel reserve the waiting messages they name before they
 take them, and nothing else runs or takes a message while it is reserved. If the

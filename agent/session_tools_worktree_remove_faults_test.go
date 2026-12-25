@@ -182,8 +182,9 @@ func TestWorktreeRemove_ForceDirtyRemovesDirtyCurrentLane(t *testing.T) {
 	h.requireAtRoot(t)
 }
 
-// force replaces the missing provenance of a lane that has no sidecar.
-func TestWorktreeRemove_ForceRemovesLaneWithoutSidecar(t *testing.T) {
+// force does not replace a missing record: a worktree without one is not
+// evener's to remove.
+func TestWorktreeRemove_ForceKeepsLaneWithoutSidecar(t *testing.T) {
 	t.Parallel()
 	h, _ := newWorktreeFaultSession(t)
 	const name = "sidecar-less"
@@ -194,16 +195,15 @@ func TestWorktreeRemove_ForceRemovesLaneWithoutSidecar(t *testing.T) {
 	}
 
 	out, err := h.exec(map[string]any{"operation": "remove", "name": name, "force": true, "delete_branch": true})
-	if err != nil || out["branch_deleted"] != true {
-		t.Fatalf("forced sidecar-less removal = (%#v, %v)", out, err)
+	if err == nil {
+		t.Fatalf("forced sidecar-less removal = %#v, want a refusal", out)
 	}
-	if h.git.entry(path) != nil {
-		t.Fatal("forced removal retained the lane")
+	if h.git.entry(path) == nil {
+		t.Fatal("refused removal took the lane")
 	}
-	if _, exists := h.git.branches[name]; exists {
-		t.Fatalf("forced removal retained branch %q", name)
+	if _, exists := h.git.branches[name]; !exists {
+		t.Fatalf("refused removal deleted branch %q", name)
 	}
-	h.requireNoSidecar(t, name)
 }
 
 // A merge check that cannot answer never counts as merged: the branch and its

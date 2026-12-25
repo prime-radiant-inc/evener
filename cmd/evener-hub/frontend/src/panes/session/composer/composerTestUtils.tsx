@@ -2,11 +2,11 @@ import type { Thread, ThreadCapabilities, ThreadReadResponse } from "@evener/app
 import { WireError } from "@evener/appwire-client";
 import { askUserArgs, askUserQuestion } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { expect } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
 import { connectionStore } from "../../../stores/connection";
-import type { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
+import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
 import { threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
@@ -16,6 +16,7 @@ import { createTestComposerSource } from "../testing/composerSource";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { Composer as ComposerView } from "./Composer";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
+import { recoveryComposerDraft } from "./recovery/recoveryDraft";
 import { defaultCompositionOwner } from "./sourceState";
 
 export function Composer(props: React.ComponentProps<typeof ComposerView>) {
@@ -221,6 +222,19 @@ export async function stampRecoveryOwner(
   );
   if (!stamped) throw new Error("failed to stamp recovery owner");
   return stamped;
+}
+
+// What is saved of a message opened for editing, together with the draft it
+// joined. It lives in the message's recovery row, not in the ref's own draft.
+export async function openedComposition(ref: string) {
+  await flushPendingTurnsProjectionForTests();
+  return act(async () => {
+    const storage = new MutationOutboxIndexedDB();
+    const [message] = await storage.listRecovery(ref);
+    storage.close();
+    if (!message) throw new Error("no saved message");
+    return recoveryComposerDraft(message);
+  });
 }
 
 // --- ask-pending fixture ----------------------------------------------------

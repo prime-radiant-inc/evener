@@ -156,6 +156,7 @@ func TestControlPolicyGrantsRegistry(t *testing.T) {
 // widen it to write the main repo or the registry (read-only cannot create a
 // worktree).
 func TestControlPolicyReadOnlyNotWidened(t *testing.T) {
+	outside := t.TempDir()
 	facts := bwrapFacts(t.TempDir())
 	main := materializeWorkspace(t, MainCheckout)
 
@@ -164,12 +165,17 @@ func TestControlPolicyReadOnlyNotWidened(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	ctrl, err := rp.ControlPolicy(main)
+	ctrl, err := rp.ControlPolicy(main, outside)
 	if err != nil {
 		t.Fatalf("control policy: %v", err)
 	}
 	if len(ctrl.FileTool.WriteRoots) != 0 || len(ctrl.Spawned.WriteRoots) != 0 {
 		t.Errorf("read-only control policy must grant no writes, got file=%v spawned=%v", ctrl.FileTool.WriteRoots, ctrl.Spawned.WriteRoots)
+	}
+	for _, wr := range slices.Concat(ctrl.FileTool.WriteRoots, ctrl.Spawned.WriteRoots) {
+		if wr == outside {
+			t.Errorf("a read-only control policy must not grant a worktree directory: %v", wr)
+		}
 	}
 }
 

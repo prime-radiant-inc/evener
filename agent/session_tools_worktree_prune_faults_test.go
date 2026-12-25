@@ -83,20 +83,20 @@ func TestWorktreePrune_MergeCheckFailureKeepsLane(t *testing.T) {
 	}
 }
 
-// A failure while collecting a lane aborts the prune and keeps whatever the
+// A lane that cannot be collected is reported skipped and keeps whatever the
 // failed step had not yet taken: the sidecar always survives, and the branch
 // survives its own failed deletion.
 func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name       string
-		inject     func(f *worktreeFaults, name, path string)
+		inject     func(h *scriptedWorktreeSession, f *worktreeFaults, name, path string)
 		wantLane   bool
 		wantBranch bool
 	}{
 		{
 			name: "worktree remove fails",
-			inject: func(f *worktreeFaults, _, path string) {
+			inject: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
 				f.removeErr[path] = errors.New("scripted prune remove failure")
 			},
 			wantLane:   true,
@@ -104,11 +104,21 @@ func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 		},
 		{
 			name: "branch delete fails after the worktree is gone",
-			inject: func(f *worktreeFaults, name, _ string) {
+			inject: func(_ *scriptedWorktreeSession, f *worktreeFaults, name, _ string) {
 				f.deleteErr[name] = errors.New("scripted prune branch failure")
 			},
 			wantLane:   false,
 			wantBranch: true,
+		},
+		{
+			name: "record delete fails after everything else is gone",
+			inject: func(h *scriptedWorktreeSession, _ *worktreeFaults, _, _ string) {
+				installWorktreeSeams(h.t, h.s, worktreeTestSeams{deleteSidecar: func(string, string) error {
+					return errors.New("scripted sidecar delete failure")
+				}})
+			},
+			wantLane:   false,
+			wantBranch: false,
 		},
 	}
 	for _, tc := range cases {
@@ -118,10 +128,14 @@ func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 			const name = "collect"
 			path := scriptedCreate(t, h, name)
 			h.exitToRoot(t)
-			tc.inject(faults, name, path)
+			tc.inject(h, faults, name, path)
 
-			if _, err := h.exec(map[string]any{"operation": "prune"}); err == nil {
-				t.Fatal("prune accepted a failed collection")
+			out, err := h.exec(map[string]any{"operation": "prune"})
+			if err != nil {
+				t.Fatalf("prune: %v", err)
+			}
+			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
+				t.Fatalf("prune did not report %q as skipped: %#v", name, out["skipped"])
 			}
 			if got := h.git.entry(path) != nil; got != tc.wantLane {
 				t.Fatalf("lane registered = %v, want %v", got, tc.wantLane)
@@ -195,17 +209,13 @@ func TestWorktreePrune_UnreadableMetadataDirectoryIsAnError(t *testing.T) {
 }
 
 // When the sidecar store cannot delete, prune reports the failure for every kind
-// of reconciled entry instead of claiming it collected.
+// of record without a worktree instead of claiming it collected.
 func TestWorktreePrune_SidecarDeleteFailureIsAnError(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(h *scriptedWorktreeSession, name string)
 	}{
-		{"registered lane", func(h *scriptedWorktreeSession, name string) {
-			scriptedCreate(h.t, h, name)
-			h.exitToRoot(h.t)
-		}},
 		{"stale sidecar", func(h *scriptedWorktreeSession, name string) {
 			worktreeFaultWriteSidecar(h.t, h, name, "base-sha", false, "", true)
 		}},

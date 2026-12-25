@@ -30,6 +30,9 @@ func ToArgs(r Resolved) []string {
 	if e.CommitProvenance != "" {
 		add("--commit-provenance", e.CommitProvenance)
 	}
+	if e.WorktreeDir != "" {
+		add("--worktree-dir", e.WorktreeDir)
+	}
 	if e.ContextStrategy != "" {
 		add("--context-strategy", e.ContextStrategy)
 	}

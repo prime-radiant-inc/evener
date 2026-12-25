@@ -41,12 +41,15 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
+| [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
+| [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
+| [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -471,6 +474,24 @@ image is ever brought back rather than removed.
 **When discussed.** Record the accepted behavior with its acceptance
 scenario here.
 
+### C16 List actions after a forced stop
+
+**Current behavior.** A client that stayed connected through a forced stop gets
+its controls back when it [reads a session](message-recovery.md#while-a-stopped-session-cannot-start).
+Until then an action it takes on the stopped session from the list, such as
+Rename, is refused, also once somebody resumed that session. Opening any session,
+or a reconnect, ends this.
+
+**Evidence.** `sessionConnectionRecoveryError` in
+[app_sources.go](../../cmd/evener-hub/app_sources.go) compares the connection
+with the stop, [Rename](../../cmd/evener-hub/app_rename.go) asks it, and only a
+session's read calls `renewSessionConnection`.
+
+**Discuss.** Whether reading the list renews the connection as well.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
 ## Runtime and continuing intent
 
 ### R02 Finished turn ownership
@@ -682,6 +703,50 @@ pending question and the refusal obstructs useful work.
 **Acceptance if revisited.** Compact a large session while a question is pending,
 answer it afterward, and continue once with the same question identity and
 preserved required context.
+
+### R09 A crashed session the hub gave up on
+
+**Current behavior.** A session whose daemons keep dying before they finish a
+message gets seven of them, and one whose start fails for a reason that cannot
+pass gets no other try. The session then stays stopped until a person sends a
+message or resumes it. Nobody is told: the hub writes one log line, and the
+messages' rows still read as waiting for the next turn, as they do while the hub
+is still trying.
+
+**Evidence.** `restartUntilServed` in
+[crash_restart.go](../../cmd/evener-hub/crash_restart.go) logs and returns. The
+[saved read](message-recovery.md#input-a-stopped-session-still-holds) reports the
+journal's input, not whether anything will run it.
+
+**Discuss.** Whether and where the person learns that the hub stopped trying,
+and whether the rows and the session's status tell that apart from a restart
+that is still to come.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### R10 Sessions stopped without a crash or a message
+
+**Current behavior.** The hub starts a session again by itself only when its
+daemon crashed with accepted messages to run. An ordinary restart of the machine
+ends the daemons with `SIGTERM`, which is not a crash, so their sessions stay
+stopped even with messages waiting. A session that crashed with nothing but an
+active goal stays stopped as well. `resume_killed_sessions_on_boot` covers both
+at the hub's next start, and is off by default.
+
+**Evidence.** `inputToRun` in
+[crash_restart.go](../../cmd/evener-hub/crash_restart.go) counts journaled input
+alone, and a daemon that shuts down removes the rendezvous file that a crash
+leaves. The [boot resume](../../cmd/evener-hub/boot_resume.go) runs only with the
+setting. [R07](#r07-restored-goals-without-a-wake) covers what a goal does once
+its session runs again.
+
+**Discuss.** Whether waiting messages, a cut-off turn or an active goal bring a
+session back after an ordinary restart of the machine, and what becomes of the
+setting then.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
 
 ## Hub, hosts and provider setup
 

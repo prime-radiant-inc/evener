@@ -7,6 +7,49 @@ import Testing
 // Translated from mobile-native/src/nativeMutationRuntime.test.ts and the
 // dispatcher rules of appwire-client/typescript/state/mutation/dispatcher.ts.
 
+/// What the daemon that serves a session says of the turn a Stop was pressed
+/// against.
+enum StoppedTurn: CaseIterable, Sendable {
+    case runs
+    case unfinishedAndAboutToRunAgain
+    case waitingAsInput
+    case missingFromTheChanges
+    case overWhileAnotherRuns
+    case ended
+    case missingFromTheHistory
+
+    static let id = "turn-stopped"
+
+    /// Whether a Stop can still end it.
+    var canRun: Bool {
+        switch self {
+        case .runs, .unfinishedAndAboutToRunAgain, .waitingAsInput, .missingFromTheChanges: true
+        case .overWhileAnotherRuns, .ended, .missingFromTheHistory: false
+        }
+    }
+
+    var read: ThreadHistoryReadResponse {
+        var read = historyRead(status: ThreadStatusValue.active)
+        switch self {
+        case .runs:
+            read.thread.evener.activeTurnId = Self.id
+        case .unfinishedAndAboutToRunAgain:
+            read.thread.turns = [Turn(id: Self.id, status: "inProgress")]
+        case .waitingAsInput:
+            read.thread.evener.pendingMutations = [PendingMutation(clientMutationId: "elsewhere", turnId: Self.id)]
+        case .missingFromTheChanges:
+            read.deltaOnly = true
+        case .overWhileAnotherRuns:
+            read.thread.evener.activeTurnId = "turn-later"
+        case .ended:
+            read.thread.turns = [Turn(id: Self.id, status: "completed")]
+        case .missingFromTheHistory:
+            read.thread.turns = [Turn(id: "turn-later", status: "completed")]
+        }
+        return read
+    }
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct MutationRuntimeTests {
@@ -280,7 +323,7 @@ struct MutationRuntimeTests {
         connection.isConnected = false
         let barrier = runtime.stopBarrier(for: testTarget.ref)
         let queued = try runtime.submit(.queue, to: testTarget, input: text("never sent"), barrier: barrier)
-        let interrupt = try runtime.stop(testTarget)
+        let interrupt = try runtime.stop(testTarget, runningTurnId: nil)
         #expect(runtime.store.outbox(queued.clientMutationId)?.state == .canceled)
         #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [queued.clientMutationId])
 
@@ -310,10 +353,16 @@ struct MutationRuntimeTests {
 
     /// A message a Stop held, then that Stop, whose answer is lost with the
     /// connection.
-    private func loseStop(_ runtime: MutationRuntime) async throws -> (held: MutationRecord, stop: MutationRecord) {
+    private func loseStop(
+        _ runtime: MutationRuntime, knowsTurn: Bool = true
+    ) async throws -> (held: MutationRecord, stop: MutationRecord) {
         connection.isConnected = false
         let held = try runtime.submit(.queue, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        let stop = try runtime.stop(testTarget)
+        let stop = try runtime.stop(testTarget, runningTurnId: knowsTurn ? StoppedTurn.id : nil)
+        // A fixed pump: what the presses themselves started ends here. Else it
+        // may send the Stop first, and the read of `connected`, which does not
+        // name the turn, then shows that the Stop is over.
+        _ = await settled { false }
         connection.isConnected = true
         answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
         await runtime.connected(generation: 1)
@@ -350,34 +399,125 @@ struct MutationRuntimeTests {
     @Test func aLostStopThatHoldsNoMessageEndsTheTurnItsSessionRunsAgain() async throws {
         let runtime = try makeRuntime()
         let (_, stop) = try await loseStop(runtime)
+        runtime.start()
+        defer { runtime.close() }
+        #expect(await settled { connection.isFollowed })
+        let sent = connection.calls(to: .turnInterrupt).count
         answerReadsAndStarts { savedRead() }
         await runtime.connected(generation: 2)
         #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+        #expect(connection.calls(to: .turnInterrupt).count == sent)
 
-        let sent = connection.calls(to: .turnInterrupt).count
+        // By itself it causes no reads: only something else starts a daemon.
+        let calls = connection.calls.count
+        await scanPastBackoff(runtime)
+        await scanPastBackoff(runtime)
+        #expect(connection.calls.count == calls)
+
         connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
-        answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
+        answerReadsAndStarts { StoppedTurn.runs.read }
+        try connection.push(.evenerThreadResync, ThreadResyncParams(threadId: testTarget.threadId, ref: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
         await scanPastBackoff(runtime)
         #expect(connection.calls(to: .turnInterrupt).count == sent + 1)
-        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
     }
 
-    @Test func aMessageWithNoAnswerKeepsItsPlaceWhenNoDaemonRunsItsSession() async throws {
+    /// The conversation reads its session when it opens, so the Stop does too.
+    @Test func openingTheConversationSendsAStopThatWaitedForADaemon() async throws {
         let runtime = try makeRuntime()
-        // Nothing answers turn/start, so its outcome stays unknown.
-        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
-        let barrier = runtime.stopBarrier(for: testTarget.ref)
-        let unanswered = try runtime.submit(.send, to: testTarget, input: text("unanswered"), barrier: barrier)
-        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
-
-        connection.on(.evenerThreadHistoryRead) { _ in savedRead() }
-        let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: barrier)
-        connection.generation = 2
+        let (_, stop) = try await loseStop(runtime)
+        answerReadsAndStarts { savedRead() }
         await runtime.connected(generation: 2)
+        let sent = connection.calls(to: .turnInterrupt).count
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+
+        let source = FakeThreadSource()
+        source.response = StoppedTurn.runs.read
+        runtime.attach(source, to: testTarget.ref)
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
+        #expect(connection.calls(to: .turnInterrupt).count == sent + 1)
+    }
+
+    /// The request names no turn, so it must not reach a later one.
+    @Test(arguments: StoppedTurn.allCases)
+    func aLostStopGoesAgainOnlyWhileItsTurnCanRun(_ turn: StoppedTurn) async throws {
+        let runtime = try makeRuntime()
+        let (_, stop) = try await loseStop(runtime)
+        answerReadsAndStarts { savedRead() }
+        await runtime.connected(generation: 2)
+        #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+        let sent = connection.calls(to: .turnInterrupt).count
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+
+        answerReadsAndStarts { turn.read }
+        connection.generation = 3
+        await runtime.connected(generation: 3)
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
+        #expect(connection.calls(to: .turnInterrupt).count == sent + (turn.canRun ? 1 : 0))
+    }
+
+    @Test(arguments: [true, false])
+    func aLostStopIsOverWhenThePhoneDoesNotKnowItsTurn(daemonRuns: Bool) async throws {
+        let runtime = try makeRuntime()
+        let (_, stop) = try await loseStop(runtime, knowsTurn: false)
+        // A fixed pump: what the press itself started ends here.
+        _ = await settled { false }
+        let sent = connection.calls(to: .turnInterrupt).count
+        answerReadsAndStarts { daemonRuns ? StoppedTurn.runs.read : savedRead() }
+        await runtime.connected(generation: 2)
+        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+        #expect(connection.calls(to: .turnInterrupt).count == sent)
+    }
+
+    @Test func aLostStopDoesNotOutliveTheApp() async throws {
+        let closed = try makeRuntime()
+        let (_, stop) = try await loseStop(closed)
+        answerReadsAndStarts { savedRead() }
+        await closed.connected(generation: 2)
+        #expect(closed.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+        closed.close()
+        let sent = connection.calls(to: .turnInterrupt).count
+
+        let runtime = try makeRuntime()
+        #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+        answerReadsAndStarts { StoppedTurn.runs.read }
+        connection.generation = 3
+        await runtime.connected(generation: 3)
+        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+        #expect(connection.calls(to: .turnInterrupt).count == sent)
+    }
+
+    /// Both answers are lost: the message that went out first, and the Stop
+    /// that followed it. The Stop wins until the person sends the message.
+    @Test func aLostStopHoldsTheLostMessageBeforeIt() async throws {
+        let runtime = try makeRuntime()
+        let (sent, next) = try await loseAnswer(runtime)
+        answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
+        connection.handlers["turn/interrupt"] = { _ in throw HubConnectionError.connectionLost }
+        let stop = try runtime.stop(testTarget, runningTurnId: StoppedTurn.id)
+        await runtime.connected(generation: 2)
+        // A fixed pump: what the press itself started ends here.
+        _ = await settled { false }
+        try runtime.store.markAttempted(stop.clientMutationId)
+        let starts = connection.calls(to: .turnStart).count
+        let stops = connection.calls(to: .turnInterrupt).count
+
+        answerReadsAndStarts { savedRead() }
+        connection.generation = 3
+        await runtime.connected(generation: 3)
         await scanPastBackoff(runtime)
-        #expect(runtime.store.outbox(unanswered.clientMutationId)?.state == .blockedUnknown)
-        #expect(runtime.store.outbox(next.clientMutationId)?.attempted == false)
-        #expect(connection.calls(to: .turnStart).count == 1)
+        #expect(connection.calls(to: .turnStart).count == starts)
+        #expect(connection.calls(to: .turnInterrupt).count == stops)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [sent, next].map(\.clientMutationId))
+        #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+
+        #expect(try runtime.releaseCanceled(
+            sent.clientMutationId, on: testTarget.ref, barrier: runtime.stopBarrier(for: testTarget.ref)
+        ))
+        #expect(await settled { connection.calls(to: .turnStart).count == starts + 1 })
+        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+        #expect(connection.calls(to: .turnInterrupt).count == stops)
     }
 
     /// A failed live read, a hub that says nothing about how it answered, and
@@ -405,17 +545,140 @@ struct MutationRuntimeTests {
         await runtime.connected(generation: 2)
         let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: runtime.stopBarrier(for: testTarget.ref))
         await scanPastBackoff(runtime)
-        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+        // The scan leaves the resting Stop to the read the message started.
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
         #expect(runtime.store.outbox(next.clientMutationId)?.state == .submitting)
         #expect(connection.calls(to: .turnStart).isEmpty)
         #expect(connection.calls(to: .threadResume).isEmpty)
+    }
+
+    /// A message whose answer was lost with the connection, and one queued
+    /// behind it. The next connection's hub runs no daemon for the session.
+    private func loseAnswer(_ runtime: MutationRuntime) async throws -> (sent: MutationRecord, next: MutationRecord) {
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let sent = try runtime.submit(.send, to: testTarget, input: text("sent"), barrier: barrier)
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        connection.isConnected = false
+        let next = try runtime.submit(.queue, to: testTarget, input: text("next"), barrier: barrier)
+        // A fixed pump: what the submission itself started ends here, without
+        // a connection.
+        _ = await settled { false }
+        connection.isConnected = true
+        connection.generation = 2
+        answerReadsAndStarts { savedRead() }
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        return (sent, next)
+    }
+
+    /// The messages sent so far, by id and in order.
+    private func sentMessages() throws -> [String] {
+        try connection.calls.filter { ["turn/start", "turn/queue"].contains($0.method) }.map { call in
+            try #require(call.params["clientMutationId"]?.stringValue)
+        }
+    }
+
+    @Test func aMessageWithNoAnswerGoesAgainUnderItsIdBeforeLaterOnesOnceNoDaemonRunsItsSession() async throws {
+        let runtime = try makeRuntime()
+        let (sent, next) = try await loseAnswer(runtime)
+
+        await runtime.connected(generation: 2)
+        #expect(try sentMessages() == [sent, sent, next].map(\.clientMutationId))
+        // Nothing goes out, and nothing is asked, once all have an answer.
+        let calls = connection.calls.count
+        await scanPastBackoff(runtime)
+        await scanPastBackoff(runtime)
+        #expect(connection.calls.count == calls)
+    }
+
+    @Test func aMessageThatGetsNoAnswerFromAnyDaemonItStartsGoesAgainAfterGrowingPauses() async throws {
+        let runtime = try makeRuntime()
+        let (sent, next) = try await loseAnswer(runtime)
+        connection.handlers["turn/start"] = { params in
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            throw mutationError(id, outcome: .unknown, retry: .blocked)
+        }
+        await runtime.connected(generation: 2)
+        #expect(try sentMessages() == [sent, sent].map(\.clientMutationId))
+
+        var sentAt: [Int] = []
+        for second in 1...8 {
+            clock.advance(by: .seconds(1))
+            let before = connection.calls(to: .turnStart).count
+            await runtime.scan()
+            if connection.calls(to: .turnStart).count > before { sentAt.append(second) }
+        }
+        #expect(sentAt == [1, 3, 7])
+
+        answerReadsAndStarts { savedRead() }
+        await scanPastBackoff(runtime)
+        #expect(try sentMessages() == [sent, sent, sent, sent, sent, sent, next].map(\.clientMutationId))
+    }
+
+    @Test func aMessageWithNoAnswerThatAStopFollowedIsHeldOnceNoDaemonRunsItsSession() async throws {
+        let runtime = try makeRuntime()
+        let (sent, next) = try await loseAnswer(runtime)
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        connection.isConnected = false
+        try runtime.stop(testTarget, runningTurnId: nil)
+        connection.isConnected = true
+
+        await runtime.connected(generation: 2)
+        #expect(try sentMessages() == [sent.clientMutationId])
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [sent, next].map(\.clientMutationId))
+
+        // The person's own release sends the original, which can run only once.
+        #expect(try runtime.releaseCanceled(
+            sent.clientMutationId, on: testTarget.ref, barrier: runtime.stopBarrier(for: testTarget.ref)
+        ))
+        #expect(await settled { connection.calls(to: .turnStart).count == 2 })
+        #expect(try sentMessages() == [sent, sent].map(\.clientMutationId))
+    }
+
+    @Test func aDiscardedMessageWithNoAnswerNeverGoesAgain() async throws {
+        let runtime = try makeRuntime()
+        let (sent, next) = try await loseAnswer(runtime)
+        answerReadsAndStarts { savedRead(fallback: "live-read-failed") }
+        await runtime.connected(generation: 2)
+        #expect(try runtime.discardUndelivered(sent.clientMutationId, on: testTarget.ref))
+
+        answerReadsAndStarts { savedRead() }
+        await scanPastBackoff(runtime)
+        #expect(await settled { connection.calls(to: .turnQueue).count == 1 })
+        #expect(try sentMessages() == [sent, next].map(\.clientMutationId))
+    }
+
+    /// A daemon may still run where saved history stands in for a failed live
+    /// read or a hub that says nothing about how it answered. A session the
+    /// person stopped waits for their resume.
+    @Test(arguments: [
+        (ThreadWireValues.ServedFrom.savedIndex, "live-read-failed", false),
+        ("", "", false),
+        (ThreadWireValues.ServedFrom.savedIndex, "", true),
+    ])
+    func aMessageWithNoAnswerWaitsWhileItsDaemonMayRunOrThePersonHasToResume(
+        servedFrom: String, fallback: String, resumeRequired: Bool
+    ) async throws {
+        let runtime = try makeRuntime()
+        let (sent, _) = try await loseAnswer(runtime)
+        answerReadsAndStarts {
+            var read = savedRead(servedFrom: servedFrom, fallback: fallback)
+            read.thread.evener.resumeRequired = resumeRequired
+            return read
+        }
+
+        await runtime.connected(generation: 2)
+        await scanPastBackoff(runtime)
+        #expect(runtime.pendingInputs(for: testTarget.ref).first?.delivery == .uncertain)
+        #expect(try sentMessages() == [sent.clientMutationId])
     }
 
     @Test func aSendPressedBeforeAStopThatLandedFirstIsBornHeld() async throws {
         let runtime = try makeRuntime()
         connection.isConnected = false
         let press = runtime.stopBarrier(for: testTarget.ref)
-        try runtime.stop(testTarget)
+        try runtime.stop(testTarget, runningTurnId: nil)
         let late = try runtime.submit(.send, to: testTarget, input: text("late"), barrier: press)
         #expect(late.state == .canceled)
 
@@ -847,7 +1110,7 @@ struct MutationRuntimeTests {
         connection.isConnected = false
         let held = try runtime.submit(
             .send, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        try runtime.stop(testTarget)
+        try runtime.stop(testTarget, runningTurnId: nil)
         connection.handlers["evener/thread/history/read"] = { _ in throw try self.readError(failure) }
         connection.isConnected = true
         await runtime.connected(generation: connection.generation)

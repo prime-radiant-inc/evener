@@ -74,20 +74,12 @@ func TestGitCmdError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// metaDirForProject / metaDirForLane
+// metaDirForProject
 // ---------------------------------------------------------------------------
 
 func TestMetaDirForProject(t *testing.T) {
 	t.Parallel()
 	result := metaDirForProject("/project/dir")
-	if result != filepath.Join("/project/dir", ".meta") { //nolint:gocritic // test needs absolute path
-		t.Fatalf("metaDir = %q", result)
-	}
-}
-
-func TestMetaDirForLaneMore(t *testing.T) {
-	t.Parallel()
-	result := metaDirForLane("/project/dir/lane")
 	if result != filepath.Join("/project/dir", ".meta") { //nolint:gocritic // test needs absolute path
 		t.Fatalf("metaDir = %q", result)
 	}
@@ -129,6 +121,21 @@ func TestCanonicalOrCleanNonExistent(t *testing.T) {
 	result := canonicalOrClean("/nonexistent/path")
 	if result != filepath.Clean("/nonexistent/path") {
 		t.Fatalf("expected cleaned path, got %q", result)
+	}
+}
+
+// What is gone, or a link to nowhere, keeps its name; what is above it resolves.
+func TestCanonicalOrCleanResolvesTheParentsOfWhatIsMissing(t *testing.T) {
+	t.Parallel()
+	target := realTempDirForTest(t)
+	link := filepath.Join(realTempDirForTest(t), "link")
+	if err := errors.Join(os.Symlink(target, link), os.Symlink("nowhere", filepath.Join(target, "dangling"))); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	for _, rest := range []string{"gone", "gone/deeper", "dangling", "dangling/deeper"} {
+		if got, want := canonicalOrClean(filepath.Join(link, rest)), filepath.Join(target, rest); got != want {
+			t.Errorf("canonicalOrClean(link/%s) = %s, want %s", rest, got, want)
+		}
 	}
 }
 

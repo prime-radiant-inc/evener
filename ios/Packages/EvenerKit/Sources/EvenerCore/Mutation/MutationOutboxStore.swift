@@ -152,7 +152,7 @@ public final class MutationOutboxStore {
     /// behind it on the same target waits, as everything behind an unbound
     /// one does.
     public func nextDispatchable(_ targetRef: String) -> MutationRecord? {
-        let head = outbox(for: targetRef).first { $0.state == .submitting || $0.state == .blockedUnknown }
+        let head = outbox(for: targetRef).first(where: \.holdsItsPlace)
         guard let head, head.state == .submitting, head.provisional != true else { return nil }
         return head
     }
@@ -470,21 +470,21 @@ public final class MutationOutboxStore {
             || snapshot.recovery.contains { $0.isUnansweredClear && message.follows($0) }
     }
 
-    /// Retires the target's Stops that went out, got no answer and hold an
-    /// unsent record behind them, as their receipts would. What they held
-    /// stays held.
-    func settleUnansweredStops(_ targetRef: String) throws {
-        func isStop(_ row: MutationRecord) -> Bool {
-            if case .interrupt = row.payload { return true }
-            return false
-        }
+    /// Retires the target's Stops that went out, got no answer and that
+    /// `settles` names, as their receipts would. `holdsWork` tells it whether a
+    /// record behind the Stop is still to be done. One behind it that went out
+    /// before is there because the person released it after the Stop. What the
+    /// Stops held stays held.
+    func settleUnansweredStops(
+        _ targetRef: String, where settles: (_ stop: MutationRecord, _ holdsWork: Bool) -> Bool
+    ) throws {
         try commit { snapshot in
-            let lastUnsent = snapshot.outbox
-                .filter { $0.targetRef == targetRef && !isStop($0) && $0.state == .submitting && !$0.attempted }
+            let lastWaiting = snapshot.outbox
+                .filter { $0.targetRef == targetRef && !$0.payload.isStop && $0.holdsItsPlace }
                 .map(\.intentSequence).max()
             snapshot.outbox.removeAll { row in
-                guard let lastUnsent, row.targetRef == targetRef, isStop(row) else { return false }
-                return row.attempted && row.intentSequence < lastUnsent
+                guard row.targetRef == targetRef, row.payload.isStop, row.attempted else { return false }
+                return settles(row, lastWaiting.map { row.intentSequence < $0 } ?? false)
             }
         }
     }
@@ -618,6 +618,26 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Puts the target's requests of unknown outcome back in their place in
+    /// the line, for a session no daemon runs. One a later Stop followed is
+    /// held instead: that Stop is over, so nothing would end the turn the
+    /// request starts. A Stop stays parked: there is no turn to end, and it
+    /// must not start a daemon. Whether any goes out again.
+    func reopenUnanswered(_ targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            let stopEpoch = snapshot.targets[targetRef]?.stopEpoch ?? 0
+            var reopened = false
+            for index in snapshot.outbox.indices {
+                let row = snapshot.outbox[index]
+                guard row.targetRef == targetRef, row.state == .blockedUnknown, !row.payload.isStop else { continue }
+                let held = stopEpoch > row.stopEpochAtEnqueue
+                snapshot.outbox[index].state = held ? .canceled : .submitting
+                if !held { reopened = true }
+            }
+            return reopened
+        }
+    }
+
     /// Retires accepted turn-verb copies a complete, authoritative read no
     /// longer lists. The daemon stops listing a start or queue once its turn
     /// is incorporated, so absence is proof. Only copies accepted no later
@@ -639,6 +659,24 @@ public final class MutationOutboxStore {
             let ids = Set(pruned.map(\.clientMutationId))
             snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
             return pruned.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
+        }
+    }
+
+    /// Retires the accepted turn-verb copies an instance took that `current`
+    /// replaced behind its ref. That session is over, so no read of the
+    /// conversation names them again. Returns the retired ids in sequence order.
+    @discardableResult
+    func retireReplacedInstanceAccepted(by current: MutationTarget) throws -> [String] {
+        try commit { snapshot in
+            let replaced = snapshot.accepted.filter { record in
+                guard record.targetRef == current.ref, record.payload.isPendingTurn,
+                    let instance = record.instanceId ?? record.threadId
+                else { return false }
+                return instance != current.instanceId && instance != current.threadId
+            }
+            let ids = Set(replaced.map(\.clientMutationId))
+            snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
+            return replaced.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
         }
     }
 

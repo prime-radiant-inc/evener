@@ -7,6 +7,8 @@ import {
   needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
+  runsWithoutDaemon,
+  servedWithoutDaemon,
   TURN_CONTINUATION_TEXT,
 } from "@evener/appwire-client";
 // threads.ts tracks the ThreadModel for every ref currently open in a pane,
@@ -84,7 +86,6 @@ import {
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
   StoreMessageError,
-  servedWithoutDaemon,
   type ThreadSubscriptionLease,
   UnansweredForks,
   WireError,
@@ -102,6 +103,7 @@ import {
   canRemoveQueuedMessage,
   DIRECT_FALLBACK_METHODS,
   deliveredSourceIds,
+  isUnansweredStop,
   type MutationDiscoveryReason,
   MutationDispatcher,
   neverLeftClient,
@@ -114,6 +116,7 @@ import {
   recordedInputLineage,
   settledSourceIds,
   transcriptMutationIds,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -169,6 +172,9 @@ import {
   type MutationRecoveryRecord,
   type MutationStopBarrier,
   type MutationStopCapture,
+  mayHaveRunInQueue,
+  messagesInQueue,
+  takenBackMessageId,
 } from "./mutationOutbox";
 import {
   type DisplayedRecoveryStopCapture,
@@ -544,6 +550,15 @@ export interface ThreadsStoreState {
   // shifted under the caller's snapshot) is a Conflict. The authoritative removal result is owned by the asynchronous dispatcher;
   // this resolves once the intent itself is durably committed.
   cancelQueued(ref: string, index: number, expectedEntryId: string): Promise<void>;
+  // The same removal for a message the person wants to change. Resolves once
+  // the daemon has answered: with the recovery row that now holds the message,
+  // or undefined when the message stays with the daemon.
+  editQueued(
+    ref: string,
+    index: number,
+    expectedEntryId: string,
+    message: ComposerSubmission,
+  ): Promise<MutationRecoveryRecord | undefined>;
   setModel(ref: string, modelProvider: string, model: string): Promise<void>;
   setReasoningEffort(ref: string, level: string): Promise<void>;
   setVisionModel(ref: string, visionModel: string): Promise<void>;
@@ -2377,6 +2392,11 @@ export function transientRefusalRetryPending(targetRef: string): boolean {
   return transientRefusalCancels.has(targetRef);
 }
 
+// When the unanswered requests of a session no daemon runs may go out again,
+// per ref. Each may start a daemon, so while they stay unanswered the pauses
+// between them double up to a minute, the pace of an idle recovery scan.
+const daemonlessResends = new Map<string, { pauseMs: number; dueAt: number }>();
+
 function handleDiscoveredMutations(
   runtime: MutationRuntime,
   targetRefs: string[],
@@ -2410,7 +2430,11 @@ function handleDiscoveredMutations(
         runtime.idleRecovery.set(ref, last);
         return false;
       }
-      runtime.idleRecovery.set(ref, { key, retryAt: now + 60_000 });
+      // Only a read sends an unanswered request again, so one that waits out
+      // its pause is read when that ends. A resend re-queues under a new row,
+      // so a pause it starts always comes with a new key.
+      const dueAt = daemonlessResends.get(ref)?.dueAt ?? 0;
+      runtime.idleRecovery.set(ref, { key, retryAt: dueAt > now ? dueAt : now + 60_000 });
       return true;
     });
   } else {
@@ -2516,7 +2540,18 @@ async function refreshUncertainMutationAuthority(
   targetRef: string,
 ): Promise<void> {
   const records = await runtime.storage.listOutbox(targetRef);
-  if (!records.some((record) => record.state === "blockedUnknown")) return;
+  // A Stop that holds nothing asks for no read while no daemon runs its
+  // session: the hub tells a subscriber when one serves it again, and that read
+  // delivers it.
+  const model = threadsStore.getState().threads.get(targetRef);
+  const stopsRest =
+    model !== undefined &&
+    runsWithoutDaemon(model.status, model.servingFacts) &&
+    unansweredStopsHoldingUnsent(records).length === 0;
+  if (
+    !records.some((record) => record.state === "blockedUnknown" && !(stopsRest && record.method === "turn/interrupt"))
+  )
+    return;
   if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client || dispatchReadyEpoch !== epoch) return;
   if (pendingMutationReconciliations.has(targetRef) || pendingThreadHydrations.has(targetRef)) return;
   await handleReady(client, epoch, targetRef);
@@ -2767,7 +2802,44 @@ export async function readMutationPersistence(targetRef?: string): Promise<Mutat
     left.intentSequence - right.intentSequence;
   merged.sort(bySequence);
   mergedRecovery.sort(bySequence);
-  return { outbox: merged, optimistic, recovery: mergedRecovery };
+  const inQueue = messagesInQueue(merged, mergedRecovery);
+  const waiting = new Map(
+    mergedRecovery
+      .filter((record) => inQueue.has(record.clientMutationId))
+      .map((record) => [record.clientMutationId, record]),
+  );
+  return {
+    // A message that nobody may offer shows its words in the row of its cancel.
+    outbox: merged.map((record) => {
+      const message =
+        record.method === "turn/cancelQueued" ? waiting.get(takenBackMessageId(effectiveWireId(record))) : undefined;
+      return message
+        ? { ...record, optimisticDisplay: { method: record.method, input: message.payload.input } }
+        : record;
+    }),
+    optimistic,
+    recovery: mergedRecovery.filter((record) => !waiting.has(record.clientMutationId)),
+  };
+}
+
+// Waits until a queue cancel that asked for its message back is answered, held
+// by a Stop, or ended with its conversation. A message that may have run stays a
+// row for the person to look at.
+function takenBackMessage(ref: string, messageId: string): Promise<MutationRecoveryRecord | undefined> {
+  return new Promise((resolve) => {
+    const look = async () => {
+      const { outbox, recovery } = await readMutationPersistence(ref);
+      const message = recovery.find((record) => record.clientMutationId === messageId);
+      const asking = outbox.filter((record) => record.state !== "canceled");
+      if (!message && messagesInQueue(asking, []).has(messageId)) return;
+      unsubscribe();
+      resolve(message && !mayHaveRunInQueue(message) ? message : undefined);
+    };
+    // A read that fails leaves the answer to the next change.
+    const lookQuietly = () => void look().catch(() => {});
+    const unsubscribe = subscribeMutationPersistence(lookQuietly);
+    lookQuietly();
+  });
 }
 
 const userIntentStopGenerations = new Map<string, number>();
@@ -3776,6 +3848,7 @@ export async function retryBlockedMutation(
         fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
     );
     if (!minted) return false;
+    if (minted.method === "turn/interrupt") runtime.dispatcher.noteStoppedTurn(minted, pressModel?.runningTurnId);
     // The mint removed the predecessor row, so its in-memory delivery
     // registration resolves here, synchronously - the same shape the resend
     // path gives the recovery row it consumes. The fresh row keeps the
@@ -3784,6 +3857,8 @@ export async function retryBlockedMutation(
     noteHandledMutation(clientMutationId);
     noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
+  } else if (record.method === "turn/interrupt") {
+    runtime.dispatcher.noteStopPressedAgain(record, pressModel?.runningTurnId);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
   // Only fresh reconciliation may settle it or restore it for dispatch.
@@ -3817,8 +3892,10 @@ export async function retryBlockedMutation(
   // makes it born-canceled rather than absorbed. A refused mint (the row's
   // durable destination or instance no longer matches the press) falls
   // through to the decision read below - the row it left parked reports
-  // itself. Background retry modes never take this branch.
-  if (record.state === "blockedUnknown" && mode === "user") {
+  // itself. Background retry modes never take this branch. A Stop stays parked
+  // when the read found no daemon that could take it: it must not start one.
+  const stopHasNoDaemon = record.method === "turn/interrupt" && retryBlockedForTarget(record.targetRef);
+  if (record.state === "blockedUnknown" && mode === "user" && !stopHasNoDaemon) {
     const stillParked = await runtime.storage.getOutbox(clientMutationId);
     if (stillParked?.state === "blockedUnknown") {
       const minted = await trackOutboxWrite(
@@ -5582,6 +5659,7 @@ async function enqueueMutationIntent(
   onCommitted?: (record: MutationOutboxRecord) => void,
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
   capturedStopBarrier?: Promise<number>,
+  takenBack?: MutationIntent,
 ): Promise<MutationOutboxRecord | undefined> {
   const ref = intent.targetRef;
   // The recovery fence, enforced at the one funnel every durable action
@@ -5667,7 +5745,7 @@ async function enqueueMutationIntent(
     // The click-time capture, awaited at the write it fences, and the durable
     // enqueue behind it, retried once on a storage timeout (see
     // enqueueDurableMutation).
-    record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead);
+    record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead, takenBack);
   } catch (error) {
     // This click's write has settled; only OTHER enqueues remain counted.
     releaseInflightDurableEnqueue(ref);
@@ -5820,6 +5898,7 @@ async function enqueueDurableMutation(
   onCommitted: ((record: MutationOutboxRecord) => void) | undefined,
   durableWrite: "enqueue" | "interruptAndCancel",
   barrierRead: Promise<number> | undefined,
+  takenBack?: MutationIntent,
 ): Promise<MutationOutboxRecord> {
   const barrier: MutationStopBarrier | undefined =
     barrierRead === undefined ? undefined : { stopEpoch: await barrierRead };
@@ -5827,7 +5906,7 @@ async function enqueueDurableMutation(
     try {
       return durableWrite === "interruptAndCancel"
         ? await runtime.outbox.enqueueInterruptAndCancel(intent, onCommitted)
-        : await runtime.outbox.enqueueIntent(intent, onCommitted, barrier);
+        : await runtime.outbox.enqueueIntent(intent, onCommitted, barrier, takenBack);
     } catch (error) {
       if (!isStorageTimeout(error) || attempt >= MUTATION_DURABLE_WRITE_ATTEMPTS) throw error;
       await new Promise((resolve) => setTimeout(resolve, MUTATION_DURABLE_WRITE_RETRY_DELAY_MS));
@@ -5973,8 +6052,9 @@ async function enqueueCommittedMutation(
   intent: MutationIntent,
   onCommitted?: (record: MutationOutboxRecord) => void,
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  takenBack?: MutationIntent,
 ): Promise<MutationOutboxRecord> {
-  const record = await enqueueMutationIntent(intent, onCommitted, durableWrite);
+  const record = await enqueueMutationIntent(intent, onCommitted, durableWrite, undefined, takenBack);
   if (record === undefined) {
     throw new Error(`threads store: ${intent.method} unexpectedly took the direct send fallback`);
   }
@@ -5988,6 +6068,7 @@ async function enqueueMutation(
   optimisticDisplay: unknown,
   attachments?: readonly MutationAttachment[],
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  onCommitted?: (record: MutationOutboxRecord) => void,
 ): Promise<void> {
   await enqueueCommittedMutation(
     {
@@ -5999,7 +6080,7 @@ async function enqueueMutation(
       attachments: [...(attachments ?? [])],
       optimisticDisplay,
     },
-    undefined,
+    onCommitted,
     durableWrite,
   );
   notifyMutationPersistence([ref]);
@@ -6951,15 +7032,42 @@ async function publishAndReconcileThreadHydration(
         // Saved snapshots contain no authoritative daemon receipt history, even
         // after an incompatible daemon has been stopped. Persist uncertainty so
         // reopening that saved snapshot cannot release an already accepted send.
-        if (
-          !mutationStateAuthoritative ||
-          published.status.type === "restartRequired" ||
-          published.status.type === "notLoaded"
-        ) {
-          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
+        // Where the hub establishes that no daemon runs the session, no later
+        // read can tell either: only a request starts one, so the originals go
+        // out again. A Stop does not: there is no turn to end, and it must not
+        // start a daemon. A session that waits to be resumed keeps them all.
+        const live =
+          mutationStateAuthoritative &&
+          published.status.type !== "restartRequired" &&
+          published.status.type !== "notLoaded";
+        const resends =
+          !live &&
+          servedWithoutDaemon(hydration.response) &&
+          hydration.response.thread.evener.resumeRequired !== true &&
+          performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
+        if (live) {
+          daemonlessResends.delete(ref);
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, true, () =>
+            runtime.storage.listOutbox(ref),
+          );
+          // The daemon of a conversation that replaced another cannot answer for
+          // that one's queue. Nothing waits there any more, but whether a message
+          // that an open cancel asked for ran is not known.
+          const instance = threadInstanceID(published);
+          const asked = (await runtime.storage.listOutbox(ref))
+            .filter((record) => record.method === "turn/cancelQueued" && record.state === "blockedUnknown")
+            .map((record) => record.instanceId ?? record.threadId);
+          for (const ended of new Set(asked))
+            if (ended !== undefined && ended !== instance) discardSupersededInstanceCanceled(ref, ended);
+        } else {
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, false, () =>
+            runtime.storage.listOutbox(ref),
+          );
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
-            if (record.state === "submitting")
+            if (record.state !== "submitting") continue;
+            if (isUnansweredStop(record)) await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown");
+            else if (!resends || record.method === "thread/clear")
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
           }
           // Only a message behind a parked Clear can start a stopped session,
@@ -6980,17 +7088,22 @@ async function publishAndReconcileThreadHydration(
             }
           }
           notifyMutationPersistence([ref]);
-        } else {
+        }
+        if (live || resends) {
           // restoreProvenAbsent reopens EVERY blockedUnknown row of the ref
           // that this read did not name. A scoped caller must reopen only its
           // own record: every other blocked row joins the set this reopen
           // excludes, so it stays blockedUnknown for a later target-wide
           // reconciliation. An unscoped caller keeps that whole-target reopen.
           let reopenExcludedIds = authoritativeIds;
-          if (reopenOnlyClientMutationId !== undefined) {
+          if (resends || reopenOnlyClientMutationId !== undefined) {
             reopenExcludedIds = new Set(authoritativeIds);
             for (const record of await runtime.storage.listOutbox(ref)) {
-              if (record.state === "blockedUnknown" && record.clientMutationId !== reopenOnlyClientMutationId)
+              if (record.state !== "blockedUnknown") continue;
+              if (
+                (resends && record.method === "turn/interrupt") ||
+                (reopenOnlyClientMutationId !== undefined && record.clientMutationId !== reopenOnlyClientMutationId)
+              )
                 reopenExcludedIds.add(record.clientMutationId);
             }
             if (!current()) return;
@@ -7011,6 +7124,10 @@ async function publishAndReconcileThreadHydration(
           // the fallback's own storage failure waives it - exactly the
           // storage-blocked waiver.
           const requeued = await runtime.dispatcher.restoreProvenAbsent(ref, reopenExcludedIds);
+          if (resends && requeued.length > 0) {
+            const pauseMs = Math.min(60_000, 2 * (daemonlessResends.get(ref)?.pauseMs ?? 1_000));
+            daemonlessResends.set(ref, { pauseMs, dueAt: performance.now() + pauseMs });
+          }
           noteCommittedOutboxRows(
             ref,
             requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
@@ -8181,6 +8298,7 @@ async function handleReady(
 ): Promise<void> {
   const targetedResync = targetRef !== undefined;
   if (targetRef) dispatchableMutationRefs.delete(targetRef);
+  else daemonlessResends.clear();
   const runtime = getMutationRuntime();
   const discoveredPinnedRefs =
     runtime && !targetedResync
@@ -9618,6 +9736,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async interrupt(ref) {
+    const runningTurnId = trackedThreadModel(ref)?.runningTurnId;
     cancelPendingUserIntents(ref);
     // Same mid-swap reach as forceStop's cancel above: a Stop pressed on the
     // old ref while a resume is moving its rows to the resumed ref must cancel
@@ -9628,7 +9747,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // the session started for itself, a boundary between two turns of one
     // drain, a cold client -- and stale in the race where a turn rolls over
     // between the click and the request. Neither refusal is what the button
-    // means. "Stop" means stop what you are doing.
+    // means. "Stop" means stop what you are doing. The page keeps the turn for
+    // itself: a Stop that got no answer must not go again to a later one.
     await enqueueMutation(
       ref,
       "turn/interrupt",
@@ -9639,6 +9759,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record, runningTurnId),
     );
   },
 
@@ -9780,6 +9901,25 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
       { method: "turn/cancelQueued", index, expectedEntryId },
     );
+  },
+
+  async editQueued(ref, index, expectedEntryId, message) {
+    const takenBack = await composerMutationIntent(ref, "queue", message);
+    const cancel = await enqueueCommittedMutation(
+      {
+        targetRef: ref,
+        threadId: takenBack.threadId,
+        instanceId: takenBack.instanceId,
+        method: "turn/cancelQueued",
+        payload: { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
+        attachments: [],
+        optimisticDisplay: { method: "turn/cancelQueued", index, expectedEntryId },
+      },
+      undefined,
+      "enqueue",
+      takenBack,
+    );
+    return takenBackMessage(ref, takenBackMessageId(cancel.clientMutationId));
   },
 
   async setModel(ref, modelProvider, model) {
@@ -10507,6 +10647,7 @@ export function resetThreadsStoreForTests(): void {
   mutationStateGenerations.clear();
   discoveryReadGenerations.clear();
   dispatchableMutationRefs.clear();
+  daemonlessResends.clear();
   for (const cancelRetry of transientRefusalCancels.values()) cancelRetry();
   transientRefusalCancels.clear();
   for (const retry of resumeRetries.values()) retry.cancel?.();

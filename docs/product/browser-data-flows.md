@@ -438,17 +438,27 @@ for the background queue.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
   check (`evener/mutation/status`). [Recovery](message-recovery.md) compares
   uncertain rows with history. An unchanged Retry reuses the identity. Edits
-  live in IndexedDB with the recovered attachments. Sending edited text
+  live in IndexedDB with the recovered attachments. An edit of a message in the
+  daemon's queue commits its text with the cancellation and
+  [shows it once the daemon let the message go](message-recovery.md#editing-a-message-in-the-daemons-queue).
+  A cancellation with no answer stays open until a daemon answers it, and lets
+  later messages pass where no daemon runs. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
   A Clear with no answer from a stopped session moves to a recovery row that
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
   Messages written after a Clear take the new conversation's instance in
   IndexedDB before they go out.
-  An interrupt with no answer settles when an unsent message waits behind it and
-  a read's serving facts establish that
-  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
-  With nothing behind it, it stays and goes out again on the next live read.
+  An interrupt with no answer goes out again on a live read only while the turn it
+  was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
+  the page keeps that turn in memory, never in IndexedDB. The person's Retry is a
+  new press and goes out whatever runs. When a read's serving
+  facts establish that no daemon runs the session, an interrupt with a message
+  behind it [settles](message-recovery.md#a-stop-whose-session-has-no-daemon), and
+  a message or note save with no answer goes out
+  [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
+  An interrupt with nothing behind it stays and asks for no reads by itself while
+  no daemon runs the session.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its

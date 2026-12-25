@@ -345,8 +345,8 @@ func joinedLiteralRuns(args []ast.Expr, joined map[*ast.BasicLit]bool) []string 
 // The rule is per file and does not follow what a walk starts from, so a file
 // that names the root and walks some other directory counts too, which runs
 // more lanes rather than fewer. A test that names the root in one file and
-// walks it from a helper in another is not seen. A merge group runs every
-// lane, so such a miss can bounce a pull request in the merge queue but
+// walks it from a helper in another is not seen. Every lane must pass
+// before a merge, so such a miss can bounce a pull request in the merge queue but
 // cannot reach main.
 func readsWholeTree(file parsedFile) bool {
 	if !file.test || !namesRoot(file) {

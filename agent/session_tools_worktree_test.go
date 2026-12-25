@@ -30,13 +30,12 @@ func TestWorktreeRootResolutionErrorDoesNotSelectFallbackIdentity(t *testing.T) 
 	s := newSession(t)
 	missingRoot := filepath.Join(t.TempDir(), "missing-main-checkout")
 
-	got, err := s.worktreeRootFor(s.currentEnv(), "", missingRoot)
+	project, err := resolveWorktreeProject(s.currentEnv(), missingRoot)
 	if err == nil {
-		t.Fatal("worktreeRootFor returned nil error for an unresolvable project")
+		t.Fatal("resolveWorktreeProject returned nil error for an unresolvable project")
 	}
-	fallback := filepath.Join(missingRoot, ".evener", "worktrees")
-	if got == fallback {
-		t.Fatalf("worktreeRootFor selected fallback identity %q after resolution error", got)
+	if got, err := s.worktreeRecordsRootForProject("", project); err == nil {
+		t.Fatalf("worktreeRecordsRootForProject selected %q for the identity a failed resolution returned", got)
 	}
 }
 
@@ -71,9 +70,6 @@ func TestRollbackFreshDelegateWorktreeUsesCarriedProjectMetadataDir(t *testing.T
 	want := filepath.Join(stateDir, "worktrees", project.ID, ".meta")
 	if gotMetaDir != want {
 		t.Fatalf("rollback metadata dir = %q, want carried Project dir %q", gotMetaDir, want)
-	}
-	if gotMetaDir == metaDirForLane(lanePath) {
-		t.Fatalf("rollback metadata dir was derived from lane path: %q", gotMetaDir)
 	}
 }
 

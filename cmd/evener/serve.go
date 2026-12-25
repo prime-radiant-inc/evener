@@ -588,6 +588,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				codeMode:           *lf.codeMode,
 				toolMode:           *lf.toolMode,
 				commitProvenance:   *lf.commitProvenance,
+				worktreeDir:        *lf.worktreeDir,
 				sandbox:            *lf.sandbox,
 				sandboxNet:         *lf.sandboxNet,
 				stateDirExplicit:   *lf.stateDir != "",
@@ -778,6 +779,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
 		ProviderIdleTimeout:         *lf.providerIdleTimeout,
 		CommitProvenance:            commitProvenance,
+		WorktreeDir:                 *lf.worktreeDir,
 		ResolveProfile:              cmdutil.BuildResolveProfile(client),
 		StartupModelListing:         startupListing,
 	}
@@ -847,6 +849,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			ProviderIdleTimeout:         *lf.providerIdleTimeout,
 			CompactAtPercent:            *lf.compactAtPercent,
 			CommitProvenance:            *lf.commitProvenance,
+			WorktreeDir:                 *lf.worktreeDir,
 			PreloadTools:                sessionCfg.PreloadTools,
 			PeerMessaging:               *peerMessaging,
 			CodeMode:                    explicitBoolFlag(fs, "code-mode", *lf.codeMode),

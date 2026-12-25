@@ -6,9 +6,10 @@ import {
   queuedIntent,
 } from "@evener/appwire-client/testing/queuedMessageStorageConformance";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { requestResult, transactionCompletion } from "./idbConnection";
 import { setMutationClientIdentityForTests } from "./mutationClientIdentity";
+import { type MutationIntent, mayHaveRunInQueue, messagesInQueue, takenBackMessageId } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 
 const opened: MutationOutboxIndexedDB[] = [];
@@ -1841,4 +1842,298 @@ test("editQueuedMessage opens a delivery-uncertain row for a fresh send", async 
 
   expect(recovery).toMatchObject({ recoveryKind: "editing" });
   expect(await f.storage.getOutbox(uncertain.clientMutationId)).toBeUndefined();
+});
+
+describe("a queued message its cancel takes back for editing", () => {
+  const REF = queuedIntent().targetRef;
+  const cancelIntent = (): MutationIntent => ({
+    ...queuedIntent(),
+    method: "turn/cancelQueued",
+    payload: { ref: REF, index: 0, expectedEntryId: "entry-1" },
+    composerText: undefined,
+    optimisticDisplay: null,
+  });
+  async function takeBack(f: ReturnType<typeof fixture>) {
+    const cancel = await f.storage.enqueueIntent(cancelIntent(), undefined, queuedIntent());
+    return { cancel, messageId: takenBackMessageId(cancel.clientMutationId) };
+  }
+  const inQueue = async (f: ReturnType<typeof fixture>) => [
+    ...messagesInQueue(await f.peer.listOutbox(), await f.peer.listRecovery()),
+  ];
+  // What the hub answers where no daemon runs the session: this attempt did
+  // nothing, and an earlier one may have.
+  async function refuseWithoutDaemon(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }) {
+    await f.storage.markAttempted(cancel.clientMutationId);
+    await f.storage.transferToRecovery(cancel.clientMutationId, "rejected", "refused", { wireDeliveryUncertain: true });
+  }
+  // The messages the person may only copy, because they may have run.
+  const mayHaveRun = async (f: ReturnType<typeof fixture>) =>
+    (await f.peer.listRecovery()).filter(mayHaveRunInQueue).map((record) => record.clientMutationId);
+  const stop = (f: ReturnType<typeof fixture>) =>
+    f.storage.enqueueInterruptAndCancel({ ...cancelIntent(), method: "turn/interrupt", payload: { ref: REF } });
+  async function loseAnswer(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }) {
+    await f.storage.markAttempted(cancel.clientMutationId);
+    await f.storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
+  }
+  async function reopen(f: ReturnType<typeof fixture>) {
+    const [cancel] = await f.storage.restoreProvenAbsent(REF, new Set());
+    if (cancel === undefined) throw new Error("no cancel was reopened");
+    return cancel;
+  }
+  // A Stop in a build that holds every row with no attempt of its own.
+  async function stopInOlderTab(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }) {
+    const db = await requestResult(f.indexedDB.open(f.databaseName));
+    const tx = db.transaction("outbox", "readwrite");
+    const complete = transactionCompletion(tx);
+    const record = await requestResult(tx.objectStore("outbox").get(cancel.clientMutationId));
+    await requestResult(tx.objectStore("outbox").put({ ...record, state: "canceled" }));
+    await complete;
+    db.close();
+  }
+  // The transaction of a build that ties no message to a cancel.
+  async function refuseInOlderTab(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }, facts = {}) {
+    const db = await requestResult(f.indexedDB.open(f.databaseName));
+    const tx = db.transaction(["outbox", "recovery"], "readwrite");
+    const complete = transactionCompletion(tx);
+    const record = await requestResult(tx.objectStore("outbox").get(cancel.clientMutationId));
+    await requestResult(tx.objectStore("recovery").put({ ...record, recoveryKind: "rejected", ...facts }));
+    await requestResult(tx.objectStore("outbox").delete(cancel.clientMutationId));
+    await complete;
+    db.close();
+  }
+
+  test("is saved with the cancel, and is the person's once the cancel is accepted", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+
+    expect(await f.peer.getRecovery(messageId)).toMatchObject({
+      recoveryKind: "editing",
+      method: queuedIntent().method,
+      composerText: queuedIntent().composerText,
+    });
+    expect(await inQueue(f)).toEqual([messageId]);
+
+    await f.storage.settleReceipt(cancel.clientMutationId, "removed");
+
+    expect(await inQueue(f)).toEqual([]);
+    expect(await f.peer.getRecovery(messageId)).toBeDefined();
+  });
+
+  test("leaves no half of the pair behind when the write fails", async () => {
+    const f = fixture();
+    f.fail(true);
+    await expect(f.storage.enqueueIntent(cancelIntent(), undefined, queuedIntent())).rejects.toBeDefined();
+    f.fail(false);
+
+    expect(await f.peer.listOutbox()).toEqual([]);
+    expect(await f.peer.listRecovery()).toEqual([]);
+  });
+
+  test("goes with a refused cancel, whose own row stays to say why", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+
+    await refuseWithoutDaemon(f, cancel);
+
+    expect(await f.peer.getRecovery(messageId)).toBeUndefined();
+    expect(await f.peer.getRecovery(cancel.clientMutationId)).toBeDefined();
+  });
+
+  test.each(["was sent before", "repeats one with no answer"])(
+    "stays in the queue until a daemon answers a cancel that %s",
+    async (history) => {
+      const f = fixture();
+      const { cancel, messageId } = await takeBack(f);
+      const later = await f.storage.enqueueIntent(queuedIntent());
+      if (history === "was sent before") await f.storage.markAttempted(cancel.clientMutationId);
+      else await loseAnswer(f, cancel);
+
+      await refuseWithoutDaemon(f, history === "was sent before" ? cancel : await reopen(f));
+
+      expect(await f.peer.getRecovery(messageId)).toBeDefined();
+      expect(await inQueue(f)).toEqual([messageId]);
+      // Where no daemon runs, only a later message starts one.
+      expect(await f.peer.nextDispatchable(REF)).toMatchObject({ clientMutationId: later.clientMutationId });
+
+      const again = await reopen(f);
+      expect(again.payload.clientMutationId).toBe(cancel.clientMutationId);
+      await f.storage.markAttempted(again.clientMutationId);
+      await f.storage.transferToRecovery(again.clientMutationId, "rejected", "refused");
+      expect(await f.peer.getRecovery(messageId)).toBeUndefined();
+    },
+  );
+
+  test("outlives a late refusal of a cancel that goes out again", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await loseAnswer(f, cancel);
+    await reopen(f);
+
+    await f.storage.transferToRecovery(cancel.clientMutationId, "rejected", "refused", { wireDeliveryUncertain: true });
+
+    expect(await f.peer.getRecovery(messageId)).toBeDefined();
+    expect(await inQueue(f)).toEqual([messageId]);
+  });
+
+  test("is asked for again after a Stop, which does not wait for the answer", async () => {
+    const f = fixture();
+    const { cancel } = await takeBack(f);
+    await loseAnswer(f, cancel);
+    await stop(f);
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ method: "turn/interrupt" });
+
+    const again = await reopen(f);
+    expect(again.payload.clientMutationId).toBe(cancel.clientMutationId);
+    await loseAnswer(f, again);
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ method: "turn/interrupt" });
+  });
+
+  test("lets a Stop pass while its cancel goes out again", async () => {
+    const f = fixture();
+    const { cancel } = await takeBack(f);
+    await f.storage.markAttempted(cancel.clientMutationId);
+    const interrupt = await stop(f);
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ clientMutationId: interrupt.clientMutationId });
+
+    // The cancel does not wait for the Stop's answer either.
+    await loseAnswer(f, interrupt);
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ clientMutationId: cancel.clientMutationId });
+  });
+
+  test("is still asked for when a Stop meets the cancel before it goes out again", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await loseAnswer(f, cancel);
+    const again = await reopen(f);
+
+    const interrupt = await stop(f);
+
+    expect(await f.peer.getOutbox(again.clientMutationId)).toMatchObject({ state: "submitting" });
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ clientMutationId: interrupt.clientMutationId });
+    await f.storage.settleReceipt(interrupt.clientMutationId, "reflected");
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ clientMutationId: again.clientMutationId });
+    expect(await inQueue(f)).toEqual([messageId]);
+  });
+
+  test("may have run when its session goes, whatever copies of the cancel remain", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await loseAnswer(f, cancel);
+
+    await f.storage.transferToRecovery((await reopen(f)).clientMutationId, "orphaned");
+
+    expect(await mayHaveRun(f)).toEqual([messageId]);
+    expect(await inQueue(f)).toEqual([]);
+  });
+
+  test("stays hidden behind a cancel an older tab refused, and goes with it", async () => {
+    for (const end of ["the refusal this tab gets", "the person's dismissal"]) {
+      const f = fixture();
+      const { cancel, messageId } = await takeBack(f);
+      await f.storage.markAttempted(cancel.clientMutationId);
+      await refuseInOlderTab(f, cancel);
+      expect(await inQueue(f), end).toEqual([messageId]);
+
+      if (end === "the person's dismissal") await f.storage.discardRecovery(cancel.clientMutationId);
+      else await f.storage.transferToRecovery(cancel.clientMutationId, "rejected", "refused");
+
+      expect(await f.peer.getRecovery(messageId), end).toBeUndefined();
+    }
+  });
+
+  test("outlives the dismissal of a cancel an older tab refused after one with no answer", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await f.storage.markAttempted(cancel.clientMutationId);
+    await f.storage.markAttempted(cancel.clientMutationId);
+    await refuseInOlderTab(f, cancel, { wireDeliveryUncertain: true });
+
+    await f.storage.discardRecovery(cancel.clientMutationId);
+
+    expect(await f.peer.getRecovery(messageId)).toBeDefined();
+    expect(await inQueue(f)).toEqual([]);
+  });
+
+  test("follows its cancel through a Stop and the person's Retry", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await f.storage.enqueueInterruptAndCancel({ ...cancelIntent(), method: "turn/interrupt", payload: { ref: REF } });
+    expect(await inQueue(f)).toEqual([messageId]);
+
+    expect(await f.release(cancel, { stopEpoch: 1 })).toBe(true);
+
+    const retried = (await f.peer.listOutbox()).find((record) => record.method === "turn/cancelQueued");
+    if (retried === undefined) throw new Error("the retried cancel is missing");
+    const tied = takenBackMessageId(retried.clientMutationId);
+    expect(await f.peer.getRecovery(messageId)).toBeUndefined();
+    expect(await f.peer.getRecovery(tied)).toMatchObject({ composerText: queuedIntent().composerText });
+    expect(await inQueue(f)).toEqual([tied]);
+  });
+
+  test("follows a cancel a read proved the daemon never got", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await f.storage.markAttempted(cancel.clientMutationId);
+    await f.storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
+
+    expect(await f.storage.restoreProvenAbsent(REF, new Set())).toHaveLength(1);
+
+    expect(new Set(await inQueue(f))).toEqual(new Set([messageId]));
+  });
+
+  test("goes with a cancel a Stop held when that cancel is discarded", async () => {
+    const f = fixture();
+    const { messageId } = await takeBack(f);
+    await f.storage.enqueueInterruptAndCancel({ ...cancelIntent(), method: "turn/interrupt", payload: { ref: REF } });
+
+    await f.storage.discardCanceled(REF);
+
+    expect(await f.peer.getRecovery(messageId)).toBeUndefined();
+  });
+
+  test.each(["session", "conversation"])(
+    "may have run when a held cancel with no answer ends with its %s",
+    async (end) => {
+      const f = fixture();
+      const { cancel, messageId } = await takeBack(f);
+      await loseAnswer(f, cancel);
+      await stopInOlderTab(f, await reopen(f));
+
+      if (end === "session") await f.storage.discardCanceled(REF);
+      else await f.storage.discardCanceledOfInstance(REF, cancel.instanceId ?? cancel.threadId ?? "");
+
+      expect(await mayHaveRun(f)).toEqual([messageId]);
+      expect(await inQueue(f)).toEqual([]);
+    },
+  );
+
+  test.each(["is out", "is to go out again", "went out twice"])(
+    "may have run when its conversation ends while a cancel with no answer %s",
+    async (progress) => {
+      const f = fixture();
+      const { cancel, messageId } = await takeBack(f);
+      if (progress === "is out") await f.storage.markAttempted(cancel.clientMutationId);
+      else await loseAnswer(f, cancel);
+      if (progress === "is to go out again") await reopen(f);
+      if (progress === "went out twice") await loseAnswer(f, await reopen(f));
+
+      await f.storage.discardCanceledOfInstance(REF, "another instance");
+      expect(await inQueue(f)).toEqual([messageId]);
+      await f.storage.discardCanceledOfInstance(REF, cancel.instanceId ?? cancel.threadId ?? "");
+
+      expect(await mayHaveRun(f)).toEqual([messageId]);
+      expect(await f.peer.listOutbox()).toEqual([]);
+    },
+  );
+
+  test("stays beside a held cancel when the session's other rows move", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await f.storage.enqueueInterruptAndCancel({ ...cancelIntent(), method: "turn/interrupt", payload: { ref: REF } });
+
+    await f.storage.retargetOutbox(REF, "local:resumed", {});
+
+    expect((await f.peer.getOutbox(cancel.clientMutationId))?.targetRef).toBe(REF);
+    expect((await f.peer.getRecovery(messageId))?.targetRef).toBe(REF);
+  });
 });

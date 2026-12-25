@@ -1071,7 +1071,10 @@ func TestLocalDaemonSourceSubscribeThreadPreservesThreadReadWireError(t *testing
 	}
 }
 
-func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(t *testing.T) {
+// newLocalDaemonThatDropsRequests is a daemon that takes one request behind the
+// handshake and goes away without an answer.
+func newLocalDaemonThatDropsRequests(t *testing.T) *LocalDaemonSource {
+	t.Helper()
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -1095,9 +1098,18 @@ func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(
 		_, _ = transport.Recv(r.Context())
 		_ = conn.Close(websocket.StatusAbnormalClosure, "dropped")
 	}))
-	defer httpServer.Close()
+	t.Cleanup(httpServer.Close)
+	return newTestLocalDaemonSource(httpServer)
+}
 
-	source := newTestLocalDaemonSource(httpServer)
+func TestLocalDaemonClearWhoseAnswerIsLostHasAnUnknownOutcome(t *testing.T) {
+	source := newLocalDaemonThatDropsRequests(t)
+	_, err := source.ClearThread(t.Context(), appwire.ThreadClearParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "sess_1", Ref: "local:th_1"})
+	assertMutationOutcomeUnknownAutomatic(t, err, "test-mutation")
+}
+
+func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(t *testing.T) {
+	source := newLocalDaemonThatDropsRequests(t)
 
 	_, err := source.StartTurn(context.Background(), appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "sess_1", Ref: "local:th_1", Input: []appwire.InputItem{{Type: "text", Text: "hi"}}})
 	var wire appwire.WireError

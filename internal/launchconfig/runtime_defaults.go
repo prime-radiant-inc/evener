@@ -100,6 +100,7 @@ var (
 		"contextStrategy":             func(l *Layer) *string { return &l.ContextStrategy },
 		"sandbox":                     func(l *Layer) *string { return &l.Sandbox },
 		"commitProvenance":            func(l *Layer) *string { return &l.CommitProvenance },
+		"worktreeDir":                 func(l *Layer) *string { return &l.WorktreeDir },
 		"openAIResponsesContinuation": func(l *Layer) *string { return &l.OpenAIResponsesContinuation },
 		"exportATIFProviderHandles":   func(l *Layer) *string { return &l.ExportATIFProviderHandles },
 	}

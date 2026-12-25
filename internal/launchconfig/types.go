@@ -25,6 +25,7 @@ type Layer struct {
 	ProviderIdleTimeout         string            `toml:"provider_idle_timeout,omitempty"`
 	Sandbox                     string            `toml:"sandbox,omitempty"`
 	CommitProvenance            string            `toml:"commit_provenance,omitempty"`
+	WorktreeDir                 string            `toml:"worktree_dir,omitempty"`
 	SandboxNet                  *bool             `toml:"sandbox_net,omitempty"`
 	MaxRounds                   *int              `toml:"max_rounds,omitempty"`
 	MaxSubagentDepth            *int              `toml:"max_subagent_depth,omitempty"`

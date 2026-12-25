@@ -52,7 +52,10 @@ type ResumeLocks struct {
 	// resumePauses holds back the resumes waiting messages ask for after one of
 	// them failed, keyed by session id. Guarded by mu.
 	resumePauses map[string]resumePause
-	closed       bool
+	// crashRestarts counts the restarts of sessions whose daemon crashed, keyed
+	// by session id. Guarded by mu; see crashrestart.go.
+	crashRestarts map[string]*crashRestart
+	closed        bool
 }
 
 // resumePause is the wait after a failed resume and the failure itself.
@@ -161,6 +164,14 @@ func (r *ResumeLocks) PausedResume(sessionID string) error {
 		return nil
 	}
 	return pause.err
+}
+
+// ResumePauseLeft is how long sessionID's resumes are still paused, and not
+// positive when one may run.
+func (r *ResumeLocks) ResumePauseLeft(sessionID string) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return time.Until(r.resumePauses[sessionID].until)
 }
 
 // EndResumePause forgets the failures of sessionID's resumes, after a daemon
@@ -971,8 +982,9 @@ func (r *ResumeLocks) RecoveryEnded(sessionID string) bool {
 	return r.recovery[sessionID].ResumeRequired
 }
 
-// RecoverySequence is captured once when a transport is established. A
-// request read later cannot turn unread pre-recovery input into fresh intent.
+// RecoverySequence is captured when a transport is established, and again once
+// its client is known to have nothing older under way. A request read later
+// cannot turn unread pre-recovery input into fresh intent.
 func (r *ResumeLocks) RecoverySequence() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()

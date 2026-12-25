@@ -19,7 +19,7 @@ struct HeldBeforeClearTests {
         let written = try runtime.submit(
             .send, to: testTarget, input: [InputItem(type: InputItemTypeValue.text, text: "written before the clear")],
             barrier: runtime.stopBarrier(for: testTarget.ref))
-        try runtime.stop(testTarget)
+        try runtime.stop(testTarget, runningTurnId: nil)
         #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [written.clientMutationId])
 
         connection.isConnected = true

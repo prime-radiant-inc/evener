@@ -1138,9 +1138,32 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 		}
 	}
 
+	// A lane under the session's own absolute worktree_dir carries its project ID
+	// as one under the state directory does, so the same evidence names it. This
+	// comes before the markers, which would answer with whatever checkout
+	// encloses that directory.
+	if setting := m.Config.WorktreeDir; bucketDir != "" && filepath.IsAbs(setting) {
+		if rel, err := filepath.Rel(canonicalOrClean(setting), canonicalOrClean(wd)); err == nil {
+			projectID, lane, _ := strings.Cut(rel, string(filepath.Separator))
+			if lane != "" && identifier.ValidateProjectID(projectID) == nil {
+				name, _ := r.worktreePathFallback(filepath.Join(bucketDir, "worktrees", projectID, lane), bucketDir, m.ParentSessionID)
+				return name
+			}
+		}
+	}
+
 	// 3. ONLY if wd is structurally a worktree path whose checkout directory has no .git layout to resolve:
 	if name, isWorktree := r.worktreePathFallback(wd, bucketDir, m.ParentSessionID); isWorktree {
 		return name
+	}
+
+	// A lane under the session's own relative worktree_dir, which no built-in
+	// marker spells.
+	if setting := m.Config.WorktreeDir; filepath.IsAbs(wd) && filepath.IsLocal(setting) {
+		sep := string(filepath.Separator)
+		if name, isWorktree := inRepoWorktreeProject(identifier.ResolveClean(wd), sep+filepath.Clean(setting)+sep); isWorktree {
+			return name
+		}
 	}
 
 	// 4. For any ordinary directory (e.g. /home/jesse/my-notes), return
@@ -1168,13 +1191,16 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 // isWorktree reports that a marker matched at all, including when the prefix
 // before it has no usable basename: the path IS a worktree path, so the caller
 // must not fall through to a basename that is a lane name.
-func inRepoWorktreeProject(clean string) (name string, isWorktree bool) {
+//
+// moreMarkers spell worktree directories besides the well-known ones.
+func inRepoWorktreeProject(clean string, moreMarkers ...string) (name string, isWorktree bool) {
 	sep := string(filepath.Separator)
-	for _, marker := range []string{
+	for _, marker := range append([]string{
 		sep + ".claude" + sep + "worktrees" + sep,
 		sep + ".git" + sep + "worktrees" + sep,
 		sep + ".worktrees" + sep,
-	} {
+		sep + ".evener" + sep + "worktrees" + sep,
+	}, moreMarkers...) {
 		if repoDir, _, ok := strings.Cut(clean, marker); ok {
 			if base := filepath.Base(repoDir); base != "" && base != "." && base != sep {
 				return base, true
@@ -1773,7 +1799,7 @@ func (r *projectNameResolver) siblingEvidenceFor(bucketDir string, needProjectID
 				// different project still refuses it: the ID is matched at the same
 				// admissibility test as every other ID-bearing candidate.
 				if recorded != "" && filepath.IsAbs(restore) {
-					canonicalRoot := resolveExistingPrefix(restore)
+					canonicalRoot := canonicalOrClean(restore)
 					if identifier.ProjectFromCanonicalPath(canonicalRoot).ID == recorded {
 						evidence = append(evidence, projectEvidence{name: filepath.Base(canonicalRoot), projectID: recorded, rank: evidenceRankSiblingRestore})
 					}
@@ -1881,7 +1907,7 @@ func (r *projectNameResolver) recordedOrdinaryProject(m schema.SessionMeta, buck
 		}
 		// The surviving prefix is resolved BEFORE the identity is hashed, so a
 		// recorded path keeps the canonical spelling it had while it existed.
-		clean := resolveExistingPrefix(recorded)
+		clean := canonicalOrClean(recorded)
 		if directoryExists(clean) {
 			return "", ""
 		}
@@ -2040,12 +2066,18 @@ func (r *projectNameResolver) stateWorktreeOwner(wd, bucketDir string) (stateDir
 		if parts[i] != "worktrees" || i+1 >= len(parts) {
 			continue
 		}
-		// A managed lane, <stateDir>/worktrees/<projectID>/<lane>. This is tried
-		// first: it is the shape that records a project, so reading it as
-		// session-owned would discard the strongest evidence a lane carries.
+		// A managed lane, <stateDir>/worktrees/<projectID>/<lane> or
+		// <stateRoot>/worktrees/<projectID>/<lane>. This is tried first: it is
+		// the shape that records a project, so reading it as session-owned
+		// would discard the strongest evidence a lane carries.
 		if i+2 < len(parts) && identifier.ValidateProjectID(parts[i+1]) == nil {
-			if candidate := strings.Join(parts[:i], sep); r.isStateBucket(candidate, cleanBucket) {
+			candidate := strings.Join(parts[:i], sep)
+			if r.isStateBucket(candidate, cleanBucket) {
 				return candidate, strings.Join(parts[:i+3], sep), "", parts[i+1], true
+			}
+			// A lane under the state root belongs to its project's bucket.
+			if r.isStateRoot(candidate, cleanBucket) {
+				return filepath.Join(candidate, "projects", parts[i+1]), strings.Join(parts[:i+3], sep), "", parts[i+1], true
 			}
 		}
 		// A delegate lane, <stateDir>/sessions/<sid>/worktrees/<lane>. Its own
@@ -2084,6 +2116,19 @@ func (r *projectNameResolver) isStateBucket(candidate, bucket string) bool {
 		return false
 	}
 	return r.isConfiguredStateHome(home)
+}
+
+// isStateRoot reports whether candidate is the state root that holds bucket, or
+// that of a state home this process is configured with.
+func (r *projectNameResolver) isStateRoot(candidate, bucket string) bool {
+	if candidate == "" || !filepath.IsAbs(candidate) {
+		return false
+	}
+	if userdirs.StateHomeForBucketDir(bucket) != "" && sameBucket(candidate, filepath.Dir(filepath.Dir(bucket))) {
+		return true
+	}
+	home := userdirs.StateHomeForBucketDir(filepath.Join(candidate, "projects", "bucket"))
+	return home != "" && r.isConfiguredStateHome(home)
 }
 
 // sameBucket reports whether two spellings name the same state directory.
@@ -2146,37 +2191,6 @@ func pathWithin(path, root string) bool {
 		return filepath.IsAbs(path)
 	}
 	return strings.HasPrefix(path, root+string(filepath.Separator))
-}
-
-// resolveExistingPrefix resolves every component of path that exists and keeps
-// the missing tail in its lexical spelling, so two paths that name the same
-// place get the same answer even when their last components are gone.
-//
-// existingPrefix alone cannot do this: EvalSymlinks fails for the whole path as
-// soon as one component is missing, so passing the joined result through
-// ResolveClean leaves even the ancestor in its original spelling. Splitting the
-// two gives the ancestor the resolution it deserves.
-func resolveExistingPrefix(path string) string {
-	clean := filepath.Clean(path)
-	var missing []string
-	for {
-		if _, err := os.Lstat(clean); err == nil {
-			resolved := identifier.ResolveClean(clean)
-			if len(missing) == 0 {
-				return resolved
-			}
-			return filepath.Join(append([]string{resolved}, missing...)...)
-		}
-		parent := filepath.Dir(clean)
-		if parent == clean {
-			if len(missing) == 0 {
-				return clean
-			}
-			return filepath.Join(append([]string{clean}, missing...)...)
-		}
-		missing = append([]string{filepath.Base(clean)}, missing...)
-		clean = parent
-	}
 }
 
 // isConfiguredStateHome reports whether home is the state home this process
@@ -2342,8 +2356,8 @@ func resolveMainRootWithin(dir, root string) string {
 	// components puts both sides in the same spelling. Doing it by passing the
 	// joined path to EvalSymlinks would not: that call fails for the whole path,
 	// so even the ancestor would come back unresolved.
-	clean := resolveExistingPrefix(dir)
-	root = resolveExistingPrefix(root)
+	clean := canonicalOrClean(dir)
+	root = canonicalOrClean(root)
 	if !pathWithin(clean, root) {
 		// Containment is the boundary's whole guarantee, so it is checked before
 		// the first step rather than trusted from the comparison above. A recorded

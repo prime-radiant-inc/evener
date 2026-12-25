@@ -254,7 +254,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	if err != nil {
 		return WorktreeListResult{}, err
 	}
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
+	run, _, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return WorktreeListResult{}, err
 	}
@@ -267,19 +267,14 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	}
 
 	// Step 2: filter to evener-managed worktrees, canonicalized comparison.
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
-	metaDir := metaDirForProject(projectDir)
-	managedPorcelain := managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
+	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
+	managedPorcelain := owned.entries(worktree.ParsePorcelain(out))
 
 	totalManaged := 0
 	totalUnmanaged := 0
-	hasMetaList := make([]bool, len(managedPorcelain))
-	sidecars := make([]worktree.Sidecar, len(managedPorcelain))
 
-	for i, e := range managedPorcelain {
-		if sc, scErr := worktree.ReadSidecar(metaDir, e.Name); scErr == nil {
-			hasMetaList[i] = true
-			sidecars[i] = sc
+	for _, e := range managedPorcelain {
+		if e.Record != nil {
 			totalManaged++
 		} else {
 			totalUnmanaged++
@@ -319,8 +314,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	// Step 3: build one structured entry per worktree on the sliced page.
 	entries := make([]WorktreeListEntry, 0, len(page))
 	unmanaged := make([]WorktreeListEntry, 0)
-	for pageIdx, e := range page {
-		origIdx := offset + pageIdx
+	for _, e := range page {
 		entry := WorktreeListEntry{
 			Name:           e.Name,
 			Path:           e.Path,
@@ -332,8 +326,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 			PrunableReason: e.PrunableReason,
 		}
 
-		if hasMetaList[origIdx] {
-			sc := sidecars[origIdx]
+		if sc := e.Record; sc != nil {
 			entry.HasMetadata = true
 			entry.CreatorSession = sc.CreatorSession
 			entry.DelegateID = sc.DelegateID
@@ -363,7 +356,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 			if entry.HasMetadata && entry.BaseSHA != "" {
 				// A checked-out lane branch is HEAD; naming it would only judge
 				// the same commit twice.
-				laneBranch := sidecars[origIdx].BranchOrName()
+				laneBranch := e.Record.BranchOrName()
 				if entry.Branch == laneBranch {
 					laneBranch = ""
 				}

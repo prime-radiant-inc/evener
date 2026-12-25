@@ -158,8 +158,8 @@ func TestSession_DefaultFallbackUsesDefaultAgentPrompt(t *testing.T) {
 	if !foundDefaultRoleSource {
 		t.Fatalf("default session prompt should resolve the default agent role, sources=%v", sess.promptSourceLog)
 	}
-	if strings.Contains(sess.cachedSystemPrompt, "You are a coordinator. You delegate, verify, and iterate. You do not implement.") {
-		t.Fatalf("default session prompt should not use coordinator persona, got:\n%s", sess.cachedSystemPrompt)
+	if role := strings.TrimSpace(coordinatorWorkflowAgentForTest(t, "coordinator").SystemPrompt); strings.Contains(sess.cachedSystemPrompt, role) {
+		t.Fatal("default session prompt carries the coordinator role")
 	}
 }
 

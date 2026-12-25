@@ -177,12 +177,14 @@ hub endpoint --json` reports the new boot once the replacement is healthy. The
 listener binds before the mirror rewrite, so how large the search mirror is
 never delays a restart's serving window.
 
-Under systemd, set `KillMode=process` in the unit's `[Service]` section:
+Under systemd, set `KillMode=process` and `OOMPolicy=continue` in the unit's
+`[Service]` section:
 
 ```ini
 [Service]
 ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
 KillMode=process
+OOMPolicy=continue
 ```
 
 Run the restart as the service user with the unit's config path and
@@ -199,12 +201,21 @@ which detaches them from the hub's terminal but not its cgroup, so
 `systemctl restart` would kill active daemons mid-turn. `KillMode=process`
 signals only the hub, so the daemons keep running.
 
+The shared cgroup also counts when the kernel kills a daemon for lack of memory:
+systemd's default `OOMPolicy=stop` then stops the whole unit, the hub included.
+With `OOMPolicy=continue` the hub stays up and starts that session again if it
+had messages to run.
+
 A hub that starts under a systemd service whose KillMode would kill those
 daemons anyway says so in its startup log, once per unit and mode; a later
 boot that finds the mode safe clears the note, so a regression warns again.
 
-Sessions stopped by such a restart do not have to stay stopped. With
-`resume_killed_sessions_on_boot = true`, the hub records a durable live-set of
+A session whose daemon was killed outright with accepted messages still to run
+comes back by itself in every configuration (see [a session that crashed with
+messages to run](../product/message-recovery.md#a-session-that-crashed-with-messages-to-run)).
+`resume_killed_sessions_on_boot = true` adds the others that such a restart
+stopped: daemons that ended on SIGTERM, whatever they had to run, and sessions
+without a message to run. With it on, the hub records a durable live-set of
 the sessions it believes live, and each boot resumes exactly the rows whose
 daemon it finds gone: a leftover rendezvous file whose process the shared
 verifier says is not the daemon (a hard kill, a machine freeze, a power loss,
@@ -217,18 +228,18 @@ follows how the daemon died: a turn still running when a hard kill took the
 daemon is reclaimed by the replacement daemon and continues on its own,
 while a turn interrupted by the serving daemon's supervisor SIGTERM is
 likewise preserved for the replacement daemon to reclaim and continue; an
-explicit Stop still settles the turn as cleanly interrupted. The knob is off by default, because an
-unattended resume can repeat a side-effectful tool call whose external effect
-already happened ([handle completion, cancellation and
+explicit Stop still settles the turn as cleanly interrupted. A turn that
+continues, here as after a crash, can repeat a side-effectful tool call whose
+external effect already happened ([handle completion, cancellation and
 retries](../automation.md#handle-completion-cancellation-and-retries)). The
-live-set is recorded only while the knob is on, and a boot with the knob off
-discards it, so sessions that stopped before the knob was enabled are never
-resumed. The set freezes when the hub begins shutting down, so a daemon whose
-departure is observed in that window — it died with the hub, not before it —
-stays recorded for the next boot to adjudicate. Sessions that stopped while a
-hub was watching are not recorded, and
-force-stopped sessions are never resurrected: the resume goes through the same
-automatic path a user action's retry uses, so every fence that governs an
+knob is off by default. The live-set is recorded only while the knob is on, and
+a boot with the knob off discards it, so sessions that stopped before the knob
+was enabled are never resumed. The set freezes when the hub begins shutting
+down, so a daemon whose departure is observed in that window — it died with the
+hub, not before it — stays recorded for the next boot to adjudicate. Sessions
+that stopped while a hub was watching are not recorded, and force-stopped
+sessions are never resurrected: the resume goes through the same automatic path
+a user action's retry uses, so every fence that governs an
 ordinary resume governs these too.
 
 A supervisor that cannot scope its stop signal to one process should send

@@ -196,7 +196,11 @@ func gitFailOnArgsRepoShim(t *testing.T, repoRoot string, failArgs ...string) {
 	if err != nil {
 		t.Skip("git not available")
 	}
-	match := strings.Join(failArgs, " ")
+	located, err := worktreeGitArgs(repoRoot, failArgs)
+	if err != nil {
+		t.Fatalf("spelling %q as the runner does: %v", failArgs, err)
+	}
+	match := strings.Join(located, " ")
 	safeMatch := strings.Join(safeWorktreeGitArgs, " ") + " " + match
 	script := "#!/bin/sh\n" +
 		"if [ \"$*\" = '" + match + "' ] || [ \"$*\" = '" + safeMatch + "' ]; then echo 'shim: forced failure' >&2; exit 1; fi\n" +
@@ -633,10 +637,10 @@ func TestDisposeKeptLane_TouchesSidecarBeforeUnlock(t *testing.T) {
 	}
 }
 
-// laneDisposalRunner builds the git control runner and observed lock state for
-// a seeded lane, mirroring disposeOneDelegateLane's setup, so a test can drive
+// laneDisposalRunner builds the git control runner, its env and the observed lock
+// state for a seeded lane, mirroring disposeOneDelegateLane's setup, so a test can drive
 // disposeUnchangedLaneMechanics directly with either downgrade policy.
-func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.GitRunner, worktree.LockState) {
+func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, worktree.LockState) {
 	t.Helper()
 	local, ok := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
@@ -648,7 +652,8 @@ func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.
 	if mainRoot == "" {
 		t.Fatal("could not resolve main repo root for lane")
 	}
-	run := r.s.newWorktreeGitRunner(context.Background(), local.WithWorkingDirectory(mainRoot))
+	control := local.WithWorkingDirectory(mainRoot)
+	run := r.s.newWorktreeGitRunner(context.Background(), control)
 	locked, reason, err := lockStateOf(run, lanePath)
 	if err != nil {
 		t.Fatalf("lockStateOf: %v", err)
@@ -657,7 +662,7 @@ func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.
 	if locked {
 		st = worktree.ClassifyReason(reason, r.s.id, lane.delegateID)
 	}
-	return run, st
+	return run, control, st
 }
 
 // TestDisposeUnchangedLaneMechanics_RelockPolicy: a late dirty write races the
@@ -669,14 +674,14 @@ func TestDisposeUnchangedLaneMechanics_RelockPolicy(t *testing.T) {
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	lane := isolationLane{delegateID: delegateID, path: lanePath, branch: delegateID}
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	run, st := r.laneDisposalRunner(t, lane)
+	run, control, st := r.laneDisposalRunner(t, lane)
 	r.s.worktreeDisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
-	outcome, note := r.s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeRelockKeep, false)
+	outcome, note := r.s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeRelockKeep, false)
 
-	if outcome != laneKeptDirty {
+	if outcome != laneKept {
 		t.Fatal("relock policy: lane not kept after refused remove")
 	}
 	if !strings.Contains(note, "re-locked") {
@@ -706,14 +711,14 @@ func TestDisposeUnchangedLaneMechanics_UnlockPolicy(t *testing.T) {
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	lane := isolationLane{delegateID: delegateID, path: lanePath, branch: delegateID}
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	run, st := r.laneDisposalRunner(t, lane)
+	run, control, st := r.laneDisposalRunner(t, lane)
 	r.s.worktreeDisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
-	outcome, note := r.s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeUnlockKeep, false)
+	outcome, note := r.s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeUnlockKeep, false)
 
-	if outcome != laneKeptDirty {
+	if outcome != laneKept {
 		t.Fatal("unlock policy: lane not kept after refused remove")
 	}
 	if !strings.Contains(note, "kept unlocked") {
@@ -825,9 +830,8 @@ func TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane(t *testing.T) {
 }
 
 // TestDisposeOneDelegateLane_UnresolvableMainRootLeavesLane: a lane whose own
-// ".git" pointer no longer resolves to a main repo root (corrupted content,
-// with git unavailable for the binary fallback) is left alone rather than
-// guessed at.
+// ".git" pointer is corrupted, with git unavailable to say anything about it, is
+// left alone rather than guessed at.
 func TestDisposeOneDelegateLane_UnresolvableMainRootLeavesLane(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)

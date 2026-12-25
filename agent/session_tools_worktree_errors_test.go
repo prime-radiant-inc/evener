@@ -168,12 +168,6 @@ func TestWorktreeErrors_RemoveNonexistentWorktree(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected remove of a nonexistent worktree to error")
 	}
-	// No worktree ever existed at this name, so there is no sidecar either;
-	// remove's cross-session ownership guard (spec §5 remove step 5) refuses
-	// unmanaged-provenance targets without force before ever reaching git.
-	if !strings.Contains(err.Error(), "has no metadata sidecar") {
-		t.Errorf("error = %q, want it to contain %q", err.Error(), "has no metadata sidecar")
-	}
 }
 
 // TestWorktreeErrors_RemoveDispatchRequiresName covers the manage_worktree

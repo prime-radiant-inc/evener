@@ -160,6 +160,7 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn := s.NewConnection(connectionID)
 	conn.sessionLifetime = ctx
 	conn.setCancel(cancel)
+	conn.ping = ws.Ping
 	s.registerConnection(conn)
 	if s.webSocketShutdownStarted() {
 		cancel()

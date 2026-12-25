@@ -328,7 +328,7 @@ func TestDelegateWorktree_AlreadyClosedHalfRemovedCleanupRejectsDurableRunningDe
 	if !r.branchExists(t, parentID) {
 		t.Error("already-closed half-removed cleanup deleted the branch while a durable descendant ran")
 	}
-	if _, sidecarErr := worktree.ReadSidecar(metaDirForLane(lanePath), parentID); sidecarErr != nil {
+	if _, sidecarErr := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), parentID); sidecarErr != nil {
 		t.Errorf("already-closed half-removed cleanup deleted the sidecar while a durable descendant ran: %v", sidecarErr)
 	}
 }
@@ -388,7 +388,7 @@ func TestDelegateWorktree_CleanupFailureReportsRetainedResidueWithoutReopen(t *t
 	if aggregate.Resumable || aggregate.NotResumableReason != stableWorktreeDisposalReason {
 		t.Fatalf("physical cleanup failure reopened stable aggregate: %#v", aggregate)
 	}
-	if err := worktree.DeleteSidecar(metaDirForLane(lanePath), id); err != nil {
+	if err := worktree.DeleteSidecar(r.metaDir(t, r.canonicalMain(t)), id); err != nil {
 		t.Fatalf("remove retained sidecar: %v", err)
 	}
 	retry, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})

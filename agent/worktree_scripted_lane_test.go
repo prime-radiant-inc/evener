@@ -167,13 +167,23 @@ func (r *scriptedLaneRepo) failLockRunner() (*atomic.Bool, *scriptedLaneObserver
 	return &fail, obs
 }
 
+// laneMetaDir is the records directory holding the record of a lane that has one.
+func laneMetaDir(t *testing.T, s *Session, name, lanePath string) string {
+	t.Helper()
+	metaDir, _, err := s.laneRecord(name, lanePath)
+	if err != nil {
+		t.Fatalf("laneRecord(%s, %s): %v", name, lanePath, err)
+	}
+	return metaDir
+}
+
 // ageBeyondGrace backdates a lane's sidecar mtime past laneGrace, so a residue
 // sweep considers it collectible. The sidecar is evener's own metadata and stays a
-// real file under the scripted boundary; lanePath locates its meta dir the same
-// way production does.
+// real file under the scripted boundary; lanePath locates it the same way
+// production does.
 func (r *scriptedLaneRepo) ageBeyondGrace(t *testing.T, delegateID, lanePath string) {
 	t.Helper()
-	ageSidecar(t, metaDirForLane(lanePath), delegateID, laneGrace+time.Minute)
+	ageSidecar(t, laneMetaDir(t, r.s, delegateID, lanePath), delegateID, laneGrace+time.Minute)
 }
 
 // stableDisposalClosurePresent reads the stable resumability closure for
@@ -414,9 +424,7 @@ func (r *scriptedLaneRepo) restoreConfig() RestoreSessionConfig {
 // of exit's or remove's restore-land relock rule has a managed landing spot.
 func (r *scriptedLaneRepo) launchSession(t *testing.T) (launch *scriptedLaneRepo, launchPath, workPath string) {
 	t.Helper()
-	base := r.wt()
-	launchPath = base.managedPath(t, base.canonicalMain(t), "launch")
-	r.addLane(t, "launch", launchPath)
+	launchPath = r.addManagedLane(t, "launch")
 
 	launch = r.sessionAt(t, launchPath)
 	res, err := launch.wt().create(t, map[string]any{"name": "work"})

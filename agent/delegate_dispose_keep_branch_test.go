@@ -222,7 +222,7 @@ func TestDisposeKeepBranch_HalfRemovedUnmergedLane(t *testing.T) {
 	if !res.BranchKept || laneTip(t, r, canaryLaneBranch) != tip {
 		t.Errorf("result = %+v, want the branch kept at %s", res, tip)
 	}
-	sc, err := worktree.ReadSidecar(metaDirForLane(lanePath), id)
+	sc, err := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), id)
 	if err != nil || !sc.WorktreeRemoved || sc.TipSHAAtRemoval != tip {
 		t.Errorf("sidecar = %+v err=%v, want a removal record at %s", sc, err, tip)
 	}
