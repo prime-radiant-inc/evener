@@ -525,11 +525,11 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	})
 }
 
-// stoppedAfter reports whether somebody pressed Stop after a message was
-// written.
+// stoppedAfter reports whether somebody pressed Stop or ended the session after
+// a message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
 	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= s.At })
+		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && (e.Why == "stopped" || e.Why == "ended") && e.At >= s.At })
 	})
 }
 
@@ -554,7 +554,13 @@ func (r *Runner) parked(c *Chat) bool {
 // endedSince reports whether anybody stopped the conversation, or its daemon
 // ended, from some moment on.
 func (r *Runner) endedSince(c *Chat, from int64) bool {
-	return slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.At >= from })
+	return slices.ContainsFunc(r.Ends, func(e End) bool {
+		if e.Session != c.ID {
+			return false
+		}
+		done := r.heededAt(e) // a Stop can reach the daemon late
+		return e.At >= from || e.Why == "stopped" && done != math.MaxInt64 && done >= from
+	})
 }
 
 // clearedSince reports whether a conversation was cleared after some moment.
