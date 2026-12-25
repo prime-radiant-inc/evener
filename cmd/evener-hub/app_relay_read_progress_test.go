@@ -568,6 +568,29 @@ func TestHubRelayRoutePublicationUnblocksPendingDelivery(t *testing.T) {
 		joined <- outcome{response, err}
 	}()
 	awaitActivityRelaySignal(f.ctx, t, gateEntered, "replacement read did not enter")
+	// The second notification makes the relay go over its pending queue while
+	// the route is still unresolved. Bind the route right after that pass has
+	// kept the first notification and before it looks at the second: the
+	// second must not overtake the first.
+	bothWaiting := make(chan struct{})
+	var bindDuringPass sync.Once
+	t.Cleanup(installAtomicObserver(&observeHubRelayPendingKept, func() {
+		bindDuringPass.Do(func() {
+			f.relays.mu.Lock()
+			routeBound := f.relays.canonical[canonical].routeChanged
+			f.relays.mu.Unlock()
+			select {
+			case <-bothWaiting:
+			case <-f.ctx.Done():
+				return
+			}
+			releaseOld()
+			select {
+			case <-routeBound:
+			case <-f.ctx.Done():
+			}
+		})
+	}))
 	for _, note := range []string{"replacement-first", "replacement-second"} {
 		replacement.RecordDescendantAppEvent(replacementID, events.SessionEvent{Kind: events.EventNotesUpdated, SessionID: childID, Data: events.NotesUpdatedData{HumanNote: note}})
 	}
@@ -581,7 +604,7 @@ func TestHubRelayRoutePublicationUnblocksPendingDelivery(t *testing.T) {
 			t.Fatalf("replacement wait count = %d, want 2\n%s", i, stacks.String())
 		}
 	}
-	releaseOld()
+	close(bothWaiting)
 	select {
 	case result := <-joined:
 		if result.err != nil || result.response.Thread.Evener.HumanNote != "replacement-second" {

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -347,6 +348,53 @@ func TestFoldPublication_NoteRepinnedMidFoldSurvivesPublication(t *testing.T) {
 	}
 	if n := countSteering(currentHistory(t, s), oldNote); n != 1 {
 		t.Fatalf("captured note %q handed off %d time(s), want exactly 1", oldNote, n)
+	}
+}
+
+// The request pairs its history copy with the boundary captured beside it. A fold
+// that publishes after the copy moves the live boundary, which then indexes a
+// history this request does not expand: read late, it would exempt a finished
+// turn's foreign thinking from the replay rule along with the in-flight turn's.
+func TestPrepareModelRequest_PairsBoundaryWithItsHistoryCopy(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withProfile(newAnthropicProfile("claude-sonnet-4-5")), withAdapter(&fakeAdapter{name: "anthropic"}))
+	finished := assistantThinkingTurn("anthropic", "claude-haiku-4-5", "claude-haiku-4-5")
+	finished.Message.Content[0].Thinking.Text = "finished turn's reasoning"
+	inFlight := assistantThinkingTurn("anthropic", "claude-haiku-4-5", "claude-haiku-4-5")
+	inFlight.Message.Content[0].Thinking.Text = "in-flight turn's reasoning"
+	s.mu.Lock()
+	s.history = []schema.Turn{finished, inFlight}
+	s.turnBoundaries.inFlight = 1
+	s.mu.Unlock()
+	folded := false
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.afterModelHistorySnapshot = func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if _, folded = s.publishFoldedHistory(len(s.history), s.historyRevision, []schema.Turn{inFlight}); folded {
+				s.turnBoundaries.shrink(2, 1, turnBoundaries{})
+			}
+		}
+	})
+
+	var rt events.RoundTimings
+	_, _, history, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError: %v", err)
+	}
+	if !folded {
+		t.Fatal("test setup: the competing fold did not publish")
+	}
+	var thinking []string
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if part.Kind == llm.ContentThinking {
+				thinking = append(thinking, part.Thinking.Text)
+			}
+		}
+	}
+	if want := []string{"in-flight turn's reasoning"}; !slices.Equal(thinking, want) {
+		t.Fatalf("request thinking = %q, want %q", thinking, want)
 	}
 }
 
@@ -1410,7 +1458,14 @@ func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn
 		commit.actualCompaction = commit.stagedCompactionCount() > 0
 		s.mu.Unlock()
 		s.attentionMu.Lock()
-		commit.commitTranscriptsLocked()
+		artifacts, steering := commit.stageTranscriptLocked()
+		var records []transcript.Placed
+		for _, turn := range slices.Concat(artifacts, steering) {
+			records = append(records, transcript.Placed{Turn: turn, Place: transcript.PlaceSession})
+		}
+		if err := s.recordCommitLocked(records); err != nil {
+			panic(err)
+		}
 		s.attentionMu.Unlock()
 		commit.flush()
 	}

@@ -353,7 +353,7 @@ func SessionArchived(decisions map[ArchiveKey]bool, sessionID, projectID, source
 // ID/path across hosts, so a different host archiving the shared project ID
 // does not archive this host's still-live session.
 func LiveSessionArchived(decisions map[ArchiveKey]bool, entry LiveEntry, lastActivity, now time.Time) bool {
-	return SessionArchived(decisions, entry.SessionID, entry.Project.ID, liveEntrySource(entry), lastActivity, now)
+	return SessionArchived(decisions, SessionDecisionID(decisions, entry.SessionID, entry.WorkspaceRef), entry.Project.ID, liveEntrySource(entry), lastActivity, now)
 }
 
 // classifySession returns a session's sidebar tier from its last activity and
@@ -586,7 +586,9 @@ func truncateTitle(s string) string {
 	return s[:offset] + "…"
 }
 
-// ShortID renders an unnamed session ID compactly.
+// ShortID renders an unnamed session ID compactly. Clients know a title of this
+// form as a stand-in and show any other title they have for the session instead
+// (sessionTitle in appwire-client/typescript, SessionTitle in EvenerCore).
 func ShortID(id string) string {
 	if len(id) <= 14 {
 		return id
@@ -787,7 +789,7 @@ func resolveProjectForMap(cache *ProjectMapCache, path string) (identifier.Proje
 
 // treeMetasWithLive combines indexed metadata with live-only project sessions.
 func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Time, resolvedProjects map[string]identifier.Project) ([]schema.SessionMeta, map[string]bool) {
-	superseded := supersededSessionIDs(live)
+	superseded := conversationSessions(metas, live)
 	replacementSources := replacementMetadataSources(metas, live)
 	effectiveMetas := make([]schema.SessionMeta, 0, len(metas))
 	sessionIsIndexed := make(map[string]bool, len(metas))
@@ -858,7 +860,7 @@ func liveWorkspaceIdentity(entry LiveEntry) (string, appwire.Ref, bool) {
 	return currentID, ref, true
 }
 
-// LiveRowRef is the ref a live root's Live row carries (liveRefMap in
+// LiveRowRef is the ref a live root's Live row carries (treeLive.refs in
 // buildTreeAt): the workspace ref its daemon advertises when that
 // ref is valid for the daemon's own source, else the session's local ref. A
 // client joining per-session data to Board rows by ref, as it does with
@@ -870,19 +872,67 @@ func LiveRowRef(entry LiveEntry) string {
 	return appwire.LocalRef(entry.SessionID).String()
 }
 
-// supersededSessionIDs identifies persisted instance IDs that a live daemon
-// has replaced under a stable workspace ref. Keeping those stale metadata rows
-// in the navigation tree would render the same logical session twice.
-func supersededSessionIDs(live []LiveEntry) map[string]struct{} {
-	ids := make(map[string]struct{})
+// takenOverRef is the conversation a saved session answers for beyond its own.
+func takenOverRef(sessionID, workspaceRef string) (appwire.Ref, bool) {
+	if workspaceRef == "" {
+		return appwire.Ref{}, false
+	}
+	ref, err := appwire.ParseRef(workspaceRef)
+	if err != nil || ref.SourceID != appwire.LocalSourceID || ref.ThreadID == sessionID {
+		return appwire.Ref{}, false
+	}
+	return ref, true
+}
+
+// conversationSessions names, for every session that no longer answers for its
+// conversation, the session that does. A conversation keeps the ID of the
+// session that opened it, and every thread/clear replacement keeps its claim on
+// it, so all but one of them would show the same conversation again. A live
+// daemon's claim outranks the saved record; among saved records the claim that
+// schema.ConversationClaimOutranks puts first stands. A session with a daemon of
+// its own answers for itself unless the conversation it opened moved on.
+func conversationSessions(metas []schema.SessionMeta, live []LiveEntry) map[string]string {
+	answering := make(map[string]string)
+	served := make(map[string]bool)
 	for _, entry := range live {
-		currentID, ref, ok := liveWorkspaceIdentity(entry)
-		if !ok || ref.ThreadID == currentID {
+		id, ref, ok := liveWorkspaceIdentity(entry)
+		if !ok {
 			continue
 		}
-		ids[ref.ThreadID] = struct{}{}
+		served[id] = true
+		if held := answering[ref.ThreadID]; held == "" || ref.ThreadID != id {
+			answering[ref.ThreadID] = id
+		}
 	}
-	return ids
+	claims := make(map[string][]schema.SessionMeta)
+	for _, m := range metas {
+		if ref, ok := takenOverRef(m.ID, m.WorkspaceRef); ok {
+			claims[ref.ThreadID] = append(claims[ref.ThreadID], m)
+		}
+	}
+	current := make(map[string]string)
+	for conversation, claimants := range claims {
+		if answering[conversation] == "" {
+			first := claimants[0]
+			for _, m := range claimants[1:] {
+				if schema.ConversationClaimOutranks(m, first) {
+					first = m
+				}
+			}
+			answering[conversation] = first.ID
+		}
+		for _, m := range claimants {
+			if id := answering[conversation]; m.ID != id && !served[m.ID] {
+				current[m.ID] = id
+			}
+		}
+	}
+	for conversation, id := range answering {
+		if id != conversation {
+			current[conversation] = id
+		}
+	}
+	return current
 }
 
 func replacementMetadataSources(metas []schema.SessionMeta, live []LiveEntry) map[string]schema.SessionMeta {
@@ -1036,7 +1086,7 @@ func (b *treeBuilder) markArchivedTree(nodes []TreeNode, projectKeyFor func(Tree
 			if _, hasMeta := b.lv.metaMap[node.ID]; hasMeta {
 				lastActivity = node.UpdatedAt
 			}
-			node.Archived = SessionArchived(b.decisions, node.ID, projectKeyFor(*node), source, lastActivity, b.now)
+			node.Archived = SessionArchived(b.decisions, SessionDecisionID(b.decisions, node.ID, node.Ref), projectKeyFor(*node), source, lastActivity, b.now)
 			walk(node.Children)
 		}
 	}
@@ -1279,7 +1329,7 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 	// the auto rule, otherwise inactivity > 2 weeks auto-archives.
 	var current, recent, archived []TreeNode
 	for _, row := range sessions {
-		switch classifySession(decisionFor(b.decisions, row.ID), row.UpdatedAt, b.now) {
+		switch classifySession(decisionFor(b.decisions, SessionDecisionID(b.decisions, row.ID, row.Ref)), row.UpdatedAt, b.now) {
 		case "current":
 			current = append(current, row)
 		case "recent":
@@ -1588,6 +1638,22 @@ func BuildProjectTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions 
 	// If none is active, the first archived project has the same precedence the
 	// original search loop provided.
 	return tree.ArchivedProjects[0], true
+}
+
+// SessionDecisionID is the ID the archive decision on a session's row is stored
+// under. A decision names the row it was made on, and a row keeps its
+// conversation's ref across a thread/clear while the session behind it changes.
+// A decision on the session itself, made while a hub listed the replacement as
+// its own row, stands until the conversation has one.
+func SessionDecisionID(decisions map[ArchiveKey]bool, sessionID, rowRef string) string {
+	ref, err := appwire.ParseRef(rowRef)
+	if err != nil || ref.SourceID != appwire.LocalSourceID {
+		return sessionID
+	}
+	if _, decided := decisions[ArchiveKey{Kind: "session", ID: ref.ThreadID}]; !decided {
+		return sessionID
+	}
+	return ref.ThreadID
 }
 
 // decisionFor returns the explicit archive decision for a session ID as a

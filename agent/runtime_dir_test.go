@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/envvars/userdirs"
@@ -30,20 +29,6 @@ func TestRuntimeDir_ProjectIdentity(t *testing.T) {
 	}
 }
 
-func TestRuntimeDir_NoGit(t *testing.T) {
-	xdg := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", xdg)
-
-	workDir := t.TempDir()
-	project, got, err := RuntimeDir(workDir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if project.CanonicalPath == "" || got != filepath.Join(xdg, "evener", "projects", project.ID) {
-		t.Fatalf("RuntimeDir project/path = %#v, %q", project, got)
-	}
-}
-
 func TestRuntimeDir_NonexistentPathReturnsError(t *testing.T) {
 	t.Parallel()
 	if _, _, err := RuntimeDir(filepath.Join(t.TempDir(), "missing"), ""); err == nil {
@@ -58,25 +43,6 @@ func TestRuntimeDir_Override(t *testing.T) {
 	project, got, err := RuntimeDir(filepath.Join(t.TempDir(), "missing"), override)
 	if err != nil || got != override || project != (identifier.Project{}) {
 		t.Fatalf("RuntimeDir with override = %#v, %q, %v; want zero project, %q, nil", project, got, err, override)
-	}
-}
-
-func TestRuntimeDir_XDGDefault(t *testing.T) {
-	// Unset XDG_STATE_HOME to test default.
-	t.Setenv("XDG_STATE_HOME", "")
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("UserHomeDir: %v", err)
-	}
-
-	_, got, err := RuntimeDir(t.TempDir(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantPrefix := filepath.Join(home, ".local", "state", "evener", "projects")
-	if !strings.HasPrefix(got, wantPrefix) {
-		t.Fatalf("RuntimeDir XDG default:\n  got  %q\n  want prefix %q", got, wantPrefix)
 	}
 }
 

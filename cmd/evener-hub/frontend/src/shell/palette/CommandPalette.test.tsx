@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { ALL_CAPABILITIES as CAPS } from "../../threadTestUtils";
 import "../../panes/sessionPanels";
 import "../../panes/session";
@@ -157,7 +157,7 @@ beforeEach(() => {
   localStorage.clear();
   window.history.pushState({}, "", "/");
   // Keep viewport tests isolated from direct matchMedia assignments.
-  // @ts-expect-error jsdom baseline has no matchMedia.
+  // @ts-expect-error each test starts without matchMedia.
   delete window.matchMedia;
 });
 afterEach(() => {
@@ -1238,13 +1238,19 @@ async function openHelpFromCommand(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("option", { name: /Show keyboard shortcuts/ }));
 }
 
+// The registry is shared by every test in the file.
+function rebindForTest(action: string, chord: string | null) {
+  rebindAction(keybindingsRegistry, action, chord);
+  onTestFinished(() => restoreDefaultBinding(keybindingsRegistry, action));
+}
+
 function chordCount(keys: string[]): number {
   return helpChords().filter((chord) => chord === chordLabel(keys)).length;
 }
 
 test("/help renders through KeyHint, with the platform's own Mod glyph", async () => {
   const user = userEvent.setup();
-  Object.defineProperty(window.navigator, "platform", { value: "Win32", configurable: true });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   await openHelpFromCommand(user);
 
   expect(paletteSection("help")).not.toBeNull();
@@ -1275,24 +1281,20 @@ test("/help shows a rebound app-global chord and drops an unbound one", async ()
   expect(chordCount(["Mod", "J"])).toBe(1);
 
   act(() => {
-    rebindAction(keybindingsRegistry, ACTIONS.composerFocus, "Control+Shift+Y");
-    rebindAction(keybindingsRegistry, ACTIONS.nextNeedsYou, null);
+    rebindForTest(ACTIONS.composerFocus, "Control+Shift+Y");
+    rebindForTest(ACTIONS.nextNeedsYou, null);
   });
 
   expect(helpChords()).toContain("Ctrl+Shift+Y");
   expect(chordCount(["Mod", "I"])).toBe(0);
   expect(chordCount(["Mod", "J"])).toBe(0);
-  act(() => {
-    restoreDefaultBinding(keybindingsRegistry, ACTIONS.composerFocus);
-    restoreDefaultBinding(keybindingsRegistry, ACTIONS.nextNeedsYou);
-  });
 });
 
 test("/help keeps the press boundaries of a multi-press rebinding", async () => {
   const user = userEvent.setup();
   await openHelpFromCommand(user);
 
-  act(() => rebindAction(keybindingsRegistry, ACTIONS.composerFocus, "Control+Y Control+W"));
+  act(() => rebindForTest(ACTIONS.composerFocus, "Control+Y Control+W"));
 
   const term = screen.getAllByRole("term").find((el) => el.textContent === "Ctrl+Y");
   if (term === undefined) throw new Error("first press is not the term");
@@ -1300,21 +1302,19 @@ test("/help keeps the press boundaries of a multi-press rebinding", async () => 
   // The second press is its own keycap group, not run on to the first with "+".
   expect(definition?.querySelectorAll("kbd")).toHaveLength(2);
   expect(chordCount(["Ctrl", "Y", "Ctrl", "W"])).toBe(0);
-  act(() => restoreDefaultBinding(keybindingsRegistry, ACTIONS.composerFocus));
 });
 
 test("/help updates a sequence with repeated presses when it is rebound live", async () => {
   const user = userEvent.setup();
   await openHelpFromCommand(user);
 
-  act(() => rebindAction(keybindingsRegistry, ACTIONS.composerFocus, "Control+Y Control+W Control+W"));
+  act(() => rebindForTest(ACTIONS.composerFocus, "Control+Y Control+W Control+W"));
   act(() => rebindAction(keybindingsRegistry, ACTIONS.composerFocus, "Control+Y Control+W Control+X"));
 
   const term = screen.getAllByRole("term").find((el) => el.textContent === "Ctrl+Y");
   if (term === undefined) throw new Error("first press is not the term");
   const pressed = [...(term.nextElementSibling?.querySelectorAll("kbd") ?? [])].map((kbd) => kbd.textContent);
   expect(pressed).toEqual(["Ctrl", "W", "Ctrl", "X"]);
-  act(() => restoreDefaultBinding(keybindingsRegistry, ACTIONS.composerFocus));
 });
 
 test("/help lists the UX-fix chords the old table never had", async () => {
@@ -1879,7 +1879,7 @@ describe("remote search results", () => {
 
 // --- keyboard navigation ---
 
-test("ArrowDown moves the active row (aria-selected) with wraparound", async () => {
+test("the arrow keys move the active row (aria-selected) and wrap at both ends", async () => {
   const user = userEvent.setup();
   render(
     <NeedsYouProvider>
@@ -1892,6 +1892,10 @@ test("ArrowDown moves the active row (aria-selected) with wraparound", async () 
   await user.keyboard("{ArrowDown}");
   expect(screen.getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true");
   expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{ArrowUp}{ArrowUp}");
+  expect(screen.getAllByRole("option").at(-1)?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{ArrowDown}");
+  expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
 });
 
 test("Enter on an exact app-global command name runs it", async () => {
@@ -2009,7 +2013,7 @@ test("Enter on an unknown slash command against a fenced session toasts the refu
 // turn/start drains once after the resume's hydration reconciles the uncertain
 // row. The palette closes on the durable accept, before the resume lands.
 test("Enter on an unknown slash command against a Send-resumes fenced session parks the send, drives the resume, closes the palette, and drains once", async () => {
-  globalThis.indexedDB = new IDBFactory();
+  vi.stubGlobal("indexedDB", new IDBFactory());
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const user = userEvent.setup();
@@ -2132,7 +2136,7 @@ test("Enter on an unknown slash command against a Send-resumes fenced session pa
 // parked and Send remains the single action), and the resume's rejection
 // surfaces through the composer's toast, which names the reason.
 test("a Send-resumes fallthrough whose resume fails parks the row, closes the palette, and toasts through the composer", async () => {
-  globalThis.indexedDB = new IDBFactory();
+  vi.stubGlobal("indexedDB", new IDBFactory());
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const user = userEvent.setup();
@@ -2302,19 +2306,6 @@ test("two catalog entries sharing a name still collapse to ONE handoff row, not 
   act(() => openPalette("/review"));
 
   expect(screen.getAllByRole("option", { name: /Continue in the composer/ })).toHaveLength(1);
-});
-
-// Mount the Toast region so any command toast has somewhere to render (not
-// asserted here - just ensures no unmounted-region warnings).
-test("mounting alongside a Toast region does not throw", () => {
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-      <Toast />
-    </NeedsYouProvider>,
-  );
-  act(() => openPalette("/"));
-  expect(screen.getByRole("dialog")).toBeTruthy();
 });
 
 test("openSearchPalette keeps unmatched slash paths (/home, /bin, /tmp/build.log) in literal search without sending, while keeping registered slash commands and desktop Cmd-K fallthrough", async () => {

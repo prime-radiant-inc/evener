@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -174,16 +175,8 @@ func TestEscalation_NonInteractiveDenialUnchanged(t *testing.T) {
 	sess.SetSubscriberCountFunc(func() int { return 1 })
 
 	var mu sync.Mutex
-	var escalated bool
-	go func() {
-		for ev := range sess.Events() {
-			if ev.Kind == events.EventSandboxEscalationRequested {
-				mu.Lock()
-				escalated = true
-				mu.Unlock()
-			}
-		}
-	}()
+	var evs []events.SessionEvent
+	drained := startEventDrain(sess, &mu, &evs)
 
 	outside := filepath.Join(t.TempDir(), "x.txt")
 	if err := os.WriteFile(outside, []byte("data"), 0o644); err != nil {
@@ -201,10 +194,9 @@ func TestEscalation_NonInteractiveDenialUnchanged(t *testing.T) {
 	if len(pendingIDs(sess)) != 0 {
 		t.Fatal("a non-interactive session must never block on an escalation")
 	}
-	time.Sleep(20 * time.Millisecond) // let any stray event drain
-	mu.Lock()
-	defer mu.Unlock()
-	if escalated {
+	sess.Close()
+	<-drained
+	if slices.ContainsFunc(evs, func(ev events.SessionEvent) bool { return ev.Kind == events.EventSandboxEscalationRequested }) {
 		t.Fatal("a non-interactive session must emit NO escalation event")
 	}
 }
