@@ -208,7 +208,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 		}
 		// A question takes one reply, as in Session.AcceptClientMutationStartAs.
 		// Everything else waits behind the turn that runs.
-		if answersQuestion(params) && (snapshot.ActiveTurnID != "" || startWaitsToRun(snapshot)) {
+		if answersQuestion(params) && replyTaken(snapshot, false) {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
