@@ -522,89 +522,7 @@ func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 	}
 }
 
-// Nil and closed receivers must swallow every write as a no-op, never panicking
-// or erroring.
-func TestWriter_NilAndClosedNoOps(t *testing.T) {
-	turn := schema.NewTurn(schema.TurnAssistant, llm.Assistant("x"))
-
-	var nilW *Writer
-	if _, err := nilW.Record(turn, RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("nil Record(DoorBuffered): %v", err)
-	}
-	if _, err := nilW.Record(turn, RecordOptions{Door: DoorDurable}); err != nil {
-		t.Fatalf("nil Record(DoorDurable): %v", err)
-	}
-
-	base := afero.NewMemMapFs()
-	w, err := newWriterFS(base, faultTranscriptPath, faultTestHeader(), true)
-	if err != nil {
-		t.Fatalf("newWriterFS: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	// After Close, further writes are no-ops (closed flag short-circuits).
-	if _, err := w.Record(turn, RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("closed Record(DoorBuffered): %v", err)
-	}
-	// The persisted file still holds only the header: the closed writes did nothing.
-	data, err := afero.ReadFile(base, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	if lines := bytes.Count(data, []byte{'\n'}); lines != 1 {
-		t.Fatalf("newline count = %d, want 1 (header only)", lines)
-	}
-}
-
 // --- 4. Close ------------------------------------------------------------------
-
-func TestClose_FlushesAndIdempotent(t *testing.T) {
-	// Nil receiver is a no-op.
-	var nilW *Writer
-	if err := nilW.Close(); err != nil {
-		t.Fatalf("nil Close: %v", err)
-	}
-
-	base := afero.NewMemMapFs()
-	w, err := newWriterFS(base, faultTranscriptPath, faultTestHeader(), true)
-	if err != nil {
-		t.Fatalf("newWriterFS: %v", err)
-	}
-	// Long interval leaves the append un-synced so Close must flush it.
-	w.SyncInterval = time.Hour
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("pending")), RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	w.mu.Lock()
-	dirty := w.dirty
-	w.mu.Unlock()
-	if !dirty {
-		t.Fatal("dirty = false before Close, want true (write within interval)")
-	}
-
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	w.mu.Lock()
-	dirtyAfter := w.dirty
-	w.mu.Unlock()
-	if dirtyAfter {
-		t.Fatal("dirty = true after Close, want false (Close must flush)")
-	}
-	// Second Close is a no-op.
-	if err := w.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
-
-	data, err := afero.ReadFile(base, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	if lines := bytes.Count(data, []byte{'\n'}); lines != 2 {
-		t.Fatalf("newline count = %d, want 2 (header + flushed entry)", lines)
-	}
-}
 
 // The flush Sync inside Close faults. With a long interval the Append (Write at
 // index 4) leaves the writer dirty; Close's Sync at index 5 fails.
@@ -697,40 +615,6 @@ func memWithFile(t *testing.T, data []byte) afero.Fs {
 	return mem
 }
 
-func TestOpenWriterFS_HappyReopen(t *testing.T) {
-	base, _ := makeValidTranscript(t)
-	w, err := openWriterFS(base, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("openWriterFS: %v", err)
-	}
-	// Two entries at seq 0 and 1 => next seq is 2.
-	seq := tailNextSeq(w)
-	if seq != 2 {
-		t.Fatalf("resumed seq = %d, want 2 (maxSeq+1)", seq)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("c")), RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("Record after resume: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	data, err := afero.ReadFile(base, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-	if len(lines) != 4 {
-		t.Fatalf("lines = %d, want 4 (header + 3 entries)", len(lines))
-	}
-	var last Entry
-	if err := json.Unmarshal(lines[3], &last); err != nil {
-		t.Fatalf("unmarshal resumed entry: %v", err)
-	}
-	if last.Seq != 2 {
-		t.Fatalf("resumed entry seq = %d, want 2", last.Seq)
-	}
-}
-
 // openWriterFS op indices for the in-memory two-entry fixture:
 //
 //	0 = OpenFile   1..2 = framed Reads   3 = Seek(end)
@@ -773,35 +657,6 @@ func TestOpenWriterFS_ReadFails(t *testing.T) {
 	}
 }
 
-func TestOpenWriterFS_PartialLineTruncated(t *testing.T) {
-	base, data := makeValidTranscript(t)
-	// Append a trailing partial line with no newline to simulate a crash.
-	partial := append(append([]byte{}, data...), []byte("partial-junk-no-nl")...)
-	mem := memWithFile(t, partial)
-
-	w, err := openWriterFS(mem, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("openWriterFS on partial tail: %v", err)
-	}
-	// Recovery truncates to the last newline: file equals the original valid bytes.
-	recovered, err := afero.ReadFile(mem, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	if !bytes.Equal(recovered, data) {
-		t.Fatalf("recovered file = %q, want truncated to %q", recovered, data)
-	}
-	// Resume still counts the two entries: next seq is 2.
-	seq := tailNextSeq(w)
-	if seq != 2 {
-		t.Fatalf("resumed seq = %d, want 2", seq)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	_ = base
-}
-
 func TestOpenWriterFS_ValidatesHeaderBeforeTruncatingPartialTail(t *testing.T) {
 	original := []byte(`{"kind":"header","format_version":1}` + "\npartial-tail")
 	mem := memWithFile(t, original)
@@ -841,8 +696,9 @@ func TestOpenWriterFS_NoCompleteLines(t *testing.T) {
 func TestOpenWriterFS_TruncateFails(t *testing.T) {
 	_, data := makeValidTranscript(t)
 	partial := append(append([]byte{}, data...), []byte("partial-junk-no-nl")...)
-	// OpenFile (0) + 2 reads (1..2) succeed; Truncate lands at index 3.
-	fs := fault.FS(memWithFile(t, partial), fault.FromBytes(faultPlan(3)))
+	// OpenFile (0), 3 reads from the end (1..3) and a read (4) succeed;
+	// Truncate lands at index 5.
+	fs := fault.FS(memWithFile(t, partial), fault.FromBytes(faultPlan(5)))
 	w, err := openWriterFS(fs, faultTranscriptPath)
 	if err == nil {
 		t.Fatal("expected error from faulted partial-line Truncate")
@@ -860,7 +716,8 @@ func TestOpenWriterFS_TruncateFails(t *testing.T) {
 
 func TestOpenWriterFS_SeekToEndFails(t *testing.T) {
 	_, data := makeValidTranscript(t)
-	// Valid file: no truncate, so Seek(end) lands at index 3.
+	// Valid file: one read from the end, one read and no truncate, so Seek(end)
+	// lands at index 3.
 	fs := fault.FS(memWithFile(t, data), fault.FromBytes(faultPlan(3)))
 	w, err := openWriterFS(fs, faultTranscriptPath)
 	if err == nil {

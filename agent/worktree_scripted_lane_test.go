@@ -274,15 +274,7 @@ func (r *scriptedLaneRepo) gitCalls() [][]string { return r.git.calls }
 
 // sawGitCommand reports whether any recorded argv starts with prefix.
 func (r *scriptedLaneRepo) sawGitCommand(prefix ...string) bool {
-	for _, call := range r.git.calls {
-		if len(call) < len(prefix) {
-			continue
-		}
-		if scriptedArgs(call[:len(prefix)], prefix...) {
-			return true
-		}
-	}
-	return false
+	return r.git.sawCommand(prefix...)
 }
 
 // seedForeignUnlockedLane creates a delegate lane whose job record this session

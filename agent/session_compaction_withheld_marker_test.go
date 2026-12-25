@@ -23,12 +23,8 @@ import (
 )
 
 // foldTailFaultFS counts Sync calls on the transcript file once armed and
-// fails exactly the Nth, one-shot. The fold's compaction markers are buffered
-// writes that carry no fsync of their own, so with a young SyncInterval the
-// syncs after arming are the staged retained-tail copies' durable writes:
-// arming on the second makes the first copy land durably and the second fail
-// and roll back — the transcript I/O failure shape of issue #1158, with lines
-// on both sides of the failure for the withhold to take back out.
+// fails exactly the Nth, one-shot. A fold commits its transcript entries with one write and
+// one fsync, so the first sync after arming is the whole commit's.
 type foldTailFaultFS struct {
 	afero.Fs
 	mu         sync.Mutex
@@ -82,10 +78,8 @@ func (file *foldTailFaultFile) Sync() error {
 // all be written durably must not publish its compaction marker. The marker
 // is what a resume anchors on to discard every entry before it, so a marker
 // whose replacement copies never landed silently loses the turns it folded
-// away. Here the first staged copy lands durably and the second fails, so the
-// transaction's lines span both sides of the failure: the original entries
-// must stay readable through a resume with the landed copy taken back out
-// (each original exactly once), the fold's records must never reach a
+// away. Here the commit's sync fails: the original entries must stay readable
+// through a resume, each exactly once, the fold's records must never reach a
 // recorded-entry or published-length consumer, and the in-memory fold still
 // stands (the live history is compacted and Compact succeeds).
 func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
@@ -146,7 +140,7 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 	}
 	updateSessionTestConfig(s, func(cfg *testConfig) {
 		cfg.beforeFoldTranscriptCommit = func() {
-			fs.arm(2) // the first staged copy lands, the second fails
+			fs.arm(1) // the commit's one sync fails
 		}
 	})
 
@@ -154,12 +148,9 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	// The scenario really ran: the first staged copy's durable write synced
-	// (and landed) before the armed fault hit the second. Fewer than two
-	// syncs means the fault hit some other write and the assertions below
-	// would prove nothing.
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	// The scenario really ran: the armed fault hit the commit's sync.
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 
 	entries := readPersistedTranscriptEntries(t, dir, s.ID())
@@ -186,7 +177,7 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 			}
 		}
 		if n != 1 {
-			t.Fatalf("resumed history holds input %d %d times, want exactly 1: the original must stay readable and the landed copy must be taken back out", i, n)
+			t.Fatalf("resumed history holds input %d %d times, want exactly 1: the original must stay readable and no copy may stand", i, n)
 		}
 	}
 
@@ -285,15 +276,15 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 				return // a later request's empty publication must not re-arm the fault
 			}
 			faultArmed = true
-			fs.arm(2) // the first staged copy lands, the second fails
+			fs.arm(1) // the commit's one sync fails
 		}
 	})
 
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
@@ -369,14 +360,14 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 		cfg.beforeFoldTranscriptCommit = func() {
 			if !armed {
 				armed = true
-				fs.arm(2)
+				fs.arm(1)
 			}
 		}
 	})
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("withheld Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
+	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("staged tail fault did not run: got %d syncs", n)
 	}
 	s.mu.Lock()
@@ -470,15 +461,15 @@ func TestWithheldFoldReEmitsNotesContextOnTheNextRequest(t *testing.T) {
 				return // a later request's empty publication must not re-arm the fault
 			}
 			faultArmed = true
-			fs.arm(2) // the first staged copy lands, the second fails
+			fs.arm(1) // the commit's one sync fails
 		}
 	})
 
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
@@ -983,12 +974,12 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 
 	// The first fold folds the first input's turn and mints the node its
 	// withheld marker leaves as the chain's live-only head.
-	fs.arm(2)
+	fs.arm(1)
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("first Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 	s.mu.Lock()
 	firstRetracted := s.conversation.retractedFrontierID
@@ -1016,12 +1007,12 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 		turn := schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("opaque-double-withhold-filler-b-%d", i)))
 		s.recordTurn(turn, turn)
 	}
-	fs.arm(2)
+	fs.arm(1)
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("second Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since the second arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since the second arming, want the commit's own: the fault hit the wrong write", n)
 	}
 	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {

@@ -96,6 +96,11 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         }
     }
 
+    var isStop: Bool {
+        if case .interrupt = self { return true }
+        return false
+    }
+
     var isClear: Bool {
         if case .clear = self { return true }
         return false

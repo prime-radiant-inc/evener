@@ -888,6 +888,7 @@ func (s *Session) getOrCreateTaskStore() *taskpkg.TaskStore {
 			dir = s.currentEnv().WorkingDirectory()
 		}
 		s.taskStore = taskpkg.NewTaskStore(dir, s.id)
+		// The store reports a list that does not load to whoever asks for it.
 		_ = s.taskStore.Load()
 	})
 	return s.taskStore

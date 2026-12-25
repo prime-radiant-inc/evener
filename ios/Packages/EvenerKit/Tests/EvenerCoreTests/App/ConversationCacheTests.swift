@@ -66,23 +66,63 @@ import Testing
         #expect(await cache.list(b).map(\.ref) == [page.ref])
     }
 
-    @Test func oldHubScopesCannotReadOrRecreateHistoryAfterRotationOrRemoval() async throws {
+    @Test func oldHubScopesCannotReadOrRewriteHistoryAfterRotationOrRemoval() async throws {
         let cache = ConversationCache(persistence: InMemoryPersistence())
         let original = try hub()
         let a = cache.bind(original)
         let entry = ConversationFixtures.checkpoint("local:same")
         await cache.save(entry, for: a)
-        let b = cache.bind(try hub(id: original.id, token: "b"))
-        await cache.save(entry, for: a)
+        let rotated = try hub(id: original.id, token: "b")
+        await cache.carry(from: original, to: rotated)
+        let b = cache.bind(rotated)
+        var late = entry
+        late.title = "late"
+        #expect(!(await cache.save(late, for: a)))
+        #expect(!(await cache.schedule(late, for: a).value))
+        await cache.forget(entry.ref, for: a)
+        await cache.revoke(a)
         #expect(await cache.read(entry.ref, for: a) == nil)
-        #expect(await cache.read(entry.ref, for: b) == nil)
-        await cache.save(entry, for: b)
-        #expect(await cache.list(b).map(\.ref) == [entry.ref])
+        #expect(await cache.list(a).isEmpty)
+        #expect(await cache.read(entry.ref, for: b) == entry)
         await cache.purge(hubID: original.id)
         #expect(!(await cache.save(entry, for: b)))
-        let reinstalled = cache.bind(original)
-        let remaining = await cache.list(reinstalled)
-        #expect(remaining.isEmpty)
+        for credential in [original, rotated] {
+            let reinstalled = cache.bind(credential)
+            #expect(await cache.list(reinstalled).isEmpty)
+        }
+    }
+
+    @Test func historyFollowsEachNewCredentialAcrossRelaunchesAndLeavesNoFilesOnceForgotten() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try hub(), other = try hub()
+        let second = try hub(id: first.id, token: "b"), third = try hub(id: first.id, token: "c")
+        var changed = ConversationFixtures.checkpoint("local:changed", turns: 3)
+        let still = ConversationFixtures.checkpoint("local:still")
+        let writer = ConversationCache(directory: directory)
+        #expect(await writer.save(still, for: writer.bind(first)))
+        #expect(await writer.save(still, for: writer.bind(other)))
+        // A write the old connection had asked for is part of its history.
+        _ = writer.schedule(changed, for: writer.bind(first))
+        await writer.carry(from: first, to: second)
+        #expect(await writer.read(changed.ref, for: writer.bind(second)) == changed)
+
+        let relaunched = ConversationCache(directory: directory)
+        let binding = relaunched.bind(second)
+        #expect(await relaunched.read(still.ref, for: binding) == still)
+        changed.turns[1].items[0].text += " and more"
+        #expect(await relaunched.save(changed, for: binding))
+        #expect(await relaunched.list(binding).map(\.ref).sorted() == [changed.ref, still.ref])
+
+        await relaunched.carry(from: second, to: third)
+        let cold = ConversationCache(directory: directory)
+        #expect(await cold.read(changed.ref, for: cold.bind(third)) == changed)
+        #expect(await cold.read(still.ref, for: cold.bind(third)) == still)
+        #expect(await cold.read(still.ref, for: cold.bind(other)) == still)
+        await cold.purge(hubID: first.id)
+        await cold.purge(hubID: other.id)
+        // Only the empty index is left.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
     }
 
     @Test func reopeningBeforeAWriteFinishesReadsTheNewestScheduledInstance() async throws {

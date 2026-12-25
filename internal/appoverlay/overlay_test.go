@@ -1139,3 +1139,37 @@ func codeCallPhase(t *testing.T, raw json.RawMessage) string {
 	}
 	return envelope.CodeCall.Phases[0].Phase
 }
+
+// foldCopy is rec re-appended by a compaction at ordinal.
+func foldCopy(rec transcript.Record, ordinal uint64) transcript.Record {
+	original := rec.Ordinal
+	rec.Ordinal, rec.Turn.OriginalOrdinal = ordinal, &original
+	return rec
+}
+
+func TestFoldCopiesOfAnEndedRoundLeaveItsCallIDsUnused(t *testing.T) {
+	ended := func(call transcript.Record, settled transcript.Record) *Overlay {
+		o := newOverlay()
+		o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+		o.Recorded(call)
+		o.Recorded(settled)
+		o.Event(events.New(events.RoundEndedData{RoundID: "r_1"}))
+		o.Recorded(foldCopy(call, 3))
+		return o
+	}
+
+	t.Run("a late event brings no tool state back", func(t *testing.T) {
+		o := ended(assistantRecord(0, "t_1", "r_1", callPart("c_1", "shell")), toolResultsRecord(1, "t_1", "c_1"))
+		none(t, o.Event(events.New(events.ToolCallStartData{CallID: "c_1", ToolName: "shell"})))
+	})
+	t.Run("a new communicate call previews", func(t *testing.T) {
+		delivery := communicateRecord(1, "t_1", "c_1")
+		o := ended(assistantRecord(0, "t_1", "r_1", callPart("c_1", "communicate")), delivery)
+		o.Recorded(foldCopy(delivery, 4))
+		o.Event(events.New(events.RoundStartedData{RoundID: "r_2"}))
+		item := upserted(t, one(t, o.Event(events.New(events.CommunicatePreviewStartData{CallID: "c_1"}))))
+		if item.Kind != appwire.OverlayPreview || item.RoundID != "r_2" {
+			t.Fatalf("preview = %+v, want round r_2's", item)
+		}
+	})
+}

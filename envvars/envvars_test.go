@@ -40,3 +40,18 @@ func TestEnvRegistryMCPOAuthVar(t *testing.T) {
 		t.Fatalf("Find(%q) = %+v, want registered row %+v", want.Name, got, EVENERMCPOAuthStoreRoot)
 	}
 }
+
+func TestFirstNonEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		values []string
+		want   string
+	}{
+		{nil, ""},
+		{[]string{"", ""}, ""},
+		{[]string{"", " \t", "x", "y"}, "x"},
+	} {
+		if got := FirstNonEmpty(tc.values...); got != tc.want {
+			t.Errorf("FirstNonEmpty(%q) = %q, want %q", tc.values, got, tc.want)
+		}
+	}
+}

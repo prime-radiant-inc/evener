@@ -82,8 +82,6 @@ export interface SessionMenuProps {
   canShutdown: boolean;
   stopped: boolean;
   session?: NavigationSessionModel;
-  /** Compatibility input for rail rows; the pane chrome uses `session`. */
-  treeNode?: NavigationSessionModel;
   /** Ordinary session headers own Overview; rail and non-header menus retain it. */
   showOverview?: boolean;
   overviewOpen: boolean;
@@ -113,7 +111,6 @@ export function SessionMenu({
   canShutdown,
   stopped,
   session,
-  treeNode,
   showOverview = true,
   overviewOpen,
   overviewLabel,
@@ -144,10 +141,8 @@ export function SessionMenu({
 
   // Organization actions are decisions about a top-level navigation row;
   // nested and remote rows retain the exact legacy restrictions.
-  const sessionModel = session ?? treeNode;
-  const organizationEligible =
-    sessionModel !== undefined && sessionModel.top_level !== false && isTopLevelSession(sessionModel);
-  const deleteEligible = organizationEligible && sessionModel.host_id === "local";
+  const organizationEligible = session !== undefined && session.top_level !== false && isTopLevelSession(session);
+  const deleteEligible = organizationEligible && session.host_id === "local";
 
   // Groups joined by separators: inspection / organize / destructive. Both
   // separators always render because Rename and Shut down are always present;
@@ -180,12 +175,12 @@ export function SessionMenu({
   ];
   if (organizationEligible) {
     organizeItems.push(
-      sessionModel?.pin_section_id
+      session?.pin_section_id
         ? { id: "unpin", label: "Unpin", onSelect: () => void actions.onUnpin().catch(() => undefined) }
         : { id: "pin", label: "Pin this session…", onSelect: () => setPickerOpen(true) },
       {
         id: "archive",
-        label: sessionModel?.tier === "archived" ? "Unarchive" : "Archive",
+        label: session?.tier === "archived" ? "Unarchive" : "Archive",
         onSelect: () => void actions.onToggleArchive().catch(() => undefined),
       },
     );
@@ -307,7 +302,7 @@ export function SessionMenu({
         onCancel={() => setDeleteOpen(false)}
       >
         <p>
-          {sessionModel?.deletes_children
+          {session?.deletes_children
             ? `Permanently delete "${title}" and all of its delegated child transcripts? This cannot be undone.`
             : `Permanently delete "${title}"? This removes its transcript and cannot be undone.`}
         </p>
@@ -316,9 +311,9 @@ export function SessionMenu({
       {/* The picker reports its own assign errors inline; SessionMenu closes
           it only once onPin resolves - the same close-on-success contract as
           the async-confirm hook above. */}
-      {pickerOpen && sessionModel && (
+      {pickerOpen && session && (
         <PinSectionPicker
-          session={sessionModel as never}
+          session={session as never}
           onAssign={async (target, section) => {
             await actions.onPin(target, section);
             setPickerOpen(false);
