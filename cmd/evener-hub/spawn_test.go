@@ -223,6 +223,17 @@ func TestLaunchFailureErrorWrapsTheCauseAndCarriesStderr(t *testing.T) {
 	}
 }
 
+// envLookup returns the last value set for key in a KEY=VALUE environment.
+func envLookup(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range slices.Backward(env) {
+		if rest, ok := strings.CutPrefix(entry, prefix); ok {
+			return rest, true
+		}
+	}
+	return "", false
+}
+
 // pairsToMap collapses ["--k", "v", ...] to {"--k": "v"} for assertions.
 func pairsToMap(args []string) map[string]string {
 	out := make(map[string]string)
