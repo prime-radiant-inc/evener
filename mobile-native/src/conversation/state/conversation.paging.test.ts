@@ -1129,18 +1129,9 @@ describe("ConversationStore", () => {
 				await Promise.resolve();
 			};
 			await awaitRehydrateRead(2);
-			// Task 17 (v6 read path): this used to expect the fresh read's own
-			// cursor ("cursor-9") to win outright, on the OLD merge's own
-			// "transcript overlap" signal (a real item-identity match, not just
-			// position order) reading none between the retained window and this
-			// disjoint one. applyReadModel's simpler position-only rule — keep the
-			// held cursor whenever the held history's earliest item precedes the
-			// fresh window's start — has no such identity check, and correctly so
-			// for what it protects: mergeHistory never drops the retained window
-			// (positions 100-599 stay exactly as loaded), so "more" (before
-			// position 0) is still exactly where paging further back from what
-			// the client already holds resumes, gap in the middle or not.
-			expect(store.getState().olderCursor).toBe("more");
+			// Held rows end below the window, so the rows in between are asked for
+			// from the window's own cursor; "more" continues once they are held.
+			expect(store.getState().olderCursor).toBe("cursor-9");
 
 			// The UI can page again from the fresh window's own cursor.
 			service.olderItems = {

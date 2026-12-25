@@ -1248,6 +1248,9 @@ func (m *Manager) attach(ctx context.Context, host hostreg.Host, facts Preflight
 	monitor.onErr = ch.markLost
 	client := appwire.NewClient(&lossWatchingTransport{Transport: transport, onErr: ch.markLost})
 	ch.client = client
+	if m.opts.SessionToolsHubID != "" && m.opts.SessionToolsPeer != nil {
+		client.SetSessionTools(appwire.SessionBinding{HubID: m.opts.SessionToolsHubID, BindingID: m.opts.SessionToolsHubID}, m.opts.SessionToolsPeer(host.Name))
+	}
 	// The client read loop must outlive this call's ctx; it ends when the
 	// transport is closed (Channel.Close or the link dying).
 	client.Start(m.baseCtx)

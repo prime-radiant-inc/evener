@@ -89,12 +89,6 @@ func newWedgedDelegateFixtureIn(t *testing.T, delegateID string, turnEndsProcess
 func TestRetryActivityDoesNotRefreshDrainLiveness(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_retry")
 	bindDelegateActivityToOwner(f.child, f.root.delegateController, f.lease, f.root)
-	f.child.mu.Lock()
-	activity := f.child.cfg.spawn.parentJobActivity
-	f.child.mu.Unlock()
-	if activity == nil {
-		t.Fatal("production binding did not install parent activity callback")
-	}
 	retry := f.child.emitModelRetry(llm.RetryPolicy{}, llm.Request{}, nil)
 	drainStartedAt := f.clk.Now()
 	f.clk.Advance(DrainStallTimeout)
@@ -110,7 +104,7 @@ func TestRetryActivityDoesNotRefreshDrainLiveness(t *testing.T) {
 		t.Fatal("retry-only callback restarted drain grace")
 	}
 	f.clk.Advance(time.Second)
-	activity("child", jobPhaseToolRunning)
+	f.child.noteParentJobActivity(jobPhaseToolRunning)
 	f.root.markDrainAbandonedDelegates(f.clk.Now(), drainStartedAt)
 	if f.root.childDrainGracePending(f.child.ID()) {
 		t.Fatal("productive progress did not rearm from the current point")

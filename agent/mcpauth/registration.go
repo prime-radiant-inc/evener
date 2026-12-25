@@ -127,7 +127,10 @@ func fetchCIMDDocument(ctx context.Context, client *http.Client, metadataURL str
 	fetchCtx, cancel := context.WithTimeout(ctx, defaultCIMDFetchTimeout)
 	defer cancel()
 	body, status, err := getMetadata(fetchCtx, client, metadataURL, validateHTTPSURL)
-	if err != nil || status < 200 || status >= 300 {
+	// The HTTP client can still return a response that arrives while it closes a
+	// connection it gave up on. A server that ends its handler on that hang-up
+	// sends an empty 200, which is not the document.
+	if err != nil || fetchCtx.Err() != nil || status < 200 || status >= 300 {
 		return nil, false
 	}
 	return body, true

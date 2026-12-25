@@ -1330,6 +1330,8 @@ func TestBuildTree_KeepsRepeatedTitlesAsPlainRows(t *testing.T) {
 	}
 }
 
+// A fork original that a live continuation superseded is nested under it, so
+// its open question is in neither the needs-you tier nor the attention count.
 func TestBuildTree_ExcludesNestedForkFromNeedsYou(t *testing.T) {
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
@@ -1338,12 +1340,15 @@ func TestBuildTree_ExcludesNestedForkFromNeedsYou(t *testing.T) {
 	}
 	live := []LiveEntry{
 		{PID: 1, SessionID: "branch", Status: appwire.ThreadStatusActive},
-		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting},
+		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 
 	tree := buildTreeAtResolved(metas, live, nil, now)
 	if len(tree.NeedsYou) != 0 {
 		t.Fatalf("nested fork leaked into NeedsYou: %#v", tree.NeedsYou)
+	}
+	if _, sum := DeriveAttention(metas, live, nil); sum.NeedsYou+sum.Error != 0 {
+		t.Fatalf("attention summary = %+v, want the nested fork left out as the tree leaves it out", sum)
 	}
 	if len(tree.Projects) != 1 || len(tree.Projects[0].Current) != 1 {
 		t.Fatalf("tree = %#v, want one top-level branch", tree)
@@ -2014,7 +2019,7 @@ func TestNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T) {
 func TestNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01ARCH", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting}}
+	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
 	tree := buildTreeResolved(metas, live, map[ArchiveKey]bool{{Kind: "session", ID: "01ARCH"}: true})
 	if len(tree.NeedsYou) != 0 {
 		t.Fatalf("archived live awaiting session must not appear in NeedsYou; got %d", len(tree.NeedsYou))
@@ -2342,48 +2347,6 @@ func TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
 	_, sum := DeriveAttention(metas, live, decisions)
 	if sum.NeedsYou != 1 || sum.Error != 0 {
 		t.Fatalf("summary = %+v, want NeedsYou:1 Error:0 (01SUB excluded as a subagent, 01ARCH excluded as archived)", sum)
-	}
-	if got, want := len(tree.NeedsYou), sum.NeedsYou+sum.Error; got != want {
-		t.Fatalf("tree.NeedsYou has %d entries but the summary counts %d (needsYou+error) for the same inputs — the tier and the badge disagree", got, want)
-	}
-}
-
-// TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary is the
-// round-4-review regression: the escalation-promotion unification (above)
-// shared *which states count*, but left *which sessions are even eligible*
-// as two independent copies. DeriveAttention (attention.go) excluded only
-// IsSubagent; BuildTree's needs-you tier also excludes a fork-superseded
-// parent — the snapshotted original of an edited message (ForkLabel set),
-// nested under the active branch that superseded it (see
-// TestBuildTree_ExcludesNestedForkFromNeedsYou). So a live, awaiting,
-// non-subagent, ForkLabel'd parent with a live active continuation was
-// counted by AttentionSummary (badge) but absent from needs_you[] (list) —
-// same bug class, different axis. Both now derive eligibility from the same
-// nestedSessionIDs + tierEligible calls, so a session can't be top-level to
-// one and nested to the other.
-func TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) {
-	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		// "branch" is the active continuation: it forked from "fork" (edited a
-		// message), so it carries ParentSessionID but no ForkLabel of its own.
-		{ID: "branch", ParentSessionID: "fork", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		// "fork" is the snapshotted original — superseded, renders nested under
-		// "branch" — but it's still live and awaiting.
-		{ID: "fork", ForkLabel: "before edit", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "branch", Status: appwire.ThreadStatusActive},
-		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting},
-	}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-	if len(tree.NeedsYou) != 0 {
-		t.Fatalf("nested fork leaked into NeedsYou: %#v", tree.NeedsYou)
-	}
-
-	_, sum := DeriveAttention(metas, live, nil)
-	if sum.NeedsYou != 0 {
-		t.Fatalf("summary = %+v, want NeedsYou:0 (the fork-superseded parent is nested, not tier-eligible — same exclusion as the tree)", sum)
 	}
 	if got, want := len(tree.NeedsYou), sum.NeedsYou+sum.Error; got != want {
 		t.Fatalf("tree.NeedsYou has %d entries but the summary counts %d (needsYou+error) for the same inputs — the tier and the badge disagree", got, want)

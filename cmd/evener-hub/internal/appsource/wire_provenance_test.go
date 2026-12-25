@@ -2,6 +2,7 @@ package appsource
 
 import (
 	"errors"
+	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -82,6 +83,33 @@ func TestRemoteHubMutationCallErrorMapsSynthesizedTransportFailure(t *testing.T)
 	lost := appwire.TransportFailureError{WireError: appwire.InternalError("unexpected EOF")}
 	mapped := source.remoteHubMutationCallError("m1", lost)
 	assertMutationOutcomeUnknownAutomatic(t, mapped, "m1")
+}
+
+// Every local-daemon mapper classifies the same three shapes alike: a raw
+// transport failure and a client-synthesized one become SessionUnavailable,
+// while an application error the daemon delivered keeps its code.
+func TestLocalDaemonErrorMappersClassifyEachShape(t *testing.T) {
+	mappers := map[string]func(error) error{
+		"call":       localDaemonCallError,
+		"initialize": localDaemonInitializeError,
+		"subscribe":  localDaemonSubscribeReadError,
+	}
+	for name, mapper := range mappers {
+		t.Run(name+"/raw transport failure", func(t *testing.T) {
+			assertSessionUnavailable(t, mapper(syscall.ECONNREFUSED), name)
+		})
+		t.Run(name+"/synthesized transport failure", func(t *testing.T) {
+			assertSessionUnavailable(t, mapper(internalTransportFailure("read loop gone")), name)
+		})
+		t.Run(name+"/application error", func(t *testing.T) {
+			applicationError := appwire.InvalidParams("bad params")
+			got := mapper(applicationError)
+			if !errors.Is(got, applicationError) {
+				t.Fatalf("%s mapper replaced the application error with %T=%v", name, got, got)
+			}
+			requireWireError(t, got, appwire.CodeInvalidParams)
+		})
+	}
 }
 
 func assertMutationOutcomeUnknownAutomatic(t *testing.T, err error, clientMutationID string) {

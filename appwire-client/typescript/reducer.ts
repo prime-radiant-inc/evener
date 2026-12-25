@@ -5,6 +5,7 @@
 // produces the same (possibly reference-equal, for no-op cases) output.
 
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
+import { sameJsonValue } from "./plainObject";
 import {
   buildDisplayTurn,
   classifySignal,
@@ -31,6 +32,7 @@ import type {
   HistoryUpdatedParams,
   OverlayDeltaParams,
   OverlayItem,
+  PendingMutation,
   SandboxEscalationRequested,
   ThreadResyncParams,
 } from "./types.gen";
@@ -344,6 +346,7 @@ export function notificationPreservesConversation(method: string, before: Thread
 // has no case for, is transcript-shaped.
 const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
   "thread/queueChanged",
+  "thread/pending-mutations/changed",
   "thread/conversation-provenance/changed",
   "thread/status/changed",
   "thread/model/changed",
@@ -366,6 +369,21 @@ const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
  * treats a frame leaving `turns` untouched as a gap errs toward refetching. */
 export function notificationTouchesTranscript(method: string): boolean {
   return !THREAD_SCALAR_ONLY_METHODS.has(method);
+}
+
+// A pushed set names its images without their bytes. Those a read brought stay
+// with the same item of the same message.
+function withHeldImageBytes(pushed: readonly PendingMutation[], held: readonly PendingMutation[]): PendingMutation[] {
+  const heldInputs = new Map(held.map((mutation) => [mutation.clientMutationId, mutation.input]));
+  return pushed.map((mutation) => {
+    const heldInput = heldInputs.get(mutation.clientMutationId);
+    if (!heldInput || !mutation.input) return mutation;
+    const input = mutation.input.map((item, index) => {
+      const { data, ...named } = heldInput[index] ?? { type: "" };
+      return item.type === "image" && data !== undefined && sameJsonValue(named, item) ? { ...item, data } : item;
+    });
+    return { ...mutation, input };
+  });
 }
 
 function applyNotificationToThread<M extends ThreadModel>(
@@ -426,6 +444,12 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(n.params.provenance === null ? {} : { conversationProvenance: n.params.provenance }),
         lastFrameAt: now,
       };
+    }
+
+    case "thread/pending-mutations/changed": {
+      if (!notificationTargetsThread(n, model)) return model;
+      const pendingMutations = withHeldImageBytes(n.params.pendingMutations, model.pendingMutations ?? []);
+      return { ...model, pendingMutations, lastFrameAt: now };
     }
 
     case "thread/status/changed": {

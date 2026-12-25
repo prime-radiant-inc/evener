@@ -63,6 +63,7 @@
     ],
     "pairing": [
       "agent/events/payloads.go",
+      "docs/examples/integrations/",
       "go.mod",
       "go.sum",
       "go.work",

@@ -39,6 +39,7 @@ import {
   installSwitchableViewport,
   navClient,
   navigationRead,
+  rail,
   retypeMainToCascade,
   setStoppedTreeSession,
   TREE_SESSION,
@@ -1209,14 +1210,14 @@ test.each(["unrelated", "owner"])(
     }
     workspaceStore.getState().openPane("session", { ref: initialRef });
     render(<AppShell client={client} />);
-    await screen.findByText("Session one");
+    await rail().findByText("Session one");
     const ownerKey = keyID({ kind: "location", ref: "local:owner" });
     const ownerLocation = () => navigationStore.getState().resources.get(ownerKey)?.data;
     if (initialMain === "owner") {
       await waitFor(() => expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" }));
       expect(ownerReads).toBe(1);
     }
-    await user.click(screen.getByText("Session one"));
+    await user.click(rail().getByText("Session one"));
 
     const child = workspaceStore
       .getState()
@@ -2921,7 +2922,7 @@ test("a normal /s/{ref} route keeps the rail and sets no single-pane marker", as
 
   expect(await screen.findByText(/loading transcript/i)).toBeTruthy();
   expect(document.querySelector("[data-single-pane]")).toBeNull();
-  // Desktop rail renders (default auto mode, jsdom's wide no-matchMedia
+  // Desktop rail renders (default auto mode, jsdom's 1024px-wide
   // viewport) - the contrast that proves the /thread case actually suppressed it.
   expect(await screen.findByTestId("rail-search")).toBeTruthy();
 });

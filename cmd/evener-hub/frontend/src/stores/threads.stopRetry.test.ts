@@ -416,15 +416,15 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       vi.useRealTimers();
       openSpy?.mockRestore();
     }
-    // The durable states the window produced: the mint's superseded
-    // predecessor, and the fresh row the Stop canceled - no live delivery
-    // remains for the ref.
+    // The durable states the window produced: the fresh row the Stop canceled,
+    // in the message's place, and its superseded predecessor behind it - no
+    // live delivery remains for the ref.
     const inspector = new MutationOutboxIndexedDB({ indexedDB, databaseName });
     expect(
       (await inspector.listOutbox("ref_a"))
         .filter((record) => record.method === "turn/queue")
         .map((record) => record.state),
-    ).toEqual(["superseded", "canceled"]);
+    ).toEqual(["canceled", "superseded"]);
     inspector.close();
   });
 

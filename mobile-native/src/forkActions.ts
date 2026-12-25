@@ -1,6 +1,13 @@
+import { forkRefusedForGood, friendlyErrorMessage, sameJsonValue } from "@evener/appwire-client";
 import type { ConversationTurnForkActions } from "./conversation/services/conversation";
 import type { DraftLibrary } from "./draftLibrary";
-import type { ForkCheckpoint, ForkCheckpointRepository, ForkChild, ForkTarget } from "./forkCheckpointRepository";
+import {
+	type ForkCheckpoint,
+	type ForkCheckpointRepository,
+	type ForkChild,
+	type ForkTarget,
+	isRepeatableFork,
+} from "./forkCheckpointRepository";
 import type { LocationRepository } from "./location";
 
 interface ForkState {
@@ -66,6 +73,13 @@ export class ForkActions {
 			});
 		}
 	}
+	/** Whether the saved request can be asked again without making a second
+	 * fork: it has no known child, went out under its own id, and this hub
+	 * answers by that id. */
+	canRepeat(): boolean {
+		const saved = this.state.checkpoint;
+		return !!saved && !saved.child && isRepeatableFork(saved) && this.service.supportsForkIdempotency();
+	}
 	async create(target: ForkTarget): Promise<ForkChild | null> {
 		if (this.disposed || !this.current() || this.state.pending) return null;
 		if (this.sourceInstance() !== target.instanceId) {
@@ -75,14 +89,31 @@ export class ForkActions {
 			return null;
 		}
 		this.retryStorage();
-		if (this.state.storageUnavailable || this.state.checkpoint) return null;
+		if (this.state.storageUnavailable || (this.state.checkpoint && !this.canRepeat())) return null;
 		this.publish({ pending: true, error: null });
 		let storing = true;
 		try {
-			const checkpoint = this.repository.begin(target);
+			const saved = this.state.checkpoint;
+			const same = !!saved && sameJsonValue(saved.target, target);
+			if (saved && !same) this.repository.removeIf(saved);
+			const repeatable = this.service.supportsForkIdempotency();
+			const checkpoint = same ? saved : this.repository.begin(target, repeatable);
 			this.publish({ checkpoint });
 			storing = false;
-			const response = await this.service.forkFromTurn(target.entryIndex);
+			let response: Awaited<ReturnType<ConversationTurnForkActions["forkFromTurn"]>>;
+			try {
+				response = await this.service.forkFromTurn(target.entryIndex, repeatable ? checkpoint.id : undefined);
+			} catch (error) {
+				if (!repeatable) throw error;
+				// The hub's own refusal means there is no fork to come back for.
+				if (forkRefusedForGood(error)) {
+					storing = true;
+					this.repository.removeIf(checkpoint);
+					this.publish({ checkpoint: null });
+				}
+				this.publish({ pending: false, error: friendlyErrorMessage(error) });
+				return null;
+			}
 			const child: ForkChild = {
 				ref: response.thread.evener.ref,
 				title: response.thread.name || response.thread.preview || "Fork",

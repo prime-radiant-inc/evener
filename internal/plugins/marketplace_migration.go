@@ -494,7 +494,7 @@ func (m *Manager) writeRenameMarker(marker renameMarker) error {
 	if err != nil {
 		return err
 	}
-	body, err := marketplaceMarshalIndent(marker, "", "  ")
+	body, err := json.MarshalIndent(marker, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshalling the marker recording marketplace %q as %q: %w", marker.From, marker.To, err)
 	}
@@ -596,7 +596,7 @@ func (m *Manager) saveMigrationRecord(rec migrationRecord) error {
 	if err != nil {
 		return err
 	}
-	body, err := marketplaceMarshalIndent(rec, "", "  ")
+	body, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshalling %s: %w", migrationRecordFileName, err)
 	}

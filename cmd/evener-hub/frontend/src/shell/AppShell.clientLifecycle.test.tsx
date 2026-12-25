@@ -7,7 +7,7 @@ import type {
   OutlineCacheWrite,
   ThreadItem,
 } from "@evener/appwire-client";
-import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription, wireItemToModel } from "@evener/appwire-client";
+import { acquireThreadSubscription, wireItemToModel } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -16,7 +16,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { StrictMode } from "react";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
@@ -24,21 +24,17 @@ import { archivedListKey, archivedListStore } from "../stores/archivedList";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import * as backgroundTranscriptsModule from "../stores/backgroundTranscripts";
 import { connectionStore } from "../stores/connection";
-import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import {
   currentTranscriptCachePort,
   outlineCacheKey,
-  outlineSessionForTests,
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
 } from "../stores/outlineTranscriptSync";
 import { resetPrefsStoreForTests } from "../stores/prefs";
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
-import { holdNextTranscriptWrite } from "../stores/testing/stalledIndexedDB";
-import * as threadsModule from "../stores/threads";
-import { resetThreadsStoreForTests, threadsStore } from "../stores/threads";
+import { threadsStore } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
@@ -464,268 +460,10 @@ test.each([
   },
 );
 
-// A coherent completed-entry read carrying `literal`; final release re-reads
-// and checkpoints it. Distinct successor bytes carry a newer item version.
-function currentVersionedThreadRead(literal: string, version: number) {
-  return (params: { ref?: string; requestGeneration?: number }) => {
-    const base = currentRead(params.ref ?? "local:s1");
-    base.snapshot = { incarnation: "inc-1", length: 1 };
-    base.thread.status = { type: "idle" };
-    delete base.overlay;
-    delete base.olderCursor;
-    base.thread.turns = [
-      {
-        id: "turn_1",
-        itemsView: "full",
-        status: "completed",
-        version,
-        items: [
-          {
-            type: "agentMessage",
-            id: "turn_1-item-0",
-            transcriptKey: "apptranscript-item-v2:turn_1:0:0",
-            turnId: "turn_1",
-            position: { entry: 0, item: 0 },
-            version,
-            text: literal,
-          },
-        ],
-      },
-    ];
-    return { ...base, requestGeneration: params.requestGeneration };
-  };
-}
-
-function versionedClient(literal: string, version = 1): FakeClient {
-  const client = navClient();
-  // The v5 cache only writes from an outline-capable peer; the navigation
-  // handshake otherwise advertises no transcript features at all.
-  client.scriptHandshake({
-    serverInfo: { name: "fake", version: "1" },
-    protocolVersion: APPWIRE_PROTOCOL_VERSION,
-    sourceId: "fake",
-    features: { historyOutlineV1: true, threadTurnsList: true },
-    navigation: { version: 1, generationId: "generation_test", sequence: 0, readVersions: [3] },
-  } as never);
-  client.on("thread/read", currentVersionedThreadRead(literal, version));
-  client.on("thread/unsubscribe", () => ({}));
-  return client;
-}
-
-function _threadsHistory(ref: string): string {
-  return JSON.stringify(threadsStore.getState().threads.get(ref)?.history ?? {});
-}
-
-function deferredSignal(): { promise: Promise<void>; resolve: () => void } {
-  let resolve: (() => void) | undefined;
-  const promise = new Promise<void>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve: () => resolve?.() };
-}
-
 // Retain a primary failure while still reporting a cleanup failure beside it.
 function combineErrors(primary: unknown, cleanup: unknown): unknown {
   if (primary === undefined) return cleanup;
   return new AggregateError([primary, cleanup], "test body and cleanup both failed");
-}
-
-// Call-through instrumentation of the real background thread lifetime:
-// - Records every real acquisition and whether it happened at/after the
-//   predecessor's real release entry (the ownership oracle).
-// - For the predecessor's lease (the first acquired after arm()), spies the real
-//   release with a SYNCHRONOUS pass-through: it marks release entry and returns
-//   the real release promise without delaying entry, so the real synchronous
-//   retirement runs and the later real cache flush is attributable to it.
-function instrumentBackgroundLifetime() {
-  const realAcquire = threadsModule.acquireBackgroundThread;
-  const acquisitions: Array<{ ref: string; afterReleaseEntry: boolean }> = [];
-  let armed = false;
-  let predecessorReleaseSpied = false;
-  let releaseEntered = false;
-  const spy = vi.spyOn(threadsModule, "acquireBackgroundThread").mockImplementation((ref) => {
-    const lease = realAcquire(ref);
-    acquisitions.push({ ref, afterReleaseEntry: releaseEntered });
-    if (armed && !predecessorReleaseSpied) {
-      predecessorReleaseSpied = true;
-      const realRelease = lease.release.bind(lease);
-      vi.spyOn(lease, "release").mockImplementation(() => {
-        releaseEntered = true;
-        return realRelease();
-      });
-    }
-    return lease;
-  });
-  return {
-    arm() {
-      armed = true;
-    },
-    acquisitions,
-    releaseEntered: () => releaseEntered,
-    acquisitionsAfterReleaseEntry: (ref: string) =>
-      acquisitions.filter((entry) => entry.ref === ref && entry.afterReleaseEntry).length,
-    restore() {
-      spy.mockRestore();
-    },
-  };
-}
-
-// A one-shot hold over the predecessor owner's real final-release cache write.
-// `disarm()` stops any FUTURE hold from being armed; cleanup must call it
-// before releasing the current hold and before unmount/dispose can start a
-// fresh flush. A hold armed after cleanup began (i.e. after `beginCleanup()`)
-// is recorded and signalled, so a failure proof can detect an orphaned hold and
-// release it rather than hanging the suite.
-function armReleaseWriteHold(
-  cache: IndexedDBTranscriptCachePort,
-  lifetime: ReturnType<typeof instrumentBackgroundLifetime>,
-) {
-  let held: ReturnType<typeof holdNextTranscriptWrite> | undefined;
-  let consumed = false;
-  let disarmed = false;
-  let cleanupBegan = false;
-  let signalArmedDuringCleanup: (() => void) | undefined;
-  const armedDuringCleanup = new Promise<void>((resolve) => {
-    signalArmedDuringCleanup = resolve;
-  });
-  const writeEntered = deferredSignal();
-  const realPutOutline = cache.putOutline.bind(cache);
-  const spy = vi.spyOn(cache, "putOutline").mockImplementation(async (write) => {
-    // One-shot: hold only the predecessor's real release flush, never a later
-    // successor teardown write. After disarm no new hold may be armed, so
-    // teardown cannot leave an unreleased gate behind.
-    if (!disarmed && !consumed && lifetime.releaseEntered()) {
-      consumed = true;
-      held = holdNextTranscriptWrite();
-      writeEntered.resolve();
-      if (cleanupBegan) signalArmedDuringCleanup?.();
-    }
-    return realPutOutline(write);
-  });
-  return {
-    writeEntered,
-    armedDuringCleanup,
-    consumed: () => consumed,
-    held: () => held,
-    clear() {
-      held = undefined;
-    },
-    beginCleanup() {
-      cleanupBegan = true;
-    },
-    disarm() {
-      disarmed = true;
-    },
-    release() {
-      held?.release();
-      held = undefined;
-    },
-    restore() {
-      spy.mockRestore();
-    },
-  };
-}
-
-// The shared held-release cleanup both the success scenario and the failure
-// proof exercise: disarm future holds FIRST, release the current hold, unmount
-// and join the real owner disposal, then restore observers and dependencies.
-async function runHeldCleanup(
-  hold: ReturnType<typeof armReleaseWriteHold>,
-  steps: { unmount?: () => void; join: () => Promise<void>; restore: () => void },
-): Promise<void> {
-  hold.beginCleanup();
-  hold.disarm();
-  hold.release();
-  try {
-    steps.unmount?.();
-    await steps.join();
-  } finally {
-    steps.restore();
-  }
-}
-
-// Run the shared cleanup, converting the defect (a hold armed during teardown
-// that cleanup never releases) into a clear failure: detect the orphan, release
-// it so cleanup can finish, then throw, rather than hanging the suite.
-async function _runHeldCleanupSafely(
-  hold: ReturnType<typeof armReleaseWriteHold>,
-  steps: { unmount?: () => void; join: () => Promise<void>; restore: () => void },
-): Promise<void> {
-  const cleanup = runHeldCleanup(hold, steps);
-  const outcome = await Promise.race([
-    cleanup.then(() => "cleanup" as const),
-    hold.armedDuringCleanup.then(() => "armed" as const),
-  ]);
-  if (outcome === "armed") {
-    hold.release();
-    await cleanup;
-    throw new Error("held cleanup armed an unreleased write hold during teardown");
-  }
-  await cleanup;
-}
-
-// Shared bounded fixture for the AppShell held-release failure proofs: real
-// entry storage, a predecessor's accepted baseline, real owner tracking and
-// the real final-read checkpoint hold. Reset storage only after the following
-// healthy-operation proof, so that proof cannot hide a leaked owner by reset.
-async function heldReleaseFailureFixture() {
-  resetThreadsStoreForTests();
-  onTestFinished(() => resetThreadsStoreForTests());
-  const cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `appshell-bg-fail-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(cache);
-  await cache.readFence(transcriptCacheHubScope(), []);
-  const predecessor = versionedClient("predecessor-content");
-  const owners = trackBackgroundOwners();
-  const lifetime = instrumentBackgroundLifetime();
-  const hold = armReleaseWriteHold(cache, lifetime);
-  return { cache, predecessor, owners, lifetime, hold };
-}
-
-// The shared teardown for the AppShell failure proofs: release and disarm
-// through runHeldCleanupSafely, then join real disposals and restore observers.
-// `onRestore` observes that boundary before intercepts are torn down. Storage
-// stays usable for the following healthy operation and closes at test finish.
-function _heldReleaseFailureCleanup(
-  fixture: Awaited<ReturnType<typeof heldReleaseFailureFixture>>,
-  getView: () => { unmount: () => void } | undefined,
-  onRestore?: () => void,
-) {
-  return {
-    unmount: () => getView()?.unmount(),
-    join: () => fixture.owners.joinDisposals(),
-    restore: () => {
-      onRestore?.();
-      fixture.hold.restore();
-      fixture.lifetime.restore();
-      fixture.owners.restore();
-    },
-  };
-}
-
-// A following healthy AppShell/background-owner operation on the same stores
-// remains usable after a failure proof's cleanup.
-async function _expectHealthyBackgroundUsable() {
-  const healthyOwners = trackBackgroundOwners();
-  const healthyClient = backgroundReadyClient();
-  let healthyView: ReturnType<typeof render> | undefined;
-  try {
-    healthyView = render(<AppShell client={healthyClient} />);
-    await screen.findByText("No session open");
-    await waitFor(() => expect(membershipReads(healthyClient)).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(outlineSessionForTests("local:s1")?.cacheWritten).toBe(true));
-    healthyView.unmount();
-    healthyView = undefined;
-    await healthyOwners.joinDisposals();
-    for (const record of healthyOwners.records) expect(record.disposeStatus).toBe("fulfilled");
-  } finally {
-    healthyView?.unmount();
-    await healthyOwners.joinDisposals();
-    healthyOwners.restore();
-  }
 }
 
 // Captured at module load, before any spy can wrap the export, so the
@@ -865,7 +603,7 @@ test("exactly one active logical background owner across rerenders and unmount",
   if (primaryError !== undefined) throw primaryError;
 });
 
-test("a replacement client gets its own background owner and the old demand is retired", async () => {
+test("a replacement for a client that never became ready gets the only background owner", async () => {
   const user = userEvent.setup();
   const stale = new FakeClient("closed");
   const fresh = backgroundReadyClient();

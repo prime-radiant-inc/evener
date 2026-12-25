@@ -9,10 +9,10 @@ import Testing
 
     private func frame(from: String, name: String = "Parser &quot;fix&quot;") -> String {
         """
-        <session-notification from="\(from)" name="\(name)" project="evener" message_id="m1" authority="another session">
+        <agent-peer-message from="\(from)" name="\(name)" project="evener" message_id="m1" authority="another session">
         Are you touching &lt;Parser>?
         Second line
-        </session-notification>
+        </agent-peer-message>
         """
     }
 
@@ -47,6 +47,12 @@ import Testing
         for unreachable in ["other:sender", "local:here", "nonsense"] {
             #expect(resolver.inlineAgent(for: try received(frame(from: unreachable))) == nil)
         }
+    }
+
+    /// The hub reaches its hosts by the names its own sessions record.
+    @Test func aLocalSessionOpensASenderOnAConnectedHost() throws {
+        let local = InlineAgentResolver(ref: "local:here", model: nil)
+        #expect(local.inlineAgent(for: try received(frame(from: "alpha:sender")))?.target == .session("alpha:sender"))
     }
 
     @Test func chatShowsAReceivedMessage() {
