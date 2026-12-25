@@ -27,8 +27,6 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 	// resolved the source first, so it may have dispatched; see
 	// retryAfterResume's not-accepted rule.
 	initialPreDispatch := false
-	// initialUnsent also holds when a check before the send failed.
-	initialUnsent := false
 	attemptStart := func() (appwire.TurnStartResponse, error) {
 		source, err := withDeletionTargetOwnership(ctx, cfg, params.Ref, params.ThreadID, params.ClientMutationID, func() (appsource.Source, error) {
 			return resolveTurnStartSource(sources, params.Ref, params.ThreadID)
@@ -73,7 +71,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		// caller's own id before anything compares or returns it, so a
 		// canonical match is recognized and the response still carries exactly
 		// the id the caller submitted.
-		err = adoptCallerMutationID(retryFailure(initialUnsent, err), params.ClientMutationID)
+		err = adoptCallerMutationID(err, params.ClientMutationID)
 		if wrapped := correlateRetryFailure(params.ClientMutationID, err); wrapped != nil {
 			// A target deletion keeps its own outcome even pre-dispatch: a
 			// deleted target never accepts the mutation, but the caller must
@@ -116,7 +114,6 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		return resp, nil
 	}
 	initialPreDispatch = !resolved
-	initialUnsent = !resolved || provesUnsent(err)
 	if !resolved {
 		if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeInvalidParams {
 			return appwire.TurnStartResponse{}, err
