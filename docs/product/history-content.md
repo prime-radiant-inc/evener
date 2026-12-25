@@ -372,7 +372,8 @@ item the response covered and did not return is omitted.
 When a transcript entry replaces a live reply or communication preview, the
 daemon publishes that entry in `history/updated` before sending the round's
 `overlay/end`. Clients replace the preview by call ID or the stream by round
-ID, so the reader sees one copy throughout. Only the end waits for publication.
+ID, so the reader sees one copy throughout. While a reply is live, every client
+shows the text that has arrived so far, once. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 

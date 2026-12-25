@@ -491,7 +491,7 @@ function rowForItem(it: ItemModel, context: ProjectedRowContext): MobileTimeline
 		return {
 			kind: "assistant",
 			id: it.id,
-			markdown: itemMarkdown(it),
+			markdown: arrivedText(it),
 			streaming: isActiveItem(it, context.turnStatus),
 			...identity,
 		};
@@ -632,9 +632,12 @@ function itemIdentity(it: ItemModel): {
 	};
 }
 
-// The settled text plus any in-flight delta chunks a live reducer accumulated.
-function itemMarkdown(it: ItemModel): string {
-	return it.pendingText ? it.text + pendingTextJoined(it.pendingText) : it.text;
+/** An item's text as far as it has arrived. A live item holds all of it in
+ * pendingText, and the same text in `text`, so the two are not added up. */
+export function arrivedText(it: ItemModel): string {
+	if (!it.pendingText) return it.text;
+	const pending = pendingTextJoined(it.pendingText);
+	return it.status === "inProgress" ? pending : it.text + pending;
 }
 
 // A reasoning row's detail: its text, and how long the thought took. The wire
