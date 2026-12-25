@@ -4273,6 +4273,9 @@ func (s *Session) closeAttachedTranscript() error {
 	// turn left open interrupted. A poisoned writer refuses this too, and leaves
 	// that turn to the next restore.
 	_ = s.recordOwedCompletionLocked()
+	if s.clientMutations != nil {
+		_ = s.clientMutations.saveUnsaved()
+	}
 	return s.attachedTranscript().Close()
 }
 
