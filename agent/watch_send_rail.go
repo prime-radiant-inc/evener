@@ -549,10 +549,16 @@ func (jm *jobManager) armStableWatchFrame(controller *delegateTreeController, re
 			return err
 		}
 	}
+	return armWatchNews(controller, receiver, receiverDelegateID, attentionID, watchNewsSavedAt(cfg, state))
+}
+
+// armWatchNews arms attention for news that was saved at savedAt, which decides
+// whether it wakes a delegate that was stopped.
+func armWatchNews(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string, savedAt time.Time) error {
 	if receiverDelegateID == "" {
 		return armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
 	}
-	controller.noteNewsSavedAt(attentionID, watchNewsSavedAt(cfg, state))
+	controller.noteNewsSavedAt(attentionID, savedAt)
 	err := armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
 	if err == nil {
 		controller.forgetNewsSavedAt(attentionID)
