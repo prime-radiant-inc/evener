@@ -226,8 +226,8 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if x.State == "uncertain" && x.Text == "" && len(x.Images) == 0 && gone && i == len(p.Pending)-1 {
 					continue // docs/product/message-recovery.md: a Stop with nothing behind it stays while no daemon runs the session
 				}
-				if x.State == "uncertain" && slices.Contains(x.Controls, "Retry") && r.endedAfter(c, cmp.Or(answers(x.Text), markerOf(x.Text)), "stopped") {
-					continue // it had left the device when Stop was pressed: only the person may send it again
+				if x.State == "uncertain" && slices.Contains(x.Controls, "Retry") && r.endedAfter(c, cmp.Or(answers(x.Text), markerOf(x.Text)), "stopped", "closed") {
+					continue // it had left the device when Stop or End was pressed: only the person may send it again
 				}
 				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
