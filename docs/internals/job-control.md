@@ -1445,7 +1445,8 @@ Semantics:
   an agent by the `run_code` script that started it, and the end of a script for
   each agent it did not await. Both also stop a newer run that the agent's own
   timer, watch, or background work began, and leave the agent and its timers
-  alone once a message has begun or joined a newer run.
+  alone once a message has begun or joined a newer run. A newer run stopped this
+  way sends no report; one that finished before the stop still does.
   An agent that was awaited and settled keeps its timers when the script ends.
   The user's Stop of one delegate ends that delegate's own timers and leaves
   those of its descendants. Watches that other sessions hold and that deliver to

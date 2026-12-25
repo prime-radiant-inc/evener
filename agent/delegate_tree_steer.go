@@ -111,7 +111,6 @@ func (c *delegateTreeController) BeginSteerPersistence(actor delegateActor, dele
 		author:     c.transcriptActorAuthorLocked(actor),
 	}
 	c.steeringClaims[claim.token] = claim
-	live.messagedGeneration = claim.lease.generation
 	c.evidenceVersion++
 	return claim, nil
 }
@@ -139,6 +138,7 @@ func (c *delegateTreeController) CompleteSteerPersistence(claim *delegateSteerin
 		if stopFenced && claim.delegateID == claim.lease.delegateID {
 			live = c.live[claim.delegateID]
 			if live != nil {
+				live.messagedGeneration = claim.lease.generation + 1
 				live.pendingSteers = append(live.pendingSteers, delegateSteeringAdmission{
 					entryID:                 entry.entryID,
 					carriesAcrossGeneration: true,
@@ -165,6 +165,7 @@ func (c *delegateTreeController) CompleteSteerPersistence(claim *delegateSteerin
 		c.evidenceVersion++
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
+	live.messagedGeneration = claim.lease.generation
 	live.pendingSteers = append(live.pendingSteers, delegateSteeringAdmission{entryID: entry.entryID})
 	if entry.timestamp.After(live.activityAt) {
 		live.activityAt = entry.timestamp

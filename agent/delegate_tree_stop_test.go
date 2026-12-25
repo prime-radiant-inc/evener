@@ -1227,6 +1227,11 @@ func assertStopFencedSteerReachesSuccessor(t *testing.T, completedBeforeFinish b
 		t.Fatalf("Reconcile: %v", err)
 	}
 	<-result.done
+	// The carried steer belongs to the successor, so a holder of the released
+	// generation no longer stops the delegate.
+	if _, _, _, err := c.StopSubtreeGeneration(t.Context(), rootDelegateActor("root-session"), lease.delegateID, lease.generation); !errors.Is(err, errDelegateGenerationMismatch) {
+		t.Fatalf("StopSubtreeGeneration after a carried steer = %v, want a generation mismatch", err)
+	}
 
 	successor := startDelegateSuccessorGeneration(t, c, lease.delegateID, steeringClaim.runtime)
 	history, err := completeDelegateModelRequest(c, successor)
