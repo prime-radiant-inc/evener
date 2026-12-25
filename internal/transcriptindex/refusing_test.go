@@ -457,8 +457,12 @@ func TestRefusingCatchUpRefusesEachRebuildTrigger(t *testing.T) {
 		h := openIndex(t, path, dir)
 		appendBytes(t, path, joinLines(lines))
 		catchUp(t, h)
-		// An entry that keeps the call pending and sets no assistant text: the
-		// defensive pending-communicate rebuild must fire.
+		// A build that never recorded the last assistant text, and an entry that
+		// sets none: the defensive pending-communicate rebuild must fire.
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rewriteMetaField(t, dir, "last_assistant_known", "false")
 		appendBytes(t, path, encodeEntry(t, 3, user("more")))
 		want := lastRecordedEntry(t, dir)
 

@@ -433,6 +433,25 @@ public final class MutationOutboxStore {
 
     // MARK: Settlement
 
+    /// Retires the target's Stops that went out, got no answer and hold an
+    /// unsent record behind them, as their receipts would. What they held
+    /// stays held.
+    func settleUnansweredStops(_ targetRef: String) throws {
+        func isStop(_ row: MutationRecord) -> Bool {
+            if case .interrupt = row.payload { return true }
+            return false
+        }
+        try commit { snapshot in
+            let lastUnsent = snapshot.outbox
+                .filter { $0.targetRef == targetRef && !isStop($0) && $0.state == .submitting && !$0.attempted }
+                .map(\.intentSequence).max()
+            snapshot.outbox.removeAll { row in
+                guard let lastUnsent, row.targetRef == targetRef, isStop(row) else { return false }
+                return row.attempted && row.intentSequence < lastUnsent
+            }
+        }
+    }
+
     /// Records a receipt. A pending receipt for an input-bearing message or a
     /// note keeps an accepted copy until a read shows it; anything else is
     /// retired from every store that holds it.

@@ -670,6 +670,7 @@ export {
   notificationTargetsThread,
   notificationTouchesTranscript,
   pendingProjectionKey,
+  refreshHeldRows,
   resolvePendingEscalation,
 } from "./reducer";
 export {
@@ -1101,6 +1102,7 @@ export {
   readWindowBounds,
   refuseOlderCursor,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";

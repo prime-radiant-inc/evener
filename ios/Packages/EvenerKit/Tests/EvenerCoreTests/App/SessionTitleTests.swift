@@ -46,4 +46,46 @@ struct SessionTitleTests {
         try await settled("the session goes by its own name once it has one") { scope.title == "given" }
         await wire.close()
     }
+
+    /// A Clear keeps the ref, and the Board can still hold the row from
+    /// before it: when the new conversation is saved, and at the next launch.
+    @Test func aConversationSavedAfterAClearDoesNotGoByTheRowFromBefore() async throws {
+        let ref = "local:session"
+        var history = Kit.read([Kit.turn("t1", 1, [Kit.item("t1", 0)])])
+        history.thread.evener.ref = ref
+        history.thread.name = Self.standIn
+        let saved = try savedHub()
+        let storage = InMemoryPersistence()
+        func launched(_ session: HubSession) throws -> HubScope {
+            try HubScope(hub: saved, isDemo: false, session: session, persistence: storage,
+                         settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        }
+        let wire = try BoardHarness(saved: saved, results: [
+            WireMethod.evenerThreadHistoryRead.name: String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        ])
+        let hub = try launched(wire.session)
+        await hub.start()
+        try await wire.takeConnection()
+        await wire.answerBoot(live: [NavFixture.session(ref) { $0.live = true; $0.sessionId = "sess_before"; $0.title = "before" }])
+        let handle = hub.open(ref)
+        try await settled("the thread and the Board's row are both read") {
+            handle.scope.thread.model != nil && handle.scope.boardRow != nil
+        }
+        handle.scope.beganReading()
+        await handle.scope.finishSavingConversation()
+        handle.release()
+        hub.shutDown()
+        await wire.close()
+
+        // The hub is out of reach from here on.
+        let away = try BoardHarness(saved: saved)
+        let cold = try launched(away.session)
+        let reopened = cold.open(ref)
+        defer { reopened.release(); cold.shutDown() }
+        try await settled("the saved conversation and the saved row are there") {
+            reopened.scope.transcript.showingSavedHistory && reopened.scope.boardRow != nil
+        }
+        #expect(reopened.scope.transcript.savedCheckpoint?.title == Self.standIn)
+        #expect(reopened.scope.title == Self.standIn)
+    }
 }

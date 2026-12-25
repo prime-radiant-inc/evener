@@ -342,7 +342,8 @@ func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.Turn
 	if err != nil {
 		return appwire.TurnCancelQueuedResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
 	}
-	w.publishQueueLocked(response.Receipt.ConsumedClientMutationIDs...)
+	// The cancelled message may have been the one a waiting start stood behind.
+	w.afterInputLocked(response.Receipt.ConsumedClientMutationIDs)
 	return response, nil
 }
 
