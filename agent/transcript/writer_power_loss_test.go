@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -24,7 +25,7 @@ func TestNewTranscriptOutlivesAPowerCut(t *testing.T) {
 	if err != nil || len(written) == 0 {
 		t.Fatalf("transcript = %q, %v", written, err)
 	}
-	if after, err := afero.ReadFile(fs.AfterPowerLoss()["names lost"], path); err != nil || string(after) != string(written) {
+	if after, err := afero.ReadFile(fs.AfterPowerLoss()["names lost"], path); err != nil || !bytes.Equal(after, written) {
 		t.Fatalf("after the cut the transcript = %q, %v; want %q", after, err, written)
 	}
 }
