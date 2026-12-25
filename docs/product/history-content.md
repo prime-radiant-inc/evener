@@ -140,13 +140,24 @@ present. Full delegate, job, and watch history stays on the
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
-and transcript instead of serving the older row.
+and transcript instead of serving the older row. The whole index is derived:
+a read that meets damaged records, through any view, has it thrown away and
+rebuilt. A live session's read waits for the rebuild and answers; a hub's read
+of a saved session answers `transcriptIndexRebuilding` while its background
+repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
 full window.
+The hub returns that refusal even when the first read could not route the
+session and only a roster refresh found its owner. For a subscribing read, any
+other error that owner answers with, such as an index it is rebuilding, reaches
+the client too, which then reads the full view or retries and keeps its
+subscription. A read without a subscription falls back to saved history on
+those errors. Saved history also answers when that owner disappears before the
+retry or no daemon serves the session.
 
 ## Manager bounded transcript reads
 

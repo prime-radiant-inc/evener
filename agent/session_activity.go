@@ -601,7 +601,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			break
 		}
 		for _, job := range index.Jobs {
-			if !activityJobEligible(job) {
+			if !activityJobEligible(job) || !read.showsJob(owner, job, func(id string) bool { return owners[id] }) {
 				continue
 			}
 			terminal, outcome := activityOutcome(job.Status)

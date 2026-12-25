@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 // Stopping a subagent ends that subagent's own run and nothing else (S6,
@@ -179,4 +185,91 @@ func TestStopDelegateRunEndsTheRunAsCancelledByTheUser(t *testing.T) {
 	if _, err := root.StopDelegateRun("dlg_unknown"); !errors.Is(err, ErrUnknownDelegate) {
 		t.Fatalf("unknown delegate = %v, want ErrUnknownDelegate", err)
 	}
+}
+
+// Stopping a delegate ends only its own run: the subagents it started keep
+// working and report to it. What one of them sent while the stopped turn was
+// still running, and the report it sends afterwards, both reach the stopped
+// delegate, whose next run presents them in the order they were sent.
+func TestStoppedDelegateStillReceivesWhatItsSubagentSends(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		adapter := newMessagingAdapter("COORD-BRIEF", "WORKER-BRIEF")
+		coordinatorWorking, updateDeferred, reportGate := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		releaseReport := sync.OnceFunc(func() { close(reportGate) })
+		defer releaseReport()
+		var root *Session
+		var deferOnce sync.Once
+		stopCoordinator := func() {
+			rows := root.delegateController.snapshotsForChildSession(root.subagents.sessions()[0].ID())
+			if len(rows) != 1 {
+				t.Errorf("the root holds %d rows for its coordinator, want 1", len(rows))
+				return
+			}
+			if got, err := root.StopDelegateRun(rows[0].id); err != nil || got != appwire.DelegateStopStopping {
+				t.Errorf("StopDelegateRun = %q, %v; want stopping", got, err)
+			}
+		}
+		adapter.script("root",
+			func(llm.Request) llm.Response {
+				return delegateToolResponse("coord", "COORD-BRIEF: start one worker delegate and keep working.")
+			},
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("waiting on the coordinator") },
+		)
+		adapter.script("COORD-BRIEF",
+			func(llm.Request) llm.Response {
+				return delegateToolResponse("worker", "WORKER-BRIEF: send an update, then finish.")
+			},
+			// The user's stop lands while this turn still runs, after the
+			// worker's update was put aside for the turn's end.
+			func(llm.Request) llm.Response {
+				close(coordinatorWorking)
+				awaitSignal(t, updateDeferred, "the worker's update to wait for the coordinator's turn")
+				stopCoordinator()
+				return jobListResponse("cut")
+			},
+		)
+		adapter.script("WORKER-BRIEF",
+			func(llm.Request) llm.Response {
+				awaitSignal(t, coordinatorWorking, "the coordinator's second request")
+				return updateResponse("upd", "WORKER_UPDATE")
+			},
+			func(llm.Request) llm.Response {
+				awaitSignal(t, reportGate, "the coordinator's stopped run to settle")
+				return agenttest.FinalResponse("WORKER_REPORT")
+			},
+		)
+		root = newMessagingRoot(t, adapter, func(cfg *SessionConfig) {
+			cfg.testOnly.delegateDeliveryClassified = func(s *Session, isDeferred bool) {
+				if s != root && isDeferred {
+					deferOnce.Do(func() { close(updateDeferred) })
+				}
+			}
+		})
+		serveSupervisionRootWakes(t, root)
+		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
+		if _, err := root.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		adapter.waitForRequests(t, "COORD-BRIEF", 2)
+		synctest.Wait()
+		releaseReport()
+		time.Sleep(drainRecheckInterval)
+		synctest.Wait()
+
+		coordinator := root.subagents.sessions()[0]
+		worker := coordinator.subagents.sessions()[0]
+		root.delegateController.mu.Lock()
+		waiting := len(root.delegateController.durable[worker.owningDelegateID].PendingDeliveries)
+		root.delegateController.mu.Unlock()
+		if waiting != 0 {
+			t.Errorf("%d deliveries of the worker still wait for the stopped coordinator", waiting)
+		}
+		requests := adapter.requestsFor("COORD-BRIEF")
+		last := messagesText(requests[len(requests)-1].Messages)
+		update, report := strings.Index(last, "WORKER_UPDATE"), strings.Index(last, "WORKER_REPORT")
+		if len(requests) < 3 || update < 0 || report < update {
+			t.Fatalf("the coordinator made %d requests; the last holds the update at %d and the report at %d, want a later run showing both in order:\n%s", len(requests), update, report, last)
+		}
+	})
 }

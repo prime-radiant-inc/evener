@@ -519,6 +519,14 @@ overlays can update an admitted row's status or output length, but cannot establ
 eligibility. The clients consume the same filtered pages and counts without
 reconstructing eligibility from notifications or navigation.
 
+A session's journal also holds copies of the jobs its delegates ran. Pages and
+counts attribute each job to the session its record names; a record naming none
+belongs to the journal's session. Session scope excludes the copies. Subtree
+scope shows each job once, from its owner's journal, and falls back to the copy
+only when no owner journal it read holds the job. A fallback row's
+`ownerSessionId` names the session that ran the job, while its `ownerRef` names
+the session whose copy answers detail and output reads.
+
 Complete diagnostic job history and direct saved output and job transcript reads
 remain available. Activity reads neither change historical journals nor infer
 background evidence from transcripts. Filtering precedes page admission; excluded
@@ -743,6 +751,16 @@ thread of each live ancestor subagent, so an open subagent conversation keeps it
 rows current. A released ancestor gets no live updates; its next thread read
 lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
+
+A delegate is recorded before its own transcript exists, so a process lost in
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. The transcript of a delegate that ran can also be
+lost later. A saved thread read still lists that delegate, with only the
+attention the delegate journal queues, and the conversation stays readable. The
+delegate's own diagnostics say that its transcript is missing. A transcript that
+has its header but cannot be read fails the read: its attention is unknown, not
+absent. The next daemon start closes a delegate that has no transcript or header
+as not resumable and keeps the session.
 
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)

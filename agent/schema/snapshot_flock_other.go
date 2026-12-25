@@ -17,3 +17,8 @@ import "github.com/spf13/afero"
 func lockSessionMetaCrossProcess(_ afero.Fs, _, _ string) (func(), bool, error) {
 	return func() {}, false, nil
 }
+
+// LockFile takes no lock on this platform, for the same reason.
+func LockFile(string) (release func(), err error) {
+	return func() {}, nil
+}

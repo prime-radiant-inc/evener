@@ -596,31 +596,33 @@ func TestReadPendingDelegateAttention_MissingFile(t *testing.T) {
 	}
 }
 
+// Each invalid input is refused before the transcript is opened.
 func TestAppendColdDelegateAttentionMessageDurablyWithOpen_InvalidInputs(t *testing.T) {
 	t.Parallel()
-	// Empty sessionID.
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", "", "attn_1", llm.User("hi"), testTime, nil); err == nil {
-		t.Fatal("empty sessionID should error")
+	for _, tc := range []struct {
+		name, sessionID, attentionID string
+		message                      llm.Message
+	}{
+		{"no session ID", "", "attn_1", llm.User("hi")},
+		{"no attention ID", "s1", "", llm.User("hi")},
+		{"non-user role", "s1", "attn_1", llm.System("hi")},
+		{"no content", "s1", "attn_1", llm.Message{Role: llm.RoleUser}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opened := false
+			open := func(string, string) (*transcript.Writer, []transcript.Entry, error) {
+				opened = true
+				return nil, nil, errors.New("opened")
+			}
+			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", tc.sessionID, tc.attentionID, tc.message, testTime, open); err == nil || opened {
+				t.Fatalf("append = %v, opened the transcript = %t; want a refusal before opening", err, opened)
+			}
+		})
 	}
-	// Empty attentionID.
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", "s1", "", llm.User("hi"), testTime, nil); err == nil {
-		t.Fatal("empty attentionID should error")
-	}
-	// Non-user role message.
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", "s1", "attn_1", llm.System("hi"), testTime, nil); err == nil {
-		t.Fatal("non-user role should error")
-	}
-	// Empty content.
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", "s1", "attn_1", llm.User(""), testTime, nil); err == nil {
-		t.Fatal("empty content should error")
-	}
-	// Nil opener.
 	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", "s1", "attn_1", llm.User("hi"), testTime, nil); err == nil {
 		t.Fatal("nil opener should error")
 	}
 }
 
 var testTime = time.Unix(1000, 0).UTC()
-
-// Ensure errors package is used (for potential future assertions).
-var _ = errors.Is

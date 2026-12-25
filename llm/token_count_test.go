@@ -275,7 +275,7 @@ func (a *countAdapter) CountInputTokens(ctx context.Context, req Request) (Input
 }
 
 func TestEstimateInputTokens_ImageDataDoesNotScaleWithByteLength(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	reqWithImage := func(size int) Request {
 		return Request{
 			Provider: "openai-compatible",
@@ -302,7 +302,7 @@ func TestEstimateInputTokens_ImageDataDoesNotScaleWithByteLength(t *testing.T) {
 }
 
 func TestEstimateInputTokens_GoogleImageTiles(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	req := Request{
 		Provider: "google",
 		Model:    "gemini-2.5-pro",
@@ -335,7 +335,7 @@ func TestEstimateInputTokens_GoogleImageTiles(t *testing.T) {
 }
 
 func TestEstimateInputTokens_AnthropicImagePatches(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	// 57×57: ceilDiv(57,28)=3, so 3*3=9 tokens.
 	// Floor division (57/28=2) would give 2*2=4, making the ceiling behaviour observable.
 	req := Request{
@@ -353,7 +353,7 @@ func TestEstimateInputTokens_AnthropicImagePatches(t *testing.T) {
 }
 
 func TestClient_CountInputTokens_UsesAdapterCounter(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	// Adapter returns only Tokens; Exact/Source/Provider/Model are deliberately blank
 	// so the enrichment block in CountInputTokens must fill every field.
@@ -392,7 +392,7 @@ func TestClient_CountInputTokens_UsesAdapterCounter(t *testing.T) {
 }
 
 func TestClient_CountInputTokens_FallsBackWhenCounterUnsupported(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &countAdapter{
 		name: "unsupported",
@@ -423,7 +423,7 @@ func TestClient_CountInputTokens_FallsBackWhenCounterUnsupported(t *testing.T) {
 }
 
 func TestClient_CountInputTokens_FallsBackToLocalEstimate(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "plain"})
 
@@ -1561,7 +1561,7 @@ func TestEstimatorTargetsEquivalentCoversThinkingAndImageDetail(t *testing.T) {
 }
 
 func TestEstimateInputTokensCountsResponseFormat(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	rf := &ResponseFormat{Type: "json_object"}
 	withRF := EstimateInputTokens(Request{Model: "m", Messages: []Message{User("hi")}, ResponseFormat: rf})
 	without := EstimateInputTokens(Request{Model: "m", Messages: []Message{User("hi")}})
@@ -1573,7 +1573,7 @@ func TestEstimateInputTokensCountsResponseFormat(t *testing.T) {
 // TestCountInputTokensConfigErrors covers the validation, missing-provider, and
 // unknown-provider guards of Client.CountInputTokens.
 func TestCountInputTokensConfigErrors(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	ctx := context.Background()
 
@@ -1592,7 +1592,7 @@ func TestCountInputTokensConfigErrors(t *testing.T) {
 // Every content kind the estimator reads contributes to the estimate: a part
 // carrying more of its kind's payload estimates higher than a smaller one.
 func TestEstimateInputTokensCountsEveryContentKind(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	estimate := func(part ContentPart) int {
 		return EstimateInputTokens(Request{
 			Provider: "anthropic",
@@ -1630,7 +1630,7 @@ func TestEstimateInputTokensCountsEveryContentKind(t *testing.T) {
 }
 
 func TestEstimateOpenAIImageTokens(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	openaiReq := func(img *ImageData) Request {
 		return Request{
 			Provider: "openai",
@@ -1675,7 +1675,7 @@ func TestEstimateOpenAIImageTokens(t *testing.T) {
 }
 
 func TestImageDimensions_LocalFileURL(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pic.png")
 	if err := os.WriteFile(path, pngImage(t, 57, 57), 0o600); err != nil {

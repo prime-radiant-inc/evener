@@ -51,6 +51,9 @@ interface DraftFields {
   promptRevision: number;
   selectionRestoreRevision: number;
   harness: string;
+  /** Whether the person chose this harness in the form, rather than the draft
+   * starting from saved defaults. Only a choice follows a directory pick. */
+  harnessChosen: boolean;
   /** Explicit ACP harness selector choices (e.g. model, effort), scoped to the
    * host and harness they were chosen for so compact-web pane unmounts keep the
    * draft's selections intact while switching host or harness drops them. */
@@ -150,6 +153,7 @@ function createDraft(cwd: string) {
       promptRevision: 0,
       selectionRestoreRevision: 0,
       harness: defaults.harness ?? "",
+      harnessChosen: false,
       harnessOptionChoices: null,
       model: savedModel,
       sessionInstances: null,
@@ -202,6 +206,22 @@ export function selectSpawnDirectory(cwd: string): SpawnDraft {
   drafts.set(cwd, draft);
   spawnDraftsStore.setState({ drafts, current: draft });
   return draft;
+}
+
+/** Points a draft at the host its directory was picked on, reporting whether
+ * the host changed. What the previous host vouched for (its plugin names, a
+ * pending create confirmation) does not describe the new one and is dropped. A
+ * draft whose launch is in flight keeps the host that launch is using. */
+export function retargetSpawnDraft(draft: SpawnDraft, source: string): boolean {
+  if (draft.busyRef.current || draft.fields.getState().source === source) return false;
+  draft.fields.setState({
+    source,
+    pluginSelection: { mode: "default" },
+    knownSelectionIssues: [],
+    createDialogPath: null,
+    createDialogHost: null,
+  });
+  return true;
 }
 
 /** Writes editor text and keeps the draft's selection identities in sync. */

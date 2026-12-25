@@ -29,12 +29,15 @@ flowchart LR
   Settings are `/auth/code/<code>`: fetching one shows a page with a button, and
   pressing it uses the code, which works once within ten minutes and not after a
   hub restart or once the browser that made it is signed out. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
-  links, which phone pairing still shows, sign in directly every time. The cookie holds a random secret of
-  that browser's own, never the hub token, and lasts a year from its last
-  request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  links from older hubs sign in directly every time. A link shown for phone
+  pairing holds [a secret made for one device](../../cmd/evener-hub/internal/hubedge/device_secret.go)
+  instead. Its first use starts that device's sign-in, which every later use of
+  the link shares. Unused, it works for 30 days, unless the browser that made it
+  is signed out first. The cookie holds a random secret of that browser's own,
+  never the hub token, and lasts a year from its last request. The hub keeps [each signed-in browser and paired device](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
   secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
   survives hub restarts and upgrades. Replacing the hub token signs every
-  browser out. A cookie that still holds the hub token is swapped for a
+  browser and device out. A cookie that still holds the hub token is swapped for a
   secret of the browser's own on its next request. A browser that opens a
   sign-in link while signed in keeps its session.
   `/manifest.webmanifest` gives an installed app a `start_url` link holding the
@@ -156,6 +159,12 @@ shares an [upstream connection](../internals/evener-hub-web-routing.md#session-s
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
 
+A session of a remote host is read first and subscribed when the answer is in.
+What the host sent meanwhile is in neither the answer nor a later frame, so a
+client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
+after missing any of it gets `evener/thread/resync` as its first frame. The
+other subscribers missed nothing and get none.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
@@ -267,7 +276,9 @@ for the background queue.
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
   keeps prompt and attachments in page memory by working directory. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
-  host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
+  host. A directory picked in the form targets the host it was browsed on. A
+  harness chosen in the form comes along, unless that directory's draft already
+  holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
   retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
@@ -293,8 +304,10 @@ for the background queue.
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates
-  retries. Acceptance transfers queue ownership to the daemon. Queue updates
-  and recorded items replace local previews. A cancellation can leave no
+  retries. Acceptance transfers queue ownership to the daemon, and
+  `thread/pending-mutations/changed` tells every other open tab and device
+  of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
   A late read cannot discard a newer local commit. Reconnect reconciles
@@ -307,8 +320,12 @@ for the background queue.
   cancels unattempted sends as it records the session interrupt.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. Force Stop uses a separate recovery socket. Resume can change
-  the ref; the store moves affected work and checks the resumed session.
+  consumers. A fork without an answer keeps its `clientMutationId` in page
+  memory; the same fork asked again sends that id, so the hub returns the session
+  it already made. An aside copies the session as it stands, so one asked after
+  another message reached the session is a new fork. Force Stop uses a separate
+  recovery socket. Resume can change the ref; the store moves affected work and
+  checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
   hydrated tool results. It keeps choices by ref and sends ordinary text.
@@ -389,12 +406,14 @@ for the background queue.
   harness's output reads `evener/harness/diagnostic` from the selected host on
   demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
-  Clients section requests the hub-token link with `evener/mobile/pairing`.
-  When that is unavailable it makes a single-use link with
-  `evener/signIn/createLink`. Its [signed-in browsers](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
+  Clients section makes two links with `evener/mobile/pairing`, one to copy and
+  one for the QR code, so each device has its own sign-in. It makes them once
+  each time it opens, and again for **New link**.
+  When they are unavailable it makes a single-use link with
+  `evener/signIn/createLink`. Its [signed-in browsers and devices](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
   come from `evener/signIn/list` on open and after each change.
-  `evener/signIn/revoke` ends that browser's sign-in, requests and sockets. Its
-  open pages then show the sign-in prompt in the connection banner, which asks
+  `evener/signIn/revoke` ends that sign-in, its requests and its sockets. A
+  browser's open pages then show the sign-in prompt in the connection banner, which asks
   again every ten seconds while they reconnect. A browser
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

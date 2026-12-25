@@ -142,6 +142,12 @@ non-mutations included — is refused in band with the same
 `retryDisposition "none"`: the hard-cap refusal does not promise that an
 identical retry is safe. Let the connection drain and retry deliberately.
 
+A hub answers a mutation for a session on a host it has no channel to with
+`sessionUnavailable`, the request's `clientMutationId`,
+`mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. The request
+never left the hub, so an identical retry is safe. A mutation whose response
+was lost after the hub sent it is `mutationOutcomeUnknown` instead.
+
 ## Explicit skill and command input
 
 Input-bearing requests accept canonical selections alongside text and images:
@@ -206,6 +212,7 @@ no router (reserved).
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
 | `evener/hub/session-tools/input` | hub | [SessionToolsInput](#sessiontoolsinput) | [Value](#value) | Private identified bridge input for a bound Manager; its fixed method and target are admitted by the hosting hub, not arbitrary remote RPC. |
+| `evener/hub/session-tools/peer` | hub | [SessionOperationRequest](#sessionoperationrequest) | [SessionOperationResponse](#sessionoperationresponse) | Private identified bridge request for the host's own sessions, limited to the peers and message operations. |
 | `thread/list` | both | [ThreadListParams](#threadlistparams) | [ThreadListResponse](#threadlistresponse) | Lists threads; the daemon returns its single session. |
 | `thread/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadReadResponse](#threadreadresponse) | Reads one thread and optionally subscribes to its live updates; includeTurns returns the newest bounded atomic projected items, and itemLimit caps items. |
 | `evener/thread/history/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadHistoryReadResponse](#threadhistoryreadresponse) | Reads history with branch-derived serving facts, the served view's execution frontier and serving instance identity. Older sources omit unavailable facts rather than guessing. |
@@ -216,7 +223,7 @@ no router (reserved).
 | `thread/turns/items/list` | unimplemented | [ThreadTurnItemsListParams](#threadturnitemslistparams) | [ThreadTurnItemsListResponse](#threadturnitemslistresponse) | Codex-parity: paginated items for one turn. Experimental even in Codex (returns method-not-supported) and served by no evener router. |
 | `thread/start` | hub | [ThreadStartParams](#threadstartparams) | [ThreadStartResponse](#threadstartresponse) | Starts a new thread and attaches a live-update relay. |
 | `thread/resume` | hub | [ThreadResumeParams](#threadresumeparams) | [ThreadResumeResponse](#threadresumeresponse) | Resumes an existing session and attaches its relay. |
-| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. |
+| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused. |
 | `thread/clear` | both | [ThreadClearParams](#threadclearparams) | [ThreadClearResponse](#threadclearresponse) | Clears the thread's conversation when no turn, queued, or approval work is unresolved. |
 | `thread/model/set` | both | [ThreadModelSetParams](#threadmodelsetparams) | [EmptyResponse](#emptyresponse) | Changes the session's model/provider. |
 | `evener/thread/name/set` | both | [ThreadNameSetParams](#threadnamesetparams) | [EmptyResponse](#emptyresponse) | Sets a user-chosen session title (rename). |
@@ -226,7 +233,7 @@ no router (reserved).
 | `evener/thread/forceStop` | hub | [ThreadForceStopParams](#threadforcestopparams) | [EmptyResponse](#emptyresponse) | Explicitly terminates a verified local daemon and confirms exit; saved session data is retained. |
 | `thread/shutdown` | both | [ThreadShutdownParams](#threadshutdownparams) | [EmptyResponse](#emptyresponse) | Shuts the session down (the daemon runs it asynchronously). |
 | `turn/start` | both | [TurnStartParams](#turnstartparams) | [TurnStartResponse](#turnstartresponse) | Starts a new user turn and reserves a turn ID. |
-| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Injects a steering message into the active turn. |
+| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session. |
 | `turn/interrupt` | both | [TurnInterruptParams](#turninterruptparams) | [TurnInterruptResponse](#turninterruptresponse) | Cancels whatever turn the session is running; the receipt names the turn actually cancelled. |
 | `turn/queue` | both | [TurnQueueParams](#turnqueueparams) | [TurnQueueResponse](#turnqueueresponse) | Queues a user message for after the active turn completes. |
 | `turn/drainAsSteer` | both | [TurnDrainAsSteerParams](#turndrainassteerparams) | [TurnDrainAsSteerResponse](#turndrainassteerresponse) | Drains the input queue and injects it as a single steering message. |
@@ -258,7 +265,7 @@ no router (reserved).
 | `evener/projects/recent` | hub | [ProjectsRecentParams](#projectsrecentparams) | [ProjectsRecentResponse](#projectsrecentresponse) | Lists the most recently used project working directories (session creation path-dropdown options; default cap 15). |
 | `evener/path/validate` | hub | [PathValidateParams](#pathvalidateparams) | [PathValidateResponse](#pathvalidateresponse) | Validates a launch path. |
 | `evener/git/head` | hub | [GitHeadParams](#githeadparams) | [GitHeadResponse](#githeadresponse) | Reads a working directory's git HEAD, and its sanitized origin remote URL when requested. |
-| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a validated mobile pairing URL for the authenticated web application. |
+| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days. |
 | `evener/devicePairing/create` | hub | [DevicePairingCreateParams](#devicepairingcreateparams) | [DevicePairingInvitation](#devicepairinginvitation) | Creates a short-lived device pairing invitation. |
 | `evener/devicePairing/read` | hub | [DevicePairingParams](#devicepairingparams) | [DevicePairingStatus](#devicepairingstatus) | Lists pending device claims for explicit comparison. |
 | `evener/devicePairing/approve` | hub | [DevicePairingApproveParams](#devicepairingapproveparams) | [DevicePairingStatus](#devicepairingstatus) | Approves one device key for encrypted credential delivery. |
@@ -396,6 +403,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/status/changed` | [ThreadStatusChangedParams](#threadstatuschangedparams) | Thread status (type + active flags) changed. |
 | `thread/queueChanged` | [ThreadQueueChangedParams](#threadqueuechangedparams) | The per-session input queue depth/preview changed. |
 | `thread/conversation-provenance/changed` | [ConversationProvenanceChangedParams](#conversationprovenancechangedparams) | Authoritative conversational admission, retirement or request coverage changed. |
+| `thread/pending-mutations/changed` | [PendingMutationsChangedParams](#pendingmutationschangedparams) | The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images. |
 | `evener/thread/name/changed` | [ThreadNameChangedParams](#threadnamechangedparams) | The session title changed (generated or user-renamed). |
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |
@@ -1549,6 +1557,7 @@ Underlying Go kind: `string` (no struct fields).
 | `transcriptDisplaySettings` | bool | yes |  |
 | `keybindingsSettings` | bool | yes |  |
 | `threadStartIdempotency` | bool | yes |  |
+| `threadForkIdempotency` | bool | yes |  |
 | `fileInput` | bool | yes |  |
 | `mutationStatusV1` | bool | yes |  |
 | `historyOutlineV1` | bool | yes |  |
@@ -3932,6 +3941,15 @@ Underlying Go kind: `string` (no struct fields).
 | `projectionState` | [appwire.MutationProjectionState](#mutationprojectionstate) |  |  |
 
 
+### `PendingMutationsChangedParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `threadId` | string |  |  |
+| `ref` | string |  |  |
+| `pendingMutations` | [][appwire.PendingMutation](#pendingmutation) |  |  |
+
+
 ### `PendingQuestion`
 
 | Field | Go type | Omitempty | Embedded |
@@ -5118,6 +5136,7 @@ Underlying Go kind: `string` (no struct fields).
 | `clientMutationId` | string |  |  |
 | `text` | string |  |  |
 | `provenance` | \*provenance.Causal | yes |  |
+| `from` | \*[appwire.SessionMessageSender](#sessionmessagesender) | yes |  |
 
 
 ### `SessionMessageResponse`
@@ -5126,6 +5145,15 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `delivery` | [appwire.SessionMessageDelivery](#sessionmessagedelivery) |  |  |
 | `messageId` | string |  |  |
+
+
+### `SessionMessageSender`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `name` | string |  |  |
+| `project` | string | yes |  |
 
 
 ### `SessionObservationMetadata`
@@ -5235,6 +5263,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `search` | string | yes |  |
 | `cursor` | string | yes |  |
+| `source` | string | yes |  |
 
 
 ### `SessionPeersResponse`
@@ -5243,6 +5272,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
 | `nextCursor` | string | yes |  |
+| `unreachable` | []string | yes |  |
 
 
 ### `SessionPinAssignParams`
@@ -5635,6 +5665,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `id` | string |  |  |
+| `name` | string | yes |  |
 | `userAgent` | string |  |  |
 | `createdAt` | int64 |  |  |
 | `lastUsedAt` | int64 |  |  |
@@ -5934,6 +5965,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `ref` | string |  |  |
+| `clientMutationId` | string | yes |  |
 | `editedInput` | string | yes |  |
 | `label` | string | yes |  |
 | `modelProvider` | string | yes |  |

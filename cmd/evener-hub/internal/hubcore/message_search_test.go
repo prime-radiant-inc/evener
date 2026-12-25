@@ -983,7 +983,7 @@ func TestMessageSearchIgnoresUnderscoresWhenCountingAWordsLength(t *testing.T) {
 // every message, so indexing it would match them all.
 func TestMessageSearchIndexesAPeerMessageWithoutItsFrame(t *testing.T) {
 	turn := schema.NewTurn(schema.TurnSteering, llm.User(
-		`<session-notification from="local:sender" authority="carries no wombat">`+"\nif a &lt; b &amp;&amp; quokka\n</session-notification>"))
+		`<agent-peer-message from="local:sender" authority="carries no wombat">`+"\nif a &lt; b &amp;&amp; quokka\n</agent-peer-message>"))
 	turn.SteeringSource = events.SteeringSourcePeer
 	turn.SteeringKind = events.SteeringKindSessionMessage
 	path := filepath.Join(t.TempDir(), "sessions", "s1.transcript.jsonl")
