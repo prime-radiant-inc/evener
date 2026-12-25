@@ -16,7 +16,6 @@ import (
 // through ssh, and people use the sessions there like their own.
 var _ = Register(&Feature{
 	Name:   "machine",
-	Apart:  true,
 	Setup:  setupFar,
 	Ready:  readyFar,
 	Settle: settleFar,

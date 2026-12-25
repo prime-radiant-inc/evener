@@ -15,6 +15,7 @@ extension Phone {
             ("phase", .string(phase)),
             ("sessions", .array(hub.map(sessions) ?? [])),
         ]
+        if let hub, screen.boardIsShown { view += organization(of: hub.board) }
         view.append(("open", screen.conversation.map(open) ?? .null))
         // A closed form that holds a message shows it again when it opens.
         if let launch = hub?.launch {
@@ -48,6 +49,23 @@ extension Phone {
         }
     }
 
+    /// The Board's pinned sections and its projects, once it has any.
+    private func organization(of board: BoardStore) -> [(String, JSON)] {
+        var view: [(String, JSON)] = []
+        if !board.pinSections.isEmpty {
+            view.append(("pins", .array(board.pinSections.map { section in
+                ["section": .string(section.descriptor.name), "sessions": .array(section.page.rows.map { .string($0.ref) })]
+            })))
+        }
+        if !board.projects.rows.isEmpty {
+            view.append(("projects", .array(board.projects.rows.map { project in
+                let shown: [(String, JSON)] = [("key", .string(project.key)), ("name", .string(project.name))]
+                return .object(project.favorite ? shown + [("favorite", true)] : shown)
+            })))
+        }
+        return view
+    }
+
     // MARK: The open session
 
     private func open(_ scope: SessionScope) -> JSON {
@@ -61,7 +79,10 @@ extension Phone {
                 if case .pending(let row) = block.content { row } else { nil }
             }
             : scope.transcript.pending.inTranscript(dockShowsWaiting: scope.transcript.dockShowsWaiting).shown
-        let pending = sending.map(Waiting.init(sending:)) + Waiting.messages(of: scope) + Waiting.folded(of: scope)
+        let route = model?.imageSessionRoute
+        let pending = sending.map { row in
+            Waiting(sending: row, images: row.images(sessionRoute: route).map { screen.shown($0.image) })
+        } + Waiting.messages(of: scope) + Waiting.folded(of: scope)
         return [
             "ref": .string(scope.ref),
             "title": .string(scope.title),
@@ -69,6 +90,10 @@ extension Phone {
             "loading": .bool(!presentation.isReady),
             "error": .optional(scope.thread.readFailure.map { $0.errorInfo ?? ($0.permanent ? "permanent" : "read failed") }),
             "saved": .bool(scope.transcript.showingSavedHistory),
+            "model": .string(model?.catalogModelID ?? ""),
+            "effort": .string(model?.reasoningEffort ?? ""),
+            "goal": model?.goal.map(shown) ?? .null,
+            "requests": .array(PermissionRequest.all(of: scope).map(\.json)),
             "rows": .array(rows(of: scope)),
             "pending": .array(pending.map(\.json)),
             "moreQueued": .int(scope.transcript.pending.moreQueued),
@@ -85,31 +110,20 @@ extension Phone {
         ]
     }
 
-    /// What asks for a decision, in the driver's one shape: a batch of
-    /// questions with the labels of their options.
+    private func shown(_ goal: GoalState) -> JSON {
+        goal.objective.isEmpty ? .null : ["objective": .string(goal.objective), "status": .string(goal.status)]
+    }
+
+    /// The questions of each call that asks.
     private func questions(of scope: SessionScope) -> [JSON] {
-        func batch(_ id: String, _ kind: String, busy: Bool, _ questions: [JSON]) -> JSON {
-            ["batch": .string(id), "kind": .string(kind), "sending": .bool(busy), "questions": .array(questions)]
-        }
-        if let request = scope.approvals.pending.first {
-            return [batch(request.escalationId, "approval", busy: scope.approvals.inFlight != nil, [[
-                "key": "approval", "header": "", "question": .string(request.tool), "options": ["Approve", "Deny"],
-            ]])]
-        }
-        let permissions = scope.acpPermissions.pending.map { request in
-            batch(request.requestId, "permission", busy: scope.acpPermissions.inFlight != nil, [[
-                "key": .string(request.requestId), "header": "", "question": .string(request.title),
-                "options": .array(request.options.map { .string($0.name) }),
-            ]])
-        }
-        return permissions + scope.questions.batches.map { asked in
-            batch(asked.id, "question", busy: asked.sending, asked.questions.map { question in
+        scope.questions.batches.map { asked in
+            ["batch": .string(asked.id), "sending": .bool(asked.sending), "questions": .array(asked.questions.map { question in
                 [
                     "key": .string(questionKey(question)), "header": .optional(question.header),
                     "question": .string(question.question),
                     "options": .array(question.options.map { .string($0.label) }),
                 ]
-            })
+            })]
         }
     }
 
@@ -138,7 +152,7 @@ extension Phone {
                     status: streaming ? "inProgress" : "completed"))
             case .row(let row, let isOpen):
                 if case .attachments(let attachments) = row.content {
-                    let images = attachments.images.map { shaOfSource($0.image.src) }
+                    let images = attachments.images.map { screen.shown($0.image) }
                     if let index = rows.lastIndex(where: { $0.source != nil && $0.source == attachments.sourceTranscriptKey }) {
                         rows[index].images += images
                     } else {
@@ -225,7 +239,7 @@ extension Phone {
                 shown.error = activity.item.error
             }
             // Images an open call shows are its own.
-            shown.images = activity.images.map { shaOfSource($0.image.src) }
+            shown.images = activity.images.map { screen.shown($0.image) }
         case .notice(let notice):
             if notice.origin == .steering { shown.kind = "steering" }
             shown.text = notice.text
@@ -305,15 +319,4 @@ func digest(_ data: Data) -> String {
     return SHA256.hash(data: data).prefix(8).map { byte in
         String([hex[Int(byte >> 4)], hex[Int(byte & 15)]])
     }.joined()
-}
-
-/// The digest of an image the transcript draws: from its own bytes, or from
-/// the hub's address for it, which ends in the hash.
-private func shaOfSource(_ source: String) -> String {
-    if source.hasPrefix("data:"), let comma = source.firstIndex(of: ","),
-       let data = Data(base64Encoded: String(source[source.index(after: comma)...])) {
-        return digest(data)
-    }
-    let last = source.split(separator: "?").first?.split(separator: "/").last.map(String.init) ?? source
-    return last.utf8.count == 64 ? String(last.prefix(16)) : source
 }

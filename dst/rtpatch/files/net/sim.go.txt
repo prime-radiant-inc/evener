@@ -3,6 +3,7 @@ package net
 import (
 	"context"
 	"simrt"
+	"syscall"
 )
 
 func simDial(ctx context.Context, d *Dialer, network, address string) (Conn, error) {
@@ -15,8 +16,22 @@ func simDial(ctx context.Context, d *Dialer, network, address string) (Conn, err
 	if err != nil {
 		return nil, &OpError{Op: "dial", Net: network, Addr: simAddr{network, address}, Err: err}
 	}
+	if network == "unix" {
+		return &UnixConn{conn{&netFD{sim: c.(Conn)}}}, nil
+	}
 	return c.(Conn), nil
 }
+
+// simRawConn lets a program ask the socket options of a simulated connection.
+type simRawConn struct{ fd uintptr }
+
+func simRaw(c Conn) (syscall.RawConn, error) {
+	return simRawConn{c.(interface{ Descriptor() uintptr }).Descriptor()}, nil
+}
+
+func (c simRawConn) Control(f func(fd uintptr)) error  { f(c.fd); return nil }
+func (c simRawConn) Read(func(fd uintptr) bool) error  { return syscall.ENOTSUP }
+func (c simRawConn) Write(func(fd uintptr) bool) error { return syscall.ENOTSUP }
 
 func simListen(ctx context.Context, network, address string) (Listener, error) {
 	l, err := simrt.Listen(ctx, network, address)

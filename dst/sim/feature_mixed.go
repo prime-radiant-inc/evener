@@ -36,8 +36,7 @@ var novelties = map[string]novelty{
 // finds daemons that go on running as they were, and phones update themselves
 // long before anybody updates the hub.
 var _ = Register(&Feature{
-	Name:  "mixed",
-	Apart: true,
+	Name: "mixed",
 	Settings: func(g *generator) string {
 		r := g.r
 		older := func(on string) {

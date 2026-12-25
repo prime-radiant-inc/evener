@@ -16,9 +16,6 @@ import (
 // seed uses only some of them, so that rare ones get whole runs to themselves.
 type Feature struct {
 	Name string
-	// Apart draws whether a seed uses the feature from numbers of its own, so
-	// that the plans of all other seeds stay what they were without it.
-	Apart bool
 	// Setup changes the installation before anything of it runs, Ready waits
 	// for it to be complete, and Settle repairs what the feature broke.
 	Setup  func(r *Runner) error

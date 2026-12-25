@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs the iPhone host against a scripted hub: ./selftest.py [test name]
 
-Every test runs on its own reset; the whole script runs in two processes,
-whose transcripts must match byte for byte."""
+Every test runs on its own reset. All of them run in two processes, in opposite
+orders, and each must read the same byte for byte in both: a run follows from
+its seed, whatever ran before it."""
 
 import base64
 import hashlib
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from fakehub import REF, FakeHub, Refusal
+from fakehub import REF, SESSION, FakeHub, Refusal
 
 HERE = pathlib.Path(__file__).resolve().parent
 TOKEN = "simulated-hub-token-simulated-hub-token-0001"
@@ -26,7 +27,8 @@ class Host:
 
     def __init__(self):
         self.process = subprocess.Popen([str(HERE / "run.sh")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.log = hashlib.sha256()
+        self.log = {}  # the digest of the bytes of each test
+        self.test = None
         self.calls = 0
         self.seconds = {}
 
@@ -39,7 +41,7 @@ class Host:
         signal.alarm(0)
         spent = self.seconds.setdefault(request["op"], [])
         spent.append(time.perf_counter() - began)
-        self.log.update(line)
+        self.log.setdefault(self.test, hashlib.sha256()).update(line)
         self.calls += 1
         if not line:
             raise AssertionError(f"the host died on {request}")
@@ -66,6 +68,8 @@ class Phone:
         self.timer = None
         self.lose = lambda method, params: None
         self.reachable = True
+        self.asked = []  # what it fetched over HTTP
+        self.fetched = lambda sha: self.hub.picture(sha)  # how that ends, None being no reply
         self.queue = []
         self.conn = None  # the newest connection
         self.closed = set()
@@ -110,7 +114,7 @@ class Phone:
             elif effect["t"] == "ws.close":
                 self.closed.add(conn)
             elif effect["t"] == "http":
-                self.call("http", req=effect["req"], status=404, headers={}, body="", error=None)
+                self.fetch(effect)
             elif effect["t"] == "ws.send" and conn not in self.closed:
                 message = json.loads(effect["data"])
                 if "id" not in message:
@@ -129,6 +133,20 @@ class Phone:
                     continue
                 self.call("ws", conn=conn, event="message", data=json.dumps(reply))
                 self.hear()
+
+    def fetch(self, effect):
+        assert effect["headers"] == {"Authorization": f"Bearer {TOKEN}"}
+        address, sha = effect["url"].rsplit("/", 1)
+        equal((effect["method"], address), ("GET", f"http://127.0.0.1:9180/s/{SESSION}/images"))
+        self.asked.append(sha)
+        reply = self.fetched(sha) if self.reachable else None
+        if reply == "wait":
+            return
+        if reply is None:
+            self.call("http", req=effect["req"], error="network")
+        else:
+            status, body = reply
+            self.call("http", req=effect["req"], status=status, headers={}, body=base64.b64encode(body).decode())
 
     def hear(self):
         """Delivers the hub's notices, or drops them with nobody there."""
@@ -347,10 +365,14 @@ def test_frozen_and_offline(host, hub):
     equal([t["text"] for t in hub.turns], ["hello"])
 
 
+def picture(size):
+    return (b"\x89PNG" + bytes(i * 7 % 251 for i in range(size)))[:size]
+
+
 def test_images(host, hub):
     """Sizes around the padding edges of a SHA-256 block."""
-    for size in (1, 55, 56, 63, 64, 65, 119, 120, 5000):
-        data = bytes(i * 7 % 251 for i in range(size))
+    for size in (24, 55, 56, 63, 64, 65, 119, 120, 5000):
+        data = picture(size)
         phone = Phone(host, FakeHub(), f"image{size}")
         phone.boot()
         phone.open()
@@ -363,6 +385,38 @@ def test_images(host, hub):
         equal(phone.hub.turns[0]["images"], [want])
         equal(phone.view()["open"]["rows"][0]["images"], [want[:16]])
         phone.kill()
+
+
+def test_pictures(host, hub):
+    """An image in the transcript shows as the bytes that came for it."""
+    phone = Phone(host, hub)
+    phone.boot()
+    phone.open()
+    data = picture(300)
+    sha = hashlib.sha256(data).hexdigest()
+    name = sha[:16]
+    shown = lambda: phone.view()["open"]["rows"][0]["images"]
+    assert phone.act("send", text="look", images=[{"name": "p.png", "bytes": base64.b64encode(data).decode()}])["taken"]
+    phone.run(5)
+    equal((shown(), phone.asked), ([name], [sha]))
+    # The app keeps none of it between two launches.
+    other = picture(301)
+    for reply, seen in (
+        ((200, data), name), ((200, other), hashlib.sha256(other).hexdigest()[:16]),
+        ((404, b""), "broken:" + name), ((200, b"not a picture" * 9), "broken:" + name), ("wait", "loading:" + name),
+    ):
+        phone.kill()
+        phone.fetched = lambda sha: reply
+        phone.boot()
+        phone.open()
+        equal((shown(), phone.asked.pop()), ([seen], sha))
+    # A hub that does not answer is asked again until it does.
+    phone.run(60)
+    equal(shown(), ["loading:" + name])
+    assert 3 < len(phone.asked) < 10
+    phone.fetched = hub.picture
+    phone.run(60)
+    equal(shown(), [name])
 
 
 def test_refusals(host, hub):
@@ -577,6 +631,210 @@ def test_rename(host, hub):
     equal(hub.title, "new name")
 
 
+def opened(host, hub, *texts):
+    """A phone with the session open and these messages answered."""
+    phone = Phone(host, hub)
+    phone.boot()
+    phone.run(2)
+    phone.open()
+    for text in texts:
+        assert phone.act("send", text=text)["taken"]
+        phone.run(2)
+    return phone
+
+
+def requests(phone):
+    return [(r["id"], r["choices"], r.get("offScreen", False)) for r in phone.view()["open"]["requests"]]
+
+
+def test_sandbox_requests(host, hub):
+    """The transcript shows one request at a time. A decision whose answer is
+    lost is not made twice."""
+    phone = opened(host, hub)
+    hub.escalate("e1", "/etc/a", asked="../a")
+    hub.escalate("e2", "/etc/b")
+    phone.settle()
+    first, second = phone.view()["open"]["requests"]
+    equal((first["kind"], first["tool"], first["path"], first["asked"], second.get("asked")),
+          ("sandbox", "write_file", "/etc/a", "../a", None))
+    allow, deny = first["choices"]
+    equal((second["choices"], second["offScreen"], phone.view()["open"]["canSend"]), ([], True, False))
+    for refused in ({"id": "e2"}, {"id": "none"}, {"choice": "no such choice"}):
+        equal(phone.act("approve", **refused)["taken"], False)
+    lose = ["reply"]
+    phone.lose = lambda method, params: lose.pop() if method == "evener/sandbox/escalation/resolve" and lose else None
+    equal(phone.act("approve", id="e1")["taken"], True)
+    phone.run(60)
+    equal((hub.decided, requests(phone)), ({"e1": True}, [("e2", [allow, deny], False)]))
+    equal(phone.act("approve", choice=deny)["taken"], True)
+    phone.run(1)
+    equal((hub.decided, requests(phone)), ({"e1": True, "e2": False}, []))
+    equal(phone.act("deny")["taken"], False)
+
+
+def test_harness_requests(host, hub):
+    phone = opened(host, hub)
+    for id in ("p1", "p2", "p3"):
+        hub.ask_permission(id, "may I")
+    phone.settle()
+    choices = ["yes", "always", "no"]
+    equal(requests(phone), [("p1", choices, False), ("p2", [], True), ("p3", [], True)])
+    for action in ({"do": "approve", "choice": "always"}, {"do": "approve"}, {"do": "deny"}):
+        equal(phone.act(**action)["taken"], True)
+        phone.run(1)
+    equal((hub.decided, requests(phone)), ({"p1": "opt-always", "p2": "opt-yes", "p3": "opt-no"}, []))
+
+
+def test_clear(host, hub):
+    phone = opened(host, hub, "one")
+    equal(phone.act("clear")["taken"], True)
+    phone.run(2)
+    equal((hub.turns, phone.view()["open"]["rows"]), ([], []))
+    assert phone.act("send", text="wait")["taken"]
+    phone.run(1)
+    equal(phone.act("clear")["taken"], False)
+
+
+def test_fork(host, hub):
+    """A fork takes the original's place, with the message as its draft."""
+    phone = opened(host, hub, "one", "two", "three")
+    rows = [r for r in phone.view()["open"]["rows"] if r["kind"] == "user"]
+    equal(phone.act("fork", key="none")["taken"], False)
+    result = phone.act("fork", key=rows[1]["key"])
+    assert result["taken"] and "failed" not in result, result
+    phone.run(2)
+    view = phone.view()["open"]
+    equal((view["ref"], said(view), view["draft"]["text"]), (hub.sessions[1].ref, ["one"], "two"))
+    phone.open()
+    equal(phone.act("fork", text="other")["taken"], True)
+    phone.run(2)
+    view = phone.view()["open"]
+    equal((view["ref"], said(view), view["draft"]["text"]), (hub.sessions[2].ref, ["one", "two", "other"], ""))
+    phone.open()
+    assert phone.act("fork", aside=True)["taken"]
+    phone.run(2)
+    view = phone.view()["open"]
+    equal((view["ref"], said(view), view["draft"]["text"]), (hub.sessions[3].ref, ["one", "two", "three"], ""))
+    # A fork whose answer is lost leaves the original open and says so. A text
+    # for it is not sent then, nor when the person turns to something else.
+    phone.open()
+    phone.lose = lambda method, params: "reply" if method == "thread/fork" else None
+    result = phone.act("fork")
+    assert result["taken"] and result["failed"], result
+    phone.run(60)
+    equal(phone.act("fork", text="other")["taken"], False)
+    phone.run(60)
+    equal((phone.view()["open"]["ref"], len(hub.sessions)), (REF, 6))
+    phone.reachable = False
+    phone.lose = lambda method, params: "request" if method == "thread/fork" else None
+    turns = [len(session.turns) for session in hub.sessions]
+    phone.call("act", action={"do": "fork", "text": "other"})
+    phone.act("leave")
+    phone.lose, phone.reachable = lambda method, params: None, True
+    phone.run(60)
+    equal([len(session.turns) for session in hub.sessions], turns)
+
+
+def test_retry_turn(host, hub):
+    phone = opened(host, hub, "wait")
+    equal(phone.act("retry-turn")["taken"], False)
+    hub.fail()
+    phone.run(1)
+    failure = next(r for r in phone.view()["open"]["rows"] if r["kind"] == "error")
+    equal((failure["text"], failure["status"]), ("the model is away", "retryable"))
+    equal(phone.act("retry-turn", key="none")["taken"], False)
+    equal(phone.act("retry-turn", key=failure["key"])["taken"], True)
+    phone.run(2)
+    equal(len(hub.turns), 2)
+    equal(phone.act("retry-turn")["taken"], False)
+
+
+def test_model_and_effort(host, hub):
+    phone = opened(host, hub)
+    chosen = lambda: tuple(phone.view()["open"][name] for name in ("model", "effort"))
+    equal(chosen(), ("sim/sim-1", ""))
+    equal(phone.act("model", model="none")["taken"], False)
+    equal(phone.act("model", model="sim/sim-2")["taken"], True)
+    equal(phone.act("effort", level="high")["taken"], True)
+    phone.run(1)
+    equal((chosen(), hub.model, hub.effort), (("sim/sim-2", "high"), "sim-2", "high"))
+    equal(phone.act("effort", level="none")["taken"], False)
+    equal(phone.act("effort", level="")["taken"], True)
+    phone.run(1)
+    equal(chosen(), ("sim/sim-2", ""))
+    phone.reachable = False
+    phone.cut(phone.conn)
+    equal((phone.act("model", model="sim-1")["taken"], phone.act("effort", level="low")["taken"]), (False, False))
+
+
+def test_goal_and_compact(host, hub):
+    phone = opened(host, hub)
+    equal(phone.act("goal", objective=" ")["taken"], False)
+    equal(phone.act("goal", objective="finish")["taken"], True)
+    phone.run(1)
+    equal(phone.view()["open"]["goal"], {"objective": "finish", "status": "active"})
+    equal(phone.act("goal", objective="")["taken"], True)
+    phone.run(1)
+    equal((phone.view()["open"]["goal"], hub.goal), (None, None))
+    equal((phone.act("compact")["taken"], hub.compactions), (True, 1))
+    phone.lose = lambda method, params: "request" if method == "thread/compact/start" else None
+    result = phone.act("compact")
+    assert result["taken"] and result["failed"], result
+
+
+def test_end_and_delete(host, hub):
+    phone = opened(host, hub, "one")
+    equal(phone.act("delete")["taken"], False)
+    equal(phone.act("end")["taken"], True)
+    phone.run(2)
+    equal((hub.live, phone.view()["open"]["status"]), (False, "notLoaded"))
+    equal(phone.act("end")["taken"], False)
+    phone.act("leave")
+    phone.run(1)
+    equal(phone.act("delete", session=REF)["taken"], True)
+    phone.run(2)
+    equal((hub.sessions, phone.view()["open"]), ([], None))
+
+
+def test_pins_and_favorites(host, hub):
+    phone = opened(host, hub)
+    pins = lambda: phone.view().get("pins")
+    equal((pins(), phone.act("favorite", project="work")["taken"]), (None, False))
+    equal(phone.act("unpin")["taken"], False)
+    equal(phone.act("pin", section="mine")["taken"], True)
+    phone.act("leave")
+    phone.run(2)
+    equal(pins(), [{"section": "mine", "sessions": [REF]}])
+    # The Board's rows lead to the same page.
+    equal(phone.act("pin", session="none", section="mine")["taken"], False)
+    equal(phone.act("pin", session=REF, section="other")["taken"], True)
+    phone.run(2)
+    equal(pins(), [{"section": "mine", "sessions": []}, {"section": "other", "sessions": [REF]}])
+    equal(phone.act("unpin", session=REF)["taken"], True)
+    phone.run(2)
+    equal([section["sessions"] for section in pins()], [[], []])
+    equal(phone.view()["projects"], [{"key": "work", "name": "work"}])
+    equal(phone.act("favorite", project="none")["taken"], False)
+    equal(phone.act("favorite", project="work", on=False)["taken"], False)
+    equal(phone.act("favorite", project="work")["taken"], True)
+    phone.run(2)
+    equal((hub.favorite, phone.view()["projects"]), (True, [{"key": "work", "name": "work", "favorite": True}]))
+
+
+def test_stop_helper(host, hub):
+    phone = opened(host, hub)
+    equal(phone.act("stop-helper")["taken"], False)
+    one, two = hub.help("look"), hub.help("read")
+    phone.settle()
+    equal(phone.act("stop-helper", helper="none")["taken"], False)
+    equal(phone.act("stop-helper", helper=two.ref)["taken"], True)
+    equal([helper["terminal"] for helper in hub.helpers], [False, True])
+    phone.run(1)
+    equal(phone.act("stop-helper")["taken"], True)
+    phone.run(1)
+    equal(([helper["terminal"] for helper in hub.helpers], phone.act("stop-helper")["taken"]), ([True, True], False))
+
+
 def test_plain_order(host, hub):
     """The job order can also be first come, first served."""
     host.call(op="reset", seed=1, options={"order": "fifo"})
@@ -613,8 +871,9 @@ def run(names, quiet=False):
     hello = host.call(op="hello")["result"]
     equal((hello["kind"], hello["version"]), ("ios", 1))
     failures = 0
-    for index, name in enumerate(names):
-        host.call(op="reset", seed=1000 + index)
+    for name in names:
+        host.test = name
+        host.call(op="reset", seed=name)
         began = time.perf_counter()
         try:
             TESTS[name](host, FakeHub())
@@ -645,12 +904,13 @@ def main():
     crashed = crash()
     names = sys.argv[1:] or list(TESTS)
     host, failures = run(names)
-    again, _ = run(names, quiet=True)
-    if host.log.digest() != again.log.digest():
+    again, _ = run(names[::-1], quiet=True)
+    other = [name for name in names if host.log[name].digest() != again.log[name].digest()]
+    if other:
         failures += 1
-        print("FAIL the second process answered differently")
+        print(f"FAIL other answers in another process and order: {other}")
     else:
-        print(f"ok   two processes gave the same bytes for {host.calls} requests")
+        print(f"ok   the same bytes in another process and order for {host.calls} requests")
     pids = {crashed, host.process.pid, again.process.pid}
     leftovers = [name for name in os.listdir("/dev/shm") if name in {f"evener-ios-host-{pid}" for pid in pids}]
     if leftovers:

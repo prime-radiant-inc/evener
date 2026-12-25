@@ -7,12 +7,13 @@ import Foundation
 // the conditions that show, enable and arm them. An action whose control is
 // not on offer reports `taken: false` and changes nothing.
 
-private struct Refused: Error {
+struct Refused: Error, CustomStringConvertible {
     let reason: String
     init(_ reason: String) { self.reason = reason }
+    var description: String { reason }
 }
 
-private let taken: JSON = ["taken": true]
+let taken: JSON = ["taken": true]
 
 extension Phone {
     func perform(_ action: JSON) async -> JSON {
@@ -25,15 +26,29 @@ extension Phone {
             case "send": return try await send(action)
             case "draft": return try draft(action)
             case "stop": return try stop()
-            case "answer": return try await answer(action["answers"] ?? .null)
+            case "answer": return try answer(action["answers"] ?? .null)
             case "edit-pending": return try await waiting(action, [.edit])
             case "remove-pending": return try await waiting(action, [.remove, .discard])
             case "steer-pending", "retry-pending": return try await waiting(action, [.steer, .send])
             case "steer-queue": return try steerQueue()
-            case "retry-turn": return try retryTurn()
-            case "rename": return try await rename(action["title"]?.string ?? "")
-            case "archive": return try await archive(action["session"]?.string ?? "")
+            case "approve": return try decide(action, allow: true)
+            case "deny": return try decide(action, allow: false)
             case "clear": return try clear()
+            case "fork": return try await fork(action)
+            case "retry-turn": return try retryTurn(action["key"]?.string)
+            case "model": return try await model(action["model"]?.string ?? "")
+            case "effort": return try await effort(action["level"]?.string ?? "")
+            case "goal": return try await goal(action["objective"]?.string ?? "")
+            case "compact": return try await compact()
+            case "stop-helper": return try await stopHelper(action["helper"]?.string)
+            case "stop-job": throw Refused("the app has no control for it")
+            case "rename": return try await rename(action)
+            case "archive": return try await archive(action["session"]?.string ?? "")
+            case "end": return try await end(action)
+            case "delete": return try await delete(action)
+            case "pin": return try await pin(action)
+            case "unpin": return try await unpin(action)
+            case "favorite": return try await favorite(action["project"]?.string ?? "", action["on"]?.bool ?? true)
             case "load-older": return try loadOlder()
             case "new-session":
                 _ = try await openForm()
@@ -50,14 +65,14 @@ extension Phone {
         }
     }
 
-    private func onScreen() throws -> SessionScope {
+    func onScreen() throws -> SessionScope {
         guard let scope = screen.conversation, app.router.sheet == nil else { throw Refused("no session is open") }
         return scope
     }
 
     // MARK: Moving about
 
-    private func open(_ ref: String) throws -> JSON {
+    func open(_ ref: String) throws -> JSON {
         guard let hub = app.hub, !ref.isEmpty else { throw Refused("no hub") }
         app.router.dismissSheet()
         let listed = hub.row(for: ref) != nil
@@ -134,7 +149,7 @@ extension Phone {
         return taken
     }
 
-    private func send(_ action: JSON) async throws -> JSON {
+    func send(_ action: JSON) async throws -> JSON {
         let scope = try onScreen()
         let composer = try composer(of: scope)
         try compose(action, in: composer)
@@ -187,34 +202,14 @@ extension Phone {
 
     // MARK: Decisions
 
-    /// Answers what the session waits on: an approval first, then a
-    /// harness's permission, then the question card. `answers` is a list in
-    /// question order, or an object by question key or header. Each entry is
-    /// an option's label, a list of labels, or `{"text"}` for the person's
-    /// own words. An approval's options are Approve and Deny.
-    private func answer(_ answers: JSON) async throws -> JSON {
+    /// Answers the question card. `answers` is a list in question order, or
+    /// an object by question key or header. Each entry is an option's label, a
+    /// list of labels, or `{"text"}` for the person's own words.
+    private func answer(_ answers: JSON) throws -> JSON {
         let scope = try onScreen()
         func given(_ index: Int, _ names: String...) -> JSON? {
             if let list = answers.array { return index < list.count && !list[index].isNull ? list[index] : nil }
             return names.lazy.compactMap { answers[$0] }.first { !$0.isNull }
-        }
-        if let request = scope.approvals.pending.first {
-            guard scope.approvals.inFlight == nil, !scope.approvals.refreshing else { throw Refused("a decision is out") }
-            let choice = given(0, "approval")?.string
-            guard choice == "Approve" || choice == "Deny" else { throw Refused("no option \(choice ?? "")") }
-            await scope.approvals.resolve(request, approve: choice == "Approve")
-            return taken
-        }
-        if let request = scope.acpPermissions.pending.first {
-            guard scope.acpPermissions.inFlight == nil, !scope.acpPermissions.refreshing else {
-                throw Refused("a decision is out")
-            }
-            let choice = given(0, request.requestId)?.string
-            guard let option = request.options.first(where: { $0.name == choice || $0.optionId == choice }) else {
-                throw Refused("no option \(choice ?? "")")
-            }
-            await scope.acpPermissions.resolve(request, optionId: option.optionId)
-            return taken
         }
         let store = scope.questions
         guard scope.presentation.isReady, scope.presentation.find == nil,
@@ -294,30 +289,7 @@ extension Phone {
         return accepted(try scope.composer.steerQueued(queue))
     }
 
-    private func retryTurn() throws -> JSON {
-        let scope = try onScreen()
-        guard scope.failedTurnOffersRetry, scope.retry() else { throw Refused("Retry is not on offer") }
-        return taken
-    }
-
     // MARK: The session
-
-    private func rename(_ title: String) async throws -> JSON {
-        let scope = try onScreen()
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        var row = scope.boardRow?.summary
-        if row == nil, let hub = app.hub { row = try? await hub.organization.location(scope.ref).session }
-        guard row?.rename == true, row?.offline == false else { throw Refused("the session cannot be renamed") }
-        guard !title.isEmpty, title != (scope.title.isEmpty ? row?.title : scope.title) else {
-            throw Refused("the name is empty or unchanged")
-        }
-        do {
-            try await scope.rename(title)
-        } catch {
-            return ["taken": true, "failed": .string(describe(error))]
-        }
-        return taken
-    }
 
     /// Archives a stopped session from its own Info, and any other from its
     /// row on the Board, for which an open conversation closes.
@@ -344,13 +316,6 @@ extension Phone {
         }
         guard outcome != .notTaken else { throw Refused("the archive was not taken") }
         return ["taken": true, "confirmed": .bool(outcome == .confirmed)]
-    }
-
-    private func clear() throws -> JSON {
-        let scope = try onScreen()
-        guard scope.supports(.clear) else { throw Refused("Clear is not on offer") }
-        try scope.clearContext()
-        return taken
     }
 
     // MARK: New session
@@ -451,7 +416,7 @@ extension Phone {
         }
     }
 
-    private func describe(_ error: any Error) -> String {
+    func describe(_ error: any Error) -> String {
         (error as? WireCallError)?.message ?? "\(error)"
     }
 }

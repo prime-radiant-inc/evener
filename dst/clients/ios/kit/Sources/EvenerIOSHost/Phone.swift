@@ -22,6 +22,8 @@ final class Phone {
     private var nextAct = 0
     /// Whether a waiting message's action is running (`WaitingMessages.busy`).
     var waitingBusy = false
+    /// The messages whose fork is on its way (`PersonBubble.forking`).
+    var forking: Set<String> = []
 
     private struct Waiter {
         let id: Int

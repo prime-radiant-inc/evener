@@ -81,7 +81,11 @@ void sim_scheduler_install(void) {
   swift_task_enqueueGlobalWithDeadline_hook = enqueue_deadline;
 }
 
+// What an ended run left queued never runs, so the next one follows from its
+// seed alone.
 void sim_scheduler_reset(uint64_t seed, bool seeded_order) {
+  ready_count = 0;
+  sleeps = 0;
   seeded = seeded_order;
   uint64_t state = seed;
   order_state = splitmix(&state);

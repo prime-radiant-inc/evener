@@ -229,7 +229,7 @@ func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr, b
 func mutates(nr uintptr, a [6]uintptr) bool {
 	switch int(nr) {
 	case unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_FTRUNCATE, unix.SYS_TRUNCATE,
-		unix.SYS_MKDIR, unix.SYS_MKDIRAT, unix.SYS_RMDIR, unix.SYS_UNLINK, unix.SYS_UNLINKAT, unix.SYS_RENAME, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2,
+		unix.SYS_MKDIR, unix.SYS_MKDIRAT, unix.SYS_MKNODAT, unix.SYS_RMDIR, unix.SYS_UNLINK, unix.SYS_UNLINKAT, unix.SYS_RENAME, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2,
 		unix.SYS_LINK, unix.SYS_LINKAT, unix.SYS_SYMLINK, unix.SYS_SYMLINKAT, unix.SYS_FSYNC, unix.SYS_FDATASYNC, unix.SYS_COPY_FILE_RANGE, unix.SYS_FALLOCATE:
 		return true
 	case unix.SYS_OPENAT:
@@ -265,7 +265,7 @@ func (k *Kernel) target(p *Proc, nr uintptr, a [6]uintptr) string {
 		if f := p.fds[p.realFD(int(a[0]))]; f != nil {
 			return f.path
 		}
-	case unix.SYS_OPENAT, unix.SYS_MKDIRAT, unix.SYS_UNLINKAT, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2, unix.SYS_LINKAT:
+	case unix.SYS_OPENAT, unix.SYS_MKDIRAT, unix.SYS_MKNODAT, unix.SYS_UNLINKAT, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2, unix.SYS_LINKAT:
 		return cstr(a[1])
 	case unix.SYS_SYMLINKAT:
 		return cstr(a[2])
@@ -295,7 +295,7 @@ func (k *Kernel) diskFault(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr,
 		if _, err := os.Lstat(cstr(a[1])); err == nil {
 			return 0, 0, false
 		}
-	case unix.SYS_MKDIRAT, unix.SYS_MKDIR, unix.SYS_LINKAT, unix.SYS_SYMLINKAT:
+	case unix.SYS_MKDIRAT, unix.SYS_MKNODAT, unix.SYS_MKDIR, unix.SYS_LINKAT, unix.SYS_SYMLINKAT:
 	default:
 		return 0, 0, false
 	}
@@ -409,19 +409,19 @@ func (k *Kernel) do(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		return r, e
 	case unix.SYS_COPY_FILE_RANGE, unix.SYS_SENDFILE:
 		return fail(syscall.ENOSYS)
-	case unix.SYS_MKDIRAT, unix.SYS_UNLINKAT, unix.SYS_FCHMODAT, unix.SYS_UTIMENSAT, unix.SYS_FCHOWNAT, unix.SYS_FCHMODAT2,
+	case unix.SYS_MKDIRAT, unix.SYS_MKNODAT, unix.SYS_UNLINKAT, unix.SYS_FCHMODAT, unix.SYS_UTIMENSAT, unix.SYS_FCHOWNAT, unix.SYS_FCHMODAT2,
 		unix.SYS_NEWFSTATAT, unix.SYS_STATX, unix.SYS_READLINKAT, unix.SYS_FACCESSAT, unix.SYS_FACCESSAT2:
 		path, dir := k.path(p, a[0], a[1])
 		if dir {
 			a[0], a[1] = atFDCWD, k.cpath(path)
 		}
 		r, e := raw(nr, a)
-		if e == 0 && (int(nr) == unix.SYS_MKDIRAT || int(nr) == unix.SYS_UNLINKAT) {
+		if e == 0 && (int(nr) == unix.SYS_MKDIRAT || int(nr) == unix.SYS_MKNODAT || int(nr) == unix.SYS_UNLINKAT) {
 			if !dir {
 				path = k.fdPath(p, int(int32(a[0])), path)
 			}
 			k.stampDir(path)
-			if int(nr) == unix.SYS_MKDIRAT {
+			if int(nr) != unix.SYS_UNLINKAT {
 				k.stamp(path)
 			} else {
 				k.Trace.file(p, "remove", path, 0)
@@ -605,6 +605,8 @@ func (k *Kernel) do(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		return p.On.uname(a)
 	case unix.SYS_SOCKET, unix.SYS_SOCKETPAIR:
 		return fail(syscall.EAFNOSUPPORT)
+	case unix.SYS_GETSOCKOPT:
+		return k.sockopt(p, a)
 	case unix.SYS_FCHMOD, unix.SYS_FCHOWN, unix.SYS_FUTIMESAT, unix.SYS_FSETXATTR, unix.SYS_FGETXATTR, unix.SYS_FLISTXATTR,
 		unix.SYS_SETXATTR, unix.SYS_LSETXATTR, unix.SYS_FREMOVEXATTR, unix.SYS_REMOVEXATTR, unix.SYS_FCHDIR:
 		return raw(nr, a)
@@ -628,6 +630,17 @@ func (m *Machine) tmp(s string) (string, bool) {
 		return m.Root + s, true
 	}
 	return "", false
+}
+
+// file is the path of a file of p's machine as the simulator reaches it.
+func (p *Proc) file(s string) string {
+	if t, ok := p.On.tmp(s); ok {
+		return t
+	}
+	if !filepath.IsAbs(s) {
+		return filepath.Join(p.Cwd, s)
+	}
+	return filepath.Clean(s)
 }
 
 func pathOr(path string, p uintptr) string {
@@ -943,7 +956,7 @@ func unixName(nr uintptr) string {
 
 var names = map[int]string{
 	unix.SYS_WRITE: "write", unix.SYS_PWRITE64: "pwrite", unix.SYS_WRITEV: "writev", unix.SYS_OPENAT: "open", unix.SYS_OPEN: "open", unix.SYS_FTRUNCATE: "truncate",
-	unix.SYS_MKDIRAT: "mkdir", unix.SYS_MKDIR: "mkdir", unix.SYS_UNLINKAT: "remove", unix.SYS_UNLINK: "remove", unix.SYS_RMDIR: "remove",
+	unix.SYS_MKDIRAT: "mkdir", unix.SYS_MKDIR: "mkdir", unix.SYS_MKNODAT: "bind", unix.SYS_UNLINKAT: "remove", unix.SYS_UNLINK: "remove", unix.SYS_RMDIR: "remove",
 	unix.SYS_RENAMEAT: "rename", unix.SYS_RENAMEAT2: "rename", unix.SYS_RENAME: "rename", unix.SYS_LINKAT: "link", unix.SYS_LINK: "link",
 	unix.SYS_SYMLINKAT: "symlink", unix.SYS_FSYNC: "fsync", unix.SYS_FDATASYNC: "fsync", unix.SYS_INOTIFY_INIT1: "inotify", unix.SYS_MEMFD_CREATE: "memfd",
 }

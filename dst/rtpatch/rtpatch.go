@@ -127,6 +127,16 @@ var edits = []edit{
 	{"net/dial.go", "func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n", "func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n\tif simrt.Node() != 0 {\n\t\treturn simDial(ctx, d, network, address)\n\t}\n", 0},
 	{"net/dial.go", "func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n", "func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n\tif simrt.Node() != 0 {\n\t\treturn simListen(ctx, network, address)\n\t}\n", 0},
 	{"net/dial.go", "import (\n", "import (\n\t\"simrt\"\n", 0},
+	{"net/fd_posix.go", "type netFD struct {\n", "type netFD struct {\n\tsim Conn\n", 0},
+	{"net/net.go", "func (c *conn) Read(b []byte) (int, error) {\n", "func (c *conn) Read(b []byte) (int, error) {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.Read(b)\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) Write(b []byte) (int, error) {\n", "func (c *conn) Write(b []byte) (int, error) {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.Write(b)\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) Close() error {\n", "func (c *conn) Close() error {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.Close()\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) LocalAddr() Addr {\n", "func (c *conn) LocalAddr() Addr {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.LocalAddr()\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) RemoteAddr() Addr {\n", "func (c *conn) RemoteAddr() Addr {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.RemoteAddr()\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) SetDeadline(t time.Time) error {\n", "func (c *conn) SetDeadline(t time.Time) error {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.SetDeadline(t)\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) SetReadDeadline(t time.Time) error {\n", "func (c *conn) SetReadDeadline(t time.Time) error {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.SetReadDeadline(t)\n\t}\n", 0},
+	{"net/net.go", "func (c *conn) SetWriteDeadline(t time.Time) error {\n", "func (c *conn) SetWriteDeadline(t time.Time) error {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn c.fd.sim.SetWriteDeadline(t)\n\t}\n", 0},
+	{"net/unixsock.go", "func (c *UnixConn) SyscallConn() (syscall.RawConn, error) {\n", "func (c *UnixConn) SyscallConn() (syscall.RawConn, error) {\n\tif c.ok() && c.fd.sim != nil {\n\t\treturn simRaw(c.fd.sim)\n\t}\n", 0},
 }
 
 // extra files, by destination under GOROOT/src.

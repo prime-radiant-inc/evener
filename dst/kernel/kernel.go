@@ -502,7 +502,7 @@ func (k *Kernel) gone(p *Proc) {
 		c.vanish()
 	}
 	for _, l := range sortedListeners(p.lists) {
-		l.Close()
+		l.drop()
 	}
 	k.Trace.add(p, "end", p.Why)
 	for _, f := range p.onExit {
@@ -669,7 +669,7 @@ func (k *Kernel) exec(argv0 string, argv []string, envv []string) error {
 		c.vanish()
 	}
 	for _, l := range sortedListeners(p.lists) {
-		l.Close()
+		l.drop()
 	}
 	k.stopImage(p)
 	unnamed := p.Label == p.label()

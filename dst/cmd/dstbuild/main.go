@@ -73,7 +73,10 @@ func run(out, work, tags, patch string, pkgs []string) error {
 		return err
 	}
 	if len(pkgs) == 0 {
-		return nil
+		if out == "" {
+			return nil
+		}
+		pkgs = []string{"./cmd/evener"}
 	}
 	// Without the paths of this checkout in it, a package that is the same in
 	// another one comes from the build cache.

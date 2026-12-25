@@ -105,7 +105,9 @@ final class Host {
                 "kind": "ios", "version": 1,
                 "capabilities": [
                     "start", "open", "leave", "send", "steer", "draft", "stop", "answer", "edit-pending",
-                    "remove-pending", "retry-pending", "steer-pending", "steer-queue", "retry-turn", "rename", "archive", "clear", "load-older", "expand", "new-session",
+                    "remove-pending", "retry-pending", "steer-pending", "steer-queue", "approve", "deny", "clear",
+                    "fork", "retry-turn", "model", "effort", "goal", "compact", "stop-helper", "rename", "archive", "end",
+                    "delete", "pin", "unpin", "favorite", "load-older", "expand", "new-session",
                     "arm-tasks", "arm-writes", "background-refresh",
                 ],
             ]

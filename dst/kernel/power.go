@@ -103,7 +103,7 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		return k.call(p, unix.SYS_LINKAT, [6]uintptr{atFDCWD, a[0], atFDCWD, a[1], 0})
 	case unix.SYS_SYMLINK:
 		return k.call(p, unix.SYS_SYMLINKAT, [6]uintptr{a[0], atFDCWD, a[1]})
-	case unix.SYS_OPENAT, unix.SYS_MKDIRAT:
+	case unix.SYS_OPENAT, unix.SYS_MKDIRAT, unix.SYS_MKNODAT:
 		path := k.full(p, a[0], a[1])
 		var st unix.Stat_t
 		existed := unix.Lstat(path, &st) == nil

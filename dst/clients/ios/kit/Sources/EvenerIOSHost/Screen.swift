@@ -22,6 +22,7 @@ final class Screen {
     private var hub: HubScope?
     private var board: BoardObservation?
     var boardIsShown: Bool { board != nil }
+    private var showsProjects = false
     private(set) var conversation: SessionScope?
     /// The conversation column's own share of the scope it shows.
     private var shown: SessionScopeHandle?
@@ -53,6 +54,7 @@ final class Screen {
         var sends: Int
         var demand: [TranscriptPresentation.BodyDemand] = []
         var hydration: Task<Void, Never>?
+        let thumbnails = Thumbnails()
 
         init(_ presentation: TranscriptPresentation) {
             self.presentation = presentation
@@ -97,6 +99,15 @@ final class Screen {
             changed = true
         }
 
+        // Projects stands on the Board, scrolled to or not, once the Board has
+        // something to show and the hub any project.
+        let hasProjects = showsBoard && Self.hasProjects(hub.board)
+        if hasProjects != showsProjects {
+            showsProjects = hasProjects
+            if hasProjects { hub.board.showProjects() }
+            changed = true
+        }
+
         if hub.conversation !== conversation {
             leaveConversation()
             if let scope = hub.conversation {
@@ -120,7 +131,16 @@ final class Screen {
         closeSheet()
         board?.end()
         board = nil
+        showsProjects = false
         hub = nil
+    }
+
+    private static func hasProjects(_ board: BoardStore) -> Bool {
+        let bands = board.bands
+        guard board.loaded || !(bands.needsYou + bands.working + bands.waiting + bands.idle).isEmpty else { return false }
+        if !board.projects.rows.isEmpty { return true }
+        guard let catalogs = board.manifest?.catalogs else { return false }
+        return catalogs.projects.count + catalogs.testRuns.count + catalogs.archivedProjects.count > 0
     }
 
     // MARK: The conversation
@@ -144,6 +164,7 @@ final class Screen {
 
     private func closePage() {
         page?.hydration?.cancel()
+        page?.thumbnails.close()
         page = nil
         stopReading?()
         stopReading = nil
@@ -219,7 +240,8 @@ final class Screen {
         if let top = page.top {
             if let index = blocks.firstIndex(where: { $0.id == top }) { start = min(index, start) } else { page.top = nil }
         }
-        let visible = blocks[start...].prefix(Self.blocksOnScreen).map(\.id)
+        let onScreen = blocks[start...].prefix(Self.blocksOnScreen)
+        changed = page.thumbnails.update(onScreen, of: scope, on: device) || changed
         let first = blocks.first?.id
 
         let nearTop = start == 0
@@ -229,7 +251,7 @@ final class Screen {
         page.nearTop = nearTop
         page.first = first
 
-        let demand = presentation.visibleDemand(for: visible)
+        let demand = presentation.visibleDemand(for: onScreen.map(\.id))
         if demand != page.demand {
             page.demand = demand
             page.hydration?.cancel()
@@ -246,6 +268,9 @@ final class Screen {
         scope.thread.olderPages.request(Self.reader)
         return true
     }
+
+    /// What the person sees of an image in the transcript.
+    func shown(_ image: ItemImage) -> String { page?.thumbnails.shown(image) ?? promised(image.src) }
 
     /// The person scrolls to the top of what is loaded. Returns false when
     /// there is no transcript to scroll.

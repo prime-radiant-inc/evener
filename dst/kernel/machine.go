@@ -32,7 +32,7 @@ type Machine struct {
 	bootAt   int64
 	procs    map[int]*Proc
 	nextPid  int
-	ports    map[string]*Listener
+	ports    map[string]*Listener // by port, and by path for Unix sockets
 	nextPort int
 	unsynced *volatile // nil: the disk loses nothing
 }

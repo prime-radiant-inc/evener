@@ -181,8 +181,8 @@ and shows on a page of their own; the actions on a pending row work on them too.
 `kind` and `caption` are the client's own; `state` is common to all kinds: `held` is a message the client says will wait
 for the next turn, or until the person sends it again. An image is named by the first 16 hex digits
 of the SHA-256 of its bytes, which is also how the hub's image addresses begin. Once the client has asked for one, that
-is the bytes that came; `broken:` and the digits its address promises stand for one that did not load, whatever the app
-shows in its place. The client asks with an `http` effect like for anything else, once per page load, and not at all while
+is the bytes that came; `broken:` and the digits its address promises stand for one that did not load, and `loading:` for
+one still on its way, whatever the app shows in its place. The client asks with an `http` effect like for anything else, once per page load, and not at all while
 the device may keep what it got (`cache-control: max-age`). `sessions` is what the list shows; on
 the phone layout an open session covers the list, so it is empty there. `pins` are the sections of pinned sessions with
 what the list shows in them, `projects` the projects it shows. `panes` lists every open session pane when there is more

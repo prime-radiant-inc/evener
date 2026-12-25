@@ -120,14 +120,11 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	r := rng(mix(seed ^ 0x9e11))
 	p := Plan{Seed: seed}
 	var uses []*Feature
-	often := []int{0, 15, 40, 100}[r.weighted([]int{25, 40, 31, 4})]
-	for _, f := range features {
-		draw := &r
-		if f.Apart {
-			own := rng(mix(seed ^ 0xa9a47))
-			draw = &own
-		}
-		if (len(only) == 0 && draw.one(often)) || slices.Contains(only, f.Name) {
+	// One or two features find the most in the same computing time: every
+	// further one makes a run dearer and seldom matters to the same failure.
+	want := []int{0, 1, 2, 3, r.in(4, 7), len(features)}[r.weighted([]int{12, 33, 30, 13, 10, 2})]
+	for i, f := range features {
+		if (len(only) == 0 && r.n(len(features)-i) < want-len(uses)) || slices.Contains(only, f.Name) {
 			uses = append(uses, f)
 			p.Uses = append(p.Uses, f.Name)
 		}
@@ -354,7 +351,7 @@ func (g *generator) run() {
 	g.start(first)
 	// Longer plans reach more states for the same start-up cost, shorter ones
 	// hide less behind the first failure.
-	steps := []int{r.in(3, 14), r.in(12, 30), r.in(30, 60)}[r.weighted([]int{74, 23, 3})]
+	steps := []int{r.in(3, 14), r.in(12, 30), r.in(30, 45)}[r.weighted([]int{74, 23, 3})]
 	faults := r.weighted([]int{8, 30, 30, 20, 12}) * (1 + steps/20)
 	for i := range steps {
 		g.gap()

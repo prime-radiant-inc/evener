@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Link is the network between two groups of processes.
@@ -66,7 +69,8 @@ func (l *Link) delay() time.Duration {
 type Listener struct {
 	n      *Network
 	p      *Proc
-	addr   *net.TCPAddr
+	key    string   // its port, or the file of a Unix socket
+	addr   net.Addr // a TCPAddr or a UnixAddr
 	queue  []*Conn
 	wait   chan struct{}
 	closed bool
@@ -103,14 +107,22 @@ type deadline struct {
 
 func installNet() {
 	simrt.Dial = func(ctx any, network, address string) (any, error) {
-		c, err := current.Net.dial(ctx.(context.Context), address)
+		dial := current.Net.dial
+		if network == "unix" {
+			dial = current.Net.dialUnix
+		}
+		c, err := dial(ctx.(context.Context), address)
 		if err != nil {
 			return nil, err
 		}
 		return c, nil
 	}
 	simrt.Listen = func(_ any, network, address string) (any, error) {
-		l, err := current.Net.listen(address)
+		listen := current.Net.listen
+		if network == "unix" {
+			listen = current.Net.listenUnix
+		}
+		l, err := listen(address)
 		if err != nil {
 			return nil, err
 		}
@@ -145,10 +157,36 @@ func (n *Network) listen(address string) (*Listener, error) {
 	if host == "localhost" || ip == nil {
 		ip = net.IPv4(127, 0, 0, 1)
 	}
-	l := &Listener{n: n, p: p, addr: &net.TCPAddr{IP: ip, Port: num}}
+	l := &Listener{n: n, p: p, key: port, addr: &net.TCPAddr{IP: ip, Port: num}}
 	m.ports[port] = l
 	p.lists[l] = true
 	return l, nil
+}
+
+// listenUnix binds a Unix socket: a file that outlives its process unless the
+// listener is closed.
+func (n *Network) listenUnix(path string) (*Listener, error) {
+	if err := syscall.Mknod(path, syscall.S_IFSOCK|0o755, 0); err != nil {
+		if errors.Is(err, syscall.EEXIST) {
+			err = syscall.EADDRINUSE
+		}
+		return nil, os.NewSyscallError("bind", err)
+	}
+	p := n.k.self()
+	l := &Listener{n: n, p: p, key: p.file(path), addr: &net.UnixAddr{Name: path, Net: "unix"}}
+	p.On.ports[l.key] = l
+	p.lists[l] = true
+	return l, nil
+}
+
+// dialUnix connects to a Unix socket of the caller's own machine.
+func (n *Network) dialUnix(ctx context.Context, path string) (*Conn, error) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return nil, os.NewSyscallError("connect", err)
+	}
+	p := n.k.self()
+	return n.connect(ctx, p.On, p.file(path))
 }
 
 func (n *Network) linkOf(from, to *Proc) *Link {
@@ -171,7 +209,8 @@ func (n *Network) dial(ctx context.Context, address string) (*Conn, error) {
 	return n.connect(ctx, n.k.self().On, port)
 }
 
-// connect opens a connection from the calling process to a port of m.
+// connect opens a connection from the calling process to a port or a socket
+// file of m.
 func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, error) {
 	p := n.k.self()
 	from, to := net.IPv4(127, 0, 0, 1), net.IPv4(127, 0, 0, 1)
@@ -201,10 +240,13 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 		return nil, os.NewSyscallError("connect", syscall.ECONNREFUSED)
 	}
 	n.nconn++
-	p.On.nextPort++
-	local, remote := &net.TCPAddr{IP: from, Port: p.On.nextPort}, l.addr
-	if p.On != m {
-		remote = &net.TCPAddr{IP: to, Port: l.addr.Port}
+	local, remote := net.Addr(&net.UnixAddr{Name: "@", Net: "unix"}), l.addr
+	if at, ok := l.addr.(*net.TCPAddr); ok {
+		p.On.nextPort++
+		local = &net.TCPAddr{IP: from, Port: p.On.nextPort}
+		if p.On != m {
+			remote = &net.TCPAddr{IP: to, Port: at.Port}
+		}
 	}
 	a := &Conn{n: n, p: p, link: link, id: n.nconn, local: local, remote: remote}
 	b := &Conn{n: n, p: l.p, link: link, id: n.nconn, local: remote, remote: local}
@@ -234,7 +276,7 @@ func waitOn(c *chan struct{}) <-chan struct{} {
 func (l *Listener) Accept() (net.Conn, error) {
 	for {
 		if l.closed {
-			return nil, &net.OpError{Op: "accept", Net: "tcp", Addr: l.addr, Err: net.ErrClosed}
+			return nil, &net.OpError{Op: "accept", Net: l.addr.Network(), Addr: l.addr, Err: net.ErrClosed}
 		}
 		if len(l.queue) > 0 {
 			c := l.queue[0]
@@ -249,15 +291,28 @@ func (l *Listener) Close() error {
 	if l.closed {
 		return net.ErrClosed
 	}
+	if at, ok := l.addr.(*net.UnixAddr); ok {
+		_ = syscall.Unlink(at.Name)
+	}
+	l.drop()
+	return nil
+}
+
+// drop is what the operating system does with a dead process's listener.
+func (l *Listener) drop() {
+	if l.closed {
+		return
+	}
 	l.closed = true
-	delete(l.p.On.ports, strconv.Itoa(l.addr.Port))
+	if l.p.On.ports[l.key] == l {
+		delete(l.p.On.ports, l.key)
+	}
 	delete(l.p.lists, l)
 	for _, c := range l.queue {
 		c.vanish()
 	}
 	l.queue = nil
 	ring(&l.wait)
-	return nil
 }
 
 func (l *Listener) Addr() net.Addr { return l.addr }
@@ -533,7 +588,28 @@ func (c *Conn) opErr(op string, err error) error {
 	if e, ok := err.(syscall.Errno); ok {
 		err = os.NewSyscallError(op, e)
 	}
-	return &net.OpError{Op: op, Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
+	return &net.OpError{Op: op, Net: c.local.Network(), Source: c.local, Addr: c.remote, Err: err}
+}
+
+// firstSocket is the first descriptor of a connection. Only the socket options
+// know such a number.
+const firstSocket = 1 << 20
+
+// Descriptor is what the owner of the connection asks its socket options with.
+func (c *Conn) Descriptor() uintptr { return uintptr(firstSocket + c.id) }
+
+// sockopt answers getsockopt for a connection of p.
+func (k *Kernel) sockopt(p *Proc, a [6]uintptr) (uintptr, uintptr) {
+	for c := range p.conns {
+		if c.Descriptor() != a[0] || c.local.Network() != "unix" || a[1] != unix.SOL_SOCKET || a[2] != unix.SO_PEERCRED {
+			continue
+		}
+		cred := (*unix.Ucred)(unsafe.Pointer(unsafe.SliceData(mem(a[3], unix.SizeofUcred))))
+		*cred = unix.Ucred{Pid: int32(c.peer.p.Pid), Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+		return 0, 0
+	}
+	k.gap(p, fmt.Sprintf("socket option %d of level %d", a[2], a[1]))
+	return fail(syscall.ENOPROTOOPT)
 }
 
 func (c *Conn) LocalAddr() net.Addr  { return c.local }
@@ -585,7 +661,7 @@ func sortedListeners(m map[*Listener]bool) []*Listener {
 	for l := range m {
 		out = append(out, l)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].addr.Port < out[j].addr.Port })
+	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
 }
 

@@ -41,8 +41,7 @@ const (
 
 func init() {
 	Register(&Feature{
-		Name:  "past",
-		Apart: true,
+		Name: "past",
 		Begin: func(g *generator, s *Step) int64 {
 			r := g.r
 			if r.one(35) {

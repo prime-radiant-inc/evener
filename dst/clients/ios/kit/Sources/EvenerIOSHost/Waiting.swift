@@ -29,7 +29,7 @@ struct Waiting {
     let caption: String
     let error: String?
     let text: String
-    let images: [String]
+    var images: [String]
     let mutation: String?
     /// The buttons the row offers. Edit is off while a question or an
     /// approval waits, where the draft could not be shown.
@@ -63,9 +63,10 @@ struct Waiting {
         }
     }
 
-    /// The bubble in the transcript.
-    init(sending row: PendingRow) {
+    /// The bubble in the transcript, with the images under it.
+    init(sending row: PendingRow, images: [String]) {
         self.init(row, caption: BubbleWords.state(row), controls: [])
+        self.images = images
     }
 
     /// The queued messages without a row of their own: `PendingRows` shows the

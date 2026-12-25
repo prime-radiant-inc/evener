@@ -75,7 +75,7 @@ func main() {
 	flag.Uint64Var(&o.seed, "seed", 1, "first seed")
 	flag.IntVar(&o.n, "n", 200, "how many seeds")
 	flag.IntVar(&o.jobs, "j", 1, "runs at the same time")
-	flag.DurationVar(&o.limit, "limit", 2*time.Minute, "simulation time per case")
+	flag.DurationVar(&o.limit, "limit", 10*time.Minute, "processor time to search with per case")
 	flag.BoolVar(&o.aggregate, "aggregate", false, "print only totals, never a case")
 	flag.Parse()
 	if err := o.run(); err != nil {
@@ -89,7 +89,7 @@ func (o *options) run() error {
 	if err != nil {
 		return err
 	}
-	var all []verdict
+	var names []string
 	for _, e := range entries {
 		dir := filepath.Join(o.cases, e.Name())
 		if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
@@ -98,7 +98,22 @@ func (o *options) run() error {
 		if o.only != "" && !slices.Contains(strings.Split(o.only, ","), e.Name()) {
 			continue
 		}
-		v := o.try(e.Name(), filepath.Join(dir, "undo.patch"))
+		names = append(names, e.Name())
+	}
+	built := make(chan program) // one case is built while another is searched
+	go func() {
+		defer close(built)
+		for _, name := range names {
+			built <- o.build(name, filepath.Join(o.cases, name, "undo.patch"))
+		}
+	}()
+	var all []verdict
+	for p := range built {
+		v := verdict{Case: p.name, BuildErr: p.err}
+		if p.err == "" {
+			v = o.search(p)
+		}
+		_ = os.Remove(filepath.Join(o.out, p.name, "dst"))
 		all = append(all, v)
 		if !o.aggregate {
 			b, _ := json.Marshal(v)
@@ -124,43 +139,56 @@ func (o *options) run() error {
 
 var goFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/\S+\.go$`)
 
-func (o *options) try(name, patch string) verdict {
-	v := verdict{Case: name}
-	dir := filepath.Join(o.out, name)
-	fail := func(err error, out []byte) verdict {
-		v.BuildErr = fmt.Sprintf("%v: %.600s", err, out)
-		return v
+// program is the current code with one fix taken out.
+type program struct {
+	name, dir, bin, err string
+	env                 []string
+}
+
+func (o *options) build(name, patch string) program {
+	p := program{name: name, dir: filepath.Join(o.out, name), bin: o.clean, env: os.Environ()}
+	fail := func(err error, out []byte) program {
+		p.err = fmt.Sprintf("%v: %.600s", err, out)
+		return p
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return fail(err, nil)
 	}
 	text, err := os.ReadFile(patch)
 	if err != nil {
 		return fail(err, nil)
 	}
-	work, _ := filepath.Abs(filepath.Join(dir, "work"))
-	bin := o.clean
+	work, _ := filepath.Abs(filepath.Join(p.dir, "work"))
 	args := []string{"run", "./dst/cmd/dstbuild", "-undo", patch, "-work", work}
 	if goFile.Match(text) {
-		bin, _ = filepath.Abs(filepath.Join(dir, "dst"))
-		args = append(args, "-o", bin, "./cmd/evener")
+		p.bin, _ = filepath.Abs(filepath.Join(p.dir, "dst"))
+		args = append(args, "-o", p.bin, "./cmd/evener")
 	}
 	if out, err := exec.CommandContext(context.Background(), "go", args...).CombinedOutput(); err != nil {
 		return fail(err, out)
 	}
-	env := os.Environ()
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
-		env = append(env, "EVENER_SRC="+filepath.Join(work, "src"), "DST_REBUILD=1",
+		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"), "DST_REBUILD=1",
 			"DST_WEB_DIST="+filepath.Join(work, "web"), "DST_EXPO_DIST="+filepath.Join(work, "expo"))
 	}
-	start := time.Now()
-	const batch = 40
-	for from := o.seed; from < o.seed+uint64(o.n) && time.Since(start) < o.limit; from += batch {
+	return p
+}
+
+func (o *options) search(p program) verdict {
+	v := verdict{Case: p.name}
+	fail := func(err error) verdict {
+		v.BuildErr = err.Error()
+		return v
+	}
+	var spent time.Duration
+	const batch = 16
+	for from := o.seed; from < o.seed+uint64(o.n) && spent < o.limit; from += batch {
 		n := min(batch, int(o.seed)+o.n-int(from))
-		got, err := o.seeds(bin, env, dir, from, n, o.limit-time.Since(start))
+		got, cost, err := o.simulate(p.bin, p.env, p.dir, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n))
 		if err != nil {
-			return fail(err, nil)
+			return fail(err)
 		}
+		spent += cost
 		v.Seeds += len(got)
 		slices.SortFunc(got, func(a, b finding) int { return cmp.Compare(a.seed(), b.seed()) })
 		for _, f := range got {
@@ -168,7 +196,7 @@ func (o *options) try(name, patch string) verdict {
 				continue
 			}
 			if ok, err := o.cleanWithout(f); err != nil {
-				return fail(err, nil)
+				return fail(err)
 			} else if !ok {
 				v.Doubtful++
 				continue
@@ -186,12 +214,12 @@ func (o *options) try(name, patch string) verdict {
 			}
 			break
 		}
-		env = append(env, "DST_REBUILD=")
+		p.env = append(p.env, "DST_REBUILD=")
 		if v.Found {
 			break
 		}
 	}
-	v.Seconds = time.Since(start).Seconds()
+	v.Seconds = spent.Seconds()
 	return v
 }
 
@@ -216,17 +244,14 @@ func (o *options) cleanWithout(f finding) (bool, error) {
 			return false, err
 		}
 	}
-	got, err := o.simulate(o.clean, os.Environ(), dir, "-plan", plans)
+	got, _, err := o.simulate(o.clean, os.Environ(), dir, "-plan", plans)
 	return err == nil && len(got) == interleavings && !slices.ContainsFunc(got, finding.broken), err
 }
 
-func (o *options) seeds(bin string, env []string, dir string, from uint64, n int, limit time.Duration) ([]finding, error) {
-	return o.simulate(bin, env, dir, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n), "-limit", limit.String())
-}
-
-func (o *options) simulate(bin string, env []string, dir string, what ...string) ([]finding, error) {
+// simulate returns what the runs reported and the processor time they took.
+func (o *options) simulate(bin string, env []string, dir string, what ...string) ([]finding, time.Duration, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	file := filepath.Join(dir, "results.jsonl")
 	_ = os.Remove(file)
@@ -234,12 +259,12 @@ func (o *options) simulate(bin string, env []string, dir string, what ...string)
 	cmd.Env = env
 	out, failed := cmd.CombinedOutput()
 	if exit := new(exec.ExitError); failed != nil && !errors.As(failed, &exit) {
-		return nil, fmt.Errorf("%w: %.300s", failed, out)
+		return nil, 0, fmt.Errorf("%w: %.300s", failed, out)
 	}
 	f, err := os.Open(file)
 	if err != nil {
 		// Problems found also end the simulator with an error, but it writes them down first.
-		return nil, fmt.Errorf("the simulator wrote no results (%w): %.300s", errors.Join(failed, err), out)
+		return nil, 0, fmt.Errorf("the simulator wrote no results (%w): %.300s", errors.Join(failed, err), out)
 	}
 	defer func() { _ = f.Close() }()
 	var list []finding
@@ -250,9 +275,9 @@ func (o *options) simulate(bin string, env []string, dir string, what ...string)
 		d := json.NewDecoder(bytes.NewReader(sc.Bytes()))
 		d.UseNumber()
 		if err := d.Decode(&x); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		list = append(list, x)
 	}
-	return list, sc.Err()
+	return list, cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime(), sc.Err()
 }
