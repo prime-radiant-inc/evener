@@ -93,6 +93,136 @@ func TestBuildSpawnArgs(t *testing.T) {
 	}
 }
 
+// A request with no fields set starts with the listen address and passes none
+// of the optional directories.
+func TestBuildSpawnArgsEmptyRequestOmitsOptionalFlags(t *testing.T) {
+	t.Parallel()
+	got := buildSpawnArgs(hubcore.SpawnRequest{})
+	if want := []string{"--addr", rendezvous.UnixListenAddr}; !slices.Equal(got[:len(want)], want) {
+		t.Fatalf("buildSpawnArgs(empty) = %v, want it to start with %v", got, want)
+	}
+	for _, flag := range []string{"--dir", "--state-dir", "--run-dir", "--app-replay-size", "--model"} {
+		if hasArg(got, flag) {
+			t.Fatalf("buildSpawnArgs(empty) = %v, passed %s without a value to pass", got, flag)
+		}
+	}
+}
+
+// A resume starts with the session to resume, passes the directories it was
+// given, and never passes the models that the saved session already owns.
+func TestBuildResumeArgsPassesDirectoriesAndDropsModels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		req  hubcore.ResumeRequest
+		want []string
+	}{
+		{
+			name: "session only",
+			req:  hubcore.ResumeRequest{SessionID: "session-1"},
+			want: []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", "session-1"},
+		},
+		{
+			name: "directories and replay size",
+			req: hubcore.ResumeRequest{
+				SessionID:     "session-1",
+				WorkingDir:    "/work",
+				StateDir:      "/state",
+				RunDir:        "/run",
+				AppReplaySize: 2048,
+				Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
+					Model:          "openai/gpt-5.2",
+					FastCheapModel: "openai/gpt-5-mini",
+				}},
+			},
+			want: []string{
+				"serve", "--addr", rendezvous.UnixListenAddr, "--resume", "session-1",
+				"--dir", "/work", "--state-dir", "/state", "--run-dir", "/run", "--app-replay-size", "2048",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := buildResumeArgs(tc.req)
+			if len(got) < len(tc.want) || !slices.Equal(got[:len(tc.want)], tc.want) {
+				t.Fatalf("buildResumeArgs = %v, want it to start with %v", got, tc.want)
+			}
+			for _, flag := range []string{"--model", "--fast-cheap-model"} {
+				if hasArg(got, flag) {
+					t.Fatalf("buildResumeArgs = %v, passed the saved session's %s", got, flag)
+				}
+			}
+		})
+	}
+}
+
+// A timeout, a cancellation and any other failure each get their own label,
+// the label follows a wrapped outcome, and a resume timeout keeps the label the
+// hub-failure classifier keys on.
+func TestLaunchFailurePrefixNamesTheOutcome(t *testing.T) {
+	t.Parallel()
+	timedOut := launchFailurePrefix("resume", errRendezvousTimeout)
+	canceled := launchFailurePrefix("resume", errRendezvousCanceled)
+	failed := launchFailurePrefix("resume", errors.New("some error"))
+	if timedOut == canceled || canceled == failed || timedOut == failed {
+		t.Fatalf("labels timed out=%q canceled=%q failed=%q, want three distinct labels", timedOut, canceled, failed)
+	}
+	if other := launchFailurePrefix("resume", errors.New("another error")); other != failed {
+		t.Fatalf("another failure's label = %q, want the shared %q", other, failed)
+	}
+	if wrapped := launchFailurePrefix("resume", fmt.Errorf("wait: %w", errRendezvousTimeout)); wrapped != timedOut {
+		t.Fatalf("a wrapped timeout's label = %q, want %q", wrapped, timedOut)
+	}
+	if got := diagnostic.Classify(timedOut).Source; got != diagnostic.SourceHub {
+		t.Fatalf("Classify(%q).Source = %q, want %q", timedOut, got, diagnostic.SourceHub)
+	}
+}
+
+// A launch failure wraps its cause and carries the daemon's stderr unless the
+// cause already holds it; blank stderr adds nothing.
+func TestLaunchFailureErrorWrapsTheCauseAndCarriesStderr(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("daemon exited")
+	const stderr = "bind: address in use"
+	const prefix = "spawn failed"
+
+	withStderr := launchFailureError(prefix, cause, stderr)
+	if !errors.Is(withStderr, cause) {
+		t.Fatalf("error %v does not wrap its cause", withStderr)
+	}
+	if !strings.Contains(withStderr.Error(), stderr) {
+		t.Fatalf("error %q does not carry the daemon's stderr", withStderr)
+	}
+	if !strings.Contains(withStderr.Error(), prefix) {
+		t.Fatalf("error %q does not carry the prefix", withStderr)
+	}
+
+	paddedStderr := launchFailureError(prefix, cause, "\n  "+stderr+"  \n")
+	if paddedStderr.Error() != withStderr.Error() {
+		t.Fatalf("padded stderr rendered %q, want the %q of the trimmed text", paddedStderr, withStderr)
+	}
+
+	bare := launchFailureError(prefix, cause, "")
+	if !errors.Is(bare, cause) {
+		t.Fatalf("error %v without stderr does not wrap its cause", bare)
+	}
+	if blank := launchFailureError(prefix, cause, " \n\t "); blank.Error() != bare.Error() {
+		t.Fatalf("blank stderr rendered %q, want the %q of no stderr", blank, bare)
+	}
+	if strings.Contains(bare.Error(), stderr) {
+		t.Fatalf("error %q without stderr mentions it", bare)
+	}
+
+	causeHoldingStderr := fmt.Errorf("daemon exited: %s", stderr)
+	repeated := launchFailureError(prefix, causeHoldingStderr, stderr)
+	if !errors.Is(repeated, causeHoldingStderr) {
+		t.Fatalf("error %v does not wrap its cause", repeated)
+	}
+	if got := strings.Count(repeated.Error(), stderr); got != 1 {
+		t.Fatalf("error %q holds the stderr %d times, want once", repeated, got)
+	}
+}
+
 // pairsToMap collapses ["--k", "v", ...] to {"--k": "v"} for assertions.
 func pairsToMap(args []string) map[string]string {
 	out := make(map[string]string)
@@ -520,8 +650,11 @@ func TestWaitForRendezvous_TimesOut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	_, err := waitForRendezvous(ctx, dir, 99999)
-	if err == nil {
-		t.Fatal("expected timeout error")
+	if !errors.Is(err, errRendezvousTimeout) {
+		t.Fatalf("err = %v, want errRendezvousTimeout", err)
+	}
+	if errors.Is(err, errRendezvousCanceled) {
+		t.Fatalf("a wait that ran out of time reported as canceled: %v", err)
 	}
 	if spawnRefusedBeforeCreation(err, "fixture") {
 		t.Fatalf("timed-out ACP wait classified as a refused start: %v", err)
@@ -553,10 +686,9 @@ func TestWaitForRendezvous_WrongPID(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := waitForRendezvous(ctx, dir, 22222); err == nil {
-		t.Fatal("expected timeout for wrong PID")
+	if _, err := waitForRendezvous(ctx, dir, 22222); !errors.Is(err, errRendezvousTimeout) {
+		t.Fatalf("err = %v for another process's entry, want errRendezvousTimeout", err)
 	}
-
 }
 
 // A stale rendezvous file from a dead process whose PID was reused must not
