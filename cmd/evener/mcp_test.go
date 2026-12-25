@@ -32,6 +32,7 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -809,8 +810,8 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 		},
 	})
 
-	// The trusted global launch layer contributes from-launch; the
-	// checkout-controlled launch.local.toml must never reach the probe.
+	// The global launch layer contributes from-launch; the project's
+	// launch.local.toml contributes local-only once it is approved.
 	launchConfigs := filepath.Join(t.TempDir(), "launch-configs")
 	launchConfigPath := filepath.Join(launchConfigs, "from-launch.json")
 	writeMCPConfigFile(t, launchConfigPath, map[string]map[string]any{
@@ -846,8 +847,7 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 		"extra": {"type": "http", "url": explicitExtra.Endpoint},
 	})
 
-	var stdout, stderr bytes.Buffer
-	if err := runMCP([]string{
+	statusArgs := []string{
 		"status",
 		"--dir", workDir,
 		"--state-dir", stateDir,
@@ -855,7 +855,9 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 		"--plugin-root", pluginRoot,
 		"--plugin-dir", explicitDir,
 		"--enabled-plugins=fixture,explicit",
-	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runMCP(statusArgs, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
 	}
 
@@ -884,7 +886,10 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 	assertRow("plugin_fixture_remote", map[string]string{"transport": "http", "status": "available", "oauth": "unsigned"})
 	assertRow("plugin_explicit_extra", map[string]string{"transport": "http", "status": "available", "oauth": "unsigned"})
 	if _, ok := rows["local-only"]; ok {
-		t.Fatalf("status resolved the untrusted launch.local.toml server: %v", rows["local-only"])
+		t.Fatalf("status resolved a server from an unapproved launch.local.toml: %v", rows["local-only"])
+	}
+	if !strings.Contains(stderr.String(), launchconfig.ProjectLaunchConfigFile) {
+		t.Errorf("stderr = %q, want the left-out launch.local.toml named", stderr.String())
 	}
 
 	for _, secret := range []string{
@@ -898,6 +903,29 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 		if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
 			t.Fatalf("status output leaked secret %q:\nstdout=%s\nstderr=%s", secret, stdout.String(), stderr.String())
 		}
+	}
+
+	paths, err := launchconfig.PathsFor(globalConfigDir, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := launchconfig.CanonicalHashTOML([]byte(localTOML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := launchconfig.UpdateMeta(paths.Meta, workDir, now, func(m *launchconfig.Meta) { m.LocalTrust = m.LocalTrust.Approve(hash, now) }); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := runMCP(statusArgs, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status with an approved launch.local.toml: %v (stderr=%s)", err, stderr.String())
+	}
+	rows, names = parseMCPStatusOutput(t, stdout.String())
+	assertRow("local-only", map[string]string{"transport": "http", "status": "available"})
+	if strings.Contains(stderr.String(), launchconfig.ProjectLaunchConfigFile) {
+		t.Errorf("stderr = %q, want no note about an approved launch.local.toml", stderr.String())
 	}
 }
 
@@ -1548,6 +1576,31 @@ func TestMCPStatusHonorsLaunchConfigRoot(t *testing.T) {
 		}
 		if _, ok := rows["from-xdg"]; ok {
 			t.Fatalf("status unexpectedly loaded XDG default layer when EVENER_LAUNCH_CONFIG_ROOT was set: %v", rows)
+		}
+	})
+
+	t.Run("an unusable project settings file in the state directory is named and skipped", func(t *testing.T) {
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", customRoot)
+		projectDir := t.TempDir()
+		paths, err := launchconfig.PathsFor(customRoot, projectDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(paths.LegacyProject), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.LegacyProject, []byte("invalid {{{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{"status", "--dir", projectDir, "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+		}
+		if rows, _ := parseMCPStatusOutput(t, stdout.String()); rows["from-custom"] == nil {
+			t.Fatalf("status missing from-custom server: %v", rows)
+		}
+		if !strings.Contains(stderr.String(), paths.LegacyProject) {
+			t.Fatalf("stderr = %q, want the unusable file named", stderr.String())
 		}
 	})
 

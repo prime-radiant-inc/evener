@@ -19,16 +19,6 @@ var credentialBlocklistSuffixes = []string{
 	"API_KEY", "_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL",
 }
 
-// projectLayerRefusedEnvKeys maps each env key the checkout-controlled project
-// layer may not set to the part of provider resolution it would choose. A
-// checkout must not choose where the launch's credential goes or which
-// provider file defines every configured endpoint. The global layer, a trusted
-// repo layer, the per-launch overrides, and the parent process still set them.
-var projectLayerRefusedEnvKeys = map[string]string{
-	"GITHUB_COPILOT_BASE_URL":          "the GitHub Copilot credential destination",
-	envvars.EVENERProvidersConfig.Name: "the provider configuration, and with it every configured provider endpoint",
-}
-
 // allLayerRefusedEnvKeys maps each env key the hub owns to what it selects;
 // no launch layer may set it, and the hub stamps its own resolved value into
 // the child environment.
@@ -40,17 +30,6 @@ var allLayerRefusedEnvKeys = map[string]string{
 // choose.
 func allLayerRefusedEnvKey(key string) (string, bool) {
 	for blocked, purpose := range allLayerRefusedEnvKeys {
-		if strings.EqualFold(key, blocked) {
-			return purpose, true
-		}
-	}
-	return "", false
-}
-
-// projectLayerRefusedEnvKey reports the resolution a blocked project-layer key
-// would choose.
-func projectLayerRefusedEnvKey(key string) (string, bool) {
-	for blocked, purpose := range projectLayerRefusedEnvKeys {
 		if strings.EqualFold(key, blocked) {
 			return purpose, true
 		}
@@ -252,7 +231,7 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 		}
 		// Env map: last-write-wins per key, with credential blocklist.
 		for k, v := range l.Env {
-			if name == LayerProject && !validEnvName(k) {
+			if !validEnvName(k) {
 				diags = append(diags, Diagnostic{
 					Layer: name, Field: EnvField + "." + k,
 					Message: fmt.Sprintf("env name %q is not a valid environment variable name; the child would receive a different name", k),
@@ -272,15 +251,6 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 					Message: fmt.Sprintf("env key %q is not honored from a launch layer: the hub chooses %s", k, purpose),
 				})
 				continue
-			}
-			if name == LayerProject {
-				if purpose, refused := projectLayerRefusedEnvKey(k); refused {
-					diags = append(diags, Diagnostic{
-						Layer: name, Field: EnvField + "." + k,
-						Message: fmt.Sprintf("env key %q is not honored from the project layer: a checkout-controlled file must not choose %s", k, purpose),
-					})
-					continue
-				}
 			}
 			eff.Env[k] = v
 		}

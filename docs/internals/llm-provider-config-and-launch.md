@@ -81,6 +81,30 @@ whole-attempt deadline with `llm.AdapterTimeout.Request`; its default is zero
 (disabled). `StreamRead` now controls response-byte idle time for both streaming
 and nonstreaming bodies. No default total request cap is imposed.
 
+## Provider response size bounds
+
+Provider response bodies are bounded at the transport, after gzip
+decompression, so a response that never ends cannot grow the process without
+limit. Each bound sits above the largest real response:
+
+| Body | Bound | Largest real response |
+| --- | --- | --- |
+| Buffered body (non-streaming reply, model listing, error) | 64 MiB | A reply carrying images, or an error that echoes the request, a few tens of MiB |
+| One SSE event | 64 MiB | A closing event that repeats the reply and its images |
+| One streamed response | 512 MiB | A reply at the largest output-token limit in one-token deltas, under about 100 MiB |
+
+The bounds count bytes, not memory: decoded JSON takes more memory than its
+bytes, so they limit a response's footprint without fixing its exact size. A
+streamed Google interaction, whose steps and out-of-order events each cost many
+times their bytes, is also bounded at 65,536 steps and 1,048,576 events held
+back for an earlier step.
+
+A successful response that outgrows a bound is a retryable stream error, so it
+follows the same retry path as a reply cut off mid-stream. The one exception is
+a streamed, stored Google interaction whose ID has arrived, which may still be
+running at Google: it stays a permanent pending-interaction error carrying that
+ID. A non-2xx body cut short at its bound is still classified by its status.
+
 ## Request-path recovery guarantees
 
 Streaming retries never republish content the caller already saw. The
@@ -354,10 +378,9 @@ The hub does not inject the launched instance's key into the child: the subproce
 vars (`EVENER_HUB_SPAWNED=1`, `EVENER_RUN_DIR`, `EVENER_STATE_DIR`), the
 config-path variables (`EVENER_PROVIDERS_CONFIG`,
 `EVENER_CREDENTIALS_CONFIG`, and tri-state `EVENER_LAUNCH_CONFIG_ROOT`),
-per-launch env overrides (sorted, last-write-wins, with checkout-controlled
-project-layer provider endpoint variables filtered out via
-`ProjectEnvExclusions` so global, trusted repo, and per-launch choices stand
-instead), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
+the resolved launch env (sorted, last-write-wins across the user layer, the
+project's approved `.evener/launch.toml` and `.evener/launch.local.toml`, and the
+per-launch overrides), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
 `EVENER_MCP_OAUTH_STORE_ROOT`, applied last over both launch and parent
 environments) — no provider credential and no `EVENER_HUB_TOKEN`, which the
 child mints itself. The child

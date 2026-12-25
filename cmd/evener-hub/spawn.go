@@ -235,65 +235,6 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 	return listEvenerLaunchModelContractFn(ctx, h.EvenerBinary, env)
 }
 
-// projectEndpointEnvExclusions names the environment inputs that resolve a
-// configured provider's endpoint, so the checkout-controlled project layer
-// cannot redirect a launch. When the project layer sets no env vars, nothing
-// can be stripped and the scan is skipped. Otherwise the names come from the
-// configuration the child actually reads — using the runtime catalog cache so
-// cache-only bases resolve the same way the hub and child do — without letting
-// the project layer redirect XDG_STATE_HOME or HOME. A syntactically unreadable
-// file fails the launch rather than falling back to the hub's registry.
-func (h *HubSpawner) projectEndpointEnvExclusions(providersConfigPath string, noUserLayer bool, resolved launchconfig.Resolved) ([]string, error) {
-	if len(resolved.Layers[launchconfig.LayerProject].Env) == 0 {
-		return nil, nil
-	}
-	if value, ok := resolved.Effective.Env[envvars.EVENERProvidersConfig.Name]; ok {
-		providersConfigPath = value
-		noUserLayer = value == ""
-	}
-	trustedEnv := trustedLaunchEnvLookup(resolved)
-	// The child resolves its state root, and so its catalog cache, with the
-	// account home when HOME is unset; the registry's own default reads only
-	// the environment, so resolve the root the child's way.
-	stateRoot, _ := cmdutil.LocalStateRootFromLookup(trustedEnv)
-	if noUserLayer {
-		reg, err := registry.Load(registry.WithNoUserLayer(), registry.WithOffline(true), registry.WithEnv(trustedEnv), registry.WithStateRoot(stateRoot))
-		if err != nil {
-			return nil, fmt.Errorf("load built-in provider endpoints: %w", err)
-		}
-		return reg.EndpointEnvNames(), nil
-	}
-	if providersConfigPath != "" {
-		reg, err := registry.Load(registry.WithConfigPath(providersConfigPath), registry.WithOffline(true), registry.WithEnv(trustedEnv), registry.WithStateRoot(stateRoot))
-		if err != nil {
-			return nil, fmt.Errorf("load child provider configuration: %w", err)
-		}
-		return reg.EndpointEnvNames(), nil
-	}
-	if h.Registry == nil {
-		return nil, nil
-	}
-	reg := h.Registry.Get()
-	if reg == nil {
-		return nil, nil
-	}
-	return reg.EndpointEnvNames(), nil
-}
-
-// trustedLaunchEnvLookup resolves environment variables from trusted launch
-// layers (per-launch, trusted repo, global) and the hub process environment,
-// excluding the checkout-controlled project layer.
-func trustedLaunchEnvLookup(resolved launchconfig.Resolved) func(string) (string, bool) {
-	return func(key string) (string, bool) {
-		for _, layer := range []launchconfig.LayerName{launchconfig.LayerLaunch, launchconfig.LayerRepo, launchconfig.LayerGlobal} {
-			if v, ok := resolved.Layers[layer].Env[key]; ok {
-				return v, true
-			}
-		}
-		return os.LookupEnv(key)
-	}
-}
-
 func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ rendezvous.Entry, spawnErr error) {
 	preExec := true
 	defer func() {
@@ -357,10 +298,6 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		return rendezvous.Entry{}, err
 	}
 	defer childConfig.cleanupUnowned()
-	projectEnvExclusions, err := h.projectEndpointEnvExclusions(childConfig.path, childConfig.noUserLayer, req.Resolved)
-	if err != nil {
-		return rendezvous.Entry{}, err
-	}
 	parentEnv := os.Environ()
 	req.Env = childConfig.environment(launchconfig.EnvInputs{
 		Resolved:                req.Resolved,
@@ -372,7 +309,6 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
 		CredentialsPath:         h.CredentialsPath,
-		ProjectEnvExclusions:    projectEnvExclusions,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
@@ -501,10 +437,6 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		return rendezvous.Entry{}, err
 	}
 	defer childConfig.cleanupUnowned()
-	projectEnvExclusions, err := h.projectEndpointEnvExclusions(childConfig.path, childConfig.noUserLayer, req.Resolved)
-	if err != nil {
-		return rendezvous.Entry{}, err
-	}
 	parentEnv := os.Environ()
 	req.Env = childConfig.environment(launchconfig.EnvInputs{
 		Resolved:                req.Resolved,
@@ -516,7 +448,6 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
 		CredentialsPath:         h.CredentialsPath,
-		ProjectEnvExclusions:    projectEnvExclusions,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
@@ -623,10 +554,10 @@ func applyHubAPILogDefault(resolved *launchconfig.Resolved, apiLog bool) {
 
 // buildSpawnArgs assembles the arg slice for `evener serve` from a hubcore.SpawnRequest.
 //
-// Always passes --addr 127.0.0.1:0 so the daemon binds an ephemeral port,
+// Always passes --addr unix so the daemon serves on an owner-only Unix socket,
 // which it reports via its rendezvous file.
 func buildSpawnArgs(req hubcore.SpawnRequest) []string {
-	args := []string{"--addr", "127.0.0.1:0"}
+	args := []string{"--addr", rendezvous.UnixListenAddr}
 	if req.WorkingDir != "" {
 		args = append(args, "--dir", req.WorkingDir)
 	}
@@ -657,7 +588,7 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 }
 
 func buildResumeArgs(req hubcore.ResumeRequest) []string {
-	args := []string{"serve", "--addr", "127.0.0.1:0", "--resume", req.SessionID}
+	args := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", req.SessionID}
 	if req.WorkingDir != "" {
 		args = append(args, "--dir", req.WorkingDir)
 	}

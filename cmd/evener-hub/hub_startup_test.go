@@ -3,10 +3,12 @@ package hub
 import (
 	"bytes"
 	"io/fs"
+	"log/slog"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -25,7 +27,7 @@ func TestAnnounceHubWarnsWhenWebAppUnbuilt(t *testing.T) {
 	hostname := func() (string, error) { return "hub.example", nil }
 	announce := func(dist fs.FS) string {
 		var buf bytes.Buffer
-		announceHub(&buf, record, "/run/dir", "/state/root", "auth-token", hostname, dist)
+		announceHub(t.Context(), &buf, record, "/run/dir", "/state/root", hubedge.LoadBrowserSessions("", "auth-token", slog.New(slog.DiscardHandler)).CreateSignInCode, hostname, dist)
 		return buf.String()
 	}
 

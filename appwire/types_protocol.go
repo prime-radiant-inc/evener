@@ -127,6 +127,9 @@ const (
 	MethodEvenerDevicePairingRead     = "evener/devicePairing/read"
 	MethodEvenerDevicePairingApprove  = "evener/devicePairing/approve"
 	MethodEvenerDevicePairingCancel   = "evener/devicePairing/cancel"
+	MethodEvenerSignInList            = "evener/signIn/list"
+	MethodEvenerSignInRevoke          = "evener/signIn/revoke"
+	MethodEvenerSignInCreateLink      = "evener/signIn/createLink"
 
 	MethodEvenerNavigationRead           = "evener/navigation/read"
 	MethodEvenerFavoriteSet              = "evener/favorite/set"

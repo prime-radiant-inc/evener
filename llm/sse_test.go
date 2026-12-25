@@ -33,45 +33,63 @@ func TestSSEReadTimeoutErrorMatchesSentinelWithoutLosingItsDuration(t *testing.T
 	}
 }
 
-// A streamed event that outgrows the configured bound fails the parse instead
-// of buffering without limit, whether the bytes arrive as one long line or as
+// A streamed event that outgrows the bound fails the parse instead of
+// buffering without limit, whether the bytes arrive as one long line or as
 // many data lines in one event.
 func TestParseSSE_MaxEventBytes(t *testing.T) {
 	t.Parallel()
+	type outcome struct {
+		data string
+		err  error
+	}
+	// parse runs the blocking and the timeout parser in turn and reports, for
+	// each, the last event it delivered and the error it returned.
+	parse := func(input string, maxEventBytes int) []outcome {
+		var outcomes []outcome
+		for _, run := range []func(fn func(SSEEvent) error) error{
+			func(fn func(SSEEvent) error) error {
+				return parseSSEBlocking(context.Background(), strings.NewReader(input), fn, maxEventBytes)
+			},
+			func(fn func(SSEEvent) error) error {
+				return parseSSEWithTimeout(context.Background(), strings.NewReader(input), fn, time.Minute, maxEventBytes)
+			},
+		} {
+			var last string
+			err := run(func(ev SSEEvent) error {
+				last = string(ev.Data)
+				return nil
+			})
+			outcomes = append(outcomes, outcome{data: last, err: err})
+		}
+		return outcomes
+	}
 	for _, tc := range []struct {
 		name  string
 		input string
-		opts  []SSEOption
 	}{
 		{name: "one long line", input: "data: " + strings.Repeat("x", 33) + "\n\n"},
 		{name: "accumulated data", input: "data: " + strings.Repeat("x", 17) + "\ndata: " + strings.Repeat("x", 17) + "\n\n"},
-		{name: "timeout path", input: "data: " + strings.Repeat("x", 33) + "\n\n", opts: []SSEOption{WithStreamReadTimeout(time.Minute)}},
 	} {
-		err := ParseSSE(context.Background(), strings.NewReader(tc.input), func(SSEEvent) error { return nil },
-			append(tc.opts, WithMaxEventBytes(32))...)
-		if !errors.Is(err, ErrSSEEventTooLarge) || !strings.Contains(err.Error(), "exceeds 32 bytes") {
-			t.Fatalf("%s: error = %v, want ErrSSEEventTooLarge naming 32 bytes", tc.name, err)
+		for _, got := range parse(tc.input, 32) {
+			if !errors.Is(got.err, ErrSSEEventTooLarge) {
+				t.Fatalf("%s: error = %v, want ErrSSEEventTooLarge", tc.name, got.err)
+			}
 		}
 	}
 
-	var got string
-	err := ParseSSE(context.Background(), strings.NewReader("data: "+strings.Repeat("x", 32)+"\n\n"), func(ev SSEEvent) error {
-		got = string(ev.Data)
-		return nil
-	}, WithMaxEventBytes(64))
-	if err != nil || len(got) != 32 {
-		t.Fatalf("an event at the bound = %q, %v, want it delivered whole", got, err)
+	for _, got := range parse("data: "+strings.Repeat("x", 32)+"\n\n", 64) {
+		if got.err != nil || len(got.data) != 32 {
+			t.Fatalf("an event at the bound = %q, %v, want it delivered whole", got.data, got.err)
+		}
 	}
 
 	// Many short lines belong to many small events, so a bound below the read
 	// size must not fail them: only an unterminated run accumulates.
 	short := strings.Repeat(": comment\n", 20) + "data: hi\n\n"
-	got = ""
-	if err := ParseSSE(context.Background(), strings.NewReader(short), func(ev SSEEvent) error {
-		got = string(ev.Data)
-		return nil
-	}, WithMaxEventBytes(32)); err != nil || got != "hi" {
-		t.Fatalf("short lines under a small bound = %q, %v, want hi and no error", got, err)
+	for _, got := range parse(short, 32) {
+		if got.err != nil || got.data != "hi" {
+			t.Fatalf("short lines under a small bound = %q, %v, want hi and no error", got.data, got.err)
+		}
 	}
 }
 

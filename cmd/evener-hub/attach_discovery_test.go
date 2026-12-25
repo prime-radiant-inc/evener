@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -111,8 +112,8 @@ func TestAttachDiscoveryRoundTrips(t *testing.T) {
 			if err := runLoginURL([]string{"--config", path}, &login, &loginStderr, defaultMainDeps()); err != nil {
 				t.Fatal(err)
 			}
-			if login.String() != srv.URL+"/auth/"+token+"\n" || strings.Contains(loginStderr.String(), token) {
-				t.Fatal("login retrieval selected the wrong origin or disclosed credentials to stderr")
+			if !strings.HasPrefix(login.String(), srv.URL+hubedge.SignInCodePath) || strings.Contains(login.String()+loginStderr.String(), token) {
+				t.Fatal("login retrieval selected the wrong origin or disclosed the hub token")
 			}
 			if selection == "matching URL" {
 				args = append(args, "--hub-url", srv.URL+"/")
@@ -147,7 +148,8 @@ func TestAttachDiscoveryRoundTrips(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if bearerHealth.Load() != 0 || authorizedRPC.Load() != 1 || bridgeRPC.Load() != 1 {
+			// One authorized connection each for login-url and the bridge.
+			if bearerHealth.Load() != 0 || authorizedRPC.Load() != 2 || bridgeRPC.Load() != 1 {
 				t.Fatalf("bearer health=%d authorized rpc=%d bridge rpc=%d", bearerHealth.Load(), authorizedRPC.Load(), bridgeRPC.Load())
 			}
 			recorder.mu.Lock()

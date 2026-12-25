@@ -6,14 +6,18 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 )
 
 func TestStartupLoginOutputTerminalFile(t *testing.T) {
@@ -27,15 +31,23 @@ func TestStartupLoginOutputTerminalFile(t *testing.T) {
 	}
 	report, stop := startPublicationHub(t, path, state, slave)
 	defer stop()
-	expected := []byte(report.Running.LocalURL + "/auth/" + publicationToken)
 	output := readLoginPTY(t, master)
-	if !bytes.Contains(output, expected) {
-		t.Fatal("interactive startup did not disclose its working login link")
+	link := string(printedLoginLink.Find(output))
+	if !strings.HasPrefix(link, report.Running.LocalURL) || bytes.Contains(output, []byte(publicationToken)) {
+		t.Fatal("interactive startup must print a login link without the hub token")
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}
+	if pressSignIn(t, client, strings.TrimSpace(link)) == nil {
+		t.Fatal("the printed login link does not work")
 	}
 	if _, err := os.Stat(filepath.Join(state, "hub-endpoint.json")); err != nil {
 		t.Fatal(err)
 	}
 }
+
+// printedLoginLink matches a whole link: the whitespace after it shows that no
+// part of it is still unread.
+var printedLoginLink = regexp.MustCompile(`http://\S+` + hubedge.SignInCodePath + `\w+\s`)
 
 func openLoginPTY(t *testing.T) (*os.File, *os.File) {
 	t.Helper()
@@ -63,7 +75,7 @@ func readLoginPTY(t *testing.T, master *os.File) []byte {
 	t.Helper()
 	var output []byte
 	deadline := time.Now().Add(5 * time.Second)
-	for !bytes.Contains(output, []byte(publicationToken)) && time.Now().Before(deadline) {
+	for !printedLoginLink.Match(output) && time.Now().Before(deadline) {
 		ready, err := unix.Poll([]unix.PollFd{{Fd: int32(master.Fd()), Events: unix.POLLIN}}, 250)
 		if err != nil {
 			t.Fatal(err)
@@ -107,7 +119,7 @@ func TestStartupLoginOriginResolvedOnce(t *testing.T) {
 	loginFound := false
 	for field := range strings.FieldsSeq(string(output)) {
 		parsed, err := url.Parse(field)
-		if err == nil && parsed.Path == "/auth/"+publicationToken {
+		if err == nil && strings.HasPrefix(parsed.Path, hubedge.SignInCodePath) {
 			loginFound = true
 			if parsed.Scheme != "http" || parsed.Host != wantHost {
 				t.Errorf("login destination=%s, want host %s", parsed.Redacted(), wantHost)

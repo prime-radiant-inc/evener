@@ -300,6 +300,50 @@ describe("validation blocks save", () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
+  // A launch file may hold a path relative to its project, which the validator
+  // cannot judge: it knows only absolute paths.
+  test("a stored relative project path the user leaves alone does not block saving another field", async () => {
+    const user = userEvent.setup();
+    connectReadyFakeClient();
+    const validatePath = vi.fn().mockResolvedValue({ path: "", valid: false, error: "validator-refusal" });
+    const onSave = vi.fn().mockResolvedValue(RESOLVED);
+    render(
+      <LaunchConfigForm
+        options={OPTIONS}
+        layer="project"
+        current={{ traceFile: "out/trace.jsonl" }}
+        successToast="Project launch settings saved"
+        validatePath={validatePath}
+        onSave={onSave}
+      />,
+    );
+    await user.type(screen.getByLabelText("Agent"), "reviewer");
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ agent: "reviewer", traceFile: "out/trace.jsonl" })),
+    );
+  });
+
+  test("a stored home-relative project path is still validated", async () => {
+    const user = userEvent.setup();
+    connectReadyFakeClient();
+    const validatePath = vi.fn().mockResolvedValue({ path: "", valid: false, error: "validator-refusal" });
+    const onSave = vi.fn().mockResolvedValue(RESOLVED);
+    render(
+      <LaunchConfigForm
+        options={OPTIONS}
+        layer="project"
+        current={{ traceFile: "~/trace.jsonl" }}
+        successToast="Project launch settings saved"
+        validatePath={validatePath}
+        onSave={onSave}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await waitFor(() => expect(validatePath).toHaveBeenCalledWith("~/trace.jsonl", "output-file"));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   test("a picked path-kind value reaches onSave once it validates", async () => {
     const user = userEvent.setup();
     const fake = connectReadyFakeClient();

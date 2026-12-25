@@ -267,6 +267,25 @@ func TestLaunchController_GetLayer_ProjectReadsLegacyFallback(t *testing.T) {
 	}
 }
 
+// A session must not start without settings the user saved, and an editor must
+// not offer a blank form that would replace them.
+func TestLaunchController_UnusableLegacyProjectFileIsReported(t *testing.T) {
+	stateRoot := t.TempDir()
+	cwd := testfs.CanonicalTempDir(t)
+	c := newHubLaunchControllerWithEnv(stateRoot, func(string) string { return "" }, false)
+	paths, err := launchconfig.PathsFor(stateRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeMCPConfigLayer(t, paths.LegacyProject, "sandbox = \"restricted\"\nmodel = \n")
+	if got, err := c.GetLayer(context.Background(), appwire.LaunchConfigGetLayerParams{CWD: cwd, Layer: "project"}); err == nil {
+		t.Errorf("GetLayer = %+v, want an error", got)
+	}
+	if got, err := c.Resolve(context.Background(), appwire.LaunchConfigResolveParams{CWD: cwd}); err == nil {
+		t.Errorf("Resolve sandbox = %q, want an error", got.Effective.Sandbox)
+	}
+}
+
 func TestLaunchController_TrustRepo_RecordsDecision(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := testfs.CanonicalTempDir(t)

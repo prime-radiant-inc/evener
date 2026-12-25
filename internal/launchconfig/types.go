@@ -128,6 +128,9 @@ type RepoStatus struct {
 	Hash    string
 	Trust   TrustState
 	Preview string
+	// AffectsMCP reports whether the file declares anything MCP discovery reads.
+	// A launch file that cannot be read might, so it counts.
+	AffectsMCP bool
 }
 
 // Diagnostic is a non-fatal note from the resolver. Surfaced on the wire.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/envvars"
 )
 
@@ -145,10 +146,16 @@ func TestHTTPRecorderRedactsCredentials(t *testing.T) {
 		t.Errorf("non-secret header not recorded: %+v", got.Headers)
 	}
 
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, hubedge.SignInCodePath+"SIGNINCODE", nil))
+	recs = readHTTPRecordings(t, path)
+	if len(recs) != 2 || strings.Contains(recs[1].Path, "SIGNINCODE") {
+		t.Errorf("sign-in code not redacted: %+v", recs)
+	}
+
 	other := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	handler.ServeHTTP(httptest.NewRecorder(), other)
 	recs = readHTTPRecordings(t, path)
-	if len(recs) != 2 || recs[1].Path != "/api/health" {
+	if len(recs) != 3 || recs[2].Path != "/api/health" {
 		t.Errorf("non-secret path not recorded: %+v", recs)
 	}
 }

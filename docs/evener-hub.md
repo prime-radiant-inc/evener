@@ -10,7 +10,7 @@ Run it as the user who owns your code and your Evener settings:
 evener hub
 ```
 
-In a terminal it prints a private sign-in link. Open it once and that browser stays signed in, so `http://127.0.0.1:9180` works from then on. Lost the link? In another terminal:
+In a terminal it prints a private sign-in link. Open it, press **Sign in**, and that browser stays signed in, so `http://127.0.0.1:9180` works from then on. The link signs in one browser and lasts ten minutes. For another browser, or once it has expired, get a new one in another terminal:
 
 ```sh
 evener hub login-url
@@ -30,7 +30,7 @@ That doesn't test your model provider. To set one up, see [Connect a model](conn
 
 ## Trust boundary
 
-Anyone with the sign-in link or its token can do anything the hub can, including running commands as you. There are no separate users or roles. Don't paste the link into chats, tickets or logs.
+Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link works for whoever uses it first, so don't paste one into chats, tickets or logs.
 
 The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code under **Settings → Clients** contains it too, so don't share or screenshot that code. Pairing by sound or by a ten-minute invitation is different: a device gets the token only after you approve it.
 
@@ -96,11 +96,23 @@ The hub's own options live in `~/.config/evener/hub.toml`, which you only need t
 
 To dictate prompts, open **Settings → Hub** and pick a provider and transcription model. Your audio goes to that provider and is billed to your account there.
 
+## Cut off a lost browser
+
+Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers**. **Sign out** disconnects its open pages and any app that shares its sign-in, and cancels unused sign-in links it made.
+
+Signing out doesn't stop anything that holds the hub's token. A lost device can sign straight back in with any of these:
+
+- a phone pairing code, or the **This hub** link shown where **Pair a phone** is offered
+- a sign-in link from an older version of Evener, in its history or bookmarks (the address has no `/auth/code/` in it)
+- an app installed from an older version of Evener
+
+If it may have one, [replace the token](#rotate-a-leaked-token-or-revoke-a-lost-device) instead.
+
 <a id="rotate-a-leaked-token-or-revoke-a-lost-device"></a>
 
 ## Replace a leaked token or cut off a lost phone
 
-Your phones and scripts share one token, and every browser signed in with it. Replacing it signs out all of them. Removing a profile from a phone, or canceling a pairing invitation, doesn't revoke it.
+Your phones and scripts share one token. Replacing it cuts them off and signs out every browser. Removing a profile from a phone, or canceling a pairing invitation, doesn't revoke it.
 
 1. Stop the hub through your service manager and make sure it stays stopped. Running sessions continue; replacing the token doesn't stop them.
 2. Move the old token out of the way. Use your `hub_state_root` if you've set one.
@@ -112,7 +124,7 @@ Your phones and scripts share one token, and every browser signed in with it. Re
 
 3. Start the hub. It creates a new token.
 4. In a browser that was signed in before, open `http://127.0.0.1:9180/api/debug/subscriptions`. You should be refused (401). If you get data, the old token still works: check that you stopped the right hub and moved the right file.
-5. Run `evener hub login-url`, sign your browsers in again, pair your phones again and update scripts.
+5. Sign your browsers in again, each with its own link from `evener hub login-url`. Pair your phones again and update scripts.
 6. Delete `~/evener-old-token`.
 
 Old backups and terminal scrollback may still hold the old token. That's harmless once step 4 refuses it.

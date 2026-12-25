@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { checkAuthStatus, SIGN_IN_PROMPT_MESSAGE } from "./auth";
+import { checkAuthStatus } from "./auth";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -41,11 +41,5 @@ describe("checkAuthStatus", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
     await expect(checkAuthStatus()).resolves.toBe("authenticated");
     expect(fetchSpy).toHaveBeenCalledWith("/", { credentials: "same-origin" });
-  });
-});
-
-describe("SIGN_IN_PROMPT_MESSAGE", () => {
-  test("is the quiet, sentence-case, actionable instruction this task specifies verbatim", () => {
-    expect(SIGN_IN_PROMPT_MESSAGE).toBe("Open the authorization link from the hub's startup log.");
   });
 });

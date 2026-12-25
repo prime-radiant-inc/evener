@@ -1,6 +1,6 @@
 import { formatMonthDay } from "../../../widgets/timestamp/formatAbsoluteTime";
 
-const DATE_WITH_YEAR = new Intl.DateTimeFormat("en-US", {
+export const DATE_WITH_YEAR = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
   month: "short",
   day: "numeric",

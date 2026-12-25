@@ -194,7 +194,7 @@ func (c *hubLaunchController) GetLayer(ctx context.Context, params appwire.Launc
 	case "global":
 		path = paths.Global
 	case "project":
-		layer, _, err := launchconfig.LoadProjectLayer(paths)
+		layer, err := launchconfig.LoadProjectLayer(paths)
 		if err != nil {
 			return appwire.LaunchConfigLayer{}, err
 		}

@@ -4,13 +4,13 @@ The wire contract for a client that pairs with an Evener Hub. Pairing starts in 
 
 ## Trust and transports
 
-An invitation carries a Hub locator and a random short-lived secret, never the Hub's credential or Tailscale credentials. A device receives it as sound, or as the same bytes in a QR code. The Hub's **Clients** settings offer **This hub** (the reusable sign-in link), **Install Evener** (the PWA), **Pair a phone** (a direct credential QR, no invitation) and **Pair using sound**. **Use another Hub address** opens manual QR invitation setup with an editable address; if discovery fails, **Enter Hub address** does the same. No browser camera or microphone is needed. In the iPhone app, **Settings → Current hub → Pair another client** issues the same invitation as a QR code, **Share invitation** text or **Play setup sound**.
+An invitation carries a Hub locator and a random short-lived secret, never the Hub's credential or Tailscale credentials. A device receives it as sound, or as the same bytes in a QR code. The Hub's **Clients** settings offer **This hub** (a sign-in link: reusable where the QR code is offered, single-use otherwise), **Install Evener** (the PWA), **Pair a phone** (a direct credential QR, no invitation) and **Pair using sound**. **Use another Hub address** opens manual QR invitation setup with an editable address; if discovery fails, **Enter Hub address** does the same. No browser camera or microphone is needed. In the iPhone app, **Settings → Current hub → Pair another client** issues the same invitation as a QR code, **Share invitation** text or **Play setup sound**.
 
 The client generates an ephemeral X25519 key, computes and displays the comparison code below, then claims the invitation at the advertised Hub. The operator picks the claim whose code matches the device (**Codes match · Approve device** on iPhone). **No credential is released before approval.** Approval selects one public key for the invitation; another device needs a new invitation. Someone who hears the sound can submit a competing claim but can't decrypt the chosen device's result.
 
 Closing setup cancels an untouched pending invitation. After approval is submitted, closing leaves the invitation retrievable until expiry, so a lost acknowledgement doesn't revoke an approval. The cancel method still revokes it.
 
-Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a Hub credential a device already has. For a lost phone or leaked credential, [rotate the shared token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). Every client then signs in again; there is no per-device revocation.
+Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a Hub credential a device already has. For a lost phone or leaked credential, [rotate the shared token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). Every client then signs in again. Browsers can be [signed out one at a time](evener-hub.md#cut-off-a-lost-browser); paired devices cannot.
 
 The envelope protects credential delivery, not later AppWire traffic. HTTP over Tailscale relies on the tailnet for transport encryption; direct HTTPS uses platform certificate validation. Don't infer trust from the sound: the operator compares the Hub shown on the device, and the code, before approving.
 
@@ -27,7 +27,7 @@ Authenticated AppWire methods, acting on the connected Hub only (not forwarded t
 
 `invitation` is 24 cryptographically random bytes as 48 lowercase hex characters. `expiresAt` is Unix milliseconds. Invitations expire ten minutes after creation, approved ones included. A Hub holds at most 16 live invitations and eight distinct keys per invitation. A restart discards pending invitations; saved client credentials stay valid.
 
-An explicit `origin` wins. An empty one uses the configured `public_url` or a discovered address. The advertised default is also the Hub's browser login origin; it doesn't change the listener or enable TLS. Browser login links contain the Hub credential: treat them as passwords. `evener hub login-url [--config PATH]` prints one.
+An explicit `origin` wins. An empty one uses the configured `public_url` or a discovered address. The advertised default is also the Hub's browser login origin; it doesn't change the listener or enable TLS. `evener hub login-url [--config PATH]` prints a link that signs in one browser. It is not a pairing link: native clients refuse it.
 
 Creating an invitation requires a Hub credential of 1–511 non-space printable ASCII bytes. An unsupported one is reported before anything is issued.
 

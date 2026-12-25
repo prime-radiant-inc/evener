@@ -11,14 +11,15 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/launchconfig"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // TestBuildSpawnArgsEmpty covers the path with minimal fields.
 func TestBuildSpawnArgsEmpty(t *testing.T) {
 	req := hubcore.SpawnRequest{}
 	args := buildSpawnArgs(req)
-	if len(args) == 0 || args[0] != "--addr" || args[1] != "127.0.0.1:0" {
-		t.Fatalf("expected first arg --addr 127.0.0.1:0, got %v", args)
+	if len(args) == 0 || args[0] != "--addr" || args[1] != rendezvous.UnixListenAddr {
+		t.Fatalf("expected first arg --addr %s, got %v", rendezvous.UnixListenAddr, args)
 	}
 }
 

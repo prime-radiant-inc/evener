@@ -30,6 +30,7 @@ The sandbox doesn't stop model requests. `EVENER_OFFLINE=1` stops catalog refres
 ## If something leaks
 
 - **An API key or sign-in:** revoke or rotate it with whoever issued it first, then replace it in Evener. Deleting your copy doesn't revoke it. Don't delete the whole state directory to fix a sign-in.
+- **A lost browser:** [sign it out](evener-hub.md#cut-off-a-lost-browser) from another one. If it was signed in with an older version of Evener or kept a phone pairing link, rotate the hub token instead.
 - **A hub token, or a lost paired phone:** [rotate the hub token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). You have to stop the hub and sign every trusted client in again. Canceling an invitation or editing the token file alone isn't enough.
 
 <a id="storage-and-backups"></a>
