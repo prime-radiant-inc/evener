@@ -1466,13 +1466,7 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 		t.Fatalf("delegate %s is not retained after its run", fixture.childID)
 	}
 	awaitActivityPublishFloor(t, root.delegateController, fixture.delegateID)
-	delegateSub.sess.mu.Lock()
-	activity := delegateSub.sess.cfg.spawn.parentJobActivity
-	delegateSub.sess.mu.Unlock()
-	if activity == nil {
-		t.Fatal("the running delegate carries no parent activity binding")
-	}
-	activity(fixture.delegateID, jobPhaseToolRunning)
+	delegateSub.sess.noteParentJobActivity(jobPhaseToolRunning)
 
 	// The ongoing report is the parent's activity evidence now: a parent
 	// whose delegate works is not inactive, whatever its own transcript last
@@ -1669,13 +1663,7 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 	// The running turn reports activity through the parent-activity closure
 	// the child carries. Whichever lease that closure is bound to, the report
 	// is the turn's own activity.
-	lane.sharedSub.sess.mu.Lock()
-	activity := lane.sharedSub.sess.cfg.spawn.parentJobActivity
-	lane.sharedSub.sess.mu.Unlock()
-	if activity == nil {
-		t.Fatal("the retained child carries no parent activity binding")
-	}
-	activity(lane.sharedDelegateID, jobPhaseToolRunning)
+	lane.sharedSub.sess.noteParentJobActivity(jobPhaseToolRunning)
 
 	// The report is the parent's activity evidence now.
 	info, err := os.Stat(parentTranscript)

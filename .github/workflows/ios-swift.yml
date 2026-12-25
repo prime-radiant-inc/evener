@@ -44,11 +44,13 @@ permissions:
   contents: read
 
 env:
-  # The verdict, as ci.yml's aggregates read it: each lane succeeded, or was
-  # skipped because the changes job named it.
+  # The verdict, in the words of ci.yml's aggregates: each lane succeeded, or
+  # was skipped because the changes job named it. The exception for merge groups
+  # is a lane of ci.yml's alone.
   REQUIRE_LANES: >-
     (.changes.outputs.skip // "") as $s
-    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
+    | ((if .changes.result == "success" and $s != "" then $s | fromjson else [] end)
+      + (if env.GITHUB_EVENT_NAME == "merge_group" then ["timing-budget"] else [] end)) as $skipped
     | del(.changes) | to_entries
     | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
 

@@ -265,6 +265,19 @@ func TestResolveNeitherAndWindowsRefuseAllSandboxed(t *testing.T) {
 	}
 }
 
+// TestResolveRefusesSandboxedModesOnAnOSWithoutBackend: an OS that has neither
+// bwrap nor Seatbelt has no way to enforce any sandboxed mode, so the resolver
+// refuses each of them. The host's home is absolute so the refusal comes from
+// the backend choice and not from the credential-denylist anchor.
+func TestResolveRefusesSandboxedModesOnAnOSWithoutBackend(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	host := HostFacts{OS: "freebsd", Home: testHome}
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
+	}
+}
+
 // TestResolveDarwinSeatbeltServesAllModes: darwin+sandbox-exec is full-contract
 // (Seatbelt is deny-capable), cache always session-private (no overlay on macOS).
 func TestResolveDarwinSeatbeltServesAllModes(t *testing.T) {

@@ -1,6 +1,11 @@
 package contextmgr
 
-import "testing"
+import (
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
 
 func TestParseCommunicateArgsMessagePrecedence(t *testing.T) {
 	t.Parallel()
@@ -23,6 +28,36 @@ func TestParseCommunicateArgsMessagePrecedence(t *testing.T) {
 			_, got := parseCommunicateArgs([]byte(tc.args))
 			if got != tc.want {
 				t.Fatalf("parseCommunicateArgs(%s) message = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// findToolCallArgs answers with the arguments of the tool call a result
+// belongs to, and with nothing when no assistant turn made that call.
+func TestFindToolCallArgs(t *testing.T) {
+	t.Parallel()
+	history := []schema.Turn{
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "shell", `{"command":"first"}`)},
+		{Kind: schema.TurnToolResults, Message: llm.ToolResultNamed("c1", "shell", "ok", false)},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2", "shell", `{"command":"second"}`)},
+	}
+	for _, tc := range []struct {
+		name    string
+		history []schema.Turn
+		id      string
+		want    string
+	}{
+		{"first call", history, "c1", `{"command":"first"}`},
+		{"second call", history, "c2", `{"command":"second"}`},
+		{"unknown id", history, "c3", ""},
+		{"empty history", nil, "c1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := findToolCallArgs(tc.history, tc.id)
+			if string(got) != tc.want || (tc.want == "") != (got == nil) {
+				t.Fatalf("findToolCallArgs(%q) = %q (nil=%v), want %q", tc.id, got, got == nil, tc.want)
 			}
 		})
 	}

@@ -111,6 +111,13 @@ func TestEveryLayerFieldSurvivesMerge(t *testing.T) {
 		"Schema":             "the file's schema version is not merged",
 		"SystemPromptAppend": "legacy spelling; merge folds it into the append mode and file",
 	}
+	// A prompt's file and text are recorded under the mode that selects them.
+	provenanceUnderMode := map[string]string{
+		"SystemPromptFile":       "system_prompt_mode",
+		"SystemPromptText":       "system_prompt_mode",
+		"SystemPromptAppendFile": "system_prompt_append_mode",
+		"SystemPromptAppendText": "system_prompt_append_mode",
+	}
 	for _, f := range layerFields() {
 		t.Run(f.Name, func(t *testing.T) {
 			if reason, excluded := exclusions[f.Name]; excluded {
@@ -122,6 +129,13 @@ func TestEveryLayerFieldSurvivesMerge(t *testing.T) {
 			got := reflect.ValueOf(resolved.Effective).FieldByName(f.Name).Interface()
 			if want := reflect.ValueOf(in).FieldByName(f.Name).Interface(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("Layer.%s merged to %#v, want %#v", f.Name, got, want)
+			}
+			key := layerFieldKey(f)
+			if modeKey, underMode := provenanceUnderMode[f.Name]; underMode {
+				key = modeKey
+			}
+			if got := resolved.Provenance[key]; got != LayerGlobal {
+				t.Fatalf("provenance of %q = %q, want %q", key, got, LayerGlobal)
 			}
 		})
 	}
