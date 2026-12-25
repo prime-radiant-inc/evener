@@ -1,0 +1,555 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
+)
+
+// watchSendOwedTo is a saved watch send of the root to the fixture's delegate.
+func watchSendOwedTo(fixture idleDelegateRestoreInputFixture, name string, order int64) jobstore.WatchSendState {
+	at := time.Unix(1_700_000_400+order, 0).UTC()
+	return jobstore.WatchSendState{
+		Key: jobstore.WatchSendKey{
+			VisibleSessionID:        fixture.meta.ID,
+			WatchID:                 "watch_" + name,
+			WatchTarget:             runtimeMessageAliasCaller,
+			ResolvedWatchedIdentity: runtimeMessageAliasCaller,
+			ResolvedSendTo:          fixture.delegateID,
+			WatchGeneration:         "wg_" + name,
+		},
+		DeliveryID:         "wd_" + name,
+		UpdateSeq:          1,
+		Frame:              "news " + name,
+		ReceiverSessionID:  delegateChildSession(fixture),
+		ReceiverDelegateID: fixture.delegateID,
+		StableReceiver:     true,
+		CreatedAt:          at,
+		UpdatedAt:          at,
+	}
+}
+
+func saveWatchSend(t *testing.T, journal string, state jobstore.WatchSendState) {
+	t.Helper()
+	appendDelegateShellEventsAt(t, journal, jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: state.CreatedAt, WatchSend: &state})
+}
+
+func rootCommandJournal(fixture idleDelegateRestoreInputFixture) string {
+	return filepath.Join(jobsDir(fixture.stateDir, fixture.meta.ID), "jobs.jsonl")
+}
+
+// oweWatchSend gives a running session one more watch send to deliver.
+func oweWatchSend(t *testing.T, source *Session, state jobstore.WatchSendState) *watchConfig {
+	t.Helper()
+	jm := source.jobManager
+	if err := jm.store.Append(jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: state.CreatedAt, WatchSend: &state}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &watchConfig{
+		watchID:      state.Key.WatchID,
+		pending:      map[jobstore.WatchSendKey]*jobstore.WatchSendState{state.Key: &state},
+		pendingOrder: []jobstore.WatchSendKey{state.Key},
+	}
+	jm.mu.Lock()
+	if jm.terminalFlush == nil {
+		jm.terminalFlush = make(map[*watchConfig]bool)
+	}
+	jm.terminalFlush[cfg] = true
+	jm.mu.Unlock()
+	return cfg
+}
+
+func requireOwedWatchSends(t *testing.T, source *Session, want ...string) {
+	t.Helper()
+	folded, err := source.jobManager.store.LoadWatchSends()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, state := range folded.Pending {
+		got = append(got, state.DeliveryID)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+
+		t.Fatalf("owed watch sends = %v, want %v", got, want)
+	}
+}
+
+func requireWatchSendReceived(t *testing.T, fixture idleDelegateRestoreInputFixture, state jobstore.WatchSendState, want int) {
+	t.Helper()
+	if got := countAttentionEntries(t, fixture.transcriptPath, stableWatchAttentionID(state)); got != want {
+		t.Fatalf("the receiver has %s %d times, want %d", state.DeliveryID, got, want)
+	}
+}
+
+func watchSendEventCount(t *testing.T, source *Session, kind jobstore.EventKind) int {
+	t.Helper()
+	stored, err := source.jobManager.store.LoadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range stored {
+		if event.Kind == kind {
+			count++
+		}
+	}
+	return count
+}
+
+// offersTools reports whether a request is one of the root's turns: only the
+// root is offered this tool, and nothing else asks this model with it.
+func offersTools(req llm.Request) bool {
+	return slices.ContainsFunc(req.Tools, func(def llm.ToolDefinition) bool { return def.Name == "task_list" })
+}
+
+// scriptToolTurns makes every turn of the root run a tool before it answers.
+func scriptToolTurns(adapter *fakeAdapter) {
+	var calls atomic.Int64
+	step := func(req llm.Request) llm.Response {
+		if offersTools(req) && req.Messages[len(req.Messages)-1].Role != llm.RoleTool {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: fmt.Sprintf("call_%d", calls.Add(1)), Name: "task_list", Arguments: json.RawMessage(`{}`), Type: "function"})
+		}
+		return agenttest.CommunicateResponse(true, "done")
+	}
+	adapter.setSteps(slices.Repeat([]func(llm.Request) llm.Response{step}, 40))
+}
+
+func rootTurnRequests(adapter *fakeAdapter) int {
+	count := 0
+	for _, req := range adapter.Requests() {
+		if offersTools(req) {
+			count++
+		}
+	}
+	return count
+}
+
+// requireNewsTurnSettles wakes the root with one piece of news and lets it take
+// every turn it asks for. News whose turn fails is brought to the model again,
+// so a send that fails its source's turns has the model asked without end.
+func requireNewsTurnSettles(t *testing.T, root *Session, clk *agenttest.FakeClock, name string) {
+	t.Helper()
+	attentionID := "delegate:dlg_" + name + "/delivery/1"
+	armOneRootAttention(t, root, "dlg_"+name, attentionID)
+	for range 3 {
+		if _, err := root.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+			t.Errorf("a turn failed: %v", err)
+		}
+		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Drain()
+	}
+	if slices.Contains(rootPendingAttention(root), attentionID) {
+		t.Error("the news is still unread after three turns")
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
+func TestWatchSendWaitsForAReceiverThatIsAway(t *testing.T) {
+	cold := newColdDelegateFixture(t, "")
+	fixture := returnableDelegateFixture(t, cold)
+	oweDelegateShellReport(t, fixture)
+	state := watchSendOwedTo(fixture, "away", 0)
+	saveWatchSend(t, rootCommandJournal(fixture), state)
+	heal := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+	scriptToolTurns(cold.adapter)
+
+	clk := agenttest.NewFakeClock()
+	root := restoreWithDelegateStorage(t, fixture, clk)
+	defer root.Close()
+	assertDelegateSetAside(t, root, fixture)
+	requireNewsTurnSettles(t, root, clk, "first")
+	requireNewsTurnSettles(t, root, clk, "second")
+	if got := rootTurnRequests(cold.adapter); got != 4 {
+		t.Errorf("model requests = %d, want the 4 of two turns", got)
+	}
+	requireOwedWatchSends(t, root, state.DeliveryID)
+	if root.jobManager.hasPendingWatchSends() {
+		t.Error("a send that nobody can take asks for more drains")
+	}
+	c := root.delegateController
+	c.mu.Lock()
+	receipts := len(c.watchDeliveries)
+	c.mu.Unlock()
+	if receipts != 0 {
+		t.Errorf("a waiting send holds %d receipts, which keep a stop and the process from ending", receipts)
+	}
+
+	heal()
+	retryDelegateStorage(clk)
+	if !root.jobManager.hasPendingWatchSends() {
+		requireWatchSendReceived(t, fixture, state, 1)
+	}
+	if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireOwedWatchSends(t, root)
+	requireWatchSendReceived(t, fixture, state, 1)
+}
+
+func TestWatchSendWakesItsSourceWhenItsReceiverReturns(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	oweDelegateShellReport(t, fixture)
+	saveWatchSend(t, rootCommandJournal(fixture), watchSendOwedTo(fixture, "away", 0))
+	heal := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+	clk := agenttest.NewFakeClock()
+	root := restoreWithDelegateStorage(t, fixture, clk)
+	defer root.Close()
+	var owedAtWake bool
+	root.jobManager.wake = func() { owedAtWake = owedAtWake || root.jobManager.hasPendingWatchSends() }
+	heal()
+	retryDelegateStorage(clk)
+	if !owedAtWake {
+		t.Fatal("the source was not woken for the send its returned receiver can take")
+	}
+}
+
+func TestWatchSendToAClosedReceiverEndsOnce(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("damaged=%t", damaged), func(t *testing.T) {
+			cold := newColdDelegateFixture(t, "")
+			fixture := returnableDelegateFixture(t, cold)
+			appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+			other := addDelegateBelow(t, &fixture, "dlg_other", "")
+			appendToDelegateJournal(t, &fixture, delegatestore.Event{
+				Kind:               delegatestore.EventDelegateResumabilityClosed,
+				DelegateID:         fixture.delegateID,
+				ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test"},
+			})
+			scriptToolTurns(cold.adapter)
+			if damaged {
+				replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+			}
+			clk := agenttest.NewFakeClock()
+			root := restoreWithDelegateStorage(t, fixture, clk)
+			defer root.Close()
+			closed, open := watchSendOwedTo(fixture, "closed", 0), watchSendOwedTo(other, "open", 1)
+			oweWatchSend(t, root, closed)
+			oweWatchSend(t, root, open)
+
+			requireNewsTurnSettles(t, root, clk, "first")
+			requireOwedWatchSends(t, root)
+			if !damaged {
+				requireWatchSendReceived(t, fixture, closed, 0)
+			}
+			requireWatchSendReceived(t, other, open, 1)
+			if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+				t.Fatal(err)
+			}
+			if got := watchSendEventCount(t, root, jobstore.EventWatchSendDropped); got != 1 {
+				t.Fatalf("records that end the send = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestWatchSendWaitsForAStopWithoutFailingTurns(t *testing.T) {
+	cold := newColdDelegateFixture(t, "")
+	fixture := returnableDelegateFixture(t, cold)
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+	other := addDelegateBelow(t, &fixture, "dlg_other", "")
+	scriptToolTurns(cold.adapter)
+	clk := agenttest.NewFakeClock()
+	root := restoreWithDelegateStorage(t, fixture, clk)
+	defer root.Close()
+	c := root.delegateController
+	stopped, open := watchSendOwedTo(fixture, "stopped", 0), watchSendOwedTo(other, "open", 1)
+	oweWatchSend(t, root, stopped)
+	oweWatchSend(t, root, open)
+	if _, _, _, err := c.StopSubtree(rootDelegateActor(root.ID()), fixture.delegateID); err != nil {
+		t.Fatal(err)
+	}
+
+	requireNewsTurnSettles(t, root, clk, "first")
+	requireOwedWatchSends(t, root, stopped.DeliveryID)
+	requireWatchSendReceived(t, other, open, 1)
+
+	woken := false
+	root.jobManager.wake = func() { woken = true }
+	c.mu.Lock()
+	stop := c.stop
+	c.mu.Unlock()
+	if err := c.drainStop(tripwireCtx(t), stop, root); err != nil {
+		t.Fatal(err)
+	}
+	if !woken {
+		t.Fatal("the end of the stop did not wake the source of the send it held")
+	}
+	if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireOwedWatchSends(t, root)
+}
+
+func TestWatchSettlementRetryThatWaitsBlocksNoOther(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closed=%t", closed), func(t *testing.T) {
+			fixture := newReturnableDelegateFixture(t)
+			appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+			other := addDelegateBelow(t, &fixture, "dlg_other", "")
+			if closed {
+				appendToDelegateJournal(t, &fixture, delegatestore.Event{
+					Kind:               delegatestore.EventDelegateResumabilityClosed,
+					DelegateID:         fixture.delegateID,
+					ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test"},
+				})
+			} else {
+				replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+			}
+			root := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+			defer root.Close()
+			refused, taken, open := watchSendOwedTo(fixture, "refused", 0), watchSendOwedTo(other, "taken", 1), watchSendOwedTo(other, "open", 2)
+			for _, state := range []jobstore.WatchSendState{refused, taken} {
+				cfg := oweWatchSend(t, root, state)
+				root.jobManager.rememberStableWatchSettlementRetry(cfg, state)
+			}
+			oweWatchSend(t, root, open)
+			if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+				t.Fatal(err)
+			}
+			requireWatchSendReceived(t, other, open, 1)
+			if closed {
+				requireOwedWatchSends(t, root)
+			} else {
+				requireOwedWatchSends(t, root, refused.DeliveryID)
+			}
+			if root.jobManager.hasPendingStableWatchSettlementRetry() {
+				t.Error("a settlement that must wait asks for more retries")
+			}
+		})
+	}
+}
+
+// watchSendOwedBySource is a saved send of the fixture's source, made by run.
+func watchSendOwedBySource(fixture *stableWatchRuntimeFixture, receiverID, name string, run uint64) jobstore.WatchSendState {
+	c := fixture.controller
+	c.mu.Lock()
+	receiver := c.durable[receiverID].Descriptor.ChildSessionID
+	c.mu.Unlock()
+	at := time.Unix(200, 0).UTC()
+	return jobstore.WatchSendState{
+		Key: jobstore.WatchSendKey{
+			VisibleSessionID:        fixture.source.ID(),
+			WatchID:                 "watch_" + name,
+			WatchTarget:             runtimeMessageAliasCaller,
+			ResolvedWatchedIdentity: runtimeMessageAliasCaller,
+			ResolvedSendTo:          receiverID,
+			WatchGeneration:         "wg_" + name,
+		},
+		DeliveryID:               "wd_" + name,
+		UpdateSeq:                1,
+		Frame:                    "news " + name,
+		ReceiverSessionID:        receiver,
+		ReceiverDelegateID:       receiverID,
+		SourceDelegateID:         "dlg_source",
+		SourceDelegateGeneration: run,
+		StableReceiver:           true,
+		CreatedAt:                at,
+		UpdatedAt:                at,
+	}
+}
+
+func appendControllerEvents(t *testing.T, c *delegateTreeController, events ...delegatestore.Event) []delegatestore.Event {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	appended, err := c.appendLocked(events...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return appended
+}
+
+func drainSourceWatchSends(t *testing.T, fixture *stableWatchRuntimeFixture) {
+	t.Helper()
+	if _, err := fixture.root.drainJobManagerWatchSends(tripwireCtx(t), fixture.sourceJM, fixture.source.ID()); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+}
+
+// A send that waits for a receiver whose files cannot be read holds nothing a
+// stop of its source would have to wait for, whichever run made it.
+func TestWatchSendForAReceiverThatIsAwayLetsItsSourceBeStopped(t *testing.T) {
+	fixture := newStableWatchRuntimeBase(t, nil)
+	c := fixture.controller
+	seedDelegateControllerIdle(t, c, "dlg_receiver", "")
+	state := watchSendOwedBySource(fixture, "dlg_receiver", "owed", 1)
+	state.EndNotice = true
+	oweWatchSend(t, fixture.source, state)
+	receipt, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_receiver", state.DeliveryID, state.UpdateSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.sourceJM.rememberStableWatchReceipt(receipt)
+	finishDelegateControllerRun(t, c, "dlg_source", 1)
+	startDelegateControllerRun(t, c, "dlg_source", 2)
+	c.noteStorageUnavailable("dlg_receiver", os.ErrPermission)
+
+	drainSourceWatchSends(t, fixture)
+	requireOwedWatchSends(t, fixture.source, state.DeliveryID)
+	if _, _, _, err := c.StopSubtree(rootDelegateActor(fixture.root.ID()), "dlg_source"); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	held, stop := len(c.watchDeliveries)+len(c.stop.watchDeliveries), c.stop
+	c.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("the waiting send holds %d receipts, so the stop cannot complete", held)
+	}
+	finished, _ := stoppedGenerationFinishEvent(delegateLease{delegateID: "dlg_source", generation: 2}, nil, time.Unix(300, 0).UTC())
+	appendControllerEvents(t, c, finished)
+	ctx, cancel := context.WithTimeout(tripwireCtx(t), 5*time.Second)
+	defer cancel()
+	if err := c.drainStop(ctx, stop, fixture.root); err != nil {
+		t.Fatalf("the stop of the source did not complete: %v", err)
+	}
+}
+
+// News that reaches a delegate after a stop of it completed waits, with what
+// the stop held, for the next run that somebody starts.
+func TestWatchSendDoesNotWakeAStoppedReceiver(t *testing.T) {
+	for _, run := range []uint64{1, 2} {
+		t.Run(fmt.Sprintf("news of run %d", run), func(t *testing.T) {
+			fixture := newStableWatchRuntimeBase(t, nil)
+			c := fixture.controller
+			const receiverID = "dlg_receiver"
+			seedDelegateControllerIdle(t, c, receiverID, "")
+			state := watchSendOwedBySource(fixture, receiverID, "late", run)
+			writer, err := transcript.NewWriter(transcriptPath(c.stateDir, state.ReceiverSessionID), transcript.Header{SessionID: state.ReceiverSessionID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			appendControllerEvents(t, c, finishedRunEvents(receiverID, "done")...)
+			request := appendControllerEvents(t, c, stopRequestedEvent(receiverID))[0]
+			appendControllerEvents(t, c,
+				delegatestore.Event{Kind: delegatestore.EventDelegateSubtreeStopCompleted, TS: request.TS, DelegateID: receiverID, SubtreeStopCompleted: &delegatestore.SubtreeStopCompleted{RequestSeq: request.Seq}},
+				attentionQueuedEvent(receiverID, "watch:held", true),
+				attentionHeldEvent(receiverID, "watch:held", 1),
+			)
+			finishDelegateControllerRun(t, c, "dlg_source", 1)
+			startDelegateControllerRun(t, c, "dlg_source", 2)
+
+			oweWatchSend(t, fixture.source, state)
+			drainSourceWatchSends(t, fixture)
+			requireOwedWatchSends(t, fixture.source)
+			if got := countAttentionEntries(t, transcriptPath(c.stateDir, state.ReceiverSessionID), stableWatchAttentionID(state)); got != 1 {
+				t.Fatalf("the stopped receiver has the news %d times, want once", got)
+			}
+			if id, attentionID, ok := c.selectDelegateAttentionWake(); ok {
+				t.Fatalf("the drive wakes %s for %s", id, attentionID)
+			}
+			if ids := c.unheldDelegateAttentionIDs(receiverID); len(ids) != 0 {
+				t.Fatalf("news that can start a run of the stopped receiver = %v", ids)
+			}
+
+			startDelegateControllerRun(t, c, receiverID, 2)
+			ids := c.unheldDelegateAttentionIDs(receiverID)
+			slices.Sort(ids)
+			if want := []string{"watch:held", stableWatchAttentionID(state)}; !slices.Equal(ids, want) {
+				t.Fatalf("news the next run reads = %v, want %v", ids, want)
+			}
+		})
+	}
+}
+
+// Sends made at one moment still go out in one fixed order.
+func TestWatchSendsOfOneMomentKeepOneOrder(t *testing.T) {
+	fixture := newStableWatchRuntimeBase(t, nil)
+	seedDelegateControllerIdle(t, fixture.controller, "dlg_receiver", "")
+	for i := range 12 {
+		oweWatchSend(t, fixture.source, watchSendOwedBySource(fixture, "dlg_receiver", fmt.Sprintf("%02d", i), 1))
+	}
+	sends := fixture.sourceJM.pendingWatchSendDeliveries(nil)
+	if !slices.IsSortedFunc(sends, func(a, b pendingWatchSendDelivery) int { return compareWatchSendState(&a.state, &b.state) }) {
+		t.Fatal("sends of one moment have no fixed order")
+	}
+}
+
+// News a delegate has for one that is closed for good reaches the root instead,
+// the way attention of a delegate that never comes back does.
+func TestWatchSendOfADelegateToAClosedReceiverReachesTheRoot(t *testing.T) {
+	fixture := newStableWatchRuntimeBase(t, nil)
+	c := fixture.controller
+	seedDelegateControllerIdle(t, c, "dlg_closed", "")
+	appendControllerEvents(t, c, delegatestore.Event{
+		Kind:               delegatestore.EventDelegateResumabilityClosed,
+		DelegateID:         "dlg_closed",
+		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test"},
+	})
+	state := watchSendOwedBySource(fixture, "dlg_closed", "closed", 1)
+	oweWatchSend(t, fixture.source, state)
+	for range 2 {
+		drainSourceWatchSends(t, fixture)
+	}
+	requireOwedWatchSends(t, fixture.source)
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(state)); got != 1 {
+		t.Fatalf("the root has the news %d times, want once", got)
+	}
+	if got := watchSendEventCount(t, fixture.source, jobstore.EventWatchSendDelivered); got != 1 {
+		t.Fatalf("records that end the send = %d, want 1", got)
+	}
+}
+
+// A root that its user stopped takes the news of its delegates without a turn:
+// the next turn somebody starts reads it.
+func TestWatchSendDoesNotWakeAStoppedRoot(t *testing.T) {
+	cold := newColdDelegateFixture(t, "")
+	fixture := returnableDelegateFixture(t, cold)
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+	scriptToolTurns(cold.adapter)
+	clk := agenttest.NewFakeClock()
+	root := restoreWithDelegateStorage(t, fixture, clk)
+	defer root.Close()
+	queueOneMutation(t, root, "queue-behind-stop", "wait")
+	if _, err := root.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	source, _, err := root.restoreColdDelegateAttentionRuntime(fixture.delegateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := watchSendOwedTo(fixture, "root", 0)
+	state.Key.ResolvedSendTo = "stable_watch_receiver"
+	state.Key.VisibleSessionID = source.ID()
+	state.ReceiverSessionID, state.ReceiverDelegateID = root.ID(), ""
+	state.SourceDelegateID = fixture.delegateID
+	oweWatchSend(t, source, state)
+	before := rootTurnRequests(cold.adapter)
+	if _, err := root.drainJobManagerWatchSends(tripwireCtx(t), source.jobManager, source.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+		t.Fatal(err)
+	}
+	if got := rootTurnRequests(cold.adapter) - before; got != 0 {
+		t.Fatalf("the stopped root asked its model %d times", got)
+	}
+	if got := rootPendingAttention(root); !slices.Contains(got, stableWatchAttentionID(state)) {
+		t.Fatalf("news the root has to read = %v", got)
+	}
+	if _, err := root.ProcessInput(tripwireCtx(t), "go on", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rootPendingAttention(root); len(got) != 0 {
+		t.Fatalf("news still unread after the user's turn = %v", got)
+	}
+}

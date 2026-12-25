@@ -541,6 +541,7 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 			delivery.endNotice = true
 			delivery = manager.snapshotWatchSendFrame(delivery)
 			state := manager.watchSendState(delivery, resolved)
+			state.CreatedAt, state.UpdatedAt = now, now
 			events = append(events, jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: now, WatchSend: &state})
 		}
 		events = append(events, watchClearEventsForRecords(watches, now, "auto_removed_terminal", func(candidate *jobstore.WatchRecord) bool {

@@ -200,6 +200,29 @@ func (c *delegateTreeController) CompleteWatchDelivery(receipt *delegateWatchRec
 	return nil
 }
 
+// errWatchReceiverGone refuses a watch send whose receiver never takes news
+// again. Every other refusal ends with a change of the receiver's state.
+var errWatchReceiverGone = fmt.Errorf("%w", errDelegateDeliveryReceiverUnavailable)
+
+// watchSendMustWait reports whether err refuses a watch send only for now: a
+// stop or a close is under way, or the receiver cannot take news yet. Nothing
+// failed, and the send stays owed.
+func watchSendMustWait(err error) bool {
+	return errors.Is(err, errDelegateTargetBusy) || errors.Is(err, errDelegateDeliveryReceiverUnavailable)
+}
+
+// watchSendTaker is who takes state now: its receiver or, once that one is
+// closed for good, the root, which takes over what a closed delegate is owed.
+// Only a send of the root itself then has nobody left to take it.
+func (c *delegateTreeController) watchSendTaker(state jobstore.WatchSendState) (receiver delegateDeliveryReceiver, delegateID string, err error) {
+	receiver, err = c.stableWatchReceiver(state.ReceiverSessionID, state.ReceiverDelegateID)
+	if !errors.Is(err, errWatchReceiverGone) || state.SourceDelegateID == "" {
+		return receiver, state.ReceiverDelegateID, err
+	}
+	receiver, err = c.stableWatchReceiver(c.rootSessionID, "")
+	return receiver, "", err
+}
+
 func (c *delegateTreeController) stableWatchReceiver(receiverSessionID, receiverDelegateID string) (delegateDeliveryReceiver, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -211,10 +234,13 @@ func (c *delegateTreeController) stableWatchReceiver(receiverSessionID, receiver
 	}
 	aggregate := c.durable[receiverDelegateID]
 	if aggregate == nil || aggregate.Descriptor.ChildSessionID != receiverSessionID {
-		return nil, errDelegateDeliveryReceiverUnavailable
+		return nil, errWatchReceiverGone
 	}
 	receiver := c.deliveryReceiverLocked(receiverDelegateID)
 	if receiver == nil {
+		if aggregate.Phase == delegatestore.PhaseClosed {
+			return nil, errWatchReceiverGone
+		}
 		return nil, errDelegateDeliveryReceiverUnavailable
 	}
 	return receiver, nil
@@ -242,6 +268,16 @@ func (c *delegateTreeController) watchSourceSessions() []*Session {
 		}
 	}
 	return sessions
+}
+
+// wakeOwedWatchSources wakes every live session that owes a watch send, whose
+// loop then delivers it. What held a send back calls it once it no longer does.
+func (c *delegateTreeController) wakeOwedWatchSources() {
+	for _, source := range c.watchSourceSessions() {
+		if source.jobManager != nil && source.jobManager.hasPendingWatchSends() {
+			source.jobManager.kick()
+		}
+	}
 }
 
 // validateWatchReceiptLocked admits a new send. Only the source's current run
