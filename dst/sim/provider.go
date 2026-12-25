@@ -48,6 +48,7 @@ type Provider struct {
 // Call is one request the provider served.
 type Call struct {
 	At      int64         `json:"at"`
+	Begun   int64         `json:"begun"` // when the first of it arrived; a slow network brings the rest later
 	Session string        `json:"session"`
 	Marker  string        `json:"marker"`
 	Round   int           `json:"round"`
@@ -183,6 +184,7 @@ func parseScript(s string) []directive {
 }
 
 func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
+	begun := p.w.Now().Microseconds()
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		return
@@ -213,7 +215,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		p.away++
 		defer func() { p.away-- }()
 	}
-	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id"), Model: body.Model, Effort: body.Effort}
+	c := &Call{At: p.w.Now().Microseconds(), Begun: begun, Session: r.Header.Get("session_id"), Model: body.Model, Effort: body.Effort}
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {

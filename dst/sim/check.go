@@ -996,10 +996,14 @@ func (r *Runner) repeated(message, what string) {
 }
 
 // checkMemory reports a conversation in which the model was no longer shown
-// the last message a person had written, after it had seen it once.
+// the last message a person had written, after it had seen it once. The order
+// is that in which the requests began to arrive: one that a Stop gave up may
+// come to its end after a later one.
 func (r *Runner) checkMemory() {
 	seen := map[string][]string{} // by conversation: what the request before held
-	for _, c := range r.W.Provider.Calls {
+	calls := slices.Clone(r.W.Provider.Calls)
+	slices.SortStableFunc(calls, func(a, b *Call) int { return cmp.Compare(a.Begun, b.Begun) })
+	for _, c := range calls {
 		if c.Side || len(c.Users) == 0 {
 			continue
 		}
