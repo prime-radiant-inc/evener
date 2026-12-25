@@ -559,10 +559,15 @@ for it directly, and nothing queues behind it.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.
+- When the answer to a Clear is lost behind the send, the hub offers that Clear
+  once more itself. If that fails too, it reports the outcome as unknown, to be
+  retried automatically, whatever stopped the second offer. The browser and the
+  iPhone keep the Clear in line and offer it again. Android shows it as not
+  confirmed, and the person looks at the session.
 - A Clear whose session the hub cannot read is refused too, because the person
-  may have gone on by the time a retry would empty the session.
-- A refusal says nothing about an earlier attempt of the same Clear that may
-  have reached a daemon. Such a Clear stays delivery-uncertain.
+  may have gone on by the time a retry would empty the session. A daemon on its
+  way out refuses the read only until the next offer resumes the session, so
+  that Clear is to be retried automatically.
 
 ## When the hub checks a request before it sends it
 

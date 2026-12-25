@@ -37,7 +37,21 @@ func compactThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources
 //
 // A Clear that the hub cannot check is refused rather than offered again: the
 // person may have gone on by the time it would empty the session.
+//
+// A Clear whose answer was lost is offered once more here, because not every
+// client offers one again. If that fails too, the first answer stands: the
+// second failure says nothing about the first attempt.
 func clearThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
+	resp, err := offerThreadClear(ctx, cfg, sources, params)
+	if data, _ := typedWireErrorData(err); data.MutationOutcome == appwire.MutationOutcomeUnknown && data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		if again, againErr := offerThreadClear(ctx, cfg, sources, params); againErr == nil {
+			return again, nil
+		}
+	}
+	return resp, err
+}
+
+func offerThreadClear(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
 	return withSessionResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, nil, func() (appwire.ThreadClearResponse, error) {
 		source, err := sourceForThread(sources, params.Ref, "")
 		if err != nil {
@@ -50,7 +64,7 @@ func clearThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *
 		instance := cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.ID)
 		if instance == "" || instance == strings.TrimSpace(params.ExpectedInstanceID) {
 			if err := threadActionRefusal(resp.Thread, "clear", params.ClientMutationID); err != nil {
-				return appwire.ThreadClearResponse{}, unsentError{error: err, cause: threadActionRefusal(resp.Thread, "clear", "")}
+				return appwire.ThreadClearResponse{}, err
 			}
 		}
 		return source.ClearThread(ctx, params)
