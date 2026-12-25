@@ -760,6 +760,13 @@ A session screen whose saved messages could not be opened or read tries again th
 same way. What the person asked for is not repeated by itself: a refused send
 keeps its draft, and a refused Discard keeps its message, until they press again.
 
+A Stop, a message or a Discard that the phone's storage refuses is reported in the
+app's words, never the database driver's (`mutationFailure`). The report stays
+while storage refuses. After the same pauses the app checks whether storage accepts
+a write, with a row it adds and removes in one transaction
+(`usePhoneStorageNotice.ts`), and takes the report away when it does. The request
+is not made again; its control can be pressed again at any time.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`
@@ -856,7 +863,8 @@ draft or its recovery ownership.
 The browser retries failed empty-source cleanup on its existing serialized
 queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
 when the source is disposed, replaced, edited, or cleanup succeeds. Native cleanup
-uses the screen's explicit Retry after storage failure. Both clients keep command
+runs again by itself after the drafts' pauses when the phone's storage refused it,
+and at once with the screen's Retry. Both clients keep command
 execution separate from cleanup, but neither can promise exactly-once external
 RPC effects if the process or storage is lost before any successful local
 completion evidence can persist.
