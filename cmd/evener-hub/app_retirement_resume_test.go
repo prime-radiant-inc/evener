@@ -93,6 +93,9 @@ type retirementResumeOptions struct {
 	// its SessionID, so forceStopAliases yields a multi-alias ownership group —
 	// the grouped shape a force stop persists and confirms across.
 	threadAlias string
+	// stateDir is where the saved session lives; defaults to a directory the
+	// past index does not take for a project.
+	stateDir string
 }
 
 type retirementStartResult struct {
@@ -109,6 +112,9 @@ func newRetirementResumeFixture(t *testing.T, opts retirementResumeOptions) *ret
 		waitEntered: make(chan struct{}),
 		exit:        make(chan struct{}),
 		turnEnded:   make(chan struct{}, 8),
+	}
+	if opts.stateDir != "" {
+		f.stateDir = opts.stateDir
 	}
 
 	// Seed a saved session the replacement daemon will restore.
