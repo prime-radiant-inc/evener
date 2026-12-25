@@ -6,13 +6,13 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import * as pageReload from "../../shell/pageReload";
 import { connectionStore } from "../../stores/connection";
 import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { replaceEditorText } from "../session/testing/editor";
+import { insertEditorTextAt, replaceEditorText } from "../session/testing/editor";
 import { SignInsCard } from "../settings/sections/signIns";
 import { readAttachmentBytes, savedDrafts } from "./spawnDraftStorage";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, spawnDraftsStore, updateSpawnPrompt } from "./spawnDrafts";
@@ -486,6 +486,118 @@ test("a form another tab started is started under that tab's key and is not save
   await waitFor(() => expect(starts(second)).toHaveLength(1));
   expect(starts(second)[0]?.clientMutationId).toBe(starts(first)[0]?.clientMutationId);
   await waitFor(() => expect(savedDrafts()).toEqual([]));
+});
+
+/** A second tab with its own memory, showing the form storage holds now. It
+ * hears of this page's writes and removals when `hear` delivers them. */
+async function openBesideThisPage() {
+  const { setItem, removeItem } = localStorage;
+  const listeners: ((event: StorageEvent) => void)[] = [];
+  const listen = vi.spyOn(window, "addEventListener").mockImplementation((type, listener) => {
+    if (type === "storage" && typeof listener === "function") listeners.push(listener as (event: StorageEvent) => void);
+  });
+  // The query makes it a module instance of its own.
+  const secondTab = `./spawnDrafts?tab=${crypto.randomUUID()}`;
+  const form: typeof import("./spawnDrafts") = await import(secondTab);
+  listen.mockRestore();
+  expect(listeners).toHaveLength(1);
+  const shown = form.selectSpawnDirectory(CWD);
+  await waitFor(() => expect(shown.attachments.getState().items.map((item) => item.pending)).toEqual([false]));
+
+  let unheard: StorageEvent[] = [];
+  let hearing = false;
+  const note = (key: string, newValue: string | null) => {
+    if (!hearing) unheard.push(new StorageEvent("storage", { key, oldValue: localStorage.getItem(key), newValue }));
+  };
+  const writes = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    note(key, value);
+    setItem.call(localStorage, key, value);
+  });
+  const removals = vi.spyOn(localStorage, "removeItem").mockImplementation((key) => {
+    note(key, null);
+    removeItem.call(localStorage, key);
+  });
+  onTestFinished(() => {
+    writes.mockRestore();
+    removals.mockRestore();
+  });
+  return {
+    shown,
+    hear() {
+      const events = unheard;
+      unheard = [];
+      hearing = true;
+      for (const event of events) for (const listener of listeners) listener(event);
+      hearing = false;
+    },
+  };
+}
+
+test.each([
+  { name: "as it was sent", hubTakesIds: true, changeModel: false },
+  { name: "with another model chosen meanwhile", hubTakesIds: true, changeModel: true },
+  { name: "on a hub that takes no start id", hubTakesIds: false, changeModel: false },
+])("a started form with a picture is not saved again by another tab: $name", async ({ hubTakesIds, changeModel }) => {
+  const answer = deferred<ThreadStartResponse>();
+  const answering = (fake: FakeClient) => fake.on("thread/start", () => answer.promise);
+  const client = hubTakesIds ? capableClient(answering) : readyClient(answering);
+  await openForm(client);
+  type("one session");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  const other = await openBesideThisPage();
+  expect(other.shown.fields.getState().prompt).toBe(draft().fields.getState().prompt);
+
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  other.hear();
+  if (changeModel) act(() => draft().fields.setState({ model: "openai/gpt-5" }));
+  other.hear();
+  await act(async () => answer.resolve(startResponse("local:one")));
+  await waitFor(() => expect(draft().fields.getState().busy).toBe(false));
+  other.hear();
+  expect(savedDrafts()).toEqual([]);
+
+  await openInNewTab(client, `/new?dir=${CWD}`);
+  expect(draft().fields.getState().prompt).toBe("");
+  expect(draft().attachments.getState().items).toEqual([]);
+});
+
+test("text and a picture added while Start is out are all that stays saved", async () => {
+  const answer = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) => fake.on("thread/start", () => answer.promise));
+  await openForm(client);
+  type("sent words");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  const other = await openBesideThisPage();
+  const [sent] = savedDrafts()[0]?.attachments ?? [];
+
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  other.hear();
+  act(() => insertEditorTextAt(promptField(), 0, "typed since "));
+  act(() => pastePngInto(promptField()));
+  await waitFor(() =>
+    expect(
+      draft()
+        .attachments.getState()
+        .items.map((item) => item.pending),
+    ).toEqual([false, false]),
+  );
+  const added = draft().attachments.getState().items[1]?.stagedId;
+  other.hear();
+  await act(async () => answer.resolve(startResponse("local:one")));
+  await waitFor(() => expect(draft().fields.getState().busy).toBe(false));
+  other.hear();
+
+  expect(savedDrafts()).toHaveLength(1);
+  const [kept] = savedDrafts();
+  expect(kept?.fields.prompt).toContain("typed since ");
+  expect(kept?.pendingStart).toBeNull();
+  expect(kept?.attachments.map((item) => item.stagedId)).toEqual([added]);
+  expect(added).not.toBe(sent?.stagedId);
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
 });
 
 test("signing this browser out keeps the form for the next sign-in", async () => {
