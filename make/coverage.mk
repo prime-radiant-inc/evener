@@ -12,16 +12,15 @@
 e2e-cover:
 	@scripts/coverage/e2e-cover.sh --merge-unit
 
-# coverage-floor is the repo's one coverage ratchet: per module, the union of
+# coverage-floor is the repo's one coverage report: per module, the union of
 # the test track and the deterministic fuzz-replay track, plus the frontend's
 # vitest line coverage, against scripts/coverage/coverage-floors.txt. Bare
 # invocation reports; CHECK=1 fails on a drop; BLESS=1 raises floors. Heavy +
 # local. The counting arithmetic is pinned by internal/devtool/covstmt's tests
-# plus the `evener dev covstmt` contract test in cmd/evener-dev; the script's
-# own orchestration (driving go test per module, per track) has no honest
-# automated test, because the only way to exercise it was the fake-toolchain
-# approach testing.md bans.
-## The repo's one coverage ratchet: per module, the union of the test track
+# plus the `evener-dev dev covstmt` contract test in cmd/evener-dev; the script's
+# rule for when a row may print a percentage is pinned by the root package's
+# coverage_floor_script_test.go, which runs the real script on small modules.
+## The repo's one coverage report: per module, the union of the test track
 ## and the deterministic fuzz-replay track, plus the frontend's vitest line
 ## coverage.
 ## proves: Per-module statement coverage reached by any deterministic test
@@ -32,9 +31,9 @@ e2e-cover:
 ##   invocation reports; CHECK=1 to gate; BLESS=1 to raise floors.
 ## requires: Deterministic; no provider calls. The fuzz half replays
 ##   committed seed corpora only (go test without -fuzz), never a search.
-## fails-when: Under CHECK=1, any row falls below its floor beyond the
-##   tolerance band; a floored row that cannot be measured fails loudly
-##   rather than skipping.
+## fails-when: A row's tests failed, timed out or wrote no coverage: that
+##   row prints no percentage. Under CHECK=1, also when a row falls below its
+##   floor beyond the tolerance band.
 coverage-floor:
 	@scripts/coverage/coverage-floor.sh $(if $(CHECK),--check) $(if $(BLESS),--bless) $(COV_ARGS)
 

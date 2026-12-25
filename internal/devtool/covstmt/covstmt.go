@@ -1,6 +1,6 @@
 // Package covstmt counts statements in a Go coverage profile. It is the one
 // definition of that count in the repo: coverage-floor.sh and the other shell
-// coverage runners invoke it through the `evener dev covstmt` subcommand, so
+// coverage runners invoke it through the `evener-dev dev covstmt` subcommand, so
 // the numbers the scripts report and the numbers these tests pin can never
 // drift apart. (It replaced the deleted Python stmt_counts helper, whose
 // semantics — including the last-wins NumStmt tie-break — it preserves.)
@@ -41,7 +41,7 @@ var blockLine = regexp.MustCompile(`^(.+?):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)
 // Block is one coverage block after position dedup: the file and position span
 // it covers, its statement count, and whether ANY occurrence of its position was
 // hit. It is the per-block view of the same parse StmtCounts folds into two
-// totals; the gaps report (coverage-gaps.sh, via `evener dev covstmt --gaps`)
+// totals; the gaps report (coverage-gaps.sh, via `evener-dev dev covstmt --gaps`)
 // ranks these rather than inventing a second parser.
 type Block struct {
 	File      string

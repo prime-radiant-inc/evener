@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# coverage-floor.sh — the repo's one coverage ratchet: how much of each module
+# coverage-floor.sh — the repo's one coverage report: how much of each module
 # (and the frontend) is exercised by ANY deterministic test.
 #
 # Per Go module it measures the UNION of the test track (the gate's Test/
@@ -10,10 +10,16 @@
 # calls. The web row is the frontend's vitest line coverage.
 #
 # The union of the two Go profiles is counted by position via the Go covstmt
-# primitive (`evener dev covstmt`), so a block covered by either track counts
+# primitive (`evener-dev dev covstmt`), so a block covered by either track counts
 # once. Both tracks are measured against the module's OWN packages
 # (go list ./...), not `./...` — under go.work that is a filesystem pattern
 # matching every nested module too.
+#
+# A row prints a percentage only when every test it depends on finished and
+# passed. A module where any package failed, timed out, did not build or wrote
+# no coverage prints "not measured" with those packages named, and the run exits
+# nonzero: a number that silently leaves out part of the suite reads as a real
+# drop, or hides one.
 #
 # Usage:
 #   scripts/coverage/coverage-floor.sh                     # measure + print
@@ -22,6 +28,7 @@
 #   scripts/coverage/coverage-floor.sh --modules "agent llm"
 #   scripts/coverage/coverage-floor.sh --go-only | --web-only
 #   scripts/coverage/coverage-floor.sh --tolerance 0.5     # wobble band (default 0.5pp)
+#   scripts/coverage/coverage-floor.sh --timeout 30m       # go test -timeout per package (default 30m)
 #
 # Floors live in scripts/coverage/coverage-floors.txt ("<module|web> <pct>" per
 # line), raised upward only. A partial --bless preserves every other row's
@@ -33,6 +40,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 floors_file="${EVENER_COVFLOORS:-$repo_root/scripts/coverage/coverage-floors.txt}"
 modules=". agent llm auth envvars invariant identifier execsupport fuzz"
 tolerance="0.5"
+timeout="30m"
 check=false
 bless=false
 go_only=false
@@ -41,6 +49,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--modules) modules="$2"; shift 2 ;;
 		--tolerance) tolerance="$2"; shift 2 ;;
+		--timeout) timeout="$2"; shift 2 ;;
 		--check) check=true; shift ;;
 		--bless) bless=true; shift ;;
 		--go-only) go_only=true; shift ;;
@@ -73,16 +82,33 @@ measured_for() { awk -v m="$1" '$1==m {print $2}' "$measured_file" 2>/dev/null; 
 # argument list as a redirection to a file named "0".
 pct_of() { awk -v c="$1" -v t="$2" 'BEGIN{printf "%.1f", (t > 0 ? 100 * c / t : 0)}'; }
 
-# check_measurable ROW WHY — a floored row that cannot be measured is an
-# unenforced ratchet, not a skippable one. A row nobody floored keeps its
-# advisory skip.
-check_measurable() {
-	$check || return 0
-	local floor
-	floor="$(floor_for "$1")"
-	[ -n "$floor" ] || return 0
-	echo "    UNMEASURED: $1 has a floor (${floor}%) but $2; the floor is not being enforced" >&2
+# not_measured ROW WHY — report a row that has no number. It fails the run
+# whether or not the row has a floor: a caller that reads only the exit code
+# must not take a table with a hole in it for a complete one.
+not_measured() {
+	printf '%-10s %s\n' "$1" "not measured: $2"
 	fail=1
+}
+
+# run_track MODULE NAME PROFILE GO_TEST_ARGS... — run one coverage track over
+# MODULE's packages, listed one per line in $pkg_file. On anything short of a
+# complete profile it reports the row as not measured and returns nonzero.
+#
+# go test's exit code alone does not prove the profile is complete: a test
+# binary that exits 0 early (a TestMain that calls os.Exit(0)) is reported "ok"
+# although it wrote no coverage. A finished package's line always carries its
+# coverage figure, so a listed package without one is missing from the profile.
+run_track() {
+	local module="$1" name="$2" profile="$3" log status missing
+	shift 3
+	log="$profile.log"
+	( cd "$repo_root/$module" && go test -count=1 -timeout "$timeout" -coverpkg="$(paste -sd, - <"$pkg_file")" \
+		-coverprofile="$profile" "$@" ./... ) >"$log" 2>&1
+	status=$?
+	missing="$(awk -F'\t' 'NR==FNR { if (/\tcoverage: /) done[$2]=1; next } !($1 in done)' "$log" "$pkg_file" | paste -sd' ' -)"
+	[ "$status" -eq 0 ] && [ -z "$missing" ] && return 0
+	not_measured "$module" "$name track incomplete in ${missing:-go test itself} (log: $log)"
+	return 1
 }
 
 # An explicit path under TMPDIR, not `mktemp -t`: macOS's mktemp ignores TMPDIR
@@ -112,44 +138,32 @@ measured_file="$work_dir/measured.txt"
 printf '%-10s %10s %10s %8s %8s %8s %8s\n' "module" "covered" "total" "union%" "test%" "fuzz%" "floor"
 if ! $web_only; then
 for m in $modules; do
-	[ -f "$repo_root/$m/go.mod" ] || { printf '%-10s %s\n' "$m" "(no module)"; check_measurable "$m" "no module exists at $m"; continue; }
+	[ -f "$repo_root/$m/go.mod" ] || { not_measured "$m" "no module exists at $m"; continue; }
 	name="$m"
 	[ "$name" = "." ] && name="root"
 	base="$work_dir/$(printf '%s' "$name" | tr / _)"
 
-	pkgs="$( cd "$repo_root/$m" && go list ./... 2>/dev/null | paste -sd, - )"
-	if [ -z "$pkgs" ]; then
-		printf '%-10s %s\n' "$m" "cannot list packages (see: cd $m && go list ./...)"
-		fail=1; continue
+	pkg_file="$base.packages"
+	if ! ( cd "$repo_root/$m" && go list ./... ) >"$pkg_file" 2>"$pkg_file.log"; then
+		not_measured "$m" "cannot list packages (log: $pkg_file.log)"
+		continue
 	fi
 
-	# -short everywhere except the root module, mirroring run-module-tests.sh
-	# under ROOT_FULL=1.
-	short="-short"
-	[ "$m" = "." ] && short=""
-	if ! ( cd "$repo_root/$m" && go test -count=1 $short -coverpkg="$pkgs" -coverprofile="$base.test.cov" \
-		-run "$GATE_TEST_RUN" -skip "$GATE_FUZZ_TEST_SKIP" ./... ) >"$base.test.log" 2>&1; then
-		printf '%-10s %s\n' "$m" "TEST TRACK FAILED (log: $base.test.log)"
-		fail=1; continue
-	fi
+	# The gate's own selection, so a daemon or deploy test the gate leaves to its
+	# own lane cannot take the row down with it. -short everywhere except the
+	# root module, mirroring run-module-tests.sh under ROOT_FULL=1.
+	short=()
+	[ "$m" = "." ] || short=(-short)
+	run_track "$m" test "$base.test.cov" ${short[@]+"${short[@]}"} -run "$GATE_TEST_RUN" \
+		-skip "$(gate_shard_skip "$GATE_FUZZ_TEST_SKIP" "$GATE_HUB_INTEGRATION_RUN")" || continue
 	# The fuzz track replays committed seed corpora only: `go test` without
 	# -fuzz runs each target's seeds as ordinary subtests, which is deterministic
 	# and is what make fuzz gates on.
-	if ! ( cd "$repo_root/$m" && go test -tags evenerfuzz -count=1 -coverpkg="$pkgs" -coverprofile="$base.fuzz.cov" \
-		-run '^Fuzz' ./... ) >"$base.fuzz.log" 2>&1; then
-		printf '%-10s %s\n' "$m" "FUZZ TRACK FAILED (log: $base.fuzz.log)"
-		fail=1; continue
-	fi
+	run_track "$m" fuzz "$base.fuzz.cov" -tags evenerfuzz -run '^Fuzz' || continue
 
-	[ -f "$base.test.cov" ] || { printf '%-10s %s\n' "$m" "no test profile"; check_measurable "$m" "the test track wrote no coverage profile"; continue; }
-	cat "$base.test.cov" "$base.fuzz.cov" 2>/dev/null >"$base.union.cov"
-
-	# One Go invocation counts all three profiles (test, fuzz, union), in the
-	# argument order the six read fields below consume. `read` stops at the
-	# first newline, so the one-line-per-profile output is flattened to a
-	# single line first.
-	read -r tc tt fc ft uc ut < <(stmt_counts "$base.test.cov" "$base.fuzz.cov" "$base.union.cov" | tr '\n' ' ')
-	[ "${ut:-0}" -gt 0 ] || { printf '%-10s %s\n' "$m" "no statements"; check_measurable "$m" "its profiles counted no statements"; continue; }
+	read -r tc tt fc ft < <(stmt_counts "$base.test.cov" "$base.fuzz.cov" | tr '\n' ' ')
+	read -r uc ut < <(stmt_counts --union "$base.test.cov" "$base.fuzz.cov")
+	[ "${ut:-0}" -gt 0 ] || { not_measured "$m" "its profiles counted no statements"; continue; }
 
 	# A union denominator above both tracks means some block was counted twice
 	# because the two builds split it differently. A handful is expected and
@@ -163,8 +177,8 @@ for m in $modules; do
 	variance=""
 	if [ "$excess" -gt 0 ]; then
 		if [ "$excess" -gt $(( larger / 100 )) ]; then
-			printf '%-10s %s\n' "$m" "boundary mismatch: union counts $ut statements vs $tt test / $ft fuzz"
-			fail=1; continue
+			not_measured "$m" "boundary mismatch: union counts $ut statements vs $tt test / $ft fuzz"
+			continue
 		fi
 		variance="  (+$excess boundary-variant)"
 	fi
@@ -190,35 +204,22 @@ fi
 if ! $go_only; then
 	frontend="$repo_root/cmd/evener-hub/frontend"
 	summary="$frontend/coverage/coverage-summary.json"
+	# Delete the previous report before measuring, so a summary present after a
+	# passing run is this run's.
+	rm -f "$summary"
 	if [ ! -d "$frontend" ]; then
-		printf '%-10s %s\n' "web" "(no frontend)"
-		check_measurable "web" "no frontend exists at $frontend"
+		not_measured "web" "no frontend exists at $frontend"
+	elif ! ( cd "$frontend" && npm run test:coverage ) >"$work_dir/web.log" 2>&1 || [ ! -f "$summary" ]; then
+		not_measured "web" "suite failed (log: $work_dir/web.log)"
 	else
-		# Delete the previous report before measuring: vitest writes a fresh one
-		# on green and (via reportOnFailure) on red, so any summary present after
-		# the run is this run's.
-		rm -f "$summary"
-		web_suite_failed=false
-		if ! ( cd "$frontend" && npm run test:coverage ) >"$work_dir/web.log" 2>&1; then
-			web_suite_failed=true
-		fi
-		if [ ! -f "$summary" ]; then
-			printf '%-10s %s\n' "web" "SUITE FAILED (log: $work_dir/web.log)"
-			fail=1
-		else
-			web_pct="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%.1f" % d["total"]["lines"]["pct"])' "$summary")"
-			echo "web $web_pct" >>"$measured_file"
-			floor="$(floor_for "web")"
-			suffix=""
-			$web_suite_failed && suffix=" (suite FAILED; reportOnFailure numbers)"
-			printf '%-10s %19s %7s%% %17s %7s%s\n' "web" "—" "$web_pct" "" "${floor:-—}" "$suffix"
-			if $web_suite_failed; then
+		web_pct="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%.1f" % d["total"]["lines"]["pct"])' "$summary")"
+		echo "web $web_pct" >>"$measured_file"
+		floor="$(floor_for "web")"
+		printf '%-10s %19s %7s%% %17s %7s\n' "web" "—" "$web_pct" "" "${floor:-—}"
+		if $check && [ -n "$floor" ]; then
+			if [ "$(awk -v p="$web_pct" -v f="$floor" -v tol="$tolerance" 'BEGIN{print (p < f - tol) ? 1 : 0}')" = "1" ]; then
+				echo "    REGRESSION: web line coverage ${web_pct}% < floor ${floor}% (tolerance ${tolerance}pp)" >&2
 				fail=1
-			elif $check && [ -n "$floor" ]; then
-				if [ "$(awk -v p="$web_pct" -v f="$floor" -v tol="$tolerance" 'BEGIN{print (p < f - tol) ? 1 : 0}')" = "1" ]; then
-					echo "    REGRESSION: web line coverage ${web_pct}% < floor ${floor}% (tolerance ${tolerance}pp)" >&2
-					fail=1
-				fi
 			fi
 		fi
 	fi

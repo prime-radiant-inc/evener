@@ -337,16 +337,16 @@ export default defineConfig({
         `${appwirePackageDir}/**/*.bench.ts`,
         // The dev harness, gallery, and their standalone entry points back
         // the layout/overflow/spawn guard pages, not shipped runtime - the
-        // same carve-out scripts/fuzzcov-ignore.txt grants dev-only tooling.
+        // same carve-out scripts/coverage/fuzzcov-ignore.txt grants dev-only tooling.
         "src/dev/**",
       ],
       reportsDirectory: "coverage",
       // json-summary is what scripts/coverage/coverage-floor.sh's web row
-      // ratchets against;
+      // reads;
       // text-summary keeps the terminal readable; html is for reading a miss.
       reporter: ["text-summary", "json-summary", "html"],
-      // Report even on failure so a red suite still yields a coverage number
-      // to compare, instead of losing the whole measurement to one bad test.
+      // Report even on failure so the html report is there to read beside a
+      // red test. coverage-floor.sh prints no percentage for a failed suite.
       reportOnFailure: true,
     },
   },
