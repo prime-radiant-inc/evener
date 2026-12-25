@@ -1459,7 +1459,7 @@ func removeQueuedMutationSource(snapshot *clientMutationSnapshot, entry clientMu
 
 func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID string) bool {
 	for _, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight {
+		if record.OperationState != clientMutationOperationInFlight || record.reservationReleased {
 			continue
 		}
 		if slices.Contains(record.StableQueueEntryIDs, entryID) {
@@ -1467,6 +1467,35 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 		}
 	}
 	return false
+}
+
+// releaseDeadQueueReservations lets go of the queue entries that in-flight
+// records hold in a snapshot just loaded: the process that reserved them is
+// gone, and no retry has to come. The records keep their entry ids, so a retry
+// that does come acts on the same messages or is refused. An in-flight turn/queue
+// names only the entry it has yet to add, so it holds none.
+func releaseDeadQueueReservations(snapshot *clientMutationSnapshot) {
+	for id, record := range snapshot.Journal {
+		if record.OperationState == clientMutationOperationInFlight &&
+			record.Method != clientMutationMethodQueue &&
+			len(record.StableQueueEntryIDs) != 0 {
+			record.reservationReleased = true
+			snapshot.Journal[id] = record
+		}
+	}
+}
+
+// retakeQueueReservation gives a retried record its queue entries back, or
+// rejects it when another mutation reserved one of them in the meantime.
+// Entries that already left the queue are the effect's to refuse.
+func retakeQueueReservation(snapshot *clientMutationSnapshot, record *clientMutationRecord) {
+	for _, entryID := range record.StableQueueEntryIDs {
+		if clientMutationQueueEntryReserved(snapshot, entryID) {
+			rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
+			break
+		}
+	}
+	record.reservationReleased = false
 }
 
 func clientMutationQueueEntryIndex(entries []clientMutationQueueEntry, id string) int {
