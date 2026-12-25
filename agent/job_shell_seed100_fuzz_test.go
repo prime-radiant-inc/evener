@@ -50,14 +50,14 @@ func covJobShellDefensiveStates(t *testing.T) {
 
 	// nil context and a launcher failure exercise start-only context creation
 	// without depending on a real process.
-	res := runShell(nil, jm, &shfz_fakeExecutor{startErr: errFuzzShellStart}, shellArgs{Command: "x"})
+	res := runShell(nil, jm, &scriptedShellExecutor{startErr: errFuzzShellStart}, shellArgs{Command: "x"})
 	if res.Reason != "start_failed" {
 		t.Fatalf("nil-context start failure = %+v", res)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	res = runShell(ctx, jm, &shfz_fakeExecutor{}, shellArgs{Command: "x"})
+	res = runShell(ctx, jm, &scriptedShellExecutor{}, shellArgs{Command: "x"})
 	if res.Reason != "start_failed" {
 		t.Fatalf("pre-cancelled start = %+v", res)
 	}
@@ -66,7 +66,7 @@ func covJobShellDefensiveStates(t *testing.T) {
 	jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) {
 		return nil, errors.New("open output")
 	}
-	res = runShell(context.Background(), jm, &shfz_fakeExecutor{}, shellArgs{Command: "x"})
+	res = runShell(context.Background(), jm, &scriptedShellExecutor{}, shellArgs{Command: "x"})
 	jm.createOutput = origCreate
 	if res.Reason != "start_failed" {
 		t.Fatalf("output-open failure = %+v", res)
@@ -152,16 +152,16 @@ func covJobShellDefensiveStates(t *testing.T) {
 	}
 
 	settleJM := newTestJM(t)
-	settled := runShell(context.Background(), settleJM, &shfz_fakeExecutor{exitCode: 0}, shellArgs{Command: "settle"})
+	settled := runShell(context.Background(), settleJM, &scriptedShellExecutor{exitCode: 0}, shellArgs{Command: "settle"})
 	if settled.settle == nil || settled.settle(true) == "" {
 		t.Fatal("healthy foreground settle did not keep job")
 	}
-	failedSettle := runShell(context.Background(), settleJM, &shfz_fakeExecutor{exitCode: 0}, shellArgs{Command: "settle-fail"})
+	failedSettle := runShell(context.Background(), settleJM, &scriptedShellExecutor{exitCode: 0}, shellArgs{Command: "settle-fail"})
 	failAppendN(settleJM, jobstore.EventJobStarted, 1)
 	if failedSettle.settle == nil || failedSettle.settle(true) != "" {
 		t.Fatal("faulted foreground settle kept job")
 	}
-	retriedSettle := runShell(context.Background(), settleJM, &shfz_fakeExecutor{exitCode: 0}, shellArgs{Command: "settle-retry"})
+	retriedSettle := runShell(context.Background(), settleJM, &scriptedShellExecutor{exitCode: 0}, shellArgs{Command: "settle-retry"})
 	failAppendN(settleJM, jobstore.EventJobFinished, 1)
 	var retriedID string
 	if retriedSettle.settle != nil {
@@ -203,7 +203,7 @@ func covJobShellDefensiveStates(t *testing.T) {
 	backgroundFaultJM.parentJobID = "parent"
 	backgroundFaultJM.forward = func(jobstore.Event) error { return errors.New("forward") }
 	failAppendN(backgroundFaultJM, jobstore.EventJobFinished, 1)
-	backgroundFault := runShell(context.Background(), backgroundFaultJM, &shfz_fakeExecutor{}, shellArgs{Command: "background-terminal", Background: true})
+	backgroundFault := runShell(context.Background(), backgroundFaultJM, &scriptedShellExecutor{}, shellArgs{Command: "background-terminal", Background: true})
 	if backgroundFault.Reason != "start_failed" {
 		t.Fatalf("background terminal-forward fault = %+v", backgroundFault)
 	}
@@ -254,7 +254,7 @@ func covJobShellDefensiveStates(t *testing.T) {
 	// Resolve both select/timeout races through manager-local test hooks.
 	waitRaceJM := newTestJM(t)
 	waitRaceJM.shellBeforeWaitTimeoutDecision = func(timedOut *atomic.Bool) { timedOut.Store(true) }
-	waitRace := runShell(context.Background(), waitRaceJM, &shfz_fakeExecutor{exitCode: 143}, shellArgs{Command: "wait-race"})
+	waitRace := runShell(context.Background(), waitRaceJM, &scriptedShellExecutor{exitCode: 143}, shellArgs{Command: "wait-race"})
 	if waitRace.Reason != "run_timeout" {
 		t.Fatalf("wait timeout race = %+v", waitRace)
 	}
