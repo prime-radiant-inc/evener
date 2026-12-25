@@ -282,7 +282,51 @@ stopped, so only one of those messages would start one.
   then recovered like any other when the session next runs, and a new Stop ends
   it.
 - Only a Stop settles this way. A message, a Clear or a note save asks for
-  something that is still to be done, so it stays delivery-uncertain.
+  something that is still to be done, so it stays delivery-uncertain. A Clear
+  leaves the line; see
+  [A Clear among a client's messages](#a-clear-among-a-clients-messages).
+
+## A Clear among a client's messages
+
+The browser and the iPhone send a Clear from the same durable line as the
+messages, so the messages behind it wait for its outcome. The Android client asks
+for it directly, and nothing queues behind it.
+
+- A session that runs a turn, holds a queue or waits for an answer does not
+  offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
+  not to be retried. It leaves the line as a refused control and the messages
+  behind it go out, also the answer that the session waits for. The person
+  presses Clear again when it is offered.
+- While the session is still being resumed there is no refusal: the Clear is
+  offered until a daemon answers it. A session whose daemon is on its way out
+  refuses it to be retried automatically.
+- A hub that refuses with `actionUnavailable` and names neither the mutation nor
+  an outcome ends the Clear as well, because a hub checks the action before it
+  does anything. For another mutation such an answer settles nothing: a hub also
+  withholds a note save from a session that is closing.
+- A Clear that went out and got no answer is offered again under its own id while
+  its session is live, and the daemon's journal answers for the first one. When
+  a read shows that the session is `notLoaded`, only a message behind the Clear
+  would start it, so the Clear leaves the line and the messages go out. It
+  stays as a row marked as not confirmed, and nothing sends it again by itself.
+  The person retries it, under the same id, or discards it.
+- Such a Clear keeps its place while a read cannot tell that the session has
+  stopped: a failed one, saved history that stands in for a failed live read, or
+  a session whose daemon must be restarted.
+- A message pressed after the Clear belongs to the new conversation. It waits in
+  the line, and the client gives it that conversation's instance when the Clear
+  settles. A refused Clear moves nothing. When a stopped session shows that the
+  conversation was replaced, the messages behind an unanswered Clear go to the
+  new one as well.
+- A message pressed before the Clear never moves, also when it reaches the line
+  behind it. Neither does one that went out, a resend that repeats an earlier
+  attempt under its id, or a control of the old conversation's queue. The old
+  conversation's instance refuses them, and they wait for the person.
+- A Clear of unknown outcome keeps its place when it is offered again, so it
+  never erases a message written after it.
+- A Clear offered again after its answer was lost finds another instance behind
+  the ref than the one it names. The hub then leaves the answer to the daemon's
+  journal, whatever the new conversation offers.
 
 ## While the session's machine is away
 
@@ -300,7 +344,9 @@ machine and no answer came back.
 The Android client also reads a session that no screen holds again while a
 message for it waits, after 1 second and then doubling to every 30 seconds. The
 message therefore goes out when the machine returns, not when someone opens the
-session.
+session. These timed looks take only the sessions it could not read, so one
+machine that is away never makes the client resume another session, whose resume
+was refused, again and again.
 
 ## While a stopped session cannot start
 
@@ -458,6 +504,23 @@ sheet before returning to the composer. The three-row transcript limit and More
 count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
+
+When a read finds that the session is gone, because it was deleted or the hub
+knows neither a daemon nor saved history for it, no later read can send or
+settle what the phone still has for it. Every such message then waits with the
+refused ones, whether it was unsent, sent without an answer, or accepted and not
+yet recorded. The row says that the session is gone and offers Discard, and Edit
+for a message without attachments. A message a Stop held stays as it is.
+
+A message leaves the phone only after a read of its session on the current
+connection. A read that finds the session replaced by another client's Clear
+counts like any other, so the next message goes to the replacement. A message
+written before the Clear names the replaced session; the daemon refuses it, and
+its row offers the text back. The device that pressed Clear shows the Clear's own
+answer at once and then reads the replacement, which brings its title and lets
+messages leave. When the phone's storage fails while such a read is
+being taken in, the client reads the session again by itself, at growing
+intervals, until messages can leave.
 
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
 with the message's text and Discard. As in the browser, the row goes by itself

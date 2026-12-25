@@ -32,6 +32,7 @@ const (
 	frameEnd     = 'E' // the input is over
 	frameOut     = 'o'
 	frameErr     = 'e'
+	frameOver    = 'O' // the command says no more, though it may still listen
 	frameExit    = 'x' // how the command ended
 	frameAlive   = 'k' // asks for an answer
 	frameHere    = 'K' // the answer
@@ -235,6 +236,8 @@ func (w *World) ssh(p *kernel.Proc) int {
 				_, _ = os.Stdout.Write(body)
 			case kind == frameErr:
 				_, _ = os.Stderr.Write(body)
+			case kind == frameOver:
+				_ = os.Stdout.Close()
 			case kind == frameExit:
 				ended <- int(body[0])
 				return
@@ -342,7 +345,10 @@ func (f *framed) command(text string) {
 		}
 	}()
 	var streams sync.WaitGroup
-	streams.Go(func() { f.copy(frameOut, out) })
+	streams.Go(func() {
+		f.copy(frameOut, out)
+		_ = f.send(frameOver, nil)
+	})
 	streams.Go(func() { f.copy(frameErr, bad) })
 	streams.Wait()
 	code := 0

@@ -406,7 +406,8 @@ the host probe collects `HostFacts.EvenerSecretPaths` from the same file for
 every root the daemon resolves:
 
 - Under each state root, `StateCredentialPaths`: the hub's `auth-token`,
-  `browser-sessions.json` and `endpoint-fingerprint.key`, provider OAuth records
+  `browser-sessions.json`, `endpoint-fingerprint.key` and local socket `hub.sock`,
+  provider OAuth records
   in `auth/`, daemon tokens and sockets in `run/` and MCP OAuth credentials in
   `mcp-oauth/`. A session covers its own root
   (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) and, when the hub spawned it,

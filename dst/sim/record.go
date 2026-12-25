@@ -130,7 +130,7 @@ func parseEntry(line []byte) (Entry, bool) {
 		}
 		if c.ToolCall != nil {
 			x.Calls = append(x.Calls, SavedCall{ID: c.ToolCall.ID, Name: c.ToolCall.Name, To: c.ToolCall.Arguments.To, Says: c.ToolCall.Arguments.Content})
-			if c.ToolCall.Name == "communicate" { // this is how a model speaks to the user
+			if c.ToolCall.Name == "communicate" && c.ToolCall.Arguments.Next != "log_quietly_and_end_turn" { // this is how a model speaks to the user
 				text = append(text, cmp.Or(c.ToolCall.Arguments.Content, c.ToolCall.Arguments.Message))
 			}
 		}

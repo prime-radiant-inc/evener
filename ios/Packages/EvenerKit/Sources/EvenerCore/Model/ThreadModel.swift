@@ -21,12 +21,13 @@ public struct ThreadModel: Hashable, Sendable {
     /// The wire's EvenerThread.harness: the foreign runtime (an ACP
     /// harness) that owns this thread. Native sessions omit it.
     public var harness: String
-    /// The envelope failure's title (EvenerThread.Failure.Title): the
-    /// sanitized explanation an owner whose harness generation failed serves
-    /// alongside a read-only transcript — a restore failure or a mid-flight
-    /// vendor exit. No transcript row carries it, so views read it from the
-    /// model. Fresh-authoritative with the harness identity: a read without
-    /// the title clears a held one.
+    /// The envelope failure's title (EvenerThread.Failure.Title). On a
+    /// foreign thread it explains a failed harness generation (a restore
+    /// failure or a mid-flight vendor exit), which no transcript row carries.
+    /// On a native session it is the headline of the failed turn the session
+    /// rests on, or of the usage limit a working one waits out.
+    /// `harnessFailedTitle` tells them apart. Fresh-authoritative with the
+    /// harness identity: a read without the title clears a held one.
     public var failureTitle: String
     /// The envelope's harness failure (EvenerThread.HarnessFailure): the
     /// Detail-tier diagnostic of the harness exit or failed restore this ACP
@@ -216,9 +217,11 @@ public struct ThreadModel: Hashable, Sendable {
     /// A failed harness generation's explanation, for the notice beside the
     /// composer this thread can no longer feed: the failure title, shown
     /// only while the thread rests on the system error that failed the
-    /// generation.
+    /// generation. A native session resting on a failed turn carries a title
+    /// too, but its transcript already shows that failure.
     public var harnessFailedTitle: String? {
-        guard status.type == ThreadStatusType.systemError, !failureTitle.isEmpty else { return nil }
+        guard hasForeignHarness, status.type == ThreadStatusType.systemError, !failureTitle.isEmpty
+        else { return nil }
         return failureTitle
     }
 }
@@ -249,8 +252,11 @@ public struct HistoryState: Hashable, Sendable {
     public var epoch: UInt
     /// The snapshot's index incarnation, compared by equality only.
     public var incarnation: String?
-    /// The recorded length proved by the latest read or live history notification.
+    /// The recorded length held without a gap, as the latest read or live
+    /// history notification proved it. The next read names it.
     public var length: UInt
+    /// Set from a resync until a read issued after it has applied.
+    var unansweredResync: UnansweredResync?
     /// The latest-window read cut while notifications advance the live length.
     public var readLength: UInt?
     /// The highest request generation whose latest-window answer applied.
@@ -277,6 +283,16 @@ public struct HistoryState: Hashable, Sendable {
     public var failed: HistoryFailure?
     /// The recorded turns in display order, items ordered by position.
     public var turns: [TurnModel]
+
+    /// Rows recorded before the resync may be missing between the held
+    /// history and the next update, so updates show their rows without moving
+    /// `length`.
+    struct UnansweredResync: Hashable, Sendable {
+        /// The newest request generation issued when the resync arrived.
+        var generation: UInt
+        /// The longest snapshot an update named meanwhile.
+        var updatedLength: UInt = 0
+    }
 
     public struct AwaitedIdentity: Hashable, Sendable {
         public var bootGeneration: String

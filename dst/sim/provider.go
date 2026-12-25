@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,7 @@ type Provider struct {
 	Think  int               // the longest time the model takes to begin an answer, in ms
 	balked map[string]string // by session, marker and round: the model that could not do it
 	rounds map[string]int    // answered so far, by session and marker
+	briefs map[string]string // by session of a helper: the marker of its first task
 	active int
 	away   int // how many of them on the second machine
 	named  int
@@ -58,12 +61,19 @@ type Call struct {
 	Side    bool          `json:"side"` // not part of a conversation, such as naming
 	last    bool          // the turn ends with this answer, or waits for a person
 	failed  bool          // the turn ends with this refusal
+	notice  bool          // the last word is a report of a job or a helper, not a person's
 	bare    bool          // answers with text instead of the communicate tool
+	form    bool          // the last answer has to fill in a form
 	heard   []chatMessage // the request, until it is answered
 }
 
+// puts reports whether a tool call with this id comes from the answer to c.
+func (c *Call) puts(id string) bool {
+	return strings.HasPrefix(id, fmt.Sprintf("call_%s_%d_%d_", c.Marker, c.Round, c.Try))
+}
+
 func newProvider(w *World) *Provider {
-	return &Provider{w: w, Models: []string{"sim-1"}, asked: map[string]int{}, rounds: map[string]int{}, balked: map[string]string{}}
+	return &Provider{w: w, Models: []string{"sim-1"}, asked: map[string]int{}, rounds: map[string]int{}, balked: map[string]string{}, briefs: map[string]string{}}
 }
 
 func (p *Provider) run(*kernel.Proc) int {
@@ -124,7 +134,9 @@ var (
 	message = regexp.MustCompile(`\b([md][0-9]+)((?: ?\[[a-z][^\]]*\])+)`)
 	goal    = regexp.MustCompile(`<objective>(g[0-9]+)((?: ?\[[a-z][^\]]*\])+)</objective>`)
 	bracket = regexp.MustCompile(`\[([a-z][^\]]*)\]`)
-	report  = regexp.MustCompile(`(?s)<delegate-notification .*?</delegate-notification>`) // quotes the brief of a helper
+	report  = regexp.MustCompile(`(?s:<(?:delegate|watch)-notification .*?</(?:delegate|watch)-notification>)` + // these quote what others were told
+		`|Watch frame\n(?:(?:[a-z_]+:| ).*(?:\n|\z))*`)
+	watchNote = regexp.MustCompile(`V-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`) // is in every message of a watch on work
 )
 
 type directive struct {
@@ -221,17 +233,34 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	var script []directive
 	asker := true // the last word is a user's message, not a notice
 	folded := false
+	seen := false // the last word is the message of a watch
+	brief, known := p.briefs[c.Session]
+	if !known {
+		for _, m := range body.Messages {
+			if m.Role == "user" {
+				for _, found := range markersIn(m.text()) {
+					brief = found
+				}
+			}
+		}
+		p.briefs[c.Session] = brief
+	}
 	for _, m := range body.Messages {
 		switch m.Role {
 		case "user":
+			c.notice = strings.Contains(m.text(), "-notification ")
 			folded = folded || strings.Contains(m.text(), "[CONTEXT ")
+			seen = watchNote.MatchString(m.text())
 			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
+				if found[1] == brief && brief[0] == 'd' {
+					c.Users, c.Marker = nil, "" // what stands above was said to the one that called the helper
+				}
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
 					continue // a notice about a delegate quotes its brief
 				}
 				c.Users = append(c.Users, found[1])
 				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
-				asker = true
+				asker, seen, c.notice = true, false, false
 			}
 			if found := goal.FindStringSubmatch(m.text()); found != nil { // it goes on by itself, turn after turn
 				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
@@ -241,6 +270,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 			}
 		case "assistant":
 			c.Round++
+			seen = false
 		}
 	}
 	turn := c.Session + "/" + c.Marker
@@ -258,9 +288,12 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	d := directive{verb: "say"}
 	if c.Round < len(script) {
 		d = script[c.Round]
+	} else if seen { // that is no news for the caller, who may be the one that is watched
+		d.verb = "hush"
 	}
 	c.bare = asker && mix(p.w.Seed^uint64(len(p.Calls)))%4 == 0
-	c.Did, c.last = d.verb, c.Round+1 >= len(script) || d.verb == "ask"
+	c.Did, c.last = d.verb, c.Round+1 >= len(script) || d.verb == "ask" || d.verb == "hush"
+	c.form = slices.ContainsFunc(body.Tools, func(tool json.RawMessage) bool { return bytes.Contains(tool, []byte(reportForm)) })
 	p.w.K.Trace.Note("provider", "asked", fmt.Sprintf("%s round %d try %d: %s", c.Marker, c.Round, c.Try, d.verb))
 	c.heard = body.Messages
 	defer func() { c.heard = nil }()
@@ -440,7 +473,11 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 				}
 				call(map[string]any{"arguments": fmt.Sprintf(" part%d", i)})
 			}
-			call(map[string]any{"arguments": `","next":"send_and_end_turn"}`})
+			end := `","next":"send_and_end_turn"`
+			if c.form {
+				end += `,"output":{"result":"` + mark + `"}`
+			}
+			call(map[string]any{"arguments": end + "}"})
 			break
 		}
 		why = "stop"

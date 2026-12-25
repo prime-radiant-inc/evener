@@ -116,15 +116,15 @@ func runTimingBudgetFixture(t *testing.T, measuredPath, budgetPath, dir string, 
 }
 
 // runTimingBudgetCompareMode drives the comparison with an explicit posture, so a
-// test can pin both CI's enforcement (--strict) and the local warn-only run
-// (--local): the two differ only in the exit status, never in the diagnostics.
+// test can pin both CI's enforcement (--strict) and the local warn-only run: the
+// two differ only in the exit status, never in the diagnostics.
 func runTimingBudgetCompareMode(t *testing.T, measured, budget string, strict bool) (string, error) {
 	t.Helper()
-	mode := "--local"
+	flags := []string{"--check"}
 	if strict {
-		mode = "--strict"
+		flags = append(flags, "--strict")
 	}
-	return runTimingBudgetScript(t, measured, budget, []string{"--check", mode}, nil)
+	return runTimingBudgetScript(t, measured, budget, flags, nil)
 }
 
 // TestTimingBudgetFailsOnCPUTimeBudgets pins the marker's other half (a wall-
@@ -588,7 +588,7 @@ func TestTimingBudgetFailsAMalformedPerTestCeiling(t *testing.T) {
 // the huge integer that used to traceback, and the other unusable values
 // (Infinity, NaN, a bool, a string, null) that used to exit 0 outside
 // --strict/CI. Each must fail like the fields above (#4609/#4614/#4618/#4622),
-// exit 1 in bare, warn-only --check --local, a CI-shaped --check, and --bless,
+// exit 1 in bare, a warn-only --check, a CI-shaped --check, and --bless,
 // with no traceback and the file untouched on --bless. The class name is a data
 // value, not copy (docs/developing-evener/testing.md's "Copy Is Not a Test
 // Oracle").
@@ -647,7 +647,7 @@ func TestTimingBudgetNamesTheTestAndFieldForAnUnusableCeiling(t *testing.T) {
 
 // TestTimingBudgetFailsABlessedCeilingBreachUnderTheCIEnvOnly pins the CI-shaped
 // enforcement path the other tests do not: strictness comes from $CI being set,
-// with no --strict/--local flag at all (the way the gate's own lanes call it).
+// with no --strict flag at all (the way the gate's own lanes call it).
 func TestTimingBudgetFailsABlessedCeilingBreachUnderTheCIEnvOnly(t *testing.T) {
 	measured := "SUM\tpkg\t0.10\nCPU\tpkg\t0.10\nTEST\tpkg\tTestClassed\t31.00\n"
 	budget := `{"perTestCeilingSeconds":3,` +
@@ -675,7 +675,7 @@ func TestTimingBudgetBlessPreservesTheCeilingMap(t *testing.T) {
 }
 
 // TestTimingBudgetWarnsOnACeilingBreachOnALocalRun pins the non-CI posture: with
-// no $CI and no --strict (--local), a blessed-class breach is a FAIL severity
+// no $CI and no --strict, a blessed-class breach is a FAIL severity
 // but the warn-only run still exits 0, exactly like the package ratios; the
 // test and its number are named so the local report says what to fix.
 func TestTimingBudgetWarnsOnACeilingBreachOnALocalRun(t *testing.T) {
@@ -732,8 +732,8 @@ func TestTimingBudgetFailsWhenThePackagesValueIsNotAnObject(t *testing.T) {
 
 // TestTimingBudgetFailsOnANonObjectPackagesValueInEveryMode pins that a
 // non-object packages value fails in every posture, not only strict: a broken
-// config is not a ratio warning, so bare (no --check), warn-only --check
-// --local, a CI-shaped --check ($CI set, no --strict), and --bless must each
+// config is not a ratio warning, so bare (no --check), a warn-only
+// --check, a CI-shaped --check ($CI set, no --strict), and --bless must each
 // exit 1. It runs several values rather than `[]` alone: a guard that fired for
 // `[]` only, or only under --strict, would pass a single-value test while the
 // silent disarm (`false`, `null`) or traceback (`5`) reappeared in the other
@@ -765,7 +765,7 @@ func assertBrokenConfigFails(t *testing.T, out string, err error) {
 }
 
 // assertBudgetFailsInEveryMode drives the runner over one budget fixture in all
-// four postures a check may run under — bare, warn-only --check --local, a
+// four postures a check may run under — bare, a warn-only --check, a
 // CI-shaped --check ($CI set, no --strict), and --bless — and asserts each exits
 // 1 with no traceback. On --bless it also asserts the budget file is left
 // byte-for-byte untouched: failing before the bless write is the observable
@@ -821,7 +821,7 @@ func TestTimingBudgetFailsOnANonNumericPackageValue(t *testing.T) {
 // TestTimingBudgetFailsOnANonNumericPackageValueInEveryMode pins that a
 // non-numeric package budget fails in every posture, not only strict: the
 // silent WARN (`null`) or the Python bool (`true`) must not survive a bare run,
-// a warn-only --check --local, a CI-shaped --check, or --bless. It runs two
+// a warn-only --check, a CI-shaped --check, or --bless. It runs two
 // values rather than one so a guard that only caught a string crash, or only
 // fired under --strict, cannot pass. On --bless the file is left byte-for-byte
 // untouched, because failing before the bless write is the observable behavior
@@ -1091,7 +1091,7 @@ func TestTimingBudgetFailsOnANonNumericPerTestCeiling(t *testing.T) {
 // contract for perTestCeilingSeconds: a present non-number fails in every
 // posture, not only strict. A bool (`true`, which would silently read as a
 // 1-second ceiling) or a null (which budget.get cannot tell from an absent key)
-// must not survive a bare run, a warn-only --check --local, a CI-shaped --check,
+// must not survive a bare run, a warn-only --check, a CI-shaped --check,
 // or --bless. On --bless the file is left byte-for-byte untouched, because
 // failing before the bless write is the observable behavior that matters.
 func TestTimingBudgetFailsOnANonNumericPerTestCeilingInEveryMode(t *testing.T) {

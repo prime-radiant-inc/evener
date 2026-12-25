@@ -260,7 +260,7 @@ const OPS = {
     return { realm };
   },
   storage(request) {
-    this.profile(request.profile).setFault(request.fault, request.ms);
+    this.profile(request.profile).setFault(request.fault, request.ms, request.after);
   },
   // An action that has to wait for the hub answers `pending` and reports its end in `acts` of a later response.
   // Starting another one abandons it, as a person moving on would.

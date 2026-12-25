@@ -17,7 +17,10 @@ func descriptions(tasks []Task) []string {
 }
 
 func TestSavedTasksOutliveAPowerCut(t *testing.T) {
-	fs := fault.NewPowerLossFs()
+	fs, err := fault.NewPowerLossFs("/state")
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := NewTaskStore("/state", "session").SetFs(fs)
 	if err := store.Load(); err != nil {
 		t.Fatal(err)

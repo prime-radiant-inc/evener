@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/llm/registry"
@@ -149,9 +148,6 @@ func TestAStrictProjectionChangesThePriceAndTheCapabilityDecidesIt(t *testing.T)
 // Every registered protocol derives except this one, so the row is registered
 // here rather than resolved from a real instance.
 func TestARouteWithNoDeriverPricesTheListItIsHanded(t *testing.T) {
-	noDeriverRegistration.Do(func() {
-		RegisterProtocol(stubProtocol{id: noDeriverProtocolID})
-	})
 	defs := []ToolDefinition{{Name: "parameterless"}}
 	declared := ToolsJSONBytes(defs)
 	req := Request{
@@ -162,7 +158,7 @@ func TestARouteWithNoDeriverPricesTheListItIsHanded(t *testing.T) {
 		ToolsJSONBytes: declared,
 	}
 	noDeriver := registry.Resolved{Instance: "emitted-price", ModelID: "model", WireID: "model"}
-	noDeriver.Protocol = noDeriverProtocolID
+	noDeriver.Protocol = registerTestProtocol(func(id stubProtocol) Protocol { return id })
 
 	if got := EffectiveToolsJSONBytes(req, noDeriver, false); got != declared {
 		t.Fatalf("route without a deriver priced the catalog at %d, want the list it is handed, %d", got, declared)
@@ -180,13 +176,6 @@ func TestARouteWithNoDeriverPricesTheListItIsHanded(t *testing.T) {
 			"is handed", got, strictCharge)
 	}
 }
-
-// noDeriverProtocolID names the deriver-less stand-in, and
-// noDeriverRegistration keeps the package-wide protocol registry from panicking
-// when the binary runs this test more than once in one process.
-const noDeriverProtocolID = "test-proto-no-deriver"
-
-var noDeriverRegistration sync.Once
 
 // A price produced for one route is not a price for another.
 //

@@ -54,6 +54,26 @@ type Step struct {
 	N    int    `json:"n,omitempty"`
 	For  int64  `json:"for,omitempty"` // how long a fault lasts, in ms
 	When *When  `json:"when,omitempty"`
+
+	Hasty bool `json:"hasty,omitempty"` // the person does not wait until the conversation they started stands open
+}
+
+// hurry makes some people go on before the conversation they started stands
+// open.
+func (p *Plan) hurry(r *rng) {
+	opens := map[string]bool{}
+	for i := range p.Steps {
+		s := &p.Steps[i]
+		switch {
+		case s.Do == "start":
+			opens[s.On] = true
+		case !opens[s.On] || faultSteps[s.Do]:
+		case r.one(30):
+			s.Hasty = true
+		default:
+			delete(opens, s.On)
+		}
+	}
 }
 
 // When makes a step wait, not for a time, but for a process to be half way
@@ -64,12 +84,15 @@ type When struct {
 	Op    int    `json:"op"` // the write to stop in; for a client, how many messages reach it first
 	File  string `json:"file,omitempty"`
 	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
+	Owed  int    `json:"owed,omitempty"`  // count only from when so many helpers of the conversation are still to be told something. With op 0 the step comes For ms after that, and nothing is held
 	From  string `json:"from,omitempty"`  // count only from the next: "said" last word of the model in a turn, "helper" the same of a helper, "called" the model wants tools, there or in a helper, "exit" end of a command. With op 0 the step comes For ms after that, and nothing is held
+	Skip  int    `json:"skip,omitempty"`  // how many of these to let pass first
 	After bool   `json:"after,omitempty"`
 	For   int64  `json:"for,omitempty"`
 	Locks int    `json:"locks,omitempty"` // stop its goroutine only after so many more locks
 	Any   bool   `json:"any,omitempty"`   // or whichever goroutine takes the last of them
 	Ask   bool   `json:"ask,omitempty"`   // for a client: until it shows a question
+	At    string `json:"at,omitempty"`    // not a write but the Op-th time that the process comes to this point of its life since the step before, see lives. Nothing is held: the step happens For ms after that
 	Limit int64  `json:"limit"`           // take the step anyway after so many ms
 }
 
@@ -116,6 +139,9 @@ type Kinds []string
 // only limits generated plans to these features, for work on one of them.
 var only []string
 
+// with lists features that every generated plan uses beside its own.
+var with []string
+
 // Generate makes the plan of a seed.
 func Generate(seed uint64, kinds Kinds) Plan {
 	r := rng(mix(seed ^ 0x9e11))
@@ -123,10 +149,16 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	var uses []*Feature
 	// One or two features find the most in the same computing time: every
 	// further one makes a run dearer and seldom matters to the same failure.
-	want := []int{0, 1, 2, 3, r.in(4, 7), len(features)}[r.weighted([]int{12, 33, 30, 13, 10, 2})]
-	for i, f := range features {
-		if (len(only) == 0 && r.n(len(features)-i) < want-len(uses)) || slices.Contains(only, f.Name) {
+	drawn := slices.DeleteFunc(slices.Clone(features), func(f *Feature) bool { return f.Asked })
+	want := []int{0, 1, 2, 3, r.in(4, 7), len(drawn)}[r.weighted([]int{12, 33, 30, 13, 10, 2})]
+	for i, f := range drawn {
+		if (len(only) == 0 && r.n(len(drawn)-i) < want-len(uses)) || slices.Contains(only, f.Name) || slices.Contains(with, f.Name) {
 			uses = append(uses, f)
+			p.Uses = append(p.Uses, f.Name)
+		}
+	}
+	for _, f := range features {
+		if f.Asked && (slices.Contains(only, f.Name) || slices.Contains(with, f.Name)) {
 			p.Uses = append(p.Uses, f.Name)
 		}
 	}
@@ -156,11 +188,17 @@ func Generate(seed uint64, kinds Kinds) Plan {
 		p.Clients = append(p.Clients, c)
 	}
 	g.open, g.races = make([]int, n), r.pickInt(0, 0, 10, 50)
-	g.run()
+	if slices.Contains(p.Uses, "lone") {
+		g.lone()
+	} else {
+		g.run()
+	}
 	p.Wake = r.one(50)
+	haste := rng(mix(seed ^ 0x4a57e))
+	p.hurry(&haste)
 	stalls := rng(mix(seed ^ 0x57a11))
 	for i := range p.Steps {
-		if w := p.Steps[i].When; w != nil && w.For > 0 && w.Op > 0 && !w.Ask && !strings.Contains(w.On, "-") && stalls.one(45) {
+		if w := p.Steps[i].When; w != nil && w.For > 0 && w.Op > 0 && w.Locks == 0 && !w.Ask && w.At == "" && !strings.Contains(w.On, "-") && stalls.one(45) {
 			w.Locks, w.Any = stalls.in(1, 2<<stalls.n(8)), stalls.one(40)
 			w.For = max(w.For, int64(stalls.in(30, 900)))
 		}
@@ -180,11 +218,13 @@ type generator struct {
 	p        *Plan
 	features []*Feature // the ones this plan uses
 	at       int64
+	rest     int64 // how long nothing happens before the next step
 	marker   int
 	chats    int
 	open     []int // chat open in each client
 	asked    bool
 	helpers  int
+	staff    int // the helpers of helpers included
 	down     map[string]int64
 	races    int // how many steps wait for a process to be busy, in percent
 	last     int // the conversation that somebody spoke in last
@@ -290,17 +330,25 @@ func (g *generator) add(s Step) {
 // When.From. Much is decided then, and what comes in between may be missed.
 func (g *generator) brink(from string) *When {
 	w := &When{On: "daemon", From: from, Op: g.r.in(1, 10<<g.r.n(3)), After: g.r.one(50), For: int64(g.r.in(30, 1500)), Limit: 5000}
+	if from != "said" && g.r.one(50) { // several commands and helpers are at work at the same time
+		w.Skip = g.r.in(1, 6)
+	}
 	if g.r.one(25) { // before those who look at it have heard
 		w.Op, w.After, w.For = 0, false, int64(g.r.in(0, 40+g.p.Slow))
 		return w
 	}
 	file := map[string]string{"said": "mutations/", "helper": "delegates.jsonl", "exit": "jobs.jsonl", "called": g.r.pick("transcript.jsonl$", "transcript.jsonl$", "delegates.jsonl")}[from]
-	if g.r.one(50) {
-		// What is saved first says that it is over: until then others may
-		// have heard so already.
-		w.File, w.Op = file, g.r.pickInt(1, 1, g.r.in(1, 12))
-		if g.r.one(40) { // it is on the disk, but not in the daemon's own books
-			w.After, w.Locks = true, g.r.in(1, 1<<g.r.in(1, 5))
+	if g.r.one(60) {
+		// The first save says that it is over, the next ones what comes then.
+		// A record takes a line and a sync, a journal is written anew.
+		calls := 2
+		if file == "mutations/" {
+			calls = 4
+		}
+		save := 1 + g.r.weighted([]int{45, 30, 15, 10})
+		w.File, w.Op, w.After = file, calls*(save-1)+1, false
+		if g.r.one(50) { // it is on the disk, but not in the daemon's own books
+			w.Op, w.After, w.Locks = calls*save, true, g.r.in(1, 1<<g.r.in(1, 5))
 		}
 	}
 	return w
@@ -308,6 +356,7 @@ func (g *generator) brink(from string) *When {
 
 func (g *generator) gap() {
 	r := g.r
+	g.at, g.rest = g.at+g.rest, 0
 	switch r.weighted([]int{25, 45, 25, 5}) {
 	case 0:
 		g.at += int64(r.in(0, 20))
@@ -384,6 +433,10 @@ func (g *generator) run() {
 		left := steps - i
 		if faults > 0 && r.n(left) < faults {
 			faults--
+			if r.one(35) {
+				g.amid()
+				continue
+			}
 			g.provoke()
 			g.fault()
 			for r.one(45) {
@@ -395,9 +448,29 @@ func (g *generator) run() {
 	}
 }
 
-func (g *generator) start(c int) {
+// amid lets somebody do something that takes several steps, with a fault among
+// them: what waits for its turn is met by it too.
+func (g *generator) amid() {
+	from := len(g.p.Steps)
+	g.user()
+	n := len(g.p.Steps)
+	i := from + 1 + g.r.n(max(n-from, 1))
+	end := g.at
+	if i < n {
+		g.at = g.p.Steps[i].At
+	}
+	i = min(i, n)
+	g.fault()
+	g.p.Steps = slices.Concat(g.p.Steps[:i], g.p.Steps[n:], g.p.Steps[i:n])
+	g.at = max(g.at, end)
+}
+
+func (g *generator) start(c int) { g.begin(c, g.text()) }
+
+// begin starts a conversation with a message.
+func (g *generator) begin(c int, text string) {
 	g.chats++
-	s := Step{Do: "start", On: g.p.Clients[c].ID, Chat: g.chats, Text: g.text()}
+	s := Step{Do: "start", On: g.p.Clients[c].ID, Chat: g.chats, Text: text}
 	wait := int64(0)
 	for _, f := range g.features {
 		if f.Begin != nil {
@@ -408,6 +481,20 @@ func (g *generator) start(c int) {
 	g.at += wait
 	g.open[c] = g.chats
 	g.last, g.lastBy = g.chats, c
+}
+
+// work has a person order some work: mostly in a conversation of its own,
+// where nothing goes before it. It returns the conversation.
+func (g *generator) work(c int, script string) int {
+	g.marker++
+	text := fmt.Sprintf("m%d [%s] [say]", g.marker, script)
+	if g.open[c] == 0 || g.chats < 4 && g.r.one(70) {
+		g.begin(c, text)
+	} else {
+		g.add(Step{Do: "send", On: g.p.Clients[c].ID, Chat: g.open[c], Text: text})
+		g.last, g.lastBy = g.open[c], c
+	}
+	return g.open[c]
 }
 
 func (g *generator) user() {
@@ -472,6 +559,10 @@ func (g *generator) user() {
 	}
 }
 
+// cuts are the ways in which connections break: both ends hear of it, only the
+// client, or only the hub.
+var cuts = []string{"reset", "silent", "deaf"}
+
 // hold is how long a fault lasts, in ms.
 func (g *generator) hold() int64 {
 	switch g.r.n(3) {
@@ -504,7 +595,7 @@ func (g *generator) fault() {
 	case 5:
 		g.add(Step{Do: "restart", On: "hub"})
 	case 6:
-		g.add(Step{Do: "cut", On: c, Mode: r.pick("reset", "silent"), For: hold()})
+		g.add(Step{Do: "cut", On: c, Mode: r.pick(cuts...), For: hold()})
 	case 7:
 		g.add(Step{Do: "stall", On: c, For: hold()})
 	case 8:

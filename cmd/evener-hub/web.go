@@ -94,7 +94,6 @@ type WebServer struct {
 	lifetime   context.Context
 	manifestFS fs.FS
 
-	frontendHash              string
 	recoveryStoreErr          error
 	deletionStoreErr          error
 	transcriptDisplayStoreErr error
@@ -211,7 +210,6 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.ProjectMapCache == nil {
 		cfg.ProjectMapCache = hubcore.NewProjectMapCache()
 	}
-	fHash, _ := frontendDistHash(distFS())
 	web = &WebServer{
 		cfg:                       cfg,
 		sources:                   sources,
@@ -221,7 +219,6 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 		launchModels:              &launchModelsCache{entries: map[string]*launchModelsEntry{}, refreshing: map[string]bool{}},
 		lifetime:                  context.Background(),
 		manifestFS:                assetsRoot(),
-		frontendHash:              fHash,
 		deletionStoreErr:          deletionStoreErr,
 		recoveryStoreErr:          recoveryStoreErr,
 		transcriptDisplayStoreErr: transcriptDisplayStoreErr,

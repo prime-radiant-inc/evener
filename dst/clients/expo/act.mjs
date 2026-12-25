@@ -3,7 +3,7 @@
 import { batchOf, composerOf, connection, dock, isRow, moreQueued, pane, rowOf, transcript, waiting } from "./view.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
-import { ended, open, PATIENCE, refOf, refused, row, session, sessionMenu, taken, toBoard } from "./reach.mjs";
+import { ended, menuOf, open, PATIENCE, refOf, refused, row, session, sessionMenu, taken, toBoard } from "./reach.mjs";
 import { button, conversationScreen, enabled, find, findAll, keyAbove, labelOf, modals, Phone, propsAbove, testId, textOf } from "./screen.mjs";
 import * as sessions from "./sessions.mjs";
 import { endVisit, pageShown, survey, visit } from "./survey.mjs";
@@ -13,6 +13,7 @@ export async function act(realm, action) {
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
   // A dialog covers the app: only its own buttons, or Back, can be pressed.
+  if (action.do !== "press" && action.do !== "leave") await phone.clearDialogs();
   if (phone.device.dialogs.length > 0 && action.do !== "press" && action.do !== "leave") return refused(`a dialog is open: ${phone.device.dialogs.at(-1).title}`);
   const inSession = action.do === "visit" ? /^overview /.test(action.page) && pageShown(phone) !== action.page : IN_SESSION.has(action.do);
   if (inSession) await endVisit(phone, (ref) => reopen(phone, ref));
@@ -50,6 +51,8 @@ async function reopen(phone, ref) {
 }
 
 async function leave(phone) {
+  // Behind the Board there is only the choice of a hub.
+  if (phone.route?.name === "Sessions") return refused("there is nothing to go back to");
   return (await phone.back()) ? taken : refused("a dialog is waiting for an answer");
 }
 
@@ -65,7 +68,8 @@ async function steer(phone, { text, images }) {
   return ghostAction(phone, fresh().key, ["Steer now"]);
 }
 
-async function stop(phone) {
+async function stop(phone, { session: ref }) {
+  if (ref !== undefined && ref !== refOf(phone)) return menuOf(phone, ref, "Stop");
   const screen = session(phone);
   if (screen === null) return refused("no session is open");
   const { slot, stopping } = composerOf(screen);
@@ -193,9 +197,14 @@ async function pressGhost(phone, bubble, labels, then) {
 }
 
 // Any other visible control, by test id or accessible name, a dialog's buttons first.
-async function press(phone, { testid, label }) {
+// With `beside` it is the control next to the alert that says so.
+async function press(phone, { testid, label, beside }) {
   if (phone.device.dialogs.length > 0) return (await phone.choose(label)) ? taken : refused("the dialog has no such button");
-  const root = modals(phone.container).at(-1) ?? phone.screen;
+  let root = modals(phone.container).at(-1) ?? phone.screen;
+  if (root !== null && beside !== undefined) {
+    const says = (el) => el.props?.accessibilityRole === "alert" && labelOf(el).includes(beside);
+    root = find(root, (el) => (el.children ?? []).some(says));
+  }
   const el = root === null ? null : testid === undefined ? button(root, label) : find(root, testId(testid));
   if (el === null) return refused("no such control");
   if (!enabled(el)) return refused("the control is disabled");
@@ -205,10 +214,16 @@ async function press(phone, { testid, label }) {
 
 // ---- starting a session ----
 
+const STARTING = 30_000;
+
 const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, testId("session-prompt")));
 
 // Without a text it presses Start for what the form already holds.
 async function start(phone, { text, images = [], host, cwd, model }) {
+  // A form that is starting a session already is not free for another one until that has opened or was turned down,
+  // and pressing Start again there does nothing.
+  const starting = () => prompt(phone) !== null && button(phone.screen, "Starting…") !== null;
+  if (starting() && (text === undefined || !(await phone.until(() => !starting(), STARTING)))) return refused("abandoned");
   if (prompt(phone) === null) {
     if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
     const control = find(phone.screen, testId("new-session"));
@@ -277,7 +292,7 @@ async function chooseProject(phone, cwd) {
       const names = new Set(folders().map(labelOf));
       next = steps.find((step) => names.has(step));
     } else next = cwd.startsWith(here === "/" ? here : `${here}/`) ? steps[here.split("/").filter(Boolean).length] : "Up one folder";
-    if (next === undefined || !(await phone.press(row(phone, next)))) return `the folder browser does not reach ${cwd}`;
+    if (next === undefined || !(await phone.press(row(phone, next)))) return `the folder browser does not reach ${cwd} from ${here ?? "home"} with ${folders().map(labelOf).join(", ")}`;
   }
   return `the folder browser does not reach ${cwd}`;
 }

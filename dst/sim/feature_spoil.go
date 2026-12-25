@@ -15,7 +15,9 @@ import (
 )
 
 // savedBy lists what is saved about a conversation and its helpers, by kind of
-// file. Only files that exist count.
+// file. Only files that exist count. The files of a helper that is still to be
+// told something are listed as "waiting ..." too, and those of the helper that
+// called it as "boss ...".
 func savedBy(c *Chat) map[string][]string {
 	out := map[string][]string{}
 	if c == nil || c.File == "" {
@@ -47,13 +49,32 @@ func savedBy(c *Chat) map[string][]string {
 	one("", c.ID)
 	helpers := readHelpers(filepath.Join(dir, c.ID, "delegates.jsonl"))
 	for _, id := range slices.Sorted(maps.Keys(helpers)) {
-		one("helper ", helpers[id].session)
+		h := helpers[id]
+		one("helper ", h.session)
+		if len(h.notices) > 0 && !h.stopped {
+			one("waiting ", h.session)
+			if boss := helpers[h.parent]; boss != nil {
+				one("boss ", boss.session)
+			}
+		}
 	}
 	return out
 }
 
+// plainKind is the kind of a file, whatever its helper waits for.
+func plainKind(kind string) string {
+	who, what, _ := strings.Cut(kind, " ")
+	if who == "waiting" || who == "boss" {
+		return "helper " + what
+	}
+	return kind
+}
+
 // pickSaved picks one of the files of a kind, or of any kind if there is none.
 func pickSaved(files map[string][]string, kind string, n int) (string, string) {
+	if len(files[kind]) == 0 {
+		kind = plainKind(kind)
+	}
 	if len(files[kind]) == 0 {
 		kinds := slices.Sorted(maps.Keys(files))
 		if len(kinds) == 0 {
@@ -61,7 +82,7 @@ func pickSaved(files map[string][]string, kind string, n int) (string, string) {
 		}
 		kind, n = kinds[n%len(kinds)], n/len(kinds)
 	}
-	return kind, files[kind][n%len(files[kind])]
+	return plainKind(kind), files[kind][n%len(files[kind])]
 }
 
 // parts says which part of a conversation needs a kind of file: what makes it,
@@ -74,7 +95,7 @@ var parts = []struct {
 }{
 	{[]string{"tasks"}, []string{"[tasks "}, func(g *generator) string { return fmt.Sprintf("tasks %d", g.r.in(1, 4)) },
 		func(g *generator) string { return g.r.pick("tasks 2", "done 1") }},
-	{[]string{"helper meta", "helper record", "helper jobs", "helper tasks", "helper attention", "helper log", "helper index", "helpers"}, []string{"[crew ", "[helpers "},
+	{[]string{"helper meta", "helper record", "helper jobs", "helper tasks", "helper attention", "helper log", "helper index", "helpers"}, []string{"[crew ", "[heirs ", "[helpers "},
 		func(g *generator) string { return treeWork(g) },
 		func(g *generator) string {
 			return fmt.Sprintf("follow %d %d %d", g.r.n(4), g.r.n(len(works)), g.r.in(20, 3000))
@@ -111,15 +132,8 @@ func (r *Runner) hide(files map[string][]string, s Step) {
 	if path == "" {
 		return
 	}
-	d := &r.W.K.Disk
-	b := kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+r.W.K.Short(path))
-	d.Bad = append(d.Bad, b)
-	r.later("bad file", s.For, func() {
-		if i := slices.Index(d.Bad, b); i >= 0 {
-			d.Bad = slices.Delete(d.Bad, i, i+1)
-		}
-	})
+	r.badFiles("bad file", s, kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO})
 }
 
 // spoil damages a file the way a failing disk or a careless hand does.
@@ -130,7 +144,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		return
 	}
 	for kind := range files {
-		if _, ok := may[kind]; !ok {
+		if _, ok := may[plainKind(kind)]; !ok {
 			delete(files, kind)
 		}
 	}
@@ -227,6 +241,16 @@ var _ = Register(&Feature{
 			g.add(s)
 			g.at += g.pause()
 			return next, true
+		}},
+		{60, func(g *generator, c int) (Step, bool) { // helpers wait for news, and one of them or the one above cannot be brought back
+			r := g.r
+			chat := g.work(c, unfinished(g))
+			s := Step{Do: "spoil", On: "daemon", Chat: chat, N: r.n(100), When: owing(g), For: int64(r.in(2000, 40000)),
+				Text: r.pick("waiting ", "waiting ", "waiting ", "boss ") + r.pick("meta", "meta", "meta", "jobs", "record"),
+				Mode: r.pick("gone", "gone", "empty", "torn", "garbage", "read")}
+			g.add(s)
+			g.at += g.pause()
+			return Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: g.text()}, true
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -134,13 +135,21 @@ func TestDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 			t.Fatalf("claimed message = %q, want first", popped.ClientMutationID)
 		}
 
-		// The message is running, so a late retry can no longer have it.
-		for range 2 {
-			requireNotAccepted(t, transform.send(s))
+		// The message is running, so a late retry can no longer have it. The
+		// drain still takes the other one.
+		var steering []string
+		if transform.method == clientMutationMethodDrain {
+			steering = []string{transform.id}
 		}
-		snapshot := s.clientMutations.snapshot()
-		if len(snapshot.SteeringOrder) != 0 {
-			t.Fatalf("steering = %v, want none from a refused retry", snapshot.SteeringOrder)
+		for range 2 {
+			if err := transform.send(s); transform.method == clientMutationMethodCancel {
+				requireNotAccepted(t, err)
+			} else if err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+		}
+		if got := s.clientMutations.snapshot().SteeringOrder; !slices.Equal(got, steering) {
+			t.Fatalf("steering = %v, want %v", got, steering)
 		}
 		if got := waitingMessageCount(s, "first"); got != 0 {
 			t.Fatalf("running message still waits in %d places", got)
@@ -197,11 +206,19 @@ func TestDeadProcessQueueReservationRetryYieldsToLiveReservation(t *testing.T) {
 			t.Fatal("the stopped cancel succeeded")
 		}
 
-		requireNotAccepted(t, transform.send(s))
+		retry := func() {
+			t.Helper()
+			if err := transform.send(s); transform.method != clientMutationMethodDrain {
+				requireNotAccepted(t, err)
+			} else if err != nil {
+				t.Fatalf("retry of the drain, which goes on without the held message: %v", err)
+			}
+		}
+		retry()
 		if err := live(); err != nil {
 			t.Fatalf("cancel that holds the message: %v", err)
 		}
-		requireNotAccepted(t, transform.send(s))
+		retry()
 		if got := waitingMessageCount(s, "first"); got != 0 {
 			t.Fatalf("cancelled message waits in %d places", got)
 		}
@@ -238,6 +255,10 @@ func TestHeadlessDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 	if err != nil || !ok || claim.ClientMutationID != "first" {
 		t.Fatalf("claim = %+v ok=%t err=%v, want the waiting message", claim, ok, err)
 	}
-	_, err = reopened.AcceptTurnDrainAsSteer(drain, actor)
-	requireNotAccepted(t, err)
+	if _, err := reopened.AcceptTurnDrainAsSteer(drain, actor); err != nil {
+		t.Fatalf("retry of the drain: %v", err)
+	}
+	if steering := reopened.store.snapshot().SteeringOrder; len(steering) != 0 {
+		t.Fatalf("steering = %v, want none: the message runs already", steering)
+	}
 }

@@ -354,6 +354,44 @@ it("doesn't go on reading a session it owes nothing", async () => {
 	}
 });
 
+it("looks again only at the session it couldn't read, not at one whose resume was refused", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const outbox = runtime();
+		await outbox.submit(message({ targetRef: "away" }));
+		await outbox.submit(message({ targetRef: "refused" }));
+		const client = new FakeClient("ready");
+		client.on("thread/read", (params) => {
+			const { ref } = params as { ref: string };
+			if (ref === "away") throw new Error("the machine is away");
+			return fencedRead(ref);
+		});
+		client.on("thread/resume", () => Promise.reject(new Error("the resume is refused")));
+		const looks = (method: string, ref: string) =>
+			client.calls.filter((call) => call.method === method && (call.params as { ref: string }).ref === ref).length;
+		const flush = new OutboxFlush(() => outbox);
+
+		flush.bind("hub-1", client);
+		for (let look = 1; look <= 3; look += 1) {
+			await vi.waitFor(() => {
+				expect(looks("thread/read", "away")).toBe(look);
+				expect(outbox.targetClient("hub-1", "away")).toBeUndefined();
+				expect(outbox.targetClient("hub-1", "refused")).toBeUndefined();
+			});
+			await vi.advanceTimersByTimeAsync(reconnectDelay(look));
+		}
+
+		expect(looks("thread/resume", "refused")).toBe(1);
+		// A look for any other reason takes every target again.
+		await flush.flush();
+		expect(looks("thread/resume", "refused")).toBe(2);
+		flush.dispose();
+		await outbox.stop();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("lets go of a target it can't settle, and still sends the others", async () => {
 	const outbox = runtime();
 	await outbox.submit(message({ targetRef: "ref-1" }));
