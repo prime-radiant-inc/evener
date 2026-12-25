@@ -396,6 +396,19 @@ func (s *Session) createTranscript(faultPoint string, hdr transcript.Header) (*t
 	return transcript.NewWriter(tpath, hdr)
 }
 
+// createNewTranscript creates the transcript of a session that begins with hdr.
+func (s *Session) createNewTranscript(hdr transcript.Header) (*transcript.Writer, error) {
+	w, err := s.createTranscript("new_transcript", hdr)
+	if err != nil {
+		return nil, err
+	}
+	w.SyncInterval = 1 * time.Second
+	// Only this session's own turns count as failures; a forked delegate's
+	// inherited prefix belongs to its parent.
+	w.TrackFailures(nil, s.fork.divergence)
+	return w, nil
+}
+
 // installContextStrategy selects the configured context strategy and registers
 // the tools it provides.
 func (s *Session) installContextStrategy() error {
@@ -740,22 +753,16 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		hdr := s.transcriptHeader(s.sclock().Now().UTC())
 		hdr.AgentTasks = agentTasks
 		var twErr error
-		tw, twErr = s.createTranscript("new_transcript", hdr)
+		tw, twErr = s.createNewTranscript(hdr)
 		if twErr != nil {
 			// Buffered, not emitted directly (kata et0x): SESSION_START has not
 			// fired yet at this point in construction, and every other
 			// construction-time diagnostic already waits for it.
 			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript create failed: %v", twErr)})
-			// A served session fails closed on it at its first input
-			// (session_fail_closed.go); an unserved one runs without a
+			// A served session creates it before its first turn
+			// (createMissingTranscript); an unserved one runs without a
 			// transcript, as it always has.
-			s.transcriptCreateErr = twErr
-		}
-		if tw != nil {
-			tw.SyncInterval = 1 * time.Second
-			// Only this session's own turns count as failures; a forked
-			// delegate's inherited prefix belongs to its parent.
-			tw.TrackFailures(nil, s.fork.divergence)
+			s.missingTranscript = &hdr
 		}
 	}
 	if inheritedContext != nil {
@@ -936,6 +943,8 @@ type RestoreSessionConfig struct {
 	// CommitProvenance replaces the persisted mode when non-empty. Empty keeps
 	// the session's saved value, which may itself be empty (default on).
 	CommitProvenance string
+	// WorktreeDir replaces the persisted worktree_dir when non-empty.
+	WorktreeDir string
 	// PreloadTools lists extra canonical or provider-visible tool names
 	// preloaded in full on resume, merged with any saved PreloadTools.
 	// Empty preserves the saved list unchanged.
@@ -1200,6 +1209,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	if strings.TrimSpace(restoreCfg.CommitProvenance) != "" {
 		cfg.CommitProvenance = strings.TrimSpace(restoreCfg.CommitProvenance)
+	}
+	if restoreCfg.WorktreeDir != "" {
+		cfg.WorktreeDir = restoreCfg.WorktreeDir
 	}
 	cfg.LLMRetryPolicy = restoreCfg.LLMRetryPolicy
 	cfg.LLMSleep = restoreCfg.LLMSleep
@@ -1845,7 +1857,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	// An execution the crashed process left open ended when it died: record
 	// it interrupted, unless recovery is about to run it again.
-	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All()) {
+	warnUnclosed := func(err error) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
+	}
+	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
 		if err := readAppended("closing crashed executions"); err != nil {
 			return nil, err
 		}
@@ -1876,7 +1891,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, fmt.Errorf("recover client mutation interrupt: %w", err)
 	}
 	// An execution left open for work the recovery just retired unrun is over.
-	closedAbandoned := s.closeAbandonedExecutions()
+	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
 	s.mu.Lock()
 	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
 	s.mu.Unlock()
@@ -1941,6 +1956,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// maintains the invariant, restore included.
 	s.setAskPendingLocked(restoredAskPending)
 	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
+	// The wake for news that the stopped prompt holds back was turned away. It goes
+	// out again behind the next input, also when the turn of that input fails.
+	s.notifyWakeRefused = s.hookStoppedInput
 	s.mu.Unlock()
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),
@@ -2401,7 +2420,7 @@ func restoredPromptHasLegacyCommunicateGuidance(prompt, resultTool string) bool 
 
 func (s *Session) validateModelFallbacks() error {
 	for _, fbModel := range s.cfg.ModelFallbacks {
-		if err := s.validateModelFallbackEntry(fbModel); err != nil {
+		if err := s.validateModelFallbackEntry(s.profile, fbModel); err != nil {
 			return err
 		}
 	}
@@ -2409,34 +2428,34 @@ func (s *Session) validateModelFallbacks() error {
 }
 
 // validateModelFallbackEntry checks a single model_fallbacks entry against
-// s.profile. It backs both validateModelFallbacks (all-or-nothing, run at
+// profile. It backs both validateModelFallbacks (all-or-nothing, run at
 // session init) and revalidateModelFallbacksLocked (per-entry, run after a
 // mid-session model switch commits).
 //
 // A slashed ref naming another instance is allowed when the two instances
 // share a surface (spec §7.5): the refusal exists because prompt and tool
 // surfaces differ, so a same-surface hop across instances is fine.
-func (s *Session) validateModelFallbackEntry(fbModel string) error {
+func (s *Session) validateModelFallbackEntry(profile *provider.Profile, fbModel string) error {
 	parts := strings.SplitN(fbModel, "/", 2)
-	if len(parts) != 2 || !s.profile.CrossProviderRef(fbModel) {
-		if s.profile != nil {
-			fbProfile := s.profile.WithModel(fbModel)
+	if len(parts) != 2 || !profile.CrossProviderRef(fbModel) {
+		if profile != nil {
+			fbProfile := profile.WithModel(fbModel)
 			if err := validateVertexInteractionsModel(s.client, fbProfile); err != nil {
 				return fmt.Errorf("model_fallbacks entry %q: %w", fbModel, err)
 			}
 		}
 		return nil
 	}
-	fbProfile, crossProvider, err := s.resolveProfileForRef(s.profile, fbModel)
+	fbProfile, crossProvider, err := s.resolveProfileForRef(profile, fbModel)
 	if err != nil {
 		if s.savedModelFallbacks && errors.Is(err, registry.ErrModelDisabled) {
-			reg := s.profile.Registry()
+			reg := profile.Registry()
 			if reg == nil && s.client != nil {
 				reg = s.client.Registry()
 			}
 			if reg != nil {
-				if res, ferr := reg.ResolveInstanceModelFacts(parts[0], parts[1]); ferr == nil && res.Surface != s.profile.Surface() {
-					return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), res.Surface)
+				if res, ferr := reg.ResolveInstanceModelFacts(parts[0], parts[1]); ferr == nil && res.Surface != profile.Surface() {
+					return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), res.Surface)
 				}
 			}
 			return nil
@@ -2447,10 +2466,10 @@ func (s *Session) validateModelFallbackEntry(fbModel string) error {
 		// Without a resolver the target instance never materializes as a
 		// profile, so its surface is unknowable and the entry cannot be shown
 		// compatible.
-		return fmt.Errorf("model_fallbacks entry %q switches from surface %q to instance %q, whose surface cannot be resolved; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), strings.ToLower(parts[0]))
+		return fmt.Errorf("model_fallbacks entry %q switches from surface %q to instance %q, whose surface cannot be resolved; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), strings.ToLower(parts[0]))
 	}
-	if fbProfile.Surface() != s.profile.Surface() {
-		return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), fbProfile.Surface())
+	if fbProfile.Surface() != profile.Surface() {
+		return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), fbProfile.Surface())
 	}
 	if err := validateVertexInteractionsModel(s.client, fbProfile); err != nil {
 		return fmt.Errorf("model_fallbacks entry %q: %w", fbModel, err)
@@ -2465,19 +2484,23 @@ func (s *Session) validateModelFallbackEntry(fbModel string) error {
 // A same-surface switch leaves every still-valid entry in place. Must be
 // called with s.mu held.
 func (s *Session) revalidateModelFallbacksLocked() []string {
-	if len(s.cfg.ModelFallbacks) == 0 {
-		return nil
-	}
-	var kept, dropped []string
+	kept, dropped := s.partitionModelFallbacks(s.profile)
+	s.cfg.ModelFallbacks = kept
+	return dropped
+}
+
+// partitionModelFallbacks splits cfg.ModelFallbacks, in order, into the entries
+// that validate under profile and those that do not. Must be called with s.mu
+// held.
+func (s *Session) partitionModelFallbacks(profile *provider.Profile) (kept, dropped []string) {
 	for _, fbModel := range s.cfg.ModelFallbacks {
-		if err := s.validateModelFallbackEntry(fbModel); err != nil {
+		if err := s.validateModelFallbackEntry(profile, fbModel); err != nil {
 			dropped = append(dropped, fbModel)
 			continue
 		}
 		kept = append(kept, fbModel)
 	}
-	s.cfg.ModelFallbacks = kept
-	return dropped
+	return kept, dropped
 }
 
 func modelFallbackEligible(err error, policy llm.RetryPolicy) bool {

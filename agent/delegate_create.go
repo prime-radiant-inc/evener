@@ -257,7 +257,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		if artifactsCleanupWarning != "" {
 			result.Warnings = append(result.Warnings, artifactsCleanupWarning)
 		}
-		result.Worktree = s.descriptorWorktreeReport(started.descriptor)
+		result.Worktree = s.descriptorWorktreeReport(started.descriptor, true)
 		// Advertise the artifacts directory only when it still exists: a failure
 		// path that disposed the child removed it, and the result must not name a
 		// path that is gone. A retained candidate keeps its directory and so keeps
@@ -304,7 +304,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
 		s.announceSettledGeneration(plans)
 		runtime.retainAdoptedWithoutLaunch(prepared)
-		s.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, nil)
+		s.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
 	}
 	plans, err := s.delegateController.CompleteStartInput(claim, true, delegateFinish{})
@@ -551,11 +551,15 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		// Assign the outer `project`, which describe() returns; `:=` here
 		// would shadow it and return the zero Project.
 		project = resolvedProject
-		root, err := s.worktreeRootForProject(s.currentStateDir(), project)
+		root, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, err
 		}
-		descriptor.WorkingDir = filepath.Join(root, project.ID)
+		dir, err := worktreeCreationDir(root, project, s.cfg.WorktreeDir)
+		if err != nil {
+			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
+		}
+		descriptor.WorkingDir = dir
 		// Only a worktree lane has a branch to name; everywhere else the name
 		// stays the display label the descriptor already carries.
 		descriptor.WorktreeBranch = args.Name
@@ -852,9 +856,10 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 		if retainErr != nil {
 			retained = nil
 		}
-		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, func() {
+		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
 			runtime.discardRetainedStart(started, isolation, retained)
 		})
+		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(constructionErr, finishErr, retainErr))
 	}
 	if prepared != nil {
@@ -891,31 +896,29 @@ func (s *Session) announceSettledGeneration(plans delegateMutationPlans) {
 }
 
 // scheduleFailedStartRetry settles a committed start whose failure the journal
-// refused, once the journal takes it, then runs discard for what the start
-// retained. A stop or a close that comes first owns the generation and ends the
-// retries. It does nothing when the start owes no failure.
-func (s *Session) scheduleFailedStartRetry(lease delegateLease, delay time.Duration, discard func()) {
+// refused, once the journal takes it. A stop or a close that comes first owns
+// the generation and ends the retries. It does nothing when the start owes no
+// failure.
+func (s *Session) scheduleFailedStartRetry(lease delegateLease, delay time.Duration) {
 	if !s.delegateController.failedStartOwed(lease) {
 		return
 	}
 	s.sclock().AfterFunc(delay, func() {
 		plans, settled := s.delegateController.retryFailedStart(lease)
 		if !settled {
-			s.scheduleFailedStartRetry(lease, min(delay*2, jobNotificationRetryMaxDelay), discard)
+			s.scheduleFailedStartRetry(lease, min(delay*2, jobNotificationRetryMaxDelay))
 			return
 		}
 		s.announceSettledGeneration(plans)
-		if discard != nil {
-			discard()
-		}
 	})
 }
 
 // discardRetainedStart takes back what a failed start kept until the journal
-// held its failure: its child, when it has one, and its isolation. A session
+// held its end: its child, when it has one, and its isolation. A session
 // that is closing refuses the lane rollback and leaves the lane to the sweep.
 func (runtime delegateRuntime) discardRetainedStart(started delegateStartCommit, isolation delegateIsolation, prepared *preparedSubagentRun) {
 	if prepared != nil {
+		runtime.owner.delegateController.discardStartRuntime(started.lease.delegateID, prepared.sub.sess)
 		runtime.owner.subagents.removeSession(prepared.sub.id, prepared.sub.sess)
 		prepared.disposeUnadopted()
 	}
@@ -936,9 +939,10 @@ func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, iso
 	runtime.owner.announceSettledGeneration(plans)
 	if finishErr != nil {
 		runtime.retainAdoptedWithoutLaunch(prepared)
-		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, func() {
+		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
 			runtime.discardRetainedStart(started, isolation, prepared)
 		})
+		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(startErr, finishErr))
 	}
 	runtime.discardAdopted(prepared)

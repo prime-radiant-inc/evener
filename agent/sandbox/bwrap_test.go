@@ -163,6 +163,32 @@ func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
 	}
 }
 
+// Which worktrees are gone is read from git's registry. One that cannot be listed
+// says nothing, so the files of every worktree stay protected.
+func TestBuildBwrapArgvProtectsWorktreesItCannotList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists any directory")
+	}
+	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
+	registry := filepath.Join(cwd, ".git", "worktrees")
+	cfg := filepath.Join(registry, "lane", "config.worktree")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rp.Git.ProtectedPaths = append(rp.Git.ProtectedPaths, cfg)
+	if err := os.Chmod(registry, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(registry, 0o755) })
+
+	if args := buildBwrapArgv(rp, "", cwd); !hasSeq(args, "--ro-bind", cfg, cfg) {
+		t.Errorf("worktree config %q must be read-only: %v", cfg, args)
+	}
+}
+
 // The workspace's git dir is a mountpoint covered by the writable worktree bind:
 // it cannot be renamed, and its contents stay writable.
 func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {

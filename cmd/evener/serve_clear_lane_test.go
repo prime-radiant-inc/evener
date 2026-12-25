@@ -125,6 +125,69 @@ func TestRunServeClearKeepsTheWorktreeLane(t *testing.T) {
 
 }
 
+// TestRunServeClearKeepsTheDirectoryInTheLane: a daemon started in a lane's
+// subdirectory occupies the lane, and clear keeps it in that subdirectory.
+func TestRunServeClearKeepsTheDirectoryInTheLane(t *testing.T) {
+	repo := newClearLaneRepo(t)
+	stateDir := t.TempDir()
+	clearIn := func(dir string, steps []func(llm.Request) llm.Response, beforeClear func(*agent.Session)) (clearEnvDir string, newMeta schema.SessionMeta) {
+		t.Helper()
+		installServeScriptedProvider(t, &scriptedProvider{name: "openai", steps: steps})
+		deps, state, _ := newClearServeDeps(t)
+		deps.newClient = func(string, io.Writer) (*llm.Client, func() error, error) {
+			client, err := serveLoadClient("")
+			return client, func() error { return nil }, err
+		}
+		innerClearSession := deps.newClearSession
+		deps.newClearSession = func(client *llm.Client, profile *agentprovider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+			clearEnvDir = env.WorkingDirectory()
+			return innerClearSession(client, profile, env, cfg)
+		}
+		state.beforeClear = beforeClear
+		obs := runClearAttempt(t, deps, state, []string{
+			"--model", "openai/gpt-test",
+			"--addr", "127.0.0.1:0",
+			"--dir", dir,
+			"--state-dir", stateDir,
+			"--run-dir", t.TempDir(),
+		}, func(*clearObservation) {
+			if newSess := state.session(1); newSess != nil {
+				newMeta = newSess.Meta()
+			}
+		})
+		if obs.clearErr != nil {
+			t.Fatalf("thread/clear: %v", obs.clearErr)
+		}
+		return clearEnvDir, newMeta
+	}
+	var lane string
+	clearIn(repo, []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return scriptedToolCalls(manageWorktreeCreateCall(t, "lane")) },
+		func(llm.Request) llm.Response { return scriptedCommunicate("entered the lane") },
+	}, func(sess *agent.Session) {
+		if _, err := sess.ProcessInput(context.Background(), "enter the managed lane", nil); err != nil {
+			t.Fatalf("enter the managed lane: %v", err)
+		}
+		lane = sess.Meta().WorktreePath
+	})
+	sub := filepath.Join(lane, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	clearEnvDir, newMeta := clearIn(sub, nil, func(sess *agent.Session) {
+		if meta := sess.Meta(); meta.WorktreePath != lane || !meta.WorktreeManaged {
+			t.Fatalf("a daemon started in %s records the worktree %q managed=%v, want %s", sub, meta.WorktreePath, meta.WorktreeManaged, lane)
+		}
+	})
+	if clearEnvDir != sub {
+		t.Errorf("replacement environment = %q, want %q", clearEnvDir, sub)
+	}
+	if newMeta.WorktreePath != lane || !newMeta.WorktreeManaged {
+		t.Errorf("replacement worktree = %q managed=%v, want %q managed=true", newMeta.WorktreePath, newMeta.WorktreeManaged, lane)
+	}
+}
+
 // TestRunServeClearHoldsAutomaticInputAdmission pins the clear/input ordering:
 // while clear prepares a replacement, an automatic input turn must not be
 // admitted. It must wait for the whole preparation and publication, then run

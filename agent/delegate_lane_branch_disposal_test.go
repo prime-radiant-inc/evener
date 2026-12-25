@@ -49,7 +49,7 @@ func TestDelegateLaneBranchCanary_DisposeFullLane(t *testing.T) {
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose: %v", err)
 	}
@@ -68,20 +68,20 @@ func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForPrune(t *testing.
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 
 	local := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := r.s.laneControlEnv(local, lanePath)
 	if !ok {
 		t.Fatal("laneControlEnv failed")
 	}
 	defer done()
 	run := r.s.newWorktreeGitRunner(context.Background(), controlEnv)
-	metaDir := metaDirForLane(lanePath)
+	metaDir := r.metaDir(t, r.canonicalMain(t))
 	locked, reason, lockErr := lockStateOf(run, lanePath)
 	if lockErr != nil || !locked {
 		t.Fatalf("lock state: locked=%v err=%v", locked, lockErr)
 	}
 	st := worktree.ClassifyReason(reason, r.s.id, id)
 
-	outcome, _ := r.s.disposeUnchangedLaneMechanics(run, st, isolationLane{delegateID: id, path: lanePath}, metaDir, downgradeUnlockKeep, false)
+	outcome, _ := r.s.disposeUnchangedLaneMechanics(run, controlEnv, st, isolationLane{delegateID: id, path: lanePath}, metaDir, downgradeUnlockKeep, false)
 
 	if outcome != laneDeclined {
 		t.Fatalf("outcome = %v, want laneDeclined (nothing touched)", outcome)
@@ -132,11 +132,11 @@ func TestDelegateLaneBranchCanary_LegacySidecarFallsBackToName(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, "")
-	if err := r.s.updateWorktreeSidecar(metaDirForLane(lanePath), id, func(sc *worktree.Sidecar) { sc.Branch = "" }); err != nil {
+	if err := r.s.updateWorktreeSidecar(r.metaDir(t, r.canonicalMain(t)), id, func(sc *worktree.Sidecar) { sc.Branch = "" }); err != nil {
 		t.Fatalf("strip the sidecar's branch: %v", err)
 	}
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose a legacy-branch-less lane: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestDelegateLaneBranchCanary_DisposeHalfRemovedLane(t *testing.T) {
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 	halfRemoveLane(t, r, lanePath)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose half-removed lane: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestDelegateLaneBranchCanary_DisposeAlreadyDisposedRemnants(t *testing.T) {
 	closeStableWorktreeForTest(t, r.s, id, stableWorktreeDisposalReason)
 	halfRemoveLane(t, r, lanePath)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("re-dispose of an already-disposed half-removed lane: %v", err)
 	}
@@ -328,17 +328,17 @@ func TestDelegateLaneBranchCanary_HalfRemovedUnresolvedBranchRefuses(t *testing.
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 
 	local := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := r.s.laneControlEnv(local, lanePath)
 	if !ok {
 		t.Fatal("laneControlEnv failed")
 	}
 	defer done()
 	run := r.s.newWorktreeGitRunner(context.Background(), controlEnv)
-	metaDir := metaDirForLane(lanePath)
+	metaDir := r.metaDir(t, r.canonicalMain(t))
 
 	// lanePresent=false selects the half-removed arm; that arm never touches
 	// the worktree, so the lane's physical presence does not matter to it.
-	_, err := r.s.disposeStableExecute(context.Background(), run, delegateWorktreeSnapshot{delegateID: id}, lanePath, metaDir, "", nil, false, worktree.Unlocked, false, false)
+	_, err := r.s.disposeStableExecute(context.Background(), run, controlEnv, delegateWorktreeSnapshot{delegateID: id}, lanePath, metaDir, "", nil, false, worktree.Unlocked, disposeOptions{}, false)
 	if err == nil || !strings.Contains(err.Error(), "branch was never resolved") {
 		t.Fatalf("half-removed disposal with an unresolved branch: err = %v, want the unresolved-branch refusal", err)
 	}
@@ -350,58 +350,23 @@ func TestDelegateLaneBranchCanary_HalfRemovedUnresolvedBranchRefuses(t *testing.
 	}
 }
 
-// A sidecar-less forced remove must derive delete_branch's target from the
-// worktree's own checkout, never from the directory name: a named delegate
-// lane's directory is its id, and the id is not its branch.
-func TestDelegateLaneBranchCanary_RemoveWithoutSidecarDerivesBranch(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	id, _, _ := r.seedForeignUnlockedLaneOnBranch(t, canaryLaneBranch)
-	if err := worktree.DeleteSidecar(r.metaDir(t, r.canonicalMain(t)), id); err != nil {
-		t.Fatalf("lose the sidecar: %v", err)
-	}
-
-	out, err := r.removeOp(t, map[string]any{"name": id, "force": true, "delete_branch": true})
-	if err != nil {
-		t.Fatalf("remove a sidecar-less lane: %v", err)
-	}
-	if got := out["branch"]; got != canaryLaneBranch {
-		t.Errorf("remove result branch = %v, want %q (derived from the checkout)", got, canaryLaneBranch)
-	}
-	if out["branch_deleted"] != true {
-		t.Errorf("branch_deleted = %v, want true", out["branch_deleted"])
-	}
-	if r.branchExists(t, canaryLaneBranch) {
-		t.Error("the named branch survived a delete_branch remove")
-	}
-}
-
-// A sidecar-less lane whose checkout names no branch must refuse
-// delete_branch outright: falling back to the directory name would delete
-// any unrelated branch that happens to share the delegate id.
-func TestDelegateLaneBranchCanary_RemoveWithoutSidecarRefusesUnresolvableBranch(t *testing.T) {
+// A lane whose record is lost is not removed, even with force, and its branch
+// stays: nothing says the worktree is evener's.
+func TestDelegateLaneBranchCanary_RemoveWithoutSidecarRefuses(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedForeignUnlockedLaneOnBranch(t, canaryLaneBranch)
-	wtGit(t, lanePath, "checkout", "--detach")
-	// An unrelated branch that merely shares the delegate id: exactly the
-	// branch a directory-name fallback would have deleted.
-	wtGit(t, r.mainRoot, "branch", id)
 	if err := worktree.DeleteSidecar(r.metaDir(t, r.canonicalMain(t)), id); err != nil {
 		t.Fatalf("lose the sidecar: %v", err)
 	}
 
-	out, err := r.removeOp(t, map[string]any{"name": id, "force": true, "delete_branch": true})
-	if err != nil {
-		t.Fatalf("remove a detached sidecar-less lane: %v", err)
+	if _, err := r.removeOp(t, map[string]any{"name": id, "force": true, "delete_branch": true}); err == nil {
+		t.Fatal("remove deleted a lane no record names")
 	}
-	if out["branch_deleted"] == true {
-		t.Error("delete_branch deleted a branch it could not attribute")
-	}
-	if !r.branchExists(t, id) {
-		t.Error("the id-named unrelated branch was deleted")
+	if _, err := os.Stat(lanePath); err != nil {
+		t.Errorf("the lane is gone: %v", err)
 	}
 	if !r.branchExists(t, canaryLaneBranch) {
-		t.Error("the detached lane's branch was deleted")
+		t.Error("the named branch was deleted")
 	}
 }

@@ -2187,6 +2187,23 @@ func (e *asynchronousCleanupStreamingExecutor) release() {
 	e.releaseOnce.Do(func() { close(e.releaseWait) })
 }
 
+// ownLane gives the fixture's delegate a lane r's session cut under a stand-in
+// delegate id: locked under the delegate's own id and root, and recorded in that
+// root's state directory, the shape a real spawn leaves.
+func (f *coldDelegateFixture) ownLane(t *testing.T, r *wtRepo, lane string) {
+	t.Helper()
+	wtGit(t, r.mainRoot, "worktree", "unlock", lane)
+	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatDelegateMarker(f.delegateID, f.meta.ID), lane)
+	from := r.metaDir(t, r.canonicalMain(t))
+	to := filepath.Join(f.stateDir, "worktrees", filepath.Base(filepath.Dir(from)), filepath.Base(from))
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		t.Fatalf("mkdir records: %v", err)
+	}
+	if err := os.Rename(from, to); err != nil {
+		t.Fatalf("move records: %v", err)
+	}
+}
+
 func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) {
 	worktreeRepo := newWorktreeRepo(t)
 	lane, _, _, _, _, err := worktreeRepo.s.createDelegateWorktree(context.Background(), "dlg_01TASK7FATALPACKET000001", "dlg_01TASK7FATALPACKET000001")
@@ -2219,11 +2236,7 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 		descriptor.Isolation = "worktree"
 		descriptor.WorkingDir = lane
 	})
-	// The lane above was cut under a stand-in delegate id; the delegate this
-	// fixture revives owns the lane under its own id and root, the shape a real
-	// spawn leaves (revive revalidates the marker before handing it back).
-	wtGit(t, worktreeRepo.mainRoot, "worktree", "unlock", lane)
-	wtGit(t, worktreeRepo.mainRoot, "worktree", "lock", "--reason", worktree.FormatDelegateMarker(fixture.delegateID, fixture.meta.ID), lane)
+	fixture.ownLane(t, worktreeRepo, lane)
 	client := llm.NewClient()
 	client.Register(adapter)
 	fixture.client = client
@@ -2257,7 +2270,7 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 	root.delegateController.mu.Lock()
 	descriptor := cloneDelegateStartDescriptor(root.delegateController.durable[fixture.delegateID].Descriptor)
 	root.delegateController.mu.Unlock()
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || report.Dirty {
 		t.Fatalf("initial fatal-evidence worktree report = %#v, want clean", report)
 	}
 	cleanupMarker := filepath.Join(lane, "fatal-shell-cleanup.txt")
@@ -2289,7 +2302,7 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 	}
 	<-finalStatePublished
 	<-executor.waitReturned
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || !report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || !report.Dirty {
 		t.Fatalf("post-cleanup worktree report = %#v, want dirty", report)
 	}
 	events, err := root.delegateController.store.Load()
@@ -2561,11 +2574,7 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 		descriptor.Isolation = "worktree"
 		descriptor.WorkingDir = lane
 	})
-	// The lane above was cut under a stand-in delegate id; the delegate this
-	// fixture revives owns the lane under its own id and root, the shape a real
-	// spawn leaves (revive revalidates the marker before handing it back).
-	wtGit(t, worktreeRepo.mainRoot, "worktree", "unlock", lane)
-	wtGit(t, worktreeRepo.mainRoot, "worktree", "lock", "--reason", worktree.FormatDelegateMarker(fixture.delegateID, fixture.meta.ID), lane)
+	fixture.ownLane(t, worktreeRepo, lane)
 	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
 			close(enteredInitialRequest)
@@ -2610,7 +2619,7 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	root.delegateController.mu.Lock()
 	descriptor := cloneDelegateStartDescriptor(root.delegateController.durable[fixture.delegateID].Descriptor)
 	root.delegateController.mu.Unlock()
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || report.Dirty {
 		t.Fatalf("initial ordinary-evidence worktree report = %#v, want clean", report)
 	}
 	cleanupMarker := filepath.Join(lane, "ordinary-shell-cleanup.txt")
@@ -2648,7 +2657,7 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	}
 	<-finalStatePublished
 	<-executor.waitReturned
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || !report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || !report.Dirty {
 		t.Fatalf("post-cleanup ordinary worktree report = %#v, want dirty", report)
 	}
 	events, err := root.delegateController.store.Load()

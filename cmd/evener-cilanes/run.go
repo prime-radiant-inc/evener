@@ -5,8 +5,7 @@
 //
 // A lane is skipped only when the change provably cannot reach it; every
 // path the rules cannot place runs every lane. CI runs it on pull requests
-// alone: merge groups and pushes to main run every lane. Its main lives in
-// ./bin, apart from cmd/evener-dev/bin, because the CI job that runs it gates
+// alone. Its main lives in ./bin, apart from cmd/evener-dev/bin, because the CI job that runs it gates
 // every lane and must build in seconds.
 //
 // Run it locally to preview a branch's plan:

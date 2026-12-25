@@ -102,6 +102,11 @@ type SessionConfig struct {
 	// "coauthor" enable it; "off" disables it. Persisted with the session.
 	CommitProvenance string `json:"commit_provenance,omitempty"`
 
+	// WorktreeDir changes where new managed worktrees are created. Absolute:
+	// <dir>/<project id>/<name>. Relative: <main checkout>/<dir>/<name>. Empty
+	// keeps them under the state root. Persisted with the session.
+	WorktreeDir string `json:"worktree_dir,omitempty"`
+
 	// Project is the resolved canonical project identity for this launch. It is
 	// separate from the execution environment's active working directory, which
 	// may be a linked worktree.
@@ -630,6 +635,11 @@ type spawnConfig struct {
 	// including all-tools agent types — the one piece of §9 step 2's deny
 	// that allowedToolNames/deniedToolNames cannot express on their own.
 	isolation string
+
+	// ownWorktree marks a delegate whose worktree was created for it. isolation
+	// does not say that: a child spawned without one starts from its parent's
+	// configuration and keeps the parent's tool restrictions.
+	ownWorktree bool
 }
 
 // defaultMaxSubagentDepth is the nesting depth a launch gets when it does not
@@ -738,6 +748,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		Sandbox:                     c.Sandbox,
 		SandboxNet:                  c.SandboxNet,
 		CommitProvenance:            c.CommitProvenance,
+		WorktreeDir:                 c.WorktreeDir,
 		VisionModel:                 c.VisionModel,
 		PreloadTools:                c.PreloadTools,
 		CodeMode:                    c.CodeMode,
@@ -815,6 +826,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		Sandbox:                     s.Sandbox,
 		SandboxNet:                  s.SandboxNet,
 		CommitProvenance:            s.CommitProvenance,
+		WorktreeDir:                 s.WorktreeDir,
 		VisionModel:                 s.VisionModel,
 		PreloadTools:                s.PreloadTools,
 		CodeMode:                    s.CodeMode,

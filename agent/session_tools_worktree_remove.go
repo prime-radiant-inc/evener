@@ -16,14 +16,11 @@ import (
 // removeTarget is the worktree a remove call names, resolved before any step
 // mutates anything.
 type removeTarget struct {
-	st         worktreeState
-	name       string
-	projectDir string
-	metaDir    string
-	// path is the managed path as git reports it; canonical is its
-	// symlink-resolved form, for comparing against the session's active root.
-	path      string
-	canonical string
+	st     worktreeState
+	name   string
+	owned  managedWorktrees
+	record worktree.Sidecar
+	path   string // as git reports it
 }
 
 // worktreeRemove performs the remove operation (spec §5 remove, all eleven
@@ -33,28 +30,36 @@ type removeTarget struct {
 // gone and step 11 requires reporting whether the branch was deleted as part
 // of a confirmation.
 func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceDirty, deleteBranch bool) (WorktreeRemoveResult, error) {
-	rt, err := s.resolveRemoveTarget(name)
+	if err := worktree.ValidateName(name); err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
+	st, err := s.worktreeLifecyclePrelude("remove", false)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	st, metaDir, target := rt.st, rt.metaDir, rt.path
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
+	run, control, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
 	defer done()
+	rt, err := s.resolveRemoveTarget(st, run, name)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	target := rt.path
+	// Before anything is unlocked, exited or cascaded.
+	if err := requireRemovableLane(run, control, target); err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
 
-	// "Currently inside" is judged against the session's ACTIVE root, not the
-	// create/switch-tracked worktreeCurrentPath, so that a session launched
-	// directly inside a managed worktree (which applyInitInsideWorktreeLock
-	// also stamps into worktreeCurrentPath, but which never went through
-	// create/switch) is still recognized as inside. Both sides are
-	// canonicalized the same way as the resolved target so that a launch
-	// path reaching the worktree through a differently-spelled symlink still
-	// compares equal; step 7's "no safe restore env" refusal exists precisely
-	// for the launched-inside case (spec §5 remove step 7's own example).
-	activeRoot := canonicalOrClean(st.env.WorkingDirectory())
-	currentlyInside := activeRoot == rt.canonical
+	// "Currently inside" is judged by the lane the session's ACTIVE root is in,
+	// not the create/switch-tracked worktreeCurrentPath, so that a session
+	// launched inside a managed worktree, which never went through
+	// create/switch, is still recognized as inside. Step 7's "no safe restore
+	// env" refusal exists precisely for the launched-inside case (spec §5 remove
+	// step 7's own example).
+	activeLane, _ := rt.owned.laneHolding(st.env.WorkingDirectory())
+	currentlyInside := activeLane == canonicalOrClean(target)
 
 	porcelain, unlockAtRestore, err := s.guardRemoveLock(run, target, currentlyInside)
 	if err != nil {
@@ -64,14 +69,15 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	sc, hasSidecar, branch, err := readRemoveProvenance(metaDir, name, target, porcelain, force)
-	if err != nil {
+	// Step 5: the record names the lane's branch and merge base. No
+	// cross-session creator guard applies: an unlocked lane has no live owner,
+	// the merge gate (step 9) protects committed work and force_dirty (step 6)
+	// uncommitted work.
+	branch := rt.record.BranchOrName()
+	if err := guardRemoveDirty(run, rt.record, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	if err := guardRemoveDirty(run, target, forceDirty); err != nil {
-		return WorktreeRemoveResult{}, err
-	}
-	discardWarning, err := guardRemoveUnreferencedCommits(run, porcelain, target, force)
+	discardWarning, err := guardUnreferencedCommits(run, "remove", porcelain, target, force)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -92,15 +98,19 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 			return cascaded, nil
 		}
 	}
-	if err := removeWorktreeDir(run, target, forceDirty); err != nil {
-		return WorktreeRemoveResult{}, err
+	// Step 8: remove the worktree itself. force_dirty covers only the dirty
+	// check, which runs again here — never locks, which step 3 already resolved
+	// (spec §5 remove step 8).
+	leftoverWarning, err := removeLane(run, control, target, forceDirty)
+	if err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: git worktree remove failed: %w", err)
 	}
-	warnings := slices.DeleteFunc([]string{removeWarning, cascadeWarning, discardWarning}, func(w string) bool { return w == "" })
+	warnings := slices.DeleteFunc([]string{removeWarning, cascadeWarning, discardWarning, leftoverWarning}, func(w string) bool { return w == "" })
 	result := WorktreeRemoveResult{Path: target, Branch: branch, Warning: strings.Join(warnings, " ")}
-	if err := deleteRemovedBranch(run, &result, branch, sc, force, deleteBranch); err != nil {
+	if err := deleteRemovedBranch(run, &result, branch, rt.record, force, deleteBranch); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	if err := s.recordRemovedLane(run, metaDir, name, branch, hasSidecar, result.BranchDeleted); err != nil {
+	if err := s.recordRemovedLane(run, rt.owned.metaDir, name, branch, result.BranchDeleted); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
 
@@ -112,32 +122,25 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 
 // resolveRemoveTarget is steps 1 and 2: it names the managed worktree path
 // from name and confines it to the project's managed directory.
-func (s *Session) resolveRemoveTarget(name string) (removeTarget, error) {
+func (s *Session) resolveRemoveTarget(st worktreeState, run worktree.GitRunner, name string) (removeTarget, error) {
 	// Step 1: resolve the worktree path from name.
-	if err := worktree.ValidateName(name); err != nil {
-		return removeTarget{}, fmt.Errorf("manage_worktree remove: %w", err)
-	}
-	st, err := s.worktreeLifecyclePrelude("remove", false)
-	if err != nil {
-		return removeTarget{}, err
-	}
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
-	metaDir := metaDirForProject(projectDir)
-	target := filepath.Clean(filepath.Join(projectDir, filepath.FromSlash(name)))
+	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
+	target := filepath.Clean(owned.pathFor(name))
 
-	// Step 2: the target must be under <worktreeRoot>/<Project.ID>, canonicalized
-	// as in `list` (spec §5 `list` step 2) — never remove an arbitrary path by
-	// name. Structurally guaranteed already (ValidateName rejects ".."; target
-	// is built by joining under projectDir), but checked explicitly for
-	// defense in depth and for symlinked state homes.
-	canonicalTarget := target
-	if resolved, err := filepath.EvalSymlinks(target); err == nil {
-		canonicalTarget = filepath.Clean(resolved)
-	}
-	if !isUnderManagedDir(canonicalTarget, projectDir) {
+	// Step 2: the target must be a worktree the name's record claims, and a link
+	// in its place is not. Nothing else is removed by name, whatever directory it
+	// sits in.
+	_, record, _ := owned.lookup(target)
+	if record == nil || record.Name != name {
+		if _, err := worktree.ReadSidecar(owned.metaDir, name); err != nil && !os.IsNotExist(err) {
+			return removeTarget{}, fmt.Errorf("manage_worktree remove: reading metadata: %w", err)
+		}
 		return removeTarget{}, fmt.Errorf("manage_worktree remove: %s is not a managed worktree", name)
 	}
-	return removeTarget{st: st, name: name, projectDir: projectDir, metaDir: metaDir, path: target, canonical: canonicalTarget}, nil
+	if err := requireLaneNotMoved(run, *record, target); err != nil {
+		return removeTarget{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
+	return removeTarget{st: st, name: name, owned: owned, record: *record, path: target}, nil
 }
 
 // guardRemoveLock is step 3. It returns the worktree porcelain it read, and
@@ -236,51 +239,22 @@ func (s *Session) guardRemoveLiveWork(target string, force bool) (retainedIdleDi
 	return forceCascade, nil
 }
 
-// readRemoveProvenance is step 5. It returns the lane's sidecar, whether one
-// exists, and the git branch to attribute to the lane.
-func readRemoveProvenance(metaDir, name, target string, porcelain []worktree.PorcelainEntry, force bool) (worktree.Sidecar, bool, string, error) {
-	// Provenance guard. A worktree with no sidecar has unknown
-	// provenance and is treated as another session's — refuse without force
-	// (spec §6 "Metadata sidecar"). The cross-session *creator* guard is NOT
-	// applied here: it only ever fired for an UNLOCKED lane with a foreign
-	// creator (a foreign-locked lane is already refused at step 3), and an
-	// unlocked lane has no live owner — the occupancy lock is the real safety,
-	// committed work is protected by the merge gate (step 9), and uncommitted
-	// work by the force_dirty gate (step 6). Refusing routine cross-session
-	// cleanup there was the dominant real-world friction, with little safety value, so the lane proceeds.
-	sc, scErr := worktree.ReadSidecar(metaDir, name)
-	hasSidecar := scErr == nil
-	// The lane's git branch. The sidecar names it for a parent-named delegate
-	// lane; with no sidecar, git's own worktree list names the checkout, and a
-	// lane whose branch stays unresolved (sidecar gone, worktree bare or
-	// detached) gets an empty branch rather than a guess from the directory
-	// name: the directory name is not the branch of a named lane, and step 9
-	// refuses to delete a branch it cannot attribute.
-	branch := ""
-	if hasSidecar {
-		branch = sc.BranchOrName()
-	} else if b, ok := branchOfCheckout(porcelain, target); ok {
-		branch = b
-	}
-	if scErr != nil && !os.IsNotExist(scErr) {
-		return worktree.Sidecar{}, false, "", fmt.Errorf("manage_worktree remove: reading metadata: %w", scErr)
-	}
-	if !force && !hasSidecar {
-		return worktree.Sidecar{}, false, "", fmt.Errorf("manage_worktree remove: %s has no metadata sidecar (unmanaged provenance); refusing without force", target)
-	}
-	return sc, hasSidecar, branch, nil
-}
-
 // guardRemoveDirty is step 6.
-func guardRemoveDirty(run worktree.GitRunner, target string, forceDirty bool) error {
+func guardRemoveDirty(run worktree.GitRunner, sc worktree.Sidecar, target string, forceDirty bool) error {
 	// Dirtiness preflight (force_dirty:false only). Gated on its OWN
 	// flag, not force, so forcing past an ownership/merge gate cannot
 	// collaterally discard an uncommitted edit unwarned: an agent forcing past a provenance refusal would otherwise
 	// never see this, the more destructive condition masked behind the less
 	// destructive one. Nothing above has mutated s.env or removed
 	// anything yet, so a refusal here leaves s.env unchanged (spec §5 remove
-	// step 6).
+	// step 6). A folder that was deleted holds nothing to lose.
 	if !forceDirty {
+		if err := laneOutOfReach(sc, target); err != nil {
+			return fmt.Errorf("manage_worktree remove: %w (use force_dirty to remove anyway)", err)
+		}
+		if _, err := os.Lstat(target); os.IsNotExist(err) {
+			return nil
+		}
 		clean, offending, err := worktree.CleanTree(run, target)
 		if err != nil {
 			return fmt.Errorf("manage_worktree remove: checking for uncommitted changes: %w", err)
@@ -292,10 +266,10 @@ func guardRemoveDirty(run worktree.GitRunner, target string, forceDirty bool) er
 	return nil
 }
 
-// guardRemoveUnreferencedCommits refuses to remove a lane whose worktree record
-// alone holds commits, whether or not its folder still exists. force removes it
-// anyway and gets a warning naming the HEAD to recover them from.
-func guardRemoveUnreferencedCommits(run worktree.GitRunner, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
+// guardUnreferencedCommits refuses op on a lane whose worktree record alone
+// holds commits, whether or not its folder still exists. force goes ahead and
+// gets a warning naming the HEAD to recover them from.
+func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
 	entry, ok := porcelainEntryAt(porcelain, target)
 	if !ok {
 		return "", nil
@@ -305,13 +279,13 @@ func guardRemoveUnreferencedCommits(run worktree.GitRunner, porcelain []worktree
 		if force {
 			return "", nil //nolint:nilerr // force discards whether or not they can be counted
 		}
-		return "", fmt.Errorf("manage_worktree remove: checking for commits held only by HEAD: %w", err)
+		return "", fmt.Errorf("manage_worktree %s: checking for commits held only by HEAD: %w", op, err)
 	}
 	if n == 0 {
 		return "", nil
 	}
 	if !force {
-		return "", fmt.Errorf("manage_worktree remove: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", target, n)
+		return "", fmt.Errorf("manage_worktree %s: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", op, target, n)
 	}
 	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
 }
@@ -333,7 +307,7 @@ func unreferencedCommitCount(run worktree.GitRunner, rev string) (int, error) {
 
 // restoreFromRemovedWorktree is step 7.
 func (s *Session) restoreFromRemovedWorktree(run worktree.GitRunner, rt removeTarget, porcelain []worktree.PorcelainEntry, currentlyInside, unlockAtRestore bool) (string, error) {
-	st, target, projectDir := rt.st, rt.path, rt.projectDir
+	st, target := rt.st, rt.path
 	// If the session is currently in this worktree, unlock it (if
 	// step 3 deferred an unlock) and restore s.env via worktreeGuard, applying
 	// the idempotent restore-land lock rule to the landing spot when it is
@@ -356,7 +330,7 @@ func (s *Session) restoreFromRemovedWorktree(run worktree.GitRunner, rt removeTa
 		if err != nil {
 			return "", err
 		}
-		warning, err := s.applyRestoreLandRelockFromPorcelain(run, restoredRoot, projectDir, porcelain)
+		warning, err := s.applyRestoreLandRelockFromPorcelain(run, restoredRoot, rt.owned, porcelain)
 		if err != nil {
 			return "", err
 		}
@@ -405,7 +379,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 	// delegateRecordQuiescent no longer counts a session's own undelivered
 	// render as work.
 	for _, dlg := range cascade.StableDelegateIDs {
-		if _, err := s.worktreeDispose(ctx, dlg, false, false); err != nil {
+		if _, err := s.worktreeDispose(ctx, dlg, disposeOptions{}); err != nil {
 			// Name dispose's own force, not remove's: remove's force runs
 			// the sanctioned cascade and never widens a cascaded dispose's
 			// gates, so re-invoking remove force:true would only loop.
@@ -431,9 +405,9 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 		// entirely owned by that dispose call now; nothing below acts on
 		// it, whichever way dispose resolved it.
 		if managedWorktreeExists(target) {
-			// dispose declined to remove it (the lane turned dirty
-			// mid-disposal and was kept resumable — disposeExecute's
-			// laneKeptDirty outcome, a nil-error SUCCESS from dispose's
+			// dispose could not remove it (the lane turned dirty
+			// mid-disposal, say, and was kept — disposeStableExecute's
+			// laneKept outcome, a nil-error SUCCESS from dispose's
 			// own perspective). The requested removal did not happen, so
 			// remove must report that honestly rather than a false
 			// success, and must not fall through to steps 8-11, which
@@ -512,24 +486,6 @@ func (s *Session) retireRetainedSharedChild(ctx context.Context, lanePath, child
 	return nil
 }
 
-// removeWorktreeDir is step 8.
-func removeWorktreeDir(run worktree.GitRunner, target string, forceDirty bool) error {
-	// Step 8: remove the worktree itself. --force covers git's own
-	// dirty/untracked refusal — never locks, which step 3 already resolved
-	// (spec §5 remove step 8). A dirty tree only reaches here under
-	// force_dirty (step 6), so force alone must leave Git's final dirty check
-	// active.
-	rmArgs := []string{"worktree", "remove"}
-	if forceDirty {
-		rmArgs = append(rmArgs, "--force")
-	}
-	rmArgs = append(rmArgs, "--", target)
-	if _, err := run(rmArgs...); err != nil {
-		return fmt.Errorf("manage_worktree remove: git worktree remove failed: %w", err)
-	}
-	return nil
-}
-
 // deleteRemovedBranch is step 9. It records on result whether the branch was
 // deleted or why it was kept.
 func deleteRemovedBranch(run worktree.GitRunner, result *WorktreeRemoveResult, branch string, sc worktree.Sidecar, force, deleteBranch bool) error {
@@ -540,13 +496,7 @@ func deleteRemovedBranch(run worktree.GitRunner, result *WorktreeRemoveResult, b
 	// entirely (unconditional -D). A branch checked out in any other worktree
 	// cannot be deleted by git at all, gate or no gate — that refusal is
 	// surfaced with the checkout location git itself reports.
-	if deleteBranch && branch == "" {
-		// The branch could not be attributed: no sidecar, and the worktree
-		// named no checked-out branch before its removal. Falling back to the
-		// directory name would delete any unrelated branch that happens to
-		// share it, so nothing is deleted.
-		result.BranchKeptReason = "branch could not be resolved (no metadata sidecar, no checked-out branch)"
-	} else if deleteBranch {
+	if deleteBranch {
 		tipOut, tipErr := run("rev-parse", "--verify", "refs/heads/"+branch)
 		if tipErr != nil {
 			result.BranchKeptReason = fmt.Sprintf("branch %q not found: %v", branch, tipErr)
@@ -587,7 +537,7 @@ func deleteRemovedBranch(run worktree.GitRunner, result *WorktreeRemoveResult, b
 }
 
 // recordRemovedLane is step 10.
-func (s *Session) recordRemovedLane(run worktree.GitRunner, metaDir, name, branch string, hasSidecar, branchDeleted bool) error {
+func (s *Session) recordRemovedLane(run worktree.GitRunner, metaDir, name, branch string, branchDeleted bool) error {
 	// Step 10: sidecar disposition. Gone (deleted here) → delete the sidecar;
 	// survives → keep it and mark worktree_removed + tip_sha_at_removal. The
 	// mark write is UpdateSidecar's atomic replace (a temp write renamed over
@@ -601,7 +551,7 @@ func (s *Session) recordRemovedLane(run worktree.GitRunner, metaDir, name, branc
 		if err := s.deleteWorktreeSidecar(metaDir, name); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("manage_worktree remove: deleting sidecar: %w", err)
 		}
-	} else if hasSidecar {
+	} else {
 		tipOut, tipErr := run("rev-parse", "--verify", "refs/heads/"+branch)
 		if tipErr == nil {
 			tipSHA := strings.TrimSpace(tipOut)

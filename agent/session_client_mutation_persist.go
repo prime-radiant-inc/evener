@@ -64,7 +64,7 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
-	if err := settleDeadReservations(&snapshot, sessionID); err != nil {
+	if err := settleDeadReservations(&snapshot, sessionID, nil); err != nil {
 		return clientMutationSnapshot{}, err
 	}
 	return snapshot, nil
@@ -321,6 +321,10 @@ func saveClientMutationSnapshotFS(
 
 	path := clientMutationFilePath(stateDir, sessionID)
 	dir := filepath.Dir(path)
+	// The store confirms the name of dir (see save), not of those above it.
+	if err := fsatomic.MkdirAllFS(fs, stateDir, 0o755); err != nil {
+		return false, fmt.Errorf("create state dir: %w", err)
+	}
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("create client mutations dir: %w", err)
 	}

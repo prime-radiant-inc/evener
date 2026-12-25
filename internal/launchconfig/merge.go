@@ -112,6 +112,9 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 		mergeScalar(&m, &eff.ProviderIdleTimeout, l.ProviderIdleTimeout, "provider_idle_timeout")
 		mergeScalar(&m, &eff.OpenAIResponsesContinuation, l.OpenAIResponsesContinuation, "openai_responses_continuation")
 		mergeScalar(&m, &eff.Sandbox, l.Sandbox, "sandbox")
+		if l.WorktreeDir != "" {
+			mergeScalar(&m, &eff.WorktreeDir, l.WorktreeDir, "worktree_dir")
+		}
 		if l.CommitProvenance != "" {
 			if !AllowsLayer(CommitProvenanceField, name) {
 				diags = append(diags, Diagnostic{

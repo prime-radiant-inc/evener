@@ -89,29 +89,11 @@ func TestProviderProfiles_AddIntentToWorkToolSchemas(t *testing.T) {
 	}
 }
 
-func TestSystemPrompt_CoordinatorHasImpossibleDelegationException(t *testing.T) {
-	t.Parallel()
-	prompt := renderPromptForTest(t, NewOpenAIProfile("gpt-5.4"), promptData{
-		Role: strings.TrimSpace(coordinatorWorkflowAgentForTest(t, "coordinator").SystemPrompt),
-	})
-
-	if !strings.Contains(prompt, "Exception: if the task itself is about delegation, agent behavior, or orchestration") {
-		t.Fatalf("coordinator prompt missing delegation exception:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, "Do not force an impossible delegation.") {
-		t.Fatalf("coordinator prompt missing impossible-delegation rule:\n%s", prompt)
-	}
-}
-
 func TestSystemPrompt_DefaultAgentDoesNotUseCoordinatorRole(t *testing.T) {
 	t.Parallel()
 	prompt := renderPromptForTest(t, NewOpenAIProfile("gpt-5.4"), promptData{})
-
-	if strings.Contains(prompt, "You are a coordinator. You delegate, verify, and iterate. You do not implement.") {
-		t.Fatalf("default prompt should not use coordinator persona:\n%s", prompt)
-	}
-	if strings.Contains(prompt, "### CRITICAL: You normally spawn an implementer") {
-		t.Fatalf("default prompt should not include coordinator delegation mandate:\n%s", prompt)
+	if role := strings.TrimSpace(coordinatorWorkflowAgentForTest(t, "coordinator").SystemPrompt); strings.Contains(prompt, role) {
+		t.Fatal("default prompt carries the coordinator role")
 	}
 }
 

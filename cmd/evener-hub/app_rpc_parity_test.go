@@ -63,7 +63,11 @@ func parityResumeFixture(t *testing.T, register func(daemon *appserver.Server)) 
 			return entry, nil
 		},
 	}
-	roster := hubcore.NewRoster(runDir, nil)
+	// A daemon that answers a probe names its session. Without the name, a scan
+	// that overlaps a resume holds the daemon's PID and leaves it no route.
+	roster := hubcore.NewRoster(runDir, forceStopProberFunc(func(entry rendezvous.Entry) hubcore.ProbeResult {
+		return hubcore.ProbeResult{OK: true, SessionID: entry.SessionID, Status: appwire.ThreadStatusIdle}
+	}))
 	cfg = hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner, Past: past}
 	return cfg, sessionID, &calls
 }

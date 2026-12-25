@@ -36,7 +36,9 @@ func isJournaledRejection(_ error: any Error) -> Bool {
 /// writes each outcome back before the next send.
 @MainActor
 final class MutationDispatcher {
-    private let cleared: (String) -> Void
+    /// Called when a Clear settled, with the conversation that its receipt
+    /// names.
+    private let cleared: (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void
     private let store: MutationOutboxStore
     /// The transport a target may dispatch on now, or nil while it is closed.
     private let transport: (_ targetRef: String) -> (any MutationTransport)?
@@ -49,6 +51,8 @@ final class MutationDispatcher {
 
     private var running: [String: Task<Void, Never>] = [:]
     private var requestedRuns: [String: Int] = [:]
+    /// The records whose request is out and may still be answered.
+    private(set) var attempting: Set<String> = []
 
     /// The hub caps one status request at 64 ids.
     static let statusBatchSize = 64
@@ -56,7 +60,7 @@ final class MutationDispatcher {
     init(
         store: MutationOutboxStore,
         transport: @escaping (_ targetRef: String) -> (any MutationTransport)?,
-        cleared: @escaping (String) -> Void,
+        cleared: @escaping (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void,
         onBlocked: @escaping (_ targetRef: String) -> Void,
         onRefused: @escaping (_ record: MutationRecord) -> Void
     ) {
@@ -115,7 +119,10 @@ final class MutationDispatcher {
             guard let marked = try? store.markAttempted(record.clientMutationId) else { return false }
             guard marked else { continue }
             guard self.transport(targetRef) === transport else { return true }
-            if await attempt(record, on: transport) == .stop { return false }
+            attempting.insert(record.clientMutationId)
+            let outcome = await attempt(record, on: transport)
+            attempting.remove(record.clientMutationId)
+            if outcome == .stop { return false }
         }
     }
 
@@ -141,12 +148,16 @@ final class MutationDispatcher {
                 let consumed = validConsumedClientMutationIds(receipt.consumedClientMutationIds)
                 if !consumed.isEmpty { try reconcileIdentities(consumed) }
             }
+            let replacement = record.payload.isClear && !receipt.threadId.isEmpty
+                ? MutationTarget(ref: record.targetRef, threadId: receipt.threadId, instanceId: receipt.instanceId.nonEmpty)
+                : nil
             try store.settleReceipt(
                 record.clientMutationId,
                 projectionState: receipt.projectionState,
-                queueEntryIds: receipt.queueEntryIds
+                queueEntryIds: receipt.queueEntryIds,
+                replacement: replacement
             )
-            if case .clear = record.payload { cleared(record.targetRef) }
+            if record.payload.isClear { cleared(record, replacement) }
         } catch {
             return .stop
         }

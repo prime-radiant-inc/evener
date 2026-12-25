@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -120,22 +119,22 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 		}
 	}()
 	st := s.worktreeStateSnapshot()
-	if st.env == nil || st.mainRepoRoot == "" || st.worktreeRoot == "" {
+	if st.env == nil || st.mainRepoRoot == "" || st.recordsRoot == "" {
 		return false
 	}
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
+	run, control, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return false
 	}
 	defer done()
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
-	metaDir := metaDirForProject(projectDir)
+	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
+	metaDir := owned.metaDir
 
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		return false
 	}
-	managed := managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
+	managed := owned.entries(worktree.ParsePorcelain(out))
 
 	policy := s.residueSweepPolicy()
 	// Skip-and-continue policy: the sweeps never return an error, so a per-lane
@@ -145,12 +144,12 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 	// worktree remove and its branch delete. Refresh the registry snapshot between
 	// them: sweep 1 may itself create that orphan after its remove succeeds but a
 	// concurrent Git operation makes branch deletion lose the race.
-	_, _, _, _ = s.collectRegisteredLanes(ctx, run, managed, metaDir, policy)
+	_, _, _ = s.collectRegisteredLanes(ctx, run, control, managed, metaDir, policy)
 	out, err = run("worktree", "list", "--porcelain")
 	if err != nil {
 		return false
 	}
-	managed = managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
+	managed = owned.entries(worktree.ParsePorcelain(out))
 	_, _, _ = s.reconcileOrphanSidecars(ctx, run, managed, metaDir, policy)
 	return false
 }

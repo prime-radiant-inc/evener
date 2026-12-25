@@ -297,7 +297,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	// and until it is claimed queued input and pending steering are
 	// themselves retirement evidence (retirementInputBlockers). Input that is
 	// present here is claimed under the lease below, which re-decides it.
-	if !s.hasPendingUserInputToRun() {
+	if s.inputWaitsForDisk() || !s.hasPendingUserInputToRun() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -708,11 +708,16 @@ func reservedClientMutationTurns(snapshot *clientMutationSnapshot) uint64 {
 	return reserved
 }
 
-func (s *Session) claimDirectClientMutationTurn(acceptedTurnsFloor uint64) error {
+// claimDirectClientMutationTurn takes one turn of the budget for an input that
+// comes without a client mutation. userSpeaks says that a person wrote it: like
+// an accepted turn/start it ends the wait a Stop began, so what the Stop parked
+// goes with this turn or runs after it. A refused prompt releases nothing.
+func (s *Session) claimDirectClientMutationTurn(acceptedTurnsFloor uint64, userSpeaks bool) error {
 	if err := s.ensureClientMutationStore(); err != nil {
 		return err
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	released := false
+	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		if snapshot.AcceptedTurns < acceptedTurnsFloor {
 			snapshot.AcceptedTurns = acceptedTurnsFloor
 		}
@@ -724,8 +729,17 @@ func (s *Session) claimDirectClientMutationTurn(acceptedTurnsFloor uint64) error
 			}
 		}
 		snapshot.AcceptedTurns++
+		if userSpeaks && (snapshot.QueueHeld || snapshot.SteeringHeld) {
+			snapshot.QueueHeld = false
+			snapshot.SteeringHeld = false
+			released = true
+		}
 		return nil
 	})
+	if err == nil && released {
+		s.unparkRootDelegateAttention()
+	}
+	return err
 }
 
 // returnClaimedDirectClientMutationTurn gives back the one turn a direct input's
@@ -1543,14 +1557,15 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 	return false
 }
 
-// settleDeadReservations decides the in-flight records of a snapshot just
-// loaded: the process that reserved them is gone, and no retry has to come. A
-// cancel is carried out, because the person removed its message; a retry that
-// does come is a replay. Every other record lets go of what it reserved but keeps
-// the ids, so a retry acts on the same messages or is refused.
-func settleDeadReservations(snapshot *clientMutationSnapshot, sessionID string) error {
+// settleDeadReservations decides the in-flight records that nobody carries out:
+// the process that reserved them is gone, or they ended without their effect.
+// owners holds the attempts that still run. No retry has to come. A cancel is
+// carried out, because the person removed its message; a retry that does come is
+// a replay. Every other record lets go of what it reserved but keeps the ids, so
+// a retry acts on the same messages or is refused.
+func settleDeadReservations(snapshot *clientMutationSnapshot, sessionID string, owners map[string]clientMutationOwner) error {
 	for id, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight {
+		if _, owned := owners[id]; owned || record.OperationState != clientMutationOperationInFlight {
 			continue
 		}
 		if record.Method == clientMutationMethodCancel && len(record.StableQueueEntryIDs) != 0 {
@@ -1833,11 +1848,15 @@ func reconcileClientMutationsWithTranscript(snapshot *clientMutationSnapshot, in
 	return nil
 }
 
+// markClaimedUserTranscriptIncorporated records in the store that the
+// transcript holds a claimed message. The transcript is what makes it so, so
+// the mark holds whether or not the disk saves it: errClientMutationUnsaved
+// leaves the message incorporated and the session saving it later.
 func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string) error {
 	if clientMutationID == "" {
 		return nil
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -1857,6 +1876,10 @@ func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string)
 		snapshot.PendingExecutions[clientMutationID] = pending
 		return nil
 	})
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	}
+	return err
 }
 
 func (s *Session) clientMutationUserTranscriptIncorporated(clientMutationID, stableTurnID string) bool {
@@ -2165,6 +2188,10 @@ func (s *Session) completeClientMutationTurn(clientMutationID string) error {
 // ended by a Stop must leave the queue head parked (wms7's ruling), while a
 // turn ended by a bare host cancellation may still drain it, and by the time
 // the drain loop asks, the fence this call just finalized is already gone.
+//
+// The turn is over whatever the disk says: a refused save does not make it run
+// again. The error is then errClientMutationUnsaved, and the session keeps
+// trying to save the settlement.
 func (s *Session) completeClientMutationTurnWithState(clientMutationID, executionState string) (stopFinalized bool, err error) {
 	returned := false
 	// For the fence this completion may finalize; sampled outside the mutate.
@@ -2174,7 +2201,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 	// serializer must never wait on it.
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	fenceFinalized := false
-	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err = s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -2253,7 +2280,9 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		}
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	} else if err != nil {
 		return false, err
 	}
 	if fenceFinalized {
@@ -2271,7 +2300,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		s.reflectDurableInputQueue()
 		s.wakeForPendingQueuedInput()
 	}
-	return stopFinalized, nil
+	return stopFinalized, err
 }
 
 // returnClaimedQueuedMutation puts a claimed queue entry back the way

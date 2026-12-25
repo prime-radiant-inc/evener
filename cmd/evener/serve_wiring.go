@@ -56,7 +56,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			return appwire.SessionStopResponse{Job: &result}, nil
 		})
 	}
-	srv.SetCompactFunc(func(ctx context.Context) error { return live.session().RequestCompaction(ctx) })
+	srv.SetCompactFunc(func(context.Context) error { return live.session().RequestCompaction() })
 	srv.SetGoalFunc(func(objective string) (bool, error) {
 		if strings.TrimSpace(objective) == "" {
 			return false, live.session().ClearGoal()
@@ -247,7 +247,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			if !info.IsDir() {
 				return fmt.Errorf("clear: worktree lane %s is not a directory", lane)
 			}
-			clearWd = lane
+			clearWd = oldLane.Dir
 		}
 		clearCfg := sessionCfg
 		// A resumed daemon has no Manager launch flag; the session owns it.
@@ -255,6 +255,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// The same holds for provenance: a resumed session owns the persisted
 		// mode, and clear replaces the session without re-reading launch config.
 		clearCfg.CommitProvenance = oldMeta.Config.CommitProvenance
+		if clearCfg.WorktreeDir == "" {
+			clearCfg.WorktreeDir = oldMeta.Config.WorktreeDir
+		}
 		// The disable-subagents choice is launch-only, so a resumed daemon's
 		// launch config never carries it. The current session's persisted
 		// metadata does, and the replacement must not re-enable delegation.

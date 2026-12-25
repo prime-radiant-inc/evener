@@ -888,7 +888,11 @@ func fetchSavedTranscriptItem(
 	// the session it was minted for. journal is the session that answered the
 	// read which minted this cursor, so the fetch opens it; the ref still
 	// decides whether this hub's saved index answers at all.
-	entry, ok := pastEntryForRead(cfg, namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: journal}))
+	params := namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: journal})
+	entry, ok := pastEntryForRead(cfg, params)
+	if !ok {
+		entry, ok = derivedEntryForFollowUp(ctx, cfg, params)
+	}
 	if !ok {
 		return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 	}
@@ -1425,11 +1429,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	}
 	ctx = renewSessionConnection(ctx, cfg)
 	if cfg.Roster != nil {
-		if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
+		if _, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
 			if err := refreshReadRoster(ctx, cfg.Roster, "resolve"); err != nil {
 				// Refresh may fail on an unrelated marker. Recheck the target
 				// before allowing its saved, non-authoritative projection.
-				_, required, ownershipErr = restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+				_, required, ownershipErr = threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 				if ctx.Err() != nil || (!required && !isDaemonDiscoveryError(ownershipErr)) {
 					return appwire.ThreadReadResponse{}, appwire.Unavailable(err.Error())
 				}
@@ -1611,7 +1615,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
 			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
-			_, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+			_, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 			if ctx.Err() != nil {
 				return appwire.ThreadReadResponse{}, ctx.Err()
 			}
@@ -1677,7 +1681,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// shape or asked for ServingFacts; an ordinary saved fallback takes
 			// no roster snapshot.
 			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
-			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
+			absenceConfirmed := wantAbsence && threadReadAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {

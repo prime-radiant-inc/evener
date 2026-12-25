@@ -57,7 +57,7 @@ func assertNoDelegateLane(t *testing.T, r *wtRepo, delegateID, lanePath string) 
 	if r.branchExists(t, delegateID) {
 		t.Errorf("the branch %q cut for the isolation lane was left behind", delegateID)
 	}
-	sidecar := filepath.Join(metaDirForLane(lanePath), worktree.EncodeSidecarName(delegateID)+".json")
+	sidecar := filepath.Join(r.metaDir(t, r.canonicalMain(t)), worktree.EncodeSidecarName(delegateID)+".json")
 	if _, err := os.Stat(sidecar); err == nil {
 		t.Errorf("the sidecar %s was left behind", sidecar)
 	}

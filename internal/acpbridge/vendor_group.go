@@ -42,7 +42,7 @@ func SaveVendorGroup(stateDir, sessionID string, pgid int, startedAt time.Time) 
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	data, err := json.Marshal(vendorGroup{ProcessGroupID: pgid, StartedAt: startedAt})

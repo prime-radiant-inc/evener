@@ -202,7 +202,7 @@ except where a line says so itself.
   select another same-spelling prose token.
 - The launcher uses the selected target's pre-session catalog, keeps plain
   Enter as newline/completion and submits only on Mod+Enter. Failed creation,
-  project navigation and remount retain unsent selections and attachments.
+  project navigation, remount and reload retain unsent selections and attachments.
 - Session commands require `commandInput` at submission/resend. Unsupported
   targets preserve the draft rather than silently sending only its prose.
 

@@ -22,6 +22,8 @@ type isolationLane struct {
 	// Sidecar.BranchOrName(). Only the branch-acting paths populate it — a
 	// lane built for the touch+unlock tail or a relock never touches a branch.
 	branch string
+	// keepBranch removes the lane folder and leaves branch in place.
+	keepBranch bool
 	// markerSessionID is the session the lane's evener:dlg: marker names: the
 	// one that spawned the lane-owning delegate, whose disposal lifecycle owns
 	// the lane and whose activity evidence the orphan reclaim reads. A re-lock
@@ -135,14 +137,13 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return "", false
 	}
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
 	if !ok {
 		return "", false
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(ctx, controlEnv)
-	metaDir := metaDirForLane(lanePath)
-	sc, scErr := worktree.ReadSidecar(metaDir, lane.delegateID)
+	metaDir, sc, scErr := s.laneRecord(lane.delegateID, lanePath)
 	if scErr != nil {
 		return "", false
 	}
@@ -169,10 +170,17 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 			dirty = fmt.Sprintf("dirty=%t", !clean)
 		}
 		ahead := "ahead unknown"
-		if count, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
+		if count, _, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
 			ahead = fmt.Sprintf("%d ahead", count)
 		}
 		return fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.delegateID, lanePath, lane.branch, ahead, dirty), true
+	}
+
+	if err := requireRemovableLane(run, controlEnv, lanePath); err != nil {
+		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
+			return "", false
+		}
+		return lane.delegateID + " at " + lanePath + " (" + err.Error() + ")", true
 	}
 
 	_, _, plans, closeErr := s.delegateController.closeStableWorktreeResumability(s, lane.delegateID, stableWorktreeDisposalReason, true)
@@ -181,8 +189,8 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 		return lane.delegateID + " at " + lanePath + " (resumability closure failed; retained intact)", true
 	}
 	s.delegateController.emitDelegateUpdates(plans)
-	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeUnlockKeep, false)
-	if outcome == laneKeptDirty {
+	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(run, controlEnv, st, lane, metaDir, downgradeUnlockKeep, false)
+	if outcome == laneKept {
 		return cleanupNote + " (resumability closed; retained residue)", true
 	}
 	if outcome == laneDeclined {
@@ -191,7 +199,10 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 		}
 		return lane.delegateID + " at " + lanePath + " (resumability closed; retained residue because the cleanup lock could not be released or ownership changed)", true
 	}
-	return cleanupNote, false
+	if cleanupNote != "" {
+		s.emit(events.WarningData{Message: cleanupNote})
+	}
+	return "", false
 }
 
 // closeBudgetMintHook is a test-only seam invoked exactly when ensureCloseBudget
@@ -392,13 +403,16 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return ""
 	}
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
 	if !ok {
 		return ""
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	metaDir := metaDirForLane(lanePath)
+	metaDir, _, err := s.laneRecord(lane.delegateID, lanePath)
+	if err != nil {
+		return ""
+	}
 
 	locked, reason, lsErr := lockStateOf(run, lanePath)
 	if lsErr != nil {
@@ -489,42 +503,32 @@ const (
 // needs the kept/not-kept bit). laneDisposed covers both a clean remove and a
 // concurrent-collector race where the lane was already gone when git refused
 // the remove — either way the descriptor is marked Disposed and remnants are
-// cleaned. laneKeptDirty is the late-dirty downgrade (lane preserved, KEEP).
+// cleaned. laneKept is a lane whose removal failed, whatever stopped it (KEEP).
 // laneDeclined is a lane the mechanics would not touch (foreign/session lock, or
 // its own unlock failed) — left for prune, never marked.
 type laneDisposalOutcome int
 
 const (
 	laneDisposed laneDisposalOutcome = iota
-	laneKeptDirty
+	laneKept
 	laneDeclined
 )
-
-// statLaneGitDir stats <lanePath>/.git through the worktreeLaneStat test seam
-// when set, else os.Stat. It is the classifier's view of whether a lane the
-// non-force remove refused is still present.
-func (s *Session) statLaneGitDir(lanePath string) (os.FileInfo, error) {
-	gitPath := filepath.Join(lanePath, ".git")
-	if s.worktreeLaneStat != nil {
-		return s.worktreeLaneStat(gitPath)
-	}
-	return os.Stat(gitPath)
-}
 
 // disposeUnchangedLaneMechanics runs the unlock → `git worktree remove`
 // (non-force) → mark disposed → `branch -D` → sidecar-delete sequence for an
 // UNCHANGED lane already judged collectible. It is the shared core of close-time
-// disposal and the live `dispose` op. It returns laneDisposed when the lane is
-// removed (or was already gone to a concurrent collector) and marked, laneDeclined
-// for a foreign / session-locked lane it will not touch (ActRefuse) or one whose
-// own unlock failed, and laneKeptDirty with a note when git refuses the non-force
-// remove because the lane is still present with a late dirty write — then the lane
-// is downgraded back to KEEP per the downgrade policy.
+// disposal and the live `dispose` op. It returns laneDisposed, with removeLane's
+// warning as the note, when the lane is removed (or was already gone to a
+// concurrent collector) and marked, laneDeclined for a foreign / session-locked
+// lane it will not touch (ActRefuse) or one whose own unlock failed, and laneKept
+// with a note when the remove fails: a late dirty write that a non-force remove
+// refuses, or a removal that stopped partway. The lane is then downgraded back to
+// KEEP per the downgrade policy.
 // forceRemove uses `git worktree remove --force` (spec §P1 step 8 "non-force
 // unless dirty-forced"): the model-facing dispose op sets it when `force_dirty`
 // discards a dirty lane, which a non-force remove would refuse. The close path
 // never forces — a late dirty write there downgrades back to KEEP instead.
-func (s *Session) disposeUnchangedLaneMechanics(run worktree.GitRunner, st worktree.LockState, lane isolationLane, metaDir string, downgrade downgradePolicy, forceRemove bool) (outcome laneDisposalOutcome, note string) {
+func (s *Session) disposeUnchangedLaneMechanics(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, st worktree.LockState, lane isolationLane, metaDir string, downgrade downgradePolicy, forceRemove bool) (outcome laneDisposalOutcome, note string) {
 	if lane.branch == "" {
 		// Defense in depth: a lane record that never resolved its branch (a
 		// future caller's omission) must not delete the sidecar and strand the
@@ -553,30 +557,25 @@ func (s *Session) disposeUnchangedLaneMechanics(run worktree.GitRunner, st workt
 	if s.worktreeDisposeBeforeRemove != nil {
 		s.worktreeDisposeBeforeRemove(lanePath)
 	}
-	removeArgs := []string{"worktree", "remove", "--", lanePath}
-	if forceRemove {
-		removeArgs = []string{"worktree", "remove", "--force", "--", lanePath}
-	}
-	if _, err := run(removeArgs...); err != nil {
-		// The non-force remove was refused. Distinguish a concurrent collector
-		// (the lane directory is already gone — someone else won the remove) from
-		// a late dirty write (the lane is still present). Only a definitively gone
-		// lane (ENOENT) falls through to finish the disposal bookkeeping; a present
-		// lane AND any transient stat failure (EIO/EACCES) take the conservative
-		// KEEP path — a lane may still exist, and destruction must not act on doubt.
-		if _, statErr := s.statLaneGitDir(lanePath); !os.IsNotExist(statErr) {
-			switch downgrade {
-			case downgradeRelockKeep:
-				marker := worktree.FormatDelegateMarker(lane.delegateID, s.id)
-				if _, lockErr := run("worktree", "lock", "--reason", marker, lanePath); lockErr != nil {
-					s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane %s kept after eviction but its lock could not be re-acquired at %s: %v", lane.delegateID, lanePath, lockErr)})
-				}
-				return laneKeptDirty, lane.delegateID + " at " + lanePath + " (dirty at removal; re-locked)"
-			default: // downgradeUnlockKeep
-				return laneKeptDirty, lane.delegateID + " at " + lanePath + " (dirty at removal; kept unlocked)"
+	warning, err := removeLane(run, control, lanePath, forceRemove)
+	if err != nil {
+		// A write since the lane was judged clean, or a removal that stopped
+		// partway: git still has the lane, so its record and branch stay.
+		switch downgrade {
+		case downgradeRelockKeep:
+			marker := worktree.FormatDelegateMarker(lane.delegateID, s.id)
+			if _, lockErr := run("worktree", "lock", "--reason", marker, lanePath); lockErr != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane %s kept after eviction but its lock could not be re-acquired at %s: %v", lane.delegateID, lanePath, lockErr)})
 			}
+			return laneKept, fmt.Sprintf("%s at %s (not removed: %v; re-locked)", lane.delegateID, lanePath, err)
+		default: // downgradeUnlockKeep
+			return laneKept, fmt.Sprintf("%s at %s (not removed: %v; kept unlocked)", lane.delegateID, lanePath, err)
 		}
-		// Lane gone to a concurrent collector: fall through to mark + remnants.
+	}
+
+	if lane.keepBranch {
+		s.recordKeptLaneBranch(run, lane, metaDir)
+		return laneDisposed, warning
 	}
 
 	// Delete the branch (unchanged lane: tip == base, no work lost) and the
@@ -585,7 +584,16 @@ func (s *Session) disposeUnchangedLaneMechanics(run worktree.GitRunner, st workt
 		s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane branch delete failed for %s: %v", lane.delegateID, err)})
 	}
 	_ = worktree.DeleteSidecar(metaDir, lane.delegateID)
-	return laneDisposed, ""
+	return laneDisposed, warning
+}
+
+// recordKeptLaneBranch leaves a removed lane's branch in place with the same
+// removal record `remove` writes, so prune deletes the branch only once it
+// merges.
+func (s *Session) recordKeptLaneBranch(run worktree.GitRunner, lane isolationLane, metaDir string) {
+	if err := s.recordRemovedLane(run, metaDir, lane.delegateID, lane.branch, false); err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane %s removal record: %v", lane.delegateID, err)})
+	}
 }
 
 // unlockLaneIfOwn routes a changed-lane / unverifiable-lane unlock through the
@@ -647,23 +655,26 @@ func (s *Session) unlockLaneIfOwn(run worktree.GitRunner, ev worktree.LockEvent,
 // the bound.
 func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 	st := s.worktreeStateSnapshot()
-	if st.env == nil || st.mainRepoRoot == "" || st.worktreeRoot == "" {
+	if st.env == nil || st.mainRepoRoot == "" || st.recordsRoot == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), laneCloseReleaseBudget(closeCtx))
 	defer cancel()
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
+	run, _, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return
 	}
 	defer done()
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
+	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
 	porcelain, err := readWorktreePorcelain(run)
 	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", projectDir, err)})
+		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", owned.createDir, err)})
 		return
 	}
-	for _, e := range managedPorcelainEntries(porcelain, projectDir) {
+	for _, e := range owned.entries(porcelain) {
+		if e.Record == nil {
+			continue
+		}
 		if err := s.releaseOwnWorktreeLock(run, e.Path, e.Locked, e.LockReason); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree %s at close failed: %v", e.Path, err)})
 		}

@@ -77,8 +77,9 @@ func TestRootSessionStartSeedsPostTemplateCurrentTask(t *testing.T) {
 	if start.CurrentWork == nil || start.CurrentWork.Tasks == nil || start.CurrentWork.Tasks.Current == nil {
 		t.Fatalf("SessionStart CurrentWork = %+v, want populated current task", start.CurrentWork)
 	}
-	if got := start.CurrentWork.Tasks.Current.Description; got != "Plan" {
-		t.Fatalf("SessionStart current task = %q, want %q", got, "Plan")
+	want := coordinatorWorkflowAgentForTest(t, "coordinator").Tasks[0].Title
+	if got := start.CurrentWork.Tasks.Current.Description; got != want {
+		t.Fatalf("SessionStart current task = %q, want the role's first task %q", got, want)
 	}
 	if start.TaskStoreOwnerSessionID != session.id {
 		t.Fatalf("SessionStart owner = %q, want root %q", start.TaskStoreOwnerSessionID, session.id)

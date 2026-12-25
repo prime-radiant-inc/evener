@@ -28,6 +28,14 @@ type descendantHistorySource struct {
 	pathFunc       func(threadID string) string
 }
 
+// unwrittenRoot is a served root whose transcript did not exist when its
+// identity was installed: its history starts once the session has created the
+// file (startUnwrittenRootHistory).
+type unwrittenRoot struct {
+	threadID, ref, path, bootGeneration string
+	epoch                               uint64
+}
+
 func newAppHistories() *threadHistories {
 	return newThreadHistories(transcriptindex.DefaultCacheCapacity, appoverlay.DefaultBudgetBytes)
 }
@@ -76,7 +84,26 @@ func (s *Server) transcriptPublicationHooks(threadID string) (agent.TranscriptPu
 		if h := s.appHistories.get(threadID); h != nil && h.historyPublication == publication {
 			h.recorded(rec)
 		}
-	}, Published: publication.complete}, publication
+	}, Published: func(length int64, provenance *appwire.ConversationProvenanceState) {
+		if length > 0 {
+			s.startUnwrittenRootHistory(threadID, length)
+		}
+		publication.complete(length, provenance)
+	}}, publication
+}
+
+// startUnwrittenRootHistory gives threadID its history over the transcript its
+// session has just created, with length already recorded, if it is the served
+// root and had none when it was installed. Like ensureDescendantHistory it takes
+// no lock but the registry's and does no I/O.
+func (s *Server) startUnwrittenRootHistory(threadID string, length int64) {
+	root := s.appUnwrittenRoot.Load()
+	if root == nil || root.threadID != threadID {
+		return
+	}
+	publish, resync := s.historyPublishers(threadID, root.ref, root.bootGeneration)
+	s.appHistories.ensureOwned(threadID, threadID, root.ref, root.path, length, root.epoch, root.bootGeneration, publish, resync, s.historyCost)
+	s.appUnwrittenRoot.CompareAndSwap(root, nil)
 }
 
 // ensureDescendantHistory returns threadID's history, creating it over the
@@ -101,7 +128,7 @@ func (s *Server) ensureDescendantHistory(ownerThreadID, threadID string) *thread
 	}
 	ref := appwire.Ref{SourceID: sourceIDForProjection(source.sourceID), ThreadID: threadID}.String()
 	publish, resync := s.historyPublishers(threadID, ref, source.bootGeneration)
-	return s.appHistories.ensureDescendant(ownerThreadID, threadID, ref, path, source.bootGeneration, publish, resync, s.historyCost)
+	return s.appHistories.ensureOwned(ownerThreadID, threadID, ref, path, 0, 0, source.bootGeneration, publish, resync, s.historyCost)
 }
 
 // storeDescendantHistorySourceLocked republishes the descendant hook's view of

@@ -106,6 +106,15 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         return false
     }
 
+    /// Whether this carries a message and nothing of the conversation it was
+    /// written in. A drain or a promotion points at that conversation's queue.
+    var isPlainMessage: Bool {
+        switch self {
+        case .start, .steer, .queue: true
+        case .drain, .promote, .interrupt, .humanNote, .clear: false
+        }
+    }
+
     /// Whether a receipt for this mutation may name queue entries the
     /// transition itself consumed. The field means "consumed by this
     /// transition", so any other mutation's copy settles nothing.
@@ -289,6 +298,10 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         return false
     }
 
+    /// Is still to be done, or may have been: nothing behind it goes out
+    /// before it.
+    var holdsItsPlace: Bool { state == .submitting || state == .blockedUnknown }
+
     /// A queue-only action has no new message text to preview.
     public var inputPreview: String {
         if isQueueOnlySteer { return String(localized: "Send queued messages now") }
@@ -336,6 +349,13 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         return payloadId.isEmpty ? clientMutationId : payloadId
     }
 
+    /// Whether this recovery row is a Clear that went out and got no answer,
+    /// as opposed to one the hub refused: it left the outbox parked and with
+    /// no reason (`MutationOutboxStore.setAsideUnansweredClears`).
+    public var isUnansweredClear: Bool {
+        payload.isClear && recoveryKind == .rejected && state == .blockedUnknown && recoveryReason == nil
+    }
+
     /// Whether a pending receipt keeps an accepted copy of this record
     /// (retainsAcceptedCopy): input-bearing turn verbs keep one to show until
     /// a read reflects them, a note keeps one so a retry can tell a save is
@@ -345,6 +365,14 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         if displayInput != nil { return true }
         if case .humanNote = payload { return true }
         return false
+    }
+
+    /// Whether the person wrote this message after pressing `clear`, for the
+    /// conversation that `clear` names. A resend keeps the time of the message
+    /// it repeats, and that one may have been delivered before.
+    func follows(_ clear: MutationRecord) -> Bool {
+        clear.payload.isClear && payload.isPlainMessage && targetRef == clear.targetRef && instanceId == clear.instanceId
+            && intentSequence > clear.intentSequence && createdAt >= clear.createdAt
     }
 
     var isHumanNote: Bool {

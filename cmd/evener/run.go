@@ -71,6 +71,7 @@ type runConfig struct {
 	runTimeout                  time.Duration // --timeout; zero disables
 	sandboxMode                 string        // --sandbox mode name (default "off")
 	sandboxNet                  string        // --sandbox-net on|off
+	worktreeDir                 string        // --worktree-dir (empty keeps the default or a resumed value)
 	commitProvenance            string        // --commit-provenance coauthor|off (empty keeps the default or a resumed value)
 	apiLog                      string        // --api-log on|off (default off)
 	preloadTools                []string      // --preload-tool tool names preloaded in full at session start
@@ -471,6 +472,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
 		ProviderIdleTimeout:         cfg.providerIdleTimeout,
 		CommitProvenance:            commitProvenance,
+		WorktreeDir:                 cfg.worktreeDir,
 		ResolveProfile:              cmdutil.BuildResolveProfile(client),
 		StartupModelListing:         startupListing,
 	}
@@ -532,6 +534,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			ProviderIdleTimeout:         cfg.providerIdleTimeout,
 			CompactAtPercent:            cfg.compactAtPercent,
 			CommitProvenance:            cfg.commitProvenance,
+			WorktreeDir:                 cfg.worktreeDir,
 			PreloadTools:                baseSessionCfg.PreloadTools,
 			CodeMode:                    cfg.codeModeExplicit,
 			ToolMode:                    baseSessionCfg.ToolMode,

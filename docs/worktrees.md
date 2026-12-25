@@ -19,9 +19,9 @@ git log parser-rename
 git diff main...parser-rename
 ```
 
-Merge when you're satisfied, then ask Evener to remove the worktree and delete its branch.
+The agent removes a worktree it created once the work is committed, and keeps the branch. Merge when you're satisfied, then ask Evener to delete the branch.
 
-Worktrees live outside your project folder, so they don't show in `git status` and `git clean` doesn't touch them.
+Worktrees live outside your project folder by default, so they don't show in `git status` and `git clean` doesn't touch them. If you set `worktree_dir` to a folder inside your project, they still stay out of `git status`, but `git clean -ffdx` deletes them along with any uncommitted work in them.
 
 A worktree separates checkouts. It doesn't stop writes elsewhere: with **Full access**, tools can still reach your main checkout and other worktrees. A [sandbox](sandboxing.md) enforces that boundary.
 
@@ -31,9 +31,11 @@ To run several [delegates](concepts.md#delegates-jobs-and-watches) without colli
 
 > Have two delegates fix these two bugs, each in an isolated worktree. Don't merge; report their branches.
 
-Each result reports its path, branch, commits ahead and whether anything is uncommitted. Review and merge the branches yourself, or ask the agent to.
+Each result reports its path, branch, commits ahead and whether anything is uncommitted. Review and merge the branches yourself, or ask the agent to. Once the agent needs no more from a delegate, it removes that delegate's worktree; unmerged commits stay on the branch.
 
 ## What gets cleaned up
+
+Agents are asked to clean up as they go. Files Git ignores are treated as disposable and go with a worktree.
 
 When the session that owns a delegate closes, Evener removes that delegate's worktree if it has nothing in it or its commits are already merged. It keeps anything unmerged or uncommitted.
 

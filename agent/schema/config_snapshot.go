@@ -54,6 +54,7 @@ type ConfigSnapshot struct {
 	Sandbox                     string   `json:"sandbox,omitempty"`                       // sandbox mode name (off|read-only|workspace-write|restricted); empty = off
 	SandboxNet                  *bool    `json:"sandbox_net,omitempty"`                   // sandbox network decision; nil = default (on when sandboxed)
 	CommitProvenance            string   `json:"commit_provenance,omitempty"`             // commit message provenance: empty/coauthor = on, off = omit the instruction
+	WorktreeDir                 string   `json:"worktree_dir,omitempty"`                  // where new managed worktrees go; empty = under the state root
 	VisionModel                 string   `json:"vision_model,omitempty"`                  // vision side-channel routing: "" | "off" | "model" | "provider/model"
 	PreloadTools                []string `json:"preload_tools,omitempty"`                 // extra canonical or provider-visible tool names preloaded in full at session start
 	CodeMode                    bool     `json:"code_mode,omitempty"`                     // code-mode workspace execution enabled

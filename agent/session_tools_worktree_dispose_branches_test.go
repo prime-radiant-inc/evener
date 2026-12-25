@@ -80,7 +80,7 @@ func TestLaneAheadCount(t *testing.T) {
 			}
 			return "", errors.New("unexpected args")
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
+		n, _, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if !ok || n != 5 {
 			t.Fatalf("n=%d ok=%v", n, ok)
 		}
@@ -89,7 +89,7 @@ func TestLaneAheadCount(t *testing.T) {
 		run := func(args ...string) (string, error) {
 			return "0\n", nil
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
+		n, _, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if !ok || n != 0 {
 			t.Fatalf("n=%d ok=%v", n, ok)
 		}
@@ -98,7 +98,7 @@ func TestLaneAheadCount(t *testing.T) {
 		run := func(args ...string) (string, error) {
 			return "", errors.New("git failed")
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
+		n, _, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if ok || n != 0 {
 			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
 		}
@@ -107,7 +107,7 @@ func TestLaneAheadCount(t *testing.T) {
 		run := func(args ...string) (string, error) {
 			return "not-a-number\n", nil
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
+		n, _, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if ok || n != 0 {
 			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
 		}
@@ -148,27 +148,6 @@ func TestDisposeAlreadyDisposedGone(t *testing.T) {
 		}
 		if !strings.Contains(result.Message, "could not be read") {
 			t.Fatalf("expected 'could not be read' in: %q", result.Message)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// metaDirForLane
-// ---------------------------------------------------------------------------
-
-func TestMetaDirForLane(t *testing.T) {
-	t.Parallel()
-	t.Run("basic", func(t *testing.T) {
-		result := metaDirForLane("/path/to/lane")
-		if result != filepath.Join("/path/to", ".meta") { //nolint:gocritic // test needs absolute path
-			t.Fatalf("metaDir = %q", result)
-		}
-	})
-	t.Run("relative path", func(t *testing.T) {
-		result := metaDirForLane("lane")
-		expected := filepath.Join(".", ".meta")
-		if result != expected {
-			t.Fatalf("metaDir = %q, want %q", result, expected)
 		}
 	})
 }
@@ -226,7 +205,7 @@ func TestLaneAheadCountWhitespaceTrimmed(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		return "  42  \n", nil
 	}
-	n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
+	n, _, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 	if !ok || n != 42 {
 		t.Fatalf("n=%d ok=%v, want 42", n, ok)
 	}
@@ -256,7 +235,7 @@ func TestWorktreeDispose_CleansResidentPointerWhenCleanupKeepsLane(t *testing.T)
 		_ = os.WriteFile(filepath.Join(path, "late-dirty.txt"), []byte("late\n"), 0o644)
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), delegateID, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), delegateID, disposeOptions{}); err != nil {
 		t.Fatalf("first dispose: %v", err)
 	}
 	if _, err := os.Stat(lanePath); err != nil {
@@ -274,7 +253,7 @@ func TestWorktreeDispose_CleansResidentPointerWhenCleanupKeepsLane(t *testing.T)
 		t.Fatal("first dispose left the controller's resident runtime pointer in place")
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), delegateID, false, true); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), delegateID, disposeOptions{forceDirty: true}); err != nil {
 		t.Fatalf("dispose retry after kept lane: %v", err)
 	}
 }
@@ -289,7 +268,7 @@ func TestWorktreeDisposeEmptyID(t *testing.T) {
 	// This will fail at beginDispose or earlier, depending on session state.
 	// We can't easily call worktreeDispose without a valid Session, but
 	// the validation for empty id happens before beginDispose.
-	_, err := s.worktreeDispose(context.TODO(), "", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "", disposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error for empty id")
 	}
@@ -301,7 +280,7 @@ func TestWorktreeDisposeEmptyID(t *testing.T) {
 func TestWorktreeDisposeNonDelegateID(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	_, err := s.worktreeDispose(context.TODO(), "not_a_delegate_id", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "not_a_delegate_id", disposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error for non-delegate id")
 	}
@@ -315,7 +294,7 @@ func TestWorktreeDisposeRefusesOnClosingSession(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.closing = true
-	_, err := s.worktreeDispose(context.TODO(), "dlg_valid", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "dlg_valid", disposeOptions{})
 	if err == nil {
 		t.Fatal("expected a refusal on a closing session")
 	}
@@ -330,7 +309,7 @@ func TestWorktreeDisposeRefusesOnClosingSession(t *testing.T) {
 func TestWorktreeDisposeRefusedAdmissionReleasesCloseGate(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	if _, err := s.worktreeDispose(context.TODO(), "dlg_never_seeded", false, false); err == nil {
+	if _, err := s.worktreeDispose(context.TODO(), "dlg_never_seeded", disposeOptions{}); err == nil {
 		t.Fatal("expected a refusal for an unseeded delegate id")
 	}
 	done := make(chan struct{})
@@ -352,7 +331,7 @@ func TestWorktreeDisposeWhitespaceID(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	// Whitespace-only id should be trimmed to empty
-	_, err := s.worktreeDispose(context.TODO(), "   ", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "   ", disposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error for whitespace id")
 	}
@@ -366,7 +345,7 @@ func TestWorktreeDisposeValidDelegateID(t *testing.T) {
 	s := &Session{}
 	// A valid delegate id passes the id check but fails at disposeDelegateLane
 	// since delegateController is nil
-	_, err := s.worktreeDispose(context.TODO(), "dlg_abc123", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "dlg_abc123", disposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error (session not initialized)")
 	}

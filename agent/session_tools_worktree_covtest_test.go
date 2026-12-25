@@ -103,11 +103,11 @@ func TestCovProjectIsGitCheckout(t *testing.T) {
 	}
 }
 
-// TestCovWorktreeRootForProject covers worktreeRootForProject.
+// TestCovWorktreeRootForProject covers worktreeRecordsRootForProject.
 func TestCovWorktreeRootForProject(t *testing.T) {
 	s := &Session{}
 	// Empty project — error.
-	_, err := s.worktreeRootForProject("", identifier.Project{})
+	_, err := s.worktreeRecordsRootForProject("", identifier.Project{})
 	if err == nil {
 		t.Fatal("empty project should return error")
 	}
@@ -116,7 +116,7 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	filesystemRoot := string(os.PathSeparator)
 	stateDir := filepath.Join(filesystemRoot, "state")
 	projectPath := filepath.Join(filesystemRoot, "path")
-	got, err := s.worktreeRootForProject(stateDir, identifier.Project{
+	got, err := s.worktreeRecordsRootForProject(stateDir, identifier.Project{
 		ID: "proj_1", CanonicalPath: projectPath,
 	})
 	if err != nil {
@@ -129,7 +129,7 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	// Valid project without stateDir — uses RuntimeDirForProjectWithStateHome.
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
-	got, err = s.worktreeRootForProject("", identifier.Project{
+	got, err = s.worktreeRecordsRootForProject("", identifier.Project{
 		ID: "proj_1", CanonicalPath: projectPath,
 	})
 	if err != nil {
