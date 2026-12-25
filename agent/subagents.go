@@ -3033,6 +3033,12 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	var finishErr error
 	var finishBatchErr error
 	if f.stableRun && a.sess.delegateController != nil {
+		// A tool call already in flight when the Stop landed can have armed a
+		// timer behind it. The run arms no more, so this ends the last one
+		// before the Stop reports itself complete.
+		if stopRequestedBeforeFinish || a.sess.delegateController.stopPending(f.lease.delegateID) {
+			a.sess.endOwnTimers()
+		}
 		f.finish.endedAt = finalizeTime
 		// The report this finish queues carries this run's lineage, whatever
 		// delivery plan it gets: a report queued behind an undelivered head
