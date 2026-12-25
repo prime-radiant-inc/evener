@@ -33,11 +33,6 @@ func TestDirtyControllerDeployRefusalIsTerminal(t *testing.T) {
 			return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
 		case strings.Contains(joined, "launch-check"):
 			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"` + dirty + `","launch_flags":["api-log"]}`), nil
-		case strings.Contains(joined, "api/health"):
-			// The host already reports the controller's identical dirty version.
-			return []byte(`{"version":"` + dirty + `","started_at":"2026-01-01T00:00:00Z","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		case strings.Contains(joined, "list-units"):
-			return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -154,18 +149,7 @@ func TestBootstrapStartStillVerifiesAnUnverifiableBuild(t *testing.T) {
 		case argv[len(argv)-1] == envProbeScript:
 			return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
 		case strings.Contains(joined, "launch-check"):
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":["api-log"]}`), nil
-		case strings.Contains(joined, "api/health"):
-			if !launched {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			// No started_at: a start has no predecessor, so the expected version
-			// alone is the proof it can offer.
-			return []byte(`{"version":"dev","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		case strings.Contains(joined, "list-units"):
-			return nil, nil // no supervisor: the ad hoc host
-		case strings.Contains(joined, "lsof -ti :9180"):
-			return []byte(noListenerMarker + "\n"), nil
+			return launchContract("dev"), nil
 		case strings.Contains(joined, "evener_resolve"):
 			return []byte("/opt/evener/bin/evener\n"), nil
 		case strings.Contains(joined, "nohup"):

@@ -64,7 +64,7 @@ func TestPushDeployReturnsResolvedTarget(t *testing.T) {
 // push had just provisioned.
 func TestEnsureFreshHostPushDeployRecordsTarget(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	installed, launched := false, false
+	installed := false
 	var launchPaths []string
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		joined := strings.Join(argv, " ")
@@ -85,11 +85,7 @@ func TestEnsureFreshHostPushDeployRecordsTarget(t *testing.T) {
 				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
 			}
 			launchPaths = append(launchPaths, joined)
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
-		case strings.Contains(joined, "list-units"):
-			return nil, nil
-		case strings.Contains(joined, "lsof -ti :9180"):
-			return []byte(noListenerMarker + "\n"), nil
+			return launchContract("newsha"), nil
 		case strings.Contains(joined, executableProbeRemote("evener")):
 			// The dedicated executable probe: absent.
 			return nil, exitStatus(t, 1)
@@ -110,14 +106,6 @@ func TestEnsureFreshHostPushDeployRecordsTarget(t *testing.T) {
 				_, _ = io.ReadAll(stdin)
 			}
 			return nil, nil
-		case strings.Contains(joined, "nohup"):
-			launched = true
-			return nil, nil
-		case strings.Contains(joined, "api/health"):
-			if !launched {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -166,16 +154,12 @@ func TestInstallerPreservesSymlinkedInstallLayout(t *testing.T) {
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
 		joined := strings.Join(argv, " ")
 		switch {
-		case strings.Contains(joined, "lsof -ti :9180"):
-			return []byte("4242\n"), nil
-		case strings.Contains(joined, "-ww -o "):
-			return []byte(link + " hub -addr 127.0.0.1:9180\n"), nil
 		case strings.Contains(joined, "evener_resolve "+link):
 			return []byte(canonical + "\n"), nil
 		case strings.Contains(joined, "command -v evener"):
 			return []byte(link + "\n"), nil
 		case strings.Contains(joined, "launch-check"):
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+			return launchContract("newsha"), nil
 		case strings.Contains(joined, "evener-install.XXXXXX"):
 			installerJoined = joined
 			return nil, nil
@@ -280,7 +264,7 @@ func TestInstallerVersionMismatchIsTerminal(t *testing.T) {
 		case strings.Contains(joined, "launch-check"):
 			// The installer succeeded but fetched a newer snapshot than this
 			// controller's commit.
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldersha","launch_flags":["api-log"]}`), nil
+			return launchContract("oldersha"), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
