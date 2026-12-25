@@ -12,8 +12,8 @@ func TestSupervisionBoundary_StaleLease(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	lease := delegateLease{delegateID: "nonexistent", generation: 1}
 	_, err := c.SupervisionBoundary(lease, delegateSettlementOrdinary)
-	if err == nil {
-		t.Fatal("expected error for stale lease")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -40,8 +40,8 @@ func TestSupervisionBoundary_NotRunning(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_idle", "")
 	_, err := c.SupervisionBoundary(delegateLease{delegateID: "dlg_idle", generation: 1}, delegateSettlementOrdinary)
-	if err == nil {
-		t.Fatal("expected error for idle delegate (not running)")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -61,8 +61,8 @@ func TestBeginFinalization_InvalidMode(t *testing.T) {
 func TestBeginFinalization_StaleLease_Terminal(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	_, _, err := c.BeginFinalization(delegateLease{delegateID: "nonexistent", generation: 1}, delegateSettlementTerminal)
-	if err == nil {
-		t.Fatal("expected error for stale lease in terminal mode")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -71,8 +71,8 @@ func TestBeginFinalization_StaleLease_Terminal(t *testing.T) {
 func TestBeginFinalization_StaleLease_Ordinary(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	_, _, err := c.BeginFinalization(delegateLease{delegateID: "nonexistent", generation: 1}, delegateSettlementOrdinary)
-	if err == nil {
-		t.Fatal("expected error for stale lease in ordinary mode")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -82,8 +82,8 @@ func TestBeginFinalization_TerminalNotRunningOrStopping(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_idle", "")
 	_, _, err := c.BeginFinalization(delegateLease{delegateID: "dlg_idle", generation: 1}, delegateSettlementTerminal)
-	if err == nil {
-		t.Fatal("expected error for idle delegate in terminal mode")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -91,8 +91,8 @@ func TestBeginFinalization_TerminalNotRunningOrStopping(t *testing.T) {
 func TestCompleteSettlement_NilClaim(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	_, err := c.CompleteSettlement(nil, nil)
-	if err == nil {
-		t.Fatal("expected error for nil claim")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -102,8 +102,8 @@ func TestCompleteSettlement_StaleClaim(t *testing.T) {
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	claim := &delegateSettlementClaim{token: 99999, lease: delegateLease{delegateID: "dlg_target", generation: 1}}
 	_, err := c.CompleteSettlement(claim, nil)
-	if err == nil {
-		t.Fatal("expected error for stale claim")
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
 }
 
@@ -111,9 +111,12 @@ func TestCompleteSettlement_StaleClaim(t *testing.T) {
 func TestReportActivity_ZeroAt(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	// Call with zero time — should use c.now() instead.
-	err := c.ReportActivity(delegateLease{delegateID: "dlg_target", generation: 1}, time.Time{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err := c.ReportActivity(delegateLease{delegateID: "dlg_target", generation: 1}, time.Time{}); err != nil {
+		t.Fatalf("ReportActivity: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if got := c.live["dlg_target"].activityAt; !got.Equal(c.now()) {
+		t.Fatalf("activity recorded at %v, want the controller clock's %v", got, c.now())
 	}
 }
