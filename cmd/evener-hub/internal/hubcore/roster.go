@@ -592,6 +592,20 @@ func (r *Roster) ServesSubagent(sessionID, childID string) bool {
 	return slices.Contains(r.bySess[sessionID].servedSubagents(), childID)
 }
 
+// SubagentServer returns the PID of the live daemon that has listed childID, or
+// 0. A fresh daemon also names resting children that it has yet to load
+// (SubagentOwner); nothing feeds the readers of those.
+func (r *Roster) SubagentServer(childID string) int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, entry := range r.bySess {
+		if slices.Contains(entry.servedSubagents(), childID) {
+			return entry.PID
+		}
+	}
+	return 0
+}
+
 // servedSubagents names the children that the entry's daemon has listed.
 func (e LiveEntry) servedSubagents() []string {
 	if e.Crashed || !e.subagentsListed {
