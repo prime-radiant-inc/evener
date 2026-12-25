@@ -456,15 +456,11 @@ native:.:./cmd/evener-fuzz-harvest:FuzzSanitize
 native:.:./cmd/evener-fuzz-harvest:FuzzHarvestProgram
 native:.:./cmd/evener-hub/internal/fspaths:FuzzResolveInRoot
 native:.:./cmd/evener-hub/internal/fspaths:FuzzSanitizeDirPrefix
-native:.:./cmd/evener-hub/internal/fspaths:FuzzFSPathsBehaviorProgram
-native:.:./cmd/evener-hub/internal/fspaths:FuzzAppPathsBehaviorProgram
 native:.:./cmd/evener-hub/internal/hostlock:FuzzAcquireLock
-native:.:./cmd/evener-hub/internal/hostlock:FuzzHostLockBehaviorProgram
 native:.:./cmd/evener-hub/internal/hostops:FuzzLoadStore
 native:.:./cmd/evener-hub/internal/httpsec:FuzzCSPMiddleware
 native:.:./cmd/evener-hub/internal/hubedge:FuzzAuthGuard
 native:.:./cmd/evener-hub/internal/hubedge:FuzzHandleAuth
-native:.:./cmd/evener-hub/internal/hubedge:FuzzHubEdgeBehaviorProgram
 native:.:./cmd/evener-hub/internal/sshconn:FuzzParseEnvProbe
 native:.:./cmd/evener-hub/internal/sshconn:FuzzParseLaunchCheck
 native:.:./cmd/evener-fuzzcov:FuzzGapInputs
