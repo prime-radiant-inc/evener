@@ -103,7 +103,7 @@ it("opens while the message database cannot, and hears of a taken-back answer on
 		},
 	});
 	const asked = thread(ref, "awaiting", true);
-	const turns = [askReplyTurn("t0", "EARLIER_ASK", "EARLIER_REPLY"), ...asked.turns];
+	const turns = [askReplyTurn("t0", "EARLIER_ASK", "EARLIER_REPLY"), ...(asked.turns ?? [])];
 	const { tree, route } = await mount({ ...asked, turns } as unknown as Thread).finally(() =>
 		nativePlatform.sqlitePorts.delete(database),
 	);
