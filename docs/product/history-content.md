@@ -440,6 +440,10 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+A provider can give a tool call the id of a call in an earlier round. The later
+call has its own live state from its start until its own result is recorded, also
+when the earlier round's end reaches the overlay after the later call's entry.
+
 A subagent that is used again, after its idle runtime was unloaded or its
 session closed, continues the history its readers hold. The daemon's updates go
 on from the last row it sent for that subagent, so they include the message the
@@ -576,7 +580,9 @@ optional companion document
 path for a skill call, or the scoped path for a memory read. Each label field
 holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
 omitted result still offers a disclosure. Opening it shows the cached detail
-if available, or fetches it when connected.
+if available, or fetches it when connected. An agent-note update works the same
+way. A cleared note keeps its stored empty value in the row, so its summary
+still says the note was cleared and it offers no empty disclosure.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
@@ -646,7 +652,14 @@ Reading a body never writes it back. Conversation has no time-based expiry.
 A quota denial can trigger early reclamation of whole cold sessions and a
 pause in optional writes.
 If an outline write hits quota, its repair waits for that cleanup pass. The
-live transcript remains usable while storage recovers.
+live transcript remains usable while storage recovers. Rows already released
+to the refused copy load from the hub, as after Clear. A pane reading its own
+older page adopts them once they reach past that page. If the hub cannot be
+reached, the pane still offers the older rows and loads them on reconnect.
+Repair repeats at growing intervals until a write lands, also for a session in
+the background. It replays the changes since the last committed cut, or
+replaces the outline if cleanup removed it. Local paging then resumes, and the
+shared tail continues from the oldest row on disk.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 On reconnect, an intact in-memory history supplies the snapshot immediately.
@@ -745,7 +758,9 @@ the transcript, Find and the command palette share. Its budget is 200 items
 and 16 MiB per session. It reads a body from the cache first and then from
 `thread/items/fetch`, coalesces requests, and keeps a resident body only while
 its version is current. It never writes into the thread model: callers layer
-resident bodies over outline items. Pins keep a body resident for a viewport,
+resident bodies over outline items. A body no newer than its row adds content
+and keeps the row's status, because the display can settle a row past its
+[recorded status](lifecycles.md#turn). Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
 leaves the outline row readable. An open disclosure
@@ -966,7 +981,10 @@ fsync settles, and only a partial line poisons the writer — because a whole
 line is a record every reader finds. There is no per-outcome rule set and no
 poisoned-transcript dead end: the writer settles every rollback outcome
 itself, and reopening the transcript rebuilds the writer from the complete
-records the file still holds, truncating a torn tail a crash may have left. A
+records the file still holds, truncating a torn tail a crash may have left.
+Until then the transcript reads as it stands: wherever a crash ended it, inside
+a line or between a call and its result, readers serve its complete lines, and
+at most one index repair makes every later read work. A
 record whose sync waits for the writer's interval is synced when the interval
 ends, although nothing follows it: a tool that runs for minutes does not leave
 the answer before it exposed to a power loss. A disk that refuses that sync is

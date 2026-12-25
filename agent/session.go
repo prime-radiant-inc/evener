@@ -808,6 +808,10 @@ type Session struct {
 	// openPendingExecutions holds the executions restore found open and left
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
+	// cutOffRounds holds the last round of each execution pending client work
+	// will run again, when the round has calls without a recorded result;
+	// guarded by mu. See recordCutOffResults.
+	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
 	// by mu.
@@ -1161,7 +1165,10 @@ type Session struct {
 	notifyWakeHolds    int
 	notifyWakeDeferred bool
 	notifyFunc         func()
-	jobNotifyRetry     backoffTimer
+	// notifyWakeRefused is true while a notification wake the entry gate
+	// refused has not been followed by a notification turn. Guarded by mu.
+	notifyWakeRefused bool
+	jobNotifyRetry    backoffTimer
 	// jobNotifyCallbacks counts in-flight scheduled notification retry
 	// callbacks, including callbacks begun before retirement controller
 	// attachment. Guarded by pendingJobNotifsMu.
@@ -2009,9 +2016,6 @@ func (s *Session) SetNotifyFunc(f func()) {
 	if f == nil {
 		return
 	}
-	s.pendingJobNotifsMu.Lock()
-	pending := s.owedJobNotificationsLocked() > 0
-	s.pendingJobNotifsMu.Unlock()
 	// The USER's steering and queued input both count as pending work here for
 	// the same reason the rest does. Either one accepted durably and then lost
 	// to a crash is rebuilt by restoreDurableClientMutationQueues, and nothing
@@ -2029,7 +2033,7 @@ func (s *Session) SetNotifyFunc(f func()) {
 	// the user, not work in progress, and waking for it at attach would restart
 	// the session and deliver the steer the user just stopped -- the open
 	// steering rail issue #174 closes (issue #146, Option C — park in place).
-	if pending || s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
+	if s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.notificationWakeOwed() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
 		f()
 	}
 }

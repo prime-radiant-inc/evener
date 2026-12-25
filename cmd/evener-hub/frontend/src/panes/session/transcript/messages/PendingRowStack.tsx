@@ -13,6 +13,7 @@ import {
   type ItemImage,
   type ItemModel,
   isTurnActive,
+  SHUT_DOWN_STATUSES,
   sessionActionError,
 } from "@evener/appwire-client";
 import type { PendingMessage } from "@evener/appwire-client/state/mutation";
@@ -33,6 +34,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
+import { isUnansweredClear } from "../../../../stores/mutationOutbox";
 import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
@@ -48,6 +50,7 @@ import {
   refreshPendingTurnsProjection,
   removeQueuedPendingTurn,
   retryBlockedPendingTurn,
+  retryUnansweredClearPendingTurn,
   useBlockedMessageEntries,
   useCanceledMessageEntries,
   useEditablePendingMutationIds,
@@ -405,6 +408,9 @@ export function PendingRowStack({
   );
 
   const turnActive = isTurnActive(model?.status.type ?? "");
+  // The queue of a session that shut down waits in its files: changing it takes
+  // the runtime that a message to the session starts.
+  const queueAtRest = SHUT_DOWN_STATUSES.has(model?.status.type ?? "");
 
   // The recovery fence, re-read live at the press (the same render-vs-press
   // rule every queue press follows): the hub refuses the queue's verbs for
@@ -412,7 +418,8 @@ export function PendingRowStack({
   // handlers below; guardSteerPress adds the live-controls refusal check
   // the Steer-now press carries.
   const guardQueuePress = (): boolean => {
-    if (pressLocalRecoveryFenced(sessionRef)) {
+    const liveStatus = threadsStore.getState().threads.get(sessionRef)?.status.type ?? "";
+    if (pressLocalRecoveryFenced(sessionRef) || SHUT_DOWN_STATUSES.has(liveStatus)) {
       toasts.push("error", QUEUE_ACTIONS_RECOVERY_FENCED_REASON);
       return true;
     }
@@ -594,6 +601,17 @@ export function PendingRowStack({
     }
   }
 
+  async function handleRetryClear(record: MutationRecoveryRecord): Promise<void> {
+    setRowBusy(record.clientMutationId, true);
+    try {
+      await retryUnansweredClearPendingTurn(record.clientMutationId, sessionRef);
+    } catch (error) {
+      toasts.push("error", `Retry failed: ${errorText(error)}`);
+    } finally {
+      setRowBusy(record.clientMutationId, false);
+    }
+  }
+
   async function handleDismiss(record: MutationRecoveryRecord): Promise<void> {
     setRowBusy(record.clientMutationId, true);
     try {
@@ -755,8 +773,9 @@ export function PendingRowStack({
       (fullText ?? "").trim() === "" &&
       (entrySkillNames?.length ?? 0) === 0 &&
       (entryCommandNames?.length ?? 0) === 0;
-    const editDisabledReason =
-      carriesImages && carriesFiles
+    const editDisabledReason = queueAtRest
+      ? QUEUE_ACTIONS_RECOVERY_FENCED_REASON
+      : carriesImages && carriesFiles
         ? "Editing can't take the attachments back - remove the message and re-attach them instead"
         : carriesFiles
           ? "Editing can't take the file back - remove the message and re-attach it instead"
@@ -803,7 +822,7 @@ export function PendingRowStack({
             label="Edit message"
             icon={GLYPH_EDIT}
             size="sm"
-            disabled={!hasTexts || imageOnly || carriesAttachments || busy}
+            disabled={!hasTexts || imageOnly || carriesAttachments || queueAtRest || busy}
             disabledReason={editDisabledReason}
             onClick={() => {
               if (entryId !== undefined && fullText !== undefined) {
@@ -825,7 +844,8 @@ export function PendingRowStack({
           icon={GLYPH_REMOVE}
           variant="danger"
           size="sm"
-          disabled={busy}
+          disabled={queueAtRest || busy}
+          disabledReason={queueAtRest ? QUEUE_ACTIONS_RECOVERY_FENCED_REASON : ""}
           onClick={() => {
             if (entryId !== undefined) void handleCancel(index, entryId);
           }}
@@ -934,7 +954,9 @@ export function PendingRowStack({
     const rowBusy = busyEntryIds.has(record.clientMutationId);
     const isInterrupt = record.method === "turn/interrupt";
     // Stop, queue cancellation and Clear carry no editable composition.
-    // Their refused rows offer Dismiss with the daemon's reason.
+    // Their refused rows offer Dismiss with the daemon's reason. A Clear that
+    // got no answer from a stopped session offers Retry as well.
+    const unansweredClear = isUnansweredClear(record);
     const isControlFailure = message.interrupt === true;
     const reason = record.recoveryReason;
     if (record.recoveryKind === "orphaned") {
@@ -963,16 +985,23 @@ export function PendingRowStack({
       <PendingRow
         key={message.displayId ?? message.id}
         item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
-        provisional={reason ? `Not delivered · ${reason}` : "Not delivered"}
+        provisional={unansweredClear ? "Delivery uncertain" : reason ? `Not delivered · ${reason}` : "Not delivered"}
         footer={
           isControlFailure ? (
-            <IconButton
-              label="Dismiss"
-              icon={GLYPH_REMOVE}
-              size="sm"
-              disabled={rowBusy}
-              onClick={() => void handleDismiss(record)}
-            />
+            <>
+              {unansweredClear && (
+                <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleRetryClear(record)}>
+                  Retry
+                </Button>
+              )}
+              <IconButton
+                label="Dismiss"
+                icon={GLYPH_REMOVE}
+                size="sm"
+                disabled={rowBusy}
+                onClick={() => void handleDismiss(record)}
+              />
+            </>
           ) : managedByAnotherAgent ? undefined : (
             <IconButton
               label="Edit message"

@@ -408,9 +408,7 @@ extension DemoWorld {
         if session.status == .idle, !session.queue.isEmpty {
             let entry = session.queue.removeFirst()
             session.queueRevision += 1
-            emit(.threadQueueChanged, ThreadQueueChangedParams(
-                threadId: session.id, ref: session.ref, queue: queueState(session),
-                consumedClientMutationIds: [entry.clientMutationId]), toSubscribersOf: session.id)
+            sendQueue(session, consumed: [entry.clientMutationId])
             play(replyScript(for: session, to: entry.text, input: .user(entry.text)), on: session,
                  clientMutationId: entry.clientMutationId)
             return
@@ -570,6 +568,20 @@ extension DemoWorld {
             threadId: session.id, ref: session.ref, status: ThreadStatus(type: session.status.threadStatus),
             askPending: session.askPending, capabilities: capabilities(session),
             activeTurnId: session.activeTurnID ?? "", endedTurnId: endedTurnID), toSubscribersOf: session.id)
+    }
+
+    /// `thread/queueChanged`, and the whole set of inputs that still wait, which
+    /// goes without the bytes of its images.
+    func sendQueue(_ session: DemoSession, consumed: [String] = []) {
+        emit(.threadQueueChanged, ThreadQueueChangedParams(
+            threadId: session.id, ref: session.ref, queue: queueState(session),
+            consumedClientMutationIds: consumed), toSubscribersOf: session.id)
+        var waiting = pendingMutations(session)
+        for index in waiting.indices {
+            for item in waiting[index].input.indices { waiting[index].input[item].data = Data() }
+        }
+        emit(.threadPendingMutationsChanged, PendingMutationsChangedParams(
+            threadId: session.id, ref: session.ref, pendingMutations: waiting), toSubscribersOf: session.id)
     }
 
     private func noteActivity(_ session: DemoSession, at ms: Int) {

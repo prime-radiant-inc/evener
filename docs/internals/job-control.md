@@ -519,6 +519,14 @@ Launch-and-return (immediate background) shape:
 }
 ```
 
+A background command owes the job journal its start record. The command does not
+run while the journal still holds a refused record that the disk will not give
+back. When the record fails after the process started, as on a full disk, Evener
+stops the process. Either way the result is `failed` with reason `start_failed`,
+names no job, and its `output` gives the reason; for a command that had started,
+it also says that what the command did stands. The next background command tries
+the journal again.
+
 Compatibility example with an explicit process-runtime cap (not an advertised
 model-facing parameter):
 
@@ -1525,7 +1533,7 @@ The v1 model-facing tool matrix is:
 
 Shell job output is not in this matrix because it is not a job tool: `read_transcript` is available to every session, including a leaf delegate, and an exact `job:<job_id>` ref reads any uniquely resolved shell job persisted under the local Evener state home. Delegate conversation history uses the delegate session's `transcript_ref`. This does not widen `job_list`, `job_status`, `job_stop`, `job_watch`, or `delegate_send` scope.
 
-While a session is `awaiting` an `ask_user` reply, its autonomous job notifications are held rather than delivered, and drain at the turn boundary that follows the user's reply.
+While a session is `awaiting` an `ask_user` reply, its autonomous job notifications are held rather than delivered, and drain at the turn boundary that follows the user's reply. When the reply's turn fails instead of completing, the session sends itself the held wake once more, so a notification turn still delivers them; a cancelled turn sends none, and neither does a reply that a hook kept from the model.
 
 Tool availability is part of the model-facing contract. If an implementation narrows these permissions for policy reasons, it must make that visible in tool availability or tool descriptions rather than failing late with surprising generic errors.
 

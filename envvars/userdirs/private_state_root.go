@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 var warnLooseStateRoot sync.Once
@@ -24,7 +26,7 @@ func PrepareStateDir(dir string) {
 	if dir == "" {
 		return
 	}
-	_ = os.MkdirAll(dir, 0o700)
+	_ = fsatomic.MkdirAll(dir, 0o700)
 	root := dir
 	if home := StateHomeForBucketDir(dir); home != "" {
 		root = filepath.Join(home, "evener")

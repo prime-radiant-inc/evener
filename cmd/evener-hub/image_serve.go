@@ -55,6 +55,9 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 	}
 	entry, ok := s.cfg.Past.Find(sessionID)
 	if !ok {
+		entry, ok = derivedEntryForFollowUp(r.Context(), s.cfg, appwire.ThreadReadParams{ThreadID: sessionID})
+	}
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -246,7 +249,7 @@ func sessionImageFromHub(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 		if !imageShaRegexp.MatchString(params.SHA) {
 			return appwire.SessionImageResponse{}, appwire.InvalidParams("sha must be 64 lowercase hex characters")
 		}
-		return sessionImageBySha(cfg, params.SessionID, params.SHA)
+		return sessionImageBySha(ctx, cfg, params.SessionID, params.SHA)
 	default:
 		return sessionImageByPath(ctx, cfg, sources, params.SessionID, params.Path)
 	}
@@ -255,11 +258,14 @@ func sessionImageFromHub(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 // sessionImageBySha answers the replayed-input form: the bytes are re-scanned
 // out of the session transcript, and their media type is re-derived from those
 // bytes — the transcript's stored media type is never trusted.
-func sessionImageBySha(cfg hubcore.WebConfig, sessionID, sha string) (appwire.SessionImageResponse, error) {
+func sessionImageBySha(ctx context.Context, cfg hubcore.WebConfig, sessionID, sha string) (appwire.SessionImageResponse, error) {
 	if cfg.Past == nil {
 		return appwire.SessionImageResponse{}, appwire.ResourceNotFound("session not found")
 	}
 	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		entry, ok = derivedEntryForFollowUp(ctx, cfg, appwire.ThreadReadParams{ThreadID: sessionID})
+	}
 	if !ok {
 		return appwire.SessionImageResponse{}, appwire.ResourceNotFound("session not found")
 	}
