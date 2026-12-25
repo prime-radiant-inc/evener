@@ -312,7 +312,6 @@ The family, by file and function:
 | --- | --- |
 | `agent/watch_seqfuzz_test.go` | `TestWatchSeqFuzz` |
 | `agent/lifecycle_seqfuzz_test.go` | `TestLifecycleSeqFuzz` |
-| `agent/jobs_fc2_seqfuzz_test.go` | `TestJobsFc2DescendantMergeSeqFuzz` |
 | `agent/registry_schemafuzz_test.go` | `TestToolArgsSchemaFuzz` |
 | `agent/internal/contextmgr/compaction_seqfuzz_test.go` | `TestCompactionSeqFuzz` |
 | `agent/internal/contextmgr/forcecompact_doublelayer_seqfuzz_test.go` | `TestForceCompactDoubleLayerSeqFuzz` |

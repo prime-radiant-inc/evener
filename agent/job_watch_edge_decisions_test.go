@@ -144,3 +144,35 @@ func TestConfigureWatchDropsResidueOfAnEarlierWatchAndInstalls(t *testing.T) {
 		t.Fatal("the earlier watch's frames are still pending")
 	}
 }
+
+// A watch frame recorded but not yet delivered when the watched job ends is
+// still owed to its receiver: the watch goes away and the frame stays pending.
+func TestJobFinishKeepsAFiredWatchesUndeliveredFramePending(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	jm.enqueue = func(jobNotification) {}
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready", Send: &watchSendArgs{To: runtimeMessageAliasCaller}}); err != nil {
+		t.Fatal(err)
+	}
+	jm.feedJobOutput(rec.JobID, []byte("ready\n"), 6)
+	before := jm.pendingWatchSendDeliveries(nil)
+	if len(before) != 1 {
+		t.Fatalf("precondition: pending frames = %d, want the fired frame", len(before))
+	}
+
+	code := 0
+	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatal(err)
+	}
+	if jm.watchCount() != 0 {
+		t.Fatalf("live watches = %d, want the ended job's watch removed", jm.watchCount())
+	}
+	after := jm.pendingWatchSendDeliveries(nil)
+	if len(after) != 1 || after[0].state.DeliveryID != before[0].state.DeliveryID {
+		t.Fatalf("pending frames after the job ended = %+v, want the same undelivered frame", after)
+	}
+}
