@@ -11,7 +11,27 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
+
+// communicateOutput is the output property of the profile's communicate tool.
+func communicateOutput(t *testing.T, p *Profile) map[string]any {
+	t.Helper()
+	def := findToolDef(p, "communicate")
+	if def == nil {
+		t.Fatal("communicate tool missing")
+	}
+	props, _ := def.Parameters["properties"].(map[string]any)
+	output, _ := props["output"].(map[string]any)
+	return output
+}
+
+// communicateOutputProperties is the properties map of communicate's output.
+func communicateOutputProperties(t *testing.T, p *Profile) map[string]any {
+	t.Helper()
+	outProps, _ := communicateOutput(t, p)["properties"].(map[string]any)
+	return outProps
+}
 
 func TestWithCommunicateOutputSchema(t *testing.T) {
 	t.Run("nil profile", func(t *testing.T) {
@@ -75,6 +95,82 @@ func TestWithCommunicateOutputSchema(t *testing.T) {
 		}
 		if err := compiled.Validate(map[string]any{"content": "done", "output": 1}); err == nil {
 			t.Error("an output that violates the supplied schema must be rejected")
+		}
+	})
+
+	t.Run("replaces the output schema rather than merging", func(t *testing.T) {
+		schema := map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties":           map[string]any{"plan": map[string]any{"type": "string"}},
+			"required":             []any{"plan"},
+		}
+		q, err := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := communicateOutput(t, q)
+		if output["type"] != "object" || output["additionalProperties"] != false {
+			t.Fatalf("output = %#v, want a closed object", output)
+		}
+		outProps := communicateOutputProperties(t, q)
+		if _, ok := outProps["plan"]; !ok {
+			t.Fatalf("output.properties missing plan: %#v", outProps)
+		}
+		for _, gone := range []string{"message", "data", "artifacts"} {
+			if _, ok := outProps[gone]; ok {
+				t.Errorf("output.properties still has the default %q after replacement", gone)
+			}
+		}
+	})
+
+	t.Run("nil or empty schema returns the profile itself", func(t *testing.T) {
+		base := NewOpenAIProfile("gpt-5.2")
+		for _, schema := range []map[string]any{nil, {}} {
+			if got, err := WithCommunicateOutputSchema(base, schema); err != nil || got != base {
+				t.Errorf("schema %v: got %p, %v; want the profile unchanged", schema, got, err)
+			}
+		}
+	})
+
+	// Every binder of a caller-supplied output schema goes through this
+	// validation: an invalid schema spliced into communicate would ship on a
+	// child's first model call, and providers that validate tool parameters
+	// reject the request before the delegate works.
+	t.Run("invalid schema rejected, base untouched", func(t *testing.T) {
+		base := NewOpenAIProfile("gpt-5.2")
+		// A properties value that is a bare type string, which draft-2020-12
+		// tool validation rejects.
+		bound, err := WithCommunicateOutputSchema(base, map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"rows": "array"},
+		})
+		if err == nil {
+			t.Fatal("invalid output schema should fail to bind")
+		}
+		if bound != nil {
+			t.Fatal("invalid output schema should bind nothing, got a profile")
+		}
+		if _, isEnvelope := communicateOutputProperties(t, base)["message"]; !isEnvelope {
+			t.Fatal("the base profile's communicate output schema was mutated by the rejected bind")
+		}
+	})
+
+	t.Run("anthropic profile", func(t *testing.T) {
+		base := mustResolve(t, fixtureRegistry(t), "anthropic/claude-opus-4-6")
+		q, err := WithCommunicateOutputSchema(base, map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"summary": map[string]any{"type": "string"}},
+			"required":   []any{"summary"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Surface() != registry.SurfaceAnthropic || q.ID() != "anthropic" || q.Model() != "claude-opus-4-6" {
+			t.Fatalf("bound profile = %s %s/%s, want anthropic anthropic/claude-opus-4-6", q.Surface(), q.ID(), q.Model())
+		}
+		if _, ok := communicateOutputProperties(t, q)["summary"]; !ok {
+			t.Fatalf("output.properties missing summary: %#v", communicateOutputProperties(t, q))
 		}
 	})
 
@@ -220,6 +316,42 @@ func TestWithAllowedDecisions(t *testing.T) {
 		}
 		if err := compiled.Validate(map[string]any{"content": "done", "output": map[string]any{"message": "x"}}); err == nil {
 			t.Error("an output without the required decision must be rejected when output is supplied")
+		}
+	})
+
+	t.Run("nil decisions return the profile itself", func(t *testing.T) {
+		base := NewOpenAIProfile("gpt-5.2")
+		if got := WithAllowedDecisions(base, nil); got != base {
+			t.Fatal("nil decisions should return the profile unchanged")
+		}
+	})
+
+	// Stacking order: the output schema first, then the decisions.
+	// addDecisionToSchema injects "decision" into output.properties, so the
+	// user-supplied schema's properties must survive the injection.
+	t.Run("stacked with an output schema both apply", func(t *testing.T) {
+		bound, err := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"plan_doc": map[string]any{"type": "string"}},
+			"required":   []any{"plan_doc"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := WithAllowedDecisions(bound, []string{"ready_for_review"})
+		outProps := communicateOutputProperties(t, q)
+		decision, ok := outProps["decision"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected decision field in output.properties: %#v", outProps)
+		}
+		if enum := toStringSlice(decision["enum"]); !slices.Equal(enum, []string{"ready_for_review"}) {
+			t.Fatalf("decision.enum = %v, want [ready_for_review]", enum)
+		}
+		if _, ok := outProps["plan_doc"]; !ok {
+			t.Fatal("user-supplied plan_doc must survive WithAllowedDecisions")
+		}
+		if required := toStringSlice(findToolDef(q, "communicate").Parameters["required"]); slices.Contains(required, "output") {
+			t.Fatalf("parameters.required = %v, want output optional", required)
 		}
 	})
 
