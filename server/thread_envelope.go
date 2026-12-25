@@ -240,6 +240,9 @@ const facetAll = facetContext | facetDiagnostics | facetQueue | facetTasks |
 	facetGoal | facetWork | facetFailures | facetAsk | facetEscalations |
 	facetReasoning | facetVision | facetMeta | facetTurnFailure | facetFrontier
 
+// facetMeters is the facets metersLocked reads.
+const facetMeters = facetContext | facetWork
+
 // facetsByEvent maps a session event to the envelope facets it can have moved.
 //
 // THIS TABLE IS THE FRESHNESS CONTRACT. A facet is current exactly when every
@@ -322,10 +325,12 @@ var facetsByEvent = map[events.EventKind]envelopeFacet{
 	// is worth having; not because the ordering guarantee applies.
 	events.EventToolCallEnd: facetFailures | facetAsk | facetTasks | facetContext,
 
-	// A model response moves cumulative usage and context pressure. Compaction
+	// A model response moves cumulative usage and context pressure; a side call,
+	// which can run with no turn around it, moves usage alone. Compaction
 	// rewrites history outright, and an idle /compact has no turn boundary to
 	// rescue the preview it can change.
 	events.EventAssistantTextEnd:  facetContext | facetWork | facetTurnFailure | facetFrontier,
+	events.EventSubLMUsage:        facetWork,
 	events.EventCommunicate:       facetContext,
 	events.EventContextCompaction: facetContext | facetMeta,
 	events.EventCompactionTurn:    facetContext,

@@ -57,8 +57,8 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	if ref == "" {
 		ref = appwire.Ref{SourceID: sourceID, ThreadID: threadID}.String()
 	}
-	pressure := envelope.ContextPressure
 	metrics := envelope.ContextMetrics
+	meters := s.metersLocked()
 	var threadDiagnostics *appwire.EvenerDiagnostics
 	if envelope.Detailed != nil {
 		threadDiagnostics = diagnostics(*envelope.Detailed)
@@ -70,9 +70,6 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	agentNote := envelope.AgentNote
 	sessionURLs := envelope.SessionURLs
 	taskAggregate := envelope.Tasks
-	workMillis := envelope.WorkMillis
-	usage := envelope.Usage
-	activeTurnStartedAt := envelope.ActiveTurnStartedAt
 	failedToolCalls := envelope.FailedToolCalls
 	askPending := envelope.PendingQuestion != nil
 	pendingQuestion := envelope.PendingQuestion
@@ -140,12 +137,12 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			Profile:                status.Profile,
 			TurnCount:              status.Turns,
 			ActiveTurnID:           activeTurnID,
-			ContextPressure:        pressure,
-			ContextUsed:            metrics.Used,
-			ContextWindow:          metrics.Window,
+			ContextPressure:        meters.ContextPressure,
+			ContextUsed:            meters.ContextUsed,
+			ContextWindow:          meters.ContextWindow,
 			ContextRemaining:       metrics.Remaining,
-			ContextAssumed:         metrics.Assumed,
-			CompactionThreshold:    metrics.CompactionThreshold,
+			ContextAssumed:         meters.ContextAssumed,
+			CompactionThreshold:    meters.CompactionThreshold,
 			ContextWindowSource:    metrics.WindowSource,
 			Capabilities:           s.appCapabilitiesLocked(status.State, processing),
 			Diagnostics:            threadDiagnostics,
@@ -156,12 +153,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			HumanNote:              humanNote,
 			AgentNote:              agentNote,
 			SessionURLs:            sessionURLs,
-			Usage:                  usage,
-			// Usage accrued on the committed model; an advertised pick that
-			// has not applied must not reprice it.
-			Cost:                   appwire.EstimateCost(s.costFor(status.CommittedProfile+"/"+status.CommittedModel), usage),
-			WorkMillis:             workMillis,
-			ActiveTurnStartedAt:    activeTurnStartedAt,
+			Usage:                  meters.Usage,
+			Cost:                   meters.Cost,
+			WorkMillis:             meters.WorkMillis,
+			ActiveTurnStartedAt:    meters.ActiveTurnStartedAt,
 			FailedToolCalls:        failedToolCalls,
 			AskPending:             askPending,
 			AwaitingAnswer:         envelope.AwaitingAnswer,

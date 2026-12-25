@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -272,6 +273,7 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 		defer close(updates)
 		defer cleanup()
 		var notificationSeq uint64
+		var lastStatus []byte
 		send := func(u appwire.SessionWatchUpdate) bool {
 			select {
 			case updates <- u:
@@ -442,7 +444,20 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 				case appwire.NotifyThreadStatusChanged:
 					event = "status"
 					var status appwire.ThreadStatusChangedParams
-					if json.Unmarshal(notification.Params, &status) == nil && status.AskPending != nil && *status.AskPending && sessionWatchSelected(request, "question") {
+					decoded := json.Unmarshal(notification.Params, &status) == nil
+					// The daemon repeats a resting status when only its figures
+					// moved. That tells a watcher nothing new, and each
+					// delivery wakes one.
+					if decoded {
+						repeatable := status.Meters != nil && status.EndedTurnID == ""
+						status.Meters, status.EndedTurnID = nil, ""
+						said, _ := json.Marshal(status)
+						if repeatable && bytes.Equal(said, lastStatus) {
+							continue
+						}
+						lastStatus = said
+					}
+					if decoded && status.AskPending != nil && *status.AskPending && sessionWatchSelected(request, "question") {
 						notificationSeq++
 						question := base
 						question.EntryID = fmt.Sprintf("question-%s-%d", subscription, notificationSeq)

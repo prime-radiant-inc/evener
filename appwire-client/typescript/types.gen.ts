@@ -6376,6 +6376,18 @@ export interface ThreadMetadataReadParams {
   ref: string;
 }
 
+export interface ThreadMeters {
+  contextPressure?: number;
+  contextUsed?: number;
+  contextWindow?: number;
+  contextAssumed?: boolean;
+  compactionThreshold?: number;
+  usage?: EvenerUsage;
+  cost?: string;
+  workMillis?: number;
+  activeTurnStartedAt?: number;
+}
+
 export interface ThreadModelChangedParams {
   threadId: string;
   ref: string;
@@ -6765,6 +6777,17 @@ export interface ThreadStatusChangedParams {
    * vintage — the absent id never outlives the turn it would have named.
    */
   endedTurnId?: string;
+  /**
+   * Meters carries the thread's context, token, cost and work figures as a
+   * read returns them now, so a client that is already open shows the same
+   * ones. A turn's figures settle at its end, which is a status change; when
+   * they move with no turn running, the daemon repeats the resting status to
+   * carry them.
+   *
+   * ABSENT MEANS "NO UPDATE": an older daemon and a descendant's frame omit
+   * it. Present, it is complete, and a figure it omits is one a read omits.
+   */
+  meters?: ThreadMeters;
 }
 
 export interface ThreadTranscriptListParams {
