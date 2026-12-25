@@ -638,19 +638,9 @@ func (c *delegateTreeController) acknowledgeRetryableStopDeliveriesLocked(stop *
 			if errors.Is(err, errDelegateStaleLease) {
 				continue
 			}
-			if errors.Is(err, errDelegateNotControllable) ||
-				errors.Is(err, delegatestore.ErrStoreUnusable) ||
-				errors.Is(err, delegatestore.ErrStoreClosed) {
-				// Permanent store failures join errDelegateNotControllable:
-				// production never swaps c.store, so the retry would poll
-				// forever.
-				//
-				// The lost-result warnings already accumulated above still ride
-				// this result. They are NOT delivery replay plans -- the pass is
-				// abandoning this receipt's acknowledgment, not replaying any --
-				// but they are news about receipts that are already gone from the
-				// store, so no later pass can rediscover them. Throwing them away
-				// here would discard a finding this same pass had proved.
+			if errors.Is(err, errDelegateNotControllable) || !delegateJournalCanRecover(err) {
+				// A closed store joins errDelegateNotControllable: production
+				// never swaps c.store, so the retry would poll forever.
 				//
 				// The lost-result warnings already accumulated above still ride
 				// this result. They are NOT delivery replay plans -- the pass is
