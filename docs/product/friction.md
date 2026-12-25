@@ -41,6 +41,7 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
+| [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
@@ -472,6 +473,24 @@ image is ever brought back rather than removed.
 
 **When discussed.** Record the accepted behavior with its acceptance
 scenario here.
+
+### C16 List actions after a forced stop
+
+**Current behavior.** A client that stayed connected through a forced stop gets
+its controls back when it [reads a session](message-recovery.md#while-a-stopped-session-cannot-start).
+Until then an action it takes on the stopped session from the list, such as
+Rename, is refused, also once somebody resumed that session. Opening any session,
+or a reconnect, ends this.
+
+**Evidence.** `sessionConnectionRecoveryError` in
+[app_sources.go](../../cmd/evener-hub/app_sources.go) compares the connection
+with the stop, [Rename](../../cmd/evener-hub/app_rename.go) asks it, and only a
+session's read calls `renewSessionConnection`.
+
+**Discuss.** Whether reading the list renews the connection as well.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
 
 ## Runtime and continuing intent
 

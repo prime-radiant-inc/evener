@@ -533,6 +533,11 @@ offers it again, in order with the messages behind it, until the session starts.
   does not wait for the pause, and neither does a scheduled start.
 - Messages that come while a resume runs for another one share its outcome. They
   start no daemon of their own when it fails.
+- Every client that has the session open is asked to read it again once a daemon
+  serves it. After a forced stop that read also gives a client its controls back
+  that stayed connected all along. What it sent before the stop is still refused:
+  the hub first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
+  and only what comes after the answer counts as sent since.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
   keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
