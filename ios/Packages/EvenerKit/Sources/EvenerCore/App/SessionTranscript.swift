@@ -71,6 +71,7 @@ public final class SessionTranscript {
 
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private let pendingInputs: @MainActor () -> [PendingInput]
+    @ObservationIgnored private let offeredCalls: @MainActor () -> Set<PendingAskCall>
     @ObservationIgnored private let hubReach: @MainActor () -> HubReach
     @ObservationIgnored private let persistence: any Persistence
     @ObservationIgnored private let readingKey: String
@@ -117,9 +118,12 @@ public final class SessionTranscript {
         var grown: [String: [String: Int]] = [:]
     }
 
+    /// `offeredCalls` names the ask_user calls the question card shows; the
+    /// transcript shows every other one.
     init(
         thread: ThreadStore,
         pendingInputs: @escaping @MainActor () -> [PendingInput],
+        offeredCalls: @escaping @MainActor () -> Set<PendingAskCall> = { [] },
         hubReach: @escaping @MainActor () -> HubReach,
         persistence: any Persistence,
         readingKey: String,
@@ -127,6 +131,7 @@ public final class SessionTranscript {
     ) {
         self.thread = thread
         self.pendingInputs = pendingInputs
+        self.offeredCalls = offeredCalls
         self.hubReach = hubReach
         self.persistence = persistence
         self.readingKey = readingKey
@@ -250,7 +255,7 @@ public final class SessionTranscript {
             DisplayIdentity(thread: $0.threadID, instance: $0.instanceID.nonEmpty,
                             session: $0.imageSessionID, history: $0.snapshot?.incarnation)
         }
-        let asks = model.map { Set(AskQuestions.live(in: $0).map(\.key.call)) } ?? []
+        let asks = model == nil ? [] : offeredCalls()
         let older = model.map { $0.olderFrontier != .none } ?? false
         if loaded, !changed, wasSaved == showingSavedHistory, displayInstance == instance,
            projectedTurns == turns, projectedAsks == asks, projectedOlder == older { return }

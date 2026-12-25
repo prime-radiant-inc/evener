@@ -87,6 +87,12 @@ After Edit on Android the text stays in the composer below the question, and
 Send answers with it. The browser hides its composer while a question waits and
 keeps the text in the draft.
 
+The iPhone app shows each question in one place. The question card has it while
+this phone offers it; otherwise its `ask_user` call is an ordinary row of the
+conversation. A question whose answer waits to reach the session can therefore
+be read there, however long the phone is offline, and the row makes way when the
+card offers the question again.
+
 A taken-back answer in the Android composer is the whole reply. Send replaces
 every choice in the dock with that text, however the person changed it. Text
 typed there otherwise answers only the question in front, beside the choices for

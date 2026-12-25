@@ -1089,6 +1089,91 @@ struct ThreadStoreTests {
         #expect(transcript.pending.shown.map(\.text) == ["taken"])
     }
 
+    // MARK: Where a question is read
+
+    /// A session that asked something, and the two places that can show it,
+    /// kept in step as a session's scope keeps them.
+    @MainActor
+    private struct Asking {
+        let handle: ThreadStoreHandle
+        let questions: QuestionStore
+        let transcript: SessionTranscript
+
+        init(_ handle: ThreadStoreHandle) {
+            self.handle = handle
+            let questions = QuestionStore(source: handle.store) { _ in "reply" }
+            self.questions = questions
+            transcript = SessionTranscript(
+                thread: handle.store, pendingInputs: { [] }, offeredCalls: { questions.offeredCalls },
+                hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "question-place")
+            follow()
+        }
+
+        func follow() {
+            questions.reconcile()
+            transcript.project()
+        }
+
+        var onCard: [String] { questions.questions.map(\.key.call.callId) }
+        var inConversation: [String] {
+            transcript.rows.compactMap { row in
+                guard case .activity(let activity) = row.content else { return nil }
+                return activity.item.callId
+            }
+        }
+    }
+
+    private func ask(read: Bool = true) -> ThreadItem {
+        K.item("t1", 1) {
+            $0.type = "commandExecution"
+            $0.toolName = "ask_user"
+            $0.callId = "c1"
+            $0.status = "completed"
+            if read {
+                $0.raw = ["version": 1, "questions": [["question": "?", "options": [["label": "Yes"], ["label": "No"]]]]]
+            } else {
+                $0.bodyOmitted = true
+            }
+        }
+    }
+
+    private func asking(_ item: ThreadItem) async -> Asking {
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1, [K.item("t1", 0), item])], requestGeneration: request?.requestGeneration ?? 0)
+            answer.thread.status = ThreadStatus(type: ThreadStatusValue.awaiting)
+            answer.thread.evener.askPending = true
+            return answer
+        }
+        return Asking(await opened())
+    }
+
+    @Test func anAnsweredQuestionIsReadInTheConversationUntilItIsOfferedAgain() async throws {
+        let session = await asking(ask())
+        defer { session.handle.release() }
+        #expect(session.onCard == ["c1"])
+        #expect(session.inConversation.isEmpty)
+
+        let batch = try #require(session.questions.batches.first)
+        session.questions.setResolution(.skip, for: try #require(batch.questions.first).key)
+        #expect(session.questions.send(batch.id) == .sent)
+        session.follow()
+        #expect(session.onCard.isEmpty)
+        #expect(session.inConversation == ["c1"])
+
+        session.questions.takeBack("reply")
+        session.follow()
+        #expect(session.onCard == ["c1"])
+        #expect(session.inConversation.isEmpty)
+    }
+
+    @Test func aQuestionWhoseWordsAreStillToBeReadHasItsRow() async {
+        let session = await asking(ask(read: false))
+        defer { session.handle.release() }
+        #expect(session.onCard.isEmpty)
+        #expect(session.inConversation == ["c1"])
+    }
+
     private func queue(_ ids: [String], revision: UInt, named: Bool = true) -> QueueState {
         QueueState(
             depth: ids.count, revision: revision, ids: ids.map { "entry-\($0)" },

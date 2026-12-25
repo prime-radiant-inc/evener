@@ -131,6 +131,7 @@ public final class SessionScope {
         acpPermissions = AcpPermissionStore(ref: ref, source: thread, transport: context.mutations.transport)
         transcript = SessionTranscript(
             thread: thread, pendingInputs: { [composer] in composer.pendingInputs },
+            offeredCalls: { [questions] in questions.offeredCalls },
             hubReach: context.reach,
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
         // The read that settles this session's mutations is the one the

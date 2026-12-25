@@ -33,8 +33,8 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
         case assistant(AssistantMessage)
         case activity(Activity)
         case notice(Notice)
-        /// An ask_user call still waiting for an answer. The question dock
-        /// shows it; `TranscriptRows.session` leaves it out.
+        /// An ask_user call the question dock shows;
+        /// `TranscriptRows.session` leaves it out.
         case question(callId: String)
         case failure(Failure)
         /// Images a row produced, shown after it.
@@ -473,7 +473,7 @@ private func row(
         return identified(
             item, .activity(activity(item, family: .reasoning, state: state, cwd: cwd, thought: reasoningText(item), key: roundKey)))
     }
-    // A still-answerable ask_user call belongs to the question dock.
+    // An ask_user call the question dock offers belongs to the dock.
     if isAskUser(item), openAskCalls.contains(PendingAskCall(item: item)) {
         return identified(item, .question(callId: item.callId ?? item.id))
     }
@@ -704,7 +704,7 @@ private func timelineEntries(
 /// storage, so comparing it with the last frame's copy is cheap.
 ///
 /// A turn's rows depend on the turn, the session's directory, which of its
-/// ask_user calls are still open, and which of its round and reply keys
+/// ask_user calls the question dock offers, and which of its round and reply keys
 /// earlier turns already took. A turn is rebuilt when any of those changed.
 /// Not thread-safe: one owner uses it.
 public final class TranscriptTimelineCache {
@@ -782,7 +782,7 @@ public final class TranscriptTimelineCache {
 public enum TranscriptRows {
     /// Every turn's rows, with consecutive activities of one family
     /// clustered and each row's images after it. `openAskCalls` names the
-    /// ask_user calls still waiting for an answer (their rows become
+    /// ask_user calls the question dock offers (their rows become
     /// question rows); `cwd` is the session's directory. A view that
     /// rebuilds rows every frame keeps a `TranscriptTimelineCache` instead.
     public static func timeline(
