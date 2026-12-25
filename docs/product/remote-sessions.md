@@ -102,7 +102,8 @@ controller has already read in full is served from its retained window while the
 host is detached, so continuing that page keeps working; only a page outside the
 retained window needs the connection back. Work that ended on the host meanwhile
 still shows as running there. When the host is back, the controller tells
-subscribed clients to read again.
+subscribed clients to read again; the iPhone then corrects the older pages it
+holds [in place](history-content.md).
 
 ## Related
 
