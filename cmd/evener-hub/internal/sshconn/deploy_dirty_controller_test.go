@@ -83,11 +83,7 @@ func TestDirtyControllerDeployRefusalIsTerminal(t *testing.T) {
 		t.Fatalf("build attempts = %d, want 0 (a dirty controller has no deployable source build)", builds)
 	}
 	requireNoAttach(t, fr)
-	for _, argv := range fr.recordedRuns() {
-		if strings.Contains(strings.Join(argv, " "), "systemctl restart") {
-			t.Fatalf("the refused deploy still restarted the host: %v", argv)
-		}
-	}
+	requireNoRemoteOps(t, fr, "the refused deploy still started a hub", opRelaunch)
 
 	// The supervisor's own iteration must stand down. If this returned true the
 	// reconnect loop would repeat the terminal refusal forever.

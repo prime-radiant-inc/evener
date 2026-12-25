@@ -645,11 +645,7 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no restart recorder wired") {
 		t.Fatalf("Ensure error = %v, want the no-recorder refusal", err)
 	}
-	for _, command := range commands {
-		if strings.Contains(command, "systemctl restart") {
-			t.Fatalf("the refused attempt ran a mutating restart anyway: %s", command)
-		}
-	}
+	requireNoRemoteOps(t, fr, "the refused attempt started a hub anyway", opRelaunch)
 	if len(commands) == 0 {
 		t.Fatal("the attempt ran no commands at all: the refusal must land at the leg, after the read-only probes §6 allows")
 	}

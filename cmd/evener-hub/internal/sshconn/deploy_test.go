@@ -1888,7 +1888,7 @@ func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 		t.Fatalf("refusal does not name the flag and the host target: %v", err)
 	}
 	requireNoRemoteOps(t, fr, "the unusable artifact was pushed", opBinaryInstall)
-	requireNoRemoteOps(t, fr, "the refused artifact restarted or started a hub", opSystemdRestart, opRelaunch)
+	requireNoRemoteOps(t, fr, "the refused artifact started a hub", opRelaunch)
 	hostGate := m.hostLock(host.Name)
 	defer m.releaseHostLock(host.Name)
 	if more := m.reconnectOnce(context.Background(), host, hostGate); more {
@@ -1939,7 +1939,7 @@ func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) 
 		switch classifyRemote(argv) {
 		case opBinaryInstall:
 			pushes++
-		case opSystemdRestart:
+		case opRelaunch:
 			restarts++
 		}
 	}
@@ -1961,7 +1961,7 @@ func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) 
 		t.Fatal("reconnectOnce asked for another attempt, so the supervisor would loop on the terminal refusal")
 	}
 	for _, argv := range fr.recordedRuns() {
-		if classifyRemote(argv) == opSystemdRestart {
+		if classifyRemote(argv) == opRelaunch {
 			t.Fatalf("the terminal refusal still restarted the hub onto the wrong artifact: %v", argv)
 		}
 	}
