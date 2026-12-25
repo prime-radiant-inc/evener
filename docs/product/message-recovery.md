@@ -383,6 +383,13 @@ that waits there counts in every tab, whichever tab wrote it.
   yet. A daemon that lists them by their ids gives no such order: there a client
   shows its own messages by when they were written, and those of other clients
   after them.
+- The iPhone shows the session's queue and behind it its own messages, then those
+  of other clients. A message the session accepted stands ahead of every one it
+  accepted later, whichever client wrote them, and one it has not accepted keeps
+  its place. While a turn runs, what that turn takes stands ahead of the queue:
+  its own message, the accepted steers and the messages they took. A steer the
+  session has accepted and does not list yet comes behind the ones it lists. A
+  list in the order of its ids gives no order among the messages here either.
 - On the iPhone, a queue frame with a lower revision than the queue it holds
   for the same conversation takes no message off the screen: a read overtook the
   frame. The same holds for a frame about inputs that ended. A frame without a
