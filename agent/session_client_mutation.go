@@ -170,9 +170,9 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
-	// reservationReleased is process-local: it marks an in-flight record whose
-	// process died, which holds none of its StableQueueEntryIDs until a retry
-	// takes it over.
+	// reservationReleased is process-local: it marks an in-flight record that
+	// nobody carries out, which holds none of its StableQueueEntryIDs until a
+	// retry takes it over.
 	reservationReleased bool
 }
 
@@ -507,7 +507,13 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return nil
 	}, effectWithFiles)
 	if err != nil {
+		// The queued messages it held may run now, and nothing else says so.
+		s.wakeRunnableClientMutationStartAfterFence()
+		s.wakeForPendingQueuedInput()
 		return clientMutationLookup{}, err
+	}
+	if s.clientMutations.owesSave() {
+		s.waitForDisk()
 	}
 	if lookup.Record.OperationState == clientMutationOperationRejected {
 		return clientMutationLookup{}, clientMutationRejectionError(lookup.Record)
@@ -2243,6 +2249,12 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	}
 
+	committed := false
+	defer func() {
+		if !committed {
+			s.settleAbandonedReservationsLocked()
+		}
+	}()
 	next = cloneClientMutationSnapshot(s.state)
 	current = next.Journal[request.ClientMutationID]
 	if effect != nil {
@@ -2258,19 +2270,43 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
 	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
-	if renamed {
+	// The reservation on disk is enough for a restart to carry a cancellation
+	// out, so it stands although the disk refused its effect.
+	stands := !renamed && current.Method == clientMutationMethodCancel
+	if renamed || stands {
 		s.commitStateLocked(next)
+		s.unsaved = stands
+		committed = true
 	}
-	if err != nil {
+	if err != nil && !stands {
 		return clientMutationLookup{}, err
 	}
-	if !renamed {
+	if !committed {
 		return clientMutationLookup{}, errors.New("client mutation snapshot was not committed")
 	}
 	return clientMutationLookup{
 		Disposition: clientMutationDispositionReserved,
 		Record:      cloneClientMutationRecord(current),
 	}, nil
+}
+
+// settleAbandonedReservationsLocked decides, as a restart would, the queued
+// messages of a command that ended without its effect. Its sender may never
+// retry it, and the messages must not wait for that. Every command that holds
+// some runs under s.mu from its reservation to its effect, so an in-flight one
+// is abandoned.
+func (s *clientMutationStore) settleAbandonedReservationsLocked() {
+	next := cloneClientMutationSnapshot(s.state)
+	if err := settleDeadQueueReservations(&next, s.sessionID); err == nil {
+		s.commitStateLocked(next)
+	}
+}
+
+// owesSave reports whether the disk still has to take a generation.
+func (s *clientMutationStore) owesSave() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsaved
 }
 
 func (s *clientMutationStore) reservePrepared(
@@ -2612,10 +2648,7 @@ func (s *clientMutationStore) mutateSettled(mutate func(*clientMutationSnapshot)
 
 // saveUnsaved saves the generation a refused save left in memory, if any.
 func (s *clientMutationStore) saveUnsaved() error {
-	s.mu.Lock()
-	unsaved := s.unsaved
-	s.mu.Unlock()
-	if !unsaved {
+	if !s.owesSave() {
 		return nil
 	}
 	return s.mutate(func(*clientMutationSnapshot) error { return nil })
