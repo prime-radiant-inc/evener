@@ -1,0 +1,620 @@
+diff --git a/agent/delegate_attention_lost_message_test.go b/agent/delegate_attention_lost_message_test.go
+new file mode 100644
+index 0000000000..cae92b8eb0
+--- /dev/null
++++ b/agent/delegate_attention_lost_message_test.go
+@@ -0,0 +1,360 @@
++package agent
++
++import (
++	"bytes"
++	"errors"
++	"os"
++	"slices"
++	"sync/atomic"
++	"syscall"
++	"testing"
++
++	"primeradiant.com/evener/agent/internal/agenttest"
++	"primeradiant.com/evener/agent/internal/delegatestore"
++	"primeradiant.com/evener/agent/schema"
++	"primeradiant.com/evener/llm"
++)
++
++// blankAttentionRecord empties the one record of the transcript that carries
++// text; the line stays, and nothing else changes.
++func blankAttentionRecord(t *testing.T, path, text string) {
++	t.Helper()
++	replaceFileForTest(t, path, func(before []byte) []byte {
++		lines := bytes.SplitAfter(before, []byte("\n"))
++		blanked := 0
++		for i, line := range lines {
++			if bytes.Contains(line, []byte(text)) {
++				lines[i] = append(bytes.Repeat([]byte(" "), len(line)-1), '\n')
++				blanked++
++			}
++		}
++		if blanked != 1 {
++			t.Fatalf("records with %q = %d, want 1", text, blanked)
++		}
++		return bytes.Join(lines, nil)
++	})
++}
++
++func delegateGenerationForTest(c *delegateTreeController, delegateID string) uint64 {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.durable[delegateID].Generation
++}
++
++// driveOwedNews gives the attention drive one pass and waits for the run it
++// started, if any.
++func driveOwedNews(t *testing.T, root *Session, delegateID, childID string) {
++	t.Helper()
++	before := delegateGenerationForTest(root.delegateController, delegateID)
++	root.drivePendingDelegateAttention()
++	if delegateGenerationForTest(root.delegateController, delegateID) != before {
++		waitForStableSupervisionRun(t, root, childID)
++	}
++}
++
++// News whose message the disk destroyed while its delegate was set aside
++// starts no run after the return, and news beside it is still read once.
++func TestDelegateAttention_LostMessageStartsNoRun(t *testing.T) {
++	const (
++		lostID, lostText = "delegate:dlg_below/delivery/1", "report the disk destroyed"
++		keptID, keptText = "delegate:dlg_below/delivery/2", "report that is still there"
++	)
++	for _, tc := range []struct {
++		name string
++		kept bool
++		runs uint64
++	}{
++		{"alone", false, 0},
++		{"beside a kept message", true, 1},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			cold := newColdDelegateFixture(t, "")
++			fixture := returnableDelegateFixture(t, cold)
++			child := delegateChildSession(fixture)
++			appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
++			owed := map[string]string{lostID: lostText}
++			if tc.kept {
++				owed[keptID] = keptText
++			}
++			for id, text := range owed {
++				appendColdAttentionRow(t, fixture.transcriptPath, child, id, text)
++				appendToDelegateJournal(t, &fixture, attentionQueuedEvent(fixture.delegateID, id, true))
++			}
++			var unreadable atomic.Bool
++			unreadable.Store(true)
++
++			presented := make(chan bool, 3)
++			turn := func(req llm.Request) llm.Response {
++				presented <- requestContainsText(req, keptText)
++				return agenttest.CommunicateResponse(true, "done")
++			}
++			cold.adapter.setSteps([]func(llm.Request) llm.Response{turn, turn, turn})
++			clk := agenttest.NewFakeClock()
++			restored, err := restoreDelegateResourceBootstrapSessionWithClock(fixture.client, fixture.profile, fixture.rootWorkingDir, fixture.meta, fixture.stateDir, testConfig{
++				disableRestoredDelegateNotifyDrive: true,
++				sandboxProber:                      bwrapCapableProber(fixture.rootWorkingDir),
++				delegateRestoreReadFile: func(path string) ([]byte, error) {
++					if unreadable.Load() && path == fixture.metaPath {
++						return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EIO}
++					}
++					return os.ReadFile(path)
++				},
++			}, clk)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer restored.Close()
++			assertDelegateSetAside(t, restored, fixture)
++			blankAttentionRecord(t, fixture.transcriptPath, lostText)
++			c := restored.delegateController
++			before := delegateGenerationForTest(c, fixture.delegateID)
++
++			unreadable.Store(false)
++			retryDelegateStorage(clk)
++			if c.residentDelegateRuntime(fixture.delegateID) == nil {
++				t.Fatal("the delegate did not return")
++			}
++			for range 3 {
++				driveOwedNews(t, restored, fixture.delegateID, child)
++			}
++
++			runs := delegateGenerationForTest(c, fixture.delegateID) - before
++			if runs != tc.runs {
++				t.Errorf("runs started for the owed news = %d, want %d", runs, tc.runs)
++			}
++			if got := uint64(len(presented)); got != tc.runs {
++				t.Errorf("model calls = %d, want %d", got, tc.runs)
++			} else if got != 0 && !<-presented {
++				t.Error("the run did not show the message that is still there")
++			}
++			if rows := pendingAttentionRowsForTest(t, c, fixture.delegateID); len(rows) != 0 {
++				t.Errorf("owed news = %+v, want none", rows)
++			}
++			if c.hasPendingDelegateAttention() {
++				t.Error("the attention drive still has work")
++			}
++		})
++	}
++}
++
++// Only a transcript that was read, and lacks the message, settles owed news.
++func TestDelegateAttention_LostMessageNeedsProof(t *testing.T) {
++	const lost, kept = "attention:lost", "attention:kept"
++	harness := func(t *testing.T) (*delegateTreeController, *Session, string) {
++		t.Helper()
++		c, runtime, path := newDelegateAttentionAcceptanceHarness(t, "child-dlg_target", nil, kept)
++		runtime.owningDelegateID = "dlg_target"
++		return c, runtime, path
++	}
++	owed := func(t *testing.T, c *delegateTreeController) []string {
++		t.Helper()
++		var ids []string
++		for _, row := range pendingAttentionRowsForTest(t, c, "dlg_target") {
++			ids = append(ids, row.AttentionID)
++		}
++		slices.Sort(ids)
++		return ids
++	}
++	wantSelectable := func(t *testing.T, runtime *Session, want ...string) {
++		t.Helper()
++		ids, err := runtime.automaticDelegateAttentionIDs()
++		if err != nil || !slices.Equal(ids, want) {
++			t.Fatalf("news a run may start for = %v (%v), want %v", ids, err, want)
++		}
++	}
++
++	t.Run("a transcript that is away", func(t *testing.T) {
++		c, runtime, path := harness(t)
++		if err := os.Rename(path, path+".away"); err != nil {
++			t.Fatal(err)
++		}
++		wantSelectable(t, runtime)
++		if ids := owed(t, c); !slices.Equal(ids, []string{kept}) {
++			t.Fatalf("owed news = %v, want %q kept", ids, kept)
++		}
++		if err := os.Rename(path+".away", path); err != nil {
++			t.Fatal(err)
++		}
++		wantSelectable(t, runtime, kept)
++	})
++
++	t.Run("a message only the running session holds", func(t *testing.T) {
++		c, runtime, path := harness(t)
++		wantSelectable(t, runtime, kept)
++		blankAttentionRecord(t, path, "durable attention "+kept)
++		wantSelectable(t, runtime, kept)
++		if ids := owed(t, c); !slices.Equal(ids, []string{kept}) {
++			t.Fatalf("owed news = %v, want %q kept", ids, kept)
++		}
++	})
++
++	t.Run("a journal that refuses the settlement", func(t *testing.T) {
++		c, runtime, _ := harness(t)
++		c.seedAttentionRowForTest("dlg_target", lost, true)
++		c.mu.Lock()
++		c.appendFault = func([]delegatestore.Event) error { return errors.New("test: journal refuses") }
++		c.mu.Unlock()
++		wantSelectable(t, runtime, kept)
++		if ids := owed(t, c); !slices.Equal(ids, []string{kept, lost}) {
++			t.Fatalf("owed news after the refusal = %v, want both", ids)
++		}
++		c.mu.Lock()
++		c.appendFault = nil
++		c.mu.Unlock()
++		wantSelectable(t, runtime, kept)
++		if ids := owed(t, c); !slices.Equal(ids, []string{kept}) {
++			t.Fatalf("owed news = %v, want only %q", ids, kept)
++		}
++	})
++}
++
++// A run that ends without having shown the news that woke it is not repeated
++// for it, whatever the news is. The news waits, and the next run that somebody
++// starts reads it.
++func TestDelegateAttention_UnshownNewsWakesOnce(t *testing.T) {
++	for name, newsID := range map[string]string{
++		"report of a delegate": "delegate:dlg_below/delivery/1",
++		"end of a command":     stableShellAttentionID("job-owed", "terminal-owed"),
++		"watch news":           watchSendAttentionPrefix + "owed",
++	} {
++		t.Run(name, func(t *testing.T) {
++			const text = "news the run did not show"
++			fixture := newColdDelegateFixture(t, "")
++			var shown atomic.Int32
++			turn := func(req llm.Request) llm.Response {
++				if requestContainsText(req, text) {
++					shown.Add(1)
++				}
++				return agenttest.CommunicateResponse(true, "done")
++			}
++			fixture.adapter.setSteps([]func(llm.Request) llm.Response{turn, turn, turn, turn, turn, turn})
++			root := restoreSupervisionRoot(t, fixture, nil)
++			sub := warmStableSupervisionDelegate(t, root, fixture)
++			waitForStableSupervisionRun(t, root, fixture.childID)
++			c := root.delegateController
++			var hide atomic.Bool
++			hide.Store(true)
++			updateSessionTestConfig(root, func(cfg *testConfig) {
++				cfg.delegateAttentionStartCommitted = func(sub *subagent) {
++					if !hide.Load() {
++						return
++					}
++					sub.sess.mu.Lock()
++					defer sub.sess.mu.Unlock()
++					sub.sess.history = slices.DeleteFunc(sub.sess.history, func(turn schema.Turn) bool { return turn.AttentionID == newsID })
++				}
++			})
++
++			before := delegateGenerationForTest(c, fixture.delegateID)
++			if appended, err := sub.sess.appendDelegateNotificationDurably(newsID, text); err != nil || !appended {
++				t.Fatalf("append news = appended:%t err:%v", appended, err)
++			}
++			// The acknowledgment of a delivery queues its row.
++			if _, err := c.openDelegateAttention(fixture.delegateID, newsID); err != nil {
++				t.Fatal(err)
++			}
++			for range 3 {
++				driveOwedNews(t, root, fixture.delegateID, fixture.childID)
++			}
++			if got := delegateGenerationForTest(c, fixture.delegateID) - before; got != 1 {
++				t.Errorf("runs started for news no run showed = %d, want 1", got)
++			}
++			if got := shown.Load(); got != 0 {
++				t.Fatalf("requests with the hidden news = %d, want 0", got)
++			}
++			if rows := pendingAttentionRowsForTest(t, c, fixture.delegateID); len(rows) != 1 || rows[0].AttentionID != newsID {
++				t.Fatalf("owed news = %+v, want %q kept", rows, newsID)
++			}
++
++			hide.Store(false)
++			sendAndAcknowledge(t, root, fixture.delegateID, "go on")
++			waitForStableSupervisionRun(t, root, fixture.childID)
++			if got := shown.Load(); got != 1 {
++				t.Errorf("requests with the news after the send = %d, want 1", got)
++			}
++			if rows := pendingAttentionRowsForTest(t, c, fixture.delegateID); len(rows) != 0 {
++				t.Errorf("owed news after the send = %+v, want none", rows)
++			}
++		})
++	}
++}
++
++// The disk can destroy the message while the daemon runs, between the queueing
++// of the news and the restore of the idle delegate it is for.
++func TestDelegateAttention_MessageLostBeforeAColdRestoreStartsNoRun(t *testing.T) {
++	const newsID, text = "delegate:dlg_below/delivery/1", "report the disk destroyed"
++	fixture := newColdDelegateFixture(t, "")
++	turn := func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") }
++	fixture.adapter.setSteps([]func(llm.Request) llm.Response{turn, turn, turn})
++	root := restoreSupervisionRoot(t, fixture, nil)
++	c := root.delegateController
++	path := transcriptPath(fixture.stateDir, fixture.childID)
++	appendColdAttentionRow(t, path, fixture.childID, newsID, text)
++	before := delegateGenerationForTest(c, fixture.delegateID)
++	c.mu.Lock()
++	added, _, _, _, err := c.openDelegateAttentionLocked(fixture.delegateID, newsID)
++	c.mu.Unlock()
++	if err != nil || !added {
++		t.Fatalf("queue the news = %t, %v", added, err)
++	}
++	blankAttentionRecord(t, path, text)
++	for range 3 {
++		driveOwedNews(t, root, fixture.delegateID, fixture.childID)
++	}
++	runs := delegateGenerationForTest(c, fixture.delegateID) - before
++	if calls := fixture.adapter.cursor(); runs != 0 || calls != 0 {
++		t.Errorf("runs = %d and model calls = %d for news without a message, want none", runs, calls)
++	}
++	if rows := pendingAttentionRowsForTest(t, c, fixture.delegateID); len(rows) != 0 {
++		t.Errorf("owed news = %+v, want none", rows)
++	}
++}
++
++// A checkpoint beside the transcript can still hold a message that the
++// transcript has lost, so the start finds the news owed and the delegate's own
++// restore does not find its message.
++func TestDelegateAttention_MessageOnlyInTheCheckpointStartsNoRun(t *testing.T) {
++	const newsID, text = "delegate:dlg_below/delivery/1", "report the disk destroyed"
++	fixture := newColdDelegateFixture(t, "")
++	turn := func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") }
++	fixture.adapter.setSteps([]func(llm.Request) llm.Response{turn, turn, turn})
++	path := transcriptPath(fixture.stateDir, fixture.childID)
++	grow := func(bytesToAdd int) {
++		t.Helper()
++		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer func() { _ = file.Close() }()
++		if _, err := file.Write(bytes.Repeat([]byte("\n"), bytesToAdd)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	appendColdAttentionRow(t, path, fixture.childID, newsID, text)
++	grow(attentionCheckpointMinBytes)
++	if _, _, err := readCheckpointedAttentionFold(path, fixture.childID); err != nil {
++		t.Fatal(err)
++	}
++	blankAttentionRecord(t, path, text)
++	grow(1)
++	fold, _, err := readCheckpointedAttentionFold(path, fixture.childID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if ids := fold.pendingIDs(); len(ids) != 1 || ids[0] != newsID {
++		t.Fatalf("news the checkpoint holds = %v, want %q", ids, newsID)
++	}
++
++	root := restoreSupervisionRoot(t, fixture, nil)
++	c := root.delegateController
++	before := delegateGenerationForTest(c, fixture.delegateID)
++	for range 3 {
++		driveOwedNews(t, root, fixture.delegateID, fixture.childID)
++	}
++	if runs, calls := delegateGenerationForTest(c, fixture.delegateID)-before, fixture.adapter.cursor(); runs != 0 || calls != 0 {
++		t.Errorf("runs = %d and model calls = %d for news without a message, want none", runs, calls)
++	}
++	if rows := pendingAttentionRowsForTest(t, c, fixture.delegateID); len(rows) != 0 {
++		t.Errorf("owed news = %+v, want none", rows)
++	}
++}
+diff --git a/agent/delegate_tree_attention.go b/agent/delegate_tree_attention.go
+index 5be698e649..c12c5bcf7f 100644
+--- a/agent/delegate_tree_attention.go
++++ b/agent/delegate_tree_attention.go
+@@ -1214,11 +1214,22 @@ func (c *delegateTreeController) forgetTransferredDelegateAttention(delegateID,
+ }
+ 
+ func (c *delegateTreeController) forgetDelegateAttentionCauses(keepCauses bool, delegateID string, attentionIDs ...string) error {
+-	defer c.retirementChanged()
+ 	if c == nil {
+ 		return nil
+ 	}
++	plan, publish, err := c.resolveDelegateAttention(keepCauses, delegateID, attentionIDs...)
++	if publish {
++		c.emitDelegateUpdate(plan)
++	}
++	return err
++}
++
++// resolveDelegateAttention resolves the rows and returns the snapshot the
++// caller must emit when publish is true, once it holds no session lock.
++func (c *delegateTreeController) resolveDelegateAttention(keepCauses bool, delegateID string, attentionIDs ...string) (plan delegateUpdatePlan, publish bool, err error) {
++	defer c.retirementChanged()
+ 	c.mu.Lock()
++	defer c.mu.Unlock()
+ 	wasNeeding := false
+ 	if aggregate := c.durable[delegateID]; aggregate != nil {
+ 		wasNeeding = aggregate.NeedsAttention
+@@ -1229,20 +1240,14 @@ func (c *delegateTreeController) forgetDelegateAttentionCauses(keepCauses bool,
+ 			ids[attentionID] = struct{}{}
+ 		}
+ 	}
+-	err := c.appendAttentionResolvedLocked(delegateID, ids, keepCauses)
+-	var plan delegateUpdatePlan
+-	publish := false
++	err = c.appendAttentionResolvedLocked(delegateID, ids, keepCauses)
+ 	if err == nil && wasNeeding {
+ 		if aggregate := c.durable[delegateID]; aggregate != nil && !aggregate.NeedsAttention {
+ 			plan = c.capturedPlanLocked(delegateID)
+ 			publish = true
+ 		}
+ 	}
+-	c.mu.Unlock()
+-	if publish {
+-		c.emitDelegateUpdate(plan)
+-	}
+-	return err
++	return plan, publish, err
+ }
+ 
+ // holdDelegateAttention stamps a user-stop quiet on one queued row in the same
+diff --git a/agent/session_attention.go b/agent/session_attention.go
+index e5a037d117..6fb76ed6b0 100644
+--- a/agent/session_attention.go
++++ b/agent/session_attention.go
+@@ -944,28 +944,90 @@ func (s *Session) residentAttentionTurnIDsLocked() map[string]struct{} {
+ }
+ 
+ // automaticDelegateAttentionIDs lists the pending rows an automatic drive may
+-// present: every unheld row in the delegate's durable queue. The store is the
+-// only authority; a stop-held row stays queued there but never appears here.
+-// No selectable row may reach the drive with no turn behind it, so the fold's
+-// turn for each is restored first.
++// present: every unheld row in the delegate's durable queue whose message the
++// session can show. The store is the only authority; a stop-held row stays
++// queued there but never appears here. No selectable row may reach the drive
++// with no turn behind it, so the fold's turn for each is restored first, and a
++// row whose message is gone is resolved instead of listed: a run for it would
++// show the model nothing and leave the row to start the next one.
+ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
+ 	if s == nil || s.delegateController == nil || s.owningDelegateID == "" {
+ 		return nil, nil
+ 	}
++	ids, settled, err := s.presentableDelegateAttentionIDs()
++	if err != nil {
++		return nil, err
++	}
++	if len(settled.lost) != 0 {
++		s.announceLostDelegateAttention(settled)
++	}
++	return ids, nil
++}
++
++// announceLostDelegateAttention reports the settlement, or has a journal that
++// refused it asked again. The rows stay out of every selection either way.
++func (s *Session) announceLostDelegateAttention(settled lostDelegateAttention) {
++	if settled.err != nil {
++		s.warnDelegateAttentionFailed(delegateAttentionResolveLabel, s.owningDelegateID, settled.err)
++		s.delegateController.retryDelegateAttentionLater()
++		return
++	}
++	slog.Warn("delegate attention without a message resolved", "session", s.ID(), "delegate", s.owningDelegateID, "attention", settled.lost)
++	if settled.publish {
++		s.delegateController.emitDelegateUpdate(settled.plan)
++	}
++}
++
++// lostDelegateAttention is the settlement of the pending rows whose message no
++// longer exists, for the caller to announce without attentionMu.
++type lostDelegateAttention struct {
++	lost    []string
++	plan    delegateUpdatePlan
++	publish bool
++	err     error
++}
++
++// presentableDelegateAttentionIDs is automaticDelegateAttentionIDs' decision.
++// Every producer saves the message before it queues the row, so a transcript
++// read after the queue holds the message of every row, or has lost it.
++// attentionMu spans the reads and the resolution, so a message appended again
++// under the same identity finds its row either queued or resolved.
++func (s *Session) presentableDelegateAttentionIDs() ([]string, lostDelegateAttention, error) {
+ 	s.attentionMu.Lock()
+ 	defer s.attentionMu.Unlock()
++	var settled lostDelegateAttention
+ 	ids := s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+ 	if len(ids) == 0 {
+-		return nil, nil
++		return nil, settled, nil
+ 	}
+ 	fold, err := s.delegateAttentionFoldLocked()
+ 	if err != nil {
+-		return nil, err
++		return nil, settled, err
+ 	}
+-	if err := s.retainPendingAttentionTurnsLocked(fold, ids); err != nil {
+-		return nil, err
++	resident := s.residentAttentionTurnIDsLocked()
++	presentable := make([]string, 0, len(ids))
++	for _, id := range ids {
++		_, stored := fold.turns[id]
++		_, shown := resident[id]
++		_, covered := s.attentionCoveredIDs[id]
++		if stored || shown || covered {
++			presentable = append(presentable, id)
++		} else {
++			settled.lost = append(settled.lost, id)
++		}
+ 	}
+-	return ids, nil
++	if err := s.retainPendingAttentionTurnsLocked(fold, presentable); err != nil {
++		return nil, lostDelegateAttention{}, err
++	}
++	// Without a transcript that was read, a missing message proves nothing: the
++	// row waits, and no run starts for it.
++	if s.attentionFoldCursor.file == nil {
++		settled.lost = nil
++	}
++	if len(settled.lost) != 0 {
++		settled.plan, settled.publish, settled.err = s.delegateController.resolveDelegateAttention(false, s.owningDelegateID, settled.lost...)
++	}
++	return presentable, settled, nil
+ }
+ 
+ // retainPendingAttentionTurnsLocked restores the turn behind every selectable
+@@ -1295,6 +1357,8 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
+ //     or hook stop is settled by the finalize tail (settleUnpresentedDelegateTrigger)
+ //     with a durable hold; a plain transient failure leaves the row unheld for
+ //     the next drive to present.
++//   - A turn that ended without showing the accepted trigger keeps its latch, by
++//     which the finalize tail parks the row.
+ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
+ 	if s.isRootDelegateAttentionReceiver() {
+ 		return s.finishRootDelegateAttentionTurn(ids, turnErr)
+@@ -1304,15 +1368,6 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
+ 	}
+ 	var resolvedIDs []string
+ 	defer s.settleFoldedCoveredAttention(&resolvedIDs)
+-	s.attentionMu.Lock()
+-	if turnErr == nil {
+-		// The trigger's latch is spent by a successful turn even when a delta
+-		// request settled it; a presented trigger already rides
+-		// attentionCoveredIDs.
+-		s.attentionAcceptedID = ""
+-		s.attentionAcceptedCause = nil
+-	}
+-	s.attentionMu.Unlock()
+ 	covered := s.unionCoveredAttention(ids)
+ 	if len(covered) == 0 {
+ 		return nil
+@@ -1413,12 +1468,12 @@ func (s *Session) flushAwaitingDelegateAttentionResolutions() error {
+ 
+ // settleUnpresentedDelegateTrigger settles the accepted trigger a child
+ // generation latched but never presented. It runs once, from the finalize tail
+-// after the turn's own exit rule declined to act. A user or hook stop (quietAt
+-// names its settled generation) carries its durable hold in the generation's
+-// finish batch (holdAttentionID names the row), so the stopped delegate retires
+-// cleanly and the row presents only when a fresh wake or an explicit send
+-// clears the hold. A plain transient failure leaves the row unheld and pending
+-// for the next drive. If the finish batch itself failed, the latch stays: the
++// after the turn's own exit rule declined to act. A user or hook stop, or a run
++// that ended without showing the row (quietAt names its settled generation),
++// carries its durable hold in the generation's finish batch (holdAttentionID
++// names the row), so the delegate retires cleanly and the row presents only when
++// a fresh wake or an explicit send clears the hold. A plain transient failure
++// leaves the row unheld and pending for the next drive. If the finish batch itself failed, the latch stays: the
+ // ordinary drive must not accept the stopped row again before settlement
+ // recovery retries that batch, which carries the hold with the outcome.
+ // Callers that settled the row outside a finish batch pass an empty
+diff --git a/agent/subagents.go b/agent/subagents.go
+index 99f1f4f48d..443e36e2c8 100644
+--- a/agent/subagents.go
++++ b/agent/subagents.go
+@@ -3107,12 +3107,16 @@ func (a *subagent) settleRun(f subagentFinalize) error {
+ 	var announcements delegateMutationPlans
+ 	var finishErr error
+ 	var finishBatchErr error
++	// A run that ended by itself and still never showed the row that woke it
++	// would only be repeated by that row, so the row waits like one a stop
++	// holds. A run that failed or was interrupted leaves it to the next drive.
++	unpresented := f.attentionUnpresented || !delegateFatalRun(f.err) && !errors.Is(f.err, context.Canceled)
+ 	if f.stableRun && a.sess.delegateController != nil {
+ 		a.mu.Lock()
+ 		stopRequestedBeforeFinish := a.userStopRequested
+ 		a.mu.Unlock()
+ 		var plans delegateMutationPlans
+-		if f.attentionRun && (stopRequestedBeforeFinish || f.attentionUnpresented) {
++		if f.attentionRun && (stopRequestedBeforeFinish || unpresented) {
+ 			// The stop that just settled this run is newer evidence than the
+ 			// unpresented trigger. Carry the row into the finish batch so the
+ 			// hold is durable with the outcome that explains it.
+@@ -3146,13 +3150,14 @@ func (a *subagent) settleRun(f subagentFinalize) error {
+ 	// announced: the announce's release wakes the parent's drive, and a drive
+ 	// that wins that wake could latch another row before this tail ran. The
+ 	// store is the authority, so settling is one atomic Apply: a user or hook
+-	// stop stamps a durable hold on the row (a stopped delegate retires cleanly
+-	// instead of relaunching), and a plain transient failure leaves it unheld
+-	// and pending for the next drive. A row a settled request already presented
+-	// was consumed by the turn's exit rule, so nothing is left to settle.
++	// stop, and a run that ended without showing the row, stamp a durable hold on
++	// it (the delegate retires cleanly instead of relaunching), and a plain
++	// transient failure leaves it unheld and pending for the next drive. A row a
++	// settled request already presented was consumed by the turn's exit rule, so
++	// nothing is left to settle.
+ 	if f.stableRun && f.attentionRun {
+ 		quietAt := uint64(0)
+-		if userStopped || f.attentionUnpresented {
++		if userStopped || unpresented {
+ 			quietAt = f.lease.generation
+ 		}
+ 		a.sess.settleUnpresentedDelegateTrigger(quietAt, f.finish.holdAttentionID, finishBatchErr == nil)
+diff --git a/docs/product/lifecycles.md b/docs/product/lifecycles.md
+index 2398b4a7d0..35fdd66b7f 100644
+--- a/docs/product/lifecycles.md
++++ b/docs/product/lifecycles.md
+@@ -513,7 +513,7 @@ not pay for this.
+ | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
+ | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
+ | Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts and puts each on disk, with its directory entry, before it answers; where the disk refuses to confirm the entry the receipt stands, and the next save confirms it; a command that ends without its effect holds no queued message: taking a message back stands, any other command lets go of its messages, and they run without waiting for its retry; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Power loss](../../agent/session_client_mutation_persist_test.go), [response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
+-| Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. Attention a fork or aside copied with its source's history stays the source's to answer: restore never starts a turn for it in the copy, whose model reads it with the next turn the copy runs. Once the daemon is shutting down, news starts no run of a delegate; the close that follows settles it as it does for any session that ends. Attention for a delegate that cannot be restored [goes to the root conversation](../../agent/delegate_attention_escalation.go) under the same identity: at once when the settings no longer hold the delegate's account or switch its model off, since only a person can change that, and after repeated tries for any other failure. A delegate set aside because its files cannot be read keeps what it is owed until they can. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [news for an idle delegate](../../agent/delegate_owed_news_test.go), [attention in a copy](../../agent/fork_attention_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go), [news during a shutdown](../../agent/delegate_attention_drive_test.go), [removed account](../../agent/delegate_removed_account_test.go) |
++| Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. Attention a fork or aside copied with its source's history stays the source's to answer: restore never starts a turn for it in the copy, whose model reads it with the next turn the copy runs. Once the daemon is shutting down, news starts no run of a delegate; the close that follows settles it as it does for any session that ends. Attention for a delegate that cannot be restored [goes to the root conversation](../../agent/delegate_attention_escalation.go) under the same identity: at once when the settings no longer hold the delegate's account or switch its model off, since only a person can change that, and after repeated tries for any other failure. A delegate set aside because its files cannot be read keeps what it is owed until they can. A wake never repeats for attention a run cannot show: attention whose message the delegate's transcript no longer holds is resolved without a run, and attention a finished run did not show waits, as after a stop, for the delegate's next news or send. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [news for an idle delegate](../../agent/delegate_owed_news_test.go), [attention in a copy](../../agent/fork_attention_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go), [news during a shutdown](../../agent/delegate_attention_drive_test.go), [lost messages](../../agent/delegate_attention_lost_message_test.go), [removed account](../../agent/delegate_removed_account_test.go) |
+ | Job and delegate journals — [`jobstore.Store`](../../agent/internal/jobstore/store.go) and [`delegatestore.Store`](../../agent/internal/delegatestore/store.go) | An append the disk refuses is taken back out of the file. When the disk refuses that too, the store remembers where the durable records end, and the next append or retirement check takes the append back before it goes on, so work resumes as soon as the disk does, without a restart. Until then each of these fails with the disk's error, and job reads answer from the durable records alone. The store cuts only the bytes its own append left, never another writer's records. The job journal also cuts zero bytes at its end, which a power cut can leave in place of an append; damage before a record stays as it is. | [Job journal](../../agent/internal/jobstore/store_refused_rollback_test.go), [zero bytes at the end](../../agent/internal/jobstore/zero_tail_test.go), [delegate journal](../../agent/internal/delegatestore/store_refused_rollback_test.go) |
+ | Watches — [durable sends and settlement retries](../../agent/watch_send_settlement.go) | The job manager retains unsettled delivery obligations independently of `armed`/`ended`. Failed clear persistence leaves the watch live and retryable; partial teardown retains unapplied frames. A send outlives the delegate run that made it: once saved it goes to its receiver, once and oldest first, whether the source rests or has begun another run. Only the current run starts new sends, and a stop over the source or the receiver holds delivery while it lasts. A send that has to wait fails no turn and holds no other send back; its source rests meanwhile and is woken when what held it is over. When a delegate returns whose files could not be read, the sends to it of delegates without a runtime are handed over from their journals. News for a delegate that has not run since a stop of it completed waits at its source, where each watch keeps only its latest frame, and the delegate's next run fetches it for its first request. It holds neither the retirement nor the end of the process, and that run fetches it in a later process too. A root its user stopped takes the news without a turn of its own and reads it with the next turn that somebody starts. After a restart the rule for delegates holds for the news that was saved before it; news of work begun since then wakes the delegate, which reads both. A send its receiver has taken owes only its record, which waits for no receiver and holds no stop. News for a delegate that is closed for good goes to the root conversation, like the delegate's other attention, and the closure sends on what had waited for the next run of that delegate or of one below it; the root's own send to it ends, and the root is told. | [Teardown persistence failures](../../agent/watch_teardown_persist_failure_test.go), [sends of an earlier run](../../agent/watch_send_older_run_test.go), [receivers that cannot take a send](../../agent/watch_send_receiver_away_test.go) |
+ | Unreadable delegate files — [root delegate controller](../../agent/delegate_storage.go) | Unreadable files set aside only their own delegate, and nothing rewrites them. Deliveries and watch frames for it stay pending at their source and go out when it returns, copies of its commands in the sessions above it get no end before it returns, a clean end of the root settles nothing on its behalf, and its worktree lane is kept. | [Restore, end and return](../../agent/delegate_storage_test.go) |

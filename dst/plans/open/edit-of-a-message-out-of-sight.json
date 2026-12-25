@@ -1,0 +1,453 @@
+{
+ "name": "a phone shows a message that began while it reads the session again",
+ "seed": 1246079,
+ "lag": 800,
+ "slow": 352,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 68,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say 4 87]"
+  },
+  {
+   "at": 139,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [load notes_agent_set] [note 1] [say]"
+  },
+  {
+   "at": 3132,
+   "do": "rot",
+   "on": "daemon",
+   "chat": 1,
+   "text": "meta",
+   "mode": "read",
+   "n": 48,
+   "for": 9577
+  },
+  {
+   "at": 6199,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [load notes_agent_set] [note 2] [say]",
+   "when": {
+    "on": "daemon",
+    "op": 4,
+    "file": "/run/",
+    "for": 585,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 6618,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 9337,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m5 [ask] [say]"
+  },
+  {
+   "at": 9337,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "n": 1,
+   "when": {
+    "on": "ios-1",
+    "op": 0,
+    "ask": true,
+    "limit": 8000
+   }
+  },
+  {
+   "at": 9556,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m6 [say]"
+  },
+  {
+   "at": 9565,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m7 [crew 1001 3 9 2960 2] [say]"
+  },
+  {
+   "at": 9923,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "helper index",
+   "mode": "gone",
+   "n": 29,
+   "for": 28730,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "file": "delegates.jsonl",
+    "for": 1,
+    "limit": 6000
+   }
+  },
+  {
+   "at": 11069,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m9 [follow 3 6 1111] [say]"
+  },
+  {
+   "at": 11331,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 11396,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m10 [load compact_context] [fold 0] [broken 1] [fail 3]"
+  },
+  {
+   "at": 11579,
+   "do": "edit",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m11 [ask] [wait 2731]"
+  },
+  {
+   "at": 11804,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m12 [cut 2 26] [job 1565] [write] [say 8 96]"
+  },
+  {
+   "at": 12363,
+   "do": "rot",
+   "on": "daemon",
+   "chat": 1,
+   "text": "jobs",
+   "mode": "read",
+   "n": 46,
+   "for": 10479
+  },
+  {
+   "at": 13992,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m14 [look] [say]"
+  },
+  {
+   "at": 15014,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m15 [say 2 14]"
+  },
+  {
+   "at": 15014,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m16 [tasks 2] [say]",
+   "when": {
+    "on": "hub",
+    "op": 2,
+    "file": "index.db",
+    "for": 650,
+    "locks": 6,
+    "any": true,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 15032,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "tasks",
+   "mode": "gone",
+   "n": 69,
+   "for": 32881,
+   "when": {
+    "on": "daemon",
+    "op": 4,
+    "file": "jobs.jsonl",
+    "for": 1,
+    "limit": 6000
+   }
+  },
+  {
+   "at": 15281,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m18 [tasks 2] [say]"
+  },
+  {
+   "at": 16400,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m19 [say]"
+  },
+  {
+   "at": 30020,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m20 [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 30107,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m21 [ask] [ask] [load compact_context] [fold 2] [say 6 137]"
+  },
+  {
+   "at": 30118,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m22 [run 50] [run 623] [say]"
+  },
+  {
+   "at": 30855,
+   "do": "slowdisk",
+   "n": 227,
+   "for": 30733
+  },
+  {
+   "at": 30873,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m23 [load compact_context] [fold 1] [load compact_context] [fold 2] [job 1185] [say]"
+  },
+  {
+   "at": 34405,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m24 [say 6 34]",
+   "mode": "queue"
+  },
+  {
+   "at": 34424,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m25 [ask] [say 3 8]",
+   "mode": "queue"
+  },
+  {
+   "at": 34459,
+   "do": "leave",
+   "on": "ios-1",
+   "when": {
+    "on": "ios-1",
+    "op": 10,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 34459,
+   "do": "vanish",
+   "on": "ios-1"
+  },
+  {
+   "at": 34523,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 34523,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m26 [wait 2516]",
+   "mode": "steer"
+  },
+  {
+   "at": 37463,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m27 [load compact_context] [fold 1] [ask] [say 7 197]"
+  },
+  {
+   "at": 38110,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m28 [say 2 196]",
+   "mode": "queue"
+  },
+  {
+   "at": 38137,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m29 [run 321] [load compact_context] [fold 1] [wait 1035]",
+   "mode": "queue"
+  },
+  {
+   "at": 38137,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m30 [crew 1004 1 11 1054] [say]"
+  },
+  {
+   "at": 38137,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "waiting record",
+   "mode": "gone",
+   "n": 27,
+   "for": 33552,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "owed": 1,
+    "for": 2,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 38154,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m31 [say 8 50]"
+  },
+  {
+   "at": 38328,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 38905,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m32 [say 3 39]"
+  },
+  {
+   "at": 41808,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m33 [fail 749]"
+  },
+  {
+   "at": 45217,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m34 [load compact_context] [fold 2] [wait 1447]",
+   "mode": "steer"
+  },
+  {
+   "at": 45224,
+   "do": "vanish",
+   "on": "ios-1"
+  },
+  {
+   "at": 45225,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m35 [say 8 206]",
+   "mode": "queue"
+  },
+  {
+   "at": 46845,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m36 [load compact_context] [fold 1] [say 8 159]",
+   "mode": "steer"
+  },
+  {
+   "at": 46845,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m37 [load compact_context] [fold 0] [run 1433] [say 7 45]",
+   "mode": "queue"
+  },
+  {
+   "at": 46858,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m38 [load compact_context] [fold 1] [say 6 42]"
+  },
+  {
+   "at": 50147,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m39 [many 2 286] [say]"
+  },
+  {
+   "at": 50158,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m40 [say 7 99]"
+  },
+  {
+   "at": 50328,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m41 [many 4 267] [say]",
+   "mode": "queue",
+   "when": {
+    "on": "hub",
+    "op": 2,
+    "file": ".meta.json",
+    "for": 505,
+    "locks": 153,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 50347,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "n": 1
+  }
+ ],
+ "uses": [
+  "compact",
+  "spoil"
+ ]
+}

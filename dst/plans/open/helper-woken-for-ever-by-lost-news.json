@@ -1,0 +1,104 @@
+{
+ "name": "a helper is not woken for ever by news that its transcript lost",
+ "guards": "^loop",
+ "seed": 1251345,
+ "yield": 1000,
+ "slow": 217,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 47,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [job 2520] [say 4 63]"
+  },
+  {
+   "at": 4265,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m6 [crew 1005 2 12 2760] [say]"
+  },
+  {
+   "at": 4265,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "waiting meta",
+   "mode": "read",
+   "n": 39,
+   "for": 14632,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "owed": 1,
+    "for": 192,
+    "locks": 162,
+    "any": true,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 4513,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m7 [say 2 64]"
+  },
+  {
+   "at": 4879,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 4896,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m9 [crew 1007 2 1 4741 3] [run 978] [stopwork] [look] [say]"
+  },
+  {
+   "at": 5323,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "waiting record",
+   "mode": "empty",
+   "n": 95,
+   "for": 36104,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "owed": 1,
+    "after": true,
+    "for": 697,
+    "locks": 3,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 5466,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m11 [say]"
+  }
+ ],
+ "uses": [
+  "spoil",
+  "tree",
+  "watch"
+ ]
+}

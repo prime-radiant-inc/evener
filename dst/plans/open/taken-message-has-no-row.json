@@ -1,0 +1,449 @@
+{
+ "name": "a phone shows its queued message after its own steer took it",
+ "seed": 3170262,
+ "lag": 2500,
+ "slow": 161,
+ "think": 200,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 299,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [fail 712]"
+  },
+  {
+   "at": 3290,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m2 [limit 2] [job 3933] [say 7 173]"
+  },
+  {
+   "at": 3290,
+   "do": "script",
+   "chat": 2,
+   "text": "steer m3 [run 211] [say 7 42]\ntitle title 715\ntitle title 462\ntitle title 400",
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "at": "listens",
+    "limit": 8000
+   }
+  },
+  {
+   "at": 3290,
+   "do": "script",
+   "chat": 2,
+   "text": "queue m4 [run 477] [say 2 170]\ntitle title 530\nqueue m5 [ask] [run 970] [say 6 207]\nsteer m6 [many 4 292] [ask] [say]\nqueue m7 [run 916] [wait 2822]"
+  },
+  {
+   "at": 3460,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m8 [write] [say 6 241]"
+  },
+  {
+   "at": 3883,
+   "do": "open",
+   "on": "ios-3",
+   "chat": 2
+  },
+  {
+   "at": 3883,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m9 [ask] [run 50] [say]"
+  },
+  {
+   "at": 7386,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 2
+  },
+  {
+   "at": 7415,
+   "do": "answer",
+   "on": "ios-3",
+   "chat": 2,
+   "n": 1
+  },
+  {
+   "at": 10297,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 2
+  },
+  {
+   "at": 10297,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m10 [ask] [ask] [say]"
+  },
+  {
+   "at": 13117,
+   "do": "answer",
+   "on": "ios-3",
+   "chat": 2
+  },
+  {
+   "at": 13129,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2
+  },
+  {
+   "at": 13129,
+   "do": "script",
+   "chat": 2,
+   "text": "start m11 [wait 2044]\nsteer m12 [say 3 143]\nsteer m13 [broken 1] [say]\nqueue m14 [say 6 15]\nsteer m15 [say]\ntitle title 796",
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "for": 32,
+    "at": "dead",
+    "limit": 8000
+   }
+  },
+  {
+   "at": 13129,
+   "do": "answer",
+   "on": "ios-2",
+   "chat": 2,
+   "n": 1
+  },
+  {
+   "at": 13613,
+   "do": "script",
+   "chat": 2,
+   "text": "queue m16 [say 6 54]"
+  },
+  {
+   "at": 13783,
+   "do": "hide",
+   "on": "ios-2",
+   "chat": 2,
+   "mode": "offline",
+   "for": 8895
+  },
+  {
+   "at": 13848,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m17 [run 50] [say]"
+  },
+  {
+   "at": 13851,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m18 [ask] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 14640,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m19 [say]"
+  },
+  {
+   "at": 14640,
+   "do": "restart",
+   "on": "hub"
+  },
+  {
+   "at": 22424,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m20 [say]"
+  },
+  {
+   "at": 24123,
+   "do": "promote",
+   "on": "ios-3",
+   "chat": 2,
+   "n": 1
+  },
+  {
+   "at": 24127,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m21 [run 900] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 24130,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m22 [run 50] [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 24132,
+   "do": "hide",
+   "on": "ios-2",
+   "chat": 2,
+   "mode": "frozen",
+   "for": 3013940
+  },
+  {
+   "at": 1028778,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2
+  },
+  {
+   "at": 3038140,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m23 [say]"
+  },
+  {
+   "at": 3041126,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m24 [say 5 241]"
+  },
+  {
+   "at": 3041355,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m25 [say]"
+  },
+  {
+   "at": 3041358,
+   "do": "hide",
+   "on": "ios-2",
+   "chat": 2,
+   "mode": "frozen",
+   "for": 31780
+  },
+  {
+   "at": 3041374,
+   "do": "cut",
+   "on": "ios-2",
+   "mode": "silent",
+   "for": 15890
+  },
+  {
+   "at": 3073507,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m26 [say]"
+  },
+  {
+   "at": 3073524,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m27 [say 5 184]"
+  },
+  {
+   "at": 3076131,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m28 [broken 1] [say 8 250]"
+  },
+  {
+   "at": 3079887,
+   "do": "script",
+   "chat": 2,
+   "text": "steer m29 [say 8 14]\nsteer m30 [say]"
+  },
+  {
+   "at": 3079915,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m31 [ask] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 3079916,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m32 [say]"
+  },
+  {
+   "at": 3079919,
+   "do": "hide",
+   "on": "ios-3",
+   "chat": 2,
+   "mode": "frozen",
+   "for": 3267874
+  },
+  {
+   "at": 6347802,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m33 [say]"
+  },
+  {
+   "at": 6350029,
+   "do": "arm",
+   "on": "ios-1",
+   "n": 7,
+   "for": 211
+  },
+  {
+   "at": 6350029,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m34 [ask] [say]"
+  },
+  {
+   "at": 6350876,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2
+  },
+  {
+   "at": 6350876,
+   "do": "arm",
+   "on": "ios-3",
+   "n": 9,
+   "for": 33432
+  },
+  {
+   "at": 6350876,
+   "do": "stop",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m35 [ask] [say]",
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "for": 3,
+    "at": "dead",
+    "limit": 8000
+   }
+  },
+  {
+   "at": 6350926,
+   "do": "cut",
+   "on": "ios-3",
+   "mode": "reset",
+   "for": 315
+  },
+  {
+   "at": 6350926,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 2
+  },
+  {
+   "at": 6350926,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m36 [ask] [run 50] [say]"
+  },
+  {
+   "at": 6351834,
+   "do": "answer",
+   "on": "ios-3",
+   "chat": 2
+  },
+  {
+   "at": 6351852,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 2,
+   "n": 1
+  },
+  {
+   "at": 6352073,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m37 [run 372] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 6352093,
+   "do": "hide",
+   "on": "ios-1",
+   "chat": 2,
+   "mode": "offline",
+   "for": 134800
+  },
+  {
+   "at": 6352100,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m38 [say]"
+  },
+  {
+   "at": 6352115,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m39 [ask] [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 6352115,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2
+  },
+  {
+   "at": 6360540,
+   "do": "reload",
+   "on": "ios-1",
+   "mode": "crash",
+   "for": 8425
+  },
+  {
+   "at": 6470065,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m40 [run 50] [say]"
+  },
+  {
+   "at": 6470551,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 3,
+   "text": "m41 [write] [say 3 219]"
+  }
+ ],
+ "uses": [
+  "moment",
+  "pocket",
+  "script",
+  "eyes"
+ ]
+}
