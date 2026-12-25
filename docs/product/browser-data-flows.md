@@ -294,8 +294,8 @@ for the background queue.
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates
   retries. Acceptance transfers queue ownership to the daemon, and
-  `thread/pending-mutations/changed` shows every other open tab and device
-  the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  `thread/pending-mutations/changed` tells every other open tab and device
+  of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
