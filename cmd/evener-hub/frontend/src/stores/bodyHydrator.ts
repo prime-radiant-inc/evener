@@ -26,6 +26,7 @@ import {
   liveCodeCallRaw,
   markItemIdentityOnly,
   memoryFileTarget,
+  noteLeft,
   OUTLINE_COMMAND_OUTPUT_LIMIT,
   parseArgs,
   shellCommand,
@@ -380,7 +381,10 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         stripped = true;
       }
       if (rawBytes > (toolDetail === "on-demand" && !display ? 0 : COMMAND_RAW_LIMIT)) {
-        outline.raw = display ? { version: 1, display_id: display } : undefined;
+        // The row's words tell a cleared note from a written one by the stored
+        // empty note, so that marker stays with the row.
+        const clearedNote = item.toolName === "notes_agent_set" && noteLeft(item)?.trim() === "";
+        outline.raw = display ? { version: 1, display_id: display } : clearedNote ? { agentNote: "" } : undefined;
         stripped = true;
       }
       // A pruned skeleton reaches this function with its body already gone;
