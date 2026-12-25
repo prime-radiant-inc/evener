@@ -100,12 +100,17 @@ async function leave(page) {
 // ---- the open session ----
 
 // Writes the shared note in place of what it says, and leaves the field.
-async function notes(page, { text }) {
+// With `again` it is the text that could not be saved, and only then.
+async function notes(page, { text, again = false }) {
   const reason = await visit(page, "session notes");
   if (reason !== null) return refused(reason);
+  if (again && find(page.document, "[data-testid=shared-notes-error]") === null) return refused("no note failed to be saved");
   const field = find(page.document, "[data-testid=shared-notes-editor] textarea");
   if (field === null) return refused("the note cannot be written");
-  await page.type(field, text);
+  if (again) {
+    field.focus();
+    await page.settled();
+  } else await page.type(field, text);
   field.blur();
   await page.settled();
   return taken;

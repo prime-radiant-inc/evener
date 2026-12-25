@@ -92,7 +92,8 @@ without a `session`
 Settings section, the shared notes, the list of sessions. With `more` it then goes `n` rounds of opening what is folded and
 loading what the page holds back, and leaves that open too
 `{"do":"notes","text"}` write the shared note of the open session in place of what it says, and leave the field; the
-client saves it some seconds later
+client saves it some seconds later. On the web `"again":true` in place of `text` goes to the field and leaves it again, if
+the panel says that the note could not be saved
 `{"do":"model","model"}` change the model of the open session: `provider/model`, or the model's own name
 `{"do":"effort","level"}` change its reasoning effort; an empty `level` lets go of the choice
 `{"do":"approve","id"?,"choice"?}`, `{"do":"deny","id"?,"choice"?}` answer one of the `requests` of `view`, the first

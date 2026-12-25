@@ -6,8 +6,8 @@ import "fmt"
 
 // manage: what people do to a conversation besides talking in it, often from
 // two clients at once: they write its shared note, change the model, compact
-// it, pin it, and press the controls of a message that waits. In the end all
-// clients must show the same.
+// it, pin it, shut it down, read the pages beside it, and press the controls
+// of a message that waits. In the end all clients must show the same.
 var _ = Register(&Feature{
 	Name:  "manage",
 	Setup: func(r *Runner) error { r.W.Provider.second = true; return nil },
@@ -17,8 +17,20 @@ var _ = Register(&Feature{
 		{6, manage("compact", nil)},
 		{8, manage("pin", func(g *generator) string { return g.r.pick("First", "Second") })},
 		{5, manage("unpin", nil)},
+		{5, manage("effort", func(g *generator) string { return g.r.pick("low", "medium", "high") })},
+		{5, manage("end", nil)},
+		{10, manage("visit", func(g *generator) string {
+			return g.r.pick("overview agents", "overview jobs", "overview tasks", "session notes")
+		})},
 		{9, together("steer-pending")},
 		{5, together("retry-pending")},
+	},
+	Settle: func(r *Runner) { // a page asks the person to leave the field again after it could not save the note
+		for _, c := range r.W.Clients {
+			if c.Host.Kind == "web" && c.Running() {
+				r.act(c, map[string]any{"do": "notes", "again": true})
+			}
+		}
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"notes": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "text": s.Text}) },
@@ -28,7 +40,16 @@ var _ = Register(&Feature{
 				r.act(c, map[string]any{"do": s.Do})
 			}
 		},
-		"pin":           func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "section": s.Text}) },
+		"pin":    func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "section": s.Text}) },
+		"effort": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "level": s.Text}) },
+		"end":    func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do}) },
+		"visit": func(r *Runner, c *Client, s Step) {
+			page := s.Text
+			if c != nil && c.Host.Kind == "expo" && page == "session notes" {
+				page = "overview notes and links"
+			}
+			r.act(c, map[string]any{"do": s.Do, "page": page})
+		},
 		"unpin":         func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do}) },
 		"steer-pending": pressWaiting,
 		"retry-pending": pressWaiting,
