@@ -14,7 +14,7 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-func fuzzScenarioLocalDaemonSourceRPCSurface(t *testing.T) {
+func TestLocalDaemonSourceRPCSurface(t *testing.T) {
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(app.Router(), appwire.MethodThreadTurnsList, func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		return appwire.ThreadTurnsListResponse{}, nil
@@ -126,7 +126,7 @@ func emptyHandler[T any](context.Context, T) (appwire.EmptyResponse, error) {
 	return appwire.EmptyResponse{}, nil
 }
 
-func fuzzScenarioLocalDaemonErrorMappingRemainingBranches(t *testing.T) {
+func TestLocalDaemonErrorMappingRemainingBranches(t *testing.T) {
 	for _, err := range []error{errors.New("I/O TIMEOUT"), appwire.InternalError("failed to get reader"), appwire.InternalError("semantic failure")} {
 		if got := localDaemonCallError(err); got == nil {
 			t.Fatalf("mapped %v to nil", err)
@@ -140,7 +140,7 @@ func fuzzScenarioLocalDaemonErrorMappingRemainingBranches(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *testing.T) {
+func TestLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *testing.T) {
 	s := NewLocalDaemonSource("local", nil, nil)
 	ctx := context.Background()
 	ref := "local:missing"
@@ -205,7 +205,7 @@ func fuzzScenarioLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *tes
 	}
 }
 
-func fuzzScenarioLocalDaemonFilteringAndRegistryInvalidRef(t *testing.T) {
+func TestLocalDaemonFilteringAndRegistryInvalidRef(t *testing.T) {
 	s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
 			{Entry: rendezvous.Entry{Protocol: "wrong", Endpoint: "ws://x", ThreadID: "a"}},
