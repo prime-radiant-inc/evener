@@ -256,6 +256,10 @@ export interface MutationOutboxOptions {
     reason: MutationDiscoveryReason,
     idleKeys?: ReadonlyMap<string, string>,
   ) => void | Promise<void>;
+  // A sibling removed these rows from the shared storage because its session
+  // history names the messages. They may not have reached this client's own model
+  // yet, and storage no longer holds them. Ids are wire identities.
+  onRecordedElsewhere?: (targetRef: string, clientMutationIds: string[]) => void;
   createBroadcastChannel?: (name: string) => MutationOutboxChannel;
   lifecycleWindow?: MutationLifecycleTarget;
   lifecycleDocument?: MutationVisibilityTarget;
@@ -277,12 +281,20 @@ const MAX_IDLE_SCAN_TICKS = 30;
 interface MutationOutboxWakeup {
   version: 1;
   targetRef: string;
+  // The wire ids whose rows the sender removed because its history names them.
+  // Optional both ways: a sender may leave it out, a receiver may ignore it.
+  recorded?: readonly string[];
 }
 
 function isMutationOutboxWakeup(value: unknown): value is MutationOutboxWakeup {
   if (typeof value !== "object" || value === null) return false;
   const message = value as Partial<MutationOutboxWakeup>;
   return message.version === 1 && typeof message.targetRef === "string" && message.targetRef.length > 0;
+}
+
+function recordedIn(message: MutationOutboxWakeup): string[] {
+  const recorded: unknown = message.recorded;
+  return Array.isArray(recorded) ? recorded.filter((id) => typeof id === "string" && id !== "") : [];
 }
 
 // MutationOutbox owns durable-intent discovery. Its interval and lifecycle
@@ -292,6 +304,7 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   readonly #storage: MutationOutboxStorage<A>;
   readonly #getClient: MutationClientLookup;
   readonly #onDiscover: MutationOutboxOptions["onDiscover"];
+  readonly #onRecordedElsewhere: MutationOutboxOptions["onRecordedElsewhere"];
   readonly #createChannel: ((name: string) => MutationOutboxChannel) | undefined;
   readonly #lifecycleTarget: MutationLifecycleTarget | undefined;
   readonly #visibilityTarget: MutationVisibilityTarget | undefined;
@@ -312,6 +325,12 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   readonly #handleBroadcast = (event: unknown) => {
     const message = (event as { data?: unknown } | null)?.data;
     if (!isMutationOutboxWakeup(message)) return;
+    const recorded = recordedIn(message);
+    if (recorded.length > 0 && this.#onRecordedElsewhere) {
+      // A finished removal leaves no work to discover here.
+      this.#onRecordedElsewhere(message.targetRef, recorded);
+      return;
+    }
     this.#noteActivity();
     this.#scheduleDiscovery([message.targetRef], "broadcast");
   };
@@ -336,6 +355,7 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     this.#storage = storage;
     this.#getClient = options.getClient;
     this.#onDiscover = options.onDiscover;
+    this.#onRecordedElsewhere = options.onRecordedElsewhere;
     this.#createChannel = options.createBroadcastChannel;
     this.#lifecycleTarget = options.lifecycleWindow;
     this.#visibilityTarget = options.lifecycleDocument;
@@ -435,11 +455,14 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   // a commit's announce: a sibling that never gets the wake keeps the row, whose
   // deletion means no storage scan re-names the ref afterwards, so the
   // sibling's own reconnect re-read or pane remount is what clears the row.
-  announceCrossTabWork(targetRef: string): void {
+  // `recorded` names the removed rows this client's history shows, and only
+  // those: a removal by the person names nothing.
+  announceCrossTabWork(targetRef: string, recorded: readonly string[] = []): void {
     tryOrUndefined(() =>
       this.#channel?.postMessage({
         version: 1,
         targetRef,
+        ...(recorded.length > 0 ? { recorded } : {}),
       } satisfies MutationOutboxWakeup),
     );
   }

@@ -1,0 +1,12 @@
+{
+ "guards": "\"transcript\" of a fresh client.*subagent-stats",
+ "undo": "resume-tells-the-readers-of-helpers.patch",
+ "seed": 4050062,
+ "clients": [{"id": "web-1", "kind": "web"}],
+ "uses": ["tree"],
+ "steps": [
+  {"at": 7063, "do": "start", "on": "web-1", "chat": 2, "text": "m6 [crew 1006 3 13 526]"},
+  {"at": 7063, "do": "kill", "on": "daemon", "chat": 2, "when": {"on": "daemon", "op": 2, "owed": 1, "for": 223, "limit": 12000}},
+  {"at": 10795, "do": "send", "on": "web-1", "chat": 2, "text": "m7 [say]"}
+ ]
+}

@@ -242,7 +242,9 @@ journal holds and the transcript does not.
 - The answer is the one a resume would give. The hub and the restoring daemon
   settle the journal against the transcript with the same code, so recorded,
   failed and Stop-ended input is not reported, and a claim that never ran waits
-  again. Reading saves nothing and starts nothing.
+  again. The queue also has the revision that the next daemon starts with, native
+  or ACP, so one revision never names two different queues. Reading saves nothing
+  and starts nothing.
 - A running daemon is the only authority over its input. The hub reports the
   journal only while its roster establishes that no daemon owns the session.
 - A journal that is missing, torn or from another version reports no input. The
@@ -347,6 +349,28 @@ that waits there counts in every tab, whichever tab wrote it.
 - A message that Stop held before it left never counts: no turn can come of it.
 - A Send on a session that needs a resume still resumes it when it is queued
   behind waiting messages. So does a review sent from a document on Android.
+
+## One message in several tabs
+
+The tabs of a browser share the outbox but not their connections. The tab that
+sees a message recorded removes its row for all of them, while another tab, on
+a slow or silent connection, may not have the message in its history yet. That
+tab keeps showing the message as on its way until it has it.
+
+- The tab that removes a row because its history names the message tells the
+  others which message it was. It names no other row. A message the person
+  removes, edits or cancels is not named, and goes or changes in every tab.
+- The other tab keeps a copy of a row it showed. It does so also when it found
+  the row gone before the word arrived; between the two the message is not
+  shown. When the word is lost, or comes from a tab that does not send it, the
+  message returns with the tab's next history.
+- The copy ends as soon as the tab's own history names the message, on its own or
+  as part of the message that steered or drained it. It also ends with a read of
+  the session that the tab asked for after the word arrived: a message that still
+  waits is then in the session's own queue. A page without any rows, or saved
+  history that stands in for a live read that failed, does not end it.
+- The copy ends with its conversation, when a Clear replaces it or the tab leaves
+  the session. It is in memory only: a reloaded tab reads the session anew.
 
 ## A Stop with no answer
 
@@ -942,7 +966,7 @@ message as not confirmed, not as refused:
   text back. What is sent then is a new message.
 - A message whose only attempt was refused was not sent, and its row says so with
   the reason, also when the message was parked while that attempt was out. An
-  attempt that a busy hub or an absent machine turned away does not count.
+  attempt that a busy hub turned away does not count.
 - A refused Stop keeps its reason, because pressing Stop again runs nothing twice.
 
 The recovery row keeps this in the state it already has: `blockedUnknown` when an

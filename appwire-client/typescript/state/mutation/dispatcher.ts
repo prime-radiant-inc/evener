@@ -266,14 +266,15 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     return restored;
   }
 
+  // Resolves to the records it settled.
   async reconcileIdentities(
     clientMutationIds: Iterable<string>,
     options?: {
       retainDisplayCopy?: boolean;
       queueEntryIdsById?: ReadonlyMap<string, readonly string[]>;
     },
-  ): Promise<void> {
-    const targetRefs = new Set<string>();
+  ): Promise<MutationRecord<A>[]> {
+    const settled: MutationRecord<A>[] = [];
     await Promise.all(
       [...new Set(clientMutationIds)].map(async (clientMutationId) => {
         // The id an authoritative feed names may be a WIRE identity whose
@@ -293,10 +294,11 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         const record = await this.#storage.settleApplied(clientMutationId, settlementOptions);
         this.#forgetStop(record ? wireMutationId(record) : clientMutationId);
         if (record?.method === "notes/human/set") this.#onHumanNoteReconciled(record);
-        if (record) targetRefs.add(record.targetRef);
+        if (record) settled.push(record);
       }),
     );
-    if (targetRefs.size > 0) this.#onStorageChange([...targetRefs]);
+    if (settled.length > 0) this.#onStorageChange([...new Set(settled.map((record) => record.targetRef))]);
+    return settled;
   }
 
   // Settles the Stops with no answer that must not go out again. Their request

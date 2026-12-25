@@ -277,6 +277,8 @@ A subagent that is used again adds to the history its card already shows: the
 message it was given and every later row arrive as
 [updates](history-content.md#live-message-handoff), so the turn count and the
 quotes stay complete without another read.
+The count leaves out a turn that ended before it recorded anything, as a page of
+history does.
 
 On iPhone, the child transcript uses its activity alias as the compact title.
 Tapping the title reveals the conversation name and the immediate parent from

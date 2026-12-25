@@ -101,11 +101,13 @@ import {
   canEditQueuedMessage,
   canRemoveQueuedMessage,
   DIRECT_FALLBACK_METHODS,
+  deliveredSourceIds,
   isUnansweredStop,
   type MutationDiscoveryReason,
   MutationDispatcher,
   neverLeftClient,
   notificationMutationIdentities,
+  PENDING_TURN_METHODS,
   type PendingMessageFile,
   type PendingMessageImage,
   type PendingTurnEntry,
@@ -1947,6 +1949,41 @@ function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): v
   });
 }
 
+// What another tab, or this page's own next read, says about rows that left the
+// shared outbox. "recorded": the other tab removed them because its history
+// names them. "read": a read asked for as `readSequence` told this page the
+// session's state.
+export type RecordedElsewhereChange =
+  | { kind: "recorded"; ref: string; clientMutationIds: string[] }
+  | { kind: "read"; ref: string; readSequence: number };
+type RecordedElsewhereListener = (change: RecordedElsewhereChange) => void;
+const recordedElsewhereListeners = new Set<RecordedElsewhereListener>();
+
+export function subscribeRecordedElsewhere(listener: RecordedElsewhereListener): () => void {
+  recordedElsewhereListeners.add(listener);
+  return () => recordedElsewhereListeners.delete(listener);
+}
+
+function publishRecordedElsewhere(change: RecordedElsewhereChange): void {
+  for (const listener of recordedElsewhereListeners) listener(change);
+}
+
+// The newest read of `ref` that this page asked for.
+export function latestReadSequence(ref: string): number {
+  return threadReadSequences.get(ref) ?? 0;
+}
+
+// The tabs share the outbox but not their connections: one whose own connection
+// is behind still has to show what this tab's history already names.
+function announceRecorded(runtime: MutationRuntime, removed: readonly MutationRecord[]): void {
+  const idsByRef = new Map<string, string[]>();
+  for (const record of removed) {
+    if (!PENDING_TURN_METHODS.includes(record.method)) continue;
+    idsByRef.set(record.targetRef, [...(idsByRef.get(record.targetRef) ?? []), effectiveWireId(record)]);
+  }
+  for (const [ref, ids] of idsByRef) runtime.outbox.announceCrossTabWork(ref, ids);
+}
+
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
   return runtime?.active === true && mutationRuntime === runtime;
 }
@@ -2627,6 +2664,9 @@ function getMutationRuntime(): MutationRuntime | null {
     getClient,
     onDiscover: (targetRefs, reason, idleKeys) => {
       if (runtime) handleDiscoveredMutations(runtime, targetRefs, reason, idleKeys);
+    },
+    onRecordedElsewhere: (ref, clientMutationIds) => {
+      if (isCurrentMutationRuntime(runtime)) publishRecordedElsewhere({ kind: "recorded", ref, clientMutationIds });
     },
     // The browser's own discovery capabilities, named here rather than reached
     // for inside the shared class: sibling tabs over BroadcastChannel, the
@@ -3828,6 +3868,8 @@ export async function removeQueuedMutation(clientMutationId: string, targetRef: 
   if (removed) {
     noteHandledMutation(clientMutationId);
     noteUnsentMessage(record);
+    // The person took the message back, so the other tabs drop it too.
+    runtime.outbox.announceCrossTabWork(targetRef);
   }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
@@ -6733,6 +6775,9 @@ async function publishAndReconcileThreadHydration(
   }
   pruneConsumedQueueRows(ref, published);
   retireUnlistedQueueRows(ref, pending, hydration.response, published);
+  if (tellsSessionState(hydration.response, published)) {
+    publishRecordedElsewhere({ kind: "read", ref, readSequence: pending.readSequence });
+  }
   const snapshotCurrent =
     mutationStateGeneration === undefined || (mutationStateGenerations.get(ref) ?? 0) === mutationStateGeneration;
   threadsStore.setState((state) => {
@@ -6822,8 +6867,11 @@ async function publishAndReconcileThreadHydration(
           const known = queueEntryIdsById.get(id) ?? [];
           if (!known.includes(entryId)) queueEntryIdsById.set(id, [...known, entryId]);
         }
-        await runtime.dispatcher.reconcileIdentities(
-          [...authoritativeIds].filter((id) => responseTranscriptIds.has(id)),
+        announceRecorded(
+          runtime,
+          await runtime.dispatcher.reconcileIdentities(
+            [...authoritativeIds].filter((id) => responseTranscriptIds.has(id)),
+          ),
         );
         await runtime.dispatcher.reconcileIdentities(
           [...authoritativeIds].filter(
@@ -7516,7 +7564,10 @@ function handleNotification(n: AnyNotification): void {
       if (runtime && retireIds.length > 0) {
         void runtime.dispatcher
           .reconcileIdentities(retireIds)
-          .then(() => refreshMutationPins(runtime, [settlementRef]))
+          .then((removed) => {
+            announceRecorded(runtime, removed);
+            return refreshMutationPins(runtime, [settlementRef]);
+          })
           .catch(() => {
             // A later snapshot or receipt retries the same identity settlement.
           });
@@ -8505,6 +8556,23 @@ function pruneConsumedQueueRows(ref: string, model: ThreadModel | undefined): vo
   else invalidateConsumedQueueRows(ref);
 }
 
+// A page without any row may come from a session that has not loaded its
+// history. A delta carries only what changed, so the held rows count there.
+function pageHasRows(response: ThreadReadResponse, published: ThreadModel): boolean {
+  const page = response.deltaOnly === true ? published.history?.turns : response.thread.turns;
+  return page?.some((turn) => (turn.items?.length ?? 0) > 0) === true;
+}
+
+// Whether a read shows the session as it is: a daemon answered, or none runs
+// and the saved history is all there is. Saved history that stands in for a
+// failed live read may be older than what another tab has already seen.
+function tellsSessionState(response: ThreadReadResponse, published: ThreadModel): boolean {
+  return (
+    pageHasRows(response, published) &&
+    (response.thread.evener.mutationStateAuthoritative === true || servedWithoutDaemon(response))
+  );
+}
+
 // Retire carried rows that a read shows wait no longer. The daemon lists an
 // input as queued or pending until the transcript records it, so a live
 // session's read that lists it as neither proves that it is recorded or
@@ -8520,7 +8588,7 @@ function retireUnlistedQueueRows(
 ): void {
   const entry = consumedQueueRows.get(ref);
   if (!entry || read.readSequence <= entry.leftAfterRead) return;
-  const { evener, status, turns } = response.thread;
+  const { evener, status } = response.thread;
   if (
     evener.mutationStateAuthoritative !== true ||
     evener.resumeRequired === true ||
@@ -8528,8 +8596,7 @@ function retireUnlistedQueueRows(
     status.type === "notLoaded"
   )
     return;
-  const page = response.deltaOnly === true ? published.history?.turns : turns;
-  if (!page?.some((turn) => (turn.items?.length ?? 0) > 0)) return;
+  if (!pageHasRows(response, published)) return;
   const waiting = new Set([...(evener.queue?.ids ?? []), ...(evener.queue?.clientMutationIds ?? [])]);
   for (const mutation of evener.pendingMutations ?? []) {
     waiting.add(mutation.clientMutationId);
@@ -8604,7 +8671,16 @@ function settleConsumedFromModel(runtime: MutationRuntime, ref: string, model: T
   if (pending && pending.size === 0) pendingConsumedSettlements.delete(ref);
   void runtime.dispatcher
     .reconcileIdentities(settled)
-    .then(() => refreshMutationPins(runtime, [ref]))
+    .then((removed) => {
+      // A consumed message can also have been canceled: only one that the
+      // history names, under its own id or through its replacement, counts.
+      const delivered = deliveredSourceIds(model);
+      announceRecorded(
+        runtime,
+        removed.filter((record) => delivered.has(effectiveWireId(record))),
+      );
+      return refreshMutationPins(runtime, [ref]);
+    })
     .catch(() => {
       // A later accepted snapshot retries the same identity settlement.
     });

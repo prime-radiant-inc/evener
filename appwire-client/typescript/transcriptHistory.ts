@@ -1366,6 +1366,7 @@ export function applyReadResponse<M extends ThreadModel>(
     failureTitle: _previousFailureTitle,
     harnessFailure: _previousHarnessFailure,
     waitingInputUnknown: _previousWaitingInputUnknown,
+    startsDue: _previousStartsDue,
     ...base
   } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
@@ -1953,6 +1954,7 @@ export function applyReadModel<M extends ThreadModel>(
     failureTitle: _previousFailureTitle,
     harnessFailure: _previousHarnessFailure,
     waitingInputUnknown: _previousWaitingInputUnknown,
+    startsDue: _previousStartsDue,
     ...base
   } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
@@ -2156,13 +2158,28 @@ export function hydrateThread(
 }
 
 /** A read that could not tell what waits (`waitingInputUnknown`) leaves the
- * waiting input `held` shows for the same thread as it was. */
+ * waiting input `held` shows for the same thread as it was. A read that could
+ * keeps the starts `held` knows to be due while all of them still wait: a turn
+ * that began since would have taken the first. */
 export function withHeldWaitingInput<F extends Omit<ThreadModel, "turns">>(
   fresh: F,
   held: ThreadModel | null | undefined,
 ): F {
-  if (!fresh.waitingInputUnknown || held?.threadId !== fresh.threadId) return fresh;
-  return { ...fresh, queue: held.queue, pendingMutations: held.pendingMutations ?? [] };
+  if (held?.threadId !== fresh.threadId) return fresh;
+  if (!fresh.waitingInputUnknown) {
+    const { startsDue } = held;
+    const waits = (id: string) =>
+      fresh.pendingMutations?.some((row) => row.clientMutationId === id && row.executionState === "accepted");
+    return startsDue?.length && fresh.status.type !== "active" && startsDue.every(waits)
+      ? { ...fresh, startsDue }
+      : fresh;
+  }
+  return {
+    ...fresh,
+    queue: held.queue,
+    pendingMutations: held.pendingMutations ?? [],
+    ...(held.startsDue ? { startsDue: held.startsDue } : {}),
+  };
 }
 
 /** The first and last item positions of a read response's fresh window: the

@@ -185,8 +185,8 @@ all of them.
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber `evener/thread/resync`, and the client's
-re-read subscribes it to the new daemon. The hub does not subscribe on a
+start, it sends every subscriber of the session and of its delegates
+`evener/thread/resync`, and the client's re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
@@ -377,6 +377,8 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` shows every other open tab and device
   the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  The store notes in memory which starts arrived with no parked message ahead
+  of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending
   input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no
@@ -474,7 +476,13 @@ for the background queue.
 - **Shared storage.** A [tab identity](../../cmd/evener-hub/frontend/src/stores/mutationClientIdentity.ts)
   in session storage survives reload. Tabs share the origin's IndexedDB.
   BroadcastChannel wakes outbox readers; online, focus, visibility and timer
-  checks also discover work. [Cache lifetime messages](../../cmd/evener-hub/frontend/src/stores/cacheLifetime.ts)
+  checks also discover work. A tab that removes a row because its session
+  history names the message adds that row's wire ID to the wakeup (`recorded`).
+  Only a wakeup carries this: storage and the hub do not. A tab whose own
+  connection has not brought the message
+  [keeps the row in memory](message-recovery.md#one-message-in-several-tabs)
+  until it can show the message itself. A wakeup without the field is an ordinary
+  one, and a removal by the person never has it. [Cache lifetime messages](../../cmd/evener-hub/frontend/src/stores/cacheLifetime.ts)
   tell peers about clears. Each tab has its own connection and subscriptions.
 - **Embedded web view.** The [iPhone bridge](../../cmd/evener-hub/frontend/src/shell/iPhoneHost.ts)
   exchanges routes, commands and shared files with its native host. When

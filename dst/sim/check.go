@@ -525,16 +525,12 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	saved := map[string]int{}
 	book := map[string]int{}            // whose record it is in
 	ended := map[string]time.Duration{} // when somebody cleared the conversation that holds the message; the one that goes on comes last
-	along := map[string]bool{}          // what went with a steer, past an earlier message
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
 			for i, e := range rec.Entries {
 				if (e.Kind == "USER_INPUT" || e.Kind == "STEERING") && !e.Old {
 					for _, m := range markersIn(e.Text) {
 						saved[m], book[m], ended[m] = i+1, c.Slot, 1<<62
-						along[m] = e.Kind == "STEERING" && slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-							return s.Mode == "steer" && s.Marker != m && slices.Contains(markersIn(e.Text), s.Marker)
-						})
 						if c.Gone == "cleared" {
 							ended[m] = c.Born
 						}
@@ -602,7 +598,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
 			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
-		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again && !along[s.Marker] {
+		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
 			k := lane{s.Client, s.Chat}
 			if p := last[k]; p != nil && p.done <= s.At && later(p.Marker, s.Marker) && !r.stoppedBetween(s.Chat, p.At, s.At) {
 				w.fault("order", fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat))
