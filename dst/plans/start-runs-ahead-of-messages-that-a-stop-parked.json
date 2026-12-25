@@ -1,0 +1,14 @@
+{
+	"name": "start-runs-ahead-of-messages-that-a-stop-parked",
+	"guards": "^order",
+	"undo": "start-runs-ahead-of-parked-messages.patch",
+	"seed": 7,
+	"clients": [{ "id": "web-1", "kind": "web" }],
+	"uses": ["script"],
+	"steps": [
+		{ "at": 100, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [wait 20000]" },
+		{ "at": 5000, "do": "script", "chat": 1, "text": "queue m2 [say]\nqueue m3 [say]\nstart m4 [say]" },
+		{ "at": 9000, "do": "stop", "on": "web-1", "chat": 1 },
+		{ "at": 30000, "do": "send", "on": "web-1", "chat": 1, "text": "m5 [say]" }
+	]
+}

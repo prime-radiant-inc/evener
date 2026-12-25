@@ -51,7 +51,7 @@ func (r *Runner) checkStops() {
 // and nothing that was sent before it still waits.
 func (r *Runner) nextStart(p *Call) bool {
 	i := slices.IndexFunc(r.Sent, func(s *Submission) bool { return s.Marker == p.Marker })
-	if i < 0 || r.Sent[i].Client != "peer" || r.Sent[i].Mode != "" {
+	if i < 0 || r.Sent[i].Client != "peer" || r.Sent[i].Mode != "" && r.Sent[i].Mode != "start" {
 		return false
 	}
 	start := r.Sent[i]

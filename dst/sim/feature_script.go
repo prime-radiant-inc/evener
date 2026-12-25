@@ -136,7 +136,10 @@ func (r *Runner) checkRecitals(e *Evidence) {
 			if l.said == nil || l.outcome != agreed || place[l.said.Marker] == 0 {
 				continue
 			}
-			if l.verb == "start" { // it began at once, or it was refused
+			if l.verb == "start" { // it runs after what was queued before it, unless a Stop came in between
+				if last != nil && place[last.said.Marker] > place[l.said.Marker] && !r.stoppedBetween(x.chat.Slot, last.said.At, l.said.At+1e6) {
+					r.W.fault("order", fmt.Sprintf("%s queued %s before it started %s, but they ran the other way round", id, last.said.Marker, l.said.Marker))
+				}
 				first = l
 			} else if first != nil && place[first.said.Marker] > place[l.said.Marker] && !x.joined(turn, l) {
 				r.W.fault("order", fmt.Sprintf("%s started %s before it had %s, but they ran the other way round", id, first.said.Marker, l.said.Marker))

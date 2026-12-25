@@ -1,0 +1,11 @@
+--- a/agent/session_client_mutation.go
++++ b/agent/session_client_mutation.go
+@@ -950,7 +950,7 @@
+ // until the hold is released.
+ func startParked(snapshot *clientMutationSnapshot, pending appwire.PendingMutation) bool {
+ 	place, ordered := clientMutationStartSequence(pending.TurnID)
+-	if !ordered || pending.ExecutionState != "accepted" {
++	if true || !ordered || pending.ExecutionState != "accepted" {
+ 		return false
+ 	}
+ 	ahead := func(id string) bool {
