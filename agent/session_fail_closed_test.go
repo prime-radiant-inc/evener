@@ -831,7 +831,7 @@ func stopOnAFullDisk(t *testing.T, s *Session, adapter *executionAdapter) (trans
 		acceptQueued(t, s, "waiting")
 		transcriptFull.Store(true)
 		storeFull.Store(true)
-		return agenttest.CommunicateResponse(true, "never recorded"), nil
+		return agenttest.CommunicateResponse(true, "answered"), nil
 	})
 	acceptStart(t, s, "stopped")
 	_ = runAcceptedInput(s)
@@ -841,32 +841,30 @@ func stopOnAFullDisk(t *testing.T, s *Session, adapter *executionAdapter) (trans
 	return transcriptFull, storeFull
 }
 
-// requireStoppedTurnOver checks the transcript of a session that
-// stopOnAFullDisk stopped: the stopped turn ended once and never ran again, and
-// the message behind it had its own turn.
-func requireStoppedTurnOver(t *testing.T, s *Session) {
+// requireStoppedTurnWentOn checks the transcript of a session that
+// stopOnAFullDisk stopped: the stopped turn went on once and was answered, and
+// the message behind it had its own turn after it.
+func requireStoppedTurnWentOn(t *testing.T, s *Session) {
 	t.Helper()
+	if ran := messageTurns(t, s, "stopped", "waiting"); !slices.Equal(ran, []string{"stopped", "waiting"}) {
+		t.Errorf("the messages ran as %v, want each once and in order", ran)
+	}
 	turns := transcriptTurnsOf(t, s)
-	order, spans := entriesByTurn(turns)
-	var ends [][]schema.TurnCompletionStatus
-	for _, turnID := range order {
-		if spans[turnID][0].TurnKind != schema.TurnSpanExecution {
-			continue
-		}
-		ends = append(ends, completionsOf(turns, turnID))
-		if slices.ContainsFunc(spans[turnID], recordedKind(schema.TurnReopen)) {
-			t.Errorf("turn %s was reopened", turnID)
+	stopped := firstInputTurn(t, turns)
+	var reopened []string
+	for _, turn := range turns {
+		if turn.Kind == schema.TurnReopen {
+			reopened = append(reopened, turn.TurnID)
 		}
 	}
-	if len(ends) != 2 || len(ends[0]) != 1 || ends[0][0] == schema.TurnCompleted || !slices.Equal(ends[1], []schema.TurnCompletionStatus{schema.TurnCompleted}) {
-		t.Errorf("completions = %v, want the stopped turn ended uncompleted and the waiting message answered", ends)
+	if !slices.Equal(reopened, []string{stopped}) {
+		t.Errorf("reopened turns = %v, want %s once", reopened, stopped)
 	}
 }
 
-// A turn a full disk stopped is over: once the disk takes writes the session
-// goes on with the message behind it and does not ask the model again, whichever
-// of its files recovers first.
-func TestAStoppedTurnIsNotRunAgain(t *testing.T) {
+// A turn a full disk stopped before its answer goes on once every file takes
+// writes, whichever recovers first, and the message behind it runs next.
+func TestAStoppedTurnGoesOnWhicheverFileRecoversFirst(t *testing.T) {
 	for name, healFirst := range map[string]func(transcriptFull, storeFull *atomic.Bool){
 		"both files recover at once":    nil,
 		"the transcript recovers first": func(transcriptFull, _ *atomic.Bool) { transcriptFull.Store(false) },
@@ -889,8 +887,8 @@ func TestAStoppedTurnIsNotRunAgain(t *testing.T) {
 				healFirst(transcriptFull, storeFull)
 				clk.Advance(jobNotificationRetryMaxDelay)
 				clk.Drain()
-				if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) || calls != 0 {
-					t.Fatalf("input before both files recovered = %v after %d model calls, want the fail-closed refusal", err, calls)
+				if err := runAcceptedInput(s); err == nil || calls != 0 {
+					t.Fatalf("input before both files recovered = %v after %d model calls, want a refusal before any", err, calls)
 				}
 			}
 			wakes.sent.Store(0)
@@ -901,24 +899,22 @@ func TestAStoppedTurnIsNotRunAgain(t *testing.T) {
 			if wakes.sent.Load() == 0 {
 				t.Error("the disk takes writes again, but nothing woke the waiting message")
 			}
-			if _, pending := messagesOnDisk(t, s).PendingExecutions["stopped"]; pending {
-				t.Error("the store still owes the stopped turn a run")
-			}
 			if err := runAcceptedInput(s); err != nil {
-				t.Fatalf("the waiting message did not run once the disk recovered: %v", err)
+				t.Fatalf("the stopped turn did not go on once the disk recovered: %v", err)
 			}
 			if calls != 1 {
-				t.Errorf("%d model calls after the stop, want the waiting message's one", calls)
+				t.Errorf("%d model calls after the stop, want one, for the message that waited", calls)
 			}
+			requireNothingOwed(t, s)
 			served.settle(s)
-			requireStoppedTurnOver(t, s)
+			requireStoppedTurnWentOn(t, s)
 		})
 	}
 }
 
-// A turn a full disk stopped is over for the next process too: the closing
-// session says so in every file that takes writes, and one of them is enough.
-func TestAStoppedTurnIsNotRunAgainAfterARestart(t *testing.T) {
+// A turn a full disk stopped before its answer goes on in the next process too,
+// whichever of its files the closing session could still write.
+func TestAStoppedTurnGoesOnAfterARestart(t *testing.T) {
 	for name, tc := range map[string]struct{ storeRecovers, transcriptRecovers bool }{
 		"both files recover before the close": {storeRecovers: true, transcriptRecovers: true},
 		"only the transcript recovers":        {transcriptRecovers: true},
@@ -944,10 +940,10 @@ func TestAStoppedTurnIsNotRunAgainAfterARestart(t *testing.T) {
 			if err := runAcceptedInput(restored); err != nil {
 				t.Fatal(err)
 			}
-			if calls != 1 {
-				t.Errorf("%d model calls after the restart, want the waiting message's one", calls)
+			if calls != 2 {
+				t.Errorf("%d model calls after the restart, want one for each message", calls)
 			}
-			requireStoppedTurnOver(t, restored)
+			requireStoppedTurnWentOn(t, restored)
 		})
 	}
 }
@@ -1523,5 +1519,87 @@ func TestRetainedCompletionSettlesAfterTheWriterIsReopenedMidRetry(t *testing.T)
 	}
 	if got := failClosedDiagnostics(served.settle(s)); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0: the reopened writer settled durability", got)
+	}
+}
+
+// A served session whose transcript could not be created at launch goes on once
+// the disk takes the file, without a restart: it creates the transcript with
+// what it recorded meanwhile, and runs the messages it accepted.
+func TestAServedSessionCreatesItsTranscriptOnceTheDiskTakesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refused, retries int
+		diagnostics      int
+	}{
+		"before the first message": {},
+		"behind a message":         {refused: 1, diagnostics: 1},
+		"after a long outage":      {refused: 1, retries: 5, diagnostics: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			var healed atomic.Bool
+			s, adapter := newFailClosedSessionWithClock(t, func(point string) error {
+				if point == "new_transcript" && !healed.Load() {
+					return syscall.ENOSPC
+				}
+				return nil
+			}, clk)
+			served := serveFailClosedSession(s)
+			wakes := countWakes(s)
+			calls := 0
+			for range 3 {
+				adapter.script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "the answer"), nil
+				})
+			}
+			noted := schema.NewTurn(schema.TurnSteering, llm.User("noted before the transcript"))
+			s.recordTurn(noted, noted)
+			acceptStart(t, s, "first")
+			for range tc.refused {
+				if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) {
+					t.Fatalf("input without a transcript = %v, want the fail-closed refusal", err)
+				}
+			}
+			for range tc.retries {
+				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Drain()
+			}
+			healed.Store(true)
+			wakes.sent.Store(0)
+			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Drain()
+			if tc.refused > 0 && wakes.sent.Load() == 0 {
+				t.Error("the disk takes the transcript, but nothing woke the message")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("the message did not run: %v", err)
+			}
+			if calls != 1 {
+				t.Errorf("%d model calls, want 1", calls)
+			}
+			requireNothingOwed(t, s)
+			if got := failClosedDiagnostics(served.settle(s)); got != tc.diagnostics {
+				t.Errorf("%d fail-closed diagnostics, want %d", got, tc.diagnostics)
+			}
+
+			turns := transcriptTurnsOf(t, s)
+			var before, users int
+			for _, turn := range turns {
+				switch {
+				case turn.Kind == schema.TurnUserInput:
+					users++
+				case turn.Kind == schema.TurnSteering && users == 0 && turn.Message.Text() == noted.Message.Text():
+					before++
+				}
+			}
+			if before != 1 || users != 1 {
+				t.Errorf("the transcript holds the earlier entry %d times and the message %d times, want each once and in order", before, users)
+			}
+			messageTurns(t, s, "first")
+			restored := restoreExecutionSession(t, s.stateDir, s.ID())
+			if len(sessionHistory(restored)) == 0 {
+				t.Error("a restart reads no history")
+			}
+		})
 	}
 }
