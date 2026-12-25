@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -264,85 +263,65 @@ func TestUpdateAutoUpgrade_AggregatesFailuresButKeepsGoing(t *testing.T) {
 	}
 }
 
-// TestUpdateAutoUpgrade_ConcurrentSweepDoesNotDuplicateReport reproduces the
-// TOCTOU two overlapping sweeps can hit (the periodic tick racing a manual
-// evener/plugin/checkNow, or checkNow from two clients): sweep A completes the
-// real upgrade while sweep B is still holding a pre-upgrade view of the
-// plugin. B must not ALSO report the plugin as updated — its change
-// detection has to be computed fresh, at the moment it actually acts, not
-// from whatever it observed before A ran.
-//
-// The interleaving is forced deterministically rather than by luck: the test
-// takes the manager's lock itself before starting sweep B, so B's own
-// upgrade attempt (inside UpdateAutoUpgrade, gated on the same lock) cannot
-// possibly proceed until the test releases it — that part has no race
-// window. Sweep A is simulated with a direct, lock-holding upgradeLocked
-// call standing in for "some other sweep already got there first". The test
-// waits until B is backing off from the held lock, so B has read what it will
-// read before the lock and the upgrade lands while B is waiting. Confirmed
-// by temporarily reintroducing the old stale-snapshot comparison in
-// UpdateAutoUpgrade: this test fails against that code and passes against
-// the fix.
+// Two sweeps can run at once over one store, and an upgrade is reported only
+// by the sweep that made it. A sweep lists the installed plugins, then takes
+// the store lock for each one, so another sweep's upgrade can land in between:
+// the lock seam runs it at exactly that point, after sweep B has listed the
+// plugin and before B holds the lock to upgrade it.
 func TestUpdateAutoUpgrade_ConcurrentSweepDoesNotDuplicateReport(t *testing.T) {
 	skipWithoutGit(t)
 	mktRepo, pluginRepo := makeGitBackedMarketplace(t, "widget")
 
 	root := t.TempDir()
 	m1 := NewManager(root)
-	m2 := NewManager(root) // a second "client" contending for the same lock file
+	m2 := NewManager(root)
+	ctx := context.Background()
 
-	if _, err := m1.AddMarketplace(context.Background(), "", Source{Kind: SourceURL, URL: mktRepo}); err != nil {
+	if _, err := m1.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: mktRepo}); err != nil {
 		t.Fatalf("AddMarketplace: %v", err)
 	}
-	first, err := m1.Install(context.Background(), "widget", "acme")
+	first, err := m1.Install(ctx, "widget", "acme")
 	if err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if err := m1.SetAutoUpgrade(context.Background(), "widget", "acme", true); err != nil {
+	if err := m1.SetAutoUpgrade(ctx, "widget", "acme", true); err != nil {
 		t.Fatalf("SetAutoUpgrade: %v", err)
 	}
 	advanceGitRepo(t, pluginRepo, "extra.txt", "v2")
 
-	// Hold the lock ourselves so sweep B (started below) is guaranteed to
-	// block on its own upgrade attempt until we release it.
-	release, err := acquireLock(context.Background(), m1.lockPath(), 5*time.Second)
+	var upgraded InstallEntry
+	locks := 0
+	orig := installAcquireLock
+	t.Cleanup(func() { installAcquireLock = orig }) // package-wide seam: keep this test serial.
+	installAcquireLock = func(ctx context.Context, path string, timeout time.Duration) (func(), error) {
+		// The first lock is the store migration's, before B lists anything;
+		// the second is B's own for the plugin it listed.
+		if locks++; locks == 2 {
+			installAcquireLock = orig
+			var err error
+			if upgraded, err = m1.Upgrade(ctx, "widget", "acme"); err != nil {
+				t.Errorf("sweep A's upgrade: %v", err)
+			}
+		}
+		return orig(ctx, path, timeout)
+	}
+
+	updated, err := m2.UpdateAutoUpgrade(ctx)
 	if err != nil {
-		t.Fatalf("acquireLock: %v", err)
+		t.Fatalf("UpdateAutoUpgrade (sweep B): %v", err)
+	}
+	if locks != 2 || upgraded.InstallPath == "" || upgraded.InstallPath == first.InstallPath {
+		t.Fatalf("setup: sweep A did not upgrade between B's listing and B's lock: locks=%d entry=%+v", locks, upgraded)
+	}
+	if len(updated) != 0 {
+		t.Fatalf("sweep B reported %+v as updated; sweep A made that upgrade", updated)
 	}
 
-	waiting := signalFirstLockWait(t)
-	var wg sync.WaitGroup
-	var bUpdated []UpgradedPlugin
-	var bErr error
-	wg.Go(func() {
-		bUpdated, bErr = m2.UpdateAutoUpgrade(context.Background())
-	})
-
-	// B is backing off from the lock we hold, so the upgrade below lands
-	// while B is waiting.
-	awaitLockWait(t, waiting)
-
-	// Simulate sweep A completing the real upgrade while B is blocked.
-	entry, changed, skipped, err := m1.upgradeLocked(context.Background(), "widget", "acme", false)
-	if err != nil || skipped || !changed {
-		t.Fatalf("setup: direct upgradeLocked changed=%v skipped=%v err=%v", changed, skipped, err)
+	reg, err := LoadRegistry(m1.registryPath())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if entry.InstallPath == first.InstallPath {
-		t.Fatal("setup: direct upgrade did not move to a new sha-dir")
-	}
-
-	release()
-	wg.Wait()
-
-	if bErr != nil {
-		t.Fatalf("UpdateAutoUpgrade (sweep B): %v", bErr)
-	}
-	if len(bUpdated) != 0 {
-		t.Fatalf("sweep B reported %+v as updated; sweep A already performed this exact upgrade — duplicate report", bUpdated)
-	}
-
-	reg, _ := LoadRegistry(m1.registryPath())
-	if reg.Plugins["widget@acme"][0].GitCommitSha != entry.GitCommitSha {
-		t.Fatal("registry not left at the sha sweep A upgraded to")
+	if got := reg.Plugins["widget@acme"][0].GitCommitSha; got != upgraded.GitCommitSha {
+		t.Fatalf("registry sha = %q, want sweep A's %q", got, upgraded.GitCommitSha)
 	}
 }
