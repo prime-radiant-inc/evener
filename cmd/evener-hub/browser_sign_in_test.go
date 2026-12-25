@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -197,13 +198,18 @@ func TestBrowserSignInSurvivesHubRestart(t *testing.T) {
 	openBrowserSocket(t, report.Running.LocalURL, cookie)
 
 	// The secret authorizes a browser. Nothing under the state root may hold it.
+	// The hub is running, so SQLite may delete a side file after the walk lists
+	// it; a file that is gone holds nothing.
 	err = filepath.WalkDir(state, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
+		if err == nil && entry.Type().IsRegular() {
+			var data []byte
+			data, err = os.ReadFile(name)
+			if bytes.Contains(data, []byte(cookie.Value)) {
+				t.Errorf("%s holds the browser's secret", name)
+			}
 		}
-		data, err := os.ReadFile(name)
-		if err == nil && bytes.Contains(data, []byte(cookie.Value)) {
-			t.Errorf("%s holds the browser's secret", name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
 		}
 		return err
 	})
