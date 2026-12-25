@@ -1,0 +1,97 @@
+diff --git a/agent/delegate_create.go b/agent/delegate_create.go
+index 67007664ef..45135c6f14 100644
+--- a/agent/delegate_create.go
++++ b/agent/delegate_create.go
+@@ -303,17 +303,18 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
+ 		finish := delegatePermanentStartFailure(preseedErr, delegatestore.ReasonInputPersistFailed)
+ 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
+ 		s.announceFailedStart(plans)
+-		runtime.retainAdoptedWithoutLaunch(prepared, preseedErr)
+ 		if completeErr != nil {
++			runtime.retainAdoptedWithoutLaunch(prepared)
+ 			s.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
+ 			return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
+ 		}
++		runtime.retainAdoptedWithoutLaunch(prepared)
+ 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, preseedErr))
+ 	}
+ 	plans, err := s.delegateController.CompleteStartInput(claim, true, delegateFinish{})
+ 	s.delegateController.emitDelegateUpdates(plans)
+ 	if err != nil {
+-		runtime.retainAdoptedWithoutLaunch(prepared, err)
++		runtime.retainAdoptedWithoutLaunch(prepared)
+ 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, err))
+ 	}
+ 	bindDelegateActivity(prepared.sub.sess, s.delegateController, started.lease)
+@@ -850,7 +851,7 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
+ 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, constructionErr)
+ 	}
+ 	if finishErr != nil {
+-		retainErr := runtime.retainFailedStartCandidate(prepared, constructionErr)
++		retainErr := runtime.retainFailedStartCandidate(prepared)
+ 		retained := prepared
+ 		if retainErr != nil {
+ 			retained = nil
+@@ -869,11 +870,11 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
+ 	return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, constructionErr)
+ }
+ 
+-func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSubagentRun, startErr error) error {
++func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSubagentRun) error {
+ 	if prepared == nil {
+ 		return nil
+ 	}
+-	prepared.sub.endWithoutRun(startErr)
++	prepared.runCancel()
+ 	existing, retained, err := runtime.owner.subagents.trackIfAbsent(prepared.sub)
+ 	if err != nil {
+ 		prepared.disposeUnadopted()
+@@ -937,7 +938,7 @@ func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, iso
+ 	plans, _, finishErr := runtime.owner.delegateController.FailCommittedStart(started.lease, finish, reason, nil)
+ 	runtime.owner.announceFailedStart(plans)
+ 	if finishErr != nil {
+-		runtime.retainAdoptedWithoutLaunch(prepared, startErr)
++		runtime.retainAdoptedWithoutLaunch(prepared)
+ 		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
+ 			runtime.discardRetainedStart(started, isolation, prepared)
+ 		})
+@@ -949,11 +950,8 @@ func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, iso
+ 	return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, startErr)
+ }
+ 
+-// retainAdoptedWithoutLaunch keeps the child of a start that ended with startErr
+-// before its run was launched, as a child at rest: its owner waits for no run,
+-// and the delegate's next start may use it.
+-func (runtime delegateRuntime) retainAdoptedWithoutLaunch(prepared *preparedSubagentRun, startErr error) {
+-	prepared.sub.endWithoutRun(startErr)
++func (runtime delegateRuntime) retainAdoptedWithoutLaunch(prepared *preparedSubagentRun) {
++	prepared.runCancel()
+ 	runtime.owner.sendersWG.Done()
+ }
+ 
+diff --git a/agent/subagents.go b/agent/subagents.go
+index fdd68ff4e7..aa21cc984d 100644
+--- a/agent/subagents.go
++++ b/agent/subagents.go
+@@ -2436,21 +2436,6 @@ func resetSubagentForRunLocked(sub *subagent, cancel context.CancelFunc, started
+ 	sub.attentionDriveRefused = false
+ }
+ 
+-// endWithoutRun ends a child whose first run failed to start with err. A new
+-// child counts as running from its construction on, and only the run it was
+-// built for ends that otherwise.
+-func (a *subagent) endWithoutRun(err error) {
+-	endedAt := a.sess.sclock().Now()
+-	a.mu.Lock()
+-	defer a.mu.Unlock()
+-	a.cancel()
+-	a.running = false
+-	a.status = SubagentFailed
+-	a.err = err
+-	a.endedAt = &endedAt
+-	close(a.done)
+-}
+-
+ func (s *Session) launchSubagentRun(runCtx context.Context, sub *subagent, runCancel context.CancelFunc, input string, inputProvenance *provenance.Causal) {
+ 	// Resume runs should also be independent of the caller's wait context.
+ 	go func() {

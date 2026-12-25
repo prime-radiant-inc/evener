@@ -38,7 +38,7 @@
 			"text": "m4 [say]",
 			"when": {
 				"on": "daemon",
-				"op": 16,
+				"op": 14,
 				"file": "mutations/",
 				"for": 782,
 				"limit": 5000
@@ -55,5 +55,6 @@
 		"halt",
 		"turns"
 	],
+	"undo": "helper-that-could-not-start-is-ended.patch",
 	"guards": "^(stuck|lost|repeated|disagree|harness)"
 }
