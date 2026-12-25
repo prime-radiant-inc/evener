@@ -1486,6 +1486,18 @@ describe("MutationDispatcher", () => {
     outbox.close();
   });
 
+  test("a replay that could not ask about a copy reports it unresolved", async () => {
+    const outbox = storage(new IDBFactory(), "accepted-unasked-replay", ["accepted-a"]);
+    const record = await outbox.enqueueIntent(queueIntent("ref-a", "queued"));
+    await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => null });
+
+    await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set())).rejects.toThrow();
+
+    expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
+    outbox.close();
+  });
+
   test("a pending replay keeps an accepted copy the snapshot did not name", async () => {
     const outbox = storage(new IDBFactory(), "accepted-pending-replay", ["accepted-a"]);
     const record = await outbox.enqueueIntent(queueIntent("ref-a", "queued"));

@@ -332,14 +332,18 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     // Group by the client that will answer, so one connection's status call
     // carries every copy it can settle.
     const groups = new Map<AppwireClientLike, MutationRecord<A>[]>();
+    let failed = false;
     for (const record of candidates) {
       const client = this.#getReplayClient(targetRef, record.method);
-      if (!client || !isClientReady(client)) continue;
+      if (!client || !isClientReady(client)) {
+        // A copy nobody was asked about is as unresolved as a failed ask.
+        failed = true;
+        continue;
+      }
       const group = groups.get(client) ?? [];
       group.push(record);
       groups.set(client, group);
     }
-    let failed = false;
     await Promise.all(
       [...groups].map(async ([client, records]) => {
         if (client.initializeResult?.features?.mutationStatusV1 === true) {
