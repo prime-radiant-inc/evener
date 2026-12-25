@@ -111,28 +111,33 @@ func useHubLocally(t *testing.T, path string) {
 
 func attachToHubLocally(t *testing.T, path string, deps mainDeps) {
 	t.Helper()
-	bridge, controller := net.Pipe()
-	defer bridge.Close()
-	defer controller.Close()
+	stdin, input := io.Pipe()
+	output, stdout := io.Pipe()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
-	deps.stdin, deps.stdout = bridge, bridge
+	deps.stdin, deps.stdout = stdin, stdout
 	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) {
 		return context.WithCancel(ctx)
 	}
 	done := make(chan error, 1)
 	go func() {
 		err := runAttach([]string{"--stdio", "--config", path}, io.Discard, deps)
-		_ = bridge.Close()
+		_ = stdin.Close()
+		_ = stdout.Close()
 		done <- err
 	}()
-	client := appwire.NewClient(appwire.NewStreamTransport(controller))
+	client := appwire.NewClient(appwire.NewStreamTransport(struct {
+		io.Reader
+		io.WriteCloser
+	}{output, input}))
 	client.Start(ctx)
 	defer client.Close()
 	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
 		t.Fatalf("initialize through attach: %v", err)
 	}
-	if err := client.Close(); err != nil {
+	// Hang up only attach's input. The hub may still send, and attach fails
+	// when nobody reads its output any more.
+	if err := input.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
