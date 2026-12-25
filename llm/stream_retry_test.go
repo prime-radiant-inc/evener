@@ -394,6 +394,20 @@ func TestRetryStream_CanceledContextSkipsAttempt(t *testing.T) {
 	}
 }
 
+// A cancellation during the last allowed attempt is reported as a cancellation,
+// not as the transient error the attempt happened to return.
+func TestRetryStream_CancelDuringLastAttemptReturnsCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	err := RetryStream(ctx, RetryStreamOptions{Policy: fastPolicy(0), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		cancel()
+		return AttemptReport{}, NewStreamError("openai", "truncated", nil)
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v, want context.Canceled", err)
+	}
+}
+
 func TestRetryStream_NegativeMaxRetriesMeansNoRetries(t *testing.T) {
 	t.Parallel()
 	calls := 0
