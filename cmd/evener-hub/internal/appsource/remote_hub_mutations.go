@@ -43,21 +43,17 @@ func (s *RemoteHubSource) mutationCall(ctx context.Context, method string, clien
 	return s.translateOut(client, out)
 }
 
-// PeerHub reports the ID of the host's hub and whether a bridge to it is up.
-// The ID outlasts the bridge, and is empty until one has been seen.
-func (s *RemoteHubSource) PeerHub() (id string, attached bool) {
-	if s.clientIfAttached != nil {
-		if client, ok := s.clientIfAttached(s.id); ok && client != nil {
-			attached = true
-			if id := client.PeerHubID(); id != "" {
-				s.peerHubID.Store(&id)
-			}
-		}
+// PeerHubID is the ID the attached host's hub reports, or empty when no bridge
+// to it is up.
+func (s *RemoteHubSource) PeerHubID() string {
+	if s.clientIfAttached == nil {
+		return ""
 	}
-	if last := s.peerHubID.Load(); last != nil {
-		id = *last
+	client, ok := s.clientIfAttached(s.id)
+	if !ok || client == nil {
+		return ""
 	}
-	return id, attached
+	return client.PeerHubID()
 }
 
 // InvokePeer asks the host's hub for its sessions, or hands it a message for
