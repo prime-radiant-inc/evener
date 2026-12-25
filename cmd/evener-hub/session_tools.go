@@ -1403,6 +1403,17 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 	return o.readCore(ctx, params, capture, false)
 }
 
+// delegateOwnerPID names the daemon that lists the local thread of a read as a
+// delegate it serves, or 0.
+func delegateOwnerPID(cfg hubcore.WebConfig, params appwire.ThreadReadParams) int {
+	childID, local := localPastThreadID(params)
+	if !local || cfg.Roster == nil {
+		return 0
+	}
+	entry, _ := cfg.Roster.SubagentOwner(childID)
+	return entry.PID
+}
+
 func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
 	appserver.MarkSlowRead(ctx, "resolve", appwire.Ref{})
 	cfg, sources, relays := o.cfg, o.sources, o.relays
@@ -1440,14 +1451,29 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 		}
 	}
+	owner := delegateOwnerPID(cfg, params)
+	savedRead := func(savedParams appwire.ThreadReadParams, liveErr error) (appwire.ThreadReadResponse, bool, error) {
+		response, ok, err := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, liveErr), func(options *transcriptWindowPackOptions) {
+			o.retainCanonicalWindowOptions(options)
+		})
+		// The roster names a delegate to its subscribers once, when a daemon
+		// lists it, and this read subscribed only after its routes had failed. A
+		// listing in between told everybody but this client. A daemon that the
+		// read already knew says nothing new: its refusal must not make the
+		// client read again for ever.
+		if now := delegateOwnerPID(cfg, params); ok && err == nil && params.Subscribe && now != 0 && now != owner {
+			childID, _ := localPastThreadID(params)
+			ref := localAppRef(childID)
+			appserver.LeadSubscription(ctx, ref, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: childID, Ref: ref})
+		}
+		return response, ok, err
+	}
 	source, err := resolveReadSource(ctx, cfg, sources, params)
 	if err != nil {
 		if isTargetDeletedError(err) || params.IsPendingAskPage() {
 			return appwire.ThreadReadResponse{}, err
 		}
-		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
-			o.retainCanonicalWindowOptions(options)
-		})
+		resp, ok, pastErr := savedRead(params, err)
 		if pastErr != nil {
 			return appwire.ThreadReadResponse{}, pastErr
 		}
@@ -1501,9 +1527,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					// The admission refusal is a local route miss, which also
 					// happens for a confirmed incompatible owner the route
 					// lookup skips. The roster decides whether that is absence.
-					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
-						o.retainCanonicalWindowOptions(options)
-					})
+					saved, found, savedErr := savedRead(params, admissionErr)
 					if savedErr != nil {
 						return appwire.ThreadReadResponse{}, savedErr
 					}
@@ -1687,9 +1711,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			if archived {
 				savedParams = params
 			}
-			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
-				o.retainCanonicalWindowOptions(options)
-			})
+			saved, ok, pastErr := savedRead(savedParams, err)
 			if pastErr != nil {
 				return appwire.ThreadReadResponse{}, pastErr
 			}
