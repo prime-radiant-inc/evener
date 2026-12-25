@@ -139,7 +139,7 @@ async function loadOlder(page) {
   const pane = openPane(page);
   const list = pane === null ? null : find(pane, "[data-testid=transcript-virtual-list]");
   if (list === null) return refused("no transcript");
-  const retry = find(pane, "button", (el) => /older|retry/i.test(labelOf(el)) && el.closest("[data-testid=pending-row-stack]") === null);
+  const retry = find(pane, "[data-testid=load-older-retry]");
   if (retry !== null && enabled(retry)) {
     await page.click(retry);
     return taken;

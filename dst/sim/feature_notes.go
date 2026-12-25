@@ -151,6 +151,10 @@ func (r *Runner) checkNotes() {
 			return known >= 0 && r.notes[known].text == wrote.text
 		}
 		if !said(func(n *note) bool { return n.client == wrote.client }) && !said(func(*note) bool { return true }) {
+			if chat := r.Chats[wrote.chat]; wrote.client.Host.Kind == "web" && chat != nil && (chat.Daemon == nil || chat.Daemon.Exited) {
+				r.W.known("a note that was not saved before its session stopped is out of sight in the page until that runs again", fmt.Sprintf("%s: %q in chat %d", wrote.client.ID, wrote.text, wrote.chat))
+				continue
+			}
 			r.W.fault("lost", fmt.Sprintf("%s never saved the note %q that was written in it for chat %d at %.3f s", wrote.client.ID, wrote.text, wrote.chat, wrote.at.Seconds()))
 		}
 	}

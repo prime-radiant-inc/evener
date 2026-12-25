@@ -37,7 +37,15 @@ type gaze struct {
 	asks      []string                 // the calls that asked the person something
 	list      map[string]*sighting
 	pages     map[string]map[string]*sighting // the rows of the pages that stand open
+	lengths   map[string]*length              // how much of each of them was loaded
 	away      time.Duration                   // when the client was last seen without its hub
+}
+
+// length is how many rows of an open list its user has loaded.
+type length struct {
+	acts, most int
+	short      time.Duration // since when it shows fewer; zero while it does not
+	told       bool
 }
 
 // sighting is one thing on a screen. A time is zero while there is nothing wrong.
@@ -112,6 +120,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		r.compareSights(c, g, page, pages[page], n, nil, false, jump)
 	}
 	g.pages = pages
+	r.compareLengths(c, g, v)
 	if v.Open == nil || v.Open.Ref != g.ref {
 		g.ref, g.shown, g.order, g.asks = "", map[string]*sighting{}, nil, nil
 		if v.Open == nil {
@@ -265,6 +274,30 @@ func (r *Runner) causeOf(c *Client, g *gaze, what, says string) {
 		return
 	}
 	r.W.fault("error", fmt.Sprintf("%s says about %s, though nothing failed: %s", c.ID, what, says))
+}
+
+// compareLengths looks for a list that forgets what its user had loaded of it.
+// Nothing that is listed there goes away while the list stands open and nobody
+// touches the client.
+func (r *Runner) compareLengths(c *Client, g *gaze, v *ViewState) {
+	lengths := map[string]*length{}
+	for page, rows := range v.Listed {
+		l := g.lengths[page]
+		if l == nil || l.acts != c.acts || v.Phase != "ready" {
+			l = &length{acts: c.acts}
+		}
+		lengths[page] = l
+		switch now := r.W.Now(); {
+		case len(rows) >= l.most:
+			l.most, l.short = len(rows), 0
+		case l.short == 0:
+			l.short = now
+		case now-l.short >= 3*noticed && !l.told:
+			l.told = true
+			r.W.fault("shorter", fmt.Sprintf("%s, %s: the open list had %d rows and shows %d since %v", c.ID, page, l.most, len(rows), l.short))
+		}
+	}
+	g.lengths = lengths
 }
 
 func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[string]*sighting, n map[string]int, excused map[string]bool, asleep bool, least time.Duration) {
