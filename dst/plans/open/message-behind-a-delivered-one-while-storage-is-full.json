@@ -1,0 +1,54 @@
+{
+ "seed": 1,
+ "name": "message-behind-a-delivered-one-while-storage-is-full",
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 200,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [wait 20000]"
+  },
+  {
+   "at": 4000,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 4000,
+   "do": "storage",
+   "on": "web-1",
+   "mode": "quota",
+   "for": 47000
+  },
+  {
+   "at": 4250,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 5250,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m4 [say]"
+  },
+  {
+   "at": 15250,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m5 [say]"
+  }
+ ]
+}
