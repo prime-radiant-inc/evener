@@ -467,6 +467,14 @@ refused ones, whether it was unsent, sent without an answer, or accepted and not
 yet recorded. The row says that the session is gone and offers Discard, and Edit
 for a message without attachments. A message a Stop held stays as it is.
 
+A message leaves the phone only after a read of its session on the current
+connection. A read that finds the session replaced by another client's Clear
+counts like any other, so the next message goes to the replacement. A message
+written before the Clear names the replaced session; the daemon refuses it, and
+its row offers the text back. When the phone's storage fails while such a read is
+being taken in, the client reads the session again by itself, at growing
+intervals, until messages can leave.
+
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
 with the message's text and Discard. As in the browser, the row goes by itself
 once the conversation shows that the message ran or was taken out of the queue,

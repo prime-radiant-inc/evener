@@ -16,7 +16,7 @@ import { NativeMutationRuntime, type NativeMutationReadLease } from "./nativeMut
 // durable dispatch gate).
 export interface NativeMutationHost extends ConversationMutationSubmitter {
 	start(): Promise<void>;
-	beginRead(targetRef: string, expectedThreadId?: string): NativeMutationReadLease | undefined;
+	beginRead(targetRef: string): NativeMutationReadLease | undefined;
 	reconcileRead(
 		lease: NativeMutationReadLease | undefined,
 		response: ThreadReadResponse,
@@ -76,10 +76,8 @@ export function createNativeMutationHost(
 		},
 		submit: (request) =>
 			unregister === undefined ? Promise.reject(new Error(NATIVE_MUTATION_HOST_UNAVAILABLE)) : runtime.submit(request),
-		beginRead: (readTargetRef, expectedThreadId) =>
-			unregister === undefined
-				? undefined
-				: runtime.beginAuthoritativeRead(hubId, readTargetRef, client, expectedThreadId),
+		beginRead: (readTargetRef) =>
+			unregister === undefined ? undefined : runtime.beginAuthoritativeRead(hubId, readTargetRef, client),
 		reconcileRead: (lease, response) =>
 			lease === undefined || unregister === undefined
 				? Promise.resolve("stale")

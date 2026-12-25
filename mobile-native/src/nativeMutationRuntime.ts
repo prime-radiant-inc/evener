@@ -94,7 +94,6 @@ export interface NativeMutationReadLease {
 	readonly client: AppwireClientLike;
 	readonly registrationToken: symbol;
 	readonly readToken: symbol;
-	readonly expectedThreadId?: string;
 	// When the read began. A send accepted after this was not in the snapshot
 	// the read saw, so its absence cannot prove it landed; the
 	// abandon-on-absence rule skips it.
@@ -588,7 +587,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		hubId: string,
 		targetRef: string,
 		client: AppwireClientLike,
-		expectedThreadId?: string,
 	): NativeMutationReadLease | undefined {
 		const targetKey = nativeMutationTargetKey(hubId, targetRef);
 		const target = this.#targets.get(targetKey);
@@ -602,7 +600,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			client,
 			registrationToken: target.token,
 			readToken,
-			expectedThreadId,
 			startedAt: this.#now(),
 		};
 	}
@@ -612,11 +609,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		response: ThreadReadResponse,
 	): Promise<"reconciled" | "blocked" | "stale"> {
 		if (!this.#isCurrentRead(lease)) return "stale";
-		if (
-			response.thread.evener.ref !== lease.targetRef ||
-			(lease.expectedThreadId !== undefined && response.thread.id !== lease.expectedThreadId)
-		)
-			return "stale";
+		// The ref names the target; the thread behind it changes with a Clear, and
+		// that read opens the gate like any other. A row written for the replaced
+		// thread carries its expectedInstanceId, so the daemon refuses it instead
+		// of running it in the replacement.
+		if (response.thread.evener.ref !== lease.targetRef) return "stale";
 
 		this.#targetIdentities.set(lease.targetKey, {
 			threadId: response.thread.id,
