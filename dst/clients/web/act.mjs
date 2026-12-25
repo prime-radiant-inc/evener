@@ -141,10 +141,14 @@ async function loadOlder(page) {
   }
   const port = findAll(list, "div").find((el) => el._isPort()) ?? null;
   if (port === null) return refused("no transcript");
-  port.dispatchEvent(new events.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -2000 }));
-  port.scrollTop = Math.max(0, port.scrollTop - port.clientHeight * 3);
-  await page.settled();
-  return port.scrollTop === 0 ? taken : { taken: true, more: true };
+  // One long answer can be many screens high, and only the top asks for more.
+  for (let i = 0; i < 100; i++) {
+    port.dispatchEvent(new events.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -2000 }));
+    port.scrollTop = Math.max(0, port.scrollTop - port.clientHeight * 3);
+    await page.settled();
+    if (port.scrollTop === 0) return taken;
+  }
+  return { taken: true, more: true };
 }
 
 // ---- questions ----
