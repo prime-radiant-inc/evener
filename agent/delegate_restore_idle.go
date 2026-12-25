@@ -103,6 +103,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		LifetimeContext:         s.cfg.LifetimeContext,
 		StateDir:                s.stateDir,
 		MCPOAuthStoreRoot:       s.cfg.MCPOAuthStoreRoot,
+		RendezvousDir:           s.cfg.RendezvousDir,
 		Project:                 s.cfg.Project,
 		ResolveProfile:          s.resolveProfile,
 		AcquireSessionOwnership: s.cfg.AcquireSessionOwnership,

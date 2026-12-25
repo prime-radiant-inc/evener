@@ -166,28 +166,18 @@ type HostFacts struct {
 	// hub configuration and credentials are kept.
 	EvenerConfigRoot string
 
-	// EvenerHubStateRoot is the hub's resolved state root, passed to a
-	// hub-spawned session as EVENER_HUB_STATE_ROOT. It is independent of the
-	// session's own state-root resolution and holds the hub capability token,
-	// so Resolve masks it wherever it lives.
-	EvenerHubStateRoot string
+	// EvenerSecretPaths are the paths holding Evener's own credentials, as their
+	// owners publish them (userdirs.StateCredentialPaths and
+	// ProviderCredentialPaths) for every root this process resolves: its state
+	// root, the hub's (EVENER_HUB_STATE_ROOT), the MCP OAuth stores and the
+	// provider files. Resolve masks each one wherever it lives.
+	EvenerSecretPaths []userdirs.CredentialPath
+	// EvenerRunDir is the run directory daemons register in, with their
+	// tokens, when one is configured. It is apart from EvenerSecretPaths because
+	// it is the operator's own choice of directory: Resolve masks it unless it
+	// also holds things a session may read.
+	EvenerRunDir string
 
-	// EvenerStateRoot is Evener's state root ($XDG_STATE_HOME/evener, else
-	// ~/.local/state/evener). Resolve masks its credential-bearing paths
-	// wherever it lives, since that is where the hub auth token, provider OAuth
-	// records and run/ tokens are kept.
-	EvenerStateRoot string
-
-	// EvenerMCPOAuthStoreRoot is the host-local MCP OAuth credential store root
-	// carried by the hub as EVENER_MCP_OAUTH_STORE_ROOT. Resolve masks this
-	// absolute path even when the session's post-overlay state root names
-	// somewhere else.
-	EvenerMCPOAuthStoreRoot string
-	// EvenerAdditionalMCPOAuthStoreRoots holds any additional absolute MCP
-	// OAuth credential store roots (such as SessionConfig.MCPOAuthStoreRoot
-	// when an inherited env var points at a different store) that Resolve must
-	// also mask.
-	EvenerAdditionalMCPOAuthStoreRoots []string
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
 	// resolved once at session start. Empty means unset: Go's own default
@@ -256,28 +246,20 @@ func (h HostFacts) BwrapAvailable() bool {
 	return h.BwrapCapable || h.BwrapRecheck != nil && h.BwrapRecheck.answered() != CheckFailed
 }
 
-// AddMCPOAuthStoreRoot records raw as an MCP OAuth store root to mask whenever
-// it is a non-empty absolute path. It populates EvenerMCPOAuthStoreRoot when
-// empty or invalid, and otherwise appends distinct roots to
-// EvenerAdditionalMCPOAuthStoreRoots so both env-carried and session-configured
-// roots remain masked.
-func (h *HostFacts) AddMCPOAuthStoreRoot(raw string) {
-	if h == nil {
-		return
+// AddSessionCredentialDirs records the credential directories a session's
+// configuration names: its MCP OAuth store root, masked beside any the
+// environment carries, and the run directory its daemon registered in, which
+// replaces the environment's. Empty means the session names none.
+func (h *HostFacts) AddSessionCredentialDirs(mcpOAuthStoreRoot, runDir string) {
+	if root := mcpauth.CleanStoreRoot(mcpOAuthStoreRoot); root != "" {
+		// Clipped: facts are copied by value and share their backing array.
+		h.EvenerSecretPaths = append(slices.Clip(h.EvenerSecretPaths), userdirs.CredentialPath{Path: root, Precreate: true})
 	}
-	root := mcpauth.CleanStoreRoot(raw)
-	if root == "" {
-		return
+	if runDir != "" {
+		if abs, err := filepath.Abs(runDir); err == nil {
+			h.EvenerRunDir = abs
+		}
 	}
-	primary := mcpauth.CleanStoreRoot(h.EvenerMCPOAuthStoreRoot)
-	if primary == "" {
-		h.EvenerMCPOAuthStoreRoot = root
-		return
-	}
-	if root == primary || slices.Contains(h.EvenerAdditionalMCPOAuthStoreRoots, root) {
-		return
-	}
-	h.EvenerAdditionalMCPOAuthStoreRoots = append(h.EvenerAdditionalMCPOAuthStoreRoots, root)
 }
 
 // CheckOutcome is what one host capability check established.
@@ -521,11 +503,8 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GitSystemConfigPaths = probeGitSystemConfigPaths(system)
 	facts.GitCeilingDirs = parseGitCeilingDirs(system.getenv("GIT_CEILING_DIRECTORIES"))
 	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
-	facts.EvenerHubStateRoot = system.getenv(envvars.EVENERHubStateRoot.Name)
-	facts.EvenerStateRoot = probeEvenerStateRoot(system)
-	if root := mcpauth.CleanStoreRoot(system.getenv(envvars.EVENERMCPOAuthStoreRoot.Name)); root != "" {
-		facts.EvenerMCPOAuthStoreRoot = root
-	}
+	facts.EvenerSecretPaths = probeEvenerSecretPaths(system, facts.EvenerConfigRoot)
+	facts.AddSessionCredentialDirs(system.getenv(envvars.EVENERMCPOAuthStoreRoot.Name), system.getenv(envvars.EVENERRunDir.Name))
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
 	facts.EvenerManagedContentRoots = userdirs.PluginContentDirs(storeRoot)
@@ -1185,13 +1164,21 @@ func probeEvenerConfigRoot(system probeSystem) string {
 	return userdirs.ConfigRoot(system.getenv(envvars.XDGConfigHome.Name), system.userHomeDir)
 }
 
-// probeEvenerStateRoot returns Evener's state root as Evener resolves it
-// (userdirs.StateRoot): an absolute $XDG_STATE_HOME/evener, else
-// ~/.local/state/evener, so the mask covers the credentials under the
-// directory it really uses. "" when it cannot be resolved.
-func probeEvenerStateRoot(system probeSystem) string {
-	root, _ := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
-	return root
+// probeEvenerSecretPaths lists Evener's credential paths under every root this
+// environment resolves, the way Evener resolves them.
+func probeEvenerSecretPaths(system probeSystem, configRoot string) []userdirs.CredentialPath {
+	stateRoot, _ := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
+	// An empty variable reads as unset here: either way credentials.toml falls
+	// back to the config root, which is masked whole.
+	lookup := func(name string) (string, bool) {
+		v := system.getenv(name)
+		return v, v != ""
+	}
+	return slices.Concat(
+		userdirs.StateCredentialPaths(stateRoot),
+		userdirs.StateCredentialPaths(system.getenv(envvars.EVENERHubStateRoot.Name)),
+		userdirs.ProviderCredentialPaths(lookup, configRoot),
+	)
 }
 
 // commandLineToolsRoot is the fixed location the standalone Xcode Command Line

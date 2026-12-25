@@ -50,7 +50,7 @@ func DefaultDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, "run"), nil
+	return filepath.Join(root, userdirs.RendezvousDirName), nil
 }
 
 // Write creates dir if necessary and writes <dir>/<pid>.json atomically.

@@ -302,6 +302,7 @@ type acpFullLaunchConfig struct {
 	sandbox            string
 	sandboxNet         string
 	stateDirExplicit   bool
+	runDir             string // the run directory this daemon registers in
 	provisionSandbox   func(*execenv.LocalExecutionEnvironment, *agent.SessionConfig, string) error
 }
 
@@ -319,6 +320,7 @@ func (c acpFullLaunchConfig) forChild() acpFullLaunchConfig {
 		sandbox:          c.sandbox,
 		sandboxNet:       c.sandboxNet,
 		stateDirExplicit: c.stateDirExplicit,
+		runDir:           c.runDir,
 		provisionSandbox: c.provisionSandbox,
 	}
 }
@@ -399,6 +401,7 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		ExternalChildSession: opts.externalChildSession,
 		StateDir:             opts.stateDir,
 		MCPOAuthStoreRoot:    mcpOAuthStoreRoot,
+		RendezvousDir:        opts.launch.runDir,
 		MemoryStateRoot:      memoryStateRoot,
 		MemoryProjectID:      projectID,
 		DisableMemory:        opts.launch.disableMemory,

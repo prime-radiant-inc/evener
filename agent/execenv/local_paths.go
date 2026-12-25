@@ -133,6 +133,32 @@ func (e *LocalExecutionEnvironment) EnsureCommandWorkingDirectory(abs string) er
 	return e.ensureUnderRoot(abs)
 }
 
+// ReadablePath returns the location path names once its symlinks are resolved,
+// for a tool that reads there without going through the file tools. A policy
+// that would not let the file tools read that location refuses it with their
+// own denial. An environment whose file tools are unconfined returns path as
+// given.
+func (e *LocalExecutionEnvironment) ReadablePath(tool, path string) (string, error) {
+	fs := e.sandbox()
+	if fs == nil {
+		return path, nil
+	}
+	defer fs.release()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved := resolveSymlinksBestEffort(abs)
+	switch {
+	case fs.policy.FileToolCanRead(resolved):
+		return resolved, nil
+	case fs.policy.Masks(resolved):
+		return "", fs.deny(tool, abs, denyReasonMasked)
+	default:
+		return "", fs.deny(tool, abs, denyReasonOutsideRead)
+	}
+}
+
 // EnsureUnderRoot validates an already-resolved absolute path against the working
 // root, independently of sandbox mode. Attachment callers use this narrower
 // scope even when file tools and command cwd are unrestricted.

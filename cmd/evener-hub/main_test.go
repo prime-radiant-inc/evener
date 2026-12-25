@@ -507,8 +507,8 @@ func hermeticRegistryLoader(extra ...registry.Option) (*registry.Registry, *cred
 // row for the hub: an old-schema providers.toml fails to load, and the hub
 // starts anyway on implicit instances alone, surfaces the pointer as a
 // diagnostic, refuses instance writes, and hands every child it spawns
-// EVENER_PROVIDERS_CONFIG= (present, empty) plus EVENER_CREDENTIALS_CONFIG so
-// the child computes the same instance set from the environment and the store.
+// no user layer plus EVENER_CREDENTIALS_CONFIG so the child computes the same
+// instance set from the environment and the store.
 // TestRunMainPrefetchSeamStaysOffline pins the Medium: runMain must
 // route the startup live prefetch through deps.startLivePrefetch, so a
 // hermetic test that stubs the seam issues no live /models requests.
@@ -638,17 +638,24 @@ func TestRunMainDegradesOnAnOldSchemaProvidersConfig(t *testing.T) {
 		t.Fatalf("spawner = %T, want *HubSpawner", web.cfg.Spawner)
 	}
 	var env []string
+	var childInstances []registry.Instance
 	oldFn := listEvenerLaunchModelContractFn
 	listEvenerLaunchModelContractFn = func(_ context.Context, _ string, childEnv []string) (appwire.ModelListResponse, error) {
 		env = childEnv
+		childInstances = loadChildRegistry(t, childEnv).Instances()
 		return appwire.ModelListResponse{}, nil
 	}
 	t.Cleanup(func() { listEvenerLaunchModelContractFn = oldFn })
 	if _, err := spawner.ListLaunchModelContract(ctx); err != nil {
 		t.Fatalf("ListLaunchModelContract: %v", err)
 	}
-	if !slices.Contains(env, "EVENER_PROVIDERS_CONFIG=") {
-		t.Fatalf("child env must carry a present, empty EVENER_PROVIDERS_CONFIG: %v", env)
+	for _, inst := range childInstances {
+		if !inst.Implicit {
+			t.Fatalf("child resolves authored instance %q, want only implicit ones", inst.Name)
+		}
+	}
+	if !slices.ContainsFunc(childInstances, func(inst registry.Instance) bool { return inst.Name == "groq" }) {
+		t.Fatalf("child instances %+v omit the implicit groq", childInstances)
 	}
 	if !slices.Contains(env, "EVENER_CREDENTIALS_CONFIG="+credentialsPath) {
 		t.Fatalf("child env must name the hub's credentials.toml: %v", env)

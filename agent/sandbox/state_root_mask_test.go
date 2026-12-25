@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -28,7 +29,7 @@ func TestHubStateRootIsMaskedWhereverItLives(t *testing.T) {
 	}
 	cwd := mainRepo(t)
 	host := bwrapHost()
-	host.EvenerHubStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 		rp := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, cwd)
 		if rp.FileToolCanRead(token) || !rp.Masks(token) || !rp.MasksWrite(token) {
@@ -77,7 +78,7 @@ func TestHubStateRootMaskPreservesManagedWorktrees(t *testing.T) {
 	}
 
 	host := bwrapHost()
-	host.EvenerHubStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 	rp := mustResolve(t, SandboxPolicy{
 		Mode:               ModeWorkspaceWrite,
 		Network:            new(true),
@@ -117,7 +118,7 @@ func TestHubStateRootMaskPreservesTrailingSpace(t *testing.T) {
 	root := mainRepo(t)
 	host := bwrapHost()
 	stateRoot := filepath.Join(canonicalTempDir(t), "state") + " "
-	host.EvenerHubStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, root)
 	if rp.FileToolCanRead(filepath.Join(stateRoot, "auth-token")) {
 		t.Errorf("the configured trailing space must be preserved in the mask: %v", rp.MaskedPaths)
@@ -126,19 +127,5 @@ func TestHubStateRootMaskPreservesTrailingSpace(t *testing.T) {
 
 func TestProbeFindsHubStateRoot(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-		want string
-	}{
-		{"unset", nil, ""},
-		{"set", map[string]string{"EVENER_HUB_STATE_ROOT": "/var/lib/evener/state/evener"}, "/var/lib/evener/state/evener"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := probeHost(stubProbeSystem{env: tc.env}).EvenerHubStateRoot; got != tc.want {
-				t.Errorf("EvenerHubStateRoot = %q, want %q", got, tc.want)
-			}
-		})
-	}
+	assertProbedSecret(t, map[string]string{"EVENER_HUB_STATE_ROOT": "/var/lib/evener/state/evener"}, "/var/lib/evener/state/evener/auth-token")
 }
