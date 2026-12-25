@@ -126,7 +126,8 @@ turn opens the next one. The daemon the hub starts for the message may first tak
 what the last one left: a waiting message, or the turn it was
 running. The message then waits for that work and runs after it, exactly once,
 also when the connection drops during the start and the client sends the message
-again.
+again. `evener run --resume` runs no starts: one that a dead daemon left stays
+for the next daemon, and neither the queue nor a goal waits for it.
 
 Drain and promote act on the queue as it is when they arrive, so a turn that
 takes a message at that moment sends neither back to the person. A drain steers

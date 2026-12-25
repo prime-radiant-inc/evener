@@ -736,7 +736,7 @@ func queueHeadClaimable(snapshot *clientMutationSnapshot, steering steeringSampl
 	head := snapshot.InputQueue[0]
 	turnID := snapshot.Journal[head.ClientMutationID].StableTurnID
 	return !clientMutationQueueEntryReserved(snapshot, head.ID) &&
-		!startWaitsAheadOf(snapshot, turnID) &&
+		(steering.noStartRunner || !startWaitsAheadOf(snapshot, turnID)) &&
 		!steeringWaitsAheadOf(snapshot, steering, turnID)
 }
 
@@ -1071,18 +1071,28 @@ func (s *Session) steeringParkedNow() bool {
 	return s.steeringParked && s.hasPendingUserSteeringLocked()
 }
 
-// steeringSample is what the session alone knows about the steers its store
-// calls accepted: the ones a turn took (steeringInFlight), and whether a failed
-// attempt parked the rest (steeringParked).
+// steeringSample is what the session alone knows about the work its store calls
+// accepted: the steers a turn took (steeringInFlight), whether a failed attempt
+// parked the rest (steeringParked), and whether nothing here claims a start. A
+// session no serve loop drives, as in `evener run --resume`, leaves a start for
+// the next daemon, so the start holds up nothing that can run now.
 type steeringSample struct {
-	inFlight map[string]string
-	parked   bool
+	inFlight      map[string]string
+	parked        bool
+	noStartRunner bool
 }
 
 // sampleSteering reads steeringSample under s.mu, for a caller about to decide
 // what runs next inside the store's serializer (which must never wait on s.mu).
 func (s *Session) sampleSteering() steeringSample {
-	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow()}
+	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), noStartRunner: !s.hasStartRunner()}
+}
+
+// hasStartRunner reports whether a serve loop claims this session's starts.
+func (s *Session) hasStartRunner() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clientMutationStartWake != nil
 }
 
 // steeringInFlightSample copies the in-flight set under s.mu.

@@ -966,8 +966,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// and takes goIdle ahead of the autonomous rungs.
 		//
 		// Nor is it claimed while an accepted start is next: that start opens
-		// its own turn, and the steering accepted after it rides in it.
-		startWaiting := !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasRunnableClientMutationStart()
+		// its own turn, and the steering accepted after it rides in it. Only a
+		// serve loop runs a start, so without one none is next.
+		startWaiting := s.hasStartRunner() && s.hasRunnableClientMutationStart()
 		if !startWaiting && !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
 			if carrierRefusal != nil {
@@ -1091,7 +1092,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if canDriveGoal && haveDeferredCont {
+		// Held as well while a start is next: the person's message goes first, and
+		// the goal resumes at the tail of its turn.
+		if canDriveGoal && !startWaiting && haveDeferredCont {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the

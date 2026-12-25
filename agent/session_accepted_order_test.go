@@ -17,6 +17,7 @@ import (
 // waits for a wake, the start path first, until neither path has any.
 func runServeProbes(t *testing.T, sess *Session) {
 	t.Helper()
+	sess.SetClientMutationStartWakeFunc(func() {})
 	ctx := tripwireCtx(t)
 	for {
 		_, ran, err := sess.ProcessClientMutationStart(ctx, nil)
@@ -45,7 +46,9 @@ func answers(first func(llm.Request) llm.Response) []func(llm.Request) llm.Respo
 
 func newOrderTestSession(t *testing.T, dir string, first func(llm.Request) llm.Response) *Session {
 	t.Helper()
-	return newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}), withSteps(answers(first)...))
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}), withSteps(answers(first)...))
+	sess.SetClientMutationStartWakeFunc(func() {})
+	return sess
 }
 
 func startMutation(t *testing.T, sess *Session, text string) {

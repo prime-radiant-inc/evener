@@ -545,7 +545,7 @@ func claimableSteeringCarrier(snapshot *clientMutationSnapshot, steering steerin
 		return "", ""
 	}
 	for _, pending := range snapshot.PendingExecutions {
-		if isClaimableStartPending(pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
+		if !steering.noStartRunner && isClaimableStartPending(pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
 			return "", ""
 		}
 	}

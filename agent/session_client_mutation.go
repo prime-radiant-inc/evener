@@ -947,6 +947,7 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 // every waiting start (queueHeadClaimable), so it runs first. Nor does it while
 // leftover steering accepted before the oldest start waits for its carrier.
 func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
+	steering.noStartRunner = false // The question is what a runner would claim.
 	if queueHeadClaimable(snapshot, steering) {
 		return nil
 	}
