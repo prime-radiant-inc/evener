@@ -1913,15 +1913,14 @@ func hubPagesBeforeFrom(f *hubThreadFacts, ref string) bool {
 // answer onto a notification and broadcasts it to every subscriber
 // (app_relay.go's publishTarget), while sessionConnectionRecoveryError refuses
 // a mutation per connection: a connection established before a recovery
-// completed keeps being refused until it reconnects, even once the recovery has
-// cleared and this projection says the session is forkable again. Projecting
-// per connection would mean per-connection state on a shared broadcast, which
-// is a larger design question than this fence. The refusal that connection meets
-// is sessionConnectionRecoveryError's stale branch — "session recovery requires
-// Resume on a fresh connection before submitting another action", which
-// sessionActionRecoveryError reaches before any session-level fence — and it is
-// retryable and names the action that clears it: the window closes on
-// reconnect.
+// completed keeps being refused until it reads a session again or reconnects,
+// even once the recovery has cleared and this projection says the session is
+// forkable again. Projecting per connection would mean per-connection state on
+// a shared broadcast, which is a larger design question than this fence. The
+// refusal that connection meets is sessionConnectionRecoveryError's stale
+// branch, which sessionActionRecoveryError reaches before any session-level
+// fence. It is retryable, and its window closes by itself: the hub tells every
+// client that has the session open to read it again (resyncResumedThread).
 //
 // And it never opens a process. The fork RPC verifies the daemon behind a
 // rendezvous claim before resolving through it (forkClaimIsLiveOwner) and

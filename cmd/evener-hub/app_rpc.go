@@ -1355,7 +1355,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			return admitSessionConnection(ctx, cfg)
 		},
 		RequestAdmissionContext: func(ctx context.Context, message appwire.Message) context.Context {
-			return admitSessionRecovery(ctx, cfg, message)
+			return admitSessionRecovery(admitConnectionRequest(ctx), cfg, message)
 		},
 		ConcurrentRequest: concurrentForwardedRequest,
 		SubscriptionAdmissionResolver: func(msg appwire.Message) appserver.SubscriptionAdmissionResolution {
