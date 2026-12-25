@@ -43,6 +43,8 @@ export interface NativeMutationRecoveryRow {
 	/** The queued messages a refused steer from the queue was for. It sends
 	 * no text of its own, so there is nothing to restore. */
 	queuedText?: string;
+	/** Whether the record is a Stop, which carries no message. */
+	stop?: true;
 	/** Whether the record carries image inputs a composer restore cannot
 	 * reconstitute here. Restore is withheld for such a row rather than
 	 * silently dropping the image. */
@@ -166,6 +168,7 @@ export function projectNativeMutationRecovery(
 			...(record.recoveryReason === undefined ? {} : { reason: record.recoveryReason }),
 			text,
 			...(queuedText === undefined ? {} : { queuedText }),
+			...(record.method === "turn/interrupt" ? { stop: true as const } : {}),
 			carriesAttachments,
 			restoreOffered,
 			record,
