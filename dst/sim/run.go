@@ -444,7 +444,7 @@ func (r *Runner) Do(s Step) {
 	case "stop":
 		tries := 0
 		if s.When != nil {
-			tries = 30
+			tries = 6
 		}
 		r.pressStop(c, chat, map[string]any{"do": "stop"}, tries)
 	case "rename":
@@ -577,7 +577,7 @@ func (r *Runner) pressStop(c *Client, chat *Chat, action map[string]any, tries i
 		if tries--; tries <= 0 {
 			return
 		}
-		r.W.Run(50*time.Millisecond, nil)
+		r.W.Run(glance, nil) // looking for it opens a menu, which nobody does faster
 	}
 }
 
