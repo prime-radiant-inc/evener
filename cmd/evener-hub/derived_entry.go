@@ -79,6 +79,19 @@ func derivedEntryForRead(ctx context.Context, cfg hubcore.WebConfig, params appw
 	return hubcore.NewDerivedPastEntry(meta, stateDir), true
 }
 
+// derivedEntryForFollowUp is derivedEntryForRead for a request that reads what
+// an earlier history read named: the rest of an item, an image, an HTML
+// display. No deletion fence stands in front of such a request, and an
+// unfinished deletion can leave a delegate's transcript behind without its
+// metadata, so a delegate whose deletion has begun is not found.
+func derivedEntryForFollowUp(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadReadParams) (hubcore.PastEntry, bool) {
+	entry, ok := derivedEntryForRead(ctx, cfg, params)
+	if !ok || deletionFenceError(cfg, "", entry.Row().ID, "") != nil {
+		return hubcore.PastEntry{}, false
+	}
+	return entry, true
+}
+
 // threadReadOwner is restartRequiredDaemon for a read.
 func threadReadOwner(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) (hubcore.LiveEntry, bool, error) {
 	return threadReadOwnerIn(ctx, cfg, hubThreadFactsFor(ctx, cfg).viewOf(), ref, threadID)
