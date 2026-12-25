@@ -188,9 +188,13 @@ reads them again and merges what changed in place, and the reread stays owed
 until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
 cut before the missed frames names those changes, and a full read for message
 reconciliation does not stand in for it. The Android app always reads fragments.
-After such a read it looks up the rows it holds as unfinished above the window
-again, in the background and in a few pages at most, and updates them in place;
-if that fails, the next read makes up for it. A hub forwarding an outline request
+After such a read it asks for the rows it holds as unfinished above the window
+by their positions, 64 to a request, and updates them in place in the
+background. That works after an absence of any length. Where the hub or the
+session's daemon cannot name rows by position, the app pages up to them, with at
+most ten requests after one read, and the next read goes on where the pages
+ended. A request that fails shows nothing and is made again after the next read.
+A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
