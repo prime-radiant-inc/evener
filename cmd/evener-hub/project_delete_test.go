@@ -2126,3 +2126,47 @@ func TestProjectDeletionArtifactsRemoveEveryProjectionsIndexSidecar(t *testing.T
 		}
 	}
 }
+
+// A save that dies before its rename leaves a temporary file that holds the
+// session's text, so a deletion takes it too, and leaves other sessions' files.
+func TestDeletedSessionLeavesNoTemporaryFiles(t *testing.T) {
+	stateDir := t.TempDir()
+	deleted, kept := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
+	leftovers := func(id string) []string {
+		return []string{
+			filepath.Join("sessions", id+".meta.json.tmp-7"),
+			filepath.Join("mutations", id+".json"),
+			filepath.Join("mutations", id+".json.tmp-7"),
+			filepath.Join("queues", id+".json.tmp-7"),
+			filepath.Join("tasks", id+".json"),
+			filepath.Join("tasks", id+".json.tmp-7"),
+			filepath.Join("tasks", id+".json.tmp-8"),
+		}
+	}
+	for _, id := range []string{deleted, kept} {
+		writeSession(t, stateDir, id, "/tmp/del-project")
+		for _, name := range leftovers(id) {
+			path := filepath.Join(stateDir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("text"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	web := NewWebServer(hubcore.WebConfig{StateDir: stateDir, RunDir: t.TempDir(), Roster: hubcore.NewRosterWithEntries()})
+	if err := web.cleanupProjectDeletionTarget(stateDir, deleted); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range leftovers(deleted) {
+		if _, err := os.Stat(filepath.Join(stateDir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s outlived its session: %v", name, err)
+		}
+	}
+	for _, name := range leftovers(kept) {
+		if _, err := os.Stat(filepath.Join(stateDir, name)); err != nil {
+			t.Errorf("%s of another session: %v", name, err)
+		}
+	}
+}

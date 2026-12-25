@@ -47,7 +47,7 @@ type Proc struct {
 	Why        string // how it ended
 	Ending     bool   // it runs no more, but the kernel is still taking it down
 	Exited     bool
-	Fell       time.Time // when it ran for the last time, once it has ended
+	Crashed    bool // by CrashAt
 	WaitStatus uint32
 	reaped     bool
 
@@ -62,6 +62,7 @@ type Proc struct {
 	crashTo CrashPoint
 	crashIn string // count only calls on files whose path contains this
 	hold    *Hold
+	failure *Failure
 	lastOp  time.Time
 	onExit  []func()
 }
@@ -107,6 +108,11 @@ type Kernel struct {
 	gaps    map[string]int
 	locks   map[inode][]recordLock
 	OnExit  func(p *Proc)
+	// OnImage is told of every program that begins, in a new process or in
+	// place of the program a process ran before.
+	OnImage func(p *Proc)
+	// Edit may change in place what a process is about to write to a file.
+	Edit func(p *Proc, path string, data []byte)
 	// Startup says how long a program takes to load before it does anything.
 	// Programs rely on it: a process that records its own start in the clock
 	// tick it was created in looks like one that reused a process id.
@@ -114,6 +120,7 @@ type Kernel struct {
 	// Teardown says how long the kernel needs to take a stopped program down.
 	Teardown func(p *Proc) time.Duration
 	OnSpawn  func(p *Proc)
+	OnLife   func(p *Proc, what Life) // hears of the turning points of processes
 	// SharedLocks counts locks in shared memory that dead processes held.
 	SharedLocks int
 	OnPanic     func(p *Proc, text string)
@@ -137,18 +144,19 @@ func within(path, part string) bool { return strings.Contains(path+"$", part) }
 // BadFiles makes some files fail, as a bad sector, a lost network disk or a
 // denied permission does.
 type BadFiles struct {
-	Match string // part of the path below the root
-	Op    string // read, write, sync or replace (rename and unlink)
-	Errno syscall.Errno
+	Match string        // part of the path below the root
+	Op    string        // read, write, sync or replace (rename and unlink)
+	Errno syscall.Errno // 0 for files that are only slow
+	After time.Duration // how long the disk takes, or tries before it gives up
 }
 
-func (d *Disk) bad(op, path string) (syscall.Errno, bool) {
-	for _, b := range d.Bad {
+func (d *Disk) bad(op, path string) *BadFiles {
+	for i, b := range d.Bad {
 		if b.Op == op && within(path, b.Match) {
-			return b.Errno, true
+			return &d.Bad[i]
 		}
 	}
-	return 0, false
+	return nil
 }
 
 type pending struct {
@@ -245,6 +253,23 @@ func (k *Kernel) Procs() []*Proc {
 	return out
 }
 
+// Life is a turning point of a process.
+type Life int
+
+const (
+	Spawned Life = iota // it was created and begins to load
+	Listens             // it accepts connections from now on
+	Called              // somebody has connected to it
+	Dying               // it runs no more, but others still find it
+	Dead                // it is gone, and its connections are closed
+)
+
+func (k *Kernel) lives(p *Proc, what Life) {
+	if k.OnLife != nil {
+		k.OnLife(p, what)
+	}
+}
+
 // Spec describes a process to start.
 type Spec struct {
 	Label  string
@@ -301,7 +326,8 @@ func (k *Kernel) spawn(s Spec, stdio [3]int) (*Proc, error) {
 	if on.Off {
 		return nil, syscall.EHOSTDOWN
 	}
-	for on.nextPid++; on.procs[on.nextPid] != nil; on.nextPid++ {
+	if !on.countOn() {
+		return nil, syscall.EAGAIN
 	}
 	p := &Proc{k: k, On: on, Pid: on.nextPid, Ppid: 1, Label: s.Label, Argv: append([]string(nil), s.Argv...), Exe: s.Exe,
 		Cwd: s.Cwd, Start: time.Now().UnixNano(), fds: map[int]*file{}, stdio: stdio, conns: map[*Conn]bool{}, lists: map[*Listener]bool{}, umask: 0o22}
@@ -325,6 +351,7 @@ func (k *Kernel) spawn(s Spec, stdio [3]int) (*Proc, error) {
 	if k.OnSpawn != nil {
 		k.OnSpawn(p)
 	}
+	k.lives(p, Spawned)
 	k.run(p, pr, s.Env)
 	return p, nil
 }
@@ -338,6 +365,9 @@ func (k *Kernel) run(p *Proc, pr Program, env []string) {
 		syscall.SimSetEnviron(env)
 		if InitImage != nil {
 			InitImage(p)
+		}
+		if k.OnImage != nil {
+			watch(func() { k.OnImage(p) })
 		}
 		if k.Startup != nil {
 			time.Sleep(k.Startup(p))
@@ -476,7 +506,6 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 	}
 	p.Why = fmt.Sprintf("%s (%s)", why, statusText(status))
 	p.WaitStatus = status
-	p.Fell = time.Now()
 	k.stopImage(p)
 	var takes time.Duration
 	if k.Teardown != nil {
@@ -488,6 +517,7 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 	}
 	p.Ending = true
 	k.Trace.add(p, "ending", p.Why)
+	k.lives(p, Dying)
 	image := simrt.Node()
 	simrt.SetNode(0)
 	time.AfterFunc(takes, func() { k.gone(p) })
@@ -512,6 +542,7 @@ func (k *Kernel) gone(p *Proc) {
 		l.drop()
 	}
 	k.Trace.add(p, "end", p.Why)
+	k.lives(p, Dead)
 	for _, f := range p.onExit {
 		f()
 	}
@@ -703,7 +734,7 @@ func (k *Kernel) exec(argv0 string, argv []string, envv []string) error {
 // Stop kills everything and closes every descriptor, ending the run.
 func (k *Kernel) Stop() {
 	k.stopping = true
-	k.OnExit, k.OnSpawn = nil, nil
+	k.OnExit, k.OnSpawn, k.OnLife = nil, nil, nil
 	k.Teardown = nil
 	for _, p := range k.Procs() {
 		k.end(p, uint32(syscall.SIGKILL), "run over")

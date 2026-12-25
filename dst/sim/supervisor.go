@@ -189,7 +189,7 @@ const jobSize = 1 << 18
 func (s *supervisor) open(n int, o options) error {
 	s.o = o
 	if s.limit == 0 {
-		s.limit = 600e9 // a busy computer gives a run very little processor time, and a large run may have to wait for others
+		s.limit = 600e9 // a busy computer gives a run very little processor time
 	}
 	if err := os.MkdirAll(o.Root, 0o755); err != nil {
 		return err
@@ -357,6 +357,9 @@ func (s *supervisor) wait() (*worker, error) {
 	for i, w := range who {
 		if fds[i].revents != 0 {
 			return w, nil
+		}
+		if st, err := w.out.Stat(); err == nil && st.Size() == 1 { // it waits for memory
+			w.since = now
 		}
 		if now-w.since > s.limit {
 			_ = syscall.Kill(-w.pid, syscall.SIGKILL) // the nursery too

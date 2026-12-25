@@ -519,6 +519,13 @@ Launch-and-return (immediate background) shape:
 }
 ```
 
+A background command owes the job journal its start record. When the journal
+cannot take one, the command does not run. When the record fails after the
+process started, Evener stops the process. Either way the result is `failed`
+with reason `start_failed`, names no job, and its `output` gives the reason; for
+a command that had started, it also says that what the command did stands. The
+next background command tries the journal again.
+
 Compatibility example with an explicit process-runtime cap (not an advertised
 model-facing parameter):
 

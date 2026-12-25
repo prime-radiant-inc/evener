@@ -779,11 +779,12 @@ lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
 
 A delegate is recorded before its own transcript exists, so a process lost in
-between leaves a delegate without one. A saved thread read still lists that
-delegate, with only the attention the delegate journal queues, and the
-conversation stays readable. A delegate transcript that exists but cannot be
-read fails the read: its attention is unknown, not absent. The next daemon start
-closes the delegate without a transcript as not resumable and keeps the session.
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. A saved thread read still lists that delegate, with
+only the attention the delegate journal queues, and the conversation stays
+readable. Any other delegate transcript that cannot be read fails the read: its
+attention is unknown, not absent. The next daemon start closes the delegate that
+has no transcript or header as not resumable and keeps the session.
 
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)

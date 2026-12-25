@@ -28,6 +28,7 @@ type Kind struct {
 	Commit   string `json:"commit"`             // of the program
 	Clients  string `json:"clients"`            // as the plans were drawn for them
 	Features string `json:"features,omitempty"` // exactly these, if any are named
+	With     string `json:"with,omitempty"`     // these besides those that the seed chose
 	Lag      int    `json:"lag"`                // -1 is what the seed says
 	Twice    bool   `json:"twice,omitempty"`
 }

@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -16,30 +15,29 @@ import (
 // what it should achieve, while it works or long after its program has gone.
 // What was picked last holds from then on, everywhere.
 var _ = Register(&Feature{
-	Name: "choices",
-	Setup: func(r *Runner) error {
-		r.W.Provider.Models = []string{"sim-1", "sim-2", "sim-3"}
-		name := r.W.path("home/.config/evener/providers.toml")
-		b, err := os.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		for _, m := range r.W.Provider.Models {
-			b = fmt.Appendf(b, "\n[providers.sim.models.%q]\nreasoning = true\neffort_values = [\"low\", \"medium\", \"high\"]\n", m)
-		}
-		return os.WriteFile(name, b, 0o600)
-	},
+	Name:  "choices",
+	Setup: (*Runner).offerModels,
 	Settings: func(g *generator) string {
 		if !g.r.one(50) {
 			return ""
 		}
-		return "model_fallbacks = [\"sim/sim-2\", \"sim/sim-3\"]\n"
+		account := g.r.pick("sim", spareAccount)
+		if g.spare() { // which takes the second one away
+			account = "sim"
+		}
+		return fmt.Sprintf("model_fallbacks = [\"%[1]s/sim-2\", \"%[1]s/sim-3\"]\n", account)
 	},
 	ScriptWeight: 25,
 	Script:       func(g *generator) string { return fmt.Sprintf("balk %d", g.r.in(10, 2000)) },
 	User: []Move{
 		{14, func(g *generator, c int) (Step, bool) {
-			return Step{Do: "model", On: g.p.Clients[c].ID, Chat: g.open[c], Text: g.r.pick("sim-1", "sim-2", "sim-3")}, true
+			return Step{Do: "model", On: g.p.Clients[c].ID, Chat: g.open[c], Text: g.model()}, true
+		}},
+		{20, func(g *generator, c int) (Step, bool) { // while a step waits for an answer that never comes
+			n := g.r.in(300, 4000)
+			chat := g.work(c, fmt.Sprintf("balk %d", n))
+			g.at += int64(g.r.in(100, n))
+			return Step{Do: "model", On: g.p.Clients[c].ID, Chat: chat, Text: g.model()}, true
 		}},
 		{10, func(g *generator, c int) (Step, bool) {
 			return Step{Do: "effort", On: g.p.Clients[c].ID, Chat: g.open[c], Text: g.r.pick("low", "medium", "high", "none")}, true
@@ -92,6 +90,33 @@ var _ = Register(&Feature{
 	},
 	Check: func(r *Runner, e *Evidence) { r.checkChoices(e) },
 })
+
+// otherMaker is a model that wants its prompt and tools in another form. The
+// models of the other form on another account cannot stand in for it.
+const otherMaker = "sim-4"
+
+func (g *generator) model() string {
+	return g.r.pick("sim-1", "sim-2", "sim-3", otherMaker, otherMaker)
+}
+
+// offerModels has the provider offer several models that think as hard as they
+// are told to.
+func (r *Runner) offerModels() error {
+	if len(r.W.Provider.Models) > 1 {
+		return nil
+	}
+	r.W.Provider.Models = []string{"sim-1", "sim-2", "sim-3", otherMaker}
+	var b []byte
+	for _, account := range []string{"sim", spareAccount} {
+		for _, m := range r.W.Provider.Models {
+			b = fmt.Appendf(b, "\n[providers.%s.models.%q]\nreasoning = true\neffort_values = [\"low\", \"medium\", \"high\"]\n", account, m)
+			if m == otherMaker {
+				b = append(b, "surface = \"anthropic\"\n"...)
+			}
+		}
+	}
+	return r.addSpare(string(b))
+}
 
 // goal writes an objective, or none to give up the goal of before.
 func (g *generator) goal() string {
@@ -163,16 +188,19 @@ type final struct {
 }
 
 // checkFallbacks finds rounds that a model could not do although the
-// installation names others for that case, and that no other was asked for.
+// installation names others for that case, and that no other was asked for. The
+// list that held when the step began counts.
 func (r *Runner) checkFallbacks() {
 	if !strings.Contains(r.Plan.Settings, "model_fallbacks") {
 		return
 	}
 	for i, x := range r.W.Provider.Calls {
-		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) { // the last of the list may have nobody behind it
-			continue
+		if slices.ContainsFunc(r.W.Decided, func(d *Decision) bool { // from then on the list may be shorter
+			return d.What == "model" && d.Value == otherMaker && !d.No && d.Asked.Microseconds() <= x.At
+		}) {
+			break
 		}
-		if r.W.Far != nil && strings.HasPrefix(r.recordOf(x.Session), r.W.Far.Root+"/") { // that machine has its own settings, and they name no others
+		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) || r.setUpBefore(x.Session) { // the last of the list may have nobody behind it
 			continue
 		}
 		if !slices.ContainsFunc(r.W.Provider.Calls[i+1:], func(y *Call) bool {

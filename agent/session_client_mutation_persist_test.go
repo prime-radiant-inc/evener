@@ -69,7 +69,10 @@ func TestClientMutationSnapshotAnswersDuringAnotherMutationsDurableWrite(t *test
 }
 
 func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
-	disk := fault.NewPowerLossFs()
+	disk, err := fault.NewPowerLossFs("/state")
+	if err != nil {
+		t.Fatal(err)
+	}
 	store, err := newClientMutationStoreFS(disk, "/state", "session-1", clientMutationFaults{})
 	if err != nil {
 		t.Fatal(err)

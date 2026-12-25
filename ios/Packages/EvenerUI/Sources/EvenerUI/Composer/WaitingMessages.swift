@@ -302,7 +302,7 @@ struct WaitingEntry: Identifiable, Hashable {
     /// a queued one.
     var sendsNow: Bool {
         if case .refused = source { return actions.contains(.steerNow) }
-        switch state {
+        return switch state {
         case .parked, .heldByStop: true
         case .queued, .uncertain, .awaitingHistory, .refused, .notSent: false
         }

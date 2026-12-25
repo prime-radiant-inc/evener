@@ -86,8 +86,13 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 	if mutates(nr, a) {
 		p.Ops++
 		if k.crashDue(p, nr, a) {
-			p.crashAt = 0
+			p.crashAt, p.Crashed = 0, true
 			k.crashIn(p, nr, a)
+			return
+		}
+		if errno, failed := k.failDue(p, nr, a); failed {
+			r, e := fail(errno)
+			simrt.Finish(gp, r, 0, e, true)
 			return
 		}
 		if r, e, failed := k.diskFault(p, nr, a); failed {
@@ -117,8 +122,17 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 		}
 	}
 	if len(p.On.Disk.Bad) > 0 {
-		if r, e, failed := k.badFile(p, nr, a); failed {
-			simrt.Finish(gp, r, 0, e, true)
+		if b := k.badFile(p, nr, a); b != nil {
+			end := func() (uintptr, uintptr) { return fail(b.Errno) }
+			if b.Errno == 0 {
+				end = func() (uintptr, uintptr) { return k.call(p, nr, a) }
+			}
+			if b.After > 0 {
+				k.wait(gp, image, b.After, func() (uintptr, uintptr, bool) { return 0, 0, false }, end)
+			} else {
+				r, e := end()
+				simrt.Finish(gp, r, 0, e, true)
+			}
 			return
 		}
 	}
@@ -191,7 +205,7 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 	simrt.Finish(gp, r, 0, e, !mutates(nr, a) || simrt.Draw()&3 != 0)
 }
 
-func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr, bool) {
+func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) *BadFiles {
 	op, path := "", ""
 	switch int(nr) {
 	case unix.SYS_READ, unix.SYS_PREAD64, unix.SYS_READV:
@@ -214,15 +228,17 @@ func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr, b
 	case unix.SYS_UNLINKAT, unix.SYS_UNLINK:
 		op, path = "replace", k.target(p, nr, a)
 	default:
-		return 0, 0, false
+		return nil
 	}
-	errno, bad := p.On.Disk.bad(op, k.short(path))
-	if !bad {
-		return 0, 0, false
+	b := p.On.Disk.bad(op, k.short(path))
+	if b != nil {
+		how := " fails for "
+		if b.Errno == 0 {
+			how = " is slow for "
+		}
+		k.Trace.add(p, "disk", op+how+k.short(path))
 	}
-	k.Trace.add(p, "disk", op+" fails for "+k.short(path))
-	r, e := fail(errno)
-	return r, e, true
+	return b
 }
 
 // mutates reports whether a call changes state other processes can see.
@@ -379,6 +395,9 @@ func (k *Kernel) do(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 			return a[2], 0
 		}
 		a[0] = uintptr(fd)
+		if f := p.fds[fd]; k.Edit != nil && f != nil && int(nr) == unix.SYS_WRITE && strings.HasPrefix(f.path, k.Root) {
+			watch(func() { k.Edit(p, f.path, mem(a[1], a[2])) })
+		}
 		r, e := raw(nr, a)
 		k.wakeReaders()
 		if f := p.fds[fd]; f != nil && e == 0 && strings.HasPrefix(f.path, k.Root) {

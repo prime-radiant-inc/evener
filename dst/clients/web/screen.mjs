@@ -36,11 +36,18 @@ const squeeze = (text) => text.replace(/\s+/g, " ").trim();
 const wordless = (text) => !/[\p{L}\p{N}\p{S}]/u.test(text);
 const startsLine = (el) => !INLINE.has(el.localName) || el.hasAttribute("role") || el.hasAttribute("data-testid");
 
-// What this device alone knows: the unread divider, a draft's images, notices that go away by themselves, and
+// The states of a waiting message that only the browser it was written in shows.
+const UNSENT = new Set(["waiting", "blocked", "canceled", "refused", "refused-stop", "control-failure", "orphaned"]);
+
+// What this device alone knows: messages and presses that only this browser still holds, the unread divider, a draft's
+// images, whether its note was just saved, how far back it has read, notices that go away by themselves, and
 // announcements for screen readers, which tell what just happened and are not seen.
+const DEVICE = new Set(["attachment-tile", "composer-unbacked-image", "shared-notes-saved", "shared-notes-idle-wake"]);
 function own(el) {
   const testid = el.getAttribute("data-testid") ?? "";
-  if (el.hasAttribute("data-seen-divider") || testid === "attachment-tile" || el.getAttribute("aria-label") === "Notifications") return true;
+  if (UNSENT.has(el.getAttribute("data-kind")) && el.parentElement?.getAttribute("data-testid") === "pending-row-stack") return true;
+  if (testid === "load-older-row" && el.getAttribute("data-state") !== "failed") return true;
+  if (el.hasAttribute("data-seen-divider") || DEVICE.has(testid) || el.getAttribute("aria-label") === "Notifications") return true;
   return el.getAttribute("role") === "status" && (el.getAttribute("aria-atomic") === "true" || /announcements?$/.test(testid));
 }
 
@@ -284,8 +291,10 @@ async function bring(page, name) {
   const { document: doc } = page;
   if (rootOf(page, name) !== null) return true;
   if (name === "sessions") await page.click(showsRail(doc));
-  else if (name === "session notes") await page.click(find(notesPanelOf(doc), "summary"));
-  else if (name.startsWith("overview ")) {
+  else if (name === "session notes") {
+    if (notesPanelOf(doc) === null) return false;
+    await page.click(find(notesPanelOf(doc), "summary"));
+  } else if (name.startsWith("overview ")) {
     if (!(await showOverview(page))) return false;
     await page.click(find(panelOf(doc), "[role=tab]", (tab) => `overview ${tabName(tab)}` === name));
   } else go(page, `/${name.replace(" ", "/")}`);
@@ -330,9 +339,9 @@ export async function survey(page, of) {
   const s = new WebSurvey(page, of);
   const pane = () => find(doc, "[data-pane-scaffold-root]", (el) => el.getAttribute("data-pane-scaffold-root").startsWith("session:"));
   try {
-    // A card that shows under the pointer or for the focus goes with it.
+    // A card about a session shows while the pointer or the focus is on its row.
     page.point(null);
-    doc.activeElement?.blur?.();
+    if (railOf(doc)?.contains(doc.activeElement)) doc.activeElement.blur();
     await s.rest();
     const left = pagesShown(window).map((name) => ({ name, was: read(page, name) }));
     if (s.wants("page")) for (const { name, was } of left) s.regions[`page ${name}`] = was;
@@ -390,7 +399,8 @@ async function sessions(s) {
 }
 
 // What stands on the page while everything stays as it is.
-const standing = (doc, but) => lines(doc.body, (el) => but.includes(el) || isRow(el) || isCount(el) || isJump(el) || el.getAttribute("role") === "tab");
+// A card that a row shows for as long as it has the pointer or the focus is no part of a page.
+const standing = (doc, but) => lines(doc.body, (el) => but.includes(el) || el.getAttribute("role") === "tooltip" || isRow(el) || isCount(el) || isJump(el) || el.getAttribute("role") === "tab");
 // Opening something makes the client ask the hub, and the answer can put right what the page showed wrongly until then.
 // The regions would hide that, so the lines that went and came are a region of their own.
 function corrected(early, late) {
@@ -400,6 +410,7 @@ function corrected(early, late) {
 
 // The offer to scroll down to the latest message.
 const isJump = (el) => el.getAttribute("data-testid") === "new-content-pill";
+const isUnseenFailure = (el) => isJump(el) && el.getAttribute("data-kind") === "failed-turn";
 const isRow = (el) => el.hasAttribute("data-index");
 const isCount = (el) => el.hasAttribute("data-activity-tab");
 const UNKNOWN = "—";
@@ -415,9 +426,10 @@ async function session(s, pane) {
     const bar = find(page.document, "[data-testid=topbar]");
     const editor = find(pane(), "[data-testid=composer-form] [role=textbox]");
     if (editor !== null) await page.click(editor);
-    // At the end of the transcript there is nothing left to jump to.
+    // At the end of the transcript there is nothing left to jump to, but a failure further up that this page's user
+    // has not seen yet.
     const back = await toEnd(s, pane);
-    regions.session = [...(bar === null ? [] : lines(bar)), ...lines(pane(), skip)];
+    regions.session = [...(bar === null ? [] : lines(bar)), ...lines(pane(), (el) => skip(el) || isUnseenFailure(el))];
     await back();
     editor?.blur();
     await close();
@@ -466,9 +478,11 @@ async function overview(s, unknown) {
   }
   const tabs = () => findAll(panel(), "[role=tab]");
   const before = tabs().findIndex((el) => el.getAttribute("aria-selected") === "true");
-  for (let i = 0; panel() !== null && i < tabs().length; i++) {
-    const tab = tabs()[i];
-    const name = tabName(tab);
+  // About counts what the lists hold, and the session need not know a count before its list was read.
+  const names = tabs().map(tabName);
+  for (const name of [...names.filter((n) => n !== "about"), ...names.filter((n) => n === "about")]) {
+    const tab = panel() === null ? undefined : tabs().find((el) => tabName(el) === name);
+    if (tab === undefined) continue;
     const region = `overview ${name}`;
     if (!s.wants(region) && !unknown.includes(name)) continue;
     await page.click(tab);
@@ -516,15 +530,20 @@ async function transcript(s, pane) {
     await s.rest();
   }
   const rows = new Map();
-  for (;;) {
+  for (let past = 0, last = false; ; ) {
     const close = await s.unfold(() => list);
     for (const row of findAll(list, "[data-index]")) rows.set(Number(row.getAttribute("data-index")), lines(row));
     await close();
-    const at = port.scrollTop;
-    if (isAtEnd(port)) break;
-    port.scrollTop = at + port.clientHeight / 2;
+    if (last || isAtEnd(port)) break;
+    // Closing what was open can move the page up by more than one step goes down.
+    past = Math.max(past, port.scrollTop) + port.clientHeight / 2;
+    // Nothing new comes in sight before the end of a row that is higher than the screen.
+    const { top, bottom } = port.getBoundingClientRect();
+    const tall = findAll(list, "[data-index]").map((row) => row.getBoundingClientRect()).find((row) => row.top <= top && row.bottom > bottom);
+    if (tall !== undefined) past = Math.max(past, port.scrollTop + tall.bottom - bottom);
+    port.scrollTop = past;
     await page.settled();
-    if (port.scrollTop === at) break;
+    last = isAtEnd(port);
   }
   s.regions.transcript = [...rows].sort((a, b) => a[0] - b[0]).flatMap(([, text]) => text);
   port.scrollTop = atEnd ? port.scrollHeight : from;

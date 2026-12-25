@@ -70,6 +70,7 @@ const simIDs = 1 << 19
 
 type simID struct{ addr, id uint64 }
 
+//go:nosplit
 func simOnHeap(x uint64) bool { return x>>36 == 0xc000000000>>36 }
 
 //go:linkname simHashKey internal/runtime/maps.simHashKey

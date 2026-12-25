@@ -22,10 +22,33 @@ const (
 	unknown = "unknown" // the connection broke before the answer
 )
 
-// call sends the hub one request, the way a program would that somebody wrote
-// against the documented protocol, and hands on how it ended. It does what the
+// demand is one request of a program.
+type demand struct {
+	method string
+	params map[string]any
+}
+
+// reply is how a request ended.
+type reply struct {
+	outcome string
+	result  json.RawMessage
+	why     string // what the hub said when it refused
+}
+
+// call sends the hub one request and hands on how it ended. It does what the
 // clients of the run have no control for.
 func (r *Runner) call(method string, params map[string]any, done func(outcome string, result json.RawMessage)) {
+	r.talk([]demand{{method, params}}, func(_ int, x reply) {
+		if done != nil {
+			done(x.outcome, x.result)
+		}
+	})
+}
+
+// talk sends the hub requests on a connection of their own, the way a program
+// would that somebody wrote against the documented protocol: one right after
+// the other, without waiting for answers. It hands on how each of them ended.
+func (r *Runner) talk(demands []demand, heard func(i int, x reply)) {
 	w := r.W
 	if r.peer == nil || r.peer.Proc.Exited {
 		p, err := w.K.Start(kernel.Spec{Label: "peer", Exe: "client", Argv: []string{"client", "peer"}, Env: w.env()})
@@ -33,7 +56,7 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 			w.fault("harness", fmt.Sprintf("peer: %v", err))
 			return
 		}
-		r.peer = &Client{w: w, ID: "peer", Proc: p}
+		r.peer = &Client{w: w, ID: "peer", Proc: p, failed: map[string]time.Duration{}}
 	}
 	data := func(m map[string]any) string {
 		b, _ := json.Marshal(m)
@@ -43,16 +66,25 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 		data(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "evener-appwire-v7",
 			"clientInfo": map[string]any{"name": "evener-script", "version": "0"}, "capabilities": map[string]any{"experimentalApi": false}}}),
 		data(map[string]any{"method": "initialized", "params": map[string]any{}}),
-		data(map[string]any{"id": 2, "method": method, "params": params}),
+	}
+	for i, d := range demands {
+		frames = append(frames, data(map[string]any{"id": i + 2, "method": d.method, "params": d.params}))
 	}
 	s := &socket{asks: map[string]ask{}}
 	r.calls++
 	simrt.GoOn(r.peer.Proc.Image, func() {
-		outcome, result := unknown, json.RawMessage(nil)
+		replies := make([]*reply, len(demands))
+		otherwise := unknown
+		tell := func(i int, x reply) {
+			replies[i] = &x
+			w.After(0, func() { heard(i, x) })
+		}
 		defer func() {
 			r.calls--
-			if done != nil {
-				w.After(0, func() { done(outcome, result) })
+			for i, x := range replies {
+				if x == nil {
+					tell(i, reply{outcome: otherwise})
+				}
 			}
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -62,7 +94,7 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 			HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
 		})
 		if err != nil {
-			outcome = refused // the request never left
+			otherwise = refused // the requests never left
 			return
 		}
 		defer ws.CloseNow()
@@ -73,7 +105,7 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 				return
 			}
 		}
-		for {
+		for left := len(demands); left > 0; {
 			_, data, err := ws.Read(ctx)
 			if err != nil {
 				return
@@ -82,19 +114,22 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 			var m struct {
 				ID     int
 				Result json.RawMessage
-				Error  *struct{ Message string }
+				Error  json.RawMessage
 			}
-			if json.Unmarshal(data, &m) != nil || m.ID != 2 {
+			if json.Unmarshal(data, &m) != nil || m.ID < 2 {
 				continue
 			}
-			outcome, result = agreed, m.Result
+			left--
+			x := reply{outcome: agreed, result: m.Result}
 			if m.Error != nil {
-				outcome = refused
-				w.K.Trace.Note("peer", "refused", method+": "+m.Error.Message)
+				var e struct{ Message string }
+				_ = json.Unmarshal(m.Error, &e)
+				x = reply{refused, m.Error, e.Message}
+				w.K.Trace.Note("peer", "refused", demands[m.ID-2].method+": "+e.Message)
 			}
-			_ = ws.Close(websocket.StatusNormalClosure, "")
-			return
+			tell(m.ID-2, x)
 		}
+		_ = ws.Close(websocket.StatusNormalClosure, "")
 	})
 }
 

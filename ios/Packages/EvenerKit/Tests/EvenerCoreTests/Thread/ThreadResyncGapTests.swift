@@ -146,7 +146,8 @@ struct ThreadResyncGapTests {
         // The read the resync asked for has not gone out when the notice lands.
         stores.receive(.notification(K.updated([noticedRow], length: 600)))
         _ = try await heldRead(3)
-        #expect(reads.last?.heldSnapshot?.length == 150)
+        // Nothing the early answer lacks may be skipped; asking from further back is safe.
+        #expect(try #require(reads.last?.heldSnapshot?.length) <= 150)
     }
 
     @Test func aReconnectBeforeTheAnswerNamesTheLengthBeforeTheGap() async throws {

@@ -4,7 +4,7 @@
 import { changes, outdated, Survey } from "../lib/survey.mjs";
 import { describe } from "../lib/pictures.mjs";
 import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
-import { isRow, moreQueued, transcript } from "./view.mjs";
+import { isOwn, isRow, moreQueued, transcript, waiting } from "./view.mjs";
 
 // ---- reading ----
 
@@ -22,7 +22,8 @@ const SINCE = new RegExp(`, (?:now|${SPOKEN})$`);
 const AGENT = new RegExp(`(, (?:running|done|failed|stopped) · )${SHORT}(?=,|$)`);
 
 function clocks(el, text) {
-  if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>");
+  // That it was this phone which asked an agent to stop is known to this phone alone.
+  if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>").replace(/(, Stopped) at your request(?=,|$)/, "$1");
   // What counts as unread starts with this phone's first launch.
   if (isRow(el) || idOf(el) === "idle-fold") text = text.replace(/, unread(?: sessions inside)?(?=,|$)/, "");
   return text.replace(AGO, "<ago>").replace(RUNNING, "$1<elapsed>");
@@ -32,6 +33,12 @@ const squeeze = (text) => text.replace(/[\s​]+/g, " ").trim();
 const letters = (text) => text.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
 const says = (text, part) => letters(text).includes(letters(part));
 
+const UNSENT = new Set(["draft", "parked", "recovery"]);
+const isUnsent = (el) => idOf(el).startsWith("ghost:") && UNSENT.has(propsAbove(el, (p) => p.ghost?.origin !== undefined)?.ghost.origin.kind);
+
+const isToast = (el) =>
+  idOf(el).startsWith("toast:") || (el.props.pointerEvents === "box-none" && propsAbove(el, (p) => p.toast?.text !== undefined && typeof p.dismiss === "function") !== null);
+
 const DRAWN = new Set(["Text", "Markdown", "Image", "TextInput", "Switch", "ActivityIndicator", "Header", "WebView", "CameraView"]);
 
 // One line per text, field, picture and control below `root`, in the order they are drawn.
@@ -39,7 +46,8 @@ export function lines(root, skip = () => false) {
   const out = [];
   const visit = (el, said, place) => {
     // Notices go away by themselves.
-    if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || kept(el) || skip(el)) return;
+    if (el.tag === "TEXT" || el.isHidden || isToast(el) || skip(el)) return;
+    if (idOf(el).startsWith("ghost:") && isOwn(propsAbove(el, (p) => p.ghost !== undefined).ghost)) return;
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
@@ -59,18 +67,15 @@ export function lines(root, skip = () => false) {
   visit(root, "", null);
   return out;
 }
-// What this phone holds back or could not deliver, which nobody else knows of. A row whose outcome is not known stays in
-// the comparison, because it has to end.
-function kept(el) {
-  const [, state] = /^ghost:(held|parked|refused)$/.exec(idOf(el)) ?? [];
-  return state !== undefined && (state !== "held" || propsAbove(el, (p) => p.ghost?.origin !== undefined)?.ghost.origin.kind !== "queue");
-}
-
 // A draft is this phone's: its pictures and their marks in the composer, and the tag on its session's row.
 const DRAFT = { composer: /^(?:(?:Remove image|Image) \d+: |\[image \d+\]$)/, row: /^Draft$/ };
 
+// Nothing of the note waits to be saved; whether this phone has just saved it is known to it alone.
+const AT_REST = /^note-status:(?:saved|wakesAgent|tellsAgent)$/;
+
 function lineOf(el, text, place) {
   const { props, type } = el;
+  if (AT_REST.test(idOf(el))) return "note-status";
   // Whether there is something to send depends on the draft.
   const state = stateOf(props).filter((word) => word !== "disabled" || place !== "composer");
   const parts = [];
@@ -236,12 +241,14 @@ export async function visit(phone, name, more = 0) {
     s.close();
   }
 }
-// Puts away a page that a visit left open, and goes back to the session that was open then.
+// Puts away a page that a visit left open, and goes back to the session that was open then. An action that another one
+// interrupted can have left a page open too.
 export async function endVisit(phone, open) {
   const { visited } = phone.realm;
-  if (visited === undefined || visited === null || !isShown(phone, visited.name)) return;
+  const ref = visited !== undefined && visited !== null && isShown(phone, visited.name) ? visited.ref : null;
+  if (ref === null && pageShown(phone) === null) return;
   phone.realm.visited = null;
-  if ((await putAway(phone)) && phone.route.name === "Sessions" && visited.ref !== null) await open(visited.ref);
+  if ((await putAway(phone)) && phone.route.name === "Sessions" && ref !== null) await open(ref);
 }
 
 // ---- the survey ----
@@ -293,14 +300,9 @@ export async function survey(phone, of, open) {
 }
 
 // The screen in front, without the messages and the composer, whose controls come and go with its focus.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isJump(el, screen));
-// What came below while the reader stands above the end of the conversation counts for this phone alone.
-function isJump(el, screen) {
-  if (el.type !== "Pressable" || !/^\d+ new below\b/.test(labelOf(el))) return false;
-  const { scroller } = transcript(screen)?.props ?? {};
-  return scroller !== undefined && scroller.offset < scroller.end;
-}
-
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isPill(el));
+// The count of what came while this phone showed an older place.
+const isPill = (el) => el.type === "Pressable" && propsAbove(el, (p) => Object.keys(p).sort().join() === "count,onPress") !== null;
 async function list(s) {
   const { phone } = s;
   if (s.wants("sessions")) await s.read("sessions", () => (phone.route?.name === "Sessions" ? phone.screen : null));
@@ -309,14 +311,18 @@ async function list(s) {
 async function session(s) {
   const { phone, regions } = s;
   const at = () => (phone.route?.name === "Conversation" ? phone.screen : null);
-  const isBeside = (el) => el === transcript(at()) || isJump(el, at());
   if (s.wants("session")) {
     // The composer shows its controls once it is touched.
     const field = find(at(), testId("composer-message"))?.props.input;
     const focused = field !== undefined && phone.device.focused === field;
     field?.focus();
     await phone.settled();
-    await s.read("session", at, isBeside);
+    // What Send does depends on the messages that only this phone still holds.
+    const holds = waiting(at()).some(({ ghost }) => isOwn(ghost));
+    const isSend = (el) => el.type === "Pressable" && propsAbove(el, (p) => p.sendLabel !== undefined)?.sendLabel === labelOf(el);
+    await s.read("session", at, (el) => el === transcript(at()) || isPill(el) || isSend(el));
+    const sends = find(at(), isSend);
+    regions["session send"] = holds || sends === null ? null : [labelOf(sends)];
     if (!focused) field?.blur();
     await phone.settled();
   }
@@ -370,14 +376,17 @@ async function messages(s, at) {
     phone.device.event(() => scroller.drag(0));
     await s.rest();
   }
-  regions.transcript = lines(list());
+  // The list draws the first waiting messages and only counts the others, which have a page of their own.
   const more = moreQueued(at());
+  const isMore = (el) => el === moreQueued(at());
+  regions.transcript = lines(list(), isMore);
   if (more !== null) await s.page("transcript waiting", more);
+  if (waiting(at()).some(({ ghost }) => isOwn(ghost))) regions["transcript waiting"] = null;
   const items = await menu(s, at);
   if (items?.level !== null && items !== null) {
     await phone.press(await choose(phone, at, (name) => name === "Full"));
     await s.rest();
-    await s.read("transcript full", list);
+    await s.read("transcript full", list, isMore);
     await phone.press(await choose(phone, at, (name) => name === items.level));
   }
   phone.device.event(() => (atEnd ? scroller.scrollToEnd() : scroller.moveTo(from)));

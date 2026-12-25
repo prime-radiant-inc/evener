@@ -1,0 +1,88 @@
+{
+ "seed": 2100008,
+ "yield": 1,
+ "lag": 50,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "web-2",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 203,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [job 3673] [wait 1533]"
+  },
+  {
+   "at": 1671,
+   "do": "open",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 1685,
+   "do": "remove",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 1856,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 2995,
+   "do": "edit",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m3 [run 284] [delegate 1 707] [wait 1315]"
+  },
+  {
+   "at": 3004,
+   "do": "term",
+   "on": "hub",
+   "for": 47488
+  },
+  {
+   "at": 50074,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m9 [run 702] [say 3 206]",
+   "mode": "queue"
+  },
+  {
+   "at": 50088,
+   "do": "answer",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 62745,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m10 [say 3 220]",
+   "mode": "steer"
+  },
+  {
+   "at": 63517,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "manage"
+ ],
+ "wake": true
+}

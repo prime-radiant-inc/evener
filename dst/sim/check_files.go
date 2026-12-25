@@ -81,28 +81,10 @@ func (l *ledger) dropped(left []string) {
 // to the page cache (transcript.Writer.SyncInterval).
 const unsynced = time.Second
 
-// tookBack notes a power cut: the disk of the machine took back records that
-// nobody had synced. A daemon that died before syncs nothing any more, so for
-// its conversation the time counts from its death.
-func (r *Runner) tookBack(m *kernel.Machine) {
-	l := &r.files
+// startOver reads the files of a machine again after a power cut: it took back
+// records that nobody had synced, among them the newest that clients knew.
+func (l *ledger) startOver(m *kernel.Machine) {
 	maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return l.w.Now()-s.At < unsynced })
-	for _, c := range r.chats() {
-		if c.ID == "" || !strings.HasPrefix(c.File, m.Root+"/") {
-			continue
-		}
-		var died time.Duration
-		for _, d := range r.Ends {
-			if d.Session == c.ID && d.Why == "died" {
-				died = time.Duration(d.At) * time.Microsecond
-			}
-		}
-		if died == 0 {
-			continue
-		}
-		r.Ends = append(r.Ends, End{c.ID, died.Microseconds(), "unsynced"})
-		maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return s.In == c.ID && (died-s.At).Abs() < unsynced })
-	}
 	for path, b := range l.books {
 		if strings.HasPrefix(path, m.Root) {
 			b.size, b.lines = 0, nil
@@ -148,8 +130,9 @@ type numbered struct {
 }
 
 // check compares the files with what they once held and with what clients were
-// told is in them, and reads every record.
-func (l *ledger) check() {
+// told is in them, and reads every record. A power cut can take what clients
+// were told of the turn that was going on.
+func (l *ledger) check(r *Runner) {
 	have := map[string]bool{}
 	for _, path := range slices.Sorted(maps.Keys(l.books)) {
 		b, name := l.books[path], l.w.K.Short(path)
@@ -170,7 +153,7 @@ func (l *ledger) check() {
 	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
 		s := l.w.Recorded[m]
-		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted {
+		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.cutInTurn(r.roundOf(s.In, m)) {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}
 	}

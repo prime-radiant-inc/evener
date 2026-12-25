@@ -1,0 +1,37 @@
+{
+ "name": "helper-start-refused-by-the-disk",
+ "guards": "^(stuck|lost|repeated|disagree|harness)",
+ "seed": 1140018,
+ "lag": 800,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 174,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [crew 1001 4 0 2178]"
+  },
+  {
+   "at": 3448,
+   "do": "badfile",
+   "text": ".boot-generation",
+   "mode": "sync",
+   "for": 3793
+  }
+ ],
+ "uses": [
+  "disk",
+  "tree"
+ ]
+}

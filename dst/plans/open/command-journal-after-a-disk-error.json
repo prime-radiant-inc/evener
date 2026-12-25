@@ -1,0 +1,8 @@
+{"guards": "^(stuck|refused)", "seed": 619, "clients": [{"id": "ios-1", "kind": "ios"}], "uses": ["overlook"], "steps": [
+  {"at": 263, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say 2 122]"},
+  {"at": 978, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [say 2 1]", "mode": "queue"},
+  {"at": 1094, "do": "send", "on": "ios-1", "chat": 1, "text": "m3 [jobs 1 1235] [say]"},
+  {"at": 1094, "do": "badfile", "text": "jobs.jsonl", "mode": "sync", "n": 1194, "for": 2410},
+  {"at": 30000, "do": "send", "on": "ios-1", "chat": 1, "text": "m9 [job 500] [say]"},
+  {"at": 40000, "do": "send", "on": "ios-1", "chat": 1, "text": "m10 [delegate 1 100] [say]"}
+]}

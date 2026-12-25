@@ -1,0 +1,60 @@
+{
+	"seed": 2007083,
+	"slow": 294,
+	"think": 3000,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "expo-2",
+			"kind": "expo"
+		}
+	],
+	"steps": [
+		{
+			"at": 13806,
+			"do": "start",
+			"on": "expo-2",
+			"chat": 3,
+			"text": "m18 [tasks 2] [wait 1610]"
+		},
+		{
+			"at": 17195,
+			"do": "send",
+			"on": "expo-2",
+			"chat": 3,
+			"text": "m23 [say]",
+			"mode": "queue"
+		},
+		{
+			"at": 17219,
+			"do": "stop",
+			"on": "expo-2",
+			"chat": 3,
+			"when": {
+				"on": "daemon",
+				"op": 11,
+				"file": "mutations/",
+				"for": 476,
+				"limit": 5000
+			}
+		},
+		{
+			"at": 17221,
+			"do": "send",
+			"on": "expo-2",
+			"chat": 3,
+			"text": "m24 [say 6 106]",
+			"mode": "steer"
+		}
+	],
+	"uses": [
+		"spoil",
+		"tasks",
+		"turns",
+		"watch"
+	],
+	"wake": true
+}

@@ -5,6 +5,7 @@ package sim
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,7 +19,31 @@ var perChat = []string{"session", "transcript", "overview"}
 // survey opens everything there is to open in every web and Expo client that
 // shows the conversation, and compares what a person would read there with an
 // unused client. The iPhone host has no pages to open.
+//
+// A daemon that ends meanwhile, as one without work does after a while, shows
+// its end only to the clients that look later, so all of them look again.
 func (r *Runner) survey(chat *Chat, whole bool) {
+	alive := r.alive()
+	screens := r.surveyOnce(chat, whole)
+	if r.alive() != alive && !r.W.stopped() {
+		r.W.Run(5*time.Second, nil)
+		screens = r.surveyOnce(chat, whole)
+	}
+	r.compareSurveys(chat, screens)
+}
+
+// alive counts the sessions with a running daemon.
+func (r *Runner) alive() int {
+	n := 0
+	for _, c := range r.chats() {
+		if c.Daemon != nil && !c.Daemon.Exited {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *Runner) surveyOnce(chat *Chat, whole bool) map[string]map[string][]string {
 	w := r.W
 	ended := map[*Client]bool{}
 	var asked []*Client
@@ -47,6 +72,9 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		}
 		w.Run(time.Second, nil)
 	}
+	if w.stopped() {
+		return nil
+	}
 	screens := map[string]map[string][]string{}
 	for _, c := range asked {
 		if !ended[c] {
@@ -56,46 +84,102 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		var s map[string][]string
 		_ = json.Unmarshal(c.do(map[string]any{"op": "screen"}), &s)
 		screens[c.ID] = s
+		if b, err := json.MarshalIndent(s, "", " "); err == nil && w.Keep {
+			_ = os.WriteFile(w.path(fmt.Sprintf("log/%s.screen%d.json", c.ID, chat.Slot)), b, 0o600)
+		}
 	}
-	for _, c := range asked {
+	return screens
+}
+
+func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]string) {
+	w := r.W
+	for _, c := range w.Clients {
 		fresh, own := screens[freshOf(c)], screens[c.ID]
-		if c.ID == freshOf(c) || fresh == nil || own == nil {
+		if c.ID == freshOf(c) || fresh == nil || own == nil || !r.versions.alike(w.Clients, c.ID, freshOf(c)) {
 			continue
 		}
 		for _, region := range regionsOf(fresh, own) {
-			a, b := readable(fresh[region]), readable(own[region])
-			if d := diff(a, b); d != "" {
+			if standsOpen(region) || private(fresh, region) || private(own, region) {
+				continue
+			}
+			old := r.versions.lacked("meters")
+			if old && slices.Contains(meters, region) {
+				continue
+			}
+			theirs, mine := shared(fresh[region], r.client(freshOf(c)), old), shared(own[region], c, old)
+			if slices.Contains(r.versions.hub(), "seen") { // every device knows only what it showed itself
+				theirs, mine = seen(theirs), seen(mine)
+			}
+			if region == "overview jobs" && slices.ContainsFunc(mine, func(l string) bool { return strings.Contains(l, "(Jobs counts unknown)") }) && !slices.Equal(theirs, mine) {
+				w.known("an open Android phone does not learn the number of jobs again after another helper has started", fmt.Sprintf("%s, chat %d", c.ID, chat.Slot))
+				counts := func(l string) bool { return jobCount.MatchString(l) }
+				theirs, mine = slices.DeleteFunc(slices.Clone(theirs), counts), slices.DeleteFunc(slices.Clone(mine), counts)
+			}
+			if d := diff(theirs, mine); d != "" {
+				for _, x := range []*Client{r.client(freshOf(c)), c} {
+					w.K.Trace.Note(x.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(screens[x.ID][region], " / ")))
+				}
+				if region == "corrected" {
+					d = fmt.Sprintf("%.500s", strings.Join(own[region], "; "))
+				}
 				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
 			}
 		}
 	}
 }
 
-// contextUse is a reading that an open client takes only when it reads the
-// whole session, so it lags behind.
+// private reports whether a client says itself that a region depends on what
+// only this device has.
+func private(screen map[string][]string, region string) bool {
+	lines, named := screen[region]
+	return named && lines == nil
+}
+
+// contextUse is how much of the model's window was used last. An open client
+// learns it with the status of the session (docs/product/session-activity.md),
+// but a status without meters, from an older version, leaves it as it was.
 var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens used, )\d+( percent)|\d+%( [\d.]+K?)( / [\d.]+K)`)
 
-// ownRow begins the messages that a browser holds back or could not deliver.
-// Nobody else knows of them, and they stand below everything that was said.
-var ownRow = regexp.MustCompile(`^li\[kind=(blocked|canceled|control-failure|orphaned|recovery|refused|refused-stop)\]`)
+// meters are the pages that show those figures together with tokens and times.
+var meters = []string{"overview about", "overview session info"}
 
-// ownNotice is what a phone says of the last thing that its person tried in
-// vain. That the outcome is not known is no such notice: it has to end.
-var ownNotice = regexp.MustCompile(`^action-error:(not-sent|refused) `)
-
-func readable(lines []string) []string {
+// seen takes the marks of unread sessions out of a list.
+func seen(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		if ownRow.MatchString(l) {
-			break
+		if !strings.HasPrefix(l, "rail-row-unread-label") {
+			out = append(out, strings.ReplaceAll(l, "[unread]", ""))
 		}
-		if ownNotice.MatchString(l) {
-			continue
-		}
-		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}"))
 	}
 	return out
 }
+
+// shared is what a client's screen shows that others can know of. The old ones
+// among them do not say how much of the model's window is used.
+func shared(lines []string, c *Client, old bool) []string {
+	lines = slices.Clone(lines)
+	for i, l := range lines {
+		if old {
+			lines[i] = contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}")
+		}
+	}
+	if failure := c.failedTurn(); failure != "" {
+		lines = slices.DeleteFunc(lines, func(l string) bool { return l == "div "+failure })
+	}
+	return lines
+}
+
+// failedTurn is the warning that a web page shows about the conversation in
+// front because its last turn failed.
+func (c *Client) failedTurn() string {
+	if v := c.Look(); c.Host.Kind == "web" && v != nil && v.Open != nil && v.Open.Status == "systemError" {
+		return v.Open.Error
+	}
+	return ""
+}
+
+// jobCount matches the lines of a phone's Jobs page that say how many there are.
+var jobCount = regexp.MustCompile(`^\S+ (Jobs · (\d+|…)|\(Jobs counts unknown\) .*|\((All|Running|Done), (\d+|…)\)|\(\d+ running, \d+ done\))$`)
 
 func regionsOf(screens ...map[string][]string) []string {
 	var out []string

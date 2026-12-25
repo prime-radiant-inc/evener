@@ -4,7 +4,7 @@ import * as events from "../lib/events.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
 import { button, editorText, enabled, find, findAll, labelOf, Page, propsAbove } from "./page.mjs";
-import { composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
+import { closed, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
 import * as sessions from "./sessions.mjs";
 import { addressed, hideOverview, hideSessions, pagesShown, survey, visit } from "./screen.mjs";
 
@@ -12,13 +12,23 @@ export async function act(realm, action) {
   const page = new Page(realm);
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
+  await closed(page);
+  // Any other dialog that an earlier action left open covers the page too: a person closes it before doing anything
+  // else. On a narrow page the overview and the list of sessions are dialogs, and pages a person leaves open.
+  const { document: doc } = page;
+  const isPage = (el) => el.closest(PAGE) !== null || find(el, PAGE) !== null;
+  const dialog = () => find(doc, "[role=dialog], [role=alertdialog]", (el) => !isPage(el));
+  if (action.do !== "press" && dialog() !== null) {
+    await page.key(dialog(), "Escape");
+    if (!(await realm.until(() => dialog() === null, PATIENCE))) return refused("a dialog is open");
+  }
   if (IN_SESSION.has(action.do)) await uncover(page);
   return run(page, action);
 }
 
+const PAGE = "[data-testid=activity-sidebar], [data-testid=rail]";
 const ACTIONS = {
   start,
-  form: async (page) => ended(await toForm(page)),
   open,
   leave,
   send,
@@ -94,18 +104,24 @@ async function leave(page) {
 // ---- the open session ----
 
 // Writes the shared note in place of what it says, and leaves the field.
-async function notes(page, { text }) {
+// With `again` it is the text that could not be saved, and only then.
+async function notes(page, { text, again = false }) {
   const reason = await visit(page, "session notes");
   if (reason !== null) return refused(reason);
+  if (again && find(page.document, "[data-testid=shared-notes-error]") === null) return refused("no note failed to be saved");
   const field = find(page.document, "[data-testid=shared-notes-editor] textarea");
   if (field === null) return refused("the note cannot be written");
-  await page.type(field, text);
+  if (again) {
+    field.focus();
+    await page.settled();
+  } else await page.type(field, text);
   field.blur();
   await page.settled();
   return taken;
 }
 
-async function stop(page) {
+async function stop(page, { session }) {
+  if (session !== undefined && session !== routeRef(page)) return sessions.stopListed(page, { session });
   const pane = openPane(page);
   const shown = () => (pane === null ? null : find(pane, "[data-testid=composer-stop]"));
   if (shown() !== null) {
@@ -130,10 +146,14 @@ async function loadOlder(page) {
   }
   const port = findAll(list, "div").find((el) => el._isPort()) ?? null;
   if (port === null) return refused("no transcript");
-  port.dispatchEvent(new events.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -2000 }));
-  port.scrollTop = Math.max(0, port.scrollTop - port.clientHeight * 3);
-  await page.settled();
-  return port.scrollTop === 0 ? taken : { taken: true, more: true };
+  // One long answer can be many screens high, and only the top asks for more.
+  for (let i = 0; i < 100; i++) {
+    port.dispatchEvent(new events.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -2000 }));
+    port.scrollTop = Math.max(0, port.scrollTop - port.clientHeight * 3);
+    await page.settled();
+    if (port.scrollTop === 0) return taken;
+  }
+  return { taken: true, more: true };
 }
 
 // ---- questions ----
@@ -202,21 +222,16 @@ async function press(page, { testid, label }) {
 
 // ---- starting a session ----
 
-const cardOf = (doc) => find(doc, "[data-testid=spawn-prompt-card]");
-
-// Opens the new-session form, and answers why it cannot.
-async function toForm(page) {
-  const { document: doc, realm } = page;
-  if (cardOf(doc) !== null) return null;
-  if (!(await page.click(button(doc, /^new session$/i)))) return "no New session control";
-  return (await realm.until(() => cardOf(doc) !== null, PATIENCE)) ? null : "the new-session form did not appear";
-}
-
+// How long a person waits for a form that says it is still working out its defaults, over a slow line.
+const SETTLING = 30_000;
 // Without a text it presses Start for what the form already holds.
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
-  const closed = await toForm(page);
-  if (closed !== null) return refused(closed);
+  const card = () => find(doc, "[data-testid=spawn-prompt-card]");
+  if (card() === null) {
+    if (!(await page.click(button(doc, /^new session$/i)))) return refused("no New session control");
+    if (!(await realm.until(() => card() !== null, PATIENCE))) return refused("the new-session form did not appear");
+  }
   if (host !== undefined) {
     const reason = await chooseHost(page, host);
     if (reason !== null) return refused(reason);
@@ -230,7 +245,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
   }
   // The form settles what the directory implies (access, default model) before a person reads and submits it.
   const resolving = () => find(doc, "[data-testid=spawn-effective-access]")?.getAttribute("data-state") === "pending";
-  await realm.until(() => !resolving(), PATIENCE);
+  await realm.until(() => !resolving(), SETTLING);
   if (model !== undefined || find(doc, "[data-testid=spawn-model-slot]")?.getAttribute("data-state") === "required") {
     const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
@@ -240,7 +255,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
     if (input === null) return refused("no attachment control");
     await page.files(input, images);
   }
-  if (text !== undefined && !(await page.type(find(cardOf(doc), "[role=textbox]"), text))) return refused("the prompt is read-only");
+  if (text !== undefined && !(await page.type(find(card(), "[role=textbox]"), text))) return refused("the prompt is read-only");
   const submit = () => find(doc, "[data-testid=spawn-submit]");
   await realm.until(() => submit() === null || enabled(submit()), PATIENCE);
   if (submit() === null || !enabled(submit())) return refused(find(doc, "[data-testid=spawn-start-reason]")?.textContent ?? "Start is disabled");
@@ -256,7 +271,10 @@ async function chooseHost(page, host) {
   await page.click(summary);
   const list = () => find(doc, "[aria-label='Host options']");
   if (!(await realm.until(() => list() !== null, PATIENCE))) return "the hosts did not appear";
-  const { options, value } = propsAbove(list(), (p) => p.options !== undefined && p.onConnect !== undefined);
+  const offer = () => propsAbove(list(), (p) => p.options !== undefined && p.onConnect !== undefined);
+  await realm.until(() => list() === null || offer().options.some((option) => option.id === host && option.online), PATIENCE);
+  if (list() === null) return "the hosts went away";
+  const { options, value } = offer();
   const at = options.findIndex((option) => option.id === host);
   if (at < 0 || !options[at].online || value === host) {
     await page.click(summary);
