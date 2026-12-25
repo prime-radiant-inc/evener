@@ -146,7 +146,9 @@ rebuilt. A live session's read waits for the rebuild and answers; a hub's read
 of a saved session answers `transcriptIndexRebuilding` while its background
 repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
-fragment read instead of an outline view. A hub forwarding an outline request
+fragment read instead of an outline view. The iPhone's reread after a resync
+then replaces the older pages it holds, because that window names no changes to
+them; scrolling back reads them again. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a

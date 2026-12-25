@@ -103,6 +103,8 @@ public final class ThreadStore {
     @ObservationIgnored private var checkpointLoad: Task<ConversationCheckpoint?, Never>?
     @ObservationIgnored private var reconnectCheckpoint: ConversationCheckpoint?
     @ObservationIgnored private var supportsOutline = true
+    /// A resync said that frames went missing, and no read has made up for them.
+    @ObservationIgnored private var missedFrames = false
     @ObservationIgnored private var bodyFetch: Task<Void, any Error>?
     private var usesOutline: Bool { supportsOutline && wire.offersHistoryOutlines }
     /// A body fetch completes an outline read at its original position in the frame stream.
@@ -224,6 +226,7 @@ public final class ThreadStore {
         if case .warning(let params) = notification, !after.showsActiveTurn {
             recordUnplacedWarning(params, afterItem: before.lastShownItem)
         }
+        if case .resync = notification { missedFrames = true }
         if owesReread(notification, before: before, after: after) { requestRead() }
     }
 
@@ -349,6 +352,8 @@ public final class ThreadStore {
         let disk = await checkpointLoad?.value
         guard !closed else { return }
         let checkpoint = conversationCheckpoint ?? reconnectCheckpoint ?? (state == nil ? disk : nil)
+        let followsMissedFrames = missedFrames
+        missedFrames = false
         var generation = issueRead()
         var params = ThreadReadParams(
             includeTurns: true,
@@ -387,8 +392,20 @@ public final class ThreadStore {
                     supportsOutline = false
                 }
             }
-            _ = try await lease.read(params) { [weak self] response in self?.readLanded(read, response) }
+            _ = try await lease.read(params) { [weak self] response in
+                guard let self else { return }
+                var response = response
+                // A full window says nothing of the older pages held, and a missed frame
+                // may have changed them. It replaces them; scrolling back reads them again.
+                if followsMissedFrames {
+                    let speaksForAll = !response.isHistoryFallback
+                        && UInt(max(0, response.snapshot?.length ?? 0)) >= state?.model.history?.length ?? 0
+                    if speaksForAll { response.replacedHeldHistory = true } else { missedFrames = true }
+                }
+                readLanded(read, response)
+            }
         } catch {
+            if followsMissedFrames { missedFrames = true }
             if !closed { readFailed(error, generation: generation) }
             readSettled(read, .failure(error))
         }

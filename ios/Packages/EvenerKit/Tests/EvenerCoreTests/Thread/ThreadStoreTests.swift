@@ -308,6 +308,39 @@ struct ThreadStoreTests {
         handle.release()
     }
 
+    /// Without outlines a reread brings the latest window alone, which cannot
+    /// say what the missed frames changed on an older page.
+    @Test func aResyncWithoutOutlinesReadsHeldOlderPagesAgain() async throws {
+        let window = K.turn("t1", 1, [K.item("t1", 9)], status: "inProgress")
+        var older = K.item("t1", 2) { $0.status = "inProgress" }
+        let key = older.transcriptKey
+        wire.respond(to: turnsList) { _ in K.page([K.turn("t1", 1, [older], status: "inProgress")]) }
+        wire.responders[historyRead.name] = { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return .hold }
+            if request.itemsView == "outline" { return .failure(wireError(.outlineUnsupported)) }
+            let answer = K.read([window], requestGeneration: request.requestGeneration, olderCursor: "earlier")
+            return (try? JSONValue(encoding: answer)).map(FakeThreadWire.Answer.value) ?? .hold
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let leave = handle.store.olderPages.activate("reader")
+        defer { leave() }
+        func shown() -> String? {
+            handle.store.model?.history?.turns.flatMap(\.items).first { $0.transcriptKey == key }?.status
+        }
+        try await handle.store.olderPages.request().value
+        try #require(shown() == "inProgress")
+
+        older.status = "completed"
+        older.version = 90
+        let before = reads.count
+        stores.receive(.notification(K.resync()))
+        await eventually { self.reads.count > before && !handle.store.isReading }
+        #expect(shown() == nil)
+        try await handle.store.olderPages.request().value
+        #expect(shown() == "completed")
+    }
+
     @Test func anOlderPageIsMergedBeforeTheFrameThatFollowsIt() async throws {
         serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
         let handle = await opened()
