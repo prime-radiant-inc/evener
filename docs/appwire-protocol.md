@@ -142,6 +142,12 @@ non-mutations included — is refused in band with the same
 `retryDisposition "none"`: the hard-cap refusal does not promise that an
 identical retry is safe. Let the connection drain and retry deliberately.
 
+A hub answers a mutation for a session on a host it has no channel to with
+`sessionUnavailable`, the request's `clientMutationId`,
+`mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. The request
+never left the hub, so an identical retry is safe. A mutation whose response
+was lost after the hub sent it is `mutationOutcomeUnknown` instead.
+
 ## Explicit skill and command input
 
 Input-bearing requests accept canonical selections alongside text and images:

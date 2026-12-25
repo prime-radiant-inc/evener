@@ -300,6 +300,26 @@ build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
 Open the same hub to inspect the messages and attachments, then return to the
 current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
 
+## While the session's machine is away
+
+A hub that has no channel to the session's machine refuses a message by name:
+not accepted, to be retried automatically. It answers the same when the channel
+goes while it is still preparing the request. Nothing went to the machine, so
+the client keeps no evidence of a delivery. The message stays an ordinary
+unsent one with its Edit and Remove, and the client offers it again, in order
+with the messages behind it, until the machine answers. If the session has
+stopped by then, the message resumes it like any other.
+
+A message is delivery-uncertain only once its request was on the way to that
+machine and no answer came back.
+
+The Android client also reads a session that no screen holds again while a
+message for it waits, after 1 second and then doubling to every 30 seconds. The
+message therefore goes out when the machine returns, not when someone opens the
+session. These timed looks take only the sessions it could not read, so one
+machine that is away never makes the client resume another session, whose resume
+was refused, again and again.
+
 ## Android development client
 
 The following SQLite and native screen contracts apply to the deferred Android
@@ -311,7 +331,16 @@ current work; Remove deletes only the selected durable identity. Local Edit
 waits for a loaded, saved, non-submitting draft and completed image encoding.
 Remove does not require an empty or ready composer. Queue-sheet Edit closes the
 sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery.
+count include local queue entries, not delivery-uncertain recovery. A message
+behind a delivery-uncertain one says that it waits for the person to check or
+discard that one, not that it is sending.
+
+When a read finds that the session is gone, because it was deleted or the hub
+knows neither a daemon nor saved history for it, no later read can send or
+settle what the phone still has for it. Every such message then waits with the
+refused ones, whether it was unsent, sent without an answer, or accepted and not
+yet recorded. The row says that the session is gone and offers Discard, and Edit
+for a message without attachments. A message a Stop held stays as it is.
 
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact

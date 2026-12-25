@@ -81,6 +81,7 @@ A request timeout only stops waiting. The server may still do the work. The Type
 | Outcome | What to do |
 | --- | --- |
 | `connectionBackpressure` with `mutationOutcome: "notAccepted"` and `retryDisposition: "automatic"` | Nothing started. Retry the same intent, paced. |
+| `sessionUnavailable` with `mutationOutcome: "notAccepted"` and `retryDisposition: "automatic"` | The hub has no channel to the session's host, and nothing was sent. Retry the same intent, paced. |
 | `transcriptIndexRebuilding` or `transcriptIndexLocked` marked retryable | Retry with backoff. |
 | Connection lost after sending a mutation | Acceptance is unknown. Check the receipt and state before acting; don't repeat with a new mutation ID. |
 | Changed instance, deleted target, bad parameters, unsupported method or protocol mismatch | Fix the input or ask your user. Retrying won't help. |
