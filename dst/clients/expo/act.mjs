@@ -193,9 +193,14 @@ async function pressGhost(phone, bubble, labels, then) {
 }
 
 // Any other visible control, by test id or accessible name, a dialog's buttons first.
-async function press(phone, { testid, label }) {
+// With `beside` it is the control next to the alert that says so.
+async function press(phone, { testid, label, beside }) {
   if (phone.device.dialogs.length > 0) return (await phone.choose(label)) ? taken : refused("the dialog has no such button");
-  const root = modals(phone.container).at(-1) ?? phone.screen;
+  let root = modals(phone.container).at(-1) ?? phone.screen;
+  if (root !== null && beside !== undefined) {
+    const says = (el) => el.props?.accessibilityRole === "alert" && labelOf(el).includes(beside);
+    root = find(root, (el) => (el.children ?? []).some(says));
+  }
   const el = root === null ? null : testid === undefined ? button(root, label) : find(root, testId(testid));
   if (el === null) return refused("no such control");
   if (!enabled(el)) return refused("the control is disabled");
