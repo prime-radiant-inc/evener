@@ -60,7 +60,7 @@ func TestChangedSinceReturnsCreatedAndUpdatedRecords(t *testing.T) {
 
 		var wantTurns []appwire.Turn
 		for i, now := range afterAllTurns {
-			if i >= len(beforeAllTurns) || !reflect.DeepEqual(turnScalars(beforeAllTurns[i]), turnScalars(now)) {
+			if i >= len(beforeAllTurns) || len(beforeAllTurns[i].Items) != len(now.Items) || !reflect.DeepEqual(turnScalars(beforeAllTurns[i]), turnScalars(now)) {
 				wantTurns = append(wantTurns, turnScalars(now))
 			}
 		}

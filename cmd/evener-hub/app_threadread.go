@@ -2698,9 +2698,9 @@ func pastTranscriptPath(entry hubcore.PastEntry) string {
 func computePastEntryTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry) ([]appwire.Turn, error) {
 	transcriptPath := pastTranscriptPath(entry)
 	reg := apptranscript.NewToolCallRegistry()
-	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, apptranscript.SettlingUnpaired(reg, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
 		return appItemsFromReplayTurn(turnID, entryIndex, turn, reg)
-	})
+	}))
 	if err != nil {
 		return nil, err
 	}
