@@ -839,6 +839,12 @@ type Session struct {
 	// executionStarted is called with each execution's TurnID before its
 	// first entry is recorded; guarded by mu. See SetExecutionStartedFunc.
 	executionStarted func(turnID string)
+	// compactionRunning learns when a requested compaction starts and ends;
+	// guarded by mu. See SetCompactionRunningFunc.
+	compactionRunning func(running bool)
+	// requestedCompaction is the compaction a client asked for, until it is
+	// over; guarded by mu.
+	requestedCompaction *requestedCompaction
 	// transcriptRecorded is the recorded-entry hook installed on every writer
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)

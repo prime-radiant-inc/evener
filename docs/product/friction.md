@@ -796,7 +796,7 @@ reconciles uncertain results before repeating interrupted work.
 the user to reply or clear it first. The user cannot reduce older context while
 preserving an unanswered question.
 
-**Evidence.** [Compact](../../agent/session_compaction.go#L30) checks pending asks
+**Evidence.** [Compact](../../agent/session_compaction.go#L50) checks pending asks
 before compaction, and the [explicit command
 callback](../../cmd/evener/serve_wiring.go#L59) uses that entry point. Automatic
 [context management](../../agent/internal/contextmgr/context_strategy.go#L68)
