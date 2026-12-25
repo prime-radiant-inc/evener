@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +17,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-// TestValidateActivityRootRef_BadRef covers the decodeRef error path (line
-// 200-202).
+// TestValidateActivityRootRef_BadRef covers the decodeRef error path.
 func TestValidateActivityRootRef_BadRef(t *testing.T) {
 	t.Parallel()
 	err := validateActivityRootRef(":::", "sess")
@@ -26,8 +26,7 @@ func TestValidateActivityRootRef_BadRef(t *testing.T) {
 	}
 }
 
-// TestValidateActivityRootRef_ProjectBoundary covers the projectID != "" path
-// (line 204-205).
+// TestValidateActivityRootRef_ProjectBoundary covers the projectID != "" path.
 func TestValidateActivityRootRef_ProjectBoundary(t *testing.T) {
 	t.Parallel()
 	ref := encodeRef("projX", "sess")
@@ -38,7 +37,7 @@ func TestValidateActivityRootRef_ProjectBoundary(t *testing.T) {
 }
 
 // TestValidateActivityRootRef_SessionMismatch covers the sessionID mismatch
-// path (line 207-208).
+// path.
 func TestValidateActivityRootRef_SessionMismatch(t *testing.T) {
 	t.Parallel()
 	ref := encodeRef("", "other")
@@ -48,7 +47,7 @@ func TestValidateActivityRootRef_SessionMismatch(t *testing.T) {
 	}
 }
 
-// TestValidateActivityRootRef_OK covers the happy path (line 210).
+// TestValidateActivityRootRef_OK covers the happy path.
 func TestValidateActivityRootRef_OK(t *testing.T) {
 	t.Parallel()
 	ref := encodeRef("", "sess")
@@ -57,8 +56,7 @@ func TestValidateActivityRootRef_OK(t *testing.T) {
 	}
 }
 
-// TestValidateActivityRootRef_Empty covers the empty-ref early return (line
-// 197-198).
+// TestValidateActivityRootRef_Empty covers the empty-ref early return.
 func TestValidateActivityRootRef_Empty(t *testing.T) {
 	t.Parallel()
 	if err := validateActivityRootRef("", "sess"); err != nil {
@@ -70,7 +68,7 @@ func TestValidateActivityRootRef_Empty(t *testing.T) {
 }
 
 // TestLoadSessionJobActivityTree_BadRef covers the top-level ref validation
-// error (line 38-39).
+// error.
 func TestLoadSessionJobActivityTree_BadRef(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -81,7 +79,7 @@ func TestLoadSessionJobActivityTree_BadRef(t *testing.T) {
 }
 
 // TestLoadHistoricalActivityBase_RequiredChildMissing covers the required=true
-// path when the jobs file doesn't exist (line 78-79).
+// path when the jobs file doesn't exist.
 func TestLoadHistoricalActivityBase_RequiredChildMissing(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -94,7 +92,7 @@ func TestLoadHistoricalActivityBase_RequiredChildMissing(t *testing.T) {
 }
 
 // TestLoadHistoricalActivityBase_StatError covers the non-NotExist stat error
-// path (line 75-76) by making the jobs directory a regular file so the stat
+// path by making the jobs directory a regular file so the stat
 // fails with a non-IsNotExist error.
 func TestLoadHistoricalActivityBase_StatError(t *testing.T) {
 	t.Parallel()
@@ -115,15 +113,16 @@ func TestLoadHistoricalActivityBase_StatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
-	if err == nil {
-		// On some platforms the stat might not fail as expected. If it
-		// doesn't fail, try the ReadEvents error path instead.
-		t.Logf("loadHistoricalActivityBase did not fail on stat; platform may handle this differently")
+	// The blocked directory would also hold the delegate journal, so an error
+	// alone does not say the job journal's own failure surfaced.
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != jobsPath {
+		t.Fatalf("err = %v, want a path error naming %s", err, jobsPath)
 	}
 }
 
 // TestLoadHistoricalActivityBase_ReadEventsError covers the jobstore.ReadEvents
-// error path (line 83-85) by writing a malformed jobs.jsonl.
+// error path by writing a malformed jobs.jsonl.
 func TestLoadHistoricalActivityBase_ReadEventsError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -145,7 +144,7 @@ func TestLoadHistoricalActivityBase_ReadEventsError(t *testing.T) {
 
 // TestLoadHistoricalActivityBase_StableActivityReadError covers the
 // delegatestore.ReadEventsWithDiagnostics error in loadHistoricalStableActivity
-// (line 108-110) by writing a malformed delegates.jsonl.
+// by writing a malformed delegates.jsonl.
 func TestLoadHistoricalActivityBase_StableActivityReadError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -167,7 +166,7 @@ func TestLoadHistoricalActivityBase_StableActivityReadError(t *testing.T) {
 }
 
 // TestLoadHistoricalActivityBase_StableActivityFoldError covers the
-// delegatestore.Fold error in loadHistoricalStableActivity (line 112-114)
+// delegatestore.Fold error in loadHistoricalStableActivity
 // by writing a delegates.jsonl with an orphan event that fails folding.
 func TestLoadHistoricalActivityBase_StableActivityFoldError(t *testing.T) {
 	t.Parallel()
@@ -193,7 +192,7 @@ func TestLoadHistoricalActivityBase_StableActivityFoldError(t *testing.T) {
 }
 
 // TestLoadHistoricalStableActivityWithAttention_ReadError covers the
-// ReadEventsWithDiagnostics error in the WithAttention variant (line 136-138).
+// ReadEventsWithDiagnostics error in the WithAttention variant.
 func TestLoadHistoricalStableActivityWithAttention_ReadError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -213,7 +212,7 @@ func TestLoadHistoricalStableActivityWithAttention_ReadError(t *testing.T) {
 }
 
 // TestLoadHistoricalStableActivityWithAttention_FoldError covers the Fold
-// error in the WithAttention variant (line 140-142).
+// error in the WithAttention variant.
 func TestLoadHistoricalStableActivityWithAttention_FoldError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -233,7 +232,7 @@ func TestLoadHistoricalStableActivityWithAttention_FoldError(t *testing.T) {
 }
 
 // TestLoadHistoricalStableActivityWithAttention_SkipNonMatching covers the
-// continue path for non-matching delegates (line 146-147).
+// continue path for non-matching delegates.
 func TestLoadHistoricalStableActivityWithAttention_SkipNonMatching(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -334,7 +333,7 @@ func TestLoadHistoricalStableActivityWithAttention_ChecksCancellationDuringAtten
 }
 
 // TestLoadHistoricalStableActivityWithAttention_TornTailDiagnostic covers the
-// torn tail diagnostic path in the WithAttention variant (line 171-172).
+// torn tail diagnostic path in the WithAttention variant.
 func TestLoadHistoricalStableActivityWithAttention_TornTailDiagnostic(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -362,7 +361,7 @@ func TestLoadHistoricalStableActivityWithAttention_TornTailDiagnostic(t *testing
 	}
 }
 
-// TestActivityRootIDFromMeta covers both branches (line 178-181).
+// TestActivityRootIDFromMeta covers both branches.
 func TestActivityRootIDFromMeta(t *testing.T) {
 	t.Parallel()
 	// With root ID in meta.
@@ -382,7 +381,7 @@ func TestActivityRootIDFromMeta(t *testing.T) {
 	}
 }
 
-// TestActivityRevisionFromMeta covers the revision extraction (line 184-185).
+// TestActivityRevisionFromMeta covers the revision extraction.
 func TestActivityRevisionFromMeta(t *testing.T) {
 	t.Parallel()
 	meta := schema.SessionMeta{JobTreeRevision: 42}
@@ -391,7 +390,7 @@ func TestActivityRevisionFromMeta(t *testing.T) {
 	}
 }
 
-// TestActivityLabelFromMeta covers both branches (line 188-192).
+// TestActivityLabelFromMeta covers both branches.
 func TestActivityLabelFromMeta(t *testing.T) {
 	t.Parallel()
 	// No error — uses activitySessionLabel (which returns the session Name).
@@ -406,7 +405,7 @@ func TestActivityLabelFromMeta(t *testing.T) {
 }
 
 // TestHistoricalActivityUsage_NoTranscript covers the error return when the
-// transcript file doesn't exist (line 29-31).
+// transcript file doesn't exist.
 func TestHistoricalActivityUsage_NoTranscript(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -417,7 +416,7 @@ func TestHistoricalActivityUsage_NoTranscript(t *testing.T) {
 }
 
 // TestLoadSessionJobActivityTree_ContinuationError covers the continuation
-// path error (line 52-53) when buildActivityFullSnapshot fails.
+// path error when buildActivityFullSnapshot fails.
 func TestLoadSessionJobActivityTree_ContinuationError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -433,22 +432,24 @@ func TestLoadSessionJobActivityTree_ContinuationError(t *testing.T) {
 	}
 }
 
-// TestLoadSessionJobActivityTree_EmptyRootRevision covers the fallback when
-// snapshot.RootID is empty (line 47-48).
-func TestLoadSessionJobActivityTree_EmptyRootRevision(t *testing.T) {
+// A session with neither jobs nor delegates still reports the tree revision its
+// own metadata records.
+func TestLoadSessionJobActivityTree_EmptySessionReportsItsRevision(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	rootID := "emptyrootrev"
-	savePastActivityMeta(t, stateDir, rootID, "EmptyRoot")
-	// No delegates, no jobs — the snapshot will have an empty RootID.
-	_, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	savePastActivityMetaWithTreeRevision(t, stateDir, rootID, "EmptyRoot", "", 7)
+	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if tree.Revision != 7 || len(tree.Root.Entries) != 0 {
+		t.Fatalf("tree = revision %d with %d entries, want revision 7 and none", tree.Revision, len(tree.Root.Entries))
 	}
 }
 
 // TestLoadHistoricalStableActivity_TornTailDiagnostic covers the torn tail
-// diagnostic path in the base variant (line 128-129).
+// diagnostic path in the base variant.
 func TestLoadHistoricalStableActivity_TornTailDiagnostic(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -476,15 +477,10 @@ func TestLoadHistoricalStableActivity_TornTailDiagnostic(t *testing.T) {
 	}
 }
 
-// TestLoadHistoricalStableActivity_NilAggregateSkipped covers the nil-aggregate
-// skip path (line 117-118).
-func TestLoadHistoricalStableActivity_NilAggregateSkipped(t *testing.T) {
+func TestLoadHistoricalStableActivity_ReturnsADelegateRow(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	rootID := "nilaggroot"
-	// Create a delegates.jsonl with a delegate that folds to nil.
-	// This is hard to construct directly, so we test the normal path
-	// with a valid delegate and verify the non-nil branch (line 118).
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, "childnilagg", "nil test"))
 	rows, _, _, err := loadHistoricalStableActivity(newHistoricalActivityCache(context.Background(), ""), stateDir, rootID, rootID)
 	if err != nil {
@@ -496,8 +492,7 @@ func TestLoadHistoricalStableActivity_NilAggregateSkipped(t *testing.T) {
 }
 
 // TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError
-// covers the delegateTranscriptPathFromRef error in the WithAttention variant
-// (line 158-160).
+// covers the delegateTranscriptPathFromRef error in the WithAttention variant.
 func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *testing.T) {
 	stateDir := t.TempDir()
 	rootID := "attnreferr"
@@ -518,7 +513,7 @@ func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *t
 	}
 	// Create a delegate with a bad transcript ref.
 	desc := pastStableDescriptor(rootID, childID, "bad ref")
-	desc.TranscriptRef = "projX:sessionY" // project boundary crosses
+	desc.TranscriptRef = encodeRef("projX", "sessionY")
 	_, _, err = store.AppendBatch(state, []delegatestore.Event{
 		{
 			Kind:       delegatestore.EventDelegateCreated,
@@ -530,7 +525,6 @@ func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *t
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	// Create a transcript file so the delegate is eligible.
 	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -539,12 +533,9 @@ func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *t
 	}
 	_ = store.Close()
 
-	// The delegate needs to be closed/eligible for attention projection.
-	// delegatestore.AttentionProjectionEligible checks if the delegate is closed
-	// and has a terminal packet. Without that, the attention path won't
-	// be taken, so we just verify no panic.
 	_, _, err = loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
-	if err != nil {
-		t.Logf("error (expected if attention path was taken): %v", err)
+	// Following the ref would look for a transcript that does not exist.
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want the ref into another project refused", err)
 	}
 }
