@@ -346,7 +346,8 @@ for the background queue.
   An interrupt with no answer settles when an unsent message waits behind it and
   a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
-  With nothing behind it, it stays and goes out again on the next live read.
+  With nothing behind it, it stays, asks for no reads by itself while no daemon
+  runs the session, and goes out again on the next live read.
   From the same read, a message or note save with no answer goes out
   [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
   A Clear with no answer from a stopped session moves to a recovery row that

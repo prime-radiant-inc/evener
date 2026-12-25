@@ -154,6 +154,9 @@ public final class MutationRuntime {
     @ObservationIgnored private var settleFailures: [String: (count: Int, at: Duration)] = [:]
     /// Targets whose last read found an unreadable history.
     @ObservationIgnored private var unreadHistories: Set<String> = []
+    /// Targets whose last read found no daemon and left only Stops to answer.
+    /// The scan does not read them again: only something else starts a daemon.
+    @ObservationIgnored private var restingStops: Set<String> = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
     /// How often waiting work is looked at again while connected.
@@ -236,6 +239,7 @@ public final class MutationRuntime {
         source.observeReadFailures { [weak self] error in
             self?.readFailed(error, for: ref)
         }
+        if restingStops.contains(ref) { kick(ref) }
     }
 
     public func detach(_ ref: String) {
@@ -292,6 +296,9 @@ public final class MutationRuntime {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
                 try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
+            } else if let params = try? notification.params(as: .evenerThreadResync), restingStops.contains(params.ref) {
+                // The hub asks for a new read once a daemon serves the session.
+                kick(params.ref)
             }
         }
     }
@@ -305,7 +312,7 @@ public final class MutationRuntime {
         let open = targets.filter(isOpen)
         await dispatcher.dispatch(open)
         let readable = targets.intersection(unreadHistories).filter { sources[$0]?.source?.historyUnreadable == false }
-        await settle(targets.subtracting(open).filter(settleIsDue).union(readable))
+        await settle(targets.subtracting(open).subtracting(restingStops).filter(settleIsDue).union(readable))
     }
 
     /// Whether the scan may settle `targetRef` again: the shared retry
@@ -339,6 +346,7 @@ public final class MutationRuntime {
         settles[targetRef] = (generation, token)
         openTargets[targetRef] = nil
         unreadHistories.remove(targetRef)
+        restingStops.remove(targetRef)
         defer {
             if settles[targetRef]?.token == token { settles[targetRef] = nil }
         }
@@ -391,8 +399,8 @@ public final class MutationRuntime {
             } else {
                 // Without a complete projection, a request that went out is
                 // of unknown outcome; it waits for a read that can tell. A
-                // Stop that holds an unsent message settles once no daemon
-                // runs the session, because only that message can start one.
+                // Stop that holds a message still to be done settles once no
+                // daemon runs the session: only that message can start one.
                 // Any other Stop stays: the turn it was to end runs again
                 // when the session next starts, and the Stop then ends it.
                 if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
@@ -410,7 +418,8 @@ public final class MutationRuntime {
                 // No later read can tell what became of the rest: only a
                 // request starts a daemon. The originals go out again under
                 // their own ids, so the session's journal answers each or
-                // runs it once.
+                // runs it once. A Stop waits for the daemon that another
+                // request or client starts.
                 if read.servedWithoutDaemon, !resumeRequired {
                     offeredAgain = try store.reopenUnanswered(targetRef)
                 }
@@ -451,6 +460,10 @@ public final class MutationRuntime {
             do { try adopt(read.thread, for: recoverySend) } catch { settleFailed(targetRef); return }
         }
         guard !restartRequired, !resumeRequired, !parked else {
+            if parked, read.servedWithoutDaemon,
+               store.outbox(for: targetRef).filter(\.holdsItsPlace).allSatisfy(\.payload.isStop) {
+                restingStops.insert(targetRef)
+            }
             settleFailed(targetRef)
             return
         }

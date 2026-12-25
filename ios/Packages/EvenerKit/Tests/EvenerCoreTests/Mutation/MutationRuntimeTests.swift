@@ -350,16 +350,76 @@ struct MutationRuntimeTests {
     @Test func aLostStopThatHoldsNoMessageEndsTheTurnItsSessionRunsAgain() async throws {
         let runtime = try makeRuntime()
         let (_, stop) = try await loseStop(runtime)
+        runtime.start()
+        defer { runtime.close() }
+        #expect(await settled { connection.isFollowed })
+        let sent = connection.calls(to: .turnInterrupt).count
         answerReadsAndStarts { savedRead() }
         await runtime.connected(generation: 2)
         #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+        #expect(connection.calls(to: .turnInterrupt).count == sent)
 
-        let sent = connection.calls(to: .turnInterrupt).count
+        // By itself it causes no reads: only something else starts a daemon.
+        let calls = connection.calls.count
+        await scanPastBackoff(runtime)
+        await scanPastBackoff(runtime)
+        #expect(connection.calls.count == calls)
+
         connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
         answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
+        try connection.push(.evenerThreadResync, ThreadResyncParams(threadId: testTarget.threadId, ref: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
         await scanPastBackoff(runtime)
         #expect(connection.calls(to: .turnInterrupt).count == sent + 1)
+    }
+
+    /// The conversation reads its session when it opens, so the Stop does too.
+    @Test func openingTheConversationSendsAStopThatWaitedForADaemon() async throws {
+        let runtime = try makeRuntime()
+        let (_, stop) = try await loseStop(runtime)
+        answerReadsAndStarts { savedRead() }
+        await runtime.connected(generation: 2)
+        let sent = connection.calls(to: .turnInterrupt).count
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+
+        let source = FakeThreadSource()
+        source.response = historyRead(status: ThreadStatusValue.active)
+        runtime.attach(source, to: testTarget.ref)
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
+        #expect(connection.calls(to: .turnInterrupt).count == sent + 1)
+    }
+
+    /// Both answers are lost: the message that went out first, and the Stop
+    /// that followed it. The Stop wins until the person sends the message.
+    @Test func aLostStopHoldsTheLostMessageBeforeIt() async throws {
+        let runtime = try makeRuntime()
+        let (sent, next) = try await loseAnswer(runtime)
+        answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
+        connection.handlers["turn/interrupt"] = { _ in throw HubConnectionError.connectionLost }
+        let stop = try runtime.stop(testTarget)
+        await runtime.connected(generation: 2)
+        // A fixed pump: what the press itself started ends here.
+        _ = await settled { false }
+        try runtime.store.markAttempted(stop.clientMutationId)
+        let starts = connection.calls(to: .turnStart).count
+        let stops = connection.calls(to: .turnInterrupt).count
+
+        answerReadsAndStarts { savedRead() }
+        connection.generation = 3
+        await runtime.connected(generation: 3)
+        await scanPastBackoff(runtime)
+        #expect(connection.calls(to: .turnStart).count == starts)
+        #expect(connection.calls(to: .turnInterrupt).count == stops)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [sent, next].map(\.clientMutationId))
+        #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+
+        #expect(try runtime.releaseCanceled(
+            sent.clientMutationId, on: testTarget.ref, barrier: runtime.stopBarrier(for: testTarget.ref)
+        ))
+        #expect(await settled { connection.calls(to: .turnStart).count == starts + 1 })
         #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+        #expect(connection.calls(to: .turnInterrupt).count == stops)
     }
 
     /// A failed live read, a hub that says nothing about how it answered, and

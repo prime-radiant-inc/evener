@@ -88,21 +88,31 @@ function groupByThreadId(
   return [...groups].map(([threadId, groupRecords]) => ({ threadId, records: groupRecords }));
 }
 
-// The Stops among one target's records that went out, got no answer, and hold
-// a record behind them that has not gone out.
+// Whether a record is a Stop that went out and got no answer. One that carries
+// another record's wire id repeats a request that went out.
+export function isUnansweredStop<A extends MutationAttachmentRef>(record: MutationOutboxRecord<A>): boolean {
+  return (
+    record.method === "turn/interrupt" &&
+    record.state !== "canceled" &&
+    (record.attempted !== false || effectiveWireId(record) !== record.clientMutationId)
+  );
+}
+
+// The Stops with no answer among one target's records that hold a record
+// behind them that is still to be done. One behind them that went out before is
+// there because the person released it after the Stop.
 export function unansweredStopsHoldingUnsent<A extends MutationAttachmentRef>(
   records: readonly MutationOutboxRecord<A>[],
 ): MutationOutboxRecord<A>[] {
-  const isStop = (record: MutationOutboxRecord<A>) => record.method === "turn/interrupt";
-  const lastUnsent = Math.max(
+  const lastWaiting = Math.max(
     ...records
-      .filter((record) => !isStop(record) && record.state === "submitting" && record.attempted === false)
+      .filter(
+        (record) =>
+          record.method !== "turn/interrupt" && (record.state === "submitting" || record.state === "blockedUnknown"),
+      )
       .map((record) => record.intentSequence),
   );
-  return records.filter(
-    (record) =>
-      isStop(record) && record.state !== "canceled" && record.attempted !== false && record.intentSequence < lastUnsent,
-  );
+  return records.filter((record) => isUnansweredStop(record) && record.intentSequence < lastWaiting);
 }
 
 // The dispatcher always supplies a target ref, so its lookup requires one.

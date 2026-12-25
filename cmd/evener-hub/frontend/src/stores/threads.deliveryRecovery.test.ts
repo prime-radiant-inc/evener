@@ -474,6 +474,7 @@ test("a Stop with no answer that holds no message ends the turn its session runs
   await threadsStore.getState().refreshThread("ref_a");
   await flushIndexedDBUntil(() => false, 60);
   expect((await storage.getOutbox("lost-stop-1"))?.state).toBe("blockedUnknown");
+  expect(sent("turn/interrupt")).toBe(1);
 
   fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
   serve(readResponse("ref_a", { status: { type: "active" } }));
@@ -557,6 +558,58 @@ test.each(["Stop", "Remove"])("a message with no answer never goes again after a
   await threadsStore.getState().refreshThread("ref_a");
   await flushIndexedDBUntil(() => false, 60);
   expect(sentMessages(fake)).toEqual(["lost-answer-1"]);
+});
+
+test("a Stop with no answer holds the message with no answer before it, once no daemon runs their session", async () => {
+  const { storage, fake } = await loseAnswer(savedRead());
+  fake.on("turn/interrupt", () => {
+    throw new RequestTimeoutError("no answer");
+  });
+  const stopsSent = () => fake.calls.filter((call) => call.method === "turn/interrupt").length;
+  await threadsStore.getState().interrupt("ref_a");
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => stopsSent() === 1);
+  for (let read = 0; read < 2; read++) {
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(() => false, 60);
+  }
+  expect(sentMessages(fake)).toEqual(["lost-answer-1"]);
+  expect(stopsSent()).toBe(1);
+  expect((await storage.listOutbox("ref_a")).map(({ method, state }) => ({ method, state }))).toEqual([
+    { method: "turn/start", state: "blockedUnknown" },
+    { method: "turn/interrupt", state: "blockedUnknown" },
+  ]);
+});
+
+test("a Stop with no answer causes no reads by itself once no daemon runs its session", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  try {
+    const { storage, fake, serve, sent } = await loseStop();
+    const scan = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        await vi.advanceTimersByTimeAsync(2000);
+        await flushPendingTurnsProjectionForTests();
+      }
+    };
+    serve(savedRead());
+    await threadsStore.getState().refreshThread("ref_a");
+    await scan(5);
+    const reads = sent("thread/read");
+    await scan(150);
+    expect(sent("thread/read")).toBe(reads);
+    expect(sent("turn/interrupt")).toBe(1);
+
+    // While the hub cannot say so, a daemon may be running the turn.
+    serve(savedRead({ servedFrom: "saved-index", fallbackReason: "live-read-failed" }));
+    await threadsStore.getState().refreshThread("ref_a");
+    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    serve(readResponse("ref_a", { status: { type: "active" } }));
+    await scan(60);
+    expect(sent("turn/interrupt")).toBe(2);
+    expect(await storage.listOutbox("ref_a")).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a message no daemon answers goes again after growing pauses", async () => {

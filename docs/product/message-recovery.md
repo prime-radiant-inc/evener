@@ -234,11 +234,16 @@ has died, no daemon can answer, and only one of those messages would start one.
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
   the saved index without a fallback reason. The messages behind the Stop go out
   as they would after its answer.
-- A Stop with nothing behind it stays. The session's unfinished turn runs again
-  when the session next runs, and the client sends the Stop again on its next
-  live read, which ends that turn. A message written in the meantime makes the
-  client read the session again and settles the Stop as above.
+- A Stop with nothing behind it stays, and is not sent to the stopped session:
+  there is no turn to end, and a Stop must not start a daemon. By itself it also
+  causes no further reads. The session's unfinished turn runs again when the
+  session next runs, and the client sends the Stop once on its next live read,
+  which ends that turn. A client that shows the conversation makes that read when
+  the hub reports that a daemon serves the session again; any client makes it
+  when it opens the conversation or reconnects. A message written in the
+  meantime makes the client read the session again and settles the Stop as above.
 - What the Stop held stays held, and the Stop epoch stays where the press put it.
+  A held message that the person sends counts as a message behind the Stop.
 - Any other read leaves the Stop in its place, because the daemon may still run:
   one that failed, such as for a machine that is away; saved history that stands
   in for a failed live read; a session whose daemon must be restarted; and a hub
@@ -257,7 +262,8 @@ A message can be on its way when the hub or the session's daemon goes. Its
 outcome is then unknown, and while no daemon runs the session no later read can
 tell: only a request starts one. The browser, the iPhone and the Android client
 therefore send the original again when a read establishes, as for a Stop, that no
-daemon runs the session. A note save goes the same way.
+daemon runs the session. A note save goes the same way. A Stop does not: it waits
+as [described above](#a-stop-whose-session-has-no-daemon).
 
 - A message the read names, in the history or as
   [input the session still holds](#input-a-stopped-session-still-holds), is
@@ -271,10 +277,11 @@ daemon runs the session. A note save goes the same way.
   connected and whether or not a screen shows the session. The browser starts at
   2 seconds and doubles to a minute. A client neither reads nor sends once
   nothing is uncertain.
-- A Stop pressed after the message wins. On the phones the message is held like
-  the others of that Stop, with **Send now** and Discard or Cancel. In the
-  browser it stays delivery-uncertain with its Edit and Remove, and the messages
-  behind it go on. A discarded or removed message never goes again.
+- A Stop pressed after the message wins, also one that got no answer itself. On
+  the phones the message is held like the others of that Stop, with **Send now**
+  and Discard or Cancel. In the browser it stays delivery-uncertain with its Edit
+  and Remove, and the messages behind it go on. A discarded or removed message
+  never goes again.
 - A session that a person must resume keeps its messages until then, the
   uncertain ones too. A deleted session refuses the message and starts no
   daemon.
