@@ -34,7 +34,7 @@ import { sheetHosts, sheetKey, useSheetHost } from "../sheet/sheetHosts";
 import { Toast, type ToastController, useToast } from "../Toast";
 import { allowFontScaling, Copy, useColors, useTextScale } from "../ui";
 import { wrapAfterSlashes } from "./format";
-import { type NotesController, noteStatusLine, readOnlyNote, type SaveOutcome } from "./sessionNotes";
+import { type NotesController, noteStatusLine, type SaveOutcome } from "./sessionNotes";
 import { destructiveButton, haptic } from "../haptics";
 
 export interface NotesHost {
@@ -151,8 +151,7 @@ function NotesBody({
 }) {
 	const { session } = host;
 	const writable = canWriteSharedNotes(session);
-	const readOnly = readOnlyNote(useSyncExternalStore(host.notes.subscribe, host.notes.getSnapshot), session.humanNote);
-	const human = readOnly.text.trim();
+	const human = session.humanNote.trim();
 	// Removing a link succeeds on the hub before the session's own re-read lands
 	// (and counts as removed when the hub says it is already gone), so the row
 	// drops from this list locally rather than lingering until the next read
@@ -183,8 +182,7 @@ function NotesBody({
 				</Group>
 			) : human ? (
 				<Group section="yours" title="Your note">
-					<Copy variant="yourMessage">{readOnly.text}</Copy>
-					{readOnly.failed ? <NoteStatus {...noteStatusLine("failed", false)} /> : null}
+					<Copy variant="yourMessage">{session.humanNote}</Copy>
 				</Group>
 			) : null}
 			<Group section="agent" title="Agent">
@@ -331,24 +329,15 @@ function NoteEditor({ notes, working, focus }: { notes: NotesController; working
 					backgroundColor: palette.surface,
 				}}
 			/>
-			<NoteStatus kind={statusKind} text={status} />
+			<Text
+				testID={`note-status:${statusKind}`}
+				allowFontScaling={allowFontScaling}
+				accessibilityLiveRegion="polite"
+				style={{ fontSize: 13 * scale, lineHeight: 18 * scale, color: palette.inkLow }}
+			>
+				{status}
+			</Text>
 		</View>
-	);
-}
-
-/** The status line under your note, marked `note-status:<kind>`. */
-function NoteStatus({ kind, text }: ReturnType<typeof noteStatusLine>) {
-	const { palette } = useColors();
-	const scale = useTextScale();
-	return (
-		<Text
-			testID={`note-status:${kind}`}
-			allowFontScaling={allowFontScaling}
-			accessibilityLiveRegion="polite"
-			style={{ fontSize: 13 * scale, lineHeight: 18 * scale, color: palette.inkLow }}
-		>
-			{text}
-		</Text>
 	);
 }
 

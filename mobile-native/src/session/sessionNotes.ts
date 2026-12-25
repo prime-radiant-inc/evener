@@ -127,15 +127,6 @@ interface NoteState {
 	phase: NotePhase;
 }
 
-/** What a session that can't take notes shows as your note: words that differ
- * from the saved note, and whether saving them failed, else the saved note. A
- * draft emptied of words has nothing to read, so the saved note stays. */
-export function readOnlyNote(note: NoteState, savedNote: string): { text: string; failed: boolean } {
-	if (note.phase === "clean" || note.phase === "saved" || note.text === savedNote)
-		return { text: savedNote, failed: false };
-	return { text: note.text.trim() ? note.text : savedNote, failed: note.phase === "failed" };
-}
-
 export class NotesController {
 	private state: NoteState;
 	private timer: ReturnType<typeof setTimeout> | null = null;

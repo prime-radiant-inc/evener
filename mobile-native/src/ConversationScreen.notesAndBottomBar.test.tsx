@@ -48,8 +48,6 @@ import {
 import { queueHosts } from "./QueueSheet";
 
 import { NotesSheet, notesHosts } from "./session/NotesSheet";
-import { sessionInfoHosts } from "./session/SessionInfoSheet";
-import { notesSummary } from "./session/sessionFacts";
 import { indicatorRoom } from "./design/BarFrame";
 import { sheetKey } from "./sheet/sheetHosts";
 import { holdQuote, takeQuote } from "./session/pendingQuote";
@@ -711,7 +709,7 @@ it("sends a note kept on this phone from a failed save once the session opens co
 	expect(nativePlatform.kv.has("evener.native.note-draft.hub-1")).toBe(false);
 });
 
-it("keeps a note from a failed save on this phone, and in view, while the session can't take notes", async () => {
+it("keeps a note from a failed save on this phone while the session can't take notes", async () => {
 	nativePlatform.kv.set("evener.native.note-draft.hub-1", JSON.stringify({ "ref-kept-ended": "kept from before" }));
 	const served = thread("ref-kept-ended", "idle");
 	(served as unknown as { status: { type: string } }).status = { type: "ended" };
@@ -719,14 +717,9 @@ it("keeps a note from a failed save on this phone, and in view, while the sessio
 		...CAPABILITIES,
 		sharedNotes: true,
 	};
-	const { tree, hub } = await mount(served);
+	const { hub } = await mount(served);
 	expect(hub.requests.filter((request) => request.method === "notes/human/set")).toEqual([]);
 	expect(nativePlatform.kv.has("evener.native.note-draft.hub-1")).toBe(true);
-	expect(renderedText(tree)).toContain("kept from before");
-	// The Session sheet's row counts it as a note too.
-	const info = sessionInfoHosts.get(sheetKey("hub-1", "ref-kept-ended"));
-	if (!info) throw new Error("no session info host");
-	expect(notesSummary(info.session)).not.toBe(notesSummary({ humanNote: "", agentNote: "", sessionUrls: [] }));
 });
 
 it("follows the hub's note in the bar and the open sheet when it changes", async () => {
