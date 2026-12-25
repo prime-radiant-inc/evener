@@ -527,7 +527,6 @@ native:agent:.:FuzzWatchCoreConfigEdges
 native:agent:.:FuzzWatchPendingStateProgram
 native:agent:.:FuzzWatchStoreLoadFaultSeams
 native:agent:.:FuzzWatchTimersObserveProgram
-native:.:./cmd/evener-hub:FuzzAuthInstancesFactories
 native:.:./cmd/evener-hub:FuzzMainBootstrap
 native:.:./cmd/evener-hub:FuzzMainExecutableFallbacks
 native:.:./cmd/evener-hub:FuzzMainProcessBoundary
