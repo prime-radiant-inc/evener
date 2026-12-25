@@ -86,6 +86,8 @@ public struct ThreadModel: Hashable, Sendable {
 
     public var queue: QueueState?
     public var pendingMutations: [PendingMutation]
+    /// The read behind this model could not tell which input still waits.
+    var waitingInputUnknown = false
     /// The daemon's conversation provenance; `retiredInputs` names inputs that
     /// will never reach history.
     public var conversationProvenance: ConversationProvenanceState?

@@ -1079,6 +1079,13 @@ export interface EvenerThread {
   queue: QueueState;
   pendingMutations?: PendingMutation[];
   /**
+   * WaitingInputUnknown says that this answer could not tell which accepted
+   * input still waits: no daemon answered for it, and its saved record could
+   * not be read or may be out of date. Queue and PendingMutations are then
+   * empty for want of an answer, and a client keeps the waiting input it shows.
+   */
+  waitingInputUnknown?: boolean;
+  /**
    * MutationStateAuthoritative identifies a daemon snapshot that can settle
    * uncertain sends. Saved transcript data cannot prove a mutation absent.
    */

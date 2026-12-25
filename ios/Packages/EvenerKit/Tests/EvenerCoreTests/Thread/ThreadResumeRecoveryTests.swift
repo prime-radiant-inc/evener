@@ -111,6 +111,55 @@ extension ThreadStoreTests {
         #expect(handle.store.model?.history?.readLength == nil)
     }
 
+    /// An answer that cannot tell what waits empties nothing, also when it
+    /// resumes the held history after a reconnect. One that can tell decides.
+    @Test func aWaitingMessageOutlivesAReconnectThatCannotTellWhatWaits() async throws {
+        var waiting: (inout EvenerThread) -> Void = {
+            $0.queue = QueueState(depth: 1, revision: 4, ids: ["queue_1"], clientMutationIds: ["later"], texts: ["later"])
+            $0.pendingMutations = [
+                PendingMutation(
+                    clientMutationId: "later", method: "turn/queue", input: [InputItem(type: "text", text: "later")],
+                    executionState: "accepted", queueEntryIds: ["queue_1"])
+            ]
+        }
+        var resumed: [Bool] = []
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            let resumes = request.heldSnapshot != nil
+            resumed.append(resumes)
+            var answer = K.read(
+                resumes ? [] : [K.turn("t1", 1, [K.item("t1", 0)])], requestGeneration: request.requestGeneration)
+            answer.deltaOnly = resumes
+            answer.changes = resumes ? HistoryChanges() : nil
+            waiting(&answer.thread.evener)
+            return answer
+        }
+        let handle = stores.open(K.ref)
+        defer { handle.release() }
+        func settle(reads count: Int) async {
+            await eventually { self.wire.calls(to: self.historyRead.name).count == count && !handle.store.isReading }
+        }
+        func shown() -> [[String]?] {
+            [handle.store.model?.queue?.clientMutationIds, handle.store.model?.pendingMutations.map(\.clientMutationId)]
+        }
+        await settle(reads: 1)
+        #expect(shown() == [["later"], ["later"]])
+
+        waiting = { $0.waitingInputUnknown = true }
+        handle.store.requestRead()
+        await settle(reads: 2)
+        #expect(shown() == [["later"], ["later"]])
+        stores.receive(.connected(generation: 2))
+        await settle(reads: 3)
+        #expect(resumed == [false, true, true])
+        #expect(shown() == [["later"], ["later"]])
+
+        waiting = { $0.queue = QueueState(revision: 5) }
+        stores.receive(.connected(generation: 3))
+        await settle(reads: 4)
+        #expect(shown() == [[], []])
+    }
+
     @Test func refusingAnOutlineBodyFetchReadsTheFullChange() async throws {
         let handle = stores.open(K.ref)
         defer { handle.release() }

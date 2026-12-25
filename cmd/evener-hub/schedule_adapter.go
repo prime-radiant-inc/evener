@@ -97,16 +97,22 @@ func isLocalScheduleRef(ref string) bool {
 }
 
 func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
+	thread := resp.Thread
+	if status := thread.Status.Type; status == appwire.ThreadStatusNotLoaded || status == appwire.ThreadStatusClosed {
+		// No daemon runs this session, so its unfinished input holds no turn: it
+		// runs when a turn starts the daemon, which then refuses that turn as busy.
+		thread.Evener.Queue, thread.Evener.PendingMutations = appwire.QueueState{}, nil
+	}
 	var pending []string
-	for _, m := range resp.Thread.Evener.PendingMutations {
+	for _, m := range thread.Evener.PendingMutations {
 		if id := strings.TrimSpace(m.TurnID); id != "" {
 			pending = append(pending, id)
 		}
 	}
-	busy, awaitingHuman, activeTurn := scheduleThreadSignals(resp.Thread)
+	busy, awaitingHuman, activeTurn := scheduleThreadSignals(thread)
 	return schedule.Target{
-		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: busy, Exists: true,
-		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
+		InstanceID: strings.TrimSpace(cmp.Or(thread.Evener.InstanceID, thread.SessionID, thread.ID)), Busy: busy, Exists: true,
+		ActiveTurnID: strings.TrimSpace(thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: thread.Evener.ResumeRequired,
 		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
 	}
 }

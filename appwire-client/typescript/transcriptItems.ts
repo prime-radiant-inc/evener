@@ -617,6 +617,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     activeTurnId: activeTurnIdFromThread(thread),
     queue: thread.evener.queue,
     pendingMutations: thread.evener.pendingMutations ?? [],
+    ...(thread.evener.waitingInputUnknown ? { waitingInputUnknown: true } : {}),
     // Set only when the snapshot carried one, like the per-item fields below:
     // a daemon that does not report provenance must not add an empty key, and
     // the notification path keeps the last value it was told.

@@ -1230,7 +1230,7 @@ export function applyReadResponse<M extends ThreadModel>(
   const disposition = readDisposition(held, resp);
   if (disposition === "discard") return publicModel<M>(model);
   const fallback = historyFallback(resp);
-  const fields = threadFields(resp, model.ref, now);
+  const fields = withHeldWaitingInput(threadFields(resp, model.ref, now), model);
   const imageSessionRoute = imageSessionRouteForSession(fields.imageSessionId ?? fields.threadId);
   const fresh = splitWireTurns(resp.thread.turns ?? [], imageSessionRoute);
   let turns: TurnModel[];
@@ -1317,6 +1317,7 @@ export function applyReadResponse<M extends ThreadModel>(
     // title means the serving owner no longer reports a failed generation.
     failureTitle: _previousFailureTitle,
     harnessFailure: _previousHarnessFailure,
+    waitingInputUnknown: _previousWaitingInputUnknown,
     ...base
   } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
@@ -1892,7 +1893,7 @@ export function applyReadModel<M extends ThreadModel>(
     overlay: freshOverlay,
     runningTurnId: freshRunningTurnId,
     ...fields
-  } = fresh;
+  } = withHeldWaitingInput(fresh, model);
   const {
     runningTurnId: _previous,
     servingFacts: _previousFacts,
@@ -1902,6 +1903,7 @@ export function applyReadModel<M extends ThreadModel>(
     // title means the serving owner no longer reports a failed generation.
     failureTitle: _previousFailureTitle,
     harnessFailure: _previousHarnessFailure,
+    waitingInputUnknown: _previousWaitingInputUnknown,
     ...base
   } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
@@ -2101,6 +2103,16 @@ export function hydrateThread(
     history,
     overlayRecord(resp.overlay),
   );
+}
+
+/** A read that could not tell what waits (`waitingInputUnknown`) leaves the
+ * waiting input `held` shows for the same thread as it was. */
+export function withHeldWaitingInput<F extends Omit<ThreadModel, "turns">>(
+  fresh: F,
+  held: ThreadModel | null | undefined,
+): F {
+  if (!fresh.waitingInputUnknown || held?.threadId !== fresh.threadId) return fresh;
+  return { ...fresh, queue: held.queue, pendingMutations: held.pendingMutations ?? [] };
 }
 
 /** The first and last item positions of a read response's fresh window: the

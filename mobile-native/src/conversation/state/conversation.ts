@@ -42,6 +42,7 @@ import {
 	notificationTouchesTranscript,
 	sessionControls,
 	WireError,
+	withHeldWaitingInput,
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { appliedMutationIdentities, ownPendingSend } from "@evener/appwire-client/state/mutation";
@@ -510,7 +511,7 @@ function requireQueue(conv: MobileConversation, pending: readonly PendingTurnEnt
 	const availability = deriveSendQueueAvailability({
 		statusType: conv.status.type,
 		capabilities: conv.capabilities,
-		hasPendingSend: ownPendingSend(pending),
+		hasPendingSend: ownPendingSend(pending) !== "none",
 	});
 	// Every state that refuses a queue here also refuses it in sessionControls,
 	// so requireControl throws with that control's own reason.
@@ -1975,7 +1976,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					if (mergesHeldHistory && admitModel !== null && !replaceHeldHistory) {
 						appliedModel = applyReadModel(admitModel, conversation, changes, undefined, { deltaOnly });
 					} else {
-						appliedModel = conversation;
+						appliedModel = withHeldWaitingInput(conversation, currentConvForMerge);
 						// A frame that arrived while the recovery read was
 						// awaited is newer than the read's snapshot: replay it
 						// onto the fresh window so replacing the stale base

@@ -35,7 +35,7 @@ export type {
   MutationVisibilityTarget,
 } from "./outbox";
 export { isClientReady, MutationOutbox } from "./outbox";
-export type { PendingMethod, PendingTurnEntry, PendingTurnState } from "./pendingEntries";
+export type { PendingMethod, PendingSend, PendingTurnEntry, PendingTurnState } from "./pendingEntries";
 export {
   commandMarkers,
   deliveredSourceIds,

@@ -1093,6 +1093,7 @@ export {
   readDisposition,
   readWindowBounds,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";
