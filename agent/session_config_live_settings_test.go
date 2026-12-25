@@ -36,6 +36,17 @@ func TestLiveSettingsMayChangeWhileATurnReadsTheConfig(t *testing.T) {
 			change(s)
 			s.canAwaitAnswer()
 		},
+		"artifact tool": func(t *testing.T, change func(*Session)) {
+			s := newTestSession(t)
+			// Checking for web search takes the session lock, which would order the
+			// change after the read.
+			s.profile = newOpenAICompatProfile("glm", "glm-4.6", 0)
+			if s.profile.SupportsWebSearch() {
+				t.Fatal("the fixture profile must not search the web")
+			}
+			change(s)
+			newToolDeps(s)
+		},
 		"image replay": func(t *testing.T, change func(*Session)) {
 			s := newTestSession(t)
 			change(s)
@@ -64,7 +75,12 @@ func TestLiveSettingsMayChangeWhileATurnReadsTheConfig(t *testing.T) {
 			}
 		},
 		"delegate sandbox": func(t *testing.T, change func(*Session)) {
-			s := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(t.TempDir())))
+			dir := t.TempDir()
+			// The session keeps the host facts it is built with, so the fake backend
+			// has to be there from the start.
+			s := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withConfig(SessionConfig{
+				testOnly: testConfig{sandboxProber: bwrapCapableProber(dir)},
+			}))
 			enabled := errors.New("the sandbox was resolved")
 			s.cfg.testOnly.subagentPrepareFault = func(point string) error {
 				switch point {
