@@ -119,7 +119,7 @@ remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
 unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
 refusal speaks only for the press it answers: after an earlier press under the
-same key whose outcome is unknown, the browser, native and iPhone clients keep
+same key whose outcome is unknown, the browser and the iPhone app keep
 the key and the start stays unconfirmed, so the next Start reuses the key.
 
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
@@ -135,7 +135,7 @@ deterministic unit and integration tests (`creation_store_test.go`,
 `creationDraftRepository.test.ts`, and `newSession.test.ts`).
 
 **Resolved — retry-safe manual recovery.** Retrying Start on the unchanged
-browser or native New session form against a capable hub and target host
+browser or iPhone New session form against a capable hub and target host
 recovers the exact created session and Turn 1 without creating duplicates. Both
 keep the key with the saved form, across a reload of the page or a restart of
 the app, until the form is edited or cleared.
