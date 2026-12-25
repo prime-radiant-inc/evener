@@ -50,17 +50,21 @@ func (k *Kernel) newMachine(root string, disk *Disk) *Machine {
 }
 
 // countOn goes to the next free process id. Ids of processes that somebody has
-// waited for come back. It reports whether there is one.
-func (m *Machine) countOn() bool {
-	for tries := 0; m.Pids == 0 || tries < m.Pids; tries++ {
+// waited for come back. A machine with few ids gets another one when all are
+// taken.
+func (m *Machine) countOn() {
+	for tries := 0; ; tries++ {
+		if m.Pids > 0 && tries == m.Pids {
+			m.Pids++
+			m.nextPid = firstPid + m.Pids - 1
+		}
 		if m.nextPid++; m.Pids > 0 && m.nextPid > firstPid+m.Pids {
 			m.nextPid = firstPid + 1
 		}
 		if p := m.procs[m.nextPid]; p == nil || p.reaped {
-			return true
+			return
 		}
 	}
-	return false
 }
 
 // Machines returns the computers of the run.

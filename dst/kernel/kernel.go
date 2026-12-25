@@ -329,9 +329,7 @@ func (k *Kernel) spawn(s Spec, stdio [3]int) (*Proc, error) {
 	if on.Off {
 		return nil, syscall.EHOSTDOWN
 	}
-	if !on.countOn() {
-		return nil, syscall.EAGAIN
-	}
+	on.countOn()
 	p := &Proc{k: k, On: on, Pid: on.nextPid, Ppid: 1, Label: s.Label, Argv: append([]string(nil), s.Argv...), Exe: s.Exe,
 		Cwd: s.Cwd, Start: time.Now().UnixNano(), fds: map[int]*file{}, stdio: stdio, conns: map[*Conn]bool{}, lists: map[*Listener]bool{}, umask: 0o22}
 	if p.Cwd == "" {
