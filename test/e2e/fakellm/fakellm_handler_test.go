@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -335,5 +336,47 @@ func TestASecondAnswerToACallIsDropped(t *testing.T) {
 	c.RespondText("second")
 	if second, ok := <-c.reply; ok {
 		t.Fatalf("second RespondText published another reply: %#v", second)
+	}
+}
+
+// Tests match on Texts lines such as "user: <prompt>", and assert a line is
+// absent, so every message must appear once as "<role>: <text>" whichever
+// content shape it carries.
+func TestCallTextsListsEachMessageAsRoleAndText(t *testing.T) {
+	call := &Call{
+		Body: map[string]any{
+			"messages": []any{
+				map[string]any{"role": "user", "content": "hello"},
+				map[string]any{"role": "assistant", "content": []any{
+					map[string]any{"type": "text", "text": "hi there"},
+				}},
+				"not a map",
+			},
+		},
+	}
+	want := []string{"user: hello", "assistant: hi there"}
+	if got := call.Texts(); !slices.Equal(got, want) {
+		t.Fatalf("Texts() = %q, want %q", got, want)
+	}
+}
+
+// The id is the handle that tells two sessions apart, so it must be the id of
+// the most recent tool call in the replayed conversation.
+func TestPreviousToolCallIDIsTheNewestIDInTheConversation(t *testing.T) {
+	call := &Call{
+		Body: map[string]any{
+			"messages": []any{
+				map[string]any{"role": "assistant", "tool_calls": []any{
+					map[string]any{"id": "call-1", "type": "function"},
+				}},
+				map[string]any{"role": "tool", "tool_call_id": "call-1"},
+				map[string]any{"role": "assistant", "tool_calls": []any{
+					map[string]any{"id": "call-2", "type": "function"},
+				}},
+			},
+		},
+	}
+	if got := call.PreviousToolCallID(); got != "call-2" {
+		t.Fatalf("PreviousToolCallID() = %q, want call-2", got)
 	}
 }
