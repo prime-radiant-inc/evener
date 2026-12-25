@@ -154,10 +154,14 @@ func seen(lines []string) []string {
 	return out
 }
 
+// ownNotice is what a phone says of the last thing that its person tried in
+// vain. That the outcome is not known is no such notice: it has to end.
+var ownNotice = regexp.MustCompile(`^action-error:(not-sent|refused) `)
+
 // shared is what a client's screen shows that others can know of. The old ones
 // among them do not say how much of the model's window is used.
 func shared(lines []string, c *Client, old bool) []string {
-	lines = slices.Clone(lines)
+	lines = slices.DeleteFunc(slices.Clone(lines), ownNotice.MatchString)
 	for i, l := range lines {
 		if old {
 			lines[i] = contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}")
