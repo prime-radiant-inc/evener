@@ -26,37 +26,16 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-// failingTeardownManager is a seam whose RemoveHost/UpdateHost always refuses —
-// the post-commit teardown failure the commit-point rule is about. The
-// hubHostManager's manager seam is an *sshconn.Manager in production and a nil
-// in tests, so the failure is injected through the manager-less path instead:
-// flakyRegistry refuses Remove for the named host.
-type flakyRegistry struct {
-	*hostreg.Registry
+// remnantTeardownControls drives the teardown seam of newRemnantFixture:
+// refuseRemove makes it fail, and removeCalls counts its invocations.
+type remnantTeardownControls struct {
 	refuseRemove atomic.Bool
 	removeCalls  atomic.Int64
 }
 
-func newFlakyRegistry(t *testing.T, entries []hostreg.Host) *flakyRegistry {
-	t.Helper()
-	reg, err := hostreg.New(entries)
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	return &flakyRegistry{Registry: reg}
-}
-
-func (r *flakyRegistry) Remove(name string) error {
-	r.removeCalls.Add(1)
-	if r.refuseRemove.Load() {
-		return errors.New("injected teardown failure")
-	}
-	return r.Registry.Remove(name)
-}
-
-// newRemnantFixture boots a manager whose registry refuses removals on demand,
-// so a commit-point failure can be produced without a live host.
-func newRemnantFixture(t *testing.T, declared ...hostreg.Host) (*hubHostManager, *flakyRegistry, string) {
+// newRemnantFixture boots a manager whose teardown refuses on demand, so a
+// commit-point failure can be produced without a live host.
+func newRemnantFixture(t *testing.T, declared ...hostreg.Host) (*hubHostManager, *remnantTeardownControls, string) {
 	t.Helper()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "hub.toml")
@@ -68,19 +47,23 @@ func newRemnantFixture(t *testing.T, declared ...hostreg.Host) (*hubHostManager,
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	hosts := newFlakyRegistry(t, hostRegistryEntries(cfg))
-	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, configPath, hosts.Registry, silentLogger())
+	reg, err := hostreg.New(hostRegistryEntries(cfg))
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+	controls := &remnantTeardownControls{}
+	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, configPath, reg, silentLogger())
 	// The teardown the handlers run is swapped for one the test drives: the
 	// commit-point rule is about a teardown that fails after the commit landed,
 	// and no live host exists here to fail on its own.
 	m.testOnlyTeardown = func(_ context.Context, _ string) error {
-		hosts.removeCalls.Add(1)
-		if hosts.refuseRemove.Load() {
+		controls.removeCalls.Add(1)
+		if controls.refuseRemove.Load() {
 			return errors.New("injected teardown failure")
 		}
 		return nil
 	}
-	return m, hosts, configPath
+	return m, controls, configPath
 }
 
 // TestHostRemoveTeardownFailureCommitsWithRemnant pins §16's commit-point

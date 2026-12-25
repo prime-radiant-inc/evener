@@ -43,6 +43,19 @@ func (s *RemoteHubSource) mutationCall(ctx context.Context, method string, clien
 	return s.translateOut(client, out)
 }
 
+// PeerHubID is the ID the attached host's hub reports, or empty when no bridge
+// to it is up.
+func (s *RemoteHubSource) PeerHubID() string {
+	if s.clientIfAttached == nil {
+		return ""
+	}
+	client, ok := s.clientIfAttached(s.id)
+	if !ok || client == nil {
+		return ""
+	}
+	return client.PeerHubID()
+}
+
 // InvokePeer asks the host's hub for its sessions, or hands it a message for
 // one. Its refs stay in the host's namespace.
 func (s *RemoteHubSource) InvokePeer(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
