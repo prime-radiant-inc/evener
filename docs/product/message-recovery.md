@@ -268,6 +268,15 @@ Remove does not require an empty or ready composer. Queue-sheet Edit closes the
 sheet before returning to the composer. The three-row transcript limit and More
 count include local queue entries, not delivery-uncertain recovery.
 
+A read that catches the Android client up on the session already open takes no
+action away. A model change, a rename or another direct action pressed meanwhile
+goes out at once, by the capabilities of the last read and of every status since;
+one that a status has withdrawn is refused. The client refuses direct actions,
+sending nothing, while another session opens or while it reads a replacement the
+hub has named for this one, so none reaches a session the person has not seen.
+It refuses them too after a read that says the session is gone, or whose answer
+it cannot take in, until a later read succeeds.
+
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact
 recovery source IDs. Image-only and selection-only work can be sent. Existing

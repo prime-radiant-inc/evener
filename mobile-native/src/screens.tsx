@@ -952,11 +952,12 @@ function ConversationScreenView({
 				// published this instance, so an opening binding refuses here
 				// instead and the retry survives until it is ready.
 				//
-				// The store's status is not enough on its own: a rehydrate keeps it
-				// open while the service clears its own thread ref for the read, and
-				// a resume admitted then throws before the hub exactly as one in a
-				// reconnect's gap does. The service is the one that knows whether it
-				// can address the thread right now.
+				// The store's status is not enough on its own: it stays open through
+				// a read that finds the session replaced or gone, and the service
+				// withholds its thread ref then. A resume admitted there throws
+				// before the hub exactly as one in a reconnect's gap does. The
+				// service is the one that knows whether it can address the thread
+				// right now.
 				if (scope === "send") {
 					return (
 						currentDestination.current.store === store &&
@@ -2526,9 +2527,9 @@ function ConversationScreenView({
 		if (catalog) namedCatalog.current = catalog;
 	}, [controls, catalog]);
 	// What an owed resume waits to change before it tries again. The store's
-	// status alone misses a read settling under it: a rehydrate keeps the status
-	// open while the service clears the thread ref a resume needs, so the refused
-	// step would wait on a value that never moves. The read's own state and
+	// status alone misses a read settling under it: it stays open while the
+	// service withholds the address of a replaced session, so the refused step
+	// would wait on a value that never moves. The read's own state and
 	// attempt identity do move when it starts and settles, so the restart retries
 	// then.
 	const restartSettled = `${snapshot.status}\u0000${snapshot.latestReadState}\u0000${snapshot.latestReadAttempt}`;

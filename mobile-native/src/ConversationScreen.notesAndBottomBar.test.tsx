@@ -194,13 +194,10 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(pressable(tree, "Restart session")?.props.disabled).toBe(false);
 	});
 
-	// An accepted stop refreshes the session, and that read takes the service's
-	// thread away while it is out: the store stays open, so the status alone
-	// says a resume can go. A resume admitted then throws before reaching the
-	// hub, and the restart reads the throw as a failure and gives up on the
-	// step the reader already paid for with a stop. The resume belongs to the
-	// read settling, not to the status staying put.
-	it("resumes once the stop's own read settles, though the store stayed open", async () => {
+	// An accepted stop refreshes the session. That read catches up on the
+	// session already open, so the resume the stop owes needs no answer from it:
+	// it goes out once, whether the read is still on its way or has landed.
+	it("resumes once while the stop's own read is out", async () => {
 		const { tree, hub } = await mount(restartNeeded("ref-restart-mid-read"));
 		const answer = hub.client.request;
 		const held = Promise.withResolvers<void>();
@@ -214,18 +211,14 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		};
 		await press(tree, "Restart session");
 		await until(() => expect(reads).toBe(1));
-		// The stop was accepted and its read is out. Nothing went out against a
-		// thread the service cannot address, so the reader is owed no failure.
-		expect(hub.requests.filter((request) => request.method === "resumeThread")).toEqual([]);
+		const resumed = () =>
+			hub.requests.filter((request) => request.method === "resumeThread").map((request) => request.params.ref);
+		await until(() => expect(resumed()).toEqual(["ref-restart-mid-read"]));
 		expect(hasTestID(tree, "session-notice-error")).toBe(false);
-		// The read lands, and the resume the stop owed goes out.
 		await act(async () => held.resolve());
 		hub.client.request = answer;
-		await until(() =>
-			expect(
-				hub.requests.filter((request) => request.method === "resumeThread").map((request) => request.params.ref),
-			).toEqual(["ref-restart-mid-read"]),
-		);
+		await settle();
+		expect(resumed()).toEqual(["ref-restart-mid-read"]);
 		expect(hasTestID(tree, "session-notice-error")).toBe(false);
 	});
 
