@@ -600,6 +600,46 @@ struct SessionActivityStoreTests {
         #expect(hub.count(.evenerThreadActivityRead) == 2)
     }
 
+    /// The saved session that answers after a daemon died has no count until
+    /// a list read builds it, and its list is as complete as the shown one.
+    @Test func aListReadAgainFromAReplacedSourceRefreshesTheCountItWarmed() async {
+        var epoch = "live"
+        var known = true
+        hub.on(.evenerThreadActivityRead) { _ in
+            activitySummary(context: activityContext(epoch: epoch), jobs: SessionActivityCounts(known: known))
+        }
+        hub.on(.evenerThreadJobsList) { _ in
+            known = true
+            return jobsPage([], epoch: epoch)
+        }
+        let store = store()
+        store.start()
+        demand.keep(store.observe(.jobs))
+        await eventually { store.jobs.complete && store.summary?.jobs.known == true }
+        epoch = "retained"
+        known = false
+        hub.emit(.resync(ThreadResyncParams(threadId: "session", ref: activityRef)))
+        await eventually { hub.count(.evenerThreadJobsList) == 2 && !store.jobs.loading }
+        await clock.waitForSleeper()
+        clock.advance(by: .milliseconds(100))
+        await eventually { store.summary?.context.epoch == "retained" && store.summary?.jobs.known == true }
+    }
+
+    @Test func aCountAnsweredBeforeAListWarmedItIsReadAgain() async {
+        let early = Held<SessionActivitySummary>()
+        hub.on(.evenerThreadActivityRead) { _ in try await early.value() }
+        let store = store()
+        store.start()
+        demand.keep(store.observe(.jobs))
+        await eventually { early.entered == 1 && store.jobs.complete }
+        hub.on(.evenerThreadActivityRead) { _ in activitySummary(jobs: SessionActivityCounts(known: true, total: 1)) }
+        early.resolve(activitySummary(jobs: SessionActivityCounts(known: false)))
+        await clock.waitForSleeper()
+        clock.advance(by: .milliseconds(100))
+        await eventually { store.summary?.jobs.total == 1 }
+        #expect(hub.count(.evenerThreadActivityRead) == 2)
+    }
+
     @Test func aContextNamingAnotherSessionRetiresEverythingLoaded() async {
         var replaced = false
         hub.on(.evenerThreadJobsList) { _ in

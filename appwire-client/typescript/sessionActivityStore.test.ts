@@ -1565,6 +1565,64 @@ test("observed unknown counts refresh after bounded collection progress without 
   expect(callsTo(client, "evener/thread/activity/read")).toBe(3);
 });
 
+// The saved session that answers after a daemon died has no count of its own
+// until a list read builds it, and the list it serves is as complete as the one
+// already shown.
+test("a list read again from a replaced source refreshes the count it warmed", async () => {
+  const client = activityClient();
+  const store = owner(client);
+  let epoch = "live";
+  let warmed = true;
+  client.on("evener/thread/activity/read", () => ({
+    ...summaryFixture(),
+    context: activityContext(epoch),
+    delegates: { known: warmed, total: 0, active: 0, failed: 0, completed: 0 },
+  }));
+  client.on("evener/thread/delegates/list", () => {
+    warmed = true;
+    return {
+      context: activityContext(epoch),
+      scope: "session",
+      delegates: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  store.start();
+  store.observe("delegates");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.delegates.known).toBe(true);
+  expect(store.getSnapshot().delegates.complete).toBe(true);
+
+  epoch = "retained";
+  warmed = false;
+  client.emitNotification({ method: "evener/thread/resync", params: { threadId: "session", ref: activityRef } });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.context.epoch).toBe("retained");
+  expect(store.getSnapshot().summary?.delegates.known).toBe(true);
+  const reads = callsTo(client, "evener/thread/activity/read");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a count answered before a list warmed it is read again when the answer arrives after the list", async () => {
+  const client = activityClient();
+  const early = deferred<SessionActivitySummary>();
+  const known = (value: boolean): SessionActivitySummary => ({
+    ...summaryFixture(),
+    delegates: { known: value, total: value ? 1 : 0, active: 0, failed: 0, completed: value ? 1 : 0 },
+  });
+  client.on("evener/thread/activity/read", () => early.promise);
+  const store = owner(client);
+  store.start();
+  store.observe("delegates");
+  await activityState(store, () => store.getSnapshot().delegates.complete);
+  client.on("evener/thread/activity/read", () => known(true));
+  early.resolve(known(false));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.delegates).toMatchObject({ known: true, total: 1 });
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
 test("rapid delegate pages keep the first warm count deadline", async () => {
   const client = activityClient();
   const store = owner(client);

@@ -816,7 +816,12 @@ owns summary and collection demand, request coalescing, cursor recovery,
 reconnects and stale-result rejection. Opening a collection observes it; closing
 it releases that demand. Paging follows visible demand. Unknown summary counts
 alone do not demand collection reads. The first page that makes progress schedules
-a refresh of observed unknown counts. Later pages share that deadline. A summary with
+a refresh of observed unknown counts. Later pages share that deadline. A page that
+completes its list always counts as progress: the saved session that answers after
+a daemon died has no counts until a list read builds them, and its list can be as
+complete as the one already shown. A summary requested before such a page and
+answered after it is read once more when it still names the count unknown, so an
+open client ends with the counts a new client reads. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 

@@ -213,6 +213,10 @@ export class SessionActivityStore {
   private metadataBoundary = 0;
   private readonly jobPages = new WeakMap<JobActivityJob, ActivityContinuation>();
   private samplingJobs = false;
+  /** Collections a read served since the last summary request went out. That
+   * summary can answer from before the hub counted them, so an unknown count
+   * it brings is read again. */
+  private readonly warmedCounts = new Set<Exclude<SessionActivityResource, "summary">>();
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
   private statusUpdate: {
@@ -649,6 +653,7 @@ export class SessionActivityStore {
         this.lease ??= acquireThreadSubscription(this.client, this.ref);
         await this.lease.ensure();
         if (stale() || this.client.state !== "ready") continue;
+        if (resource === "summary") this.warmedCounts.clear();
         const result = await this.fetch(resource, cursor ? { cursor, limit: read.refresh?.jobLimit } : undefined);
         if (dropped()) continue;
         if (result.scope !== this.scope) throw new Error("Session activity response belongs to another scope");
@@ -723,7 +728,12 @@ export class SessionActivityStore {
           if (unavailable) {
             read.failures += 1;
             this.retry(resource);
-          } else if (!summary.context.ancestryKnown || summary.refreshPending) this.schedule(resource, 100);
+          } else if (
+            !summary.context.ancestryKnown ||
+            summary.refreshPending ||
+            [...this.warmedCounts].some((name) => !summary[name].known)
+          )
+            this.schedule(resource, 100);
         } else {
           const page = result as ActivityPage;
           const current = this.state[resource];
@@ -856,10 +866,10 @@ export class SessionActivityStore {
           // a notification. Refresh an observed unknown count after useful
           // progress, paced and coalesced across pages, without scanning merely
           // because a summary count is unknown.
+          // A complete page counts as progress whatever is already shown: a
+          // source that replaced the one before it builds its index anew.
           const progressed =
-            page.rows.length > 0 ||
-            (read.cursor !== undefined && read.cursor !== cursor) ||
-            (page.page.complete && !current.complete);
+            page.rows.length > 0 || (read.cursor !== undefined && read.cursor !== cursor) || page.page.complete;
           if (progressed) this.refreshWarmedCount(resource, generation);
           if (read.refresh && read.cursor && read.cursor !== cursor && (read.observers > 0 || read.oneShot)) {
             read.refresh.advance = true;
@@ -920,6 +930,7 @@ export class SessionActivityStore {
    * belongs to no current session. */
   private refreshWarmedCount(resource: SessionActivityResource, generation: number): void {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
+    this.warmedCounts.add(resource);
     if (this.reads.summary.timer === null && this.state.summary && !this.state.summary[resource].known)
       this.schedule("summary", 100);
   }
