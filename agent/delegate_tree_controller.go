@@ -367,7 +367,11 @@ type delegateLiveState struct {
 	// journal refused it. A paced retry appends it, or a stop closes the
 	// generation; nothing else may finish it.
 	failedStart *delegateFailedStart
-	activityAt  time.Time
+	// discardStart takes back what a failed start kept while its generation was
+	// open. It runs once whoever settles the generation has, before a stop that
+	// covers it completes and admits the next start.
+	discardStart func()
+	activityAt   time.Time
 	// activityReports counts the activity reports that advanced activityAt, so a
 	// reader can tell new progress from the passing of time.
 	activityReports      uint64
