@@ -71,7 +71,7 @@ func (s *supervisor) start(w *worker) error {
 	}
 	files[3], files[4] = uintptr(jobs[0]), uintptr(ended[1])
 	argv := append([]string{"dst"}, slices.Sorted(maps.Keys(w.hosts))...)
-	pid, err := syscall.ForkExec("/proc/self/exe", argv, &syscall.ProcAttr{Env: []string{nurseryEnv + "=1"}, Files: files, Sys: &syscall.SysProcAttr{Setpgid: true}})
+	pid, err := syscall.ForkExec("/proc/self/exe", argv, &syscall.ProcAttr{Env: []string{nurseryEnv + "=1"}, Files: files, Sys: &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}})
 	if err != nil {
 		return fmt.Errorf("start the simulator again: %w", err)
 	}
@@ -143,6 +143,9 @@ func nursery(kinds []string) {
 
 // born is the life of a forked run.
 func born(hosts map[string]*Host) {
+	// A large run holds a lock that the runs of every other simulator wait for,
+	// so it must not outlive the one that started it.
+	_, _, _ = syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0)
 	var j job
 	b := make([]byte, jobSize)
 	if _, err := io.ReadFull(os.NewFile(jobFile, "jobs"), b); err != nil {
