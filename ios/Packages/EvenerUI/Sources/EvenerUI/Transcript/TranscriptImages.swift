@@ -26,6 +26,8 @@ final class TranscriptImageLoad {
 
     @ObservationIgnored private let image: ItemImage
     @ObservationIgnored private var running = false
+    /// The other thumbnails of the image, while one of them reads it.
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// The longest side of the picture a transcript shows, in pixels: enough
     /// for the largest thumbnail on a 3x screen.
@@ -35,13 +37,28 @@ final class TranscriptImageLoad {
         self.image = image
     }
 
-    /// Reads the image until it is on screen or cannot be had. A hub out of
-    /// reach is tried again, a little later each time, for as long as the
-    /// caller's task lives; nothing asks the person to.
+    /// Reads the image until it is on screen or cannot be had, for as long as
+    /// the caller's task lives. An image that several messages show is read by
+    /// one of its thumbnails at a time; when that one leaves the screen first,
+    /// the next goes on.
     func run(reading read: (ItemImage) async throws -> Data) async {
-        guard !running, case .loading = phase else { return }
-        running = true
-        defer { running = false }
+        while !Task.isCancelled, case .loading = phase {
+            if running {
+                await withCheckedContinuation { waiting.append($0) }
+                continue
+            }
+            running = true
+            await load(reading: read)
+            running = false
+            let next = waiting
+            waiting = []
+            for thumbnail in next { thumbnail.resume() }
+        }
+    }
+
+    /// A hub out of reach is tried again, a little later each time; nothing
+    /// asks the person to.
+    private func load(reading read: (ItemImage) async throws -> Data) async {
         var failures = 0
         while !Task.isCancelled {
             do {
