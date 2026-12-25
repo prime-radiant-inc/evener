@@ -72,7 +72,8 @@ On a web page it first waits for the dialog that the last one answered, or close
 
 `{"do":"start","text","images":[{"name","bytes"}],"host","cwd","model"}` start a session with a first message; without
 `text` it presses Start for what the form already holds. `host` is the machine to run on, `local` for the hub's own; an
-offline one is refused
+offline one is refused. A form that opens with other words, left there by an earlier start, is refused too: "the form holds an
+earlier message"
 `{"do":"open","session":ref}` open a session; `{"do":"leave"}` go back
 `{"do":"send","text","images","mode":"auto|queue|steer"}` compose and submit in the open session. `auto` and `queue` press the one
 Send control, which queues while a turn runs; `steer` presses Steer.

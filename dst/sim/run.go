@@ -618,6 +618,21 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		x.Taken, x.Why = taken, why
 		if chat != nil {
 			chat.starting = nil
+			// The form was closed before and opened again with what an earlier
+			// start had left in it. The person sees that and starts it first.
+			if why == "the form holds an earlier message" && tries > 1 && c.Running() && c.Boot == x.boot {
+				if held := r.pressAgain(c, true, x.Marker); held != "" {
+					x.Why = "the box still holds " + held
+					for _, y := range r.Sent {
+						if y.Marker == held {
+							chat.instead = y.Chat
+						}
+					}
+				} else {
+					r.press(c, x, action, tries-1)
+				}
+				return
+			}
 			if taken {
 				chat.opening = c
 			}

@@ -233,6 +233,8 @@ async function start(phone, { text, images = [], host, cwd, model }) {
     if (control === null || !enabled(control)) return refused(control === null ? "no New session control" : "New session is disabled");
     await phone.press(control);
     if (!(await phone.until(() => prompt(phone) !== null, PATIENCE))) return refused("the new-session form did not appear");
+    // It opens with what an earlier start left there, and nobody types over that unseen.
+    if (text !== undefined && !["", text].includes(prompt(phone).props.value ?? "")) return refused("the form holds an earlier message");
   }
   if (host !== undefined) {
     const reason = await chooseHost(phone, host);
