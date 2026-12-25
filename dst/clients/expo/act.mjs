@@ -288,7 +288,7 @@ async function chooseProject(phone, cwd) {
       const names = new Set(folders().map(labelOf));
       next = steps.find((step) => names.has(step));
     } else next = cwd.startsWith(here === "/" ? here : `${here}/`) ? steps[here.split("/").filter(Boolean).length] : "Up one folder";
-    if (next === undefined || !(await phone.press(row(phone, next)))) return `the folder browser does not reach ${cwd}`;
+    if (next === undefined || !(await phone.press(row(phone, next)))) return `the folder browser does not reach ${cwd} from ${here ?? "home"} with ${folders().map(labelOf).join(", ")}`;
   }
   return `the folder browser does not reach ${cwd}`;
 }

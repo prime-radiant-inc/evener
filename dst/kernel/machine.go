@@ -152,6 +152,7 @@ func (m *Machine) absent(path string) (string, bool) {
 	if len(m.k.machines) < 2 || !under(path, m.k.Root) {
 		return "", false
 	}
+	path = strings.TrimRight(path, "/")
 	owner := m.k.machines[0]
 	for _, o := range m.k.machines[1:] {
 		if under(path, o.Root) {
