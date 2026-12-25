@@ -32,7 +32,11 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 reads, and the `changes` job compares a change with those lists
 (`ios/scripts/ci-lanes.py`). A pull request skips each lane that reads none of
 it. A merge group runs every lane if any lane reads some of it, and otherwise
-none. `main` does not require this workflow, so the merge queue does not wait
+none. Either way both skip `kit`, `archive` and `simulator` if one run in the last
+7 days passed all three on exactly the files they read. A later failure on the
+same files does not withdraw that pass. Re-running all jobs tests again, and a
+push to `main` always does, which is also when a new runner image gets noticed.
+`main` does not require this workflow, so the merge queue does not wait
 for it: the pull request's run is the one to read before merging, and a lane
 skipped wrongly there shows on `main`. A path under `ios/` that no list holds
 runs every lane.
@@ -41,11 +45,6 @@ workflow's `paths` if it is outside `ios/`. The kit lane checks out only what
 its list names, so a test that reads anything else fails there. The
 `qualification` job passes only when every lane succeeded or was skipped by
 name.
-
-A pull request and a merge group also skip `kit`, `archive` and `simulator` when
-one run in the last 7 days passed all three on exactly the files they read. That
-run left an artifact named after those files. A push to `main` always runs them.
-A runner image that changed since the pass is not noticed until such a push.
 
 The `pairing` lane builds the hub from all of the repository's Go source, so it
 runs whenever a change that starts the workflow also holds a path outside
