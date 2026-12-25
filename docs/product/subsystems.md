@@ -289,7 +289,10 @@ model and reasoning effort; each opens its existing picker, and offline or
 read-only sessions show plain values without controls. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Saved conversations share a
-100 MB on-device history budget. While the app is on screen and connected it
+100 MB on-device history budget. Pairing again with a saved hub hands its
+conversations, Board and notification record to the new credential, and the
+old connection can no longer change the saved conversations; removing the hub
+clears them. While the app is on screen and connected it
 keeps a saved copy of every Needs-you, Working, Waiting and Recent session on the Board,
 opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
