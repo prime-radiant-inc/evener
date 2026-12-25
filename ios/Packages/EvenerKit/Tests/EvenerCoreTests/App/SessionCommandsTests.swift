@@ -68,6 +68,38 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
+    /// The hub answers a compaction when it ends, which can take longer than
+    /// a call waits.
+    @Test func aCompactionThatOutlastsItsCallIsNotAFailure() async throws {
+        let ref = "local:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.capabilities.compact = true
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
+            "ping": "{}",
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        try await settled("the session supports compaction") { handle.scope.supports(.compact) }
+        try handle.scope.composer.setText("/compact")
+        let compacting = Task { try await handle.scope.submitComposer() }
+        _ = try #require(await wire.next("thread/compact/start"))
+        for _ in 0..<7 {
+            await wire.clock.waitForSleeper()
+            wire.clock.advance(by: .seconds(5))
+            for _ in 0..<50 { await Task.yield() }
+        }
+        #expect(try await compacting.value == nil)
+        #expect(handle.scope.composer.draft.text.isEmpty)
+        #expect(wire.session.isConnected)
+        await wire.close()
+    }
+
     @Test func slashPrefixedTextGoesToALiveForeignHarnessAsAPlainPrompt() async throws {
         let ref = "builder:session"
         var history = Kit.read([])

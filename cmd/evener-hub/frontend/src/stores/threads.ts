@@ -76,6 +76,7 @@ import {
   olderPageBefore,
   oldestConnectedPosition,
   pruneBackgroundHistoryBodies,
+  RequestTimeoutError,
   readDisposition,
   refuseOlderCursor,
   resolvePendingEscalation,
@@ -9535,7 +9536,13 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async compact(ref) {
-    await requestMappingConflict("thread/compact/start", { ref });
+    try {
+      await requestMappingConflict("thread/compact/start", { ref });
+    } catch (error) {
+      // The answer comes when the compaction ends, however long that takes. The
+      // thread's status shows it running and over.
+      if (!(error instanceof RequestTimeoutError)) throw error;
+    }
   },
 
   async clearThread(ref) {
