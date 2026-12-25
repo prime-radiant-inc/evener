@@ -96,6 +96,9 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// one cut short by a hub exit is finished by the next start's sweep.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
+			if cfg.Past != nil {
+				indexDepartedConversation(cfg.Past, roster, gone)
+			}
 			local.AnnounceDaemonGone(gone.Entry, gone.SessionID)
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()
@@ -122,6 +125,23 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// indexDepartedConversation makes the index current for the conversation gone
+// served. From here on the saved record alone says which session answers for it,
+// so the index holds that record before anyone re-reads. A daemon that died
+// inside a thread/clear announced no replacement; the marker it left names it.
+func indexDepartedConversation(past *hubcore.PastIndex, roster *hubcore.Roster, gone hubcore.LiveEntry) {
+	past.FindForRead(gone.SessionID)
+	ref := hubcore.LiveRowRef(gone)
+	for _, left := range roster.Listing() {
+		if left.Crashed && hubcore.LiveRowRef(left) == ref {
+			past.FindForRead(left.SessionID)
+		}
+	}
+	if conversation, err := appwire.ParseRef(ref); err == nil {
+		past.RefreshStatus(past.RootIndex().ConversationSessions(conversation.ThreadID)...)
+	}
 }
 
 // localRosterEntriesView is the local source's shared display view of the
@@ -1416,6 +1436,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			TranscriptDisplaySettings:  true,
 			KeybindingsSettings:        true,
 			ThreadStartIdempotency:     cfg.CreationIdempotencyAvailable(),
+			ThreadForkIdempotency:      cfg.CreationIdempotencyAvailable(),
 			FileInput:                  true,
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,

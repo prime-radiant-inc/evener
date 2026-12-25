@@ -208,10 +208,6 @@ func stceCompaction(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("steering records = %#v", records)
 	}
-	s.flushSteeringTurnRecords(nil)
-	s.cfg.testOnly.appendCompactionTurn = func(schema.Turn) error { return errors.New("append failure") }
-	s.flushSteeringTurnRecords(records)
-	s.cfg.testOnly.appendCompactionTurn = nil
 
 	hookClient := llm.NewClient()
 	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {

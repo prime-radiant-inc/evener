@@ -431,6 +431,8 @@ type delegateSnapshot struct {
 	// else the folded journal value — the read's join, applied here so a frame
 	// and a read agree for every row state.
 	latestIntent string
+	// diagnostics says what a read could not learn about this delegate.
+	diagnostics []string
 }
 
 // delegateWorktreeSnapshot is the process-local read model used by
