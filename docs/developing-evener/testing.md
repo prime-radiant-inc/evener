@@ -1832,8 +1832,9 @@ slip through shows up on the hub's stderr:
 ## Driving Turns from a Go Fixture
 
 A session runs one turn at a time. A `turn/start` during an active turn is
-refused with `turn is already active`, so a fixture must wait for each turn to
-finish before starting the next.
+accepted and runs after it, in the order of acceptance. Set `requireIdle` on the
+start when it must be refused while the session is busy. A fixture that checks
+what one turn did must wait for that turn to finish before it starts the next.
 
 To wait on the turn lifecycle, call `thread/read` with `ThreadReadParams{Ref: ref,
 Subscribe: true}` on the same daemon connection before `TurnStart`. Without

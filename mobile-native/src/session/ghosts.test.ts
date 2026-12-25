@@ -138,6 +138,24 @@ describe("queued messages (spec 8.5)", () => {
 		expect(shown("idle", [])).toEqual({ state: "sending", actions: [], send: "queue" });
 	});
 
+	it("shows a start whose turn ended as over, whoever sent it, with nothing to press", () => {
+		const ended = (id: string, over: Partial<PendingTurnEntry>) =>
+			pending({ id, text: id, state: "ended", source: "authoritative", ...over });
+		for (const status of ["idle", "notLoaded"]) {
+			const list = ghosts(
+				session(status),
+				[ended("own", {}), ended("another client's", { fromThisClient: false })],
+				null,
+				[],
+				true,
+			);
+			expect(list).toMatchObject([
+				{ text: "own", state: "ended", buttons: [], menu: [] },
+				{ text: "another client's", state: "ended", buttons: [], menu: [] },
+			]);
+		}
+	});
+
 	it("offers no Send now for a parked queue a harness can't steer", () => {
 		const [ghost] = ghosts(session("idle", ["first"], { capabilities: caps({ steer: false }) }), [], null, [], true);
 		expect(ghost).toMatchObject({ state: "queued", buttons: ["cancel"] });
@@ -226,6 +244,90 @@ describe("queued messages this phone is steering with", () => {
 			caption: "Couldn't steer with this · queue entry changed",
 			buttons: ["discard"],
 		});
+	});
+});
+
+describe("a promotion that was not accepted", () => {
+	const live = (type: string, texts: string[]) =>
+		session(type, texts, { servingFacts: { servedFrom: "live-daemon", asOf: "2026-11-08T20:00:00Z" } });
+	const promotion = (over: Partial<RecoveryGhostRow> = {}) =>
+		row({ text: "", queuedText: "first", actions: ["discard"], promotedEntryId: "queue_1", ...over });
+	const refused = promotion();
+	const unconfirmed = promotion({ unconfirmed: true });
+	const keys = (list: ReturnType<typeof ghosts>) => list.map((ghost) => ghost.key);
+
+	it.each([
+		["refused", refused],
+		["unconfirmed", unconfirmed],
+	])("shows its message once, as the queue's, while the entry waits: %s", (_name, recovery) => {
+		for (const status of ["active", "idle"])
+			expect(keys(ghosts(live(status, ["first", "second"]), [], null, [recovery], true))).toEqual([
+				"queue:queue_1",
+				"queue:queue_2",
+			]);
+	});
+
+	it.each([
+		["refused", refused],
+		["unconfirmed", unconfirmed],
+	])("shows its message once while no daemon runs and the saved journal still queues it: %s", (_name, recovery) => {
+		const stopped = session("notLoaded", ["first"], { servingFacts: { servedFrom: "saved-index" } });
+		expect(keys(ghosts(stopped, [], null, [recovery], true))).toEqual(["queue:queue_1"]);
+	});
+
+	it("shows its message once, as the steer, when it is promoted again", () => {
+		const again = pending({ method: "promote", text: "first", queueEntryId: "queue_1" });
+		expect(keys(ghosts(live("active", ["first"]), [again], null, [unconfirmed], true))).toEqual(["pending:cmid-1"]);
+	});
+
+	it.each([
+		["refused", refused],
+		["unconfirmed", unconfirmed],
+	])("comes back with its controls once the entry has left the queue: %s", (state, recovery) => {
+		const list = ghosts(live("active", []), [], null, [recovery], true);
+		expect(list).toMatchObject([{ key: "recovery:cmid-9", state: state }]);
+		expect(list[0].buttons).toContain("discard");
+	});
+
+	it("keeps a row that names no entry, and one for another entry", () => {
+		const list = ghosts(
+			live("active", ["first"]),
+			[],
+			null,
+			[row({ clientMutationId: "own-text" }), promotion({ promotedEntryId: "queue_9" })],
+			true,
+		);
+		expect(keys(list)).toEqual(["queue:queue_1", "recovery:own-text", "recovery:cmid-9"]);
+	});
+
+	it.each<[string, GhostSource, boolean]>([
+		[
+			"a held queue beside a journal the hub could not read",
+			session("notLoaded", ["first"], { servingFacts: { servedFrom: "saved-index" }, waitingInputUnknown: true }),
+			true,
+		],
+		[
+			"history that stands in for a failed read",
+			session("notLoaded", ["first"], {
+				servingFacts: { servedFrom: "saved-index", fallbackReason: "live-read-failed" },
+			}),
+			true,
+		],
+		[
+			"a saved read under a later status",
+			session("active", ["first"], { servingFacts: { servedFrom: "saved-index" } }),
+			true,
+		],
+		["an answer of unknown origin", session("active", ["first"]), true],
+		["a session that shut down since", live("notLoaded", ["first"]), true],
+		["a connection that is down", live("active", ["first"]), false],
+		[
+			"a saved journal while the connection is down",
+			session("notLoaded", ["first"], { servingFacts: { servedFrom: "saved-index" } }),
+			false,
+		],
+	])("takes no proof from %s", (_name, source, connected) => {
+		expect(keys(ghosts(source, [], null, [unconfirmed], connected))).toEqual(["queue:queue_1", "recovery:cmid-9"]);
 	});
 });
 

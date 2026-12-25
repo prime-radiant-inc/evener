@@ -42,7 +42,7 @@ var _ = Register(&Feature{
 			// A visit that something else cut short left the page folded.
 			done := func(taken bool, _ string) {
 				if taken {
-					r.more[c] = unfolded{s.N, c.Boot}
+					r.more[c] = unfolded{s.N, c.Boot, r.onScreen(c, 0)}
 				}
 			}
 			r.more[c] = unfolded{}
@@ -54,8 +54,9 @@ var _ = Register(&Feature{
 })
 
 // unfolded is how much of a page somebody unfolded, and in which start of the
-// client.
-type unfolded struct{ n, boot int }
+// client. A page beside a conversation follows the client to the next one, whose
+// rows nobody has unfolded.
+type unfolded struct{ n, boot, chat int }
 
 // pagesOf are the pages people look at, those of a conversation first.
 var pagesOf = map[string][2][]string{
@@ -106,7 +107,7 @@ func (r *Runner) checkPages() {
 				w.Run(3*time.Second, nil)
 			}
 			more := r.more[c]
-			if more.boot != c.Boot { // a page that is loaded anew comes back folded
+			if more.boot != c.Boot || strings.HasPrefix(page, "overview ") && more.chat != r.onScreen(c, 0) { // a page that is loaded anew comes back folded
 				more.n = 0
 			}
 			r.act(fresh, map[string]any{"do": "visit", "page": page, "more": more.n})

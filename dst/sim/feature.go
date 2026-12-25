@@ -16,7 +16,8 @@ import (
 // seed uses only some of them, so that rare ones get whole runs to themselves.
 type Feature struct {
 	Name string
-	// Asked is a feature that no seed draws: a plan names it, or a flag.
+	// Asked is a feature that seeds do not draw like the others: a plan names
+	// it, a flag does, or Generate has a rule of its own for it.
 	Asked bool
 	// Setup changes the installation before anything of it runs, Ready waits
 	// for it to be complete, and Settle repairs what the feature broke.

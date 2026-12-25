@@ -210,12 +210,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				w.fault("stuck", fmt.Sprintf("%s shows an error for chat %d: %s", id, c.Slot, p.Error))
 			}
 			if p.CanStop || p.Status == "active" || p.Status == "running" || p.Status == "working" {
-				what := fmt.Sprintf("%s shows chat %d as %s, but nothing is running", id, c.Slot, p.Status)
-				if r.stoppedWithHelpers(c) {
-					w.known("at work after a Stop", what) // what a helper is owed then counts as work of the conversation
-				} else {
-					w.fault("stuck", what)
-				}
+				w.fault("stuck", fmt.Sprintf("%s shows chat %d as %s, but nothing is running", id, c.Slot, p.Status))
 			}
 			parked := r.parked(c)
 			unsure := false
@@ -239,6 +234,9 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if (c.Daemon == nil || c.Daemon.Exited) && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
 					continue // it runs when the session is resumed
 				}
+				if len(x.Controls) > 0 && r.cannotStart(c, markerOf(x.Text)) {
+					continue // the client offers it until the session starts, and the person can take it back
+				}
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
@@ -253,10 +251,6 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress" {
 					what := fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status)
 					switch {
-					case c.Cut && x.Kind == "tool": // its record holds neither a result nor the end of the turn
-						w.known("a call without an end", what)
-					case w.misread:
-						w.known("a damaged index is believed", what)
 					case c.undone && !unused:
 					default:
 						w.fault("stuck", what)
@@ -529,16 +523,12 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	saved := map[string]int{}
 	book := map[string]int{}            // whose record it is in
 	ended := map[string]time.Duration{} // when somebody cleared the conversation that holds the message; the one that goes on comes last
-	along := map[string]bool{}          // what went with a steer, past an earlier message
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
 			for i, e := range rec.Entries {
 				if (e.Kind == "USER_INPUT" || e.Kind == "STEERING") && !e.Old {
 					for _, m := range markersIn(e.Text) {
 						saved[m], book[m], ended[m] = i+1, c.Slot, 1<<62
-						along[m] = e.Kind == "STEERING" && slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-							return s.Mode == "steer" && s.Marker != m && slices.Contains(markersIn(e.Text), s.Marker)
-						})
 						if c.Gone == "cleared" {
 							ended[m] = c.Born
 						}
@@ -606,7 +596,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
 			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
-		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again && !along[s.Marker] {
+		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
 			k := lane{s.Client, s.Chat}
 			if p := last[k]; p != nil && p.done <= s.At && later(p.Marker, s.Marker) && !r.stoppedBetween(s.Chat, p.At, s.At) {
 				w.fault("order", fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat))
@@ -967,15 +957,15 @@ func (r *Runner) disturbed(c *Call) bool {
 			saving = max(saving, 3e5+s.When.For*1000)
 		}
 	}
+	// The request may have come to the model long after its daemon's end.
+	if at := c.from.Fell; !at.IsZero() && at.Sub(r.W.Start).Microseconds() <= c.Ended+saving {
+		return true
+	}
 	for _, d := range r.Ends {
-		// A request on its way outlives the daemon that sent it.
-		from, until := c.At-late, d.At
-		if d.Why == "died" && d.chat != nil && !slices.ContainsFunc(d.chat.daemons, func(p *kernel.Proc) bool {
-			began := time.Unix(0, p.Start).Sub(r.W.Start).Microseconds()
-			return began >= d.At && began <= c.At
-		}) {
-			from = min(from, d.At) // no later daemon was there to ask
+		if d.Why == "died" { // that of another daemon takes nothing from this one
+			continue
 		}
+		from, until := c.At-late, d.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {
@@ -991,6 +981,15 @@ func (r *Runner) disturbed(c *Call) bool {
 		}
 	}
 	return false
+}
+
+// cannotStart reports whether the hub still tries to start the session of a
+// message and refuses the message until that works.
+func (r *Runner) cannotStart(c *Chat, marker string) bool {
+	return (c.Daemon == nil || c.Daemon.Exited) && slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+		return x.Marker == marker && x.Info == "sessionUnavailable" && x.Outcome == "notAccepted" && x.Retry == "automatic" &&
+			r.W.Now()-time.Duration(x.At)*time.Microsecond < time.Minute
+	})
 }
 
 // setUpBefore reports whether a conversation was there before the settings of

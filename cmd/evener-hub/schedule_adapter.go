@@ -105,7 +105,7 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 	}
 	var pending []string
 	for _, m := range thread.Evener.PendingMutations {
-		if id := strings.TrimSpace(m.TurnID); id != "" {
+		if id := strings.TrimSpace(m.TurnID); id != "" && m.ExecutionState != appwire.PendingMutationEnded {
 			pending = append(pending, id)
 		}
 	}
@@ -227,7 +227,9 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: cold}, nil
 	}
 	active := !cold && turnID != "" && (strings.TrimSpace(liveResp.Thread.Evener.ActiveTurnID) == turnID ||
-		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool { return m.TurnID == turnID }))
+		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool {
+			return m.TurnID == turnID && m.ExecutionState != appwire.PendingMutationEnded
+		}))
 	if active {
 		return schedule.RunStatus{Status: schedule.StatusRunning}, nil
 	}
@@ -349,7 +351,7 @@ func scheduleThreadApprovalPending(thread appwire.Thread) bool {
 
 func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
 	for _, mutation := range pending {
-		if mutation.ExecutionState == "incorporated" {
+		if mutation.ExecutionState == "incorporated" || mutation.ExecutionState == appwire.PendingMutationEnded {
 			continue
 		}
 		switch mutation.Method {
@@ -442,11 +444,19 @@ func findTurnStatus(turns []appwire.Turn, turnID string) (status, errMsg string,
 // reads the outline view plus one turn-window page for turns behind the cursor.
 func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, turnID string) (status schedule.RunStatus, turnFound, sessionFound bool, err error) {
 	params := namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, ItemLimit: appwire.OutlineTranscriptItemPageLimit})
-	resp, ok, readErr := pastThreadReadResponse(ctx, a.cfg, params)
+	// A schedule acts on its target, so one whose metadata cannot be read is
+	// missing here although its history still reads.
+	read := func() (appwire.ThreadReadResponse, bool, error) {
+		if _, known := pastEntryForRead(a.cfg, params); !known {
+			return appwire.ThreadReadResponse{}, false, nil
+		}
+		return pastThreadReadResponse(ctx, a.cfg, params)
+	}
+	resp, ok, readErr := read()
 	if !ok && readErr == nil && a.cfg.Past != nil {
 		if targetID, local := localPastThreadID(params); local && targetID != "" {
 			a.cfg.Past.RefreshOne(targetID)
-			resp, ok, readErr = pastThreadReadResponse(ctx, a.cfg, params)
+			resp, ok, readErr = read()
 		}
 	}
 	if readErr != nil {

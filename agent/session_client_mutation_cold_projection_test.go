@@ -96,7 +96,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 		{"accepted", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			acceptQueue(t, sess)
-		}, []string{queue, start}, nil},
+		}, []string{start, queue}, nil},
 		{"start claimed, not recorded", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			claim(t, sess)
@@ -126,7 +126,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 		}, nil, []string{start}},
 		{"start failed, nothing recorded", func(t *testing.T, sess *Session) {
 			failStart(t, sess, "before_user")
-		}, nil, []string{start}},
+		}, []string{start}, nil},
 		{"steer not recorded", func(t *testing.T, sess *Session) {
 			setTestClientMutationActiveTurn(t, sess, "turn_running")
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: steer, Input: text}); err != nil {
@@ -155,7 +155,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("arm the interrupt fence: %v", err)
 			}
-		}, []string{queue}, nil},
+		}, []string{queue, start}, nil},
 		{"steer parked by a Stop", func(t *testing.T, sess *Session) {
 			setTestClientMutationActiveTurn(t, sess, "turn_running")
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: steer, Input: text}); err != nil {
@@ -219,6 +219,10 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 				t.Errorf("unfinished input runs = %v before the resume, %v after it", runs, want)
 			}
 			restoredQueue, restoredPending := restored.ClientMutationProjection()
+			// The resume records a message that ended, so the transcript shows it.
+			coldPending = slices.DeleteFunc(coldPending, func(pending appwire.PendingMutation) bool {
+				return pending.ExecutionState == appwire.PendingMutationEnded
+			})
 			if !reflect.DeepEqual(coldQueue, restoredQueue) {
 				t.Errorf("queue before the resume = %+v\nafter it = %+v", coldQueue, restoredQueue)
 			}

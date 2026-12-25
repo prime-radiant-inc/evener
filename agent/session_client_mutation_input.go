@@ -162,9 +162,10 @@ func nameConversationInputsOf(snapshot *clientMutationSnapshot, record *clientMu
 // order they were accepted. A start that waits is a message that waits, and one
 // left behind would run after words accepted later.
 //
-// Two kinds of start keep their own turn: the one that runs next anyway, whose
-// prompt the drained words follow, and the reply to a question, which settles
-// that question alone. So does one whose id carries no place in the order of
+// Three kinds of start keep their own turn: the one that runs next anyway, whose
+// prompt the drained words follow; the reply to a question, which settles that
+// question alone; and the one with a voice presentation, which is evidence about
+// its own words alone. So does one whose id carries no place in the order of
 // acceptance.
 func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutationQueueEntry) []clientMutationQueueEntry {
 	place := func(id string) (uint64, bool) {
@@ -193,7 +194,8 @@ func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutation
 			return ordered && sequence < start
 		})
 		pending, record := snapshot.PendingExecutions[id], snapshot.Journal[id]
-		if runsNext || answersQuestion(appwire.TurnStartParams{Input: pending.Input, ExpectedAskRevision: record.Preconditions.ExpectedAskRevision}) {
+		spoken := slices.ContainsFunc(pending.Input, func(item appwire.InputItem) bool { return item.VoicePresentation != nil })
+		if runsNext || spoken || pendingAnswersQuestion(snapshot, id) {
 			continue
 		}
 		index := slices.IndexFunc(messages, func(entry clientMutationQueueEntry) bool {
@@ -379,22 +381,44 @@ func prepareCancelQueuedInput(
 	record *clientMutationRecord,
 	params *appwire.TurnCancelQueuedParams,
 ) error {
-	if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
+	// The entry id names the message the person chose, and the index only where
+	// it stood when they chose it.
+	entryID := params.ExpectedEntryID
+	if entryID == "" {
+		if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
+			rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
+			return nil
+		}
+		entryID = snapshot.InputQueue[params.Index].ID
+	} else if clientMutationQueueEntryIndex(snapshot.InputQueue, entryID) < 0 {
+		rejectClientMutation(record, appwire.Conflict(queueDepartureReason(snapshot, entryID)))
 		return nil
 	}
-	entry := snapshot.InputQueue[params.Index]
-	if params.ExpectedEntryID != "" && entry.ID != params.ExpectedEntryID {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue entry at index %d no longer matches the snapshot (queue changed)", params.Index)))
-		return nil
-	}
-	if clientMutationQueueEntryReserved(snapshot, entry.ID) {
+	if clientMutationQueueEntryReserved(snapshot, entryID) {
 		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
 		return nil
 	}
-	record.StableQueueEntryIDs = []string{entry.ID}
+	record.StableQueueEntryIDs = []string{entryID}
 	record.ExecutionState = "accepted"
 	return nil
+}
+
+// queueDepartureReason says what became of a message the queue no longer holds.
+func queueDepartureReason(snapshot *clientMutationSnapshot, entryID string) string {
+	for _, record := range snapshot.Journal {
+		if record.Method != clientMutationMethodQueue || !slices.Contains(record.StableQueueEntryIDs, entryID) {
+			continue
+		}
+		switch record.ExecutionState {
+		case "canceled":
+			return "the message was already removed from the queue"
+		case "transformed":
+			return "the message was already sent as a steer"
+		default:
+			return "the message has already started"
+		}
+	}
+	return "the queue holds no such message"
 }
 
 func applyCancelQueuedInput(

@@ -19,7 +19,8 @@ const (
 	noticed = time.Second
 	jump    = 100 * time.Millisecond
 	glance  = 250 * time.Millisecond
-	overlap = 5 * time.Second // for how long a message that runs may be shown as waiting too
+	overlap = 5 * time.Second  // for how long a message that runs may be shown as waiting too
+	waking  = 30 * time.Second // how long a client that has its hub may leave out a message that wakes a session
 )
 
 // eyes: somebody looks at every client all along, not only at the end.
@@ -56,8 +57,6 @@ type sighting struct {
 	told  bool
 	woke  bool // no daemon ran when it was first seen
 	still bool // it is a message that runs and is shown as waiting too
-	waits bool // it is a message that waited when it was last seen
-	died  bool // no daemon ran when it went missing
 }
 
 // keepLooking has somebody look at every client all along. What was on a
@@ -93,7 +92,7 @@ func (r *Runner) keepLooking() {
 // lookAway forgets what a client showed, since its user goes elsewhere.
 func (r *Runner) lookAway(c *Client) {
 	if g := r.gazes[c]; g != nil {
-		g.ref = ""
+		g.ref, g.pages, g.lengths = "", nil, nil // a page that stays open beside it follows the conversation
 	}
 }
 
@@ -111,7 +110,16 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 				delete(g.list, ref)
 			}
 		}
-		r.compareSights(c, g, "a session in the list", g.list, n, nil, false, noticed)
+		// A project folds itself once nothing in it works, and hides there what has no daemon.
+		hidden := map[string]bool{}
+		for _, p := range v.Projects {
+			for ref := range g.list {
+				if ch := r.chatOf(ref); p.Folded && n[ref] == 0 && (ch == nil || ch.Daemon == nil || ch.Daemon.Exited) {
+					hidden[ref] = true
+				}
+			}
+		}
+		r.compareSights(c, g, "a session in the list", g.list, n, hidden, false, noticed)
 	}
 	pages := map[string]map[string]*sighting{}
 	for page, rows := range v.Listed {
@@ -147,7 +155,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		case x.Call != "":
 			call := "tool call " + x.Call
 			add(call)
-			if x.Text == "ask_user" && !slices.Contains(g.asks, call) {
+			if (x.Text == "ask_user" || x.Tool == "ask_user") && !slices.Contains(g.asks, call) {
 				g.asks = append(g.asks, call)
 			}
 		case x.Kind == "assistant":
@@ -166,9 +174,6 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		case x.Kind == "user" || x.Kind == "steering":
 			if m := markerOf(x.Text); r.tookBy[m] != nil {
 				add("message " + m)
-				if s := g.shown["message "+m]; s != nil {
-					s.waits = s.waits && s.gone > 0
-				}
 			}
 		}
 	}
@@ -179,13 +184,10 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 	}
 	for _, x := range v.Open.Pending {
 		m := markerOf(x.Text)
-		if c.Host.Kind == "expo" && x.State == "failed" && n["message "+m] > 0 {
-			r.W.known("a message that Steer now came too late for is shown as failed beside the one that ran", c.ID+": "+m)
-		} else if r.tookBy[m] != nil {
+		if r.tookBy[m] != nil {
 			add("message " + m)
 			if s := g.shown["message "+m]; s != nil {
-				s.waits = n["message "+m] == 1
-				s.still = !s.waits && (x.State == "queued" || x.State == "held")
+				s.still = n["message "+m] > 1 && (x.State == "queued" || x.State == "held")
 			}
 		}
 	}
@@ -331,10 +333,8 @@ func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[strin
 	tell := func(x *sighting, what string) {
 		away := strings.Contains(what, " disappeared ")
 		switch {
-		case x.woke && strings.HasPrefix(what, "message ") && away:
+		case x.woke && strings.HasPrefix(what, "message ") && away && now-max(x.gone, c.since) < waking:
 			r.W.known("a message that wakes its session is out of sight until that runs", c.ID+", "+where+": "+what)
-		case x.waits && x.died && away:
-			r.W.known("a message that was about to run as its daemon died is out of sight until the next one runs", c.ID+", "+where+": "+what)
 		case away && r.W.hadBadDisk(x.gone, x.gone): // what could not be written comes back once it can
 		case !x.told:
 			x.told = true
@@ -353,7 +353,7 @@ func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[strin
 			delete(shown, what)
 			continue
 		case n[what] == 0 && x.gone == 0:
-			x.gone, x.died = now, asleep
+			x.gone = now
 		case n[what] > 0 && x.gone > 0:
 			if g.moved-x.gone >= least {
 				tell(x, fmt.Sprintf("%s disappeared for %v", what, g.moved-x.gone))

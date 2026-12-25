@@ -89,8 +89,19 @@ type jobManager struct {
 	// notification enqueue.
 	// Guarded by jm.mu, like running, which includes runs still finalizing.
 	noticesInFlight int
-	watches         map[watchKey]*watchConfig
-	terminalFlush   map[*watchConfig]bool
+	// timerHolds counts this session's own armed timers, plus every tick between
+	// its fire and the enqueue of its notice. A fired one-shot is therefore
+	// either held here or visible as a queued notification, never neither.
+	// Written under jm.mu; read without it, because the delegate controller
+	// reads it under its own mutex and jm.mu can be held across a journal write.
+	timerHolds atomic.Int32
+	// owedTimerEnds holds timers a Stop ended whose end records the journal has
+	// not accepted. They are out of watches and can never fire. Guarded by
+	// jm.mu, like the retry that records them.
+	owedTimerEnds     []watchConfigTerminalSnapshot
+	owedTimerEndRetry backoffTimer
+	watches           map[watchKey]*watchConfig
+	terminalFlush     map[*watchConfig]bool
 	// hubRosterReplacement serializes roster setup through failure cleanup.
 	// Initialized under jm.mu, acquired without holding jm.mu or Session.mu.
 	hubRosterReplacement chan struct{}
@@ -1007,7 +1018,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 		jm.detachWatchConfigSnapshots(targets)
 		jm.removeWatchSendTerminalSnapshots(dropped)
 	}
-	watchCleanupErr := err
+	watchCleanupErr := errors.Join(err, jm.recordOwedTimerEnds())
 	jm.mu.Lock()
 	for _, handle := range running {
 		if run := jm.running[handle.jobID]; run != nil && run.stopStatus == "" {
@@ -1553,28 +1564,27 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 
 	localRecs := make(map[string]*jobstore.JobRecord, len(recs))
 	copies := make(map[string]*jobstore.JobRecord)
+	setAside := jm.delegateController.unavailableDelegateSessions()
 	for jobID, rec := range recs {
 		if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
-			copies[jobID] = rec
+			if !setAside[rec.OwnerSessionID] {
+				copies[jobID] = rec
+			}
 			continue
 		}
 		localRecs[jobID] = rec
 	}
 	// The owner forwards an end once, when it has one. A copy that missed it
 	// takes it from the owner's journal, whether or not the owner opens again.
-	// Where that cannot be read, the copy stays as it is for the next restore.
-	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
-	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
-		if jm.emit != nil {
-			jm.emit(events.EventWarning, unread.warning(), nil)
-		}
-	} else if err != nil {
+	// The copies of a delegate that is set aside get their ends when it comes
+	// back. Another journal that cannot be read belongs to a delegate the tree no
+	// longer knows: its copies stay as they are for the next restore.
+	unread, err := jm.adoptOwnerEnds(copies)
+	if err != nil {
 		return err
 	}
-	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
-		if err := jm.forwardEvent(ends[jobID]); err != nil {
-			return err
-		}
+	if unread != nil && jm.emit != nil {
+		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", unread), nil)
 	}
 
 	for _, finished := range jobstore.Reconcile(localRecs, live, jm.now()) {

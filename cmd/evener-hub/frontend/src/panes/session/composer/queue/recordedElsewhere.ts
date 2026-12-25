@@ -25,8 +25,9 @@ type ShownRow = MutationOutboxRecord<MutationAttachment> | MutationOptimisticRec
 interface GoneRow {
   copy: MutationOptimisticRecord<MutationAttachment>;
   recorded: boolean;
-  // The newest read this page had asked for when it learned of this. Only a
-  // later one can tell whether the session still has the message to show.
+  // The newest read this page had asked for when it learned that the row was
+  // gone. Only a later one can tell whether the session still has the message to
+  // show, whether or not the other tab's word came before its answer.
   afterRead: number;
 }
 
@@ -79,11 +80,15 @@ export function createRecordedElsewhere(): RecordedElsewhere {
   return {
     noteRecorded(ref, wireIds, shown, afterRead) {
       const named = new Set(wireIds);
-      for (const row of shown)
-        if (row.targetRef === ref && named.has(effectiveWireId(row))) remember(row, true, afterRead);
+      for (const row of shown) {
+        const wireId = effectiveWireId(row);
+        if (row.targetRef !== ref || !named.has(wireId)) continue;
+        const known = gone.get(wireId);
+        remember(row, true, known?.copy.targetRef === ref ? known.afterRead : afterRead);
+      }
       for (const wireId of named) {
         const row = gone.get(wireId);
-        if (row?.copy.targetRef === ref) gone.set(wireId, { ...row, recorded: true, afterRead });
+        if (row?.copy.targetRef === ref) gone.set(wireId, { ...row, recorded: true });
       }
     },
 

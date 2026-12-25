@@ -25,6 +25,8 @@ import {
   pendingEntryPreview,
   reconcilePendingEntries,
   recordedInputLineage,
+  sessionPlaces,
+  sessionSeats,
   skillMarkers,
   textualInput,
   transcriptMutationIds,
@@ -48,6 +50,7 @@ export type PendingMessageState =
   | "delivering"
   | "uncertain"
   | "canceled"
+  | "ended"
   | "refused"
   | "orphaned";
 
@@ -452,6 +455,8 @@ function entryState(state: string, method: PendingMethod): PendingMessageState {
       return "uncertain";
     case "canceled":
       return "canceled";
+    case "ended":
+      return "ended";
     default:
       return methodState(method, false);
   }
@@ -619,10 +624,12 @@ const BEHIND_QUEUE = Number.MAX_SAFE_INTEGER;
 // position first and only rows sharing one compare by time, which keeps the
 // order total. A queue entry's position is its index; what the session has
 // already taken stands ahead. Any other row stands before the first message
-// known to be written after it, or behind the queue when there is none.
+// known to be written after it, or behind the queue when there is none. Rows
+// sharing a position follow the session's order the same way (sessionSeats).
 function orderRows<A extends MutationAttachmentRef>(
   rows: readonly PendingMessage<A>[],
   takenPosition: (row: PendingMessage<A>) => number | undefined,
+  places: ReadonlyMap<string, number>,
 ): PendingMessage<A>[] {
   const positions = new Map<PendingMessage<A>, number>();
   for (const row of rows) {
@@ -637,9 +644,29 @@ function orderRows<A extends MutationAttachmentRef>(
     const later = written.filter(([other]) => compareWritten(row, other) < 0).map(([, position]) => position);
     positions.set(row, Math.min(BEHIND_QUEUE, ...later));
   }
+  const placeOf = (row: PendingMessage<A>): number | undefined =>
+    [row.id, ...row.queueEntryIds].map((id) => places.get(id)).find((place) => place !== undefined);
+  // What the session accepted before another input stands no further back.
+  // Messages that one steer took share its place and keep their own order.
+  const accepted = rows.flatMap((row) => {
+    const place = placeOf(row);
+    return place === undefined ? [] : [{ row, place }];
+  });
+  for (const { row, place } of accepted) {
+    if (row.queueIndex !== undefined) continue;
+    const from = accepted.filter((other) => other.row === row || other.place > place);
+    positions.set(row, Math.min(...from.map((other) => positions.get(other.row) ?? BEHIND_QUEUE)));
+  }
+  const seats = sessionSeats(
+    rows,
+    placeOf,
+    (row, other) =>
+      positions.get(row) === positions.get(other) && other.createdAt !== undefined && compareWritten(row, other) < 0,
+  );
   return [...rows].sort(
     (left, right) =>
       (positions.get(left) ?? BEHIND_QUEUE) - (positions.get(right) ?? BEHIND_QUEUE) ||
+      compareKnownNumber(seats.get(left), seats.get(right)) ||
       compareWritten(left, right) ||
       left.id.localeCompare(right.id),
   );
@@ -1307,7 +1334,9 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   const takenPosition = (row: PendingMessage<A>): number | undefined => {
     const place = drained.findIndex((id) => id === row.id || row.queueEntryIds.includes(id));
     if (place >= 0) return AHEAD_OF_QUEUE + (place + 1) / (drained.length + 1);
+    // An ended send stands ahead of the queue too: its turn is over.
     return pendingById.get(row.id)?.executionState === "claimed" ||
+      row.state === "ended" ||
       row.queueEntryIds.some((id) => consumedEntryIds.has(id) || pendingEntryIds.has(id))
       ? AHEAD_OF_QUEUE
       : undefined;
@@ -1317,7 +1346,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   const own = all.filter((row) => !wordless.get(row.id)?.some((entryId) => shownEntryIds.has(entryId)));
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
-  return orderRows([...own, ...carriedRows], takenPosition).map((row) => {
+  return orderRows([...own, ...carriedRows], takenPosition, sessionPlaces(model?.pendingMutations)).map((row) => {
     const displayId = row.queueEntryIds.map((id) => sourceIdByEntryId.get(id)).find((id) => id !== undefined);
     return displayId ? { ...row, displayId } : row;
   });

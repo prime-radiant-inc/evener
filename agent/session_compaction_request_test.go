@@ -322,7 +322,7 @@ func TestCompactionAnswerBoundIsBelowClientRequestLimits(t *testing.T) {
 }
 
 // Stop and Close each end a compaction whose client is gone, leave the history
-// as it was, and return only once nothing of it runs.
+// as it was, report no failed summary, and return only once nothing of it runs.
 func TestStopAndCloseEndARequestedCompaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -350,6 +350,12 @@ func TestStopAndCloseEndARequestedCompaction(t *testing.T) {
 			var mu sync.Mutex
 			var reports []bool
 			s.SetCompactionRunningFunc(func(on bool) { mu.Lock(); reports = append(reports, on); mu.Unlock() })
+			failures, drained := 0, make(chan struct{})
+			s.ConsumeEventsLossless(func(ev events.SessionEvent) {
+				if warning, ok := ev.Data.(events.WarningData); ok && warning.SummaryFailure != nil {
+					failures++
+				}
+			}, func() { close(drained) })
 
 			clientCtx, leave := context.WithCancel(context.Background())
 			gone, waiting := make(chan error, 1), make(chan error, 1)
@@ -375,6 +381,11 @@ func TestStopAndCloseEndARequestedCompaction(t *testing.T) {
 			}
 			if history := currentHistory(t, s); len(history) != before || holdsSummary(t, s) {
 				t.Errorf("history holds %d turns after %s, want the %d it had", len(history), tc.name, before)
+			}
+			s.Close()
+			awaitValue(t, drained, "the last event")
+			if failures != 0 {
+				t.Errorf("%s was reported as %d failed summaries", tc.name, failures)
 			}
 		})
 	}

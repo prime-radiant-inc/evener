@@ -3032,7 +3032,7 @@ func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
 
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "cm-running",
-		Input:            []appwire.InputItem{{Type: "text", Text: "hold the slot"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. holds the slot"}},
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationStart(cm-running): %v", err)
 	}
@@ -3041,7 +3041,7 @@ func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
 		Input:            fileInputMutation("[answers]\n1. never runs", "rejected.csv", []byte("rejected"), "1"),
 	})
 	if err == nil {
-		t.Fatal("a reply behind a waiting start was accepted")
+		t.Fatal("a reply behind a waiting reply was accepted")
 	}
 	if entries := uploadsEntries(t, s); len(entries) != 0 {
 		t.Fatalf("rejected mutation left %d entries in uploads (want 0): %v", len(entries), entries)

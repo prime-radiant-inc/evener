@@ -450,6 +450,21 @@ test("two tabs that both edit keep both messages", async () => {
   await waitFor(() => expect(savedDrafts().map((saved) => saved.fields.prompt)).toEqual(["from the other tab"]));
 });
 
+test("a tab keeps its message over a reload when another tab replaces it in the form", async () => {
+  const client = capableClient();
+  await openForm(client);
+  type("from this tab");
+  await pastePicture();
+  const own = draft().fields.getState().prompt;
+  otherTabWrites((record) =>
+    JSON.stringify({ ...record, fields: { ...record.fields, prompt: "from the other tab" }, attachments: [] }),
+  );
+  await reload(client);
+  expect(draft().fields.getState().prompt).toBe(own);
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  expect(savedDrafts().map((saved) => saved.fields.prompt)).toContain("from the other tab");
+});
+
 test("a form another tab started is started under that tab's key and is not saved again", async () => {
   const first = capableClient((fake) => fake.on("thread/start", never));
   await openForm(first);

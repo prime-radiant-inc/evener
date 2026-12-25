@@ -144,7 +144,7 @@ A session's own daemon and the hub beside it send a read's answer after every
 update the answer contains and before every later one. A hub that forwards the
 read to [another machine's hub](remote-sessions.md) gets answers and updates by
 separate paths, so later updates can reach a client before the older answer.
-The web client and the Android app therefore keep what arrives during a read.
+The web client and both phone apps therefore keep what arrives during a read.
 A `history/updated` of the answer's boot generation, epoch and incarnation with
 a greater `snapshot.length` is not in the answer. Once there is one, they fold
 everything that arrived during the read onto the answer in order, except the
@@ -152,7 +152,11 @@ updates the answer contains and text appended to a live row that began before
 the read. Rows merge by version, so a repeated row changes nothing. Without such
 an update the answer alone stands. An answer from saved history gives no order
 against live updates and drops them. The shared rule is `notificationsPastRead`
-in the [reducer](../../appwire-client/typescript/reducer.ts).
+in the [reducer](../../appwire-client/typescript/reducer.ts), ported to the
+iPhone app's [reducer](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift).
+When the connection changes or notifications are lost during a read, rows can be
+missing between the updates and the answer, so the iPhone app folds none of them
+onto it.
 
 After a resync that names no epoch, rows recorded while no update reached the
 client may lie between the held history and the next `history/updated`. The
@@ -187,7 +191,10 @@ changes to the older pages the iPhone holds. They stay on screen while the phone
 reads them again and merges what changed in place, and the reread stays owed
 until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
 cut before the missed frames names those changes, and a full read for message
-reconciliation does not stand in for it. A hub forwarding an outline request
+reconciliation does not stand in for it. The Android app always reads fragments.
+After such a read it looks up the rows it holds as unfinished above the window
+again, in the background and in a few pages at most, and updates them in place;
+if that fails, the next read makes up for it. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
@@ -242,10 +249,12 @@ session's age. A cleared session has no row and no search result of its own;
 its journal stays on disk and readable by its thread ID. A replacement that was
 cleared in turn also stays readable by the ref its own ID forms, as history
 only: a resume under that ref starts the newest session. Deleting the
-conversation removes every session it moved through. A question about what one
-session recorded, such as the receipt of a message, the outcome of a scheduled
-run or the rest of a truncated item, names that session and is answered from its
-journal, also when the ref repeats the ID.
+conversation, by its ref or by the ID of the session that answers for it,
+removes every session it moved through; deleting a replacement that was cleared
+in turn removes that session alone, and the conversation still resumes. A
+question about what one session recorded, such as the receipt of a message, the
+outcome of a scheduled run or the rest of a truncated item, names that session
+and is answered from its journal, also when the ref repeats the ID.
 
 A claim is worth nothing while another session serves the conversation. When a
 Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses
@@ -259,6 +268,8 @@ Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
 thread a client named, not to the session that answers. Whatever the hub itself
 tells the readers of a conversation, such as a resync or a new name, reaches both.
+A new name for a replacement that was cleared in turn is news to the readers of
+that session alone.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
@@ -800,7 +811,9 @@ and keeps the row's status, because the display can settle a row past its
 [recorded status](lifecycles.md#turn). Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
-leaves the outline row readable and retries on the next demand. Fetched bodies
+leaves the outline row readable. An open disclosure
+[keeps asking](browser-data-flows.md#from-recorded-history-to-pixels);
+other rows ask again on their next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees. Outline capture compares the accepted model with the
 previous accepted model, skipping shared turns and item arrays and queueing

@@ -22,6 +22,9 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
         /// a Stop parked it or the session shut down: it goes with the next
         /// turn.
         case nextTurn
+        /// Its turn ended, by a Stop or a failure, before the conversation held
+        /// it: it never runs.
+        case ended
         /// It went out and no answer came back.
         case uncertain
     }
@@ -52,7 +55,7 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public var awaitsHistory = false
 
     /// Whether the person can do anything about it.
-    var hasDecision: Bool { awaitsHistory || (state != .sending && state != .nextTurn) }
+    var hasDecision: Bool { awaitsHistory || (state != .sending && state != .nextTurn && state != .ended) }
 
     public func images(sessionRoute: String?) -> [AttachmentImage] {
         let images = attachmentItems.filter {
@@ -92,6 +95,10 @@ extension QueueState {
 }
 
 extension PendingMutation {
+    /// Whether its turn ended, by a Stop or a failure, before the conversation
+    /// held its message. It never runs; the session still has to record it.
+    var hasEnded: Bool { executionState == "failureRecording" }
+
     /// The message this mutation brings, whichever client sent it, as the
     /// session holds it: in its queue, whose entries are `listed` (nil when the
     /// queue does not name them all), or outside it. A control brings none.
@@ -102,11 +109,13 @@ extension PendingMutation {
         guard !clientMutationId.isEmpty, let kind = PendingInput.Kind(method: method) else { return nil }
         let left = !queueEntryIds.isEmpty && listed?.isDisjoint(with: queueEntryIds) == true
         let attachments = input.compactMap(\.pendingAttachment)
+        let delivery: PendingInput.Delivery =
+            if hasEnded { .ended } else if executionState == "claimed" { .sending } else { kind == .queue && !left ? .queued : .accepted }
         var held = PendingInput(
             id: clientMutationId,
             text: input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n"),
             attachmentCount: attachments.count,
-            delivery: executionState == "claimed" ? .sending : kind == .queue && !left ? .queued : .accepted,
+            delivery: delivery,
             kind: kind
         )
         held.attachmentItems = attachments
@@ -329,6 +338,7 @@ public struct PendingRows: Hashable, Sendable {
                 case .accepted:
                     input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
                         ? .sending : .nextTurn
+                case .ended: .ended
                 case .uncertain: .uncertain
                 }
             let id = "pending:\(input.id)"

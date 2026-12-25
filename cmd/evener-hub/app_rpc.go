@@ -874,55 +874,22 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 // deleted target, a recovery or restart fence and a refused request shape each
 // tell the client more; and the caller's own cancellation is no mutation
 // outcome.
+//
+// A failure that says it passes by itself, as a daemon on its way out does,
+// leaves the mutation to be sent again.
 func refusedBeforeSend(clientMutationID string, err error) error {
 	if _, unchecked := errors.AsType[uncheckedError](err); unchecked ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		isSessionUnavailableError(err) || !resumeMayRecover(err) || isShapeRefusal(err) {
-		return unsentError{error: err, cause: err}
-	}
-	return unsentError{error: causedWireError{wire: appserver.WireError(err).NotAccepted(clientMutationID), cause: err}, cause: err}
-}
-
-// unsentError is the answer to an attempt that failed before it sent the
-// mutation. cause is the failure without what the answer says of the mutation.
-type unsentError struct {
-	error
-	cause error
-}
-
-func (e unsentError) Unwrap() error { return e.error }
-
-// provesUnsent reports whether the failure of an attempt proves that no daemon
-// got the mutation.
-func provesUnsent(err error) bool {
-	if _, unsent := errors.AsType[unsentError](err); unsent {
-		return true
-	}
-	if _, unchecked := errors.AsType[uncheckedError](err); unchecked {
-		return true
-	}
-	if _, unforwarded := appsource.MutationNeverForwarded(err); unforwarded {
-		return true
-	}
-	data, _ := typedWireErrorData(err)
-	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted
-}
-
-// retryFailure is the failure of a retry as it counts for the whole request.
-// Without proof that the attempt before it sent nothing, that attempt may have
-// been carried out and lost its answer, so a retry that failed before its own
-// send settles nothing, and only its bare cause is left.
-func retryFailure(firstUnsent bool, err error) error {
-	if firstUnsent {
 		return err
 	}
-	if unsent, ok := errors.AsType[unsentError](err); ok {
-		err = unsent.cause
+	refusal := appserver.WireError(err)
+	if data, _ := typedWireErrorData(err); data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+	} else {
+		refusal = refusal.NotAccepted(clientMutationID)
 	}
-	if unchecked, ok := errors.AsType[uncheckedError](err); ok {
-		err = unchecked.error
-	}
-	return err
+	return causedWireError{wire: refusal, cause: err}
 }
 
 // uncheckedError is the failure of a read that a check before the send needed.
@@ -1480,7 +1447,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 					return appserver.SubscriptionAdmissionResolution{Intent: appserver.SubscriptionAdmissionInvalid}
 				}
 				if threadRead && params.Subscribe {
-					if past, ok := pastEntryForRead(cfg, params); ok && past.Row().ID != "" {
+					if admitsSavedRead(cfg, params) {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 				}
@@ -1495,7 +1462,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				ref, err := daemon.ResolveSubscriptionAdmission(params)
 				if err != nil && threadRead && params.Subscribe {
-					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.Row().ID != "" {
+					if admitsSavedRead(cfg, params) {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 					if cfg.Roster != nil {
@@ -1619,6 +1586,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	}
 	if cfg.Roster != nil {
 		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+		cfg.Roster.SetOnSubagentsServed(relay.resyncDelegates)
 	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
@@ -1938,7 +1906,7 @@ func registerThreadHandlers(
 			// session's normal serving path, not a fallback: stamping it would
 			// make clients treat an authoritative outline page as additive.
 			archivedOutline := params.ItemsView == appwire.ItemsViewOutline &&
-				rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+				threadReadAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 			if srcErr == nil && saved.ServingFacts != nil && !archivedOutline {
 				facts := *saved.ServingFacts
 				facts.FallbackReason = "live-read-empty"

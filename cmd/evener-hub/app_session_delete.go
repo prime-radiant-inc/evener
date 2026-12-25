@@ -58,11 +58,15 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	}
 	targets := []hubcore.DeletionTarget{{Ref: localAppRef(threadID), ThreadID: threadID}}
 	// The conversation is every session it moved through. Each one left behind
-	// would keep its messages, and the newest of them would take the row back.
-	for _, id := range s.cfg.Past.RootIndex().ConversationSessions(threadID) {
-		if entry, ok := s.cfg.Past.Find(id); ok && id != threadID {
-			stateDirs[id] = entry.StateDir
-			targets = append(targets, hubcore.DeletionTarget{Ref: localAppRef(id), ThreadID: id})
+	// would keep its messages, and the newest of them would take the row back. A
+	// session it has since left stands for itself alone under its own ID.
+	leftBehind := s.cfg.Past.RefSession(threadID) != s.cfg.Past.CurrentSession(threadID)
+	if !leftBehind {
+		for _, id := range s.cfg.Past.RootIndex().ConversationSessions(threadID) {
+			if entry, ok := s.cfg.Past.Find(id); ok && id != threadID {
+				stateDirs[id] = entry.StateDir
+				targets = append(targets, hubcore.DeletionTarget{Ref: localAppRef(id), ThreadID: id})
+			}
 		}
 	}
 	if params.IncludeChildren && indexed && pe.Row().ACPHarness != "" && !pe.Row().IsSubagent {
@@ -139,6 +143,11 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	}
 	if err != nil {
 		return appwire.SessionDeleteResponse{}, appwire.InternalError("commit deletion fence: " + err.Error())
+	}
+	// The fence of a session the conversation has left is not the conversation's:
+	// resuming it must not meet that fence.
+	if leftBehind && s.cfg.ResumeLocks != nil {
+		s.cfg.ResumeLocks.LeaveRecoveryGroup(threadID)
 	}
 
 	result := s.cleanupProjectDeletion(ctx, fence, stateDirs)

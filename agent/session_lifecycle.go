@@ -539,6 +539,23 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	defer s.resetGoalHandoff()
 	s.inputsInFlight.Add(1)
 	defer s.inputsInFlight.Add(-1)
+	// An earlier message the transcript is owed goes before this input. While
+	// the disk refuses it, nothing the daemon starts by itself runs: the disk's
+	// retry sends a notification wake again, and the record of the message a
+	// goal continuation. Claimed input goes on, since its claim made sure of the
+	// record: what is owed here is its own.
+	if err := s.recordOwedClientInputAtRest(); err != nil && queuedClientMutationFromContext(ctx).ClientMutationID == "" {
+		switch kind {
+		case EntryNotification:
+			return "", nil
+		case EntryGoalContinuation:
+			s.mu.Lock()
+			s.goalAwaitsRecord = true
+			s.mu.Unlock()
+			return "", nil
+		}
+		return "", err
+	}
 	// A SessionStart hook's continue:false is recorded while an input is being
 	// accepted and consumed by processOneInput's take. An input refused before
 	// that -- an unhealthy transcript, a closed session, a failed user-turn
@@ -790,8 +807,17 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 					// the model includes the interrupt notice in history.
 					// This is the user-visible "interrupted here" marker
 					// in the transcript that consumers (TUI / hub) render.
-					interruptMsg := systemReminderBlock("The user interrupted the previous turn before it completed. Any partial tool output above is incomplete. Wait for the user's next message before continuing.")
-					if markerErr := s.appendSteeringTurnDurablyForOwner(interruptMsg, events.SteeringKindInterrupted, interruptedTurnOwner); markerErr != nil {
+					// A Stop that came before the turn recorded its message
+					// leaves both to the record of that message.
+					interruptMsg := interruptedTurnReminder()
+					stoppedUnrecorded := stopSettledThisTurn && s.owesStoppedInput(ranClientMutation.ClientMutationID)
+					var markerErr error
+					if stoppedUnrecorded {
+						_, markerErr = s.recordOwedClientInputs(true)
+					} else {
+						markerErr = s.appendSteeringTurnDurablyForOwner(interruptMsg, events.SteeringKindInterrupted, interruptedTurnOwner)
+					}
+					if markerErr != nil {
 						interruptMarkerRejected = true
 						// The cancellation is still the original turn error, but a
 						// marker that was not admitted cannot resolve the ask or
@@ -807,7 +833,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 						// check — clears after the marker is accepted.
 						s.clearAskPending()
 						s.finishProcessingAtBoundary(processCtx, SessionIdle)
-						s.emit(events.SteeringInjectedData{Text: interruptMsg, Kind: events.SteeringKindInterrupted})
+						if !stoppedUnrecorded {
+							s.emit(events.SteeringInjectedData{Text: interruptMsg, Kind: events.SteeringKindInterrupted})
+						}
 					}
 				} else {
 					// A closing session cannot publish a marker. Preserve the
@@ -2753,26 +2781,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			if err := s.beginClientMutationFailure(queuedIdentity.ClientMutationID, failure); err != nil {
 				return errors.Join(failure, fmt.Errorf("persist client start failure intent: %w", err))
 			}
-			recoveryErr := s.recoverClientMutationFailures(true)
-			userRecorded := s.clientMutationTranscriptItems(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID).User
-			if userRecorded {
-				s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
+			if _, err := s.recordOwedClientInputs(true); err != nil {
+				return errors.Join(failure, fmt.Errorf("record client start failure: %w", err))
 			}
-			if recoveryErr != nil {
-				return errors.Join(failure, fmt.Errorf("record client start failure: %w", recoveryErr))
-			}
-			if !userRecorded {
-				return failure
-			}
-			s.emit(events.UserInputData{
-				Text:             input,
-				Images:           userInputImagesFromAttachments(images),
-				Files:            userInputFilesFromAttachments(queuedIdentity.Files),
-				ClientMutationID: queuedIdentity.ClientMutationID,
-				StableTurnID:     queuedIdentity.StableTurnID,
-				Turn:             s.recordedUserInputTurn(userInputTurn),
-			})
-			s.emit(errorDataFromError(failure))
 			return failure
 		}
 		s.setClientMutationAskEvidence(&turn, queuedIdentity.ClientMutationID, "")

@@ -2189,7 +2189,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -3061,11 +3061,18 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	}
 	done := a.done
 	a.endEmitted = true
+	userStopped := a.userStopRequested
 	a.mu.Unlock()
 	if hook := a.sess.cfg.testOnly.subagentAfterFinalStatePublish; hook != nil {
 		hook(a)
 	}
 	if f.stableRun && a.sess.delegateController != nil {
+		// A tool call already in flight when the Stop landed can have armed a
+		// timer behind it. The run arms no more, so this ends the last one
+		// before the Stop reports itself complete.
+		if userStopped || a.sess.delegateController.stopPending(f.lease.delegateID) {
+			a.sess.endOwnTimers()
+		}
 		f.finish.endedAt = finalizeTime
 		// The report this finish queues carries this run's lineage, whatever
 		// delivery plan it gets: a report queued behind an undelivered head

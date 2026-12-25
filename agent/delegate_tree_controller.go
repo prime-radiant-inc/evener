@@ -480,6 +480,8 @@ type delegateMutationPlans struct {
 	attentionFinalization *delegateSettlementClaim
 	shellRepairs          []delegateShellRepairPlan
 	warnings              []events.WarningData
+	// stopCompleted wakes the sources of the watch sends the stop held back.
+	stopCompleted bool
 }
 
 func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTreeController, error) {
@@ -1704,6 +1706,9 @@ func (c *delegateTreeController) emitDelegateUpdate(plan delegateUpdatePlan) {
 func (c *delegateTreeController) emitDelegateUpdates(plans delegateMutationPlans) {
 	for _, plan := range plans.updates {
 		c.emitDelegateUpdate(plan)
+	}
+	if plans.stopCompleted && c != nil {
+		c.wakeOwedWatchSources()
 	}
 }
 

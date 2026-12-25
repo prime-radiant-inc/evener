@@ -3,6 +3,7 @@
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
+import { useEffect } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
 import "../../../../testing/cloneableBlob";
@@ -11,15 +12,20 @@ import { setMutationClientIdentityForTests } from "../../../../stores/mutationCl
 import type { MutationIntent } from "../../../../stores/mutationOutbox";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import {
+  acquireBackgroundThread,
+  installHydrationRetrySchedulerForTests,
   installMutationBroadcastChannelForTests,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
   threadsStore,
+  useThreadsStore,
 } from "../../../../stores/threads";
 import { readResponse } from "../../../../stores/threadsSessionActionsTestUtils";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
 import { emitHistoryUpdated, type TestThreadOverrides } from "../../../../threadTestUtils";
 import {
+  editQueuedPendingTurn,
+  pendingTurnEntries,
   refreshPendingTurnsProjection,
   removeQueuedPendingTurn,
   resetPendingTurnsStoreForTests,
@@ -132,20 +138,23 @@ function shownIds() {
   return () => view.result.current.map((row) => row.id);
 }
 
-function recordHere(fake: FakeClient, clientMutationId: string): void {
+function recordedItem(clientMutationId: string, drained: string[] = []) {
+  return {
+    ...said("item_1", clientMutationId),
+    conversationInputIds: [...drained, clientMutationId].map((inputId) => `client:${inputId}`),
+    turnId: "turn_1",
+    transcriptKey: "key_1",
+    position: { entry: 1, item: 0 },
+    version: 1,
+    status: "completed",
+  };
+}
+
+function recordHere(fake: FakeClient, clientMutationId: string, drained: string[] = []): void {
   emitHistoryUpdated(fake, REF, THREAD, {
     snapshot: { incarnation: "inc-1", length: 1 },
     turns: [{ id: "turn_1", version: 1, status: "completed", itemsView: "full" }] as never,
-    items: [
-      {
-        ...said("item_1", clientMutationId),
-        turnId: "turn_1",
-        transcriptKey: "key_1",
-        position: { entry: 1, item: 0 },
-        version: 1,
-        status: "completed",
-      },
-    ] as never,
+    items: [recordedItem(clientMutationId, drained)] as never,
   });
 }
 
@@ -261,6 +270,33 @@ test("a read asked for before the other tab's word does not end the row, a later
   expect(ids()).toEqual([]);
 });
 
+test("a read asked for once the row was gone ends it, also when the other tab's word comes before the answer", async () => {
+  const fake = await open();
+  const ids = shownIds();
+  const id = await shownMessage("typed here");
+  await shared.settleApplied(id);
+  await refresh();
+  let answer: () => void = () => {};
+  const asked = new Promise<void>((resolve) => {
+    fake.on("thread/read", async () => {
+      resolve();
+      await new Promise<void>((release) => {
+        answer = release;
+      });
+      return readResponse(REF, session());
+    });
+  });
+  const reading = threadsStore.getState().refreshThread(REF);
+  await asked;
+  await settled(() => recordedByOtherTab(id));
+  expect(ids()).toEqual([id]);
+  await settled(async () => {
+    answer();
+    await reading;
+  });
+  expect(ids()).toEqual([]);
+});
+
 test("a read that still lists the message as queued shows it once", async () => {
   const fake = await open();
   const ids = shownIds();
@@ -315,6 +351,7 @@ test("the row does not outlive this tab's view of the session", async () => {
   });
   await settled(() => threadsStore.getState().releaseThread(REF));
   expect(threadsStore.getState().threads.has(REF)).toBe(false);
+  expect(pendingTurnEntries(REF)).toEqual([]);
   await settled(() => threadsStore.getState().ensureThread(REF));
   const ids = shownIds();
   await refresh();
@@ -357,7 +394,128 @@ test("a message recorded as part of another one is not drawn beside it", async (
   expect(ids()).toEqual([]);
 });
 
+// A removed row that no word explains stays remembered for its session.
+test.each([
+  ["no removed row", false],
+  ["a removed row", true],
+])("output in a background session reads none of its turns: %s", async (_name, withRemovedRow) => {
+  const fake = connectReadyFakeClient((client) => client.on("thread/read", () => readResponse(REF, session())));
+  const background = acquireBackgroundThread(REF);
+  const key = "tool:call_1";
+  const target = { ref: REF, threadId: THREAD };
+  const send = (notification: unknown) => fake.emitNotification(notification as never);
+  try {
+    await background.ready;
+    await flushPendingTurnsProjectionForTests();
+    if (withRemovedRow) {
+      const id = await shownMessage("taken back");
+      await shared.settleApplied(id);
+      await refresh();
+    }
+    send({
+      method: "overlay/upserted",
+      params: {
+        ...target,
+        item: {
+          key,
+          kind: "tool",
+          roundId: "r1",
+          turnId: "turn_1",
+          item: { type: "commandExecution", id: key, turnId: "turn_1", output: "", status: "inProgress" },
+        },
+      },
+    });
+    let reads = 0;
+    const publish = threadsStore.setState;
+    vi.spyOn(threadsStore, "setState").mockImplementation((update) => {
+      const next = typeof update === "function" ? update(threadsStore.getState()) : update;
+      const model = next.threads?.get(REF);
+      const turns = model && Object.getOwnPropertyDescriptor(model, "turns");
+      if (model && turns?.get) {
+        const { get } = turns;
+        Object.defineProperty(model, "turns", {
+          ...turns,
+          get() {
+            reads += 1;
+            return get.call(model);
+          },
+        });
+      }
+      publish(next);
+    });
+    for (let chunk = 0; chunk < 20; chunk += 1) {
+      send({ method: "overlay/delta", params: { ...target, key, field: "output", delta: "x" } });
+    }
+    expect(reads).toBe(0);
+    const model = threadsStore.getState().threads.get(REF);
+    const shown = model?.turns.flatMap((turn) => turn.items).find((item) => item.overlayKey === key);
+    expect(shown?.output).toBe("x".repeat(20));
+    expect(reads).toBe(1);
+  } finally {
+    background.release();
+  }
+});
+
+// A second page: its own copy of every module, over the storage both share.
+async function secondTab() {
+  vi.resetModules();
+  const threads = await import("../../../../stores/threads");
+  const outbox = await import("../../../../stores/mutationOutboxIndexedDB");
+  const connection = await import("../../../../testing/connectionTestUtils");
+  const pending = await import("./pendingTurnsStore");
+  const { settleProjectionWorkForTests } = await import("./testing/flushPendingTurnsProjection");
+  const target = new EventTarget();
+  threads.installMutationBroadcastChannelForTests(() => Object.assign(target, { postMessage() {}, close() {} }));
+  threads.setMutationStorageForTests(new outbox.MutationOutboxIndexedDB());
+  // Reads that never answer: this tab may send nothing, so its rows wait.
+  connection.connectReadyFakeClient((client) => {
+    client.on("thread/read", () => new Promise<never>(() => undefined));
+  });
+  void threads.threadsStore.getState().ensureThread(REF);
+  await pending.refreshPendingTurnsProjection();
+  await settleProjectionWorkForTests();
+  return {
+    ids: (ref: string) => pending.pendingTurnEntries(ref).map((row) => row.id),
+    // What the first tab posted, and then one scan of the shared storage.
+    async hearAndScan() {
+      for (const data of posted.splice(0)) target.dispatchEvent(new MessageEvent("message", { data }));
+      window.dispatchEvent(new Event("focus"));
+      await settleProjectionWorkForTests();
+    },
+    close: () => threads.resetThreadsStoreForTests(),
+  };
+}
+
 // The other side: what this tab tells the others.
+test("a message the person edits goes in the other tab, also while another session has one waiting", async () => {
+  const fake = await open();
+  // Offline, so that the message waits and can be edited.
+  fake.emitStateChange("reconnecting");
+  const { clientMutationId: id } = await shared.enqueueIntent(written("to edit", "turn/queue"));
+  const { clientMutationId: waiting } = await shared.enqueueIntent({
+    ...written("waits", "turn/queue"),
+    targetRef: "ref_b",
+    threadId: "thr_ref_b",
+  });
+  await refresh();
+  const other = await secondTab();
+  try {
+    await other.hearAndScan();
+    expect(other.ids(REF)).toEqual([id]);
+    expect(other.ids("ref_b")).toEqual([waiting]);
+    let edited: unknown;
+    await settled(async () => {
+      edited = await editQueuedPendingTurn(id, REF);
+    });
+    expect(edited).toBeDefined();
+    await other.hearAndScan();
+    expect(other.ids(REF)).toEqual([]);
+    expect(other.ids("ref_b")).toEqual([waiting]);
+  } finally {
+    other.close();
+  }
+});
+
 test("a tab names the row it removed because its history shows the message, and only that row", async () => {
   const fake = await open();
   const id = await shownMessage("recorded");
@@ -435,4 +593,223 @@ test("a message only accepted, not recorded, names nothing", async () => {
   await flushPendingTurnsProjectionForTests();
   expect(ids()).toHaveLength(1);
   expect(posted.flatMap((message) => message.recorded ?? [])).toEqual([]);
+});
+
+// This tab removes a row itself as soon as a history update names the message,
+// also while a read holds that update back from the conversation it draws.
+
+const RECORDED = "recorded here";
+
+// How often the conversation shows the message, as a waiting row or as a
+// recorded one, in every state it passed through.
+function timesShown(clientMutationId: string): number[] {
+  const seen: number[] = [];
+  const count = () => {
+    const rows = view.result.current.filter((row) => row.id === clientMutationId);
+    const items = (threadsStore.getState().threads.get(REF)?.turns ?? [])
+      .flatMap((turn) => turn.items)
+      .filter(
+        (item) =>
+          item.clientMutationId === clientMutationId ||
+          item.conversationInputIds?.includes(`client:${clientMutationId}`),
+      );
+    seen.push(rows.length + items.length);
+  };
+  const view = renderHook(() => usePendingMessages(REF));
+  count();
+  renderHook(() => {
+    usePendingMessages(REF);
+    useThreadsStore((state) => state.threads.get(REF));
+    useEffect(count);
+  });
+  return seen;
+}
+
+async function acceptedMessage(fake: FakeClient, method: "turn/start" | "turn/steer" = "turn/start"): Promise<string> {
+  fake.on(
+    method,
+    (params: { clientMutationId: string }) =>
+      ({
+        receipt: appliedReceipt(params.clientMutationId, THREAD, { projectionState: "pending" }),
+        turn: { id: "turn_1", status: "inProgress", itemsView: "full" },
+      }) as never,
+  );
+  const { clientMutationId } = await shared.enqueueIntent(written(RECORDED, method));
+  await settled(() => fromOtherTab({ version: 1, targetRef: REF }));
+  await vi.waitFor(async () => expect(await shared.listOptimistic(REF)).toHaveLength(1));
+  await refresh();
+  return clientMutationId;
+}
+
+interface HeldRead {
+  answer(overrides: TestThreadOverrides): Promise<void>;
+  fail(): Promise<void>;
+}
+
+// Every read from here on waits until the test answers it.
+function holdReads(fake: FakeClient): HeldRead[] {
+  const held: HeldRead[] = [];
+  fake.on("thread/read", () => {
+    return new Promise((resolve, reject) => {
+      held.push({
+        answer: (overrides) => settled(() => resolve(readResponse(REF, overrides))),
+        fail: () => settled(() => reject(new Error("unavailable"))),
+      });
+    });
+  });
+  return held;
+}
+
+function pendingChanged(fake: FakeClient, ...ids: string[]): void {
+  fake.emitNotification({
+    method: "thread/pending-mutations/changed",
+    params: {
+      ref: REF,
+      threadId: THREAD,
+      pendingMutations: ids.map((clientMutationId) => ({ clientMutationId, text: RECORDED, state: "accepted" })),
+    },
+  } as never);
+}
+
+function withRecorded(clientMutationId: string): TestThreadOverrides {
+  const turn = { ...HISTORY[0], id: "turn_1", version: 1, items: [recordedItem(clientMutationId)] };
+  return session({ turns: [...HISTORY, turn] as never });
+}
+
+function startRead(): Promise<void> {
+  // A refresh that a person asked for reports its own failure.
+  return settled(
+    () =>
+      void threadsStore
+        .getState()
+        .refreshThread(REF)
+        .catch(() => {}),
+  );
+}
+
+// Accepts a message, starts a read, and records the message while it is out.
+async function recordedDuringRead() {
+  const fake = await open();
+  const id = await acceptedMessage(fake);
+  const shown = timesShown(id);
+  const reads = holdReads(fake);
+  await startRead();
+  expect(reads).toHaveLength(1);
+  await settled(() => {
+    pendingChanged(fake, id);
+    recordHere(fake, id);
+    pendingChanged(fake);
+  });
+  await vi.waitFor(async () => expect(await shared.listOptimistic(REF)).toEqual([]));
+  await refresh();
+  return { fake, id, shown, reads };
+}
+
+function expectShownOnceThroughout(shown: number[]): void {
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.filter((times) => times !== 1)).toEqual([]);
+}
+
+test.each([
+  ["with the message", true],
+  ["from before the message", false],
+])("a message recorded while a read is out stays in sight until the answer: %s", async (_name, answered) => {
+  const { id, shown, reads } = await recordedDuringRead();
+  await reads[0]?.answer(answered ? withRecorded(id) : session());
+  await refresh();
+  expect(pendingTurnEntries(REF)).toEqual([]);
+  expectShownOnceThroughout(shown);
+});
+
+test("a message recorded while a read is out stays in sight when that read fails and is repeated", async () => {
+  let retry: () => void = () => {};
+  const uninstall = installHydrationRetrySchedulerForTests((_attempt, run) => {
+    retry = run;
+    return () => {};
+  });
+  try {
+    const { id, shown, reads } = await recordedDuringRead();
+    await reads[0]?.fail();
+    await refresh();
+    await settled(() => retry());
+    expect(reads).toHaveLength(2);
+    await refresh();
+    await reads[1]?.answer(withRecorded(id));
+    await refresh();
+    expect(pendingTurnEntries(REF)).toEqual([]);
+    expectShownOnceThroughout(shown);
+  } finally {
+    uninstall();
+  }
+});
+
+test("a message recorded while a read is out stays in sight when the connection is lost", async () => {
+  const { fake, id, shown, reads } = await recordedDuringRead();
+  await settled(() => fake.emitStateChange("reconnecting"));
+  await refresh();
+  await settled(() => fake.emitStateChange("ready"));
+  expect(reads.length).toBeGreaterThan(1);
+  await refresh();
+  await reads.at(-1)?.answer(withRecorded(id));
+  await refresh();
+  expect(pendingTurnEntries(REF)).toEqual([]);
+  expectShownOnceThroughout(shown);
+});
+
+test("a message recorded while a read is out goes when the next read no longer has it", async () => {
+  const { fake, id, reads } = await recordedDuringRead();
+  const ids = shownIds();
+  expect(ids()).toEqual([id]);
+  await startRead();
+  await reads.at(-1)?.answer(session());
+  await refresh();
+  expect(ids()).toEqual([]);
+  expect(fake.state).toBe("ready");
+});
+
+test("a message canceled elsewhere while a read is out goes with the answer", async () => {
+  const fake = await open();
+  const id = await acceptedMessage(fake);
+  const ids = shownIds();
+  const reads = holdReads(fake);
+  await startRead();
+  await settled(() => {
+    pendingChanged(fake, id);
+    pendingChanged(fake);
+  });
+  await reads[0]?.answer(session({ evener: { conversationProvenance: { retiredInputs: [`client:${id}`] } } as never }));
+  await refresh();
+  expect(ids()).toEqual([]);
+});
+
+// The queue frames ask for a read of their own, so the update that records the
+// message always meets one that is still out.
+test("a queued message that another one drains while a read is out stays in sight", async () => {
+  const fake = await open();
+  const id = await acceptedMessage(fake, "turn/steer");
+  const shown = timesShown(id);
+  const reads = holdReads(fake);
+  await startRead();
+  const queueChanged = (revision: number, queued: string[], consumed: string[]) =>
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: {
+        ref: REF,
+        threadId: THREAD,
+        queue: { revision, depth: queued.length, ids: queued, clientMutationIds: queued, texts: queued },
+        consumedClientMutationIds: consumed,
+      },
+    } as never);
+  await settled(() => {
+    queueChanged(2, [id], []);
+    queueChanged(3, [], [id]);
+  });
+  await settled(() => recordHere(fake, "drain", [id]));
+  await refresh();
+  expect(reads.length).toBeGreaterThan(1);
+  await reads.at(-1)?.answer(session({ evener: { queue: { revision: 3 } } as never }));
+  await refresh();
+  expect(pendingTurnEntries(REF)).toEqual([]);
+  expect(await shared.listOptimistic(REF)).toEqual([]);
+  expectShownOnceThroughout(shown);
 });

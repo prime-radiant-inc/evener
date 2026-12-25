@@ -492,11 +492,7 @@ func (w *World) entries(by string, data []byte) {
 			}
 			if a, b := was.fields[k], o[k]; !reflect.DeepEqual(a, b) {
 				what := fmt.Sprintf("%s was told that %s of a %s is %.80q, and %s that it is %.80q", was.by, k, text(o["type"]), fmt.Sprint(a), by, fmt.Sprint(b))
-				if w.misread {
-					w.known("a damaged index is believed", what)
-				} else {
-					w.fault("disagree", what)
-				}
+				w.fault("disagree", what)
 				return
 			}
 		}

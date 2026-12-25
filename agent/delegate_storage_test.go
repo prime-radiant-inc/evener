@@ -543,8 +543,15 @@ func TestDelegateStorage_WorkAfterACompletedStopIsKept(t *testing.T) {
 	}
 	restored := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
 	defer restored.Close()
-	if ids := restored.delegateController.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 1 || ids[0] != "watch:new" {
-		t.Fatalf("owed attention = %v, want the message sent after the stop", ids)
+	c := restored.delegateController
+	c.mu.Lock()
+	rows := slices.Clone(c.durable[fixture.delegateID].PendingAttention)
+	c.mu.Unlock()
+	if len(rows) != 1 || rows[0].AttentionID != "watch:new" {
+		t.Fatalf("owed attention = %+v, want the message sent after the stop", rows)
+	}
+	if ids := c.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 0 {
+		t.Fatalf("attention that wakes the stopped delegate = %v", ids)
 	}
 }
 
@@ -831,5 +838,64 @@ func TestDelegateStorage_ParentHearsTheReturnedDelegate(t *testing.T) {
 	}
 	if !heard.Load() {
 		t.Fatal("the parent's turn does not show the report of the returned delegate")
+	}
+}
+
+// Sessions above a delegate hold copies of its commands. While the delegate is
+// set aside nobody knows how those ended, so the copies stay as they are, and
+// the delegate that holds some of them works on. Its return settles them all.
+func TestDelegateStorage_CopiesOfItsCommandsWaitForItsReturn(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	below := addDelegateBelow(t, &fixture, "dlg_below", fixture.delegateID)
+	started := time.Unix(1_700_000_200, 0).UTC()
+	command := func(jobID string, owner idleDelegateRestoreInputFixture, visible string) jobstore.Event {
+		return jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: delegateChildSession(owner),
+			ParentDelegateID: owner.delegateID, VisibleToSession: visible, StartedAt: &started}
+	}
+	rootJournal := filepath.Join(jobsDir(fixture.stateDir, fixture.meta.ID), "jobs.jsonl")
+	appendDelegateShellEventsAt(t, delegateCommandJournal(below), command("job-below", below, ""))
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture), command("job-own", fixture, ""), command("job-below", below, delegateChildSession(fixture)))
+	appendDelegateShellEventsAt(t, rootJournal, command("job-own", fixture, fixture.meta.ID), command("job-below", below, fixture.meta.ID))
+	running := func(path, jobID string) bool {
+		t.Helper()
+		records, err := loadJobRecordsForTest(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if records[jobID] == nil {
+			t.Fatalf("%s is not in %s", jobID, path)
+		}
+		return records[jobID].Status == jobstore.StatusRunning
+	}
+	heal := replaceFileForTest(t, delegateCommandJournal(below), zeroMiddle)
+
+	clk := agenttest.NewFakeClock()
+	restored := restoreWithDelegateStorage(t, fixture, clk)
+	defer restored.Close()
+	if !restored.delegateController.storageUnavailable(below.delegateID) || len(delegateStorageNotices(restored, below.delegateID)) != 1 {
+		t.Fatal("the delegate with the damaged journal was not set aside with one notice")
+	}
+	if restored.delegateController.storageUnavailable(fixture.delegateID) {
+		t.Fatal("a delegate was set aside for the files of the one below it")
+	}
+	for _, journal := range []string{delegateCommandJournal(fixture), rootJournal} {
+		if !running(journal, "job-below") {
+			t.Errorf("the copy in %s got an end that its owner's journal does not record", journal)
+		}
+		if running(journal, "job-own") {
+			t.Errorf("a lost command of the readable delegate has no end in %s", journal)
+		}
+	}
+
+	heal()
+	clk.Advance(2 * delegateStorageRetryMaxDelay)
+	clk.Drain()
+	if restored.delegateController.storageUnavailable(below.delegateID) {
+		t.Fatal("the delegate did not return after its files could be read again")
+	}
+	for _, journal := range []string{delegateCommandJournal(below), delegateCommandJournal(fixture), rootJournal} {
+		if running(journal, "job-below") {
+			t.Errorf("the command still has no end in %s after its owner returned", journal)
+		}
 	}
 }

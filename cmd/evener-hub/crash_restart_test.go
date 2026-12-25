@@ -72,6 +72,14 @@ func TestACrashedSessionStaysStopped(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "goes on after a clear", before: func(t *testing.T, s *crashedSession, _ *WebServer, _ *appwire.Client) {
+			s.goesOnAfterAClear(t)
+		}, starts: 1},
+		{name: "goes on after a clear, archived by its row", before: func(t *testing.T, s *crashedSession, web *WebServer, _ *appwire.Client) {
+			if err := web.cfg.Archive.Set("", "session", s.goesOnAfterAClear(t), true, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "deleted", before: func(t *testing.T, s *crashedSession, web *WebServer, _ *appwire.Client) {
 			projectID, _ := stateDirProjectID(s.files.stateDir)
 			if _, err := web.cfg.DeletionStore.BeginSession(projectID, hubcore.DeletionTarget{Ref: s.ref, ThreadID: s.files.meta.ID}); err != nil {
@@ -107,6 +115,22 @@ func TestACrashedSessionStaysStopped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// goesOnAfterAClear makes the crashed session the one that answers for a
+// conversation another session opened, and returns the opened session's ID,
+// which the conversation's row keeps.
+func (s *crashedSession) goesOnAfterAClear(t *testing.T) string {
+	t.Helper()
+	opened, err := identifier.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.first.WorkspaceRef = localAppRef(opened)
+	meta := s.files.meta
+	meta.WorkspaceRef = s.first.WorkspaceRef
+	s.saveMeta(t, meta)
+	return opened
 }
 
 // saveMeta puts a session's saved record in front of the hub.

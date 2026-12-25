@@ -24,6 +24,11 @@ public struct BoardRow: Identifiable, Hashable, Sendable {
     public var hostId: String { summary.hostId }
     public var band: BoardBand? { state.band }
 
+    /// The title, when the row is about `session`. A Clear keeps the ref and
+    /// puts another session behind it, and the Board can still hold the row
+    /// from before.
+    func title(of session: String) -> String? { summary.sessionId == session ? title : nil }
+
     /// A waiting session whose running subagents will wake it: work is in
     /// flight on its behalf, so it shows the working mark and pulse.
     public var waitsOnRunningSubagents: Bool {

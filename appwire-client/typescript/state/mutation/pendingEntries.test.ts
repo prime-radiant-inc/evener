@@ -590,6 +590,28 @@ test("sorts known-createdAt entries first, ascending, with unknown-createdAt aft
   expect(entries.map((entry) => entry.id)).toEqual(["mutation_10", "mutation_20", "mutation_30", "mutation_remote"]);
 });
 
+test("entries the session holds stand in its order, whatever time this client knows for them", () => {
+  const steer = (id: string, sequence: number): PendingMutation => ({
+    clientMutationId: id,
+    method: "turn/steer",
+    input: [{ type: "text", text: id }],
+    executionState: "accepted",
+    projectionState: "pending",
+    turnId: `turn_m${sequence}`,
+  });
+  const order = (pendingMutations: PendingMutation[]) =>
+    reconcilePendingEntries(
+      "ref_a",
+      [{ ...outbox("unsent", "turn/steer", "unsent"), createdAt: 30 }],
+      model({ pendingMutations }),
+      new Map([["own", 20]]),
+      UNATTRIBUTED_ONLY,
+    ).map((entry) => entry.id);
+  expect(order([steer("z", 7), steer("own", 9), steer("a", 10)])).toEqual(["z", "own", "a", "unsent"]);
+  // Sorted by id against the turns the session reserved, the list says nothing.
+  expect(order([steer("a", 10), steer("own", 9), steer("z", 7)])).toEqual(["own", "unsent", "a", "z"]);
+});
+
 test("the map carrier hands an authoritative entry its createdAt after the settle removed the record", () => {
   const pending: PendingMutation = {
     clientMutationId: "mutation_1",
@@ -738,6 +760,30 @@ test("the frames tell a start that begins at once from one that a Stop left behi
   expect(startOf(turns(behind, "idle"))?.state).toBe("held");
   const ahead = lists({ ...lists(at("active"), START), queue: QUEUED }, QUEUED_MUTATION, START);
   expect(startOf(turns(ahead, "idle"))?.state).toBe("accepted");
+});
+
+// The session still owes it to the conversation. Nothing of it is
+// on its way, so the next message neither waits behind it nor queues.
+test("a start that ended before the conversation held it is not waiting", () => {
+  const pending: PendingMutation = {
+    clientMutationId: "mutation_1",
+    method: "turn/start",
+    input: [{ type: "text", text: "hello" }],
+    executionState: "failureRecording",
+    projectionState: "pending",
+  };
+  for (const type of [...SHUT_DOWN_STATUSES, "active", "idle"]) {
+    const entries = reconcilePendingEntries(
+      "ref_a",
+      [],
+      model({ status: { type }, pendingMutations: [pending] }),
+      new Map([["mutation_1", 42]]),
+      UNATTRIBUTED_ONLY,
+    );
+    expect(entries).toMatchObject([{ id: "mutation_1", state: "ended", text: "hello" }]);
+    expect(ownPendingSend(entries)).toBe("none");
+    expect(ownPendingTurnInput(entries)).toBe(false);
+  }
 });
 
 test("ownPendingSend reads a send on its way over one a stopped session holds", () => {

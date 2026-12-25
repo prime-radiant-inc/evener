@@ -43,6 +43,7 @@ and should not be presented as reproduced production incidents.
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
 | [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | An action on Android can change the conversation that replaced the one on screen | S03, S05, S08 |
 | [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
+| [C17](#c17-the-reason-a-session-cannot-start) | Medium | A message to a session that cannot start waits without a reason | S03, S11 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
@@ -63,6 +64,10 @@ and should not be presented as reproduced production incidents.
 | [H11](#h11-remote-bootstrap-diagnostics) | Low | First-start output is discarded when it would explain a failed connection | S07, S20, S21 |
 | [H12](#h12-dormant-host-notices) | Low | An unused disconnected host becomes a recovery notice | S03, S06, S07 |
 | [H13](#h13-wind-down-for-an-incompatible-session-daemon) | Medium | A fenced session's active work can only be moved by an immediate kill | S08 |
+| [H14](#h14-the-rest-of-an-item-on-another-hub-after-a-clear) | Low | An assistant cannot load the rest of a long item from a cleared conversation on another host | S07, S10 |
+| [H15](#h15-empty-list-until-a-host-attaches-again) | Low | After a hub restart another machine's sessions are missing from the list for some seconds | S02, S06, S07 |
+| [H16](#h16-a-connection-for-every-page-read-from-an-older-daemon) | Low | Reading a busy session of an older daemon opens a connection for every page | S07, S08 |
+| [H17](#h17-confirmed-list-changes-and-a-power-cut) | Low | A pin, archive or favorite the hub confirmed can be gone after a power cut | S02, S03, S06 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
 | [T04](#t04-read-only-directory-symlinks) | Medium (deferred) | A derived read-only delegate cannot browse an allowed target through a symlink | S12, S14 |
@@ -539,6 +544,27 @@ session's read calls `renewSessionConnection`.
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
 
+### C17 The reason a session cannot start
+
+**Current behavior.** A message to a stopped session that cannot start, for
+example because one of its own files is damaged, stays an unsent one and is
+[offered again](message-recovery.md#while-a-stopped-session-cannot-start). The
+person can take it back, but nothing in the conversation says why it waits. Both
+phones show it as being sent, for as long as the cause lasts, and the browser as
+waiting for the hub, although the hub answers. Only the session list marks the
+session as failed.
+
+**Evidence.** The hub's refusal carries the reason. The browser keeps only which
+message was refused last (`transientRefusalPaces` in
+[threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts)), and the
+phones keep the message as one that has not gone out.
+
+**Discuss.** Whether the waiting message names the reason, in the place where a
+refused message already shows one, while it goes on being offered.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
 ## Runtime and continuing intent
 
 ### R02 Finished turn ownership
@@ -585,7 +611,9 @@ the caller's ref and instance and the target's ref, instance and generation.
 Resync re-reads authoritative state; replacement or exhausted recovery ends the
 watch with re-registration guidance. Runtime restart also ends a continuing watch
 with an explicit re-registration notice, even after prior event delivery. This
-does not restore ordinary watches or repeating timers.
+does not restore ordinary watches or repeating timers. The ordinary release of a
+resting delegate's runtime does not end a timer the delegate armed for itself, so
+for such a timer the restart of the daemon is what remains of this case.
 
 **Evidence.** [newJobManagerWithStoreOpen](../../agent/jobs.go) and
 [clearUnrestoredActiveWatches](../../agent/jobs.go) clear all active records;
@@ -1181,6 +1209,106 @@ fallback; the question is whether the mid-flight work can be spared.
 **When discussed.** Decide the wind-down semantics (graceful signal, bounded
 grace, self-retirement) and record the accepted behavior with its acceptance
 scenario here.
+
+### H14 The rest of an item on another hub after a Clear
+
+**Current behavior.** An assistant that reads a conversation of another host
+through its session tools is shown the beginning of a long item and a cursor for
+the rest. Once somebody resumes and clears that conversation, the cursor is
+refused as stale, although the session that holds the item is still saved over
+there. The same fetch works for a conversation of the assistant's own hub.
+
+**Evidence.** `FetchTranscriptItem` in
+[remote_hub_source.go](../../cmd/evener-hub/internal/appsource/remote_hub_source.go)
+asks the owning hub with the conversation's ref, and with the thread ID only when
+the first read named one. A thread ID that repeats the ref asks for the
+conversation, so the owning hub answers from the replacement in both cases, as
+the [history guide](history-content.md#manager-bounded-transcript-reads)
+describes.
+
+**Discuss.** Whether the first hub keeps the session that answered its read and
+names it alone in the fetch. A read that named no thread would then stay with
+that session instead of following the conversation, and a hub that has not
+learned to answer such a request must still be handled.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### H15 Empty list until a host attaches again
+
+**Current behavior.** A hub that has just started does not know the sessions of
+another machine until that host is attached again, which the hub does by itself.
+Until then the web list has nothing where those sessions were, and the host
+itself reads only as offline. The gap lasts a few seconds on a quick line and
+longer on a slow one, because every step of the attach crosses it. No work is
+lost: the sessions run on their own host and come back with it. A person who
+looks at the list in that time cannot tell a host that is being attached from
+one that has no sessions, or from sessions that are gone.
+
+**Evidence.** The first navigation snapshot of a new hub generation is built
+from the attached sources ([navigation service](../../cmd/evener-hub/navigation_service.go)),
+and the manifest names the unattached host with `online: false`. The
+hub [dials the hosts that were attached when it stopped](../../cmd/evener-hub/app_host_reconnect.go),
+and an invalidation then brings their rows.
+
+**Discuss.** Whether the list says that a host is being attached and that its
+sessions follow, in the place where they stood.
+
+**When discussed.** Record what the list shows between the start of the hub and
+the first answer of the host, and how that differs from a host that stays away.
+
+### H16 A connection for every page read from an older daemon
+
+**Current behavior.** The hub opens a new connection to a session's daemon for
+every call that a read makes, and closes it afterwards. A daemon that cannot
+answer a window in one response makes the hub walk its older pages, one call
+each. Several pages open on a busy session then cost many short connections, and
+the daemon projects its transcript again for each of them. The content is right;
+the cost is processor time and memory churn on the machine that runs the session.
+
+**Evidence.** `withClientCallMapper` in
+[local_daemon.go](../../cmd/evener-hub/internal/appsource/local_daemon.go) dials,
+initializes and closes around each call; `localDaemonHiddenHistory` in
+[source.go](../../cmd/evener-hub/internal/appsource/source.go) makes one
+`ListTurns` call per page, each after the one before. In a simulated run with an
+older daemon and 58 background jobs that finished within seconds, about 175 reads
+by clients became 978 connections to one daemon, up to 413 of them within one
+simulated second.
+
+**Discuss.** Whether the calls of one page walk share a connection: they follow
+one another, so nothing in the walk itself needs more than one. Whether reads of
+the same session that arrive together also share one answer needs its own look,
+because each reader names the history it already holds.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### H17 Confirmed list changes and a power cut
+
+**Current behavior.** The hub answers a pin, a pin section, an archive, a
+favorite or a read mark as done once the change is in the write-ahead log of
+`index.db`, without waiting for the disk. When the hub or a session dies, nothing
+is lost. When the machine loses its power, or the operating system crashes, the
+changes since the last checkpoint can be gone although the person saw them
+confirmed. Archives, favorites, pins and read marks are stored nowhere else, so
+nothing brings them back. Session titles and messages are kept in other files
+and are not affected.
+
+**Evidence.** [`sqliteDSN`](../../cmd/evener-hub/internal/hubcore/sqlite_dsn.go)
+opens the database with `synchronous=NORMAL` and gives the reason: these are
+navigation state, and a commit is not to wait for the disk. The voice journal in
+the same package opens its database with `FULL`. The log reaches the disk with
+a checkpoint, which comes after a number of written pages and not after a time,
+so on a quiet hub the loss can go back much further than a second. One insert
+measured on a cloud machine took 0.01 ms with `NORMAL` and 0.19 ms with `FULL`
+(median of 200; 1 ms at the 95th percentile). Other disks can be much slower.
+
+**Discuss.** Whether a person's own decisions (archive, favorite, pin, pin
+section) are to be on disk before the hub confirms them, while read marks, which
+the hub writes far more often, keep the cheaper commit.
+
+**When discussed.** Record which of these stores may lose a confirmed change in a
+power cut, and how much of the last time that can be.
 
 ## Agent capabilities and terminal workflow
 

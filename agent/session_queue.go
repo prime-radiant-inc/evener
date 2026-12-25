@@ -1595,6 +1595,12 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 	return err
 }
 
+// interruptedTurnReminder tells the model, on its next request, that the user
+// stopped the turn before.
+func interruptedTurnReminder() string {
+	return systemReminderBlock("The user interrupted the previous turn before it completed. Any partial tool output above is incomplete. Wait for the user's next message before continuing.")
+}
+
 // hasPendingSteering reports whether the next drain would deliver anything.
 func (s *Session) hasPendingSteering() bool {
 	s.mu.Lock()

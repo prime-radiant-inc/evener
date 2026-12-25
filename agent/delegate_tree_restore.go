@@ -37,6 +37,7 @@ type shellNotificationIdentity struct {
 
 type shellRuntimeLossEvidence struct {
 	runningJobIDs       []string
+	runningOwners       map[string]string // by running job: the session it belongs to
 	pendingNotification []shellNotificationIdentity
 	terminalWatchJobIDs []string
 	unnotifiedTerminal  []shellNotificationIdentity
@@ -448,6 +449,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	close(stop.done)
 	c.stop = nil
 	c.evidenceVersion++
+	plans.stopCompleted = true
 	for _, id := range ids {
 		plans.updates = append(plans.updates, c.capturedPlanLocked(id))
 	}
@@ -486,6 +488,13 @@ func (c *delegateTreeController) shellRepairPlanLocked(id string, evidence shell
 	if !known {
 		return nil
 	}
+	// The copies of a delegate that is set aside stay as they are: only its own
+	// journal knows their ends.
+	setAside := c.unavailableDelegateSessionsLocked()
+	delete(setAside, c.durable[id].Descriptor.ChildSessionID)
+	shell.runningJobIDs = slices.DeleteFunc(slices.Clone(shell.runningJobIDs), func(jobID string) bool {
+		return setAside[evidence.runningOwners[jobID]]
+	})
 	// A delegate that lost its run rests until somebody needs it, and news
 	// would wake it. Its commands get their end; opening it tells it of them.
 	latest := c.durable[id].LatestOutcome

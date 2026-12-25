@@ -84,6 +84,7 @@ type turndown struct {
 	asked, at time.Duration
 	joined    time.Duration // when the client had last connected: before a message was sent, else before the refusal
 	message   bool
+	behind    bool // see overtakes
 }
 
 // refused notes an action that the product turned down.
@@ -115,7 +116,9 @@ func (r *Runner) turnedDown(x turndown) {
 		return
 	}
 	x.at = r.W.Now()
-	if !x.message {
+	if x.message {
+		x.behind = r.overtakes(x)
+	} else {
 		x.joined = c.since
 	}
 	r.downs = append(r.downs, x)
@@ -125,11 +128,27 @@ func (r *Runner) turnedDown(x turndown) {
 // disturbed for a while. A person sees such a refusal as a malfunction.
 func (r *Runner) checkTurndowns() {
 	for _, x := range r.downs {
-		if x.message && x.asked-x.joined >= time.Second && r.deliverable(x.client, x.asked, x.at) ||
+		if x.message && x.asked-x.joined >= time.Second && r.deliverable(x.client, x.asked, x.at) && !x.behind ||
 			!x.message && x.at-x.joined >= 5*time.Second && r.calmFor(x.client, x.at, 10*time.Second, 0) {
 			r.W.faultAt(x.at, "refused", fmt.Sprintf("%s refused to %s: %s", x.client.ID, x.what, x.why))
 		}
 	}
+}
+
+// overtakes reports whether a message that its client refused could only have
+// overtaken another. While its storage fails a client sends directly, but not
+// past a message of the same conversation that it shows as not handed over yet
+// (docs/product/message-recovery.md).
+func (r *Runner) overtakes(x turndown) bool {
+	if !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
+		return t.what == "storage" && t.client == x.client && t.within(x.asked-time.Second, x.at)
+	}) {
+		return false
+	}
+	v := x.client.Look()
+	return v != nil && v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(y Row) bool {
+		return slices.Contains([]string{"waiting", "sending"}, y.State) || strings.HasPrefix(y.State, "uncertain")
+	})
 }
 
 // checkRefusals finds messages that a client took and then handed back or gave

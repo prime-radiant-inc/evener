@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -109,6 +108,27 @@ func (c *delegateTreeController) unavailableDelegateIDsLocked() map[string]bool 
 	return ids
 }
 
+// unavailableDelegateSessions is the set of sessions of the delegates that are
+// set aside.
+func (c *delegateTreeController) unavailableDelegateSessions() map[string]bool {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unavailableDelegateSessionsLocked()
+}
+
+func (c *delegateTreeController) unavailableDelegateSessionsLocked() map[string]bool {
+	sessions := make(map[string]bool, len(c.unavailable))
+	for id := range c.unavailable {
+		if aggregate := c.durable[id]; aggregate != nil {
+			sessions[aggregate.Descriptor.ChildSessionID] = true
+		}
+	}
+	return sessions
+}
+
 // awaitedDelegatesLocked is the set of unavailable delegates that can take work
 // again. A closed delegate cannot, so nothing waits for its files.
 func (c *delegateTreeController) awaitedDelegatesLocked() map[string]struct{} {
@@ -119,6 +139,13 @@ func (c *delegateTreeController) awaitedDelegatesLocked() map[string]struct{} {
 		}
 	}
 	return ids
+}
+
+func (c *delegateTreeController) awaitsStorage(delegateID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, awaited := c.awaitedDelegatesLocked()[delegateID]
+	return awaited
 }
 
 // storageBlockLocked is the refusal for a delegate that cannot run because its
@@ -319,7 +346,10 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	delete(c.unavailable, delegateID)
 	c.evidenceVersion++
 	c.mu.Unlock()
-	err := s.resumeRecoveredDelegate(delegateID)
+	err := s.settleCopiesOfRecovered(descriptor)
+	if err == nil {
+		err = s.resumeRecoveredDelegate(delegateID)
+	}
 	c.mu.Lock()
 	again := c.unavailable[delegateID]
 	if live := c.live[delegateID]; again != nil || err != nil && (live == nil || live.runtime == nil) {
@@ -340,12 +370,12 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 		listener.steerDelegateStorageNotice(delegateAvailableNotice(delegateID, descriptor.Name))
 	}
 	s.scheduleDelegateAttentionRetry()
+	c.wakeOwedWatchSources()
 	s.notify()
 }
 
 // repairRecoveredDelegateShells settles the commands the delegate's lost
-// runtime left open, while the delegate is still set aside and nothing else can
-// touch its journal.
+// runtime left open. No runtime of the delegate may have its journal open.
 func (s *Session) repairRecoveredDelegateShells(delegateID string, descriptor delegatestore.Descriptor) error {
 	c := s.delegateController
 	evidence, err := c.shellEvidence.read(filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl"))
@@ -358,12 +388,38 @@ func (s *Session) repairRecoveredDelegateShells(delegateID string, descriptor de
 	if plan == nil {
 		return nil
 	}
-	warnings, err := c.repairShells(*plan)
-	if err != nil {
-		return err
+	return executeDelegateShellRepair(*plan, c.now())
+}
+
+// settleCopiesOfRecovered gives the ends in the delegate's journal to the
+// copies that the sessions above it hold. The bootstrap left them out.
+func (s *Session) settleCopiesOfRecovered(descriptor delegatestore.Descriptor) error {
+	c := s.delegateController
+	for id := descriptor.ParentDelegateID; ; {
+		above := s
+		var parent delegatestore.Descriptor
+		if id != "" {
+			c.mu.Lock()
+			aggregate := c.durable[id]
+			if aggregate == nil {
+				c.mu.Unlock()
+				return nil
+			}
+			parent = cloneDelegateStartDescriptor(aggregate.Descriptor)
+			c.mu.Unlock()
+			above = c.residentDelegateRuntime(id)
+		}
+		var err error
+		if above == nil {
+			err = s.repairRecoveredDelegateShells(id, parent)
+		} else if above.jobManager != nil {
+			err = above.jobManager.adoptEndsOf(descriptor.ChildSessionID)
+		}
+		if err != nil || id == "" {
+			return err
+		}
+		id = parent.ParentDelegateID
 	}
-	s.publishDrainWarnings(context.Background(), false, warnings)
-	return nil
 }
 
 // resumeRecoveredDelegate returns the delegate, and the delegates that could
