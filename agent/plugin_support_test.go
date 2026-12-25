@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -180,4 +183,21 @@ func writeFile(t *testing.T, base, path, content string) {
 	if err := os.WriteFile(filepath.Join(base, path), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// newHookRunnerFromPlugin returns a hooks.Runner holding the plugin's hooks.
+func newHookRunnerFromPlugin(p plugin.Instance) *hooks.Runner {
+	runner := hooks.NewRunner(nil, "")
+	for event, eventHooks := range p.Hooks {
+		runner.Add(event, eventHooks...)
+	}
+	return runner
+}
+
+func skillNames(m map[string]skill.SkillMeta) []string {
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	return names
 }

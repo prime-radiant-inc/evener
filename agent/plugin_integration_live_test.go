@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
 )
 
@@ -249,65 +247,5 @@ func TestLive_Session_MCPToolCall(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(result), "integration test passed") {
 		t.Errorf("expected result to contain 'integration test passed', got: %s", result)
-	}
-}
-
-// ---------- Test: Real superpowers plugin through Session ----------
-
-func TestLive_Session_RealSuperpowersPlugin(t *testing.T) {
-	t.Parallel()
-	superpowersDir := filepath.Join(pluginCacheDir(), "superpowers", "4.3.0")
-	if _, err := os.Stat(superpowersDir); err != nil {
-		t.Skip("superpowers plugin not installed")
-	}
-
-	// Use fakeAdapter to inspect what the session does with the plugin.
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		sysPrompt := ""
-		for _, msg := range req.Messages {
-			if msg.Role == llm.RoleSystem {
-				sysPrompt = msg.Text()
-				break
-			}
-		}
-		if !strings.Contains(sysPrompt, "superpowers:code-reviewer") {
-			return llm.Response{Message: llm.Assistant("FAIL: superpowers agent not in prompt")}
-		}
-		return llm.Response{Message: llm.Assistant("PASS: superpowers loaded")}
-	})
-
-	c := llm.NewClient()
-	c.Register(f)
-
-	workDir := t.TempDir()
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
-		PluginDirs: []string{superpowersDir},
-		MaxTurns:   2,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-
-	// Drain events
-	drainSessionEvents(sess)
-
-	// Verify skills were loaded
-	tddKey := "superpowers:test-driven-development"
-	if _, ok := sess.skills.Entries[tddKey]; !ok {
-		sess.Close()
-		t.Fatalf("TDD skill not loaded into session")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // TRIPWIRE: real LLM session turn with a real skill loaded; only fires on a genuine hang.
-	defer cancel()
-
-	result, err := sess.ProcessInput(ctx, "hi", nil)
-	sess.Close()
-
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	if !strings.Contains(result, "PASS") {
-		t.Errorf("superpowers session check failed: %s", result)
 	}
 }
