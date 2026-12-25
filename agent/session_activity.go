@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"primeradiant.com/evener/agent/activitybound"
@@ -340,12 +341,32 @@ func (read *sessionActivityRead) retainedDelegatesCurrent() bool {
 	if !read.index.delegateComplete {
 		return false
 	}
-	source := &read.index.delegateSource
-	info, err := os.Stat(read.delegatePath())
+	return sessionActivitySourceCurrent(read.delegatePath(), &read.index.delegateSource)
+}
+
+// sessionActivitySourceCurrent reports whether a completely folded journal
+// still ends where the fold did.
+func sessionActivitySourceCurrent(path string, source *sessionActivitySource) bool {
+	info, err := os.Stat(path)
 	if source.Info == nil {
 		return errors.Is(err, os.ErrNotExist)
 	}
 	return err == nil && journalUnchangedAtEOF(source.Info, info, source.Offset)
+}
+
+// expireRetainedJobs withdraws completeness from each folded job source whose
+// file has changed. Without a controller another process may write the journals,
+// and nothing raises this index's revision when it does.
+func (read *sessionActivityRead) expireRetainedJobs(owners map[string]bool) {
+	if read.index.controller != nil {
+		return
+	}
+	for owner := range owners {
+		source := read.index.jobs[owner]
+		if source != nil && source.Complete && !sessionActivitySourceCurrent(filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl"), &source.Source) {
+			source.Complete = false
+		}
+	}
 }
 
 func (read *sessionActivityRead) advanceDelegates(ctx context.Context) (bool, error) {
@@ -570,6 +591,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	if controller != nil {
 		controller.mu.Unlock()
 	}
+	read.expireRetainedJobs(sourceOwners)
 	var err error
 	result.RefreshPending, result.Issues, err = read.refreshWarmSources(ctx, sourceOwners, newSources, &pageBudget)
 	if err != nil {
