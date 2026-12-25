@@ -681,14 +681,16 @@ func (x *Index) lockedOnce(exclusive, nonblocking, healing bool, fn func() error
 	if err := x.reopenSidecars(); err != nil {
 		return false, err
 	}
-	err = fn()
-	if err == nil {
-		// The sidecar served an operation, which is what its age measures:
-		// a handle still being used keeps its projection's sidecar from
-		// looking superseded (see noteSidecarUse).
-		x.noteSidecarUse()
+	if err := fn(); err != nil {
+		// Whatever step met damaged records, this handle's build is unfit:
+		// the next extension rebuilds it, and a refusing handle asks for that.
+		return false, x.fail(err)
 	}
-	return false, err
+	// The sidecar served an operation, which is what its age measures: a
+	// handle still being used keeps its projection's sidecar from looking
+	// superseded (see noteSidecarUse).
+	x.noteSidecarUse()
+	return false, nil
 }
 
 // rebuildFixes reports whether a refresh failure describes a sidecar a full
