@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -226,6 +227,177 @@ func TestStreamGenerateObject_ParseFailure_ReturnsNoObjectGeneratedError(t *test
 	}
 	if noe.RawText == "" {
 		t.Fatalf("expected RawText to be set")
+	}
+}
+
+// objectOutcome is what a caller sees from one object generation: the call's
+// error (or, when streaming, the error that settles the stream) and whether a
+// validated object came back.
+type objectOutcome struct {
+	err    error
+	object any
+}
+
+// generateObjectOutcome runs GenerateObject against a client whose adapter
+// answers every Complete with resp and err.
+func generateObjectOutcome(schema map[string]any, resp Response, respErr error) objectOutcome {
+	c := NewClient()
+	c.Register(&scriptedAdapter{name: "openai", steps: []func(Request) (Response, error){
+		func(Request) (Response, error) { return resp, respErr },
+	}})
+	prompt := "object"
+	res, err := GenerateObject(context.Background(), GenerateObjectOptions{
+		Client: c, Model: "m", Provider: "openai", Prompt: &prompt, Sleep: noSleep,
+		Schema: schema,
+	})
+	if err != nil {
+		return objectOutcome{err: err}
+	}
+	return objectOutcome{object: res.Output}
+}
+
+// streamObjectOutcome runs StreamGenerateObject against a client whose adapter
+// plays script as its one stream, and drains it.
+func streamObjectOutcome(schema map[string]any, script ...StreamEvent) objectOutcome {
+	c := NewClient()
+	c.Register(&scriptedStreamAdapter{name: "openai", scripts: []func(context.Context, Request) (Stream, error){replayEvents(script...)}})
+	prompt := "object"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := StreamGenerateObject(ctx, GenerateObjectOptions{
+		Client: c, Model: "m", Provider: "openai", Prompt: &prompt, Sleep: noSleep,
+		Schema: schema,
+	})
+	if err != nil {
+		return objectOutcome{err: err}
+	}
+	defer res.Close() //nolint:errcheck
+	for range res.Events() {
+	}
+	_, err = res.Response()
+	return objectOutcome{err: err, object: res.Output()}
+}
+
+func objectStreamOf(text string, withDeltas bool) []StreamEvent {
+	resp := Response{Provider: "openai", Model: "m", Message: Assistant(text), Finish: FinishReason{Reason: FinishReasonStop}}
+	events := []StreamEvent{{Type: StreamEventStreamStart}}
+	if withDeltas {
+		events = append(events, StreamEvent{Type: StreamEventTextDelta, Delta: text})
+	}
+	return append(events, finishEvent(resp))
+}
+
+func TestGenerateObject_ConfigurationErrors(t *testing.T) {
+	t.Parallel()
+	// The adapter would answer, so only the missing schema stops the call.
+	c := NewClient()
+	c.Register(&scriptedAdapter{name: "openai"})
+	prompt := "object"
+	opts := GenerateObjectOptions{Client: c, Model: "m", Provider: "openai", Prompt: &prompt}
+	if _, err := GenerateObject(context.Background(), opts); !errors.As(err, new(*ConfigurationError)) {
+		t.Fatalf("GenerateObject without a schema error = %v, want a ConfigurationError", err)
+	}
+	if _, err := StreamGenerateObject(context.Background(), opts); !errors.As(err, new(*ConfigurationError)) {
+		t.Fatalf("StreamGenerateObject without a schema error = %v, want a ConfigurationError", err)
+	}
+}
+
+func TestGenerateObject_RejectsABadSchemaWithoutAnObject(t *testing.T) {
+	t.Parallel()
+	bad := map[string]any{"type": "not-a-json-schema-type"}
+	ok := Response{Message: Assistant(`{}`)}
+
+	if got := generateObjectOutcome(bad, ok, nil); got.err == nil || got.object != nil {
+		t.Fatalf("GenerateObject = %+v, want an error and no object", got)
+	}
+	if got := streamObjectOutcome(bad, objectStreamOf(`{}`, true)...); got.err == nil || got.object != nil {
+		t.Fatalf("StreamGenerateObject = %+v, want an error and no object", got)
+	}
+}
+
+func TestGenerateObject_ReturnsTheProviderError(t *testing.T) {
+	t.Parallel()
+	object := map[string]any{"type": "object"}
+	providerErr := ErrorFromHTTPStatus("openai", 400, "bad request", nil, nil)
+
+	got := generateObjectOutcome(object, Response{}, providerErr)
+	if limit, ok := errors.AsType[Error](got.err); !ok || limit.StatusCode() != 400 || got.object != nil {
+		t.Fatalf("GenerateObject = %+v, want the provider's 400 and no object", got)
+	}
+	// The provider fails before any text arrives, and again mid-stream.
+	got = streamObjectOutcome(object, StreamEvent{Type: StreamEventError, Err: providerErr})
+	if limit, ok := errors.AsType[Error](got.err); !ok || limit.StatusCode() != 400 || got.object != nil {
+		t.Fatalf("StreamGenerateObject = %+v, want the provider's 400 and no object", got)
+	}
+	got = streamObjectOutcome(object,
+		StreamEvent{Type: StreamEventTextDelta, Delta: `{"a"`},
+		StreamEvent{Type: StreamEventError, Err: providerErr})
+	if limit, ok := errors.AsType[Error](got.err); !ok || limit.StatusCode() != 400 || got.object != nil {
+		t.Fatalf("StreamGenerateObject after partial text = %+v, want the provider's 400 and no object", got)
+	}
+}
+
+// A well-formed document that is not an object fails the schema with a
+// NoObjectGeneratedError that keeps the text.
+func TestGenerateObject_RejectsOutputThatIsNotAnObject(t *testing.T) {
+	t.Parallel()
+	object := map[string]any{"type": "object"}
+
+	got := generateObjectOutcome(object, Response{Message: Assistant(`[]`)}, nil)
+	if noe, ok := errors.AsType[*NoObjectGeneratedError](got.err); !ok || noe.RawText != `[]` || got.object != nil {
+		t.Fatalf("GenerateObject = %+v, want a NoObjectGeneratedError and no object", got)
+	}
+	got = streamObjectOutcome(object, objectStreamOf(`[]`, true)...)
+	if noe, ok := errors.AsType[*NoObjectGeneratedError](got.err); !ok || noe.RawText != `[]` || got.object != nil {
+		t.Fatalf("StreamGenerateObject = %+v, want a NoObjectGeneratedError and no object", got)
+	}
+}
+
+// A stream that carries the whole answer in its finish response and no text
+// deltas still yields the validated object.
+func TestStreamGenerateObject_UsesTheFinishResponseWhenThereAreNoDeltas(t *testing.T) {
+	t.Parallel()
+	got := streamObjectOutcome(map[string]any{"type": "object"}, objectStreamOf(`{"a":1}`, false)...)
+	object, ok := got.object.(map[string]any)
+	if got.err != nil || !ok || object["a"] == nil {
+		t.Fatalf("StreamGenerateObject = %+v, want the object from the finish response", got)
+	}
+}
+
+func TestStreamObjectResult_NilAccessors(t *testing.T) {
+	t.Parallel()
+	var r *StreamObjectResult
+	if r.Output() != nil {
+		t.Fatal("nil result Output() != nil")
+	}
+	if resp, err := r.Response(); resp != nil || err == nil {
+		t.Fatalf("nil result Response() = %v, %v, want nil and an error", resp, err)
+	}
+}
+
+func TestTryParsePartialJSON(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want any
+	}{
+		{"complete object", `{"a":1}`, map[string]any{"a": json.Number("1")}},
+		{"open object", `{"a":1`, map[string]any{"a": json.Number("1")}},
+		{"open string value", `{"a":"x`, map[string]any{"a": "x"}},
+		{"open array after a closed one", `{"a":[]`, map[string]any{"a": []any{}}},
+		{"trailing comma", `{"a":[1,`, map[string]any{"a": []any{json.Number("1")}}},
+		{"string ending in a dangling escape", `{"a":"x\`, nil},
+		{"string ending in an escaped backslash", `{"a":"x\\`, map[string]any{"a": `x\`}},
+		{"blank", "  ", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tryParsePartialJSON(tc.in); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("tryParsePartialJSON(%q) = %#v, want %#v", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 

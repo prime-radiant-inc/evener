@@ -1418,3 +1418,176 @@ func TestModelsAuthoritativeAccountAnswerHasNoStaticFallback(t *testing.T) {
 		t.Fatalf("listing = %+v, want live-but-unusable with no static rows", listing)
 	}
 }
+
+func TestNilClientIsInert(t *testing.T) {
+	t.Parallel()
+	var c *Client
+	if got := c.ProviderNames(); got != nil {
+		t.Fatalf("nil client ProviderNames = %v, want nil", got)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("nil client Close = %v, want nil", err)
+	}
+	if err := c.Initialize(context.Background()); err != nil {
+		t.Fatalf("nil client Initialize = %v, want nil", err)
+	}
+	c.Use(nil)
+}
+
+// failingLifecycleAdapter fails both optional lifecycle hooks, so a test can
+// see whether the client returns what the adapter reported.
+type failingLifecycleAdapter struct {
+	fakeAdapter
+	closeErr error
+	initErr  error
+}
+
+func (a *failingLifecycleAdapter) Close() error                     { return a.closeErr }
+func (a *failingLifecycleAdapter) Initialize(context.Context) error { return a.initErr }
+
+func TestClient_CloseAndInitializeReturnTheAdapterError(t *testing.T) {
+	t.Parallel()
+	closeErr := errors.New("close failed")
+	initErr := errors.New("initialize failed")
+	c := NewClient()
+	c.Register(&failingLifecycleAdapter{name: "failing", closeErr: closeErr, initErr: initErr})
+
+	if err := c.Close(); !errors.Is(err, closeErr) {
+		t.Fatalf("Close = %v, want the adapter's close error", err)
+	}
+	if err := c.Initialize(context.Background()); !errors.Is(err, initErr) {
+		t.Fatalf("Initialize = %v, want the adapter's initialize error", err)
+	}
+}
+
+// A request that cannot be routed fails with a ConfigurationError on every
+// entry point, whether no provider is named and none is the default, or the
+// default names a provider nobody registered.
+func TestClient_UnroutableRequestsFailWithConfigurationError(t *testing.T) {
+	t.Parallel()
+	valid := Request{Model: "m", Messages: []Message{User("x")}}
+	ops := map[string]func(*Client, Request) error{
+		"Complete": func(c *Client, req Request) error { _, err := c.Complete(context.Background(), req); return err },
+		"Stream":   func(c *Client, req Request) error { _, err := c.Stream(context.Background(), req); return err },
+		"PlanResponsesContinuation": func(c *Client, req Request) error {
+			_, err := c.PlanResponsesContinuation(context.Background(), req)
+			return err
+		},
+	}
+	for opName, op := range ops {
+		t.Run(opName+"/no provider", func(t *testing.T) {
+			t.Parallel()
+			if _, ok := errors.AsType[*ConfigurationError](op(NewClient(), valid)); !ok {
+				t.Fatal("want a ConfigurationError")
+			}
+		})
+		t.Run(opName+"/unknown default", func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			c.SetDefaultProvider("missing")
+			if _, ok := errors.AsType[*ConfigurationError](op(c, valid)); !ok {
+				t.Fatal("want a ConfigurationError")
+			}
+		})
+	}
+	for _, opName := range []string{"Complete", "Stream"} {
+		t.Run(opName+"/invalid request", func(t *testing.T) {
+			t.Parallel()
+			// The adapter would accept this request, so only validation stops it.
+			a := &planReqAdapter{name: "openai"}
+			c := NewClient()
+			c.Register(a)
+			if err := ops[opName](c, Request{Provider: "openai"}); err == nil {
+				t.Fatal("a request with no model and no messages was accepted")
+			}
+			if a.completeCalls+a.streamCalls != 0 {
+				t.Fatalf("the adapter received the invalid request (complete %d, stream %d)", a.completeCalls, a.streamCalls)
+			}
+		})
+	}
+}
+
+func TestMiddlewareFuncWithNilFunctionsPassesThrough(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	streamErr := errors.New("stream base")
+	completeBase := CompleteFunc(func(context.Context, Request) (Response, error) { return Response{ID: "base"}, nil })
+	streamBase := StreamFunc(func(context.Context, Request) (Stream, error) { return nil, streamErr })
+
+	if got, err := (MiddlewareFunc{}).WrapComplete(completeBase)(ctx, Request{}); err != nil || got.ID != "base" {
+		t.Fatalf("WrapComplete = %+v, %v, want the base response", got, err)
+	}
+	if _, err := (MiddlewareFunc{}).WrapStream(streamBase)(ctx, Request{}); !errors.Is(err, streamErr) {
+		t.Fatalf("WrapStream error = %v, want the base error", err)
+	}
+}
+
+func TestMiddlewareChainSkipsANilMiddleware(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	streamErr := errors.New("stream base")
+	completeBase := CompleteFunc(func(context.Context, Request) (Response, error) { return Response{ID: "base"}, nil })
+	streamBase := StreamFunc(func(context.Context, Request) (Stream, error) { return nil, streamErr })
+	var sawComplete, sawStream bool
+	recording := MiddlewareFunc{
+		Complete: func(ctx context.Context, req Request, next CompleteFunc) (Response, error) {
+			sawComplete = true
+			return next(ctx, req)
+		},
+		Stream: func(ctx context.Context, req Request, next StreamFunc) (Stream, error) {
+			sawStream = true
+			return next(ctx, req)
+		},
+	}
+
+	if got, err := applyMiddlewareComplete(completeBase, []Middleware{nil, recording})(ctx, Request{}); err != nil || got.ID != "base" || !sawComplete {
+		t.Fatalf("complete chain = %+v, %v (middleware ran: %v)", got, err, sawComplete)
+	}
+	if _, err := applyMiddlewareStream(streamBase, []Middleware{nil, recording})(ctx, Request{}); !errors.Is(err, streamErr) || !sawStream {
+		t.Fatalf("stream chain error = %v (middleware ran: %v)", err, sawStream)
+	}
+}
+
+// Close must end the pump while it waits on an idle inner stream whose Close
+// leaves its events channel open.
+func TestProviderStampStream_CloseEndsAPumpWaitingOnAnIdleStream(t *testing.T) {
+	t.Parallel()
+	ps := newProviderStampStream(&nonClosingStream{events: make(chan StreamEvent)}, "ollama")
+
+	closed := make(chan struct{})
+	go func() {
+		_ = ps.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() hung on an idle inner stream")
+	}
+	select {
+	case _, ok := <-ps.Events():
+		if ok {
+			t.Fatal("Events() delivered an event after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Events() did not close after Close()")
+	}
+}
+
+// A zero-value Client is usable: its default provider can be set before any
+// adapter is registered, and Register creates the override table on demand.
+func TestClient_ZeroValueClientRegistersAdapters(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	c.SetDefaultProvider("manual")
+	if got := c.DefaultProvider(); got != "manual" {
+		t.Fatalf("DefaultProvider = %q, want manual", got)
+	}
+	if got := c.ProviderNames(); got != nil {
+		t.Fatalf("ProviderNames before Register = %v, want nil", got)
+	}
+	c.Register(&fakeAdapter{name: "edge"})
+	if !c.HasProvider("edge") {
+		t.Fatal("a registered adapter is not found on a zero-value client")
+	}
+}

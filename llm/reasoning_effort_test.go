@@ -43,6 +43,8 @@ func TestClampReasoningEffort(t *testing.T) {
 			"medium", []string{"low", "high"}, "high"},
 		{"unknown level passes through",
 			"turbo", []string{"low", "medium", "high"}, "turbo"},
+		{"no recognized supported level leaves the request alone",
+			"high", []string{"bogus", "none"}, "high"},
 		{"case-insensitive match",
 			"HIGH", []string{"low", "medium", "high"}, "high"},
 	}

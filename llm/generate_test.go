@@ -1451,6 +1451,20 @@ func TestPrepareGenerationInputValidation(t *testing.T) {
 		t.Fatal("prepareGeneration(bad tool) error = nil, want tool-preparation failure")
 	}
 
+	// A caller that names no client gets a bare one; the request still has
+	// to validate.
+	if _, err := prepareGeneration(GenerateOptions{Model: "m", Prompt: &prompt}); err != nil {
+		t.Fatalf("prepareGeneration(no client) error = %v, want success", err)
+	}
+	if _, err := prepareGeneration(GenerateOptions{Prompt: &prompt}); err == nil {
+		t.Fatal("prepareGeneration(no client, no model) error = nil, want validation failure")
+	}
+
+	negative := -1
+	if gs, err := prepareGeneration(GenerateOptions{Client: c, Model: "m", Prompt: &prompt, MaxToolRounds: &negative}); err != nil || gs.maxToolRounds != 0 {
+		t.Fatalf("prepareGeneration(MaxToolRounds=-1) = rounds %d, err %v, want 0 rounds", gs.maxToolRounds, err)
+	}
+
 	sys := "be terse"
 	state, err := prepareGeneration(GenerateOptions{Client: c, Model: "m", System: &sys, Prompt: &prompt})
 	if err != nil {
@@ -1459,5 +1473,59 @@ func TestPrepareGenerationInputValidation(t *testing.T) {
 	if len(state.history) != 2 || state.history[0].Role != RoleSystem || state.history[0].Text() != sys ||
 		state.history[1].Role != RoleUser || state.history[1].Text() != prompt {
 		t.Fatalf("prepared history = %+v, want the system prompt then the user prompt", state.history)
+	}
+}
+
+// A tool call whose arguments fail the schema runs only if a repair produces
+// arguments that pass it. A repair that fails, or that returns arguments the
+// schema still rejects, leaves the call unexecuted with an error result.
+func TestExecuteSingleToolCallRepairOutcomes(t *testing.T) {
+	t.Parallel()
+	if _, ok := ToolCallContextFromCtx(context.Background()); ok {
+		t.Fatal("a bare context carries a tool call context")
+	}
+	// Empty arguments are valid for this schema, so a failed repair that is
+	// mistaken for "repaired to nothing" would let the call through.
+	schema, err := compileSchema(map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"n": map[string]any{"type": "integer"}},
+	})
+	if err != nil {
+		t.Fatalf("compileSchema: %v", err)
+	}
+	cases := []struct {
+		name         string
+		repair       func(context.Context, ToolCallData, error) (json.RawMessage, error)
+		wantExecuted bool
+	}{
+		{"no repair function", nil, false},
+		{"repair fails", func(context.Context, ToolCallData, error) (json.RawMessage, error) {
+			return nil, errors.New("cannot repair")
+		}, false},
+		{"repair still invalid", func(context.Context, ToolCallData, error) (json.RawMessage, error) {
+			return json.RawMessage(`{"n":"still wrong"}`), nil
+		}, false},
+		{"repair valid", func(context.Context, ToolCallData, error) (json.RawMessage, error) {
+			return json.RawMessage(`{"n":1}`), nil
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			executed := false
+			tools := map[string]Tool{"t": {schema: schema, Execute: func(context.Context, any) (any, error) {
+				executed = true
+				return "ran", nil
+			}}}
+			results := make([]ToolResultData, 1)
+			call := ToolCallData{ID: "c", Name: "t", Arguments: json.RawMessage(`{"n":"wrong"}`)}
+			executeSingleToolCall(context.Background(), tools, call, nil, tc.repair, results, 0)
+			if executed != tc.wantExecuted {
+				t.Fatalf("tool executed = %v, want %v", executed, tc.wantExecuted)
+			}
+			if results[0].IsError == tc.wantExecuted {
+				t.Fatalf("IsError = %v, want %v", results[0].IsError, !tc.wantExecuted)
+			}
+		})
 	}
 }
