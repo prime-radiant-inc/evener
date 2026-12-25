@@ -882,35 +882,53 @@ func takenOverRef(sessionID, workspaceRef string) (appwire.Ref, bool) {
 	return ref, true
 }
 
-// conversationSessions names, for every conversation a thread/clear moved to a
-// replacement, the session that answers for it now. The conversation keeps the
-// ID of the session that opened it, whose own row would show the same
-// conversation a second time. A live daemon's claim outranks the saved record;
-// of two saved records, the newest session's stands.
+// conversationSessions names, for every session that no longer answers for its
+// conversation, the session that does. A conversation keeps the ID of the
+// session that opened it, and every thread/clear replacement keeps its claim on
+// it, so all but one of them would show the same conversation again. A live
+// daemon's claim outranks the saved record; among saved records the claim that
+// schema.ConversationClaimOutranks puts first stands. A session with a daemon of
+// its own answers for itself unless the conversation it opened moved on.
 func conversationSessions(metas []schema.SessionMeta, live []LiveEntry) map[string]string {
-	current := make(map[string]string)
-	claimed := make(map[string]bool)
+	answering := make(map[string]string)
+	served := make(map[string]bool)
 	for _, entry := range live {
 		id, ref, ok := liveWorkspaceIdentity(entry)
 		if !ok {
 			continue
 		}
-		claimed[ref.ThreadID] = true
-		if ref.ThreadID != id {
-			current[ref.ThreadID] = id
+		served[id] = true
+		if held := answering[ref.ThreadID]; held == "" || ref.ThreadID != id {
+			answering[ref.ThreadID] = id
 		}
 	}
-	saved := make(map[string]schema.SessionMeta)
+	claims := make(map[string][]schema.SessionMeta)
 	for _, m := range metas {
-		ref, ok := takenOverRef(m.ID, m.WorkspaceRef)
-		if !ok || claimed[ref.ThreadID] {
-			continue
+		if ref, ok := takenOverRef(m.ID, m.WorkspaceRef); ok {
+			claims[ref.ThreadID] = append(claims[ref.ThreadID], m)
 		}
-		if held, exists := saved[ref.ThreadID]; exists && cmp.Or(m.CreatedAt.Compare(held.CreatedAt), strings.Compare(m.ID, held.ID)) < 0 {
-			continue
+	}
+	current := make(map[string]string)
+	for conversation, claimants := range claims {
+		if answering[conversation] == "" {
+			first := claimants[0]
+			for _, m := range claimants[1:] {
+				if schema.ConversationClaimOutranks(m, first) {
+					first = m
+				}
+			}
+			answering[conversation] = first.ID
 		}
-		saved[ref.ThreadID] = m
-		current[ref.ThreadID] = m.ID
+		for _, m := range claimants {
+			if id := answering[conversation]; m.ID != id && !served[m.ID] {
+				current[m.ID] = id
+			}
+		}
+	}
+	for conversation, id := range answering {
+		if id != conversation {
+			current[conversation] = id
+		}
 	}
 	return current
 }

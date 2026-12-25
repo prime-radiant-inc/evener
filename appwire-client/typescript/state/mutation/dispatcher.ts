@@ -367,8 +367,11 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         }
         // A saved session published no live mutation authority, so a payload
         // replay is unproven there: keep the copy until a live read or a status
-        // receipt settles it. Status-unsupported hubs keep it too.
-        if (statusOnly) return;
+        // receipt settles it. A hub without the status verb answered nothing.
+        if (statusOnly) {
+          failed = true;
+          return;
+        }
         // A legacy hub's journal replay is the only settlement. Skip records
         // carrying a file: no older daemon accepted `type: "file"`, so a
         // replay could never settle one and might refuse the request instead.

@@ -74,13 +74,15 @@ func TestSessionActivityForwardedJobsBelongToTheirOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			rootRef := encodeRef("", s.ID())
+			savePastActivityMetaWithTreeRevision(t, s.stateDir, child, "Child", s.ID(), 0)
+
+			rootRef, childRef := encodeRef("", s.ID()), encodeRef("", child)
 			own := map[forwardedJobRow]bool{
 				{"job_parent", s.ID(), rootRef}:    true,
 				{"job_ownerless", s.ID(), rootRef}: true,
 			}
 			// A surviving copy is readable only through the session that holds it.
-			childRow := forwardedJobRow{"job_child", child, encodeRef("", child)}
+			childRow := forwardedJobRow{"job_child", child, childRef}
 			if tc.copyServes {
 				childRow.OwnerRef = rootRef
 			}
@@ -114,6 +116,14 @@ func TestSessionActivityForwardedJobsBelongToTheirOwner(t *testing.T) {
 					} else if known && (result.Jobs.Total != len(want) || result.Jobs.Active != len(want)) {
 						t.Errorf("%s: counts = %+v, want %d running", scope, result.Jobs, len(want))
 					}
+					if tc.copyServes {
+						continue
+					}
+					// The child's own list serves the very row its parent's subtree does.
+					got := forwardedJobRows(t, list, appwire.SessionActivityListParams{Ref: childRef, Scope: scope, Limit: 50})
+					if len(got) != 1 || !got[childRow] {
+						t.Errorf("%s: child's own rows = %v, want only %+v", scope, got, childRow)
+					}
 				}
 			}
 			check(t,
@@ -127,7 +137,11 @@ func TestSessionActivityForwardedJobsBelongToTheirOwner(t *testing.T) {
 			dropSessionActivityIndexCache(s.stateDir, s.ID())
 			check(t,
 				func(p appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
-					return LoadSessionActivityJobs(t.Context(), s.stateDir, s.ID(), p)
+					ref, err := appwire.ParseRef(p.Ref)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return LoadSessionActivityJobs(t.Context(), s.stateDir, ref.ThreadID, p)
 				},
 				func(p appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
 					return LoadSessionActivitySummary(t.Context(), s.stateDir, s.ID(), p)

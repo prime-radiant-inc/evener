@@ -1606,7 +1606,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 			return appwire.ThreadReadResponse{}, err
 		}
-		recovered, ownerRefusedRetry := false, false
+		recovered := false
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
 			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
@@ -1644,7 +1644,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
-						ownerRefusedRetry = isLiveOwnerAnswer(err)
+						// A refusal from the discovered owner is judged as a first
+						// read's would be: that owner is serving the session.
+						if isLiveOwnerAnswer(err) {
+							allowPast = false
+						}
 					}
 					if ctx.Err() != nil {
 						if read != nil {
@@ -1661,12 +1665,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// Either attempt's failure can make the read eligible for saved history:
 		// the first stays eligible if the discovered owner disappears before the
 		// retry lands, and the retry can be what establishes that no daemon
-		// serves the session. A retry the discovered owner itself refused
-		// settles neither: that owner is serving the session, so its answer is
-		// judged as a first read's would be.
-		if ownerRefusedRetry {
-			allowPast = false
-		}
+		// serves the session.
 		allowPast = allowPast || allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if !recovered && allowPast {
 			// A dead local route with the roster establishing absence is an

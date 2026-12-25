@@ -684,7 +684,8 @@ func (c *SessionConfig) applyDefaults() {
 
 // noOneToAsk reports whether nobody can answer an ask_user question in this
 // session: no human, and no responder attached by this process.
-func (c SessionConfig) noOneToAsk() bool {
+// It takes the config by pointer for the reason interactiveRootSession does.
+func (c *SessionConfig) noOneToAsk() bool {
 	return c.NonInteractive && !c.AskResponderAttached
 }
 

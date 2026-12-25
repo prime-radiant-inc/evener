@@ -1438,7 +1438,8 @@ func (s *Session) InterruptClientMutation(
 	// those. The turn can settle between this sample and the fence; a Stop
 	// pressed as its turn ended then cancels nothing, which is the outcome it
 	// asked for.
-	sessionRunning := s.WireState() == string(SessionProcessing)
+	// A requested compaction is work to stop as well, with or without a turn.
+	sessionRunning := s.WireState() == string(SessionProcessing) || s.compactionRequested()
 	// The running execution is sampled alongside it for the same reason. Its id
 	// names the turn that is actually cancelled; the durable slot can name a
 	// reserved mutation turn that has not started (#5802).
@@ -1554,7 +1555,11 @@ func (s *Session) InterruptClientMutation(
 		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
 	}
 	defer lookup.Lease.Release()
+	if cut := s.failedClosed.cutTurn.Load(); cut != nil {
+		cut.reply.Store(nil) // the Stop ends the turn that waits with it
+	}
 
+	s.stopRequestedCompaction()
 	if cancelAndWait != nil && !s.clientMutations.interruptCallbackCompleted(params.ClientMutationID) {
 		cancelAndWait()
 		current, terminal, err := s.clientMutations.markInterruptCallbackCompleted(lookup.Lease)
@@ -1616,6 +1621,10 @@ func (s *Session) InterruptClientMutation(
 	}
 	s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 	s.steeringMarked(recordedIDs)
+	if s.failedClosedRefusal() == nil {
+		// The turn may have been waiting to run again: nothing will end it now.
+		s.closeAbandonedExecutions(func(err error) { s.emit(events.WarningData{Message: err.Error()}) })
+	}
 	if returnedClaim {
 		// The durable queue grew a claimed-but-unrun message back. queueDepth
 		// and WireState read the process-local copy, so without this

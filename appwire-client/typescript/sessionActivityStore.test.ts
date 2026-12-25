@@ -1725,6 +1725,113 @@ test.each([
   expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
 });
 
+/** What the hub answers a subscribing read while it cannot reach the daemon. */
+const unverifiedOwner = () =>
+  new WireError("daemon ownership unverified", -32014, { evenerErrorInfo: "actionUnavailable" });
+
+/** A store whose loaded lists and summary were all refused on reconnect,
+ * because the read that subscribes to the session was. */
+async function refusedSubscription() {
+  const { client } = exitingSession();
+  client.on("evener/thread/jobs/list", () => ({ ...jobsFixture([jobFixture()], undefined, "live"), scope: "subtree" }));
+  const store = owner(client, "subtree");
+  const transcript = acquireThreadSubscription(client, activityRef);
+  store.start();
+  const releaseJobs = store.observe("jobs");
+  store.observe("delegates");
+  await activityState(store, () => store.getSnapshot().jobs.complete && store.getSnapshot().delegates.complete);
+  await vi.advanceTimersByTimeAsync(1000);
+  client.emitStateChange("reconnecting");
+  client.on("thread/read", () => {
+    throw unverifiedOwner();
+  });
+  client.emitReady();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(store.getSnapshot()).toMatchObject({
+    summaryState: { permanent: true },
+    delegates: { permanent: true },
+    jobs: { permanent: true, rows: [{ jobId: "shell-1" }] },
+  });
+  client.calls.length = 0;
+  const subscribe = () => {
+    client.on("thread/read", () => threadFixture());
+    return transcript.read({ includeTurns: false });
+  };
+  return { client, store, releaseJobs, subscribe };
+}
+
+test("another reader's subscription asks once for everything the refused one parked", async () => {
+  const { client, store, subscribe } = await refusedSubscription();
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot()).toMatchObject({
+    summary: { jobs: { known: true } },
+    summaryState: { permanent: false, error: null },
+    delegates: { complete: true, permanent: false, unavailable: false, error: null },
+    jobs: { complete: true, permanent: false, unavailable: false, error: null, rows: [{ jobId: "shell-1" }] },
+  });
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(1);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(1);
+});
+
+test("a refused subscription is not sent again by the lists served before it", async () => {
+  const { client } = await refusedSubscription();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "thread/read")).toBe(0);
+});
+
+test("a list closed before the subscription recovered is read when it opens again", async () => {
+  const { client, store, releaseJobs, subscribe } = await refusedSubscription();
+  releaseJobs();
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(0);
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+  expect(store.getSnapshot().jobs).toMatchObject({ complete: true, permanent: false });
+});
+
+test.each([
+  ["unsupported", new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" })],
+  ["without a source", missingThread()],
+])("a list that is itself %s is not asked for again by later subscriptions", async (_name, error) => {
+  const { client, store, subscribe } = await refusedSubscription();
+  client.on("evener/thread/jobs/list", () => {
+    throw error;
+  });
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(store.getSnapshot().jobs).toMatchObject({ permanent: true, error });
+  client.emitStateChange("reconnecting");
+  client.emitReady();
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+  expect(store.getSnapshot().delegates).toMatchObject({ complete: true, permanent: false });
+});
+
+test("a refusal that lands after a newer read subscribed parks nothing", async () => {
+  const client = activityClient(),
+    superseded = deferred<ThreadReadResponse>();
+  client.on("thread/read", () => superseded.promise);
+  const transcript = acquireThreadSubscription(client, activityRef),
+    store = owner(client);
+  store.start();
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(0);
+  transcript.retirePendingAcquisition();
+  client.on("thread/read", () => threadFixture());
+  await transcript.read({ includeTurns: false });
+  superseded.reject(unverifiedOwner());
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().jobs).toMatchObject({ complete: true, permanent: false });
+  expect(store.getSnapshot().summary).not.toBeNull();
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+});
+
 test("a list from a replacement source retires counts the replaced one knew", async () => {
   const { client, source } = exitingSession();
   const store = owner(client, "subtree");

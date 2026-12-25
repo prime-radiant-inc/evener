@@ -142,6 +142,23 @@ describe("the composer's one Send, from a screen above the session (spec 8.5)", 
 		await runtime.stop();
 	});
 
+	it("owes a session that needs a resume its resume, also when the message queues", async () => {
+		const client = new FakeClient("ready");
+		let resumeRequired = true;
+		client.on("thread/read", () => {
+			const response = reply("idle");
+			return { thread: { ...response.thread, evener: { ...response.thread.evener, resumeRequired } } };
+		});
+		const runtime = await runtimeFor(client);
+		const read = () => readSendAction(runtime, client, "hub-1", "local:coord");
+		expect(await read()).toMatchObject({ action: "resume", resumeOwed: true });
+		await runtime.submit({ ...firstSend, kind: "queue" });
+		expect(await read()).toMatchObject({ action: "queue", resumeOwed: true });
+		resumeRequired = false;
+		expect(await read()).toMatchObject({ action: "queue", resumeOwed: false });
+		await runtime.stop();
+	});
+
 	it("queues behind an accepted send the session doesn't show yet, and sends once it does", async () => {
 		const client = new FakeClient("ready");
 		let turns: Turn[] = [];

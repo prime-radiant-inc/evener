@@ -993,10 +993,22 @@ If the stop-request append fails, no cancellation is dispatched and aggregate
 state is unchanged. Once the append succeeds, cancellation-plan failures leave
 the stop pending and return an honest error; retry reuses the same pending
 operation rather than reopening the subtree or appending a competing stop.
-If a stop reconciliation driver previously returned an append error, close
-joins that exact driver and retries the same pending stop. Persistent store
-failure returns promptly; a successful retry clears the failed driver result
-and lets close continue without inventing a second stop identity.
+
+A stop reconciliation driver that meets a failure ends with it at once: a
+refused append of the stopped run finish, of an attention resolution or of the
+stop completion, a shell repair its journal refuses, or evidence that cannot be
+read. Whoever waits for that driver sees the failure and never waits through a
+pause. The stop warns once and gets a new driver for the same pending operation
+after a pause that doubles up to its ceiling, for as long as the session lives.
+The deliveries a failed pass had planned stay with the store for the next one.
+Until a driver completes the stop, a stop of any delegate outside it is refused
+target_busy and the daemon cannot retire. Three things end the retries: the
+stop's completion, a second request for the same stop, which starts a driver of
+its own at once, and a close. Close joins the current driver and retries the
+same pending stop within its own budget. Persistent store failure returns
+promptly there; a successful retry clears the failed driver result and lets
+close continue without inventing a second stop identity. A closed store takes
+nothing any more, so no driver follows that failure.
 
 After restart, a requested but incomplete stop is reconstructed before any
 new admission. No old runtime exists, so running generations settle
