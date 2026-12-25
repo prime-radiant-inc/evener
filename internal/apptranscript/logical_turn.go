@@ -269,6 +269,26 @@ func (a *logicalTurnAccumulator) appendEntry(entry schema.Turn, entryIndex int, 
 	}
 }
 
+// settleEarlier moves the leading items that name the turn of a group before
+// turnID's (see SettlingUnpaired) to the end of that turn's latest group, and
+// returns the rest.
+func (a *logicalTurnAccumulator) settleEarlier(items []appwire.ThreadItem, turnID string) []appwire.ThreadItem {
+	for len(items) > 0 && items[0].TurnID != turnID {
+		at := len(a.turns) - 1
+		for at >= 0 && a.turns[at].turnID != items[0].TurnID {
+			at--
+		}
+		if at < 0 {
+			break
+		}
+		group := &a.turns[at]
+		group.items = append(group.items, items[0])
+		group.itemEntries = append(group.itemEntries, group.entryIndexes[len(group.entryIndexes)-1])
+		items = items[1:]
+	}
+	return items
+}
+
 // appendProjectedEntry projects one entry through the EntryProjector under
 // its logical-turn id (the group's turn id, matching the bounded read's
 // group.turnID and the live projector's activeTurnID) and buffers the
@@ -305,7 +325,7 @@ func appendProjectedEntry(acc *logicalTurnAccumulator, project EntryProjector, t
 		// and a NOTICE there — so project it and attach what it shows to the
 		// turn it names. A completion or reopen names its turn's status.
 		if project != nil && turn.TurnID != "" {
-			items := project(turn, turn.TurnID, entryIndex)
+			items := acc.settleEarlier(project(turn, turn.TurnID, entryIndex), turn.TurnID)
 			for i := len(acc.turns) - 1; i >= 0; i-- {
 				if acc.turns[i].turnID != turn.TurnID {
 					continue
@@ -337,7 +357,7 @@ func appendProjectedEntry(acc *logicalTurnAccumulator, project EntryProjector, t
 	turnID, _ := probe.Place(&turn, entryIndex)
 	var items []appwire.ThreadItem
 	if project != nil {
-		items = project(turn, turnID, entryIndex)
+		items = acc.settleEarlier(project(turn, turnID, entryIndex), turnID)
 	}
 	acc.appendEntry(turn, entryIndex, items)
 }

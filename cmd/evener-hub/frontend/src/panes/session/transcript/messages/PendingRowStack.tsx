@@ -34,6 +34,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
+import { isUnansweredClear } from "../../../../stores/mutationOutbox";
 import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
@@ -49,6 +50,7 @@ import {
   refreshPendingTurnsProjection,
   removeQueuedPendingTurn,
   retryBlockedPendingTurn,
+  retryUnansweredClearPendingTurn,
   useBlockedMessageEntries,
   useCanceledMessageEntries,
   useEditablePendingMutationIds,
@@ -599,6 +601,17 @@ export function PendingRowStack({
     }
   }
 
+  async function handleRetryClear(record: MutationRecoveryRecord): Promise<void> {
+    setRowBusy(record.clientMutationId, true);
+    try {
+      await retryUnansweredClearPendingTurn(record.clientMutationId, sessionRef);
+    } catch (error) {
+      toasts.push("error", `Retry failed: ${errorText(error)}`);
+    } finally {
+      setRowBusy(record.clientMutationId, false);
+    }
+  }
+
   async function handleDismiss(record: MutationRecoveryRecord): Promise<void> {
     setRowBusy(record.clientMutationId, true);
     try {
@@ -941,7 +954,9 @@ export function PendingRowStack({
     const rowBusy = busyEntryIds.has(record.clientMutationId);
     const isInterrupt = record.method === "turn/interrupt";
     // Stop, queue cancellation and Clear carry no editable composition.
-    // Their refused rows offer Dismiss with the daemon's reason.
+    // Their refused rows offer Dismiss with the daemon's reason. A Clear that
+    // got no answer from a stopped session offers Retry as well.
+    const unansweredClear = isUnansweredClear(record);
     const isControlFailure = message.interrupt === true;
     const reason = record.recoveryReason;
     if (record.recoveryKind === "orphaned") {
@@ -970,16 +985,23 @@ export function PendingRowStack({
       <PendingRow
         key={message.displayId ?? message.id}
         item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
-        provisional={reason ? `Not delivered · ${reason}` : "Not delivered"}
+        provisional={unansweredClear ? "Delivery uncertain" : reason ? `Not delivered · ${reason}` : "Not delivered"}
         footer={
           isControlFailure ? (
-            <IconButton
-              label="Dismiss"
-              icon={GLYPH_REMOVE}
-              size="sm"
-              disabled={rowBusy}
-              onClick={() => void handleDismiss(record)}
-            />
+            <>
+              {unansweredClear && (
+                <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleRetryClear(record)}>
+                  Retry
+                </Button>
+              )}
+              <IconButton
+                label="Dismiss"
+                icon={GLYPH_REMOVE}
+                size="sm"
+                disabled={rowBusy}
+                onClick={() => void handleDismiss(record)}
+              />
+            </>
           ) : managedByAnotherAgent ? undefined : (
             <IconButton
               label="Edit message"
