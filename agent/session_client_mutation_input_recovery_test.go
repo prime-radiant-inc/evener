@@ -398,40 +398,67 @@ func TestHeadlessRecoveryLeavesAnUnclaimedStartWaiting(t *testing.T) {
 }
 
 // What a reader is shown of a stopped session's input is what its next owner
-// finds waiting, under the same turn.
+// finds waiting: the same messages, under the same turns, in a queue of the same
+// revision.
 func TestHeadlessRecoveryKeepsTheInputAReaderIsShown(t *testing.T) {
 	t.Parallel()
-	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	accepted := acceptHeadlessStart(t, store, "start", "work", false)
-	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
-		ClientMutationID: "queued", ExpectedInstanceID: headlessSessionID, Input: headlessTextInput("after"),
-	}, schema.SessionActor{Kind: "human"}); err != nil {
-		t.Fatal(err)
+	queue := func(t *testing.T, store *HeadlessClientMutationStore, id string) {
+		t.Helper()
+		if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+			ClientMutationID: id, ExpectedInstanceID: headlessSessionID, Input: headlessTextInput(id),
+		}, schema.SessionActor{Kind: "human"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	shownQueue, shown, err := ReadPersistedClientMutationProjection(t.Context(), stateDir, headlessSessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(shown, func(pending appwire.PendingMutation) bool {
-		return pending.ClientMutationID == "start" && pending.TurnID == accepted.Turn.ID
-	}) {
-		t.Fatalf("a reader is shown %+v, want the start under turn %q", shown, accepted.Turn.ID)
-	}
+	// Each names the message to run next and its turn, if it has one.
+	for name, leave := range map[string]func(*testing.T, *HeadlessClientMutationStore) (id, turnID string){
+		"a start and a queued message": func(t *testing.T, store *HeadlessClientMutationStore) (string, string) {
+			accepted := acceptHeadlessStart(t, store, "start", "work", false)
+			queue(t, store, "queued")
+			return "start", accepted.Turn.ID
+		},
+		"a queued message": func(t *testing.T, store *HeadlessClientMutationStore) (string, string) {
+			queue(t, store, "queued")
+			return "queued", ""
+		},
+		"a queued message that its owner had claimed": func(t *testing.T, store *HeadlessClientMutationStore) (string, string) {
+			queue(t, store, "queued")
+			queue(t, store, "after")
+			claim, ok, err := store.ClaimNextTurn(false)
+			if err != nil || !ok {
+				t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+			}
+			return "queued", claim.TurnID
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			id, turnID := leave(t, store)
+			shownQueue, shown, err := ReadPersistedClientMutationProjection(t.Context(), stateDir, headlessSessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(shown, func(pending appwire.PendingMutation) bool { return pending.ClientMutationID == id }) {
+				t.Fatalf("a reader is shown %+v, want %q among them", shown, id)
+			}
 
-	reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recovery, err := reopened.RecoverTranscribed(HeadlessTranscriptIndex{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	queue, waiting := reopened.QueueProjection()
-	if len(recovery.Outcomes) != 0 || !reflect.DeepEqual(waiting, shown) || !reflect.DeepEqual(queue, shownQueue) {
-		t.Fatalf("after recovery %+v and %+v wait and %+v settled, want what the reader was shown: %+v and %+v",
-			waiting, queue, recovery.Outcomes, shown, shownQueue)
-	}
-	if next, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok || next.TurnID != accepted.Turn.ID {
-		t.Fatalf("the next turn to run is %+v ok=%t err=%v, want the start's %q", next, ok, err, accepted.Turn.ID)
+			reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, err := reopened.RecoverTranscribed(HeadlessTranscriptIndex{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue, waiting := reopened.QueueProjection()
+			if len(recovery.Outcomes) != 0 || !reflect.DeepEqual(waiting, shown) || !reflect.DeepEqual(queue, shownQueue) {
+				t.Fatalf("after recovery %+v and %+v wait and %+v settled, want what the reader was shown: %+v and %+v",
+					waiting, queue, recovery.Outcomes, shown, shownQueue)
+			}
+			if next, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok || next.ClientMutationID != id || turnID != "" && next.TurnID != turnID {
+				t.Fatalf("the next to run is %+v ok=%t err=%v, want %q as turn %q", next, ok, err, id, turnID)
+			}
+		})
 	}
 }

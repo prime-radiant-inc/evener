@@ -242,7 +242,9 @@ journal holds and the transcript does not.
 - The answer is the one a resume would give. The hub and the restoring daemon
   settle the journal against the transcript with the same code, so recorded,
   failed and Stop-ended input is not reported, and a claim that never ran waits
-  again. Reading saves nothing and starts nothing.
+  again. The queue also has the revision that the next daemon starts with, native
+  or ACP, so one revision never names two different queues. Reading saves nothing
+  and starts nothing.
 - A running daemon is the only authority over its input. The hub reports the
   journal only while its roster establishes that no daemon owns the session.
 - A journal that is missing, torn or from another version reports no input. The
