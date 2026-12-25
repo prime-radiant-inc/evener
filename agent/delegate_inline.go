@@ -1002,6 +1002,8 @@ func (h *sessionCodeAgentHost) stopHandleGeneration(ctx context.Context, handle 
 	}
 	h.session.delegateController.emitDelegateUpdates(plans)
 	executeDelegateCancelPlan(cancelPlan)
+	h.session.stopSubtreeDrives(handle.DelegateID)
+	h.session.endSubtreeOwnTimers(handle.DelegateID)
 	if res.done != nil {
 		select {
 		case <-res.done:
