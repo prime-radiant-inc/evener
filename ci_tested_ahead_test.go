@@ -40,9 +40,7 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 	skips := func(change map[string]any) string {
 		t.Helper()
 		run := map[string]any{"html_url": "https://example.test/runs/1", "run_attempt": 1, "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
-		for field, value := range change {
-			run[field] = value
-		}
+		maps.Copy(run, change)
 		run["head_commit"] = map[string]any{"tree_id": tree}
 		if other, ok := change["tree_id"]; ok {
 			run["head_commit"] = map[string]any{"tree_id": other}
