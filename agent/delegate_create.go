@@ -300,7 +300,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	preseedErr := runtime.preseedInput(prepared.sub.sess, task, started.transcriptPath, s.transcriptAuthor())
 	if preseedErr != nil {
 		withdrawInline()
-		finish := delegatePermanentStartFailure(preseedErr, delegateInputPersistFailed)
+		finish := delegatePermanentStartFailure(preseedErr, delegatestore.ReasonInputPersistFailed)
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
 		s.announceFailedStart(plans)
 		if completeErr != nil {

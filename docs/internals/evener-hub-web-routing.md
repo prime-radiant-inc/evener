@@ -159,14 +159,9 @@ and leaves the ref alone for the life of that connection. A ref the daemon
 refuses, such as a finished subagent with no runtime in a restarted daemon, is
 retried with backoff while a subscription still wants it; one that no
 subscription wants is read once and left. Refusals neither hold up nor
-re-announce the other refs. Another replacement makes every subscribed ref due
-again and starts the backoff anew.
-
-A root and its subagents share one subscription to their daemon, which wants
-every one of those conversations that was opened since it began. Closing a
-subagent's pane does not withdraw that conversation from it. The subscription
-ends, and with it these reads, when the hub releases the whole tree: its last
-pane has closed and no command is in flight.
+re-announce the other refs. Closing a subagent's pane does not withdraw its ref;
+the hub's release of the whole tree does. Another replacement makes every
+subscribed ref due again, is asked at once and starts the backoff anew.
 
 ### Stalled reads
 
