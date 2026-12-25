@@ -222,7 +222,7 @@ func (r *Runner) together(x Refusal) bool {
 // messages decide how it sends its own.
 func (r *Runner) foreign(x Refusal) bool {
 	writer := func(marker string) *Submission {
-		i := slices.IndexFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && s.Taken })
+		i := slices.IndexFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker })
 		if i < 0 {
 			return nil
 		}
