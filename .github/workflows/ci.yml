@@ -69,7 +69,6 @@ jobs:
       actions: read
     outputs:
       skip: ${{ steps.plan.outputs.skip || steps.ahead.outputs.skip }}
-      proven_by: ${{ steps.ahead.outputs.proven_by }}
       exclude_race_root_parts: ${{ steps.plan.outputs.exclude_race_root_parts }}
       exclude_race_module_shards: ${{ steps.plan.outputs.exclude_race_module_shards }}
       exclude_tests_parts: ${{ steps.plan.outputs.exclude_tests_parts }}
@@ -93,7 +92,8 @@ jobs:
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
 
       # A pass counts for a day, because the runner image, the date and the
-      # network change without a change to the files.
+      # network change without a change to the files. A run that passed only
+      # when some jobs were repeated does not count.
       - id: ahead
         if: github.event_name == 'merge_group'
         continue-on-error: true
@@ -106,12 +106,10 @@ jobs:
         run: |
           set -euo pipefail
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
-            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[] | select(.event == "workflow_dispatch" and .conclusion == "success"
-              and (.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree
-              and (.created_at | fromdate) > now - 86400).html_url) // ""')"
+            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[] | select((.head_branch | startswith("ahead/"))
+              and .head_commit.tree_id == $tree and .run_attempt == 1 and (.created_at | fromdate) > now - 86400).html_url) // ""')"
           echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
           [ -n "$run" ] || exit 0
-          echo "proven_by=$run" >> "$GITHUB_OUTPUT"
           echo "skip=$LANES" >> "$GITHUB_OUTPUT"
 
   # Every job carries a timeout-minutes of about three times its slowest green

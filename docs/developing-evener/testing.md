@@ -1098,7 +1098,7 @@ only says where the paths a test names start, so a test that builds
 not follow what a walk starts from: a file that names the root and walks a
 temporary directory counts as a whole-tree read, which runs more lanes, and a
 root named in one file and walked by a helper in another is not seen, which
-the merge group's full run catches. A rule about the repository's own text
+the full run before a merge catches. A rule about the repository's own text
 belongs in `make lint-repo-audit` rather than in a test that walks the tree
 ([linting.md](linting.md)).
 
@@ -1137,9 +1137,9 @@ fails, and every lane runs on empty outputs.
 **Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
 queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
 If such a run has passed within the last day on exactly a merge group's files,
-the group skips every lane, and its required checks name the run they rely on in
-`proven_by`. No other run counts: a pull request's may have skipped lanes, and a
-merge group's may itself rest on another. To switch this off, disable the
+the group skips every lane, and its `changes` job names the run it relies on. No
+other run counts: a pull request's may have skipped lanes, a merge group's may
+itself rest on another, and a re-run repeats only some jobs. To switch this off, disable the
 workflow "Test ahead" on the Actions page: with no new runs to find, every merge
 group runs every lane again.
 
@@ -1156,7 +1156,7 @@ What the classifier cannot see: a file read through a computed path no
 literal names; a walk of a directory above the one a name points at; a Go
 program written inside a string literal and built by a test, whose imports
 are text. Today the whole-tree tests cover the last case. A miss bounces a
-pull request in the merge queue, which still runs every lane.
+pull request in the merge queue, where every lane must have passed.
 
 ## CI Caches
 

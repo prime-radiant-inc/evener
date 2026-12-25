@@ -37,22 +37,22 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 		t.Errorf("the step runs if %q for the tree %s", ahead.If, ahead.Env["TREE"])
 	}
 	ago := func(age time.Duration) string { return time.Now().Add(-age).UTC().Format(time.RFC3339) }
-	skips := func(change map[string]string) string {
+	skips := func(change map[string]any) string {
 		t.Helper()
-		run := map[string]any{"html_url": "https://example.test/runs/1", "event": "workflow_dispatch", "conclusion": "success", "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
+		run := map[string]any{"html_url": "https://example.test/runs/1", "run_attempt": 1, "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
 		for field, value := range change {
 			run[field] = value
 		}
-		run["head_commit"] = map[string]string{"tree_id": tree}
+		run["head_commit"] = map[string]any{"tree_id": tree}
 		if other, ok := change["tree_id"]; ok {
-			run["head_commit"] = map[string]string{"tree_id": other}
+			run["head_commit"] = map[string]any{"tree_id": other}
 		}
 		data, err := json.Marshal(map[string]any{"workflow_runs": []any{run}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		shim := t.TempDir()
-		writeTestFile(t, filepath.Join(shim, "gh"), []byte("#!/bin/sh\nprintf '%s' \"$RUNS\"\n"), 0o755)
+		writeTestFile(t, filepath.Join(shim, "gh"), []byte("#!/bin/sh\n[ \"$2\" = 'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100' ] && printf '%s' \"$RUNS\"\n"), 0o755)
 		cmd := exec.Command("bash", "-e", "-c", ahead.Run)
 		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+string(data), "TREE="+tree,
 			"LANES="+ahead.Env["LANES"], "GITHUB_REPOSITORY=o/r", "GITHUB_OUTPUT="+filepath.Join(shim, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(shim, "summary"))
@@ -64,15 +64,14 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 		return strings.TrimSpace(skip)
 	}
 
-	for field, value := range map[string]string{
-		"event":       "pull_request",
-		"conclusion":  "failure",
+	for field, value := range map[string]any{
+		"run_attempt": 2,
 		"head_branch": "someone/ahead/12",
 		"created_at":  ago(25 * time.Hour),
 		"tree_id":     "2222222222222222222222222222222222222222",
 	} {
-		if got := skips(map[string]string{field: value}); got != "" {
-			t.Errorf("a run with %s = %q makes the group skip %s", field, value, got)
+		if got := skips(map[string]any{field: value}); got != "" {
+			t.Errorf("a run with %s = %v makes the group skip %s", field, value, got)
 		}
 	}
 
@@ -109,6 +108,12 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 	for _, lane := range lanes {
 		if want := "${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), '" + lane + "') }}"; workflow.Jobs[lane].If != want {
 			t.Errorf("%s if = %q, want %q", lane, workflow.Jobs[lane].If, want)
+		}
+		// The dependency review's dispatch step does more than its merge group.
+		for _, step := range workflow.Jobs[lane].Steps {
+			if (strings.Contains(step.If, "workflow_dispatch") || strings.Contains(step.If, "merge_group")) && step.ID != "dispatch" {
+				t.Errorf("%s: step %q may do less in the run that counts: if %q", lane, step.Name, step.If)
+			}
 		}
 	}
 }
