@@ -4,7 +4,7 @@
 import { changes, outdated, reopened, Survey } from "../lib/survey.mjs";
 import { describe } from "../lib/pictures.mjs";
 import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
-import { isOwn, isRow, moreQueued, transcript, waiting } from "./view.mjs";
+import { isOwn, isRow, isMoreQueued, moreQueued, transcript, waiting } from "./view.mjs";
 
 // ---- reading ----
 
@@ -386,15 +386,14 @@ async function messages(s, at) {
   }
   // The list draws the first waiting messages and only counts the others, which have a page of their own.
   const more = moreQueued(at());
-  const isMore = (el) => el === moreQueued(at());
-  regions.transcript = lines(list(), isMore);
+  regions.transcript = lines(list(), isMoreQueued);
   if (more !== null) await s.page("transcript waiting", more);
   if (waiting(at()).some(({ ghost }) => isOwn(ghost))) regions["transcript waiting"] = null;
   const items = await menu(s, at);
   if (items?.level !== null && items !== null) {
     await phone.press(await choose(phone, at, (name) => name === "Full"));
     await s.rest();
-    await s.read("transcript full", list, isMore);
+    await s.read("transcript full", list, isMoreQueued);
     await phone.press(await choose(phone, at, (name) => name === items.level));
   }
   phone.device.event(() => (atEnd ? scroller.scrollToEnd() : scroller.moveTo(from)));
