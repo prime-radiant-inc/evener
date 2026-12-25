@@ -32,6 +32,7 @@ type sessionOperations struct {
 	schedules  *hubSchedules
 	// messageRates limits how fast each session messages others.
 	messageRates sessionMessageRates
+	controllers  controllerHubs
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -304,19 +305,6 @@ func (o *sessionOperations) installSource(source appsource.Source) {
 			return &boundSessionOperations{owner: o, local: local, binding: binding}, nil
 		}, func() (string, error) { return o.hubID, nil })
 	}
-}
-
-func registerSessionToolsPeer(server *appserver.Server, hubID string) {
-	appserver.HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		var out appwire.SessionToolsPeerResponse
-		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || hubID == "" {
-			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
-		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
-			return out, err
-		}
-		return appwire.SessionToolsPeerResponse{HubID: hubID}, nil
-	})
 }
 
 func (o *sessionOperations) registerRemoteInput() {

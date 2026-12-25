@@ -41,7 +41,7 @@ func runLoginURL(args []string, stdout, stderr io.Writer, deps mainDeps) error {
 	opts.configExplicit = setFlagNames(fs)["config"]
 	ctx, cancel := context.WithTimeout(context.Background(), loginURLTimeout)
 	defer cancel()
-	report, err := resolveHubEndpoint(ctx, opts, deps)
+	report, err := waitHubEndpoint(ctx, opts, deps)
 	if err != nil {
 		log.Info(fmt.Sprintf("login-url: %v", err))
 		return err

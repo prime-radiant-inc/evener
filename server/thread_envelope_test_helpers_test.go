@@ -167,14 +167,6 @@ func publishSessionQueueEnvelope(srv *Server, sess *agent.Session) {
 	srv.RefreshThreadEnvelope()
 }
 
-// materializedQueueDepth reads the queue depth the daemon publishes, the same
-// value /drain-as-steer preflights on.
-func (s *Server) materializedQueueDepth() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.appEnvelope.Queue.Depth
-}
-
 // publishFailureCount publishes a measured running failure count, standing in
 // for the bridge's refresh of the failures facet. The bridge does this BEFORE
 // the commit that projects the event announcing the change, so a test that

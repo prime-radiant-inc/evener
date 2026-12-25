@@ -47,6 +47,7 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 					for _, path := range []string{
 						token,
 						browsers,
+						filepath.Join(stateRoot, "hub.sock"),
 						filepath.Join(stateRoot, "auth", "openai.json"),
 						filepath.Join(stateRoot, "run", "token"),
 					} {

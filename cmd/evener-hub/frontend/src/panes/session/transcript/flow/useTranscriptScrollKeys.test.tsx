@@ -273,8 +273,7 @@ test("Alt+Home/Alt+End are suppressed from editable targets (Home/End keep their
   expect(a.jumpToBottom).not.toHaveBeenCalled();
 });
 
-// jsdom has no matchMedia at all (useIsMobile.test.ts's header documents the
-// probe); a matching stub puts every useIsMobile consumer on mobile.
+// jsdom's window is desktop-width; a matching stub puts every useIsMobile consumer on mobile.
 function installMobileViewport(): void {
   vi.stubGlobal(
     "matchMedia",
