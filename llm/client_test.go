@@ -130,7 +130,7 @@ func (a *stepAdapter) Stream(ctx context.Context, req Request) (Stream, error) {
 }
 
 func TestClient_DefaultProviderRouting(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -145,7 +145,7 @@ func TestClient_DefaultProviderRouting(t *testing.T) {
 }
 
 func TestClient_DefaultAdapterTimeout_AppliedWhenNil(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &recordReqAdapter{name: "openai"}
 	c.Register(a)
@@ -170,7 +170,7 @@ func TestClient_DefaultAdapterTimeout_AppliedWhenNil(t *testing.T) {
 }
 
 func TestClient_DefaultAdapterTimeout_DoesNotOverrideExplicit(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &recordReqAdapter{name: "openai"}
 	c.Register(a)
@@ -196,7 +196,7 @@ func TestClient_DefaultAdapterTimeout_DoesNotOverrideExplicit(t *testing.T) {
 // id is "google" so req.Provider=="google" hits c.overrides["google"] without any
 // rewrite. The old gemini→google alias in normalizeProviderName is removed.
 func TestClient_GoogleProviderRoutes(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "google"})
 
@@ -212,7 +212,7 @@ func TestClient_GoogleProviderRoutes(t *testing.T) {
 }
 
 func TestClient_UnknownProviderError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -226,7 +226,7 @@ func TestClient_UnknownProviderError(t *testing.T) {
 }
 
 func TestClient_NoProviderConfiguredError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -240,7 +240,7 @@ func TestClient_NoProviderConfiguredError(t *testing.T) {
 }
 
 func TestClient_PlanResponsesContinuation_RoutesExplicitProvider(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &planReqAdapter{name: "openai"}
 	c.Register(a)
@@ -263,7 +263,7 @@ func TestClient_PlanResponsesContinuation_RoutesExplicitProvider(t *testing.T) {
 }
 
 func TestClient_PlanResponsesContinuation_UsesDefaultProvider(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &planReqAdapter{name: "openai"}
 	c.Register(a)
@@ -279,7 +279,7 @@ func TestClient_PlanResponsesContinuation_UsesDefaultProvider(t *testing.T) {
 }
 
 func TestClient_PlanResponsesContinuation_UnknownProvider(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -293,7 +293,7 @@ func TestClient_PlanResponsesContinuation_UnknownProvider(t *testing.T) {
 }
 
 func TestClient_PlanResponsesContinuation_UnsupportedProvider(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -308,7 +308,7 @@ func TestClient_PlanResponsesContinuation_UnsupportedProvider(t *testing.T) {
 }
 
 func TestClient_Complete_DoesNotRetryAutomatically(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	err429 := ErrorFromHTTPStatus("openai", 429, "rate limited", nil, nil)
 	a := &stepAdapter{
@@ -334,7 +334,7 @@ func TestClient_Complete_DoesNotRetryAutomatically(t *testing.T) {
 }
 
 func TestClient_MiddlewareChainOrder(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
@@ -459,7 +459,7 @@ func (s *nonClosingStream) Close() error               { return nil }
 // (Ported from the ollama rewriteStream regression after F7 folded that wrapper
 // away; the robustness now lives in the canonical wrapper.)
 func TestProviderStampStream_CloseWithoutDraining(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	inner := &nonClosingStream{events: make(chan StreamEvent)}
 	ps := newProviderStampStream(inner, "ollama")
 
@@ -498,7 +498,7 @@ func TestProviderStampStream_CloseWithoutDraining(t *testing.T) {
 // that reports success with nothing to read is a broken contract, not a
 // stream. The caller gets an error it can act on instead of a crash.
 func TestClient_Stream_RefusesANilStreamFromAnAdapter(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls its neighbours with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&nilStreamAdapter{name: "openai"})
 
@@ -532,7 +532,7 @@ func (a *nilStreamAdapter) Stream(context.Context, Request) (Stream, error) { re
 // guard above the middleware would leave a success in the log for a call that
 // never produced a stream.
 func TestClient_Stream_LogsARefusedNilStreamAsAFailure(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls its neighbours with a shared t.
+	t.Parallel()
 	dir := t.TempDir()
 	logger, err := NewSessionAPILogger(dir)
 	if err != nil {
@@ -584,7 +584,7 @@ func TestClient_Stream_LogsARefusedNilStreamAsAFailure(t *testing.T) {
 }
 
 func TestClient_Stream_DoesNotRetryAutomatically(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &streamAdapter{name: "openai", fail: true}
 	c.Register(a)
@@ -638,7 +638,7 @@ func (a *blockingInitAdapter) Initialize(context.Context) error {
 }
 
 func TestClient_Close_CallsClosableAdapters(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	closable := &closableFakeAdapter{name: "closable"}
 	nonClosable := &fakeAdapter{name: "nonclosable"}
@@ -654,7 +654,7 @@ func TestClient_Close_CallsClosableAdapters(t *testing.T) {
 }
 
 func TestClient_Initialize_CallsInitializableAdapters(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	initable := &initializableFakeAdapter{name: "initable"}
 	nonInitable := &fakeAdapter{name: "plain"}
@@ -670,7 +670,7 @@ func TestClient_Initialize_CallsInitializableAdapters(t *testing.T) {
 }
 
 func TestClient_Register_CallsInitialize(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	adapter := &initializableFakeAdapter{name: "test"}
 	c := NewClient()
 	c.Register(adapter)
@@ -680,7 +680,7 @@ func TestClient_Register_CallsInitialize(t *testing.T) {
 }
 
 func TestClient_Register_NonInitializable_NoPanic(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	// Registering a plain adapter that does not implement Initializer should not panic.
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "plain"})
@@ -734,7 +734,7 @@ func TestClient_Register_DispatchCannotReachAdapterBeforeInitializeReturns(t *te
 // the registered "ollama" adapter. Without normalization, callers that
 // forward unmodified user input would silently fail.
 func TestClient_LookupNormalizesProviderCase(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&fakeAdapter{name: "ollama"})
 
@@ -837,7 +837,7 @@ func TestClient_ConcurrentRegisterAndSetDefaultProviderNoRace(t *testing.T) {
 // gemini→google routing alias, normalizeProviderName("gemini") returns "gemini"
 // unchanged. Routing now relies on the profile id being "google" (PRI-1880).
 func TestNormalizeProviderName_GeminiNoRewrite(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if got := normalizeProviderName("gemini"); got != "gemini" {
 		t.Errorf("normalizeProviderName(\"gemini\") = %q, want \"gemini\" (no rewrite after PRI-1880)", got)
 	}
@@ -887,7 +887,7 @@ func (a *instanceAdapter) Stream(_ context.Context, req Request) (Stream, error)
 }
 
 func TestClient_Complete_StampsInstanceNameOnResponse(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	// Register adapter under instance name "work"; it hardcodes "openaicompat".
 	adapter := &instanceAdapter{typeName: "openaicompat"}
@@ -906,7 +906,7 @@ func TestClient_Complete_StampsInstanceNameOnResponse(t *testing.T) {
 }
 
 func TestClient_Complete_StampsInstanceNameOnError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	// Adapter hardcodes "openaicompat" in its error; instance name is "work".
 	adapterErr := ErrorFromHTTPStatus("openaicompat", 429, "rate limited", nil, nil)
@@ -930,7 +930,7 @@ func TestClient_Complete_StampsInstanceNameOnError(t *testing.T) {
 }
 
 func TestClient_Complete_PreservesEmptyProviderError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	// Errors with empty Provider() (e.g. context.Canceled wrappers) must not
 	// be stamped — RewriteErrorProvider no-ops on them.
 	c := NewClient()
@@ -955,7 +955,7 @@ func TestClient_Complete_PreservesEmptyProviderError(t *testing.T) {
 }
 
 func TestClient_Stream_StampsInstanceNameOnFinishResponse(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	adapter := &instanceAdapter{typeName: "openaicompat"}
 	c.overrides["work"] = adapter
@@ -984,7 +984,7 @@ func TestClient_Stream_StampsInstanceNameOnFinishResponse(t *testing.T) {
 }
 
 func TestClient_Stream_StampsInstanceNameOnErrorEvent(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	adapterErr := ErrorFromHTTPStatus("openaicompat", 500, "server error", nil, nil)
 	adapter := &instanceAdapter{typeName: "openaicompat", errToReturn: adapterErr}
@@ -1018,7 +1018,7 @@ func TestClient_Stream_StampsInstanceNameOnErrorEvent(t *testing.T) {
 }
 
 func TestClient_Stream_PreservesEmptyProviderErrorEvent(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	// ConfigurationError has Provider()=="" — must not be stamped.
 	adapter := &instanceAdapter{typeName: "openaicompat", errToReturn: &ConfigurationError{Message: "simulated"}}
@@ -1052,7 +1052,7 @@ func TestClient_Stream_PreservesEmptyProviderErrorEvent(t *testing.T) {
 }
 
 func TestClient_Stream_MiddlewareChainOrder(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &streamAdapter{name: "openai"}
 	c.Register(a)
