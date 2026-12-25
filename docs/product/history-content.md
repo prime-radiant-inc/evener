@@ -146,7 +146,12 @@ rebuilt. A live session's read waits for the rebuild and answers; a hub's read
 of a saved session answers `transcriptIndexRebuilding` while its background
 repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
-fragment read instead of an outline view. A hub forwarding an outline request
+fragment read instead of an outline view. After a resync that window names no
+changes to the older pages the iPhone holds. They stay on screen while the phone
+reads them again and merges what changed in place, and the reread stays owed
+until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
+cut before the missed frames names those changes, and a full read for message
+reconciliation does not stand in for it. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
@@ -499,7 +504,9 @@ optional companion document
 path for a skill call, or the scoped path for a memory read. Each label field
 holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
 omitted result still offers a disclosure. Opening it shows the cached detail
-if available, or fetches it when connected.
+if available, or fetches it when connected. An agent-note update works the same
+way. A cleared note keeps its stored empty value in the row, so its summary
+still says the note was cleared and it offers no empty disclosure.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.

@@ -46,6 +46,7 @@ import "./tools/jobTools"; // registers the real "delegate_send" (openTranscript
 import "./tools/jobWatch"; // registers the real "job_watch" (hasBody predicate)
 import "./tools/compactContext"; // registers the real "compact_context" (hasBody predicate)
 import "./tools/linkTools"; // registers the real "urls_add" (file link open-beside)
+import "./tools/notesTools"; // registers the real "notes_agent_set" (hasBody predicate)
 import "./tools/memoryTools"; // registers the real memory summaries
 import "./tools/useSkillTool"; // registers the real "use_skill" summary
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
@@ -519,6 +520,58 @@ test.each(["click", "held landing"])(
     });
   },
 );
+
+// A second tab reads the row from the shared disk cache, which omits the call's
+// arguments and output.
+async function secondTabNote(note: string) {
+  const ref = `local:agent-note-${note === "" ? "cleared" : "set"}`;
+  const key = "note:1";
+  const row: ThreadItem = {
+    type: "commandExecution",
+    id: "note-1",
+    turnId: turn.id,
+    toolName: "notes_agent_set",
+    status: "completed",
+    transcriptKey: key,
+    position: { entry: 1, item: 0 },
+    version: 1,
+    argumentsJson: JSON.stringify({ content: note }),
+    output: "CONFIRMATION_5D1E",
+    raw: { agentNote: note },
+  };
+  const fixture = await outlineDisclosureFixture({ ref, key, row });
+  const firstTab = fixture.renderRow(fixture.online, fixture.session.hydrator);
+  const summary = screen.getByTestId("tool-row-summary").textContent;
+  firstTab.unmount();
+  closeOutlineSession(ref);
+  setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(fixture.options));
+  const reopened = await openCachedOutline(fixture.client, ref);
+  if (!reopened?.model || !reopened.session) throw new Error("missing cached outline");
+  const cached = reopened.model.turns[0]!.items[0]!;
+  expect(cached).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+  // A browser's IndexedDB returns this page's objects; fake-indexeddb returns
+  // another realm's, which the package's plain-object guard rejects.
+  if (cached.raw !== undefined) cached.raw = JSON.parse(JSON.stringify(cached.raw));
+  fixture.renderRow(reopened.model, reopened.session.hydrator);
+  return { ...fixture, row, summary };
+}
+
+test("an agent note read from the disk cache opens and fetches its note", async () => {
+  const note = "NOTE_LINE_A41C\nNOTE_LINE_B72F";
+  const { row, summary, socket, bodyRequests } = await secondTabNote(note);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(summary);
+  expect(bodyRequests()).toHaveLength(0);
+  expandRow();
+  await waitFor(() => expect(bodyRequests()).toHaveLength(1));
+  await act(async () => socket.receive({ id: bodyRequests()[0].id, result: { items: [row] } }));
+  await waitFor(() => expect(screen.getByTestId("whiteboard-note").textContent).toBe(note));
+});
+
+test("a cleared agent note read from the disk cache keeps its summary and offers no empty body", async () => {
+  const { summary } = await secondTabNote("");
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(summary);
+  expect(screen.queryByTestId("tool-row-trigger")).toBeNull();
+});
 
 // Intent level (toolCalls=false) collapses every intent-bearing row's summary
 // line, leaving only the stated rationale - the view in which an open

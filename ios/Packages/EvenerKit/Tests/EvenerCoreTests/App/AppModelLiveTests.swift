@@ -40,8 +40,12 @@ struct AppModelLiveTests {
         #expect(try await receiver.claim(first) == .rejected)
         guard case .approved(let envelope) = try await receiver.claim(second) else { Issue.record("Missing approved envelope"); return }
         let received = try second.openEnvelope(envelope)
-        let matchesHub = received.token == ProcessInfo.processInfo.environment["EVENER_LIVE_HUB_TOKEN"]
-        #expect(matchesHub)
+        let holdsTheHubToken = received.token == ProcessInfo.processInfo.environment["EVENER_LIVE_HUB_TOKEN"]
+        #expect(!holdsTheHubToken)
+        let signedIn = try await URLSessionHubHTTPClient().send(
+            HubHTTPRequest(method: .get, url: hub.hub.origin.url(path: "/api/debug/subscriptions"), headers: ["Authorization": "Bearer " + received.token]),
+            responseLimit: 1024 * 1024)
+        #expect(signedIn.status == 200)
         #expect(received.origin.serialized == advertised)
         _ = try await hub.session.call(.evenerDevicePairingCancel, DevicePairingParams(invitation: issued.invitation))
         await operatorScreen.create(origin: advertised, tailnet: false)

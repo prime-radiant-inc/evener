@@ -82,7 +82,8 @@ review drafts and persisted mutation identity. Its native Tailscale transport
 owns DERP, WireGuard, TCP, native enrollment, authenticated control maps and
 device identity recovery. The Hub owns generic short-lived device invitations and browser approvals;
 [device pairing](../device-pairing.md) defines the shared QR/acoustic wire format
-and encrypted credential delivery. The Hub also owns automatic destination
+and encrypted credential delivery. Each paired device holds its own revocable
+secret, never the Hub's token. The Hub also owns automatic destination
 discovery from the browser origin, listener and network interfaces;
 the browser presents that default and lets the operator edit it before creating
 an invitation. Ordinary LAN/tailnet setup requires no configuration-file edit.
@@ -619,8 +620,8 @@ screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
 
-Every top-level session that is not a Manager can list its hub's other running
-sessions with `job_list`'s `peers` argument: ref, name, project, directory,
+Every top-level session that is not a Manager can list the other running
+sessions on its hub and on [connected hubs](remote-sessions.md#messages-between-hosts) with `job_list`'s `peers` argument: ref, name, project, directory,
 branch, status, task progress and whiteboard. S05 authenticates the caller by
 its daemon binding, and S06 answers from its roster without opening a
 transcript. Rows are the other sessions' own descriptions of their work and
