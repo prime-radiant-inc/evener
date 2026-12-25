@@ -42,6 +42,11 @@ its list names, so a test that reads anything else fails there. The
 `qualification` job passes only when every lane succeeded or was skipped by
 name.
 
+A pull request and a merge group also skip `kit`, `archive` and `simulator` when
+one run in the last 7 days passed all three on exactly the files they read. That
+run left an artifact named after those files. A push to `main` always runs them.
+A runner image that changed since the pass is not noticed until such a push.
+
 The `pairing` lane builds the hub from all of the repository's Go source, so it
 runs whenever a change that starts the workflow also holds a path outside
 `ios/` that no list names. A change to hub code alone does not start the
