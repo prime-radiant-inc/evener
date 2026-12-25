@@ -183,7 +183,7 @@ agent spelled the path another way; a `harness` one has a title. `choices` are t
 now, so a request whose answer is under way has none.
 `path` is the page's address on the web and the front screen's route name on the phone. `pages` names the pages of `hello`
 that stand open now, whoever opened them. `folded` says that a part of the listed page stands closed, so that rows can be in it. `listed` has the identities of the rows of such a page where they have one, as
-the agents and jobs of a session do. The phone's `alerts` are the warnings that stand on its pages.
+the agents and jobs of a session do, without headings and folds, which come and go with what stands under them. The phone's `alerts` are the warnings that stand on its pages.
 `rows` + `pending` is exactly what the transcript renders, in render order, computed with the
 client's own selectors/projections - never recomputed by the harness. `offScreen` marks rows the virtual list
 holds but has not mounted and, on the phone, the `moreQueued` pending ones past the first few, which its list only counts

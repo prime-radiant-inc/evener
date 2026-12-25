@@ -20,7 +20,7 @@ export function view(realm) {
   if (page !== null) out.pages = [page];
   const activity = phone.route?.name === "Activity" ? find(phone.screen, (el) => el.type === "FlatList") : null;
   if (activity?.props.data.some((row) => /Fold$/.test(row.kind) && !row.open)) out.folded = true;
-  if (activity !== null) out.listed = { [page]: activity.props.data.map(activity.props.keyExtractor) };
+  if (activity !== null) out.listed = { [page]: activity.props.data.filter((row) => row.kind === "row").map(activity.props.keyExtractor) }; // without headings and folds
   const toasts = findAll(container, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("toast:")).map((el) => textOf(find(el, (e) => e.type === "Text") ?? el));
   if (toasts.length > 0) out.toasts = toasts;
   const alerts = findAll(container, (el) => el.props.accessibilityRole === "alert").map(textOf);
