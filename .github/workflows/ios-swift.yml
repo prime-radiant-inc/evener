@@ -48,7 +48,8 @@ env:
   # skipped because the changes job named it.
   REQUIRE_LANES: >-
     (.changes.outputs.skip // "") as $s
-    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
+    | ((if .changes.result == "success" and $s != "" then $s | fromjson else [] end)
+      + (if env.GITHUB_EVENT_NAME == "merge_group" then ["timing-budget"] else [] end)) as $skipped
     | del(.changes) | to_entries
     | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
 

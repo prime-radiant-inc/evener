@@ -1159,7 +1159,8 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
 only when the `changes` job named it, and a
-cancelled run or a skip in a merge group still fails them. Matrix cells are
+cancelled run or a skip in a merge group still fails them, except that of
+`timing-budget`, which no merge group runs. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
@@ -1563,11 +1564,14 @@ whole budget. A part that writes no file fails rather than leaving its packages
 unbudgeted. A breach is in the uploaded rows, so re-running `timing-budget` alone
 repeats it; re-run the part that measured the package.
 
-The budget blocks a pull request's run and a push to main. A merge-group run
-checks with the warn-only policy (`--local`): it reports a breach without
-failing the job, and still fails on a broken measurement. Each member's
-pull-request run already enforced the budget on that change, and a wall-time
-breach in the group would remove every member from the queue.
+The budget blocks a pull request's run and a push to main. A merge group skips
+`timing-budget`, and `web` and `tests` accept that skip there and nowhere else: a
+breach, most often the runner's load, would remove every member from the queue.
+A slowdown is caught by the pull request's own run before the queue. One that
+only the merged result shows, or that a pull request's run skipped the lanes to
+measure, is caught after the merge by main's run of the same commit, which turns
+red. When every measuring part was skipped there are no rows, and the check
+passes; a part that ran and left none still fails.
 
 The frontend's row is one number for the whole suite, so it cannot say which
 test file grew. Each vitest part of `web-unit` keeps the JSON report the number was

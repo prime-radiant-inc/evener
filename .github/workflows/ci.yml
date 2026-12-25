@@ -34,10 +34,12 @@ env:
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
   # cancelled run, or any skip in a merge group or on main, where changes
-  # names none) fails the aggregate.
+  # names none) fails the aggregate. The one exception is timing-budget, which
+  # does not run in a merge group.
   REQUIRE_LANES: >-
     (.changes.outputs.skip // "") as $s
-    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
+    | ((if .changes.result == "success" and $s != "" then $s | fromjson else [] end)
+      + (if env.GITHUB_EVENT_NAME == "merge_group" then ["timing-budget"] else [] end)) as $skipped
     | del(.changes) | to_entries
     | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
 
@@ -1143,13 +1145,14 @@ jobs:
   # a file of their own, because the check judges how slow a runner was from the
   # rows of one file.
   #
-  # In a merge group the check is warn-only: a breach is reported and a broken
-  # measurement still fails. Every member's own pull-request run already
-  # enforced the budget, and a breach here removes the whole group from the
-  # queue, bystanders included, for what is most often the runner's load.
+  # A merge group skips it, so `web` and `tests` do not wait for it there. A
+  # breach would remove the whole group from the queue, bystanders included, for
+  # what is most often the runner's load. Every member's own pull-request run
+  # already enforced the budget, and main's run of the same commit does after the
+  # merge.
   timing-budget:
     needs: [web-unit, tests-parts]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1174,22 +1177,29 @@ jobs:
 
       - name: Timing budget (the rows of every part, added up)
         env:
-          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
           ROWS_DIR: /tmp/gate-timing
+          TESTS_RESULT: ${{ needs.tests-parts.result }}
           WEB_RESULT: ${{ needs.web-unit.result }}
         run: |
           . scripts/lib/timing-tsv-lib.sh
+          # A lane that ran and left nothing fails here, because its pattern
+          # then names no file. A skipped lane has nothing to judge.
+          measured=()
+          if [ "$TESTS_RESULT" != skipped ]; then
+            for rows in "$ROWS_DIR"/*.tsv; do
+              measured+=(--measured "$rows")
+            done
+          fi
           if [ "$WEB_RESULT" != skipped ]; then
             for report in "$ROWS_DIR"/*.json; do
               vitest_json_to_tsv "$report" > "$report.tsv"
+              measured+=(--measured "$report.tsv")
             done
           fi
-          measured=()
-          for rows in "$ROWS_DIR"/*.tsv; do
-            measured+=(--measured "$rows")
-          done
           status=0
-          scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" "${measured[@]}" || status=1
+          if [ "${#measured[@]}" -gt 0 ]; then
+            scripts/gate/test-timing-budget.sh --check --strict "${measured[@]}" || status=1
+          fi
           [ "$status" -eq 0 ] || echo "::notice::Re-running failed jobs judges these rows again. To measure a package again, re-run the job of the part that tests it."
           exit "$status"
 
