@@ -161,8 +161,13 @@ func settleVersions(r *Runner) {
 			w.K.Kill(p, "force stop")
 		}
 	}
+	// Apps of different versions may show different things, so when one has been updated, the others are at last.
+	some := slices.ContainsFunc(w.Clients, func(c *Client) bool { _, own := v.installed[c.ID]; return own })
+	if some {
+		v.installed["app"] = nil
+	}
 	for _, c := range w.Clients {
-		if c.Running() && old(c.Proc) { // a web page asks to be loaded again, an app to be updated
+		if c.Running() && (old(c.Proc) || some && len(v.running[c.Proc]) > 0) { // a web page asks to be loaded again, an app to be updated
 			c.Stop(false)
 			delete(v.installed, c.ID)
 			_ = c.Start()
