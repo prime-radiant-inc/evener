@@ -138,9 +138,14 @@ A forwarded mutation whose response is lost is reported as outcome unknown
 rather than retried blindly, because the controller cannot tell whether the
 host applied it.
 
-A page the controller has already read in full is served from its retained
-window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back.
+Older history in the full view is read from the host's hub while it is connected,
+because a recorded command or turn can still change after it was first read. A
+page the controller has already read in full is served from its retained window
+while the host is detached, so continuing that page keeps working; a page outside
+the retained window needs the connection back. Older outline pages always do. The
+window holds each item, and each turn's status and usage, as last observed: a
+page that reaches only part of a turn updates that turn for all of its retained
+items.
 
 ## Related
 
