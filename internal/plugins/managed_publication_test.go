@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,7 +26,7 @@ func writeTestFile(t *testing.T, path, body string) {
 	}
 }
 
-func TestCopyTreeSkipsGitAndRefusesGitAlias(t *testing.T) {
+func TestCopyTreeSkipsGitAndKeepsGitAliasAsLink(t *testing.T) {
 	src := t.TempDir()
 	writeTestFile(t, filepath.Join(src, ".git", "config"), "token")
 	writeTestFile(t, filepath.Join(src, "README.md"), "keep")
@@ -33,8 +34,9 @@ func TestCopyTreeSkipsGitAndRefusesGitAlias(t *testing.T) {
 	if err := os.Symlink("docs/guide.md", filepath.Join(src, "guide-link")); err != nil {
 		t.Fatal(err)
 	}
+	mustSymlink(t, ".git/config", filepath.Join(src, "leak"))
 	dst := filepath.Join(t.TempDir(), "published")
-	if err := copyTree(src, dst); err != nil {
+	if err := copyTree(src, src, dst); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(dst, ".git")); !os.IsNotExist(err) {
@@ -43,51 +45,18 @@ func TestCopyTreeSkipsGitAndRefusesGitAlias(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dst, "guide-link")); err != nil || string(got) != "guide" {
 		t.Fatalf("ordinary link lost its existing dereference behavior: %q, %v", got, err)
 	}
-
-	alias := t.TempDir()
-	writeTestFile(t, filepath.Join(alias, ".git", "config"), "token")
-	if err := os.Symlink(".git/config", filepath.Join(alias, "leak")); err != nil {
+	if info, err := os.Lstat(filepath.Join(dst, "leak")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("a link reaching .git/config was not kept as a bare link: %v", err)
+	}
+	dropped, err := auditPluginContent(dst)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(alias, filepath.Join(t.TempDir(), "refused")); err == nil {
-		t.Fatal("a source symlink reaching .git/config was copied")
+	if len(dropped) != 1 || dropped[0] != "leak" {
+		t.Fatalf("audit dropped %v, want the link into Git metadata", dropped)
 	}
-}
-
-// TestManagedInstallRefusesCompanionLinkToGitConfig is the end-to-end check
-// for #4768: it runs the real materializer and publication path over a local
-// directory fixture whose differently named link resolves to .git/config. The
-// sentinel is nonsecret. The install must refuse, and no copy of the sentinel
-// may reach the store.
-func TestManagedInstallRefusesCompanionLinkToGitConfig(t *testing.T) {
-	skipWithoutGit(t)
-	const sentinel = "nonsecret-plugin-path-safety-sentinel"
-	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n# "+sentinel+"\n")
-	writeTestFile(t, filepath.Join(src, "README.md"), "content")
-	if err := os.Symlink(".git/config", filepath.Join(src, "companion.txt")); err != nil {
-		t.Fatal(err)
-	}
-	marketRepo := filepath.Join(t.TempDir(), "market")
-	writeSourceCatalog(t, marketRepo, "widget", `{"source":"directory","path":"`+src+`"}`)
-	m, ctx := newManagerCtx(t)
-	if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: marketRepo}); err != nil {
-		t.Fatal(err)
-	}
-
-	entry, err := m.Install(ctx, "widget", "acme")
-	if err == nil {
-		t.Fatalf("a companion link to .git/config was published: %+v", entry)
-	}
-	if cacheContains(t, m.Root, sentinel) {
-		t.Fatal("Git metadata reached the store through a differently named link")
-	}
-	items, listErr := m.List(ctx)
-	if listErr != nil {
-		t.Fatal(listErr)
-	}
-	if len(items) != 0 {
-		t.Fatalf("the refused install was registered: %+v", items)
+	if _, err := os.Lstat(filepath.Join(dst, "leak")); !os.IsNotExist(err) {
+		t.Fatalf("the dropped link survived the audit: %v", err)
 	}
 }
 
@@ -105,7 +74,7 @@ func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "published")
-	if err := copyTree(src, dst); err != nil {
+	if err := copyTree(src, src, dst); err != nil {
 		t.Fatalf("a source link to a directory failed the copy: %v", err)
 	}
 	link := filepath.Join(dst, ".agents", "skills", "gmail")
@@ -122,11 +91,14 @@ func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := filepath.Join(t.TempDir(), "refused")
-	if err := copyTree(alias, refused); err == nil {
-		t.Fatal("a source directory link reaching .git was copied")
+	if err := copyTree(alias, alias, refused); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := auditPluginContent(refused); err != nil || len(dropped) != 1 {
+		t.Fatalf("audit of a directory link reaching .git dropped %v, %v", dropped, err)
 	}
 	if _, err := os.Lstat(filepath.Join(refused, "meta")); !os.IsNotExist(err) {
-		t.Fatalf("the refused directory link was created: %v", err)
+		t.Fatalf("the directory link reaching .git was published: %v", err)
 	}
 
 	// A source root that is itself a link to a directory is never republished
@@ -136,7 +108,7 @@ func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	rootDst := filepath.Join(t.TempDir(), "published")
-	_ = copyTree(rootLink, rootDst)
+	_ = copyTree(rootLink, rootLink, rootDst)
 	if info, err := os.Lstat(rootDst); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		t.Fatal("a source root that is a link was published as a link")
 	}
@@ -167,7 +139,7 @@ func TestCopyTreeStopsAtNameCollisionWithLink(t *testing.T) {
 			if err := os.Symlink(filepath.Join(outside, tc.linkTo), filepath.Join(dst, "skills")); err != nil {
 				t.Fatal(err)
 			}
-			if err := copyTree(src, dst); err == nil {
+			if err := copyTree(src, src, dst); err == nil {
 				t.Fatal("an entry colliding with a link at its destination was copied")
 			}
 			if got, err := os.ReadFile(filepath.Join(outside, "SKILL.md")); err != nil || string(got) != "outside" {
@@ -217,9 +189,9 @@ func TestManagedInstallPublishesDirectoryLinkFromRelativeSource(t *testing.T) {
 
 // TestManagedInstallKeepsFallbackManifestInStaging runs the real install path
 // over a relative source whose manifest-less plugin carries a .claude-plugin
-// link to a directory outside the source. The fallback manifest must not be
-// written through that link: the install fails, nothing lands in the outside
-// directory, and nothing is registered.
+// link to a directory outside the source. The link is dropped before the
+// fallback manifest is written, so the manifest lands in the published tree
+// and nothing lands in the outside directory.
 func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
 	skipWithoutGit(t)
 	outside := t.TempDir()
@@ -232,8 +204,9 @@ func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
 	m, ctx := newManagerCtx(t)
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 
-	if entry, err := m.Install(ctx, "widget", "acme"); err == nil {
-		t.Fatalf("a fallback manifest was written through a link leaving the source: %+v", entry)
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a plugin whose .claude-plugin link leaves the source failed to install: %v", err)
 	}
 	written, err := os.ReadDir(outside)
 	if err != nil {
@@ -242,12 +215,12 @@ func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
 	if len(written) != 0 {
 		t.Fatalf("the install wrote outside staging: %v", written)
 	}
-	items, err := m.List(ctx)
-	if err != nil {
-		t.Fatal(err)
+	info, err := os.Lstat(filepath.Join(entry.InstallPath, ".claude-plugin"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("published .claude-plugin is not the synthesized directory: %v", err)
 	}
-	if len(items) != 0 {
-		t.Fatalf("the refused install was registered: %+v", items)
+	if !hasPluginManifest(entry.InstallPath) {
+		t.Fatal("the published plugin has no manifest")
 	}
 }
 
@@ -258,11 +231,11 @@ func TestCopiedSourceAllowsOrdinaryLinkUnderGitNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(t.TempDir(), "staging")
-	if _, err := fetchPluginSource(context.Background(), Source{Kind: SourceDirectory, Path: src}, "", dest); err != nil {
+	if err := copyTree(src, src, dest); err != nil {
 		t.Fatalf("legitimate .git namespace ancestor rejected: %v", err)
 	}
-	if err := auditPluginContent(dest); err != nil {
-		t.Fatalf("prepared content under a .git namespace failed audit: %v", err)
+	if dropped, err := auditPluginContent(dest); err != nil || len(dropped) != 0 {
+		t.Fatalf("prepared content under a .git namespace failed audit: %v, %v", dropped, err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dest, "guide-link")); err != nil || string(got) != "guide" {
 		t.Fatalf("ordinary link under a .git namespace = %q, %v", got, err)
@@ -284,7 +257,7 @@ func TestCopiedSourceAllowsLinkUnderSymlinkedGitNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(t.TempDir(), "staging")
-	if _, err := fetchPluginSource(context.Background(), Source{Kind: SourceDirectory, Path: src}, "", dest); err != nil {
+	if err := copyTree(src, src, dest); err != nil {
 		t.Fatalf("ordinary link under a symlinked .git namespace was rejected: %v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dest, "guide-link")); err != nil || string(got) != "guide" {
@@ -405,7 +378,7 @@ func TestPublishingGitNamespaceInvalidatesCleanState(t *testing.T) {
 }
 
 func TestManagedInstallPublishesWithoutGitMetadata(t *testing.T) {
-	f := newPublishedRevisionFixture(t, false)
+	f := newPublishedRevisionFixture(t)
 	if _, err := os.Lstat(filepath.Join(f.entry.InstallPath, ".git")); !os.IsNotExist(err) {
 		t.Fatalf("published plugin carries .git: %v", err)
 	}
@@ -421,19 +394,6 @@ func TestManagedInstallPublishesWithoutGitMetadata(t *testing.T) {
 			t.Fatalf("staging remains under %s: %v", parent, matches)
 		}
 	}
-}
-
-func TestEmptySHACopiedInstallPublishesDistinctRevisions(t *testing.T) {
-	f := newPublishedRevisionFixture(t, true)
-	f.assertIntact(t)
-	replacement, err := f.manager.Install(context.Background(), "widget", "acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replacement.InstallPath == f.entry.InstallPath {
-		t.Fatal("reinstall reused the first copied revision")
-	}
-	f.assertIntact(t)
 }
 
 func TestAuditBundledPayloadRefusesGit(t *testing.T) {
@@ -479,7 +439,7 @@ func TestBundledStagingIsOutsideTheGrantedRoot(t *testing.T) {
 }
 
 func TestManagedPublicationJourneyPreservesOlderSessionPaths(t *testing.T) {
-	f := newPublishedRevisionFixture(t, false)
+	f := newPublishedRevisionFixture(t)
 	oldPath := f.entry.InstallPath
 	oldBytes := f.tree.files["resource.txt"]
 
@@ -670,7 +630,7 @@ func TestCopyTreeOverwritesExistingFilesInFull(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dst, "f"), []byte("a much longer old body"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(src, dst); err != nil {
+	if err := copyTree(src, src, dst); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(dst, "f"))
@@ -679,15 +639,53 @@ func TestCopyTreeOverwritesExistingFilesInFull(t *testing.T) {
 	}
 }
 
-func TestAuditRefusesLinkThatReachesGitMetadata(t *testing.T) {
+func TestAuditRefusesGitMetadata(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, ".git", "config"), "token")
-	if err := os.Symlink(".git/config", filepath.Join(dir, "leak")); err != nil {
+	if _, err := auditPluginContent(dir); err == nil {
+		t.Fatal("prepared content carrying Git metadata passed the audit")
+	}
+}
+
+// TestAuditDropsLinksThatLeaveTheTree pins the audit's link rule: a link is
+// kept only when it resolves inside the tree through every link on the way.
+// One that leaves it, by any route, or names nothing is removed and reported.
+func TestAuditDropsLinksThatLeaveTheTree(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	writeTestFile(t, filepath.Join(outside, "secret.txt"), "outside")
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "docs", "guide.md"), "guide")
+	links := map[string]string{
+		"kept-file":           "docs/guide.md",
+		"kept-dir":            "docs",
+		"docs/kept-up":        "../docs/guide.md",
+		"absolute":            filepath.Join(outside, "secret.txt"),
+		"relative-out":        "../" + filepath.Base(outside),
+		"docs/through-escape": "../relative-out/secret.txt",
+		"dangling":            "missing",
+	}
+	for rel, target := range links {
+		mustSymlink(t, target, filepath.Join(dir, rel))
+	}
+	dropped, err := auditPluginContent(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := auditPluginContent(dir); err == nil {
-		t.Fatal("a prepared link reaching Git metadata passed the audit")
+	slices.Sort(dropped)
+	want := []string{"absolute", "dangling", filepath.Join("docs", "through-escape"), "relative-out"}
+	if !slices.Equal(dropped, want) {
+		t.Fatalf("audit dropped %v, want %v", dropped, want)
+	}
+	for rel := range links {
+		_, lerr := os.Lstat(filepath.Join(dir, rel))
+		if kept := !slices.Contains(want, rel); kept != (lerr == nil) {
+			t.Fatalf("%s: kept=%v but Lstat err=%v", rel, kept, lerr)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(outside, "secret.txt")); err != nil || string(got) != "outside" {
+		t.Fatalf("the audit touched a link's outside target: %q, %v", got, err)
 	}
 }
 
@@ -701,42 +699,8 @@ func TestAuditReportsUnreadableContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "secret"), 0o700) })
-	if err := auditPluginContent(dir); err == nil {
+	if _, err := auditPluginContent(dir); err == nil {
 		t.Fatal("an unreadable content tree passed the audit")
-	}
-}
-
-func TestTargetTouchesGitOutsideTheContentRoot(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name   string
-		root   string
-		target string
-		want   bool
-	}{
-		{
-			name:   "git component after shared prefix",
-			root:   "/store/marketplace",
-			target: "/store/cache/.git/config",
-			want:   true,
-		},
-		{
-			name:   "no git component after shared prefix",
-			root:   "/store/marketplace",
-			target: "/store/cache/revision",
-			want:   false,
-		},
-		{
-			name:   "target is an ancestor of the root",
-			root:   "/store/marketplace/plugin",
-			target: "/store",
-			want:   false,
-		},
-	}
-	for _, tc := range cases {
-		if got := targetTouchesGit(tc.root, tc.target); got != tc.want {
-			t.Errorf("%s: targetTouchesGit(%q, %q) = %v, want %v", tc.name, tc.root, tc.target, got, tc.want)
-		}
 	}
 }
 
