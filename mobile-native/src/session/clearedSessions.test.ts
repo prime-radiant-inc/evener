@@ -2,7 +2,7 @@
 // cases run the app's own session entry, store, conversation service and
 // durable runtime against a hub that serves the replacement.
 import "../conversationPlatform.testkit";
-import { type Thread, WireError } from "@evener/appwire-client";
+import { type Thread, type ThreadClearResponse, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NativeMutationRuntime, nativeMutationTargetKey } from "../nativeMutationRuntime";
@@ -93,6 +93,8 @@ const send = (threadId: string) =>
 		input: [{ type: "text", text: "hello" }],
 	});
 
+const callsOf = (client: FakeClient, method: string) => client.calls.filter((call) => call.method === method).length;
+
 let database: SqliteDoubleDatabase;
 let runtime: NativeMutationRuntime;
 let sessions: NativeConversationSessions;
@@ -164,4 +166,32 @@ it("opens the gate again after the phone's storage failed under a good read", as
 	await send(BEFORE);
 	await vi.advanceTimersByTimeAsync(1_000);
 	await vi.waitFor(() => expect(hub.ran).toEqual([BEFORE]));
+});
+
+it("reads the replacement after this client's own Clear overtakes a read", async () => {
+	const hub = clearableHub();
+	const { store, service } = await openSession(hub);
+	if (!service) throw new Error("the session has no service");
+
+	// The replacement's announcement starts a read, and the Clear's own answer,
+	// which names no saved title, lands before that read does.
+	hub.serving = thread(AFTER, "After");
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	hub.client.on("thread/read", async () => {
+		await held;
+		return { thread: hub.serving };
+	});
+	const before = callsOf(hub.client, "thread/read");
+	void store.getState().ensureLatest();
+	await vi.waitFor(() => expect(callsOf(hub.client, "thread/read")).toBe(before + 1));
+	const cleared = service.adoptClear({ ref: REF, thread: thread(AFTER, "") } as unknown as ThreadClearResponse);
+	void store.getState().openProjected(service, REF, cleared);
+	release();
+
+	await vi.waitFor(() => expect(store.getState().conversation?.name).toBe("After"));
+	await send(AFTER);
+	await vi.waitFor(() => expect(hub.ran).toEqual([AFTER]));
 });
