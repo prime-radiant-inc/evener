@@ -113,7 +113,7 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 			if meta.Goal != nil && meta.Goal.Status == "active" {
 				blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: d.ChildSessionID, DelegateID: id})
 			}
-			local, err := retirementColdEvidence(c.stateDir, d.ChildSessionID, id)
+			local, err := retirementColdEvidence(c.stateDir, d.ChildSessionID, id, c.coldWatchSendWaits)
 			blockers = append(blockers, local...)
 			if err != nil {
 				return blockers, nil, err

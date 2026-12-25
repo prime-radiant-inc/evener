@@ -367,12 +367,21 @@ func (c *delegateTreeController) deliverColdWatchSendsOf(sourceID string, receiv
 	return nil
 }
 
-func (c *delegateTreeController) deliverColdWatchSend(store *jobstore.Store, state jobstore.WatchSendState) error {
-	savedAt := state.UpdatedAt
+// coldWatchNewsSavedAt is watchNewsSavedAt for a send that no runtime holds.
+func coldWatchNewsSavedAt(state jobstore.WatchSendState) time.Time {
 	if state.EndNotice {
-		savedAt = time.Time{}
+		return time.Time{}
 	}
-	if c.stopQuietsNews(state.ReceiverDelegateID, savedAt) {
+	return state.UpdatedAt
+}
+
+func (c *delegateTreeController) coldWatchSendWaits(state jobstore.WatchSendState) bool {
+	return state.StableReceiver && c.newsWaits(state.ReceiverDelegateID, coldWatchNewsSavedAt(state))
+}
+
+func (c *delegateTreeController) deliverColdWatchSend(store *jobstore.Store, state jobstore.WatchSendState) error {
+	savedAt := coldWatchNewsSavedAt(state)
+	if c.newsWaits(state.ReceiverDelegateID, savedAt) {
 		return nil
 	}
 	receipt, err := c.AcquireWatchDelivery(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID, state.DeliveryID, state.UpdateSeq)
@@ -430,10 +439,17 @@ func (c *delegateTreeController) stopHoldsWatchSend(sourceID, receiverID string)
 	return c.stopIntersectsWatchLocked(sourceID, receiverID)
 }
 
-func (c *delegateTreeController) stopQuietsNews(delegateID string, savedAt time.Time) bool {
+// newsWaits reports whether news saved at savedAt waits at its source for the
+// delegate, which is set aside or has not run since a stop.
+func (c *delegateTreeController) newsWaits(delegateID string, savedAt time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.stopQuietsNewsLocked(delegateID, savedAt)
+	return c.newsWaitsLocked(delegateID, savedAt)
+}
+
+func (c *delegateTreeController) newsWaitsLocked(delegateID string, savedAt time.Time) bool {
+	_, away := c.awaitedDelegatesLocked()[delegateID]
+	return away || c.stopQuietsNewsLocked(delegateID, savedAt)
 }
 
 // collectOwedWatchNews brings the delegate, at the start of a run, the sends that
