@@ -375,7 +375,7 @@ export {
   stepMatch,
   textMatchesFind,
 } from "./findInSession";
-export type { ForkRequestClient } from "./forkRequests";
+export type { ForkParent, ForkRequestClient } from "./forkRequests";
 export { forkRefusedForGood, supportsForkIdempotency, UnansweredForks } from "./forkRequests";
 export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";

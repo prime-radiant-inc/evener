@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { WireError } from "@evener/appwire-client";
+import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import type {
 	AnyNotification,
@@ -34,7 +34,9 @@ import type {
 	TurnStartResponse,
 } from "@evener/appwire-client";
 import * as projectModule from "../../projectedRows";
-import { createConversationService, type LiveConversationService } from "./conversation";
+import { SessionControls } from "../../sessionControls";
+import { createConversationStore } from "../state/conversation";
+import { createConversationService, type LiveConversationService, ModelCatalogUnboundError } from "./conversation";
 
 // Script the same lifecycle-capable client surface used by native consumers.
 class FakeAppwireClient extends FakeClient {
@@ -905,7 +907,7 @@ describe("ConversationService", () => {
 				thread: makeThread({ evener: { ...makeThread().evener, ref: "ref-2" } }),
 			}));
 			await service.open("ref-1");
-			await service.forkAside();
+			await service.forkAside(null);
 			const call = client.calls.find((c) => c.method === "thread/fork");
 			expect(call?.params).toMatchObject({ ref: "ref-1", aside: true });
 			expect((call?.params as { sourceItemKey?: string }).sourceItemKey).toBeUndefined();
@@ -1626,6 +1628,201 @@ describe("ConversationService", () => {
 			const startCall = client.calls.find((c) => c.method === "turn/start");
 			expect(startCall).toBeDefined();
 			expect(startCall?.params).toMatchObject({ ref: "ref-B" });
+		});
+	});
+
+	describe("a catch-up read of the session that is already open", () => {
+		// A session read on ref-1, then read again with the answer held back.
+		async function rereading() {
+			const fixture = setup({ olderCursor: "cursor" });
+			const { client, service } = fixture;
+			client.on("thread/model/set", () => EMPTY_RESPONSE);
+			client.on("model/list", () => ({ data: [] }));
+			service.subscribeNotifications(() => {});
+			await service.readProjection("ref-1");
+			const read = Promise.withResolvers<ThreadReadResponse>();
+			client.on("thread/read", () => read.promise);
+			const reread = service.readProjection("ref-1", { incarnation: "one", length: 1 });
+			reread.catch(() => undefined);
+			await Promise.resolve();
+			return { ...fixture, read, reread };
+		}
+		const sent = (client: FakeAppwireClient, method: string) => client.calls.filter((call) => call.method === method);
+		const push = (client: FakeAppwireClient, threadId: string, capabilities: ThreadCapabilities) =>
+			client.emitNotification({
+				method: "thread/status/changed",
+				params: { ref: "ref-1", threadId, status: { type: "active" }, capabilities },
+			});
+		const replacement = () =>
+			makeThread({
+				id: "thread-2",
+				evener: { ref: "ref-1", instanceId: "thread-2", capabilities: ALL_TRUE_CAPS, queue: { revision: 0 } },
+			});
+
+		it("lets the person's model change through once, with no error", async () => {
+			const { client, thread } = setup();
+			client.on("thread/model/set", () => EMPTY_RESPONSE);
+			const service = createConversationService(client);
+			const store = createConversationStore();
+			await store.getState().openProjected(service, "ref-1");
+			const read = Promise.withResolvers<ThreadReadResponse>();
+			client.on("thread/read", () => read.promise);
+			const reread = store.getState().rehydrate(service);
+			const controls = new SessionControls(
+				service,
+				() => store.getState().rehydrate(service),
+				() => undefined,
+				() => store.getState().status === "open",
+				() => store.getState().conversation,
+				() => true,
+				{ data: [{ provider: "openai", model: "next" }] },
+			);
+
+			const change = controls.changeModel("openai", "next");
+			read.resolve(makeReadResponse(thread));
+
+			expect(await change).toBe(true);
+			await reread;
+			expect(controls.getSnapshot()).toMatchObject({ pending: null, error: null });
+			expect(sent(client, "thread/model/set").map((call) => call.params)).toEqual([
+				{ ref: "ref-1", modelProvider: "openai", model: "next" },
+			]);
+		});
+
+		it.each<[string, string, (service: ReturnType<typeof createConversationService>) => Promise<unknown>]>([
+			["thread/vision-model/set", "a vision model change", (service) => service.setVisionModel("openai/next")],
+			["thread/reasoning-effort/set", "an effort change", (service) => service.setReasoningEffort("high")],
+			["evener/thread/name/set", "a rename", (service) => service.rename("name")],
+			["thread/compact/start", "a compaction", (service) => service.compact()],
+			["thread/shutdown", "a shutdown", (service) => service.shutdown()],
+			["goal/set", "a goal", (service) => service.setGoal("goal")],
+			["thread/fork", "a fork", (service) => service.forkFromTurn(1)],
+			["thread/clear", "a clear", (service) => service.clear()],
+			["turn/start", "a send", (service) => service.send(textInput("hello"))],
+			["turn/queue", "a queued message", (service) => service.queue(textInput("hello"))],
+			["turn/interrupt", "a stop", (service) => service.interrupt()],
+			["turn/cancelQueued", "a withdrawal", (service) => service.cancelQueued(0, "entry-1", "thread-1")],
+			["model/list", "a catalog read", (service) => service.models()],
+		])("sends %s for %s", async (method, _name, act) => {
+			const { client, service } = await rereading();
+			// Whether the action reaches the hub is the question, not its answer.
+			client.on(method as "thread/shutdown", () => EMPTY_RESPONSE);
+			await act(service).catch(() => undefined);
+			expect(sent(client, method)).toHaveLength(1);
+			expect(sent(client, method)[0]?.params).toMatchObject(
+				method === "model/list" ? { cwd: "/tmp" } : { ref: "ref-1" },
+			);
+		});
+
+		it("refuses an action whose capability is withdrawn meanwhile", async () => {
+			const { client, service, thread, read, reread } = await rereading();
+			push(client, "thread-1", { ...ALL_TRUE_CAPS, changeModel: false });
+			await expect(service.changeModel("openai", "next")).rejects.toThrow();
+			read.resolve(makeReadResponse(thread));
+			await reread;
+			await expect(service.changeModel("openai", "next")).rejects.toThrow();
+			expect(sent(client, "thread/model/set")).toHaveLength(0);
+		});
+
+		it("addresses neither session while another one opens, and then only the other", async () => {
+			const { client, service, thread, read, reread } = await rereading();
+			const other = Promise.withResolvers<ThreadReadResponse>();
+			client.on("thread/read", () => other.promise);
+			const open = service.readProjection("ref-2");
+			await expect(service.changeModel("openai", "next")).rejects.toThrow();
+			read.resolve(makeReadResponse(thread));
+			await reread;
+			await expect(service.changeModel("openai", "next")).rejects.toThrow();
+			expect(sent(client, "thread/model/set")).toHaveLength(0);
+
+			other.resolve(makeReadResponse(makeThread({ id: "thread-2" })));
+			await open;
+			await service.changeModel("openai", "next");
+			expect(sent(client, "thread/model/set").map((call) => call.params)).toMatchObject([{ ref: "ref-2" }]);
+		});
+
+		it("sends nothing once the service is closed", async () => {
+			const { client, service, thread, read, reread } = await rereading();
+			service.close();
+			read.resolve(makeReadResponse(thread));
+			await reread;
+			await expect(service.changeModel("openai", "next")).rejects.toThrow();
+			expect(sent(client, "thread/model/set")).toHaveLength(0);
+		});
+
+		// The hub names the replacement of a cleared session under the same ref.
+		it.each(["before", "during"] as const)(
+			"withholds the address of a session replaced %s the read until it is read",
+			async (moment) => {
+				const { client, service } = setup();
+				client.on("thread/model/set", () => EMPTY_RESPONSE);
+				service.subscribeNotifications(() => {});
+				await service.readProjection("ref-1");
+				const read = Promise.withResolvers<ThreadReadResponse>();
+				client.on("thread/read", () => read.promise);
+				const announce = () =>
+					client.emitNotification({
+						method: "evener/thread/resync",
+						params: { ref: "ref-1", threadId: "thread-2" },
+					});
+				if (moment === "before") announce();
+				const reread = service.readProjection("ref-1");
+				if (moment === "during") announce();
+				await expect(service.changeModel("openai", "next")).rejects.toThrow();
+				expect(sent(client, "thread/model/set")).toHaveLength(0);
+
+				push(client, "thread-2", { ...ALL_TRUE_CAPS, rename: false });
+				read.resolve(makeReadResponse(replacement()));
+				await reread;
+				await service.changeModel("openai", "next");
+				expect(sent(client, "thread/model/set")).toHaveLength(1);
+				await expect(service.rename("name")).rejects.toThrow();
+			},
+		);
+
+		it("keeps the address after a read that got no answer", async () => {
+			const { client, service, read, reread } = await rereading();
+			read.reject(new RequestTimeoutError("no answer"));
+			await expect(reread).rejects.toThrow();
+			await service.changeModel("openai", "next");
+			await service.loadOlder("cursor");
+			expect(sent(client, "thread/model/set")).toHaveLength(1);
+			expect(sent(client, "thread/turns/list")).toHaveLength(1);
+		});
+
+		it.each<[string, (read: PromiseWithResolvers<ThreadReadResponse>) => void]>([
+			[
+				"a refusal that says the session is deleted",
+				(read) =>
+					read.reject(
+						new WireError("refused", -32000, {
+							evenerErrorInfo: "actionUnavailable",
+							mutationOutcome: "targetDeleted",
+						}),
+					),
+			],
+			[
+				"an answer it cannot take",
+				(read) => read.resolve(makeReadResponse(makeThread({ evener: { ref: "ref-1" } as Thread["evener"] }))),
+			],
+		])("drops the address after %s", async (_name, settle) => {
+			const { client, service, read, reread } = await rereading();
+			settle(read);
+			await expect(reread).rejects.toThrow();
+			await expect(service.changeModel("openai", "next")).rejects.toThrow();
+			expect(service.canAddressThread()).toBe(false);
+			expect(sent(client, "thread/model/set")).toHaveLength(0);
+		});
+
+		it("drops a catalog asked for in a directory the session has left", async () => {
+			const { client, service, thread, read, reread } = await rereading();
+			const list = Promise.withResolvers<{ data: [] }>();
+			client.on("model/list", () => list.promise);
+			const catalog = service.models();
+			read.resolve(makeReadResponse({ ...thread, cwd: "/elsewhere" }));
+			await reread;
+			list.resolve({ data: [] });
+			await expect(catalog).rejects.toBeInstanceOf(ModelCatalogUnboundError);
 		});
 	});
 

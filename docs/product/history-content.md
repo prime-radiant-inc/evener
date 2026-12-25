@@ -480,6 +480,14 @@ recorded one for good.
 A row that a client holds without a transcript key, from an older daemon, is the
 row that an update names by its key if both carry the same id.
 
+A subagent that is used again, after its idle runtime was unloaded or its
+session closed, continues the history its readers hold. The daemon's updates go
+on from the last row it sent for that subagent, so they include the message the
+subagent was given, although that is recorded before the new runtime's first
+event. Readers keep what they hold and are not asked to read again. The
+[history registry](../../server/thread_histories.go) carries that position from
+one runtime to the next.
+
 Recording an entry also drops the live fragments the daemon has yet to publish
 for it. A reply recorded before its first fragment is published has no live
 preview, and readers see it once, from `history/updated`.
