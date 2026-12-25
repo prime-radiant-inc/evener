@@ -296,7 +296,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	// and until it is claimed queued input and pending steering are
 	// themselves retirement evidence (retirementInputBlockers). Input that is
 	// present here is claimed under the lease below, which re-decides it.
-	if !s.hasPendingUserInputToRun() {
+	if s.inputWaitsForDisk() || !s.hasPendingUserInputToRun() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -1743,11 +1743,15 @@ func reconcileClientMutationsWithTranscript(snapshot *clientMutationSnapshot, in
 	return nil
 }
 
+// markClaimedUserTranscriptIncorporated records in the store that the
+// transcript holds a claimed message. The transcript is what makes it so, so
+// the mark holds whether or not the disk saves it: errClientMutationUnsaved
+// leaves the message incorporated and the session saving it later.
 func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string) error {
 	if clientMutationID == "" {
 		return nil
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -1767,6 +1771,10 @@ func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string)
 		snapshot.PendingExecutions[clientMutationID] = pending
 		return nil
 	})
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	}
+	return err
 }
 
 func (s *Session) clientMutationUserTranscriptIncorporated(clientMutationID, stableTurnID string) bool {
@@ -2168,7 +2176,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		return nil
 	})
 	if errors.Is(err, errClientMutationUnsaved) {
-		s.saveSettledTurnLater(0)
+		s.waitForDisk()
 	} else if err != nil {
 		return false, err
 	}
@@ -2188,28 +2196,6 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		s.wakeForPendingQueuedInput()
 	}
 	return stopFinalized, err
-}
-
-// saveSettledTurnLater retries, with backoff, the save of a settled turn the
-// disk refused, until the store holds it or the session closes. The same disk
-// refused to claim the input that waited behind the turn, so the save wakes it.
-func (s *Session) saveSettledTurnLater(attempt int) {
-	delay := backoffDelay(attempt, jobNotificationRetryInitialDelay, jobNotificationRetryMaxDelay)
-	s.sclock().AfterFunc(delay, func() {
-		s.mu.Lock()
-		if s.closingOrClosedLocked() {
-			s.mu.Unlock()
-			return
-		}
-		s.sendersWG.Add(1)
-		s.mu.Unlock()
-		defer s.sendersWG.Done()
-		if s.clientMutations.saveUnsaved() != nil {
-			s.saveSettledTurnLater(attempt + 1)
-			return
-		}
-		s.wakeWaitingInput()
-	})
 }
 
 // returnClaimedQueuedMutation puts a claimed queue entry back the way

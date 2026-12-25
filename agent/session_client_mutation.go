@@ -1243,6 +1243,9 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 		return nil
 	})
 	if err != nil {
+		if !transcriptRefusedClaim(err) {
+			s.waitForDisk()
+		}
 		return queuedInput{}, false, err
 	}
 	if claimedQueue {
@@ -1326,7 +1329,7 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 	// which probes again, and until it is claimed the pending start is itself
 	// retirement evidence (retirementInputBlockers). A start that is runnable
 	// here is re-checked under the lease below.
-	if _, runnable := s.runnableClientMutationStartTurnID(); !runnable {
+	if _, runnable := s.runnableClientMutationStartTurnID(); !runnable || s.inputWaitsForDisk() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -1417,10 +1420,8 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 	// failure that may be transient; a second consecutive failure of the same turn
 	// is deferred to restart recovery instead of spinning on it.
 	//
-	// A give-back that did NOT commit does not spend it: the claim is still
-	// exactly where it was, so the retry is still owed. Nothing can spin on the
-	// unspent flag either -- returnClaimedClientMutationStart wakes the runner
-	// only when its own write succeeded, so a failed return sends no wake.
+	// A give-back the disk refused to save spends it too: the claim is back in
+	// memory, and the session saves it once the disk takes it.
 	//
 	// A transcript refusal is excluded outright: the give-back above already
 	// returned that claim, so this branch would be a no-op that still spent the
@@ -1431,9 +1432,8 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 		!s.clientMutationTranscriptHolds(claimed.ClientMutationID, claimed.StableTurnID) {
 		if returnErr := s.returnUnrunStartClaim(claimed); returnErr != nil {
 			err = errors.Join(err, fmt.Errorf("return claimed input: %w", returnErr))
-		} else {
-			s.recoveredTurnClaimReturned = true
 		}
+		s.recoveredTurnClaimReturned = true
 	}
 	return result, true, err
 }
@@ -1885,8 +1885,11 @@ func (s *Session) recoverClientMutationInterrupt() error {
 	return err
 }
 
+// returnClaimedClientMutationStart takes back the claim of a start that did not
+// run. It holds whatever the disk says: a start left claimed would own the
+// active turn with nothing to run it.
 func (s *Session) returnClaimedClientMutationStart(clientMutationID string) error {
-	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok || pending.Method != clientMutationMethodStart || pending.ExecutionState != "claimed" {
 			return nil
@@ -1905,7 +1908,11 @@ func (s *Session) returnClaimedClientMutationStart(clientMutationID string) erro
 		}
 		return nil
 	})
-	if err == nil {
+	unsaved := errors.Is(err, errClientMutationUnsaved)
+	if unsaved {
+		s.waitForDisk()
+	}
+	if err == nil || unsaved {
 		s.wakeClientMutationStart()
 	}
 	return err

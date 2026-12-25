@@ -658,6 +658,7 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 	}
 	if err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("claim queued input failed: %v", err)})
+		s.waitForDisk()
 		return queuedInput{}, nil
 	}
 	if queued.ClientMutationID != "" {
