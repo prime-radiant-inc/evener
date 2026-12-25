@@ -139,8 +139,8 @@ version has run there. The step is `found`:
 
 The feature `copies` makes a second conversation of one: `{"do":"fork","chat":1,"n":2,"mode":"edit 0","text":"m5 [say]"}`.
 `n` is the number that the copy gets. `mode` is `aside` (all of it), or `edit k` or `defer k` (what comes before the
-k-th last message, which is then written anew, or not). `for` says after how long the person asks again if the client
-reports a failure. Such a request must not make another copy.
+k-th last message, which is then written anew, or not). `for` says after how long the person asks again if nothing
+has come of it. Such a request must not make another copy.
 
 ## Rules for checks
 

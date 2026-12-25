@@ -393,7 +393,8 @@ async function sessions(s) {
 }
 
 // What stands on the page while everything stays as it is.
-const standing = (doc, but) => lines(doc.body, (el) => but.includes(el) || isRow(el) || isCount(el) || isJump(el) || el.getAttribute("role") === "tab");
+// A tooltip belongs to the pointer of whoever was there last.
+const standing = (doc, but) => lines(doc.body, (el) => but.includes(el) || el.getAttribute("role") === "tooltip" || isRow(el) || isCount(el) || isJump(el) || el.getAttribute("role") === "tab");
 // Opening something makes the client ask the hub, and the answer can put right what the page showed wrongly until then.
 // The regions would hide that, so the lines that went and came are a region of their own.
 function corrected(early, late) {

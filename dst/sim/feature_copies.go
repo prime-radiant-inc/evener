@@ -80,7 +80,7 @@ type copying struct {
 	at     int64
 	params string // what the peer asks the hub for; "" for a client's own request
 	got    string // the session that the hub answered with
-	again  bool   // the person has asked twice
+	failed bool   // the client has no control for it
 }
 
 // copyFor finds the copy that somebody asked the hub for. A person who turned
@@ -98,8 +98,8 @@ func (r *Runner) copyFor(from ask) *copying {
 
 // fork makes a second conversation of the one on the screen: all of it, or
 // what comes before one of the last messages of the person. That one is then
-// written anew there, or not. If the client says that it failed, the person asks
-// once more after the time that For says.
+// written anew there, or not. If nothing has come of it after the time that For
+// says, the person asks once more.
 func (r *Runner) fork(c *Client, s Step) {
 	if c == nil || !c.Running() {
 		return
@@ -147,37 +147,30 @@ func (r *Runner) fork(c *Client, s Step) {
 			asked.typed.Taken, r.tookBy[asked.typed.Marker] = true, c
 		case taken:
 		case lacks(action, why):
-			asked.typed = nil
+			asked.typed, asked.failed = nil, true
 			r.forkPoint(from, asked.before, func(key string) {
 				params["sourceItemKey"], params["deferInput"] = key, true
 				send()
 			})
-		default:
-			asked.typed = nil
 		}
 	}
-	p := c.Proc
-	once := func(taken bool, why string) {
-		if taken || s.For == 0 || asked.again || r.versions.lacked("forks") || lacks(action, why) {
+	press := func() {
+		if taken, why := r.actThen(c, action, ended); why != "pending" {
 			ended(taken, why)
-			return
 		}
-		asked.again = true
-		r.later("fork again", s.For, func() {
-			if c.Proc != p || p.Exited || r.onScreen(c, s.Chat) != s.Chat {
-				ended(false, why)
+	}
+	press()
+	if p := c.Proc; s.For > 0 && !r.versions.lacked("forks") {
+		// The copy opens by itself. Whoever still sees the old conversation asks for it again.
+		r.W.After(ms2(int(s.For)), func() {
+			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed {
 				return
 			}
-			if !slices.Contains(r.copies[r.refOf(from)], asked) { // the first answer counts for the hub, if not for the client
+			if !slices.Contains(r.copies[r.refOf(from)], asked) { // the hub had answered, and the answer was lost
 				r.copies[r.refOf(from)] = append(r.copies[r.refOf(from)], asked)
 			}
-			if taken, why := r.actThen(c, action, ended); why != "pending" {
-				ended(taken, why)
-			}
+			press()
 		})
-	}
-	if taken, why := r.actThen(c, action, once); why != "pending" {
-		once(taken, why)
 	}
 }
 
