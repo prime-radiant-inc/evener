@@ -1429,9 +1429,16 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // exactly as before the storage-blocked slice existed.
   test("a genuine reconciliation failure still refuses the send fallback", async () => {
     const storage = new MutationOutboxIndexedDB();
+    const scans = vi.spyOn(storage, "scanTargetRefs");
     setMutationStorageForTests(storage);
     const fake = connectMutationClient();
     await ensureActiveMutationTarget(fake, "ref_a");
+    // The new connection looks at the waiting work once, and reads a failed ref
+    // again: the failure comes after that look, so nothing has healed it.
+    const readyScan = () => scans.mock.calls.findIndex(([reason]) => reason === "ready");
+    await flushUntilArrived("the connection to scan the outbox", () => readyScan() >= 0);
+    await scans.mock.results[readyScan()]?.value;
+    await flushMicrotasks();
 
     threadsStore.setState({ mutationReconciliationFailures: new Set(["ref_a"]) });
     timeOutDurableEnqueues(storage);
