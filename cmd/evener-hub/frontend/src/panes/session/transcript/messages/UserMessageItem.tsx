@@ -14,7 +14,7 @@
 
 import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
-import { Split } from "lucide-react";
+import Split from "lucide-react/icons/split";
 import { memo, type ReactNode, useState } from "react";
 import { workspaceStore } from "../../../../shell/workspace";
 import { threadsStore } from "../../../../stores/threads";
