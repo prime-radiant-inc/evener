@@ -156,6 +156,11 @@ shares an [upstream connection](../internals/evener-hub-web-routing.md#session-s
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
 
+A read of a session on [another machine](remote-sessions.md) can be answered
+behind updates that are newer than the answer. The page
+[keeps those updates](history-content.md#outline-history-reads), on screen and in
+its saved outline.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an

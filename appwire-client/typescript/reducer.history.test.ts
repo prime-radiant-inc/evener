@@ -8,7 +8,7 @@
 import { describe, expect, test } from "vitest";
 import { displayTurnStatus } from "./itemFailure";
 import { type ItemModel, SYSTEM_PRELUDE_TURN_ID, type ThreadModel } from "./model";
-import { applyNotification } from "./reducer";
+import { applyNotification, notificationsPastRead } from "./reducer";
 import { parseArgs } from "./toolCallText";
 import { currentTranscriptState, decodeCurrentTranscriptState } from "./transcriptCache";
 import {
@@ -1807,5 +1807,69 @@ describe("serving-fact replacement contract", () => {
     const unknownFact = JSON.parse(JSON.stringify(state));
     unknownFact.fields.servingFacts = { servedFrom: "saved-index", asOf: "2026-11-08T01:02:03Z", unexpectedFact: true };
     expect(decodeCurrentTranscriptState(unknownFact)).toBeUndefined();
+  });
+});
+
+describe("notifications delivered before an answer that is older than them", () => {
+  const target = { ref: REF, threadId: THREAD_ID };
+  const recorded = (length: number, over: Snapshot = {}): AnyNotification => ({
+    method: "history/updated",
+    params: {
+      ...target,
+      bootGeneration: over.bootGeneration ?? "1",
+      epoch: over.epoch ?? 0,
+      snapshot: { incarnation: over.incarnation ?? "inc_a", length },
+      items: [item("turn_a", length - 1)],
+    },
+  });
+  const upserted = (key: string, text: string): AnyNotification => ({
+    method: "overlay/upserted",
+    params: {
+      ...target,
+      item: { key, turnId: "turn_a", anchor: { entry: 200, item: 0 }, kind: "stream", streamId: key, item: { text } },
+    } as never,
+  });
+  const delta = (key: string, text: string): AnyNotification => ({
+    method: "overlay/delta",
+    params: { ...target, key, field: "text", delta: text } as never,
+  });
+  const status = (type: string): AnyNotification => ({
+    method: "thread/status/changed",
+    params: { ...target, status: { type } } as never,
+  });
+  const held = () => hydrateThread(read([turn("turn_a", 1)], { length: 100 }), REF, NOW);
+
+  test("an answer that contains every recorded update takes nothing from before it", () => {
+    expect(notificationsPastRead(held(), [status("active"), recorded(99), recorded(100), upserted("s", "a")])).toEqual(
+      [],
+    );
+    expect(notificationsPastRead({ ...held(), history: undefined }, [recorded(101)])).toEqual([]);
+  });
+
+  test.each([{ bootGeneration: "2" }, { epoch: 1 }, { incarnation: "inc_b" }])(
+    "the length of another record proves nothing: %o",
+    (identity) => {
+      expect(notificationsPastRead(held(), [status("active"), recorded(101, identity)])).toEqual([]);
+    },
+  );
+
+  test("a later update keeps all but the updates and the text the answer can already hold", () => {
+    const first = status("active");
+    const opened = upserted("own", "a");
+    const own = delta("own", "b");
+    const later = [recorded(102), delta("answered", "d"), status("idle")];
+    expect(
+      notificationsPastRead(held(), [first, recorded(100), delta("answered", "c"), opened, own, ...later]),
+    ).toEqual([first, opened, own, ...later]);
+  });
+
+  test("replaying them twice changes nothing", () => {
+    const model = held();
+    const frames = notificationsPastRead(model, [recorded(101), recorded(103)]);
+    const replay = (from: ThreadModel) => frames.reduce((next, frame) => applyNotification(next, frame, NOW), from);
+    const once = replay(model);
+    expect(once.history?.length).toBe(103);
+    expect(once.turns.flatMap((each) => each.items.map((each) => each.version))).toEqual([101, 103]);
+    expect(replay(once)).toEqual(once);
   });
 });
