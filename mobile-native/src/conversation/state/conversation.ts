@@ -501,16 +501,16 @@ function requireControl(conv: MobileConversation, control: "stop" | "queue" | "s
 	}
 }
 
-// The queue's precondition: a running turn, or this client's own input that is
-// still on its way there (deriveSendQueueAvailability's tier 6). The durable
-// outbox accepts a message before the hub answers, so a second one composed in
-// that window waits behind the first; as a turn/start it would be refused as a
-// turn already running.
+// The queue's precondition: a running turn, or this client's own send that
+// the session has not reflected yet (deriveSendQueueAvailability's tier 6).
+// The durable outbox accepts a send before the hub answers, so a second
+// message composed in that window waits behind the first; as a turn/start it
+// would be refused as a turn already running.
 function requireQueue(conv: MobileConversation, pending: readonly PendingTurnEntry[] | null | undefined): void {
 	const availability = deriveSendQueueAvailability({
 		statusType: conv.status.type,
 		capabilities: conv.capabilities,
-		hasPendingSend: ownPendingSend(pending) !== "none",
+		hasPendingSend: ownPendingSend(pending),
 	});
 	// Every state that refuses a queue here also refuses it in sessionControls,
 	// so requireControl throws with that control's own reason.
