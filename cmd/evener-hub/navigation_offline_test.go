@@ -135,9 +135,12 @@ func (s *offlineStubSource) Online() bool { return s.online }
 
 // apiTreeSources reports each source's own Online signal: a source that
 // reports itself offline is listed offline, one that reports online is listed
-// online, and the local entry stays online.
+// online, and the local entry stays online. A registered local source is not
+// listed a second time, and a source that cannot say whether it deduplicates
+// thread starts is listed as not doing so.
 func TestAPITreeSourcesReportsOfflineSource(t *testing.T) {
 	registry := appsource.NewRegistry()
+	registry.Add(&scriptedAppSource{id: "local"})
 	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-offline"}, online: false})
 	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-online"}, online: true})
 	web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", LocalHostName: "magic-kingdom"})
@@ -155,8 +158,8 @@ func TestAPITreeSourcesReportsOfflineSource(t *testing.T) {
 		t.Fatalf("local source = %+v", local)
 	}
 	for id, online := range map[string]bool{"remote-offline": false, "remote-online": true} {
-		if source := got[id]; source.Kind != "appwire" || source.Online != online || source.Label != id {
-			t.Fatalf("%s = %+v, want an appwire source with Online=%v labeled by its id", id, source, online)
+		if source := got[id]; source.Kind != "appwire" || source.Online != online || source.Label != id || source.ThreadStartIdempotency {
+			t.Fatalf("%s = %+v, want an appwire source with Online=%v, labeled by its id, without idempotent starts", id, source, online)
 		}
 	}
 }
@@ -202,7 +205,7 @@ func TestNavigationSnapshotOfflineSourceRowsNotLive(t *testing.T) {
 // A padded source id must resolve to the registered host instead of missing the
 // registry and fail-opening an offline source's rows as live. Source and
 // decision code normalize with TrimSpace, so this lookup must too; an
-// unregistered id still fails open (round-one disposition).
+// unregistered id still fails open.
 func TestSourceOnlineTrimsPaddedRegisteredID(t *testing.T) {
 	registry := appsource.NewRegistry()
 	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-offline"}, online: false})
