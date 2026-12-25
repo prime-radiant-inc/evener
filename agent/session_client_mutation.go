@@ -19,7 +19,6 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -807,8 +806,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		return appwire.TurnStartResponse{}, err
 	}
 	var response appwire.TurnStartResponse
-	// Sampled before the serializer: its callbacks must never wait on s.mu.
-	questionOpen := s.hasPendingAnswerPrompt()
+	taken := questionTaken(s.clientMutations, s.QuestionReplied)
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
@@ -832,11 +830,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// message runs in its accepted order. The reply to a question is the
 		// exception. A question takes one reply, so a second one, from a client
 		// that has not seen the first, goes back instead of running as a message
-		// about a question nobody asks any more. Only a start can have been the
-		// first: a message queued before the question answers nothing, though
-		// its turn may run while the person replies.
-		if answersQuestion(params) && (startWaitsToRun(snapshot) || startRuns(snapshot) && !questionOpen) {
-			rejectClientMutation(record, appwire.Conflict("turn is already active"))
+		// about a question nobody asks any more. A message that is no reply leaves
+		// the question to the reply behind it.
+		if answersQuestion(params) && taken(snapshot) {
+			rejectClientMutation(record, appwire.Conflict("the question already has a reply"))
 			return nil
 		}
 		if s.cfg.MaxTurns > 0 && snapshot.AcceptedTurns+reservedClientMutationTurns(snapshot) >= uint64(s.cfg.MaxTurns) {
@@ -902,30 +899,46 @@ func (s *Session) recoveredStartTurnID() string {
 // open: it names their revision, or a question form composed its text.
 func answersQuestion(params appwire.TurnStartParams) bool {
 	return params.ExpectedAskRevision != nil || slices.ContainsFunc(params.Input, func(item appwire.InputItem) bool {
-		firstLine, _, _ := strings.Cut(item.Text, "\n")
-		return item.Type == "text" && firstLine == sysmsg.AnswersMarker
+		return item.Type == "text" && composedAnswer(item.Text)
 	})
 }
 
-// hasPendingAnswerPrompt reports whether a pending question or awaited reply is
-// still waiting for the human's answer. It is sampled before entering the
-// mutation serializer, whose callbacks must never wait on s.mu.
-func (s *Session) hasPendingAnswerPrompt() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
+// pendingAnswersQuestion is answersQuestion for an accepted start.
+func pendingAnswersQuestion(snapshot *clientMutationSnapshot, id string) bool {
+	return answersQuestion(appwire.TurnStartParams{
+		Input:               snapshot.PendingExecutions[id].Input,
+		ExpectedAskRevision: snapshot.Journal[id].Preconditions.ExpectedAskRevision,
+	})
 }
 
-// startWaitsToRun reports whether an accepted turn/start has not recorded its
-// message yet.
-func startWaitsToRun(snapshot *clientMutationSnapshot) bool {
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodStart &&
-			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
-			return true
-		}
+// questionTaken samples whether the reply to the newest question waits to run or
+// has run (replied, nil for a session that asks none), and returns the check to
+// make inside the mutation serializer, whose callbacks must never wait on the
+// session: it adds a reply that waits there, and one accepted since that has
+// recorded its message already. The sample reads the store first: a reply that
+// waits no more after that is in the conversation.
+func questionTaken(store *clientMutationStore, replied func() bool) func(*clientMutationSnapshot) bool {
+	var before clientMutationSnapshot
+	if store != nil {
+		before = store.committed()
 	}
-	return false
+	taken := func(snapshot *clientMutationSnapshot) bool {
+		for id, pending := range snapshot.PendingExecutions {
+			if pending.Method != clientMutationMethodStart || !pendingAnswersQuestion(snapshot, id) {
+				continue
+			}
+			_, known := before.PendingExecutions[id]
+			if pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed" ||
+				pending.ExecutionState == "incorporated" && !known {
+				return true
+			}
+		}
+		return false
+	}
+	if taken(&before) || replied != nil && replied() {
+		return func(*clientMutationSnapshot) bool { return true }
+	}
+	return taken
 }
 
 // startRuns reports whether a turn/start opened the turn that runs.
@@ -2926,6 +2939,9 @@ type HeadlessClientMutationConfig struct {
 	// client-mutation journal and do not touch session metadata. Nil skips the
 	// metadata projection.
 	UpdateMeta func(mutate func(*schema.SessionMeta)) error
+	// QuestionReplied reports whether the newest question has had its reply
+	// (Session.QuestionReplied). Nil for a session that asks none.
+	QuestionReplied func() bool
 }
 
 // HeadlessClientMutationStore runs the notes and urls client mutations for an

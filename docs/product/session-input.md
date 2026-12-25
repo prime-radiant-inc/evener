@@ -120,12 +120,16 @@ send) is told that the session is busy, and its sender decides when to ask
 again. A question takes one reply: of two clients that answer it, the first
 answers, and the reply of the other goes back to its composer instead of running
 as a second message. A reply is a start whose text a question form composed (its
-first line is `[answers]`) or that names the revision of the open questions; it
-is refused while another start waits to answer or runs with the answer, and the
-second kind also when the open questions are no longer the ones it names. Any
-other text sent at that moment is an ordinary message and runs next. A message
-that was queued before the question can run while it is open. It is no answer:
-the reply that meets its turn is accepted and runs after it. The turn
+first line is `[answers]`) or that names the revision of the open questions. It
+is refused while the start of another reply waits, and once another reply has
+run until the session asks again; the second kind also when the open questions
+are no longer the ones it names. A reply that the model never got to, because
+its turn failed or was stopped, does not count: the same answer can be given
+again. A turn that goes on by itself, after a crash or once a full disk has
+room, still holds its reply. Any other text is an ordinary message and runs
+next. It is no answer, whether it was sent before the question or after it: a
+reply that meets it, waiting or running, is accepted and runs behind it,
+although the clients stop showing the question once the message runs. The turn
 limit of a session and a Stop that is being carried out refuse every start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a

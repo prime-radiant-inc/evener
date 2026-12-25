@@ -186,6 +186,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 	if err := rejectAskFencePreconditions(params.ExpectedAskRevision, params.ExpectedAskBootGeneration); err != nil {
 		return appwire.TurnStartResponse{}, err
 	}
+	taken := questionTaken(s.store, s.cfg.QuestionReplied)
 	var response appwire.TurnStartResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
@@ -208,8 +209,8 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 		}
 		// A question takes one reply, as in Session.AcceptClientMutationStartAs.
 		// Everything else waits behind the turn that runs.
-		if answersQuestion(params) && (snapshot.ActiveTurnID != "" || startWaitsToRun(snapshot)) {
-			rejectClientMutation(record, appwire.Conflict("turn is already active"))
+		if answersQuestion(params) && taken(snapshot) {
+			rejectClientMutation(record, appwire.Conflict("the question already has a reply"))
 			return nil
 		}
 		reserveClientMutationTurnID(snapshot, record)

@@ -4314,6 +4314,10 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	}
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
+	if !rec.Recorded && err == nil && t.OriginalOrdinal == nil {
+		// A session that keeps no transcript asks and is answered all the same.
+		s.conversation.reply = s.conversation.reply.after(t)
+	}
 	s.mu.Unlock()
 	if rec.Recorded {
 		s.publishTranscriptLocked(rec.Offset + rec.Length)

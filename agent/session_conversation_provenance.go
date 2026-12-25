@@ -38,6 +38,7 @@ type conversationState struct {
 	// every durable rebuild: a resume replays the pre-compaction transcript,
 	// where the node never existed.
 	retractedFrontierID string
+	reply               questionReply
 	revision            uint64
 	snapshot            *appwire.ConversationProvenanceState
 }
@@ -51,6 +52,7 @@ func (s *Session) restoreConversation(entries iter.Seq2[int, transcript.Entry]) 
 		if t.OriginalOrdinal != nil {
 			continue
 		}
+		s.conversation.reply = s.conversation.reply.after(t)
 		s.noteConversationTurnLocked(t)
 	}
 	if s.conversation.frontierID != "" && !s.conversation.unknown {

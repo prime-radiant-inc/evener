@@ -60,7 +60,8 @@ func (w *acpWorker) ensureInputLocked() (*agent.HeadlessClientMutationStore, err
 		return w.input, nil
 	}
 	input, err := agent.NewHeadlessClientMutationStore(w.stateDir, w.id, agent.HeadlessClientMutationConfig{
-		UpdateMeta: w.store.UpdateMeta,
+		UpdateMeta:      w.store.UpdateMeta,
+		QuestionReplied: func() bool { return w.fullHost != nil && w.fullHost.session.QuestionReplied() },
 	})
 	if err != nil {
 		return nil, err
