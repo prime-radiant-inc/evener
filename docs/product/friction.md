@@ -816,7 +816,11 @@ here.
 recorded the run. The next hub finds that run as long as the job may still start
 late (`grace`). If no hub runs until that time has passed, the job records the time
 as `missed` without looking for the run. The session exists and its answer is in the
-list, but the job does not name it, and someone who trusts the job runs it again.
+list, but the job does not name it, and someone who trusts the job runs it again. A
+related gap is left when two hubs end one after the other in the launch of the same
+session: the creation record keeps the time of the first launch, so a third hub that
+cannot launch it more than a minute later refuses the start, although the second
+program may still come up.
 
 **Evidence.** `tickJob` in [loop.go](../../internal/schedule/loop.go) ends a pending
 attempt whose `grace` has passed before it dispatches. Only a dispatch, or a job
