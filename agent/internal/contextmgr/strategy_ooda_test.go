@@ -401,3 +401,48 @@ func TestOODAStrategy_ManageContext_OrientationCannotOpenHarnessFrames(t *testin
 		t.Fatalf("orientation opens %q at a line start:\n%s", marker, orient.Message.Text())
 	}
 }
+
+// Orientation is replaced on every ManageContext, never accumulated: however
+// many times it runs, and over a stale orientation left in the history, exactly
+// one orientation turn remains, at the end, carrying the log as it stands.
+func TestOODAStrategy_ManageContext_RepeatedCallsKeepOneFreshOrientation(t *testing.T) {
+	client := llm.NewClient()
+	// Thresholds high so no compaction occurs.
+	cm := newOODATestManager(client, 1000, 0.99, 0.99)
+	sls, sessionLog := newTestSessionLogStrategy(t, cm)
+	ooda := &OODAStrategy{SessionLogStrategy: sls}
+	if err := sessionLog.Append(sessionlog.SessionLogEntry{Turn: 1, Action: "shell", Summary: "FIRST_ACTION_SENTINEL", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+
+	history := pingPongHistory("hello", "world")
+	history = append(history, schema.NewTurn(schema.TurnSteering, llm.User("[SESSION ORIENTATION]\nSTALE_ORIENTATION_SENTINEL")))
+	emit := func(events.EventKind, events.EventData) {}
+	for range 2 {
+		if err := ooda.ManageContext(context.Background(), &history, 0, emit); err != nil {
+			t.Fatalf("ManageContext: %v", err)
+		}
+	}
+	if err := sessionLog.Append(sessionlog.SessionLogEntry{Turn: 2, Action: "shell", Summary: "SECOND_ACTION_SENTINEL", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ooda.ManageContext(context.Background(), &history, 0, emit); err != nil {
+		t.Fatalf("ManageContext: %v", err)
+	}
+
+	orientation := markerTexts(history, "[SESSION ORIENTATION]")
+	if len(orientation) != 1 {
+		t.Fatalf("orientation turns = %d, want 1", len(orientation))
+	}
+	if history[len(history)-1].Message.Text() != orientation[0] {
+		t.Fatal("the orientation turn is not the last turn")
+	}
+	for _, want := range []string{"FIRST_ACTION_SENTINEL", "SECOND_ACTION_SENTINEL"} {
+		if !strings.Contains(orientation[0], want) {
+			t.Errorf("orientation lacks the logged action %s", want)
+		}
+	}
+	if strings.Contains(orientation[0], "STALE_ORIENTATION_SENTINEL") {
+		t.Error("the stale orientation was kept")
+	}
+}
