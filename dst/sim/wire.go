@@ -298,6 +298,9 @@ func (c *Client) answered(s *socket, data []byte) {
 	}
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
+	if now := c.w.Now(); strings.HasPrefix(from.method, "turn/") && now-time.Duration(from.at)*time.Microsecond > time.Second {
+		c.released = now
+	}
 	c.w.took(from)
 	if m.Error == nil {
 		if bytes.Contains(data, []byte(`"pendingEscalations":[{`)) { // a client that comes later hears of the request this way
@@ -313,7 +316,6 @@ func (c *Client) answered(s *socket, data []byte) {
 		}
 		c.joined = true
 		if from.method == "turn/interrupt" {
-			c.stopped = c.w.Now()
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
 		if from.answer {
