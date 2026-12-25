@@ -18,71 +18,12 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/testwait"
 )
-
-type provisionRunFixture struct {
-	provisioner *hubHostProvisioner
-	manager     *hubHostManager
-	store       *hostops.Store
-	entry       hostreg.Host
-}
-
-func newProvisionRunFixture(t *testing.T, online bool, handshake ...func(string, *appwire.Client) (appwire.InitializeResponse, bool)) *provisionRunFixture {
-	t.Helper()
-	entry := planTestHost()
-	entry.Generation = 7
-	entry.IncarnationID = "inc-7"
-
-	source := appsource.NewRemoteHubSource(entry.Name, entry.Roots, func(context.Context, string) (*appwire.Client, error) {
-		return nil, appwire.Unavailable("the fixture never dials")
-	})
-	source.SetHostOnline(func() bool { return online })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-
-	reg, err := hostreg.New([]hostreg.Host{entry})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	store, err := hostops.Open(hostops.StorePath(t.TempDir()), hostops.RetentionPolicy{})
-	if err != nil {
-		t.Fatalf("hostops.Open: %v", err)
-	}
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
-	cfg := hubcore.WebConfig{
-		RemoteHostRegistry:   reg,
-		RemoteHostOpsStore:   store,
-		RemoteHostConfigPath: configPath,
-		RemoteHostClientIfAttached: func(string) (*appwire.Client, bool) {
-			if !online {
-				return nil, false
-			}
-			return &appwire.Client{}, true
-		},
-		HubBootID: "test-boot",
-	}
-	if len(handshake) > 0 {
-		cfg.RemoteHostHandshake = handshake[0]
-	}
-	manager := newHubHostManager(sources, nil, cfg, configPath, reg, nil)
-	admin := newHubHostAdminController(newRecordingBroadcaster(), reg, sources)
-	manager.testOnlyProvisionWork = func(context.Context, string) {}
-	return &provisionRunFixture{
-		provisioner: &hubHostProvisioner{hosts: manager, admin: admin},
-		manager:     manager,
-		store:       store,
-		entry:       entry,
-	}
-}
 
 func provisionRunParams(operationID string) appwire.HostProvisionRunParams {
 	return appwire.HostProvisionRunParams{
@@ -108,16 +49,16 @@ func awaitProvisionSignal(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func waitHostGateReleased(t *testing.T, gate hostops.Gate, host string) {
+// assertHostGateFree fails unless the host can be claimed right now. A run
+// gives the gate back before its terminal record is visible, so nothing that
+// has seen that record needs to wait.
+func assertHostGateFree(t *testing.T, gate hostops.Gate, host string) {
 	t.Helper()
-	testwait.UntilSeen(t, fmt.Sprintf("host gate %s to be released", host), func() (bool, string) {
-		release, err := gate.TryAcquire(host, hostops.Holder{Kind: hostops.HolderManager, Activity: "test"})
-		if err == nil {
-			release()
-			return true, ""
-		}
-		return false, fmt.Sprintf("provisioning worker still holds host gate: %v", err)
-	})
+	release, err := gate.TryAcquire(host, hostops.Holder{Kind: hostops.HolderManager, Activity: "test"})
+	if err != nil {
+		t.Fatalf("the settled run still holds host %s: %v", host, err)
+	}
+	release()
 }
 
 func unexpectedMethodReply(method string) hostAdminReply {
@@ -165,6 +106,17 @@ func applyConfigBatches(t *testing.T, calls []hostAdminCall, checkMax bool) []ap
 	return batches
 }
 
+// answerAgentsDocAdd is the host's half of adding an AGENTS.md it did not have.
+func answerAgentsDocAdd(method string, _ json.RawMessage) hostAdminReply {
+	switch method {
+	case appwire.MethodEvenerSettingsAgentsDocGet:
+		return hostAdminReply{result: appwire.AgentsDocResponse{Exists: false}}
+	case appwire.MethodEvenerSettingsAgentsDocSet:
+		return hostAdminReply{result: appwire.AgentsDocResponse{Exists: true}}
+	}
+	return unexpectedMethodReply(method)
+}
+
 func newProvisionWorkerFixture(
 	t *testing.T, handle func(method string, params json.RawMessage) hostAdminReply,
 ) (*provisionPlanFixture, string) {
@@ -177,8 +129,19 @@ func newProvisionWorkerStoreFixture(
 	t *testing.T, client *appwire.Client, calls func() []hostAdminCall,
 ) (*provisionPlanFixture, string) {
 	t.Helper()
+	return newProvisionAdmissionFixture(t, true, client, calls, nil)
+}
+
+// newProvisionAdmissionFixture is the worker fixture with the two facts
+// admission judges the host by left to the caller: whether the host is online,
+// and what its hub said in the handshake.
+func newProvisionAdmissionFixture(
+	t *testing.T, online bool, client *appwire.Client, calls func() []hostAdminCall,
+	handshake func(string, *appwire.Client) (appwire.InitializeResponse, bool),
+) (*provisionPlanFixture, string) {
+	t.Helper()
 	var storePath string
-	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, nil,
+	fixture := newProvisionPlanFixtureWithRemote(t, online, client, calls, handshake,
 		func(cfg *hubcore.WebConfig, f *provisionPlanFixture) {
 			storePath = hostops.StorePath(t.TempDir())
 			store, err := hostops.Open(storePath, hostops.RetentionPolicy{})
@@ -350,7 +313,7 @@ func seedRunPluginRegistry(t *testing.T, fixture *provisionPlanFixture, names ..
 }
 
 func TestProvisionRun_ValidationAndDedupReplay(t *testing.T) {
-	fixture := newProvisionRunFixture(t, true)
+	fixture, _ := newProvisionWorkerFixture(t, answerAgentsDocAdd)
 	for _, tc := range []struct {
 		name   string
 		mutate func(*appwire.HostProvisionRunParams)
@@ -383,7 +346,9 @@ func TestProvisionRun_ValidationAndDedupReplay(t *testing.T) {
 		t.Fatalf("refused admissions created %d records, want 0", len(records))
 	}
 
-	first, err := fixture.provisioner.Run(context.Background(), provisionRunParams("op-replay"))
+	fresh := provisionRunParams("op-replay")
+	fresh.Selections = []appwire.ProvisionSelection{{ID: "agents-doc"}}
+	first, err := fixture.provisioner.Run(context.Background(), fresh)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -391,9 +356,9 @@ func TestProvisionRun_ValidationAndDedupReplay(t *testing.T) {
 		t.Fatalf("run response = %+v, want pending record echoing op-replay", first)
 	}
 	waitOperationState(t, fixture.store, first.ID, hostops.StateComplete)
-	waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.entry.Name)
+	assertHostGateFree(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
 
-	release, err := fixture.manager.cfg.gate.TryAcquire(fixture.entry.Name, hostops.Holder{
+	release, err := fixture.manager.cfg.gate.TryAcquire(fixture.hostEntry.Name, hostops.Holder{
 		Kind: hostops.HolderOperation, OperationID: "00000000000000000042",
 	})
 	if err != nil {
@@ -429,22 +394,22 @@ func TestProvisionRun_AdmissionFences(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		online   bool
-		setup    func(t *testing.T, f *provisionRunFixture, p *appwire.HostProvisionRunParams) (remnantID string)
+		setup    func(t *testing.T, f *provisionPlanFixture, p *appwire.HostProvisionRunParams) (remnantID string)
 		hs       func(string, *appwire.Client) (appwire.InitializeResponse, bool)
 		wantInfo appwire.ErrorInfo
 		wantCode int
 	}{
 		{
 			name: "remnant", online: true,
-			setup: func(t *testing.T, f *provisionRunFixture, _ *appwire.HostProvisionRunParams) string {
-				return seedOpenRemnant(t, f.manager, f.entry.Name)
+			setup: func(t *testing.T, f *provisionPlanFixture, _ *appwire.HostProvisionRunParams) string {
+				return seedOpenRemnant(t, f.manager, f.hostEntry.Name)
 			},
 			wantInfo: appwire.ErrorRemnantOpen, wantCode: appwire.CodeConflict,
 		},
 		{
 			name: "busy operation", online: true,
-			setup: func(t *testing.T, f *provisionRunFixture, _ *appwire.HostProvisionRunParams) string {
-				rel, err := f.manager.cfg.gate.TryAcquire(f.entry.Name, hostops.Holder{Kind: hostops.HolderOperation, OperationID: "00000000000000000042"})
+			setup: func(t *testing.T, f *provisionPlanFixture, _ *appwire.HostProvisionRunParams) string {
+				rel, err := f.manager.cfg.gate.TryAcquire(f.hostEntry.Name, hostops.Holder{Kind: hostops.HolderOperation, OperationID: "00000000000000000042"})
 				if err != nil {
 					t.Fatalf("hold gate: %v", err)
 				}
@@ -455,8 +420,8 @@ func TestProvisionRun_AdmissionFences(t *testing.T) {
 		},
 		{
 			name: "busy transient", online: true,
-			setup: func(t *testing.T, f *provisionRunFixture, _ *appwire.HostProvisionRunParams) string {
-				rel, err := f.manager.cfg.gate.TryAcquire(f.entry.Name, hostops.Holder{Kind: hostops.HolderManager, Activity: "attach"})
+			setup: func(t *testing.T, f *provisionPlanFixture, _ *appwire.HostProvisionRunParams) string {
+				rel, err := f.manager.cfg.gate.TryAcquire(f.hostEntry.Name, hostops.Holder{Kind: hostops.HolderManager, Activity: "attach"})
 				if err != nil {
 					t.Fatalf("hold gate: %v", err)
 				}
@@ -471,7 +436,7 @@ func TestProvisionRun_AdmissionFences(t *testing.T) {
 		},
 		{
 			name: "stale binding", online: true,
-			setup: func(_ *testing.T, _ *provisionRunFixture, p *appwire.HostProvisionRunParams) string {
+			setup: func(_ *testing.T, _ *provisionPlanFixture, p *appwire.HostProvisionRunParams) string {
 				p.Generation, p.IncarnationID = 6, "inc-6"
 				return ""
 			},
@@ -484,12 +449,8 @@ func TestProvisionRun_AdmissionFences(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var fixture *provisionRunFixture
-			if tc.hs != nil {
-				fixture = newProvisionRunFixture(t, tc.online, tc.hs)
-			} else {
-				fixture = newProvisionRunFixture(t, tc.online)
-			}
+			client, calls, _ := newScriptedAdminClient(t, answerAgentsDocAdd)
+			fixture, _ := newProvisionAdmissionFixture(t, tc.online, client, calls, tc.hs)
 			params := provisionRunParams("op-fence-" + tc.name)
 			var remnantID string
 			if tc.setup != nil {
@@ -514,133 +475,68 @@ func TestProvisionRun_AdmissionFences(t *testing.T) {
 }
 
 func TestProvisionRun_WorkerLifetime(t *testing.T) {
-	t.Run("survives RPC context cancellation", func(t *testing.T) {
-		fixture := newProvisionRunFixture(t, true)
-		started, releaseWorker := make(chan struct{}), make(chan struct{})
-		fixture.manager.testOnlyProvisionWork = func(context.Context, string) {
-			close(started)
-			<-releaseWorker
+	// startParkedRun admits a run and returns once its worker is waiting for
+	// the host to say whether it has an AGENTS.md. release lets the host answer.
+	startParkedRun := func(t *testing.T, ctx context.Context, operationID string, selections ...string) (*provisionPlanFixture, string, func()) {
+		t.Helper()
+		parked, answer := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(answer) })
+		client, calls, _ := scriptedAdminRemote(t, func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerHostProvisionApplyConfig:
+				return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: []appwire.ProvisionItemResult{
+					workerResult("provider:lunaroute", appwire.ProvisionCategoryProviders, "lunaroute", appwire.ProvisionResultAdded),
+				}}}
+			case appwire.MethodEvenerSettingsAgentsDocGet:
+				close(parked)
+				<-answer
+			}
+			return answerAgentsDocAdd(method, params)
+		}, true)
+		t.Cleanup(release)
+		fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+		params := provisionRunParams(operationID)
+		params.Selections = nil
+		for _, id := range selections {
+			params.Selections = append(params.Selections, appwire.ProvisionSelection{ID: id})
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		resp, err := fixture.provisioner.Run(ctx, provisionRunParams("op-cancel-rpc"))
+		resp, err := fixture.provisioner.Run(ctx, params)
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		awaitProvisionSignal(t, started, "worker start")
+		awaitProvisionSignal(t, parked, "the worker to ask for AGENTS.md")
+		return fixture, resp.ID, release
+	}
+
+	t.Run("survives RPC context cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fixture, id, release := startParkedRun(t, ctx, "op-cancel-rpc", "agents-doc")
 		cancel()
-		close(releaseWorker)
-		waitOperationState(t, fixture.store, resp.ID, hostops.StateComplete)
-		waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.entry.Name)
+		release()
+		fixture.manager.cfg.opsWG.Wait()
+		record, _ := fixture.store.Record(id)
+		assertRecordOutcome(t, record, hostops.StateComplete, map[string]appwire.ProvisionResultAction{"agents-doc": appwire.ProvisionResultAdded})
+		assertHostGateFree(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
 	})
 
 	t.Run("controller shutdown marks interrupted and keeps flushed report", func(t *testing.T) {
-		fixture := newProvisionRunFixture(t, true)
-		flushed := make(chan struct{})
-		report := &appwire.ProvisionReport{
-			Added: 1,
-			Items: []appwire.ProvisionItemResult{{
-				ID: "provider:lunaroute", Category: appwire.ProvisionCategoryProviders, Label: "lunaroute", Action: appwire.ProvisionResultAdded,
-			}},
-		}
-		fixture.manager.testOnlyProvisionWork = func(ctx context.Context, id string) {
-			if _, err := fixture.store.Transition(id, hostops.StateRunning, func(record *hostops.Record) {
-				record.Provision = report
-			}); err != nil {
-				t.Errorf("flush report: %v", err)
-			}
-			close(flushed)
-			<-ctx.Done()
-		}
-		resp, err := fixture.provisioner.Run(context.Background(), provisionRunParams("op-shutdown"))
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		awaitProvisionSignal(t, flushed, "report flush")
+		fixture, id, _ := startParkedRun(t, context.Background(), "op-shutdown", "provider:lunaroute", "agents-doc", "launch:model")
 		fixture.manager.ShutdownHostOperations(5 * time.Second)
-		record := waitOperationState(t, fixture.store, resp.ID, hostops.StateInterrupted)
-		if !reflect.DeepEqual(record.Provision, report) {
-			t.Fatalf("interrupted report = %+v, want %+v", record.Provision, report)
+		fixture.manager.cfg.opsWG.Wait()
+		record, _ := fixture.store.Record(id)
+		assertRecordOutcome(t, record, hostops.StateInterrupted, map[string]appwire.ProvisionResultAction{"provider:lunaroute": appwire.ProvisionResultAdded})
+		for _, item := range record.Provision.Items {
+			if item.ID == "launch:model" {
+				t.Fatalf("the report gives an outcome to an item the interrupted run never reached: %+v", item)
+			}
 		}
-		waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.entry.Name)
+		assertHostGateFree(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
 	})
 }
 
-// gateReleaseProbe wraps the per-host gate so a test can observe the exact
-// instant the provisioning worker releases it: the first release of the host's
-// gate reads the operation record the gate's holder promotion names. The worker
-// must release the gate before that record's terminal state is written, so no
-// client that observes a terminal record can still be refused busy by the
-// finishing run's teardown.
-type gateReleaseProbe struct {
-	inner hostops.Gate
-	store *hostops.Store
-	host  string
-
-	mu       sync.Mutex
-	opID     string
-	released bool
-	state    hostops.State
-	observed bool
-}
-
-func (g *gateReleaseProbe) TryAcquire(host string, holder hostops.Holder) (func(), error) {
-	release, err := g.inner.TryAcquire(host, holder)
-	if err != nil || host != g.host {
-		return release, err
-	}
-	return func() {
-		// The release is idempotent: the worker may call it once explicitly
-		// and once more through its deferred backstop, and only the first
-		// call observes the release instant.
-		g.mu.Lock()
-		first := !g.released
-		g.released = true
-		opID := g.opID
-		g.mu.Unlock()
-		if first && opID != "" {
-			if record, ok := g.store.Record(opID); ok {
-				g.mu.Lock()
-				g.state, g.observed = record.State, true
-				g.mu.Unlock()
-			}
-		}
-		release()
-	}, nil
-}
-
-func (g *gateReleaseProbe) HoldAs(host string, holder hostops.Holder) error {
-	if host == g.host && holder.Kind == hostops.HolderOperation && strings.TrimSpace(holder.OperationID) != "" {
-		g.mu.Lock()
-		g.opID = holder.OperationID
-		g.mu.Unlock()
-	}
-	return g.inner.HoldAs(host, holder)
-}
-
-func TestProvisionRun_ReleasesHostGateBeforeTerminalRecord(t *testing.T) {
-	fixture := newProvisionRunFixture(t, true)
-	probe := &gateReleaseProbe{inner: fixture.manager.cfg.gate, store: fixture.store, host: fixture.entry.Name}
-	fixture.manager.cfg.gate = probe
-
-	resp, err := fixture.provisioner.Run(context.Background(), provisionRunParams("op-gate-order"))
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	waitOperationState(t, fixture.store, resp.ID, hostops.StateComplete)
-
-	probe.mu.Lock()
-	defer probe.mu.Unlock()
-	if !probe.observed {
-		t.Fatal("the probe never observed the worker's gate release")
-	}
-	if probe.state.Terminal() {
-		t.Fatalf("the worker released the host gate after the record reached %q; a client that observed the terminal record could still be refused busy", probe.state)
-	}
-}
-
-// The production worker path holds the same ordering the testOnly branch pins
-// above: finish() releases the gate before it writes the completion record,
-// so a client that polls the record to completion and immediately starts the
+// The worker releases the gate before it writes the completion record, so a
+// client that polls the record to completion and immediately starts the
 // next run is never refused busy by the finishing run's teardown.
 func TestProvisionWorker_ReleasesHostGateBeforeCompletionRecord(t *testing.T) {
 	fixture, _ := newProvisionWorkerFixture(t, func(method string, _ json.RawMessage) hostAdminReply {
@@ -649,7 +545,7 @@ func TestProvisionWorker_ReleasesHostGateBeforeCompletionRecord(t *testing.T) {
 	if err := os.Remove(filepath.Join(fixture.configRoot, agent.UserDocFile)); err != nil {
 		t.Fatal(err)
 	}
-	probe := &gateReleaseProbe{inner: fixture.manager.cfg.gate, store: fixture.store, host: fixture.hostEntry.Name}
+	probe := &finishOrderProbe{inner: fixture.manager.cfg.gate, store: fixture.store, host: fixture.hostEntry.Name}
 	fixture.manager.cfg.gate = probe
 
 	rec := runProvisionSelections(t, fixture, "worker-gate-order", []appwire.ProvisionSelection{{ID: "agents-doc", Overwrite: true}})
@@ -657,11 +553,11 @@ func TestProvisionWorker_ReleasesHostGateBeforeCompletionRecord(t *testing.T) {
 
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
-	if !probe.observed {
+	if !probe.releaseObserved {
 		t.Fatal("the probe never observed the worker's gate release")
 	}
-	if probe.state.Terminal() {
-		t.Fatalf("the worker released the host gate after the record reached %q; a client that observed the terminal record could still be refused busy", probe.state)
+	if probe.releaseState.Terminal() {
+		t.Fatalf("the worker released the host gate after the record reached %q; a client that observed the terminal record could still be refused busy", probe.releaseState)
 	}
 }
 
@@ -959,46 +855,6 @@ func TestProvisionWorker_PluginDependenciesAndRefresh(t *testing.T) {
 			"marketplace:m": appwire.ProvisionResultFailed,
 			"plugin:p@m":    appwire.ProvisionResultSkipped,
 		})
-	})
-
-	t.Run("stalled marketplace fetch times out and releases gate", func(t *testing.T) {
-		release := make(chan struct{})
-		var once sync.Once
-		handle := func(method string, _ json.RawMessage) hostAdminReply {
-			switch method {
-			case appwire.MethodEvenerHostProvisionApplyConfig:
-				return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: []appwire.ProvisionItemResult{
-					workerResult("provider:lunaroute", appwire.ProvisionCategoryProviders, "lunaroute", appwire.ProvisionResultAdded),
-				}}}
-			case appwire.MethodEvenerMarketplaceList:
-				return hostAdminReply{result: appwire.MarketplaceListResponse{}}
-			case appwire.MethodEvenerMarketplaceAdd:
-				<-release
-				return hostAdminReply{result: appwire.MarketplaceListResponse{}}
-			case appwire.MethodEvenerPluginList:
-				return hostAdminReply{result: appwire.PluginListResponse{}}
-			}
-			return unexpectedMethodReply(method)
-		}
-		client, calls, _ := scriptedAdminRemote(t, handle, true)
-		fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
-		t.Cleanup(func() { once.Do(func() { close(release) }) })
-		prev := provisionPluginFetchTimeout
-		provisionPluginFetchTimeout = 50 * time.Millisecond
-		t.Cleanup(func() { provisionPluginFetchTimeout = prev })
-
-		record := runProvisionSelections(t, fixture, "worker-stalled-mkt", []appwire.ProvisionSelection{
-			{ID: "provider:lunaroute"}, {ID: "marketplace:m"}, {ID: "plugin:p@m"},
-		})
-		assertRecordOutcome(t, record, hostops.StateFailed, map[string]appwire.ProvisionResultAction{
-			"provider:lunaroute": appwire.ProvisionResultAdded,
-			"marketplace:m":      appwire.ProvisionResultFailed,
-			"plugin:p@m":         appwire.ProvisionResultSkipped,
-		})
-		if methodIndex(fixture.calls(), appwire.MethodEvenerPluginInstall) >= 0 {
-			t.Fatal("worker installed plugin from failed marketplace")
-		}
-		waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
 	})
 
 	t.Run("remote source mismatch skips plugin unless marketplace overwritten", func(t *testing.T) {
@@ -1388,47 +1244,79 @@ func TestProvisionWorker_DroppedBridgeAndUnknownMutationOutcome(t *testing.T) {
 		if idx := methodIndex(calls, appwire.MethodEvenerSettingsAgentsDocSet); idx < 0 || idx != len(calls)-1 {
 			t.Fatalf("calls after dropped AGENTS.md write: %v", nonInitMethods(calls))
 		}
-		waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
+		assertHostGateFree(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
 	})
 }
 
-func TestProvisionWorker_SkillBatchTimeoutAndDropHandling(t *testing.T) {
-	t.Run("timeout continues later batches", func(t *testing.T) {
-		release := make(chan struct{})
-		var once sync.Once
-		handle := func(method string, params json.RawMessage) hostAdminReply {
-			if method != appwire.MethodEvenerHostProvisionApplyConfig {
-				return unexpectedMethodReply(method)
-			}
-			applied := decodeWorkerParams[appwire.HostProvisionApplyConfigParams](t, params)
-			if len(applied.Skills) > 0 && applied.Skills[0].Name == "stall-0" {
-				<-release
-			}
-			return replyApplyConfigAdded(t, params)
+// These bodies run on synctest's fake clock (app_host_admin_synctest_test.go),
+// so a stalled host spends the production timeout and no real time.
+func testProvisionStalledMarketplaceFetchTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	handle := func(method string, _ json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: []appwire.ProvisionItemResult{
+				workerResult("provider:lunaroute", appwire.ProvisionCategoryProviders, "lunaroute", appwire.ProvisionResultAdded),
+			}}}
+		case appwire.MethodEvenerMarketplaceList:
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerMarketplaceAdd:
+			<-release
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerPluginList:
+			return hostAdminReply{result: appwire.PluginListResponse{}}
 		}
-		client, calls, _ := scriptedAdminRemote(t, handle, true)
-		fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
-		t.Cleanup(func() { once.Do(func() { close(release) }) })
-		prev := provisionRPCTimeout
-		// The stalled batch must still time out, while an unstalled ApplyConfig
-		// batch clears the window with headroom: under the race lane's shard
-		// load a plain round-trip takes seconds, so a tighter window turns the
-		// later batches into unknown outcomes and fails the run.
-		provisionRPCTimeout = 10 * time.Second
-		t.Cleanup(func() { provisionRPCTimeout = prev })
+		return unexpectedMethodReply(method)
+	}
+	client, calls, _ := scriptedAdminRemote(t, handle, true)
+	fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
 
-		selections := seedSizedSkills(t, fixture.configRoot, 7, hostprovision.MaxSkillFileBytes, "stall-0", "stall-1", "stall-2")
-		rec := runProvisionSelections(t, fixture, "worker-skill-timeout", selections)
-		assertRecordOutcome(t, rec, hostops.StateFailed, map[string]appwire.ProvisionResultAction{
-			"skill:stall-0": appwire.ProvisionResultFailed,
-			"skill:stall-1": appwire.ProvisionResultFailed,
-			"skill:stall-2": appwire.ProvisionResultAdded,
-		})
-		if len(applyConfigBatches(t, fixture.calls(), false)) != 2 {
-			t.Fatalf("expected 2 skill batches")
-		}
+	record := runProvisionSelections(t, fixture, "worker-stalled-mkt", []appwire.ProvisionSelection{
+		{ID: "provider:lunaroute"}, {ID: "marketplace:m"}, {ID: "plugin:p@m"},
 	})
+	assertRecordOutcome(t, record, hostops.StateFailed, map[string]appwire.ProvisionResultAction{
+		"provider:lunaroute": appwire.ProvisionResultAdded,
+		"marketplace:m":      appwire.ProvisionResultFailed,
+		"plugin:p@m":         appwire.ProvisionResultSkipped,
+	})
+	if methodIndex(fixture.calls(), appwire.MethodEvenerPluginInstall) >= 0 {
+		t.Fatal("worker installed plugin from failed marketplace")
+	}
+	assertHostGateFree(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
+}
 
+func testProvisionTimedOutSkillBatchLeavesLaterBatchesToRun(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		if method != appwire.MethodEvenerHostProvisionApplyConfig {
+			return unexpectedMethodReply(method)
+		}
+		applied := decodeWorkerParams[appwire.HostProvisionApplyConfigParams](t, params)
+		if len(applied.Skills) > 0 && applied.Skills[0].Name == "stall-0" {
+			<-release
+		}
+		return replyApplyConfigAdded(t, params)
+	}
+	client, calls, _ := scriptedAdminRemote(t, handle, true)
+	fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+
+	selections := seedSizedSkills(t, fixture.configRoot, 7, hostprovision.MaxSkillFileBytes, "stall-0", "stall-1", "stall-2")
+	rec := runProvisionSelections(t, fixture, "worker-skill-timeout", selections)
+	assertRecordOutcome(t, rec, hostops.StateFailed, map[string]appwire.ProvisionResultAction{
+		"skill:stall-0": appwire.ProvisionResultFailed,
+		"skill:stall-1": appwire.ProvisionResultFailed,
+		"skill:stall-2": appwire.ProvisionResultAdded,
+	})
+	if len(applyConfigBatches(t, fixture.calls(), false)) != 2 {
+		t.Fatalf("expected 2 skill batches")
+	}
+}
+
+func TestProvisionWorker_SkillBatchTimeoutAndDropHandling(t *testing.T) {
 	t.Run("dropped channel skips later batches and accounts for them", func(t *testing.T) {
 		fixture, _ := newProvisionWorkerFixture(t, func(method string, params json.RawMessage) hostAdminReply {
 			if method != appwire.MethodEvenerHostProvisionApplyConfig {
@@ -1463,13 +1351,15 @@ func (c *slowUploadConn) Write(p []byte) (int, error) {
 	const chunk = 64 << 10
 	written := 0
 	for written < len(p) {
+		// The delay comes before the write, so the host cannot have the whole
+		// request, and answer it, while the upload is still being paid for.
+		time.Sleep(c.perChunk)
 		end := min(written+chunk, len(p))
 		n, err := c.Conn.Write(p[written:end])
 		written += n
 		if err != nil {
 			return written, err
 		}
-		time.Sleep(c.perChunk)
 	}
 	return written, nil
 }
@@ -1517,7 +1407,7 @@ func scriptedSharedAdminRemote(
 	}()
 
 	client := appwire.NewClient(appwire.NewSharedStreamTransport(channelCtx,
-		&slowUploadConn{Conn: clientConn, perChunk: perChunk}, 10*time.Second))
+		&slowUploadConn{Conn: clientConn, perChunk: perChunk}, 10*provisionRPCTimeout))
 	client.Start(channelCtx)
 	if _, err := client.Initialize(channelCtx, appwire.InitializeParams{}); err != nil {
 		cancel()
@@ -1539,17 +1429,15 @@ func scriptedSharedAdminRemote(
 	}
 }
 
-func TestProvisionWorker_SlowSkillUploadDoesNotTripReplyTimeout(t *testing.T) {
-	client, calls := scriptedSharedAdminRemote(t, 100*time.Millisecond, func(method string, params json.RawMessage) hostAdminReply {
+// The upload alone outlasts the reply timeout.
+func testProvisionSlowSkillUploadDoesNotTripReplyTimeout(t *testing.T) {
+	client, calls := scriptedSharedAdminRemote(t, provisionRPCTimeout/4, func(method string, params json.RawMessage) hostAdminReply {
 		if method != appwire.MethodEvenerHostProvisionApplyConfig {
 			return unexpectedMethodReply(method)
 		}
 		return replyApplyConfigAdded(t, params)
 	})
 	fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
-	prev := provisionRPCTimeout
-	provisionRPCTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { provisionRPCTimeout = prev })
 
 	selections := seedSizedSkills(t, fixture.configRoot, 5, 64<<10, "slow-0")
 	rec := runProvisionSelections(t, fixture, "worker-slow-upload", selections)

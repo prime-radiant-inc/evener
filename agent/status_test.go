@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -91,16 +92,20 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 		transcriptFailure string
 		wantAttention     bool
 		wantColdError     bool
+		// wantLost says that the read reports the lost transcript of this
+		// delegate, and that the restore closes the delegate.
+		wantLost bool
 	}{
 		{name: "stale false with pending attention", pending: true, wantAttention: true},
 		{name: "stale true without pending attention", journalAttention: true},
 		{name: "closed delegate is ineligible", journalAttention: true, lifecycle: "closed", transcriptFailure: "missing"},
 		{name: "stopping delegate is ineligible", journalAttention: true, lifecycle: "stopping", transcriptFailure: "missing"},
 		{name: "permanently fenced delegate is ineligible", journalAttention: true, lifecycle: "fenced", transcriptFailure: "missing"},
-		{name: "eligible missing transcript is an error", transcriptFailure: "missing", wantColdError: true},
+		{name: "eligible missing transcript costs its delegate alone", journalAttention: true, transcriptFailure: "missing", wantLost: true},
 		{name: "eligible unreadable transcript is an error", transcriptFailure: "unreadable", wantColdError: true},
 		{name: "owed generation is admitted before boolean repair", owed: true, journalAttention: true},
 	}
+	const siblingDelegateID, siblingChildID = "dlg_readable_sibling", "readablesibling"
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -163,6 +168,36 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 						Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
 					})
 				}
+				if tt.wantLost {
+					descriptor := state[fixture.delegateID].Descriptor
+					descriptor.ChildSessionID = siblingChildID
+					descriptor.TranscriptRef = encodeRef("", siblingChildID)
+					siblingMeta := mustSessionMetaForTest(t, fixture.stateDir, fixture.childID)
+					siblingMeta.ID = siblingChildID
+					if err := schema.SaveSessionMeta(fixture.stateDir, siblingMeta); err != nil {
+						t.Fatalf("save sibling meta: %v", err)
+					}
+					writer, err := transcript.NewWriter(transcriptPath(fixture.stateDir, siblingChildID), transcript.Header{
+						SessionID:       siblingChildID,
+						ParentSessionID: fixture.meta.ID,
+						Task:            descriptor.Task,
+						ProfileID:       descriptor.ResolvedProfileID,
+						Model:           descriptor.ResolvedModel,
+						WorkingDir:      fixture.workspace,
+						Depth:           1,
+					})
+					if err != nil {
+						t.Fatalf("create sibling transcript: %v", err)
+					}
+					if err := writer.Close(); err != nil {
+						t.Fatalf("close sibling transcript: %v", err)
+					}
+					appendEvents = append(appendEvents, delegatestore.Event{
+						Kind:       delegatestore.EventDelegateCreated,
+						DelegateID: siblingDelegateID,
+						Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+					})
+				}
 				if tt.journalAttention {
 					appendEvents = append(appendEvents, delegatestore.Event{
 						Kind:       delegatestore.EventDelegateAttentionChanged,
@@ -212,10 +247,15 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				}
 			}
 
+			journalPath := delegateResourceStorePath(fixture.stateDir, fixture.meta.ID)
+			journalBefore, err := os.ReadFile(journalPath)
+			if err != nil {
+				t.Fatalf("read journal before cold status: %v", err)
+			}
 			cold, _, coldErr := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID, fixture.meta)
 			if tt.wantColdError {
 				if coldErr == nil {
-					t.Fatal("cold delegate status accepted an eligible missing/unreadable transcript")
+					t.Fatal("cold delegate status accepted an eligible unreadable transcript")
 				}
 				return
 			}
@@ -226,7 +266,18 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 			if coldIndex < 0 || cold[coldIndex].NeedsAttention != tt.wantAttention {
 				t.Fatalf("cold delegate status = %+v, want needs_attention=%t", cold, tt.wantAttention)
 			}
-			journalEvents, err := delegatestore.ReadEvents(delegateResourceStorePath(fixture.stateDir, fixture.meta.ID))
+			if tt.wantLost && !slices.ContainsFunc(cold, func(row DelegateStatusInfo) bool { return row.DelegateID == siblingDelegateID }) {
+				t.Fatalf("cold delegate status = %+v, want the readable sibling listed", cold)
+			}
+			for _, row := range cold {
+				if lost := tt.wantLost && row.DelegateID == targetDelegateID; lost != (len(row.Diagnostics) > 0) {
+					t.Fatalf("diagnostics of %s = %q, want some for the lost transcript alone", row.DelegateID, row.Diagnostics)
+				}
+			}
+			if journalAfter, err := os.ReadFile(journalPath); err != nil || !bytes.Equal(journalAfter, journalBefore) {
+				t.Fatalf("cold status changed the delegate journal (err=%v)", err)
+			}
+			journalEvents, err := delegatestore.ReadEvents(journalPath)
 			if err != nil {
 				t.Fatalf("read journal after cold status: %v", err)
 			}
@@ -287,6 +338,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 
 			restored.delegateController.mu.Lock()
 			aggregate := restored.delegateController.durable[targetDelegateID]
+			sibling := restored.delegateController.durable[siblingDelegateID]
 			wakeIDs := attentionWakeIDsOf(restored.delegateController, targetDelegateID)
 			_, wakePublished := wakeIDs[attentionID]
 			wakeCount := len(wakeIDs)
@@ -296,6 +348,9 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 			wantRestoredAttention := tt.wantAttention || tt.owed
 			if aggregate == nil || aggregate.NeedsAttention != wantRestoredAttention {
 				t.Fatalf("restored aggregate = %+v, want needs_attention=%t", aggregate, wantRestoredAttention)
+			}
+			if tt.wantLost && (aggregate.Resumable || aggregate.Phase != delegatestore.PhaseClosed || sibling == nil || !sibling.Resumable) {
+				t.Fatalf("restored delegates = lost:%+v sibling:%+v, want only the one with the lost transcript closed", aggregate, sibling)
 			}
 			wantWake := wantRestoredAttention
 			wantWakeCount := 0

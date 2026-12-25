@@ -23,10 +23,11 @@
 # Areas. scripts/coverage/coverage-areas.txt says which area each Go package
 # counts in, and which packages (dev tools, test helpers) count in none. The
 # frontend's report splits by path into web, one row per directory under src,
-# and client, the shared TypeScript package.
+# and client, the shared TypeScript package. ios-kit is the Swift in EvenerKit
+# without the generated wire types; its tests run on a Mac only.
 #
-# Columns. "tests" is the headline: statement coverage (line coverage for web
-# and client) by the ordinary test track, the gate's Test/Example surface.
+# Columns. "tests" is the headline: statement coverage (line coverage for web,
+# client and ios-kit) by the ordinary test track, the gate's Test/Example surface.
 # "+fuzz" adds the committed seed corpora replayed under -tags evenerfuzz.
 # Counting is by position through `evener-dev dev covstmt`, so a statement
 # several runs reach counts once.
@@ -51,8 +52,7 @@ set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 floors_file="${EVENER_COVFLOORS:-$repo_root/scripts/coverage/coverage-floors.txt}"
 areas_file="$repo_root/scripts/coverage/coverage-areas.txt"
-# "web" is the frontend, which also covers the shared client.
-modules=". agent llm auth envvars invariant identifier execsupport web"
+modules=""
 only=""
 tolerance="0.5"
 timeout="30m"
@@ -82,8 +82,19 @@ if [ -n "$measure_dir" ] && [ -n "$report_dir" ]; then
 	exit 2
 fi
 
+# The Swift package's tests run on a Mac only. Elsewhere a run of everything
+# leaves the row out, so its exit code still speaks for the rows it can measure;
+# --report prints the row from what a Mac measured.
+ios_kit="ios-kit"
+if [ "$(uname)" != Darwin ] && [ -z "$only$modules$report_dir" ]; then
+	ios_kit=""
+fi
+# "web" is the frontend, which also covers the shared client, and "ios-kit" the
+# Swift package.
+modules="${modules:-. agent llm auth envvars invariant identifier execsupport web $ios_kit}"
+
 go_areas="$(awk '{sub(/#.*/, "")} NF && $1 != "-" && !seen[$1]++ {print $1}' "$areas_file")"
-all_areas="$go_areas web client"
+all_areas="$go_areas web client $ios_kit"
 for area in $only; do
 	case " $(echo $all_areas) " in
 		*" $area "*) ;;
@@ -218,11 +229,21 @@ measure_web() {
 		cp "$summary" "$work_dir/web.json" || incomplete web "the frontend's coverage run failed"
 }
 
+# measure_ios_kit — run the Swift package's tests and keep their JSON report.
+measure_ios_kit() {
+	"$repo_root/ios/scripts/test-kit.sh" --coverage "$work_dir/ios-kit.json" >"$work_dir/ios-kit.log" 2>&1 ||
+		incomplete ios-kit "the Swift package's coverage run failed"
+}
+
 # module_complete MODULE — whether MODULE's whole measurement is present.
 module_complete() {
 	local base
 	base="$(module_file "$1")"
-	if [ "$1" = web ]; then [ -f "$base.json" ]; else [ -f "$base.test.cov" ] && [ -f "$base.fuzz.cov" ]; fi
+	[ ! -f "$base.incomplete" ] || return 1
+	case "$1" in
+		web|ios-kit) [ -f "$base.json" ] ;;
+		*) [ -f "$base.test.cov" ] && [ -f "$base.fuzz.cov" ] ;;
+	esac
 }
 
 # find_reach — write an "area module" line to $reach for every area a module's
@@ -231,10 +252,10 @@ find_reach() {
 	local m base
 	: >"$reach"
 	for m in $modules; do
-		if [ "$m" = web ]; then
-			printf '%s web\n' web client >>"$reach"
-			continue
-		fi
+		case "$m" in
+			web) printf '%s web\n' web client >>"$reach"; continue ;;
+			ios-kit) echo "ios-kit ios-kit" >>"$reach"; continue ;;
+		esac
 		base="$(module_file "$m")"
 		if ! list_packages "$m"; then
 			echo "coverage-floor: cannot list the packages of module $m (log: $base.list.log)" >&2
@@ -248,13 +269,21 @@ find_reach() {
 	fi
 }
 
-# measure — run every module that reaches a wanted area.
+# measure — run every module that reaches a wanted area. Results an earlier
+# --measure left for a module go first, so a run that fails cannot leave them to
+# be reported as its own.
 measure() {
-	local m area
+	local m area base
 	for m in $modules; do
 		for area in $all_areas; do
 			if wanted "$area" && grep -qxF "$area $m" "$reach"; then
-				if [ "$m" = web ]; then measure_web; else measure_module "$m"; fi
+				base="$(module_file "$m")"
+				rm -f "$base.test.cov" "$base.fuzz.cov" "$base.json" "$base.incomplete"
+				case "$m" in
+					web) measure_web ;;
+					ios-kit) measure_ios_kit ;;
+					*) measure_module "$m" ;;
+				esac
 				break
 			fi
 		done
@@ -282,11 +311,34 @@ for row in sorted(rows, key=lambda r: (r == "client", r)):
 PY
 }
 
+# ios_kit_counts — print the "ios-kit covered total" line from the Swift report,
+# which also lists the tests and the package's dependencies. A source target
+# with no file in the report means a test binary is missing from it.
+ios_kit_counts() {
+	python3 - "$work_dir/ios-kit.json" "$repo_root/ios/Packages/EvenerKit/Sources" <<'PY'
+import json, pathlib, sys
+missing = {f.relative_to(sys.argv[2]).parts[0] for f in pathlib.Path(sys.argv[2]).rglob("*.swift")}
+covered = total = 0
+for file in json.load(open(sys.argv[1]))["data"][0]["files"]:
+    name = file["filename"]
+    _, source, path = name.partition("/ios/Packages/EvenerKit/Sources/")
+    if source and name.endswith(".swift"):
+        missing.discard(path.partition("/")[0])
+    if source and "/Generated/" not in path and name.endswith(".swift"):
+        covered += file["summary"]["lines"]["covered"]
+        total += file["summary"]["lines"]["count"]
+if missing:
+    sys.exit("no coverage for " + " ".join(sorted(missing)))
+print("ios-kit", covered, total)
+PY
+}
+
 # report — print the wanted areas' rows from the complete measurements.
 report() {
 	local m area row tc tt uc ut holes test_profiles=() profiles=()
 	for m in $modules; do
-		if [ "$m" != web ] && module_complete "$m"; then
+		case "$m" in web|ios-kit) continue ;; esac
+		if module_complete "$m"; then
 			test_profiles+=("$(module_file "$m").test.cov")
 			profiles+=("$(module_file "$m").test.cov" "$(module_file "$m").fuzz.cov")
 		fi
@@ -303,6 +355,9 @@ report() {
 	if module_complete web && ! web_counts >>"$work_dir/tests.rows"; then
 		echo "coverage-floor: cannot read $work_dir/web.json" >&2
 		return 1
+	fi
+	if module_complete ios-kit && ! ios_kit_counts >>"$work_dir/tests.rows"; then
+		incomplete ios-kit "its report does not cover the whole package"
 	fi
 
 	for area in $all_areas; do
@@ -385,7 +440,8 @@ else
 	done
 fi
 if [ -z "$only" ]; then
-	echo "Not measured by any tool yet: native, ios-kit, ios-ui."
+	echo "Not measured by any tool yet: native, ios-ui."
+	[ -n "$ios_kit" ] || echo "Not measured here: ios-kit, which needs a Mac."
 fi
 
 if [ -n "$status_line" ]; then

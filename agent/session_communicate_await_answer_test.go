@@ -645,6 +645,7 @@ func TestAwaitAnswerHumanNotePreservesAndAskClearClears(t *testing.T) {
 	}
 }
 
+// Status readers may sample the marker while an answer clears it.
 func TestAwaitAnswerConcurrentSampling(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
@@ -655,14 +656,15 @@ func TestAwaitAnswerConcurrentSampling(t *testing.T) {
 	requireAwaiting(t, s)
 
 	var wg sync.WaitGroup
+	wg.Go(s.clearAskPending)
 	for range 4 {
 		wg.Add(2)
 		go func() { defer wg.Done(); s.AwaitingAnswer() }()
 		go func() { defer wg.Done(); s.Meta() }()
 	}
 	wg.Wait()
-	if !s.AwaitingAnswer() {
-		t.Fatalf("AwaitingAnswer() = false after concurrent sampling")
+	if s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = true after the answer cleared it")
 	}
 }
 

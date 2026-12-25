@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
 )
 
@@ -111,21 +114,41 @@ func TestWriterKeepsItsCountAfterClose(t *testing.T) {
 	}
 }
 
+// The count is a statement about the transcript, so it may only move for bytes
+// that stayed in it: an entry that never landed leaves no glyph to agree with.
 func TestWriterDoesNotCountAnEntryThatFailedToLand(t *testing.T) {
-	// The count is a statement about the transcript, so it may only move for
-	// bytes that actually reached it — an append that errored (and rolled back)
-	// leaves no glyph to agree with.
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w := newFailureTestWriter(t, path)
-	w.TrackFailures(nil, 0)
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	// A closed writer drops appends on the floor; nothing lands, nothing counts.
-	if _, err := w.Record(toolResultTurn(llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", IsError: true}), RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("Record after close: %v", err)
-	}
-	if count, _ := w.FailedToolCalls(); count != 0 {
-		t.Fatalf("FailedToolCalls() = %d, want 0: the entry never reached the transcript", count)
-	}
+	failed := toolResultTurn(llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", IsError: true})
+	t.Run("closed writer", func(t *testing.T) {
+		w := newFailureTestWriter(t, filepath.Join(t.TempDir(), "transcript.jsonl"))
+		w.TrackFailures(nil, 0)
+		if err := w.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		// A closed writer drops appends on the floor.
+		if _, err := w.Record(failed, RecordOptions{Door: DoorBuffered}); err != nil {
+			t.Fatalf("Record after close: %v", err)
+		}
+		if count, _ := w.FailedToolCalls(); count != 0 {
+			t.Fatalf("FailedToolCalls() = %d, want 0: the entry never reached the transcript", count)
+		}
+	})
+	t.Run("rolled-back write", func(t *testing.T) {
+		w, err := newWriterFS(fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(5))), faultTranscriptPath, faultTestHeader(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.TrackFailures(nil, 0)
+		if rec, err := w.Record(failed, RecordOptions{Door: DoorDurable}); err == nil || rec.Recorded {
+			t.Fatalf("faulted append = %+v, %v, want nothing recorded", rec, err)
+		}
+		if count, _ := w.FailedToolCalls(); count != 0 {
+			t.Fatalf("FailedToolCalls() = %d, want 0: the entry was rolled back", count)
+		}
+		if _, err := w.Record(failed, RecordOptions{Door: DoorDurable}); err != nil {
+			t.Fatal(err)
+		}
+		if count, _ := w.FailedToolCalls(); count != 1 {
+			t.Fatalf("FailedToolCalls() = %d, want 1 once the retry landed", count)
+		}
+	})
 }

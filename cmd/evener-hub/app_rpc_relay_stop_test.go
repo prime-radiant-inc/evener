@@ -5,33 +5,36 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
+
+// subscribeForbiddenSource fails the test when asked to subscribe, so a
+// recovery that ignores its cancelled context cannot hide behind a source that
+// honors the context itself.
+type subscribeForbiddenSource struct {
+	appsource.Source
+	t *testing.T
+}
+
+func (s subscribeForbiddenSource) SubscribeThread(context.Context, appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	s.t.Error("canceled relay supervisor subscribed again")
+	return nil, nil
+}
 
 func TestHubRelayCanceledRecoveryDoesNotSubscribeAgain(t *testing.T) {
 	const threadID = "th_stop_no_resubscribe"
-	results := make(chan relaySubscribeResult)
-	subscribeCalls := make(chan struct{})
-	source := &scriptedRelaySource{
-		thread:         codexRelayThread(threadID),
-		results:        results,
-		subscribeCalls: subscribeCalls,
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := subscribeRelayRecovery(ctx, source, appwire.ThreadReadParams{Ref: "codex:" + threadID})
+	_, err := subscribeRelayRecovery(ctx, subscribeForbiddenSource{t: t}, appwire.ThreadReadParams{Ref: "codex:" + threadID})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("recovery subscribe error=%v, want context canceled", err)
-	}
-	select {
-	case <-subscribeCalls:
-		t.Fatal("canceled relay supervisor subscribed again")
-	default:
 	}
 }
 
@@ -1096,11 +1099,27 @@ func (l *blockingInitializingListenLease) Listen(ctx context.Context) (<-chan ap
 	return nil, ctx.Err()
 }
 
-func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationReturns(t *testing.T) {
+// initializingCanonicalRelay is a relay whose first Listen stays in progress
+// until its lease is released. Every later lease works.
+type initializingCanonicalRelay struct {
+	t         *testing.T
+	relays    *hubRelay
+	source    *relaySessionTestSource
+	canonical appwire.Ref
+	oldLease  *blockingInitializingListenLease
+}
+
+type canonicalReadOutcome struct {
+	read *hubThreadReadResult
+	err  error
+}
+
+func newInitializingCanonicalRelay(t *testing.T) *initializingCanonicalRelay {
+	t.Helper()
 	const relayKey = "local:canonical-stop-initializing-listen"
 	canonical := appwire.Ref{SourceID: "local", ThreadID: "canonical-stop-initializing-listen"}
 	oldBase := &scriptedRelaySessionLease{deliveries: make(chan appsource.RelayDelivery)}
-	oldLease := &blockingInitializingListenLease{
+	lease := &blockingInitializingListenLease{
 		scriptedRelaySessionLease: oldBase,
 		listenEntered:             make(chan struct{}),
 		listenCanceled:            make(chan struct{}),
@@ -1124,7 +1143,7 @@ func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationRe
 			defer acquireMu.Unlock()
 			acquisitions++
 			if acquisitions == 1 {
-				return routeAwareTestLease(oldLease), nil
+				return routeAwareTestLease(lease), nil
 			}
 			return routeAwareTestLease(freshLease), nil
 		},
@@ -1133,43 +1152,45 @@ func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationRe
 		appserver.NewServer(appserver.ServerConfig{ServerName: "canonical-stop-initializing-listen", SourceID: "local"}),
 		hubcore.WebConfig{}, appsource.NewRegistry(),
 	)
-	type outcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	start := func() <-chan outcome {
-		out := make(chan outcome, 1)
-		go func() {
-			read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-			out <- outcome{read: read, err: err}
-		}()
-		return out
-	}
-	initial := start()
-	<-oldLease.listenEntered
-	relays.stopCanonicalRelay(canonical)
-	<-oldLease.listenCanceled
-	if got := oldLease.closeCallCount(); got != 0 {
-		close(oldLease.releaseListen)
+	return &initializingCanonicalRelay{t: t, relays: relays, source: source, canonical: canonical, oldLease: lease}
+}
+
+func (f *initializingCanonicalRelay) read() <-chan canonicalReadOutcome {
+	out := make(chan canonicalReadOutcome, 1)
+	go func() {
+		read, err := f.relays.readThread(f.t.Context(), f.source, appwire.ThreadReadParams{Ref: f.canonical.String(), Subscribe: true})
+		out <- canonicalReadOutcome{read: read, err: err}
+	}()
+	return out
+}
+
+func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationReturns(t *testing.T) {
+	f := newInitializingCanonicalRelay(t)
+	initial := f.read()
+	<-f.oldLease.listenEntered
+	f.relays.stopCanonicalRelay(f.canonical)
+	<-f.oldLease.listenCanceled
+	if got := f.oldLease.closeCallCount(); got != 0 {
+		close(f.oldLease.releaseListen)
 		t.Fatalf("initializing lease closed before Listen cancellation returned: %d", got)
 	}
 	waiting := make(chan struct{})
 	var waitOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { waitOnce.Do(func() { close(waiting) }) })
 	t.Cleanup(restoreWait)
-	later := start()
+	later := f.read()
 	select {
 	case <-waiting:
 	case <-time.After(time.Second):
-		close(oldLease.releaseListen)
+		close(f.oldLease.releaseListen)
 		t.Fatal("post-stop join did not wait for initializing Listen termination")
 	}
-	close(oldLease.releaseListen)
+	close(f.oldLease.releaseListen)
 	first := <-initial
 	if !errors.Is(first.err, context.Canceled) {
 		t.Fatalf("stopped initializing Listen error = %v, want context.Canceled", first.err)
 	}
-	if got := oldLease.closeCallCount(); got != 1 {
+	if got := f.oldLease.closeCallCount(); got != 1 {
 		t.Fatalf("stopped initializing Listen lease closes = %d, want 1", got)
 	}
 	next := <-later
@@ -1177,12 +1198,38 @@ func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationRe
 		t.Fatal(next.err)
 	}
 	next.read.finish(false)
-	if got := source.acquireCallCount(); got != 2 {
+	if got := f.source.acquireCallCount(); got != 2 {
 		t.Fatalf("acquisitions after Listen drain = %d, want old plus one fresh", got)
 	}
 }
 
-func TestHubRelayInitiatingRequestCancellationStopsInitialSubscribeAndAllowsFreshStart(t *testing.T) {
+// A read that joined a relay on its way up asks for a relay, not for that one:
+// whatever ends that one, the read opens the next.
+func TestHubRelayReadOutlivesTheCanonicalRelayItJoined(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newInitializingCanonicalRelay(t)
+		first := f.read()
+		<-f.oldLease.listenEntered
+		joined := f.read()
+		synctest.Wait()
+		f.relays.stopCanonicalRelay(f.canonical)
+		close(f.oldLease.releaseListen)
+		if got := <-first; !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("read of the stopped relay = %v, want context.Canceled", got.err)
+		}
+		got := <-joined
+		if got.err != nil {
+			t.Fatalf("read that had joined the stopped relay: %v", got.err)
+		}
+		got.read.finish(false)
+		if calls := f.source.acquireCallCount(); calls != 2 {
+			t.Fatalf("relays opened = %d, want the stopped one and the next", calls)
+		}
+		f.relays.stopCanonicalRelay(f.canonical)
+	})
+}
+
+func TestHubRelayStartsForTheWaiterWhenItsStarterLeaves(t *testing.T) {
 	const threadID = "th_request_canceled_initializing"
 	initialRelease := make(chan struct{})
 	var releaseInitial sync.Once
@@ -1213,104 +1260,47 @@ func TestHubRelayInitiatingRequestCancellationStopsInitialSubscribeAndAllowsFres
 	defer relays.stopRelay("codex:" + threadID)
 
 	requestCtx, cancelRequest := context.WithCancel(context.Background())
-	startResults := make(chan error, 2)
+	starter := make(chan error, 1)
 	go func() {
-		startResults <- relays.startRelay(requestCtx, source, appwire.ThreadReadParams{}, source.thread)
+		starter <- relays.startRelay(requestCtx, source, appwire.ThreadReadParams{}, source.thread)
 	}()
-	select {
-	case <-source.initialStarted:
-	case <-time.After(time.Second):
-		t.Fatal("initial SubscribeThread did not start")
-	}
+	<-source.initialStarted
 
 	waiterJoined := make(chan struct{}, 1)
 	restoreWait := installObserveHubRelayWait(func() { waiterJoined <- struct{}{} })
 	defer restoreWait()
+	waiter := make(chan error, 1)
 	go func() {
-		startResults <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
+		waiter <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
-	select {
-	case <-waiterJoined:
-	case <-time.After(time.Second):
-		t.Fatal("concurrent requester did not join the initializing relay")
-	}
+	<-waiterJoined
 
 	cancelRequest()
+	<-source.initialCanceled
 	select {
-	case <-source.initialCanceled:
-	case <-time.After(time.Second):
-		t.Fatal("initiating request cancellation did not cancel initial SubscribeThread")
-	}
-	select {
-	case err := <-startResults:
-		t.Fatalf("relay returned before canceled initial SubscribeThread joined: %v", err)
-	default:
-	}
-	select {
-	case <-registrations:
-		t.Fatal("canceled initializer registered a downstream subscription")
-	default:
-	}
-	select {
-	case <-supervisors:
-		t.Fatal("canceled initializer launched a supervisor")
-	default:
-	}
-
-	restoreWait()
-	freshResult := make(chan error, 1)
-	go func() {
-		freshResult <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
-	}()
-	select {
-	case <-source.freshStarted:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement did not start after requester-canceled initialization")
-	}
-	select {
-	case <-registrations:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement did not register downstream")
-	}
-	select {
-	case <-supervisors:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement did not launch a supervisor")
-	}
-	select {
-	case err := <-freshResult:
+	case err := <-waiter:
 		if err != nil {
-			t.Fatalf("fresh replacement start: %v", err)
+			t.Fatalf("the waiting request was answered with %v although only the starter left", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement did not become ready")
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("the waiting request still waits for the relay its starter gave up")
+	}
+	<-source.freshStarted
+	select {
+	case err := <-starter:
+		t.Fatalf("the starter returned before its SubscribeThread did: %v", err)
+	default:
 	}
 
 	releaseInitial.Do(func() { close(initialRelease) })
-	select {
-	case <-source.initialReturned:
-	case <-time.After(time.Second):
-		t.Fatal("canceled initial SubscribeThread did not return")
+	if err := <-starter; !errors.Is(err, context.Canceled) {
+		t.Fatalf("starter = %v, want context.Canceled", err)
 	}
-	for range 2 {
-		select {
-		case err := <-startResults:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("shared initialization result=%v, want context canceled", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("initializer and waiter did not receive shared cancellation")
-		}
+	if got := len(registrations); got != 1 {
+		t.Fatalf("downstream subscriptions = %d, want the waiter's alone", got)
 	}
-	select {
-	case <-registrations:
-		t.Fatal("canceled initializer registered downstream after SubscribeThread returned")
-	default:
-	}
-	select {
-	case <-supervisors:
-		t.Fatal("canceled initializer launched a supervisor after SubscribeThread returned")
-	default:
+	if got := len(supervisors); got != 1 {
+		t.Fatalf("supervisors = %d, want the waiter's alone", got)
 	}
 }
 

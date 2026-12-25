@@ -553,27 +553,15 @@ func TestResolveTranscript_BareIDInLegacyBucket(t *testing.T) {
 	if !strings.HasSuffix(path, "02wMz5Txv5aIxgf9yVdd0N.transcript.jsonl") {
 		t.Fatalf("path = %q, want suffix %q", path, "02wMz5Txv5aIxgf9yVdd0N.transcript.jsonl")
 	}
-	// The bucket name "0123456789abcdef" fails ValidateProjectID, so no ref
-	// the agent grammar can consume should be emitted. If a ref IS emitted,
-	// it must round-trip: decodeRef succeeds AND ValidateProjectID accepts
-	// the project token.
+	// The bucket name fails ValidateProjectID, so no ref can name it.
 	if ref != "" {
-		projectID, sessionID, decErr := decodeRef(ref)
-		if decErr != nil {
-			t.Fatalf("emitted ref %q does not parse: %v", ref, decErr)
-		}
-		if err := identifier.ValidateProjectID(projectID); err != nil {
-			t.Fatalf("emitted ref %q names project %q which ValidateProjectID rejects: %v", ref, projectID, err)
-		}
-		if sessionID != "02wMz5Txv5aIxgf9yVdd0N" {
-			t.Fatalf("ref session = %q, want %q", sessionID, "02wMz5Txv5aIxgf9yVdd0N")
-		}
+		t.Fatalf("ref = %q for a bucket no ref can name, want none", ref)
 	}
 }
 
 // TestFind_LegacyBucketSessionInAllProjects verifies that find_session_transcripts
 // with scope=all_projects includes sessions from legacy-named buckets. The ref
-// for a legacy-bucket session must be absent or grammar-consumable. Normal
+// for a legacy-bucket session must be absent. Normal
 // buckets' sessions must still appear with valid, round-tripping refs.
 func TestFind_LegacyBucketSessionInAllProjects(t *testing.T) {
 	t.Parallel()
@@ -623,19 +611,8 @@ func TestFind_LegacyBucketSessionInAllProjects(t *testing.T) {
 		t.Fatalf("normal sibling session not found in all_projects results; got %d matches", len(matches))
 	}
 
-	// Legacy-bucket ref must be absent or grammar-consumable (round-trip).
-	legacyRef, _ := legacyMatch["transcript_ref"].(string)
-	if legacyRef != "" {
-		projectID, sessionID, decErr := decodeRef(legacyRef)
-		if decErr != nil {
-			t.Fatalf("legacy ref %q does not parse: %v", legacyRef, decErr)
-		}
-		if err := identifier.ValidateProjectID(projectID); err != nil {
-			t.Fatalf("legacy ref %q names project %q which ValidateProjectID rejects: %v", legacyRef, projectID, err)
-		}
-		if sessionID != "02wMz5Txv5aIxgf9yVdd0N" {
-			t.Fatalf("legacy ref session = %q, want %q", sessionID, "02wMz5Txv5aIxgf9yVdd0N")
-		}
+	if ref, ok := legacyMatch["transcript_ref"]; ok {
+		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
 	}
 
 	// Normal-bucket ref must round-trip and be non-empty.
@@ -693,8 +670,8 @@ func TestFind_LegacyBucketOmitsEmptyTranscriptRef(t *testing.T) {
 	}
 
 	// transcript_ref must be absent (not "") when refFor returns empty.
-	if ref, ok := legacyMatch["transcript_ref"]; ok && ref == "" {
-		t.Fatal("transcript_ref is present but empty; must be omitted (omitempty) for legacy-named buckets")
+	if ref, ok := legacyMatch["transcript_ref"]; ok {
+		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
 	}
 }
 
@@ -761,8 +738,8 @@ func TestReadMarkdownTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *tes
 	if err := json.Unmarshal(b, &env); err != nil {
 		t.Fatalf("unmarshal envelope: %v", err)
 	}
-	if ref, ok := env["transcript_ref"]; ok && ref == "" {
-		t.Fatal("readMarkdownEnvelope emitted empty transcript_ref; must be omitted (omitempty) for legacy-bucket bare-ID reads")
+	if ref, ok := env["transcript_ref"]; ok {
+		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
 	}
 }
 
@@ -795,8 +772,8 @@ func TestReadOutlineTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *test
 	if err := json.Unmarshal(b, &env); err != nil {
 		t.Fatalf("unmarshal envelope: %v", err)
 	}
-	if ref, ok := env["transcript_ref"]; ok && ref == "" {
-		t.Fatal("readOutlineEnvelope emitted empty transcript_ref; must be omitted (omitempty) for legacy-bucket bare-ID reads")
+	if ref, ok := env["transcript_ref"]; ok {
+		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
 	}
 }
 
@@ -829,8 +806,8 @@ func TestReadRawTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *testing.
 	if err := json.Unmarshal(b, &env); err != nil {
 		t.Fatalf("unmarshal envelope: %v", err)
 	}
-	if ref, ok := env["transcript_ref"]; ok && ref == "" {
-		t.Fatal("readRawEnvelope emitted empty transcript_ref; must be omitted (omitempty) for legacy-bucket bare-ID reads")
+	if ref, ok := env["transcript_ref"]; ok {
+		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
 	}
 }
 
@@ -973,8 +950,8 @@ func TestReadAPILogSummary_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *testing.
 	if err := json.Unmarshal(b, &env); err != nil {
 		t.Fatalf("unmarshal envelope: %v", err)
 	}
-	if ref, ok := env["transcript_ref"]; ok && ref == "" {
-		t.Fatal("apiLogReadEnvelope emitted empty transcript_ref; must be omitted (omitempty) for legacy-bucket bare-ID api_log reads")
+	if ref, ok := env["transcript_ref"]; ok {
+		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
 	}
 }
 
@@ -1080,13 +1057,13 @@ func TestResolveTranscript_CurrentSessionRejectsSymlinkedTranscript(t *testing.T
 	}
 }
 
-// TestResolveTranscript_SymlinkedSessionsDirEscapesProtection asserts that a
+// TestResolveTranscript_SymlinkedSessionsDirRejected asserts that a
 // symlinked sessions/ directory between the bucket dir and the transcript
 // file is rejected. symlinkError Lstats only the final path; os.Lstat follows
 // every path element except the last, so sessions/ being a symlink is not
 // detected by symlinkError on the transcript file. A component-walk that
 // Lstats each path element under the bucket dir must catch this.
-func TestResolveTranscript_SymlinkedSessionsDirEscapesProtection(t *testing.T) {
+func TestResolveTranscript_SymlinkedSessionsDirRejected(t *testing.T) {
 	t.Parallel()
 	sh := newStateHome(t)
 	current := newBucketUnder(t, sh)
@@ -1114,7 +1091,7 @@ func TestResolveTranscript_SymlinkedSessionsDirEscapesProtection(t *testing.T) {
 	}
 }
 
-// TestResolveTranscript_BareIDSymlinkedFileCausesSpuriousAmbiguity asserts
+// TestResolveTranscript_BareIDIgnoresSymlinkedFile asserts
 // that a symlinked transcript file in one bucket does NOT count as a match
 // in findBareIDBuckets. findBareIDBuckets checks existence via
 // existsNonSymlink, which uses symlinkErrorDeep (component walk with Lstat)
@@ -1122,7 +1099,7 @@ func TestResolveTranscript_SymlinkedSessionsDirEscapesProtection(t *testing.T) {
 // match set. With a real file in another bucket, the symlinked file is
 // skipped and the bare ID resolves to the one real bucket without a
 // spurious "ambiguous" error.
-func TestResolveTranscript_BareIDSymlinkedFileCausesSpuriousAmbiguity(t *testing.T) {
+func TestResolveTranscript_BareIDIgnoresSymlinkedFile(t *testing.T) {
 	t.Parallel()
 	sh := newStateHome(t)
 	current := newBucketUnder(t, sh)
@@ -1450,7 +1427,7 @@ func TestFind_SymlinkedEvenerAncestorOmitsSymlinkedBucketSession(t *testing.T) {
 	}
 }
 
-// TestResolveTranscript_CurrentSessionSymlinkedEvenerAncestorNotRejected
+// TestResolveTranscript_CurrentSessionSymlinkedEvenerAncestorRejected
 // asserts that the current-session fast-path ("") rejects a transcript reached
 // through a symlinked stateHome/evener ancestor. enumerateBuckets Lstats
 // stateHome/evener and stateHome/evener/projects and refuses to enumerate when
@@ -1462,7 +1439,7 @@ func TestFind_SymlinkedEvenerAncestorOmitsSymlinkedBucketSession(t *testing.T) {
 // resolve through it while sibling reads and explicit proj: refs are
 // rejected — an inconsistency. The current-bucket path must validate the same
 // layout prefix as enumerateBuckets.
-func TestResolveTranscript_CurrentSessionSymlinkedEvenerAncestorNotRejected(t *testing.T) {
+func TestResolveTranscript_CurrentSessionSymlinkedEvenerAncestorRejected(t *testing.T) {
 	t.Parallel()
 	// Real state home with a bucket and transcript.
 	realHome := t.TempDir()
@@ -1507,7 +1484,7 @@ func TestResolveTranscript_CurrentSessionSymlinkedEvenerAncestorNotRejected(t *t
 	}
 }
 
-// TestTranscriptExists_SymlinkedSessionsDirReturnsTrue asserts that
+// TestTranscriptExists_SymlinkedSessionsDirReturnsFalse asserts that
 // transcriptExists returns false when the sessions/ directory is a symlink
 // pointing outside the state root. transcriptExists uses symlinkErrorDeep
 // (rooted at the bucket dir) to walk every path component with Lstat,
@@ -1515,7 +1492,7 @@ func TestResolveTranscript_CurrentSessionSymlinkedEvenerAncestorNotRejected(t *t
 // detected by the component walk and the file behind it is rejected —
 // transcriptExists independently validates the path, so a future caller
 // that bypasses collectCandidates' guard is still safe.
-func TestTranscriptExists_SymlinkedSessionsDirReturnsTrue(t *testing.T) {
+func TestTranscriptExists_SymlinkedSessionsDirReturnsFalse(t *testing.T) {
 	t.Parallel()
 	bucket := newBucket(t)
 	sid := "02wMz5TxvEMoJEDTDGOTil"
@@ -1681,14 +1658,14 @@ func TestLocateLocalJob_SymlinkedCurrentBucketDirRejected(t *testing.T) {
 	}
 }
 
-// TestTranscriptExists_SymlinkedCurrentBucketDirReturnsTrue asserts that
+// TestTranscriptExists_SymlinkedCurrentBucketDirReturnsFalse asserts that
 // transcriptExists returns false when the bucket dir itself is a symlink.
 // transcriptExists now Lstats the bucket dir before calling
 // symlinkErrorDeep(path, bucketDir), which is rooted at the bucket dir and
 // does not Lstat it. A symlinked bucket dir could point outside the state
 // root; the Lstat guard ensures transcriptExists and findBareIDBuckets
 // independently validate the bucket dir.
-func TestTranscriptExists_SymlinkedCurrentBucketDirReturnsTrue(t *testing.T) {
+func TestTranscriptExists_SymlinkedCurrentBucketDirReturnsFalse(t *testing.T) {
 	t.Parallel()
 	sh := newStateHome(t)
 	bucket := newBucketUnder(t, sh)
