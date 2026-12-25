@@ -608,6 +608,16 @@ export class BodyHydrator {
     return resident;
   }
 
+  /** Whether the hub said it holds no body for this version of the row. A
+   * failed or lost read says nothing and leaves this false. */
+  isMissing(item: Pick<ItemModel, "position" | "version">): boolean {
+    return item.position !== undefined && this.#holdsNoBody(positionKey(item.position), item.version);
+  }
+
+  #holdsNoBody(key: string, version: number | undefined): boolean {
+    return (this.#missing.get(key) ?? -1) >= (version ?? 0);
+  }
+
   layerItem(item: ItemModel, touch = true): ItemModel {
     const resident = this.#resident(item.transcriptKey, item.version, touch);
     if (!resident) return item;
@@ -765,7 +775,7 @@ export class BodyHydrator {
     let added = false;
     for (const request of admitted) {
       const key = positionKey(request.position);
-      if ((this.#missing.get(key) ?? -1) >= (request.version ?? 0)) continue;
+      if (this.#holdsNoBody(key, request.version)) continue;
       const openRow = priority !== "visible" && this.#rowOpen(request.transcriptKey);
       const existing = this.#pending.get(key);
       if (existing !== undefined) {
@@ -1039,6 +1049,7 @@ export class BodyHydrator {
     }
     const missing = new Set((response.missingPositions ?? []).map(positionKey));
     const resolved = new Set<string>();
+    let learnedMissing = false;
     for (const pending of batch) {
       const key = positionKey(pending.position);
       const body =
@@ -1053,6 +1064,7 @@ export class BodyHydrator {
       if (missing.has(key)) {
         resolved.add(key);
         this.#missing.set(key, pending.version ?? 0);
+        learnedMissing = true;
         this.#resolve(pending, undefined);
       }
     }
@@ -1061,6 +1073,7 @@ export class BodyHydrator {
       this.#requeue(pending);
     }
     if (fetched.length > 0) this.#persist(fetched);
+    if (learnedMissing) this.#notify();
   }
 
   #requeue(pending: PendingBodyRequest): void {

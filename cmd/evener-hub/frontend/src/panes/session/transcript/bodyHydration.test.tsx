@@ -1,4 +1,9 @@
-import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
+import {
+  type ItemModel,
+  makeTranscriptDisplayConfig,
+  type ThreadHistoryItemsFetchResponse,
+  type TurnModel,
+} from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, expect, test } from "vitest";
@@ -17,37 +22,42 @@ afterEach(() => {
 
 const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
 
-test.each([
+const ROWS = [
   { id: "tool", Row: ToolCallItem, fields: { type: "commandExecution", toolName: "mcp:query" } },
   { id: "thought", Row: ThinkBlock, fields: { type: "reasoning" } },
   { id: "scaffold", Row: SystemNoticeItem, fields: { type: "systemMessage", eventKind: "notes-context" } },
   { id: "memory", Row: SystemNoticeItem, fields: { type: "systemMessage", eventKind: "memory-context" } },
-] as const)("an unrelated body neither commits the mounted $id nor promotes it in the LRU", ({ id, Row, fields }) => {
-  const item: ItemModel = { id, turnId: "t", transcriptKey: id, version: 1, text: "", bodyOmitted: true, ...fields };
-  const turn: TurnModel = { id: "t", status: "completed", items: [item] };
-  const body = { ...item, bodyOmitted: false, text: "PAYLOAD_1" };
-  const other = { ...body, id: "other", transcriptKey: "other" };
-  const hydrator = new BodyHydrator({ incarnation: "inc", maxItems: 2 });
-  hydrator.remember([body, other]);
-  let commits = 0;
-  render(
-    <TranscriptRenderProvider config={config} surface="readOnly" disclosureScope="test">
-      <BodyHydrationProvider hydrator={hydrator}>
-        <Profiler id={id} onRender={() => commits++}>
-          <Row item={item} turn={turn} live={false} />
-        </Profiler>
-      </BodyHydrationProvider>
-    </TranscriptRenderProvider>,
-  );
-  const mounted = commits;
-  // The render promotes this row past `other`. Only an actual render should do so.
-  act(() => hydrator.remember([{ ...other, id: "next", transcriptKey: "next" }]));
-  expect(hydrator.residentCovers(id, 1)).toBe(true);
-  expect(commits).toBe(mounted);
-  act(() => hydrator.remember([other]));
-  expect(hydrator.residentCovers(id, 1)).toBe(false);
-  expect(commits).toBeGreaterThan(mounted);
-});
+] as const;
+
+test.each(ROWS)(
+  "an unrelated body neither commits the mounted $id nor promotes it in the LRU",
+  ({ id, Row, fields }) => {
+    const item: ItemModel = { id, turnId: "t", transcriptKey: id, version: 1, text: "", bodyOmitted: true, ...fields };
+    const turn: TurnModel = { id: "t", status: "completed", items: [item] };
+    const body = { ...item, bodyOmitted: false, text: "PAYLOAD_1" };
+    const other = { ...body, id: "other", transcriptKey: "other" };
+    const hydrator = new BodyHydrator({ incarnation: "inc", maxItems: 2 });
+    hydrator.remember([body, other]);
+    let commits = 0;
+    render(
+      <TranscriptRenderProvider config={config} surface="readOnly" disclosureScope="test">
+        <BodyHydrationProvider hydrator={hydrator}>
+          <Profiler id={id} onRender={() => commits++}>
+            <Row item={item} turn={turn} live={false} />
+          </Profiler>
+        </BodyHydrationProvider>
+      </TranscriptRenderProvider>,
+    );
+    const mounted = commits;
+    // The render promotes this row past `other`. Only an actual render should do so.
+    act(() => hydrator.remember([{ ...other, id: "next", transcriptKey: "next" }]));
+    expect(hydrator.residentCovers(id, 1)).toBe(true);
+    expect(commits).toBe(mounted);
+    act(() => hydrator.remember([other]));
+    expect(hydrator.residentCovers(id, 1)).toBe(false);
+    expect(commits).toBeGreaterThan(mounted);
+  },
+);
 
 test("an open tool follows its versioned body while preserving its live output and disclosure pin", () => {
   const hydrator = new BodyHydrator({ incarnation: "inc" });
@@ -100,3 +110,78 @@ test("an open tool follows its versioned body while preserving its live output a
   fireEvent.click(screen.getByTestId("tool-row-trigger"));
   expect(screen.getByTestId("tool-body-hydrating")).toBeTruthy();
 });
+
+// Every shape a disclosure takes: a thought has a full, a compact and a
+// redacted row.
+test.each([
+  ...ROWS.map((row) => ({ ...row, props: {} })),
+  { ...ROWS[1], id: "compact thought", props: { contentFree: true } },
+  { ...ROWS[1], id: "redacted thought", props: { redacted: true } },
+])(
+  "an open $id says its body is gone only once the hub does, until a body arrives",
+  async ({ id, Row, fields, props }) => {
+    const position = { entry: 1, item: 0 };
+    const item: ItemModel = {
+      id,
+      turnId: "t",
+      transcriptKey: id,
+      position,
+      version: 1,
+      text: "",
+      bodyOmitted: true,
+      ...fields,
+    };
+    const reads: { answer: (response: ThreadHistoryItemsFetchResponse) => void; fail: (error: Error) => void }[] = [];
+    let reconnected = () => {};
+    const hydrator = new BodyHydrator({
+      incarnation: "inc",
+      client: {
+        threadHistoryItemsFetch: () => new Promise((answer, fail) => reads.push({ answer, fail })),
+        onReady: (listener) => {
+          reconnected = listener as () => void;
+          return () => {};
+        },
+      },
+    });
+    const row = (shown: ItemModel) => (
+      <TranscriptRenderProvider config={config} surface="readOnly" disclosureScope="test">
+        <BodyHydrationProvider hydrator={hydrator}>
+          <Row item={shown} turn={{ id: "t", status: "completed", items: [shown] }} live={false} {...props} />
+        </BodyHydrationProvider>
+      </TranscriptRenderProvider>
+    );
+    const view = render(row(item));
+    const gone = () => view.container.querySelector('[data-testid="empty-state"][data-reason="unavailable"]');
+    const trigger = view.container.querySelector('[aria-expanded="false"], summary');
+    if (trigger === null) throw new Error("the row has no disclosure");
+    fireEvent.click(trigger);
+    expect(reads).toHaveLength(1);
+    expect(gone()).toBeNull();
+
+    await act(async () => reads[0]?.fail(new Error("closed")));
+    expect(gone()).toBeNull();
+    await act(async () => reconnected());
+    expect(reads).toHaveLength(2);
+
+    await act(async () => reads[1]?.answer({ items: [], missingPositions: [position] } as never));
+    expect(gone()).not.toBeNull();
+    expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
+    expect(screen.queryByTestId("think-block-hydrating")).toBeNull();
+
+    // Only the version the hub was asked for is gone.
+    const newer = { ...item, version: 2 };
+    view.rerender(row(newer));
+    expect(gone()).toBeNull();
+    expect(reads).toHaveLength(3);
+    await act(async () => reads[2]?.answer({ items: [], missingPositions: [position] } as never));
+    expect(gone()).not.toBeNull();
+
+    act(() =>
+      hydrator.remember([
+        { ...newer, bodyOmitted: false, text: "PAYLOAD", output: "PAYLOAD", reasoningSummaries: [["PAYLOAD"]] },
+      ]),
+    );
+    expect(gone()).toBeNull();
+    expect(view.container.textContent).toContain("PAYLOAD");
+  },
+);
