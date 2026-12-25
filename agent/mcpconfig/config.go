@@ -1901,6 +1901,10 @@ func readExplicitLayer(o discoverOptions) (explicitLayer, error) {
 		switch {
 		case err != nil && o.mode == LogoutDiscovery && !errors.Is(err, os.ErrNotExist):
 			return explicitLayer{}, fmt.Errorf("MCP config %s: %w", file.Path, err)
+		case errors.Is(err, errProjectNotApproved):
+			// A session saved without a record of who named its files can reach here
+			// with one the user chose, which no review lists.
+			layer.warnings = append(layer.warnings, fmt.Sprintf("MCP config %s: %v. If you chose this file yourself, name it in your own settings or with --mcp-config when you resume", file.Path, err))
 		case err != nil:
 			layer.warnings = append(layer.warnings, fmt.Sprintf("MCP config %s: %v", file.Path, err))
 		case read.Approved:
