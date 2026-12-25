@@ -38,7 +38,6 @@ type LiveEntry struct {
 	ActiveTurnStartedAt int64
 	ProbeState          appwire.ThreadProbeState
 	Crashed             bool // true only for a retained record whose daemon PID is confirmed gone
-	HostOffline         bool // true for the last-known row of a host that this hub does not reach
 	PendingAsk          bool // true while the daemon reports an unanswered ask_user question
 	AwaitingAnswer      bool // true while the daemon reports send_and_await_answer still awaiting the human's reply
 	PendingEscalation   bool // true while a native sandbox escalation or ACP permission awaits a decision

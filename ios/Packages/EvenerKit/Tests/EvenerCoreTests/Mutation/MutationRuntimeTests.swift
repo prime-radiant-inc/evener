@@ -1101,53 +1101,6 @@ struct MutationRuntimeTests {
         #expect(runtime.refused(for: testTarget.ref).isEmpty)
     }
 
-    /// Queues two messages while the hub is away, then records one before the
-    /// next connection has read the session, and returns their ids in order.
-    private func queueTwoAwayThenSendBeforeTheRead(_ runtime: MutationRuntime) async throws -> [String] {
-        connection.isConnected = false
-        var ids = try ["one", "two"].map { value in
-            try runtime.submit(
-                .queue, to: testTarget, input: text(value), barrier: runtime.stopBarrier(for: testTarget.ref)
-            ).clientMutationId
-        }
-        connection.isConnected = true
-        ids.append(try submitBeforeRead(runtime, "three").clientMutationId)
-        await runtime.connected(generation: connection.generation)
-        return ids
-    }
-
-    @Test func aMessageRecordedBeforeTheReadQueuesBehindTheOnesQueuedWhileTheHubWasAway() async throws {
-        let runtime = try makeRuntime()
-        connection.on(.evenerThreadHistoryRead) { _ in historyRead(capabilities: self.takesInput) }
-        answerStarts()
-        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
-        let ids = try await queueTwoAwayThenSendBeforeTheRead(runtime)
-        // The session reads idle, but the first of them opens a turn.
-        #expect(await settled { connection.calls(to: .turnQueue).count == 3 })
-        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == ids)
-        #expect(connection.calls(to: .turnStart).isEmpty)
-    }
-
-    @Test func aSendBehindMessagesQueuedWhileTheHubWasAwayStillResumesASessionThatNeedsIt() async throws {
-        let runtime = try makeRuntime()
-        var resumed = false
-        connection.on(.evenerThreadHistoryRead) { _ in
-            historyRead(
-                resumeRequired: !resumed, capabilities: resumed ? self.takesInput : ThreadCapabilities(queue: true))
-        }
-        connection.on(.threadResume) { _ in
-            resumed = true
-            return ThreadResumeResponse(thread: historyRead(capabilities: self.takesInput).thread)
-        }
-        answerStarts()
-        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
-        let ids = try await queueTwoAwayThenSendBeforeTheRead(runtime)
-        #expect(await settled { connection.calls(to: .turnQueue).count == 3 })
-        #expect(try connection.params(of: .threadResume) == [ThreadResumeParams(ref: testTarget.ref)])
-        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == ids)
-        #expect(connection.calls(to: .turnStart).isEmpty)
-    }
-
     @Test func aMessageRecordedBeforeTheReadResumesASessionThatNeedsIt() async throws {
         let runtime = try makeRuntime()
         var resumed = false

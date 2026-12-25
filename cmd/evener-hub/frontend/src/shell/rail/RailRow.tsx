@@ -461,7 +461,7 @@ function SessionMenuRow({ session, actions }: { session: RailSession; actions: R
       title={session.title}
       triggerLabel={`Actions for ${session.title}`}
       canRename={session.rename === true}
-      canShutdown={session.live && !session.offline && session.state !== "restartRequired"}
+      canShutdown={session.live && session.state !== "restartRequired"}
       stopped={SHUT_DOWN_STATUSES.has(session.state) || isConfirmedCrashedSession(session)}
       session={session}
       overviewOpen={activitySidebarOpen}
@@ -739,7 +739,6 @@ function SessionContextCard({
     approvalPending: session.approval_pending === true,
     awaitingAnswer: session.awaiting_answer === true,
     ...wakeFacts(session),
-    offline: session.offline,
   });
   // Only a working row asks the hub what the session is doing: every other
   // state word is already settled by the row's own fields.
@@ -1023,7 +1022,6 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
     approvalPending: session.approval_pending === true,
     awaitingAnswer: session.awaiting_answer === true,
     ...wakeFacts(session),
-    offline: session.offline,
   };
   const signalState = cadenceStateFor(effectiveState, attentionFacts);
   const hasSignal = SIGNAL_STATES.has(signalState);

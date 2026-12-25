@@ -57,10 +57,8 @@ export interface SendQueueAvailabilityInput {
   statusType: string;
   capabilities: ThreadCapabilities;
   // Whether THIS client has a turn/start of its own still in flight or
-  // accepted-but-not-yet-reflected, or any input still in the outbox it sends
-  // from, which goes out first and opens the turn itself (ownPendingSend). What
-  // this client did, not a guess about what the daemon has got to yet - see
-  // tier 6 in the function below.
+  // accepted-but-not-yet-reflected. What this client did, not a guess about
+  // what the daemon has got to yet - see tier 6 in the function below.
   //
   // Contract the caller owns, because nothing here can check it: this must come
   // from the caller's own durable outbox/optimistic records. The daemon's

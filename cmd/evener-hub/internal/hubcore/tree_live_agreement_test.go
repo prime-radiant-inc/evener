@@ -378,33 +378,8 @@ func TestRollupKeepsAwaitingAnswerAcrossRunningDescendants(t *testing.T) {
 			{ID: "01AWAITING-job", State: "idle", RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_1", JobType: "shell", Status: "running"}}},
 		},
 	}}
-	rollup, live, attn := rollupSessions(sessions, nil, nil)
+	rollup, live, attn := rollupSessions(sessions, nil)
 	if rollup != "awaiting" || live != 0 || attn != 1 {
 		t.Fatalf("rollup = %q live=%d attn=%d, want awaiting/0/1", rollup, live, attn)
-	}
-}
-
-// Nobody knows what the sessions of a host out of reach do or need now, so its
-// project claims neither, while the row itself stays in Live.
-func TestBuildTree_AHostOutOfReachRaisesNoProjectRollup(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{
-		ID: "far:01ASKS", CreatedAt: now, UpdatedAt: now,
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"},
-	}}
-	for _, offline := range []bool{false, true} {
-		live := []LiveEntry{{SessionID: "far:01ASKS", SourceID: "far", Status: appwire.ThreadStatusAwaiting, PendingAsk: true, HostOffline: offline}}
-		tree := buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now)
-		if _, inLive, _, _ := liveAndProjectRowsFor(tree, "far:01ASKS"); !inLive || len(tree.Projects) != 1 {
-			t.Fatalf("host offline %v: in Live %v, projects %+v", offline, inLive, tree.Projects)
-		}
-		wantAttention := 1
-		if offline {
-			wantAttention = 0
-		}
-		project := tree.Projects[0]
-		if project.RollupAttn != wantAttention || len(tree.NeedsYou) != wantAttention || project.Expanded == offline || (project.RollupState == "awaiting") == offline {
-			t.Fatalf("host offline %v: rollup %q attn %d expanded %v, needs you %d", offline, project.RollupState, project.RollupAttn, project.Expanded, len(tree.NeedsYou))
-		}
 	}
 }

@@ -616,20 +616,18 @@ const BROWSER_RECOVERY_MATRIX: readonly BrowserRecoveryRow[] = [
     pending: false,
     expected: "none",
   },
-  // send-resumes: send whatever the caps say; behind a waiting message, queue
-  // where the table can. A live snapshot's false queue bit is the harness's, and
-  // Send stays the way to resume there.
+  // send-resumes: send, whatever the table, caps or pending send say.
   {
     recovery: "send-resumes",
     statuses: ANY_NON_RESTART_STATUSES,
     send: true,
     queue: true,
     pending: true,
-    expected: "queue",
+    expected: "send",
   },
   {
     recovery: "send-resumes",
-    statuses: LIVE_OR_ACTIVE_STATUSES,
+    statuses: ANY_NON_RESTART_STATUSES,
     send: true,
     queue: false,
     pending: true,
@@ -637,35 +635,19 @@ const BROWSER_RECOVERY_MATRIX: readonly BrowserRecoveryRow[] = [
   },
   {
     recovery: "send-resumes",
-    statuses: NON_LIVE_SNAPSHOT_STATUSES,
-    send: true,
-    queue: false,
-    pending: true,
-    expected: "queue",
-  },
-  {
-    recovery: "send-resumes",
     statuses: ANY_NON_RESTART_STATUSES,
     send: false,
     queue: true,
-    pending: true,
-    expected: "queue",
-  },
-  {
-    recovery: "send-resumes",
-    statuses: LIVE_OR_ACTIVE_STATUSES,
-    send: false,
-    queue: false,
     pending: true,
     expected: "send",
   },
   {
     recovery: "send-resumes",
-    statuses: NON_LIVE_SNAPSHOT_STATUSES,
+    statuses: ANY_NON_RESTART_STATUSES,
     send: false,
     queue: false,
     pending: true,
-    expected: "queue",
+    expected: "send",
   },
   {
     recovery: "send-resumes",

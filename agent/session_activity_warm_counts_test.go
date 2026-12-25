@@ -601,69 +601,6 @@ func TestSessionActivityWarmSummaryRejectsUnrepresentableEnvelope(t *testing.T) 
 	}
 }
 
-// A saved session's journal grows in the process that runs the session, so no
-// invalidation reaches the reader that indexed it before.
-func TestSessionActivityWarmCountsOfSavedSessionFollowItsJournal(t *testing.T) {
-	t.Parallel()
-	for _, existing := range []int{0, 1} {
-		t.Run(fmt.Sprintf("%d jobs before", existing), func(t *testing.T) {
-			t.Parallel()
-			stateDir, sessionID := t.TempDir(), "savedcountsroot"
-			savePastActivityMeta(t, stateDir, sessionID, "Saved counts")
-			at := time.Unix(100, 0).UTC()
-			run := func(n int) {
-				t.Helper()
-				dir := jobsDir(stateDir, sessionID)
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				store, err := jobstore.Open(filepath.Join(dir, "jobs.jsonl"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				jobID, watchID := fmt.Sprintf("job_%d", n), fmt.Sprintf("watch_%d", n)
-				for _, event := range []jobstore.Event{
-					{Kind: jobstore.EventJobStarted, JobID: jobID, Type: jobstore.JobShell, Background: true, OwnerSessionID: sessionID, TS: at, StartedAt: &at},
-					{Kind: jobstore.EventJobFinished, JobID: jobID, Status: jobstore.StatusCompleted, TerminalGen: "done", TS: at},
-					{Kind: jobstore.EventWatchRegistered, WatchID: watchID, TS: at, Watch: &jobstore.WatchEvent{
-						Generation: "g", OwnerSessionID: sessionID, VisibleSessionID: sessionID, Target: "timer", ConfigHash: "hash",
-						Config: &jobstore.WatchConfigSnapshot{Target: "timer", ReceiverSessionID: sessionID},
-					}},
-					{Kind: jobstore.EventWatchCleared, WatchID: watchID, TS: at, Watch: &jobstore.WatchEvent{Generation: "g", EndReason: "cleared"}},
-				} {
-					if err := store.Append(event); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := store.Close(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for n := range existing {
-				run(n)
-			}
-			ref := encodeRef("", sessionID)
-			if page, err := LoadSessionActivityJobs(t.Context(), stateDir, sessionID, appwire.SessionActivityListParams{Ref: ref}); err != nil || !page.Page.Complete {
-				t.Fatalf("establish the saved source: complete=%v error=%v", page.Page.Complete, err)
-			}
-			counts := func(want int) {
-				t.Helper()
-				summary, err := LoadSessionActivitySummary(t.Context(), stateDir, sessionID, appwire.SessionActivityReadParams{Ref: ref})
-				if err != nil {
-					t.Fatal(err)
-				}
-				expected := appwire.SessionActivityCounts{Known: true, Total: want, Completed: want}
-				if summary.Jobs != expected || summary.Watches != expected || summaryRefreshPending(t, summary) {
-					t.Fatalf("jobs=%+v watches=%+v pending=%v, want %+v", summary.Jobs, summary.Watches, summaryRefreshPending(t, summary), expected)
-				}
-			}
-			counts(existing)
-			run(existing)
-			counts(existing + 1)
-		})
-	}
-}
-
 // A descendant admitted after its parent's source was established has recorded
 // every job since then, so an open client's summary alone counts them, at any
 // depth and however many summaries the new branch went without.

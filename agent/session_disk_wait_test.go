@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -270,4 +272,125 @@ func TestAClaimOfNothingDoesNotWaitForTheDisk(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A retry held up by a slow disk runs alone. What the disk refuses meanwhile is
+// tried again after it, although that retry itself leaves nothing owed.
+func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
+	clk := agenttest.NewFakeClock()
+	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	served := serveFailClosedSession(s)
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatal(err)
+	}
+	var storeFull, slow atomic.Bool
+	s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}
+	syncing, synced := make(chan struct{}), make(chan struct{})
+	endSync := sync.OnceFunc(func() { close(synced) })
+	defer endSync()
+	useTranscriptDisk(t, s, guardedFs{Fs: afero.NewOsFs(), sync: func() error {
+		if slow.CompareAndSwap(true, false) {
+			close(syncing)
+			<-synced
+		}
+		return nil
+	}})
+	calls := 0
+	for range 2 {
+		adapter.script(func(context.Context) (llm.Response, error) {
+			calls++
+			return agenttest.CommunicateResponse(true, "answered"), nil
+		})
+	}
+	acceptStart(t, s, "message")
+	claimed, ok, err := s.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("setup: claim = %v, %v", ok, err)
+	}
+
+	slow.Store(true)
+	_ = s.failClosed(syscall.EIO)
+	clk.Advance(jobNotificationRetryInitialDelay)
+	<-syncing
+	armed := clk.PendingCallbacks()
+	storeFull.Store(true)
+	if err := s.returnUnrunStartClaim(claimed); !errors.Is(err, errClientMutationUnsaved) {
+		t.Fatalf("setup: the full disk took the returned claim: %v", err)
+	}
+	storeFull.Store(false)
+	if beside := clk.PendingCallbacks() - armed; beside != 0 {
+		t.Fatalf("%d more retries armed while one runs, want none", beside)
+	}
+	clk.Advance(jobNotificationRetryMaxDelay)
+	endSync()
+	clk.Drain()
+	if refusal := s.failedClosedRefusal(); refusal != nil {
+		t.Errorf("the disk took everything, but the session stays stopped: %v", refusal)
+	}
+
+	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Drain()
+	if state := messagesOnDisk(t, s).PendingExecutions["message"].ExecutionState; state != "accepted" {
+		t.Errorf("the message is %q on disk, want the claim returned by the next retry", state)
+	}
+	serveAcceptedInput(s, 100)
+	if calls != 1 {
+		t.Errorf("%d model calls, want the message's one", calls)
+	}
+	served.settle(s)
+	if ran := messageTurns(t, s, "message"); !slices.Equal(ran, []string{"message"}) {
+		t.Errorf("messages that ran = %v, want the one once", ran)
+	}
+	requireNothingOwed(t, s)
+}
+
+// The serve loop claims a waiting message on the wake of a retry that has not
+// returned yet. Refused again, the message waits for the next retry; taken, it
+// runs.
+func TestAMessageIsTriedOnceOnTheWakeOfARetry(t *testing.T) {
+	clk := agenttest.NewFakeClock()
+	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	served := serveFailClosedSession(s)
+	var bad atomic.Bool
+	useTranscriptDisk(t, s, guardedFs{Fs: afero.NewOsFs(), sync: func() error {
+		if bad.Load() {
+			return syscall.EIO
+		}
+		return nil
+	}})
+	calls := 0
+	for range 2 {
+		adapter.script(func(context.Context) (llm.Response, error) {
+			calls++
+			return agenttest.CommunicateResponse(true, "answered"), nil
+		})
+	}
+	const limit = 100
+	serves, tries := false, 0
+	s.SetClientMutationStartWakeFunc(func() {
+		if serves {
+			serves = false
+			tries = serveAcceptedInput(s, limit)
+		}
+	})
+	acceptStart(t, s, "message")
+	bad.Store(true)
+	serveAcceptedInput(s, limit)
+	for _, refuses := range []bool{true, true, false} {
+		bad.Store(refuses)
+		serves, tries = true, 0
+		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Drain()
+		if tries != 1 {
+			t.Fatalf("%d tries on the wake of a retry (disk refuses: %v), want one", tries, refuses)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("%d model calls, want the message's one", calls)
+	}
+	served.settle(s)
+	if ran := messageTurns(t, s, "message"); !slices.Equal(ran, []string{"message"}) {
+		t.Errorf("messages that ran = %v, want the one once", ran)
+	}
+	requireNothingOwed(t, s)
 }

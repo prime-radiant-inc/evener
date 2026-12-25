@@ -100,10 +100,6 @@ func waitingRest(state, level string, wakeArmed bool) bool {
 // skipping it here left the badge and the tier claiming a session the rail
 // no longer listed.
 func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string]bool, decisions map[ArchiveKey]bool) bool {
-	// Nobody can answer a session on a host out of reach.
-	if entry.HostOffline {
-		return false
-	}
 	sessionID := entry.SessionID
 	if roots.IsSubagent(sessionID) || runningSubagents[sessionID] || roots.IsNested(sessionID) {
 		return false

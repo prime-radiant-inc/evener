@@ -513,18 +513,25 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil && entry.WorkingDir != "" {
 			addNavigationProjectCandidate(carriedProjectCandidates, entry.WorkingDir, entry.Project)
 		}
-		// A removed host's retained rows are not live. The tombstone check must
-		// never route through sourceOnline, whose fail-open on an unknown source
-		// ID would promote them back. The row keeps its metadata for display;
-		// only liveness and capabilities are withheld.
-		if tombstoned(thread.Source) {
+		// An offline source keeps its last-known rows visible in metas, but
+		// they are not live. apiTreeSources below carries each source's Online
+		// flag for the fleet-view UI to derive the offline affordance; that
+		// consumer ships with Component 06b (fleet-view UI), so within this
+		// change an offline source's rows render as ordinary non-live rows
+		// rather than being projected live. An empty Source is treated as online
+		// (server-owned local rows), so only source-identified remote rows can
+		// be excluded.
+		//
+		// A tombstone-sourced row is forced non-live BEFORE the predicate: the
+		// tombstone check must never route through sourceOnline, whose
+		// fail-open on an unknown source ID would promote a removed host's
+		// active rows straight back to live (spec 08 §15 names exactly that
+		// defect). The row keeps its metadata for display; only liveness and
+		// capabilities are withheld.
+		if tombstoned(thread.Source) || !s.sourceOnline(thread.Source) {
 			continue
 		}
-		// A host out of reach says nothing about its sessions: they keep the
-		// state that it last reported, and the source's Online flag marks them.
-		// An empty Source is a server-owned local row and always online.
-		entry.HostOffline = !s.sourceOnline(thread.Source)
-		if thread.Evener.Capabilities.Rename && !entry.HostOffline {
+		if thread.Evener.Capabilities.Rename {
 			remoteRenameable = append(remoteRenameable, meta.ID)
 		}
 		if appThreadTreeLive(thread) {
@@ -1122,7 +1129,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		IsSubagent:      thread.Evener.Kind == "subagent",
 		ForkLabel:       thread.Evener.ForkLabel,
 		// The row's last message reaches the tree through the meta too, so an
-		// removed host's retained row, which is not live, keeps it.
+		// offline host's last-known row, which is not live, keeps it (S1d).
 		LastMessage: thread.Evener.LastMessage,
 		// The role comes from the same remote thread projection, so an ended or
 		// offline host's last-known row keeps the badge its live row showed.

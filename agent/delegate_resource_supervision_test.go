@@ -2257,7 +2257,7 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 	root.delegateController.mu.Lock()
 	descriptor := cloneDelegateStartDescriptor(root.delegateController.durable[fixture.delegateID].Descriptor)
 	root.delegateController.mu.Unlock()
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || report.Dirty {
 		t.Fatalf("initial fatal-evidence worktree report = %#v, want clean", report)
 	}
 	cleanupMarker := filepath.Join(lane, "fatal-shell-cleanup.txt")
@@ -2289,7 +2289,7 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 	}
 	<-finalStatePublished
 	<-executor.waitReturned
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || !report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || !report.Dirty {
 		t.Fatalf("post-cleanup worktree report = %#v, want dirty", report)
 	}
 	events, err := root.delegateController.store.Load()
@@ -2610,7 +2610,7 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	root.delegateController.mu.Lock()
 	descriptor := cloneDelegateStartDescriptor(root.delegateController.durable[fixture.delegateID].Descriptor)
 	root.delegateController.mu.Unlock()
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || report.Dirty {
 		t.Fatalf("initial ordinary-evidence worktree report = %#v, want clean", report)
 	}
 	cleanupMarker := filepath.Join(lane, "ordinary-shell-cleanup.txt")
@@ -2648,7 +2648,7 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	}
 	<-finalStatePublished
 	<-executor.waitReturned
-	if report := root.descriptorWorktreeReport(descriptor); report == nil || !report.Dirty {
+	if report := root.descriptorWorktreeReport(descriptor, false); report == nil || !report.Dirty {
 		t.Fatalf("post-cleanup ordinary worktree report = %#v, want dirty", report)
 	}
 	events, err := root.delegateController.store.Load()

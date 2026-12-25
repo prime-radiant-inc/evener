@@ -389,7 +389,6 @@ describe("eligibleLiveRefs", () => {
         liveRow("local:idle"),
         liveRow("local:delegate", { kind: "subagent" }),
         liveRow("local:ended", { live: false }),
-        liveRow("remote-c:unreachable", { host_id: "remote-c", offline: true }),
       ]),
     ]).toEqual(["local:idle", "remote-a:nested", "remote-b:same-id"]);
   });
