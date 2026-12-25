@@ -346,6 +346,17 @@ func TestLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *testing.T) 
 	}
 }
 
+func TestLocalDaemonSourceWithoutEntriesFeedListsNothingAndRejectsRefs(t *testing.T) {
+	s := NewLocalDaemonSource("local", nil, nil)
+	resp, err := s.ListThreads(context.Background(), appwire.ThreadListParams{})
+	if err != nil || len(resp.Data) != 0 {
+		t.Fatalf("ListThreads = %+v, %v, want no threads", resp, err)
+	}
+	if _, err := s.ReadThread(context.Background(), appwire.ThreadReadParams{Ref: "local:missing"}); err == nil {
+		t.Fatal("a source with no entries accepted a ref")
+	}
+}
+
 func TestLocalDaemonFilteringAndRegistryInvalidRef(t *testing.T) {
 	s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
