@@ -385,6 +385,9 @@ func (r *Runner) checkInsistence() {
 			return
 		}
 		at, _ := time.Parse("2006/01/02 15:04:05", m[1])
+		if slices.ContainsFunc(all[m[2]].busy, func(b [2]time.Time) bool { return b[0].Truncate(time.Second).Equal(at) }) {
+			return // it began by itself at that moment
+		}
 		boss := all[all[m[2]].parent]
 		for _, b := range boss.busy {
 			if !at.Before(b[0].Truncate(time.Second)) && (b[1].IsZero() || !at.After(b[1])) {
