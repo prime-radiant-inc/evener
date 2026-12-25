@@ -575,6 +575,33 @@ describe("messages that didn't make it (spec 14)", () => {
 			});
 	});
 
+	it("shows the steers a running turn takes above messages queued before them, in the session's order", () => {
+		const accepted = (id: string, method: string, turnId?: string) => ({
+			clientMutationId: id,
+			method,
+			input: [{ type: "text", text: id }],
+			executionState: "accepted",
+			projectionState: "pending",
+			...(turnId ? { turnId } : { queueEntryIds: ["queue_1"] }),
+		});
+		const at = session("active", ["queued first"]);
+		const model = {
+			...at,
+			queue: { ...at.queue, clientMutationIds: ["foreign"] },
+			pendingMutations: [
+				accepted("z", "turn/steer", "turn_m7"),
+				accepted("a", "turn/steer", "turn_m9"),
+				accepted("foreign", "turn/queue"),
+			],
+		} as unknown as ThreadModel;
+		const entries = reconcilePendingEntries("ref-1", [], model, new Map([["a", 1]]), () => true);
+		expect(ghosts(model, entries, null, [], true).map((ghost) => ghost.key)).toEqual([
+			"pending:z",
+			"pending:a",
+			"queue:queue_1",
+		]);
+	});
+
 	it("orders steers, the queue, sends, then everything that needs a look", () => {
 		const list = ghosts(
 			session("active", ["queued"]),
