@@ -834,7 +834,13 @@ type cut struct {
 // turn is synced at once.
 func (r *Runner) cutInTurn(c *Call) bool {
 	return c != nil && slices.ContainsFunc(r.cuts, func(e cut) bool {
-		if e.at < c.At || c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds() || !slices.ContainsFunc(r.chats(), func(chat *Chat) bool { return chat.ID == c.Session && chat.Host == e.host }) {
+		if !slices.ContainsFunc(r.chats(), func(chat *Chat) bool { return chat.ID == c.Session && chat.Host == e.host }) {
+			return false
+		}
+		if e.at < c.At {
+			return e.at >= c.At-underWay // the answer found nobody
+		}
+		if c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds() {
 			return false
 		}
 		return c.Did != "say" || slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
@@ -842,6 +848,10 @@ func (r *Runner) cutInTurn(c *Call) bool {
 		})
 	})
 }
+
+// underWay is how long a request outlives the daemon that sent it, in
+// microseconds. The next daemon needs longer than that to start.
+const underWay = 1e4
 
 // tenth of a second is what a daemon may need to write an answer down.
 const tenth = 100 * time.Millisecond
@@ -896,9 +906,7 @@ func (r *Runner) disturbed(c *Call) bool {
 		}
 	}
 	for _, d := range r.Ends {
-		// A request on its way outlives the daemon that sent it, by less than
-		// the next daemon needs to start.
-		from, until := c.At-1e4, d.At
+		from, until := c.At-underWay, d.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {
