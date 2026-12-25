@@ -83,6 +83,11 @@ type testConfig struct {
 	// Tests use it to move the active turn across that window. Nil in
 	// production.
 	interruptSampled func()
+
+	// compactionRequestWaiting observes a compaction request once it waits for
+	// the session's running compaction. Whether a request joined that one or
+	// came too late cannot be told from outside. Nil in production.
+	compactionRequestWaiting func()
 	// failTurnBeforeRecording, when set, is called before a turn records its user
 	// entry; a non-nil error fails the turn. It is the one seam that reaches the
 	// pre-incorporation, non-transcript failure the start path's give-back keys on:

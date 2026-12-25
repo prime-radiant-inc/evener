@@ -345,6 +345,7 @@ func (s *Server) recordAppNotifications(rootThreadID string, pending []pendingAp
 		params := item.params
 		notificationTarget := item.threadID
 		if item.threadID == rootThreadID {
+			params = s.stampCompactionOnStatusChange(item.method, params)
 			params = s.stampFailureCountOnStatusChange(item.method, params)
 			params = s.stampCapabilitiesOnStatusChange(item.method, params)
 			params = s.stampAskPendingOnStatusChange(item.method, params)

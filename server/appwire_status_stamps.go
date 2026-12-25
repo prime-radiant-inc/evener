@@ -30,6 +30,20 @@ func stampAppNotificationTarget(params any, threadID, ref string) any {
 	}
 }
 
+// stampCompactionOnStatusChange keeps the root active while its session compacts
+// at a client's request, whatever a turn that ends meanwhile says about its own
+// rest. It runs before the stamps that derive from the announced status.
+func (s *Server) stampCompactionOnStatusChange(method string, params any) any {
+	status, ok := params.(appwire.ThreadStatusChangedParams)
+	if method != appwire.NotifyThreadStatusChanged || !ok {
+		return params
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	status.Status.Type = s.compactingStatusLocked(status.Status.Type)
+	return status
+}
+
 // stampFailureCountOnStatusChange rides the session's running failure count
 // along on every thread/status/changed (kata 12rq).
 //

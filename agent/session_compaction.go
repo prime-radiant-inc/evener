@@ -40,9 +40,14 @@ func (s *Session) Compact(ctx context.Context) error {
 		return admissionErr
 	}
 	defer release()
-	// Attribute the summarizer's LLM side calls to this session in the
-	// per-session API log (the per-attempt context only covers turn model calls).
-	ctx = llm.WithAPILogContext(ctx, s.id)
+	if err := s.compactionRefusal(); err != nil {
+		return err
+	}
+	return s.compact(ctx)
+}
+
+// compactionRefusal is why the session cannot compact on request now, or nil.
+func (s *Session) compactionRefusal() error {
 	// Refused while a question is pending (spec §5.3): summarizing away the
 	// transcript tail the pending question lives in would compact out from
 	// under the user's reply. Returning before any history read/mutation
@@ -53,11 +58,17 @@ func (s *Session) Compact(ctx context.Context) error {
 	if s.askPendingCount() > 0 {
 		return errors.New("a question is pending; reply or clear first")
 	}
-
 	if s.contextMgr == nil {
 		return errors.New("context manager not initialized")
 	}
+	return nil
+}
 
+// compact is Compact past its admission. The caller holds a retirement lease.
+func (s *Session) compact(ctx context.Context) error {
+	// Attribute the summarizer's LLM side calls to this session in the
+	// per-session API log (the per-attempt context only covers turn model calls).
+	ctx = llm.WithAPILogContext(ctx, s.id)
 	// /compact is server-exposed while a thread is active, and the
 	// askPendingCount() guard above does not check for an active round loop —
 	// so this can race another ForceCompact/ManageContext publisher
@@ -785,6 +796,12 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 			s.contextMgr.ForceCompactAutomatic(compactionCtx, &histCopy, instructions, emitFn)
 		} else {
 			s.contextMgr.ForceCompact(compactionCtx, &histCopy, instructions, emitFn)
+		}
+		if err := ctx.Err(); err != nil && trigger == triggerManual {
+			// The summarizer's failure leaves the deterministic checkpoint to
+			// publish. A compaction that was ended publishes nothing: the
+			// history stays as it was.
+			return false, err
 		}
 		postLen := len(histCopy)
 		injected, _ := foldInjected()

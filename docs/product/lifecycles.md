@@ -92,6 +92,9 @@ you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
 `idle` and `systemError` are resting; `systemError` is a failed rest, which is
 why resting is a declared fact rather than a class comparison.
 
+A thread is `active` with no running turn while its session compacts at a
+client's request. See [requested compaction](#requested-compaction).
+
 ### Turn
 
 States: `inProgress`, `completed`, `failed`, `interrupted`. The three latter
@@ -238,6 +241,29 @@ and attempt evidence remain available to settle a late receipt or refusal.
 The [record types](../../appwire-client/typescript/state/mutation/records.ts)
 separate local outbox state, accepted copies and recovery kind from the daemon's
 mutation admission and transcript projection.
+
+### Requested compaction
+
+A compaction a client asks for (`thread/compact/start`) is work of the session,
+not of the request. Once the daemon has begun it, it goes on when the client,
+the hub or the line between them goes away, and it keeps the daemon from
+retiring. It ends when it is done, when it fails, or with Stop, Clear or the
+close of the session; one that is stopped leaves the history as it was.
+
+A session has at most one. Every later request joins the one that runs, and all
+of them are answered when it ends, with its outcome. A request whose client
+leaves is dropped alone. A failure that no request is left to hear is published
+as a session warning.
+
+While it runs, the thread is `active` for every client, which offers Stop.
+Messages and Clear are taken all the same: a message starts its turn at once,
+and the entries it adds stay behind the summary. Automatic compaction in such a
+turn keeps its own rules: of two that finish, the later one folds again on what
+the first left. A pending question refuses a new request (see
+[session questions](session-questions.md#compaction-and-recovery)).
+
+The [session](../../agent/session_compaction_request.go) owns the work, and the
+[server](../../server/server.go) publishes the status.
 
 ### MCP OAuth
 
