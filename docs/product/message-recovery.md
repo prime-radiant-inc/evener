@@ -559,7 +559,11 @@ messages behind it, until the session starts.
   on touch and hold.
 - Every client that has the session open hears that a daemon serves it again, and
   reads it anew. It does not matter who started the daemon, or whether the
-  client that did lost its connection before the daemon was ready.
+  client that did lost its connection before the daemon was ready. After a
+  forced stop that read also gives a client its controls back that stayed
+  connected all along. What it sent before the stop is still refused: the hub
+  first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
+  and only what comes after the answer counts as sent since.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
