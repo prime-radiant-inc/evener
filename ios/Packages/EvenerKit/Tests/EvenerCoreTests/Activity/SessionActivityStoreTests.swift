@@ -619,7 +619,7 @@ struct SessionActivityStoreTests {
         epoch = "retained"
         known = false
         hub.emit(.resync(ThreadResyncParams(threadId: "session", ref: activityRef)))
-        await eventually { hub.count(.evenerThreadJobsList) == 2 && !store.jobs.loading }
+        await eventually { hub.count(.evenerThreadJobsList) == 2 && !store.jobs.read.loading }
         await clock.waitForSleeper()
         clock.advance(by: .milliseconds(100))
         await eventually { store.summary?.context.epoch == "retained" && store.summary?.jobs.known == true }
