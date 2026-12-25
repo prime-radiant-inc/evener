@@ -206,6 +206,7 @@ func stopDelegate(ctx context.Context, s *Session, delegateID string, maxWaitMS 
 	// descendant watches live too.
 	executeDelegateCancelPlan(cancelPlan)
 	s.stopSubtreeDrives(delegateID)
+	s.endSubtreeOwnTimers(delegateID)
 	if err := s.executeDelegateMutationPlans(plans); err != nil {
 		return "", err
 	}

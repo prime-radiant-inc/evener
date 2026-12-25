@@ -632,6 +632,10 @@ Summary `issues` identify unavailable physical sources encountered in the curren
 Watch state is `armed`, `ended` or `unknown`. A retained registration alone does
 not prove that its runtime still has an armed watch. Recorded delivery counts
 and end reasons remain useful, and retained watch history has a bounded lifetime.
+A settled delegate that holds an armed timer of its own keeps its runtime: the
+timer stays `armed` and fires on time, and the delegate still counts as settled,
+not running. Its runtime is released once the timer has ended.
+
 Releasing a settled delegate's runtime while its session continues leaves the
 watches it held `unknown` and the watch counts of their receivers unknown.
 Restoring the runtime ends those watches; it does not arm them again. Disposing
