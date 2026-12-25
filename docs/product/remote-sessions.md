@@ -98,7 +98,13 @@ host applied it.
 
 A page the controller has already read in full is served from its retained
 window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back.
+a page outside the retained window needs the connection back. The window holds
+each item and turn as last observed: a newer copy replaces an older one, and a
+copy read earlier never replaces a newer one. When the requested part of the
+window holds work that was still running when it was last read, the controller
+asks the host for that part again and serves the answer. If the host is
+detached or cannot answer, the retained copy is served, and running work in it
+is asked about again on the next read.
 
 ## Related
 

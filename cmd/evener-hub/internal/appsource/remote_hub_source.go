@@ -990,9 +990,10 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 	unlock := s.itemPagingLocks.lock(key)
 	defer unlock()
 	state, hasState := s.itemPaging.peek(key)
-	// A complete page's continuation is answered from the retained window alone,
-	// so it never resolves a client: a host that disconnected after the page was
-	// read keeps its retained page continuable (#8069).
+	// A complete page's continuation is answered from the retained window, so a
+	// host that disconnected after the page was read keeps its retained page
+	// continuable (#8069). Settled work never resolves a client; work retained
+	// while it ran is asked about first, when the host can answer.
 	if params.Cursor != "" && hasState && state.complete {
 		if err := ctx.Err(); err != nil {
 			return ItemCandidateResult{}, err
@@ -1003,7 +1004,11 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		if err != nil {
 			return ItemCandidateResult{}, err
 		}
-		return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, itemLimit)
+		retained, err := continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, itemLimit)
+		if err != nil || !remoteCandidatesUnsettled(retained.Candidates.Candidates) {
+			return retained, err
+		}
+		return s.refreshCompleteRemoteItemPage(ctx, key, ref, params, state, itemLimit, retained)
 	}
 	// Everything below forwards to the remote hub, so the client is resolved here,
 	// immediately before the request that needs it.
@@ -1550,6 +1555,86 @@ func continueCompleteRemoteItemPage(cursor string, state remoteItemPagingState, 
 	return ItemCandidateResult{Candidates: window, Identity: state.identity, Exhausted: !hasOlder, History: state.history}, nil
 }
 
+// remoteCandidatesUnsettled reports whether any candidate, or the turn it
+// belongs to, was still running when it was last observed.
+func remoteCandidatesUnsettled(candidates []appitempaging.TranscriptItemCandidate) bool {
+	return slices.ContainsFunc(candidates, func(candidate appitempaging.TranscriptItemCandidate) bool {
+		return appwire.IsActiveItemStatus(candidate.Item.Status) || appwire.IsActiveTurnStatus(candidate.Turn.Status)
+	})
+}
+
+// refreshCompleteRemoteItemPage continues a complete window whose selected
+// items were retained while they ran. No later page is bound to observe them
+// again, so the remote hub is asked for the page before the same boundary, and
+// the answer is folded into the window before the window serves it. The window
+// stays complete. A host that is away, or that cannot answer, leaves retained
+// to serve; only an answer that contradicts the window is refused as stale.
+func (s *RemoteHubSource) refreshCompleteRemoteItemPage(
+	ctx context.Context,
+	key string,
+	ref appwire.Ref,
+	params appwire.ThreadTurnsListParams,
+	state remoteItemPagingState,
+	itemLimit int,
+	retained ItemCandidateResult,
+) (ItemCandidateResult, error) {
+	before, err := appitempaging.DecodeCursor(params.Cursor, state.identity)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return retained, ctx.Err()
+	}
+	remote := params
+	remote.Ref = ref.String()
+	remote.Cursor = ""
+	remote.Before = &before
+	remote.ItemLimit = clampLegacyItemLimit(client.Features(), itemLimit)
+	page, native, history, err := s.remoteItemPage(ctx, client, remote)
+	if err != nil {
+		return retained, ctx.Err()
+	}
+	page = appitempaging.CandidatesBefore(page, before, len(page))
+	if len(page) == 0 || validateRemotePageCursor(native, page) != nil {
+		return retained, nil //nolint:nilerr // an unusable answer leaves the retained copy to serve
+	}
+	// The page is every item from its oldest to the boundary, and down to the
+	// start of the thread when it names nothing older. A retained item it leaves
+	// out was live state that history never recorded at that position.
+	observed := make(map[appwire.ThreadItemPosition]bool, len(page))
+	for _, candidate := range page {
+		observed[candidate.Position] = true
+	}
+	current := make([]appitempaging.TranscriptItemCandidate, 0, len(state.candidates))
+	for _, candidate := range state.candidates {
+		covered := appitempaging.ComparePosition(candidate.Position, before) < 0 &&
+			(native == "" || appitempaging.ComparePosition(candidate.Position, page[0].Position) >= 0)
+		if !covered || observed[candidate.Position] {
+			current = append(current, candidate)
+		}
+	}
+	merged, compatible := remoteMergeCandidates(current, page)
+	if !compatible {
+		return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
+	}
+	state.candidates = merged
+	state.spans = remoteItemSpansAfterObserving(merged, state.spans, page, &before)
+	state.history = history
+	// Serve no further than the page reached: an older item it did not confirm
+	// is asked about by the continuation that reaches it.
+	refreshed, err := continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, min(itemLimit, len(page)))
+	if err != nil {
+		return retained, nil //nolint:nilerr // an answer that does not join the window leaves the retained copy to serve
+	}
+	// A refreshed window past the retention bound still answers this call; the
+	// window already retained keeps every outstanding cursor alive.
+	if !remoteRetainedCandidatesExceedBounds(merged) {
+		s.itemPaging.put(key, state)
+	}
+	return refreshed, nil
+}
+
 // remoteContiguousPrefix returns the leading run of retained candidates the
 // window observed without a hole: everything from the oldest retained candidate up
 // to the upper edge of the observed run that holds it. It is the whole window
@@ -1650,6 +1735,14 @@ func (s *RemoteHubSource) remoteItemPageIdentity(key string, candidates []appite
 // observed position must be recognized rather than silently appended at the same
 // boundary.
 //
+// The same item observed again replaces the retained copy, because an item
+// changes in place while it runs, and every item of a turn carries the newest
+// facts observed for that turn. The higher version wins: a thread read is
+// materialized before the paging lock is taken, so an observed page can be older
+// than the window, and a live copy that history has not recorded has version 0.
+// Equal versions, including those of a remote that sends none, are taken in the
+// order they were observed.
+//
 // Whether a forward page that merely *may* have skipped items is contiguous is not
 // decided here: the caller records the observed runs
 // (remoteItemSpansAfterObserving), so a page that cannot be shown to abut the
@@ -1666,21 +1759,24 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 	if len(retained) == 0 {
 		return append([]appitempaging.TranscriptItemCandidate(nil), observed...), true
 	}
-	byPosition := make(map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate, len(retained))
-	for _, candidate := range retained {
-		byPosition[candidate.Position] = candidate
+	byPosition := make(map[appwire.ThreadItemPosition]int, len(retained))
+	for index, candidate := range retained {
+		byPosition[candidate.Position] = index
 	}
 	merged := append([]appitempaging.TranscriptItemCandidate(nil), retained...)
 	overlap := false
 	for _, candidate := range observed {
-		if previous, ok := byPosition[candidate.Position]; ok {
-			if transcriptItemFingerprint(previous) != transcriptItemFingerprint(candidate) {
+		if index, ok := byPosition[candidate.Position]; ok {
+			if transcriptItemFingerprint(merged[index]) != transcriptItemFingerprint(candidate) {
 				return nil, false
 			}
 			overlap = true
+			if candidate.Item.Version >= merged[index].Item.Version {
+				merged[index] = candidate
+			}
 			continue
 		}
-		byPosition[candidate.Position] = candidate
+		byPosition[candidate.Position] = len(merged)
 		merged = append(merged, candidate)
 	}
 	if !overlap {
@@ -1692,6 +1788,18 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 			// were never returned, so the union cannot be served soundly.
 			return nil, false
 		}
+	}
+	turns := make(map[string]appitempaging.TranscriptItemCandidate)
+	for _, page := range [][]appitempaging.TranscriptItemCandidate{retained, observed} {
+		for _, candidate := range page {
+			if newest, ok := turns[candidate.TurnID]; !ok || candidate.Turn.Version >= newest.Turn.Version {
+				turns[candidate.TurnID] = candidate
+			}
+		}
+	}
+	for index := range merged {
+		newest := turns[merged[index].TurnID]
+		merged[index].Turn, merged[index].Model = newest.Turn, newest.Model
 	}
 	slices.SortFunc(merged, func(a, b appitempaging.TranscriptItemCandidate) int {
 		return appitempaging.ComparePosition(a.Position, b.Position)
