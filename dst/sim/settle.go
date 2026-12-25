@@ -103,6 +103,10 @@ func (r *Runner) Settle() {
 	if r.Plan.Wake {
 		r.wake()
 	}
+	if slices.Contains(r.Plan.Uses, "manage") { // a session that was away when the note was written takes it now
+		r.saveNotes()
+		r.settled()
+	}
 	if len(r.spoils) > 0 {
 		// Healthy work goes on beside what is damaged. What cannot be done
 		// without the damaged file is given up after some minutes.

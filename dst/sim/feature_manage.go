@@ -25,13 +25,7 @@ var _ = Register(&Feature{
 		{9, together("steer-pending")},
 		{5, together("retry-pending")},
 	},
-	Settle: func(r *Runner) { // a page asks the person to leave the field again after it could not save the note
-		for _, c := range r.W.Clients {
-			if c.Host.Kind == "web" && c.Running() {
-				r.act(c, map[string]any{"do": "notes", "again": true})
-			}
-		}
-	},
+	Settle: (*Runner).saveNotes,
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"notes": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "text": s.Text}) },
 		"model": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "model": s.Text}) },
@@ -55,6 +49,16 @@ var _ = Register(&Feature{
 		"retry-pending": pressWaiting,
 	},
 })
+
+// saveNotes goes to the notes that a page could not save and leaves them again,
+// as the page asks the person to do.
+func (r *Runner) saveNotes() {
+	for _, c := range r.W.Clients {
+		if c.Host.Kind == "web" && c.Running() {
+			r.act(c, map[string]any{"do": "notes", "again": true})
+		}
+	}
+}
 
 // manage makes a step on the conversation that a client has open. Half the
 // time another client that has it open does the same right after.
