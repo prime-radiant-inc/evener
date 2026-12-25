@@ -192,6 +192,12 @@ func TestStreamCommandWaitReturnsWithSetsidPipeHolder(t *testing.T) {
 		waitDone <- waitOutcome{code: code, err: err}
 	}()
 
+	// The leader exits only once the descendant runs, and starting programs
+	// takes as long as the host needs. The bound is for what Wait does after
+	// the leader is reaped, when only the descendant holds the pipe.
+	testwait.Until(t, "the leader to be reaped", func() bool {
+		return syscall.Kill(handle.Pid, 0) == syscall.ESRCH
+	})
 	select {
 	case res := <-waitDone:
 		if res.err != nil {

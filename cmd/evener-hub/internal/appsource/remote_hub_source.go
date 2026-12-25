@@ -662,10 +662,11 @@ func (s *RemoteHubSource) ReadThreadMetadata(ctx context.Context, rawRef string)
 }
 
 // stripRemoteSubscription removes the controller's subscription intent from a
-// plain remote read. A remote subscription is created by SubscribeThread and by
-// nothing else: it is the controller relay that owns the attach — it holds the
-// returned channel open, re-attaches it through its recovery path, and retires
-// it with thread/unsubscribe when the relay ends (remote_hub_subscription.go).
+// plain remote read. A remote subscription is created by SubscribeThread, renewed
+// by its pump, and requested by nothing else: it is the controller relay that
+// owns the attach — it holds the returned channel open, re-attaches it through
+// its recovery path, and retires it with thread/unsubscribe when the relay ends
+// (remote_hub_subscription.go).
 // A read that forwarded Subscribe would make the remote hub register a second,
 // persistent subscription nothing on this side owns or can retire: an orphan
 // that outlives the read. ReplaceSubscription is stripped for a sharper reason —

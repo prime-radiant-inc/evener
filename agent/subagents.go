@@ -1548,6 +1548,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.spawn.subscriberCount = subscriberCount
 	subCfg.spawn.forwardJobEvent = nil
 	subCfg.spawn.parentWatchGranted = false
+	subCfg.spawn.ownWorktree = false
 	if frozen != nil {
 		subCfg.spawn.rolePromptOverride = ""
 		subCfg.spawn.activatedSkillNames = nil
@@ -1557,6 +1558,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		subCfg.spawn.deniedToolNames = nil
 		subCfg.spawn.communicateOutputSchema = nil
 		subCfg.spawn.isolation = frozen.Isolation
+		subCfg.spawn.ownWorktree = frozen.Isolation == "worktree"
 		subCfg.spawn.delegationAllowance = frozen.DelegationAllowance
 	}
 	subCfg.spawn.parentSessionID = s.id
@@ -1812,6 +1814,7 @@ func (s *Session) applyCallerContext(ctx context.Context, subCfg *SessionConfig)
 	}
 	if isolation, ok := ctx.Value(ctxIsolation).(string); ok {
 		subCfg.spawn.isolation = isolation
+		subCfg.spawn.ownWorktree = isolation == "worktree"
 	}
 	// The granted delegation_allowance (validated by createDelegate against this
 	// session's own allowance) shapes the child's grant capability. The delegate
@@ -2188,7 +2191,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -3438,7 +3441,7 @@ func (a *subagent) delegateTerminalRunInputs(result string, runErr error) delega
 		}
 		controller.mu.Unlock()
 	}
-	inputs.worktree = reporter.descriptorWorktreeReport(descriptor)
+	inputs.worktree = reporter.descriptorWorktreeReport(descriptor, false)
 	// SessionScratchDir is a reporting-only accessor (never provisions), so this
 	// is safe to read even on an externally cancelled run — it costs nothing and
 	// carries no side effect, matching the worktree report above.
@@ -3573,6 +3576,7 @@ type delegateTerminalWorktreeReport struct {
 	HeadSHA      string `json:"head_sha"`
 	Ahead        int    `json:"ahead"`
 	Dirty        bool   `json:"dirty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
 	DisposalHint string `json:"disposal_hint,omitempty"`
 }
 
@@ -3722,6 +3726,7 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 			HeadSHA:      inputs.worktree.HeadSHA,
 			Ahead:        inputs.worktree.Ahead,
 			Dirty:        inputs.worktree.Dirty,
+			Unchanged:    inputs.worktree.Unchanged,
 			DisposalHint: inputs.worktree.DisposalHint,
 		}
 	}

@@ -175,6 +175,15 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+Every client shows the session's queue in the session's order, whichever client
+wrote each message. In the browser, a message the session has already taken from
+the queue or started stands ahead of it. On the iPhone, a message that left the
+queue stands ahead of the rest of it at once, at rest too, before the session
+says which turn took it. In the browser, a message of this client that is not in
+the queue, such as one still being sent, uncertain or refused, stands before the
+first message this client wrote after it, and behind the whole queue when there
+is none.
+
 ## One message in several tabs
 
 The tabs of a browser share the outbox but not their connections. The tab that
@@ -235,6 +244,17 @@ including one pressed after the reconnect and before the session has been read.
 The tabs of a browser share one outbox and send it in one order, so a message
 that waits there counts in every tab, whichever tab wrote it.
 
+- In the browser, a Send, Queue or Steer pressed while the connection to the hub
+  is away goes into the outbox at once and leaves the box. Its row offers Edit
+  and Remove like any unsent message, and it goes out after the reconnect, also
+  when the page was reloaded meanwhile. A session that needs a resume is resumed
+  once the hub is back; after a reload it keeps the message until a person
+  resumes it.
+- The browser refuses such a press, and the words stay in the box, when the
+  connection has ended and does not redial, or when its storage cannot keep the
+  message. Actions that depend on what the session is doing now, such as Stop,
+  Clear, the queue actions and Retry of a failed turn, are refused while the
+  connection is away.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it. In the browser, a queued message that the session accepted and
@@ -269,6 +289,17 @@ messages, so the messages behind it wait for its outcome.
 - Such a Clear keeps its place while a read cannot tell that the session has
   stopped: a failed one, saved history that stands in for a failed live read, or
   a session whose daemon must be restarted.
+- A message pressed after the Clear belongs to the new conversation. It waits in
+  the line, and the client gives it that conversation's instance when the Clear
+  settles. A refused Clear moves nothing. When a stopped session shows that the
+  conversation was replaced, the messages behind an unanswered Clear go to the
+  new one as well.
+- A message pressed before the Clear never moves, also when it reaches the line
+  behind it. Neither does one that went out, a resend that repeats an earlier
+  attempt under its id, or a control of the old conversation's queue. The old
+  conversation's instance refuses them, and they wait for the person.
+- A Clear of unknown outcome keeps its place when it is offered again, so it
+  never erases a message written after it.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.

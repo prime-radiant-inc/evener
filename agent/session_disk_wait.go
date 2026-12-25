@@ -13,30 +13,46 @@ import "sync"
 type diskWait struct {
 	// mu guards the fields below and is a leaf: a refusal is found with any of
 	// the session's other locks held.
-	mu    sync.Mutex
+	mu sync.Mutex
+	// retry stays active from the arming of a retry until that retry has
+	// returned, so no two run at once.
 	retry backoffTimer
+	// refused is whether the disk refused something since the last retry began.
+	// The next one is owed for it, whatever the last one found.
+	refused bool
 	// inputRefusals counts the claimed messages the transcript refused since it
 	// last synced an entry.
 	inputRefusals int
 }
 
-// waitForDisk arms the next retry unless one is armed already. The delay
-// doubles from retry to retry until the transcript syncs an entry.
+// waitForDisk notes a refusal, which the next retry answers. While a retry runs
+// that is the one after it.
 func (s *Session) waitForDisk() {
 	s.disk.mu.Lock()
 	defer s.disk.mu.Unlock()
-	if s.disk.retry.active {
+	s.disk.refused = true
+	s.armDiskRetryLocked()
+}
+
+// armDiskRetryLocked arms the next retry if one is owed and none is armed or
+// runs. The delay doubles from retry to retry until the transcript syncs an
+// entry. The caller holds disk.mu.
+func (s *Session) armDiskRetryLocked() {
+	if !s.disk.refused || s.disk.retry.active {
 		return
 	}
 	delay, generation := s.disk.retry.arm()
 	s.disk.retry.settle(true, delay, jobNotificationRetryMaxDelay)
 	s.sclock().AfterFunc(delay, func() {
 		s.disk.mu.Lock()
-		s.disk.retry.fire(generation)
+		s.disk.refused = false
 		s.disk.mu.Unlock()
-		if s.retryDisk() {
-			s.waitForDisk()
-		}
+		again := s.retryDisk()
+		s.disk.mu.Lock()
+		defer s.disk.mu.Unlock()
+		s.disk.retry.fire(generation)
+		s.disk.refused = s.disk.refused || again
+		s.armDiskRetryLocked()
 	})
 }
 
@@ -97,11 +113,12 @@ func (s *Session) transcriptRefusedInput() {
 // inputWaitsForDisk reports whether accepted input stays unclaimed until the
 // next retry of the disk. The serve loop looks for such input after every
 // message, wake or not, so without this it would claim a refused one at once
-// and for ever.
+// and for ever. The wakes of a running retry find that input claimable, unless
+// the disk refused it again since.
 func (s *Session) inputWaitsForDisk() bool {
 	s.disk.mu.Lock()
 	defer s.disk.mu.Unlock()
-	return s.disk.inputRefusals > 1 && s.disk.retry.active
+	return s.disk.inputRefusals > 1 && s.disk.refused
 }
 
 // diskTookEntry ends the backoff of a disk that synced a transcript entry.
