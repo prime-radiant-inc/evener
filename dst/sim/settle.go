@@ -64,6 +64,7 @@ func (r *Runner) answerAll() bool {
 func (r *Runner) Settle() {
 	w := r.W
 	w.K.Trace.Note("plan", "settle", "")
+	r.settling = true
 	r.heal()
 	for _, p := range w.K.Procs() {
 		p.CrashNever()

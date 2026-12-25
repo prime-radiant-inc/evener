@@ -76,6 +76,7 @@ type Runner struct {
 	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
+	settling bool                                    // the disturbances are over
 	leaving  *kernel.Proc                            // the hub that was last asked to end
 	vanished time.Duration                           // when connections last led nowhere
 	tookBy   map[string]*Client                      // by marker: the client that last took it
@@ -107,6 +108,9 @@ func (r *Runner) client(id string) *Client {
 func (r *Runner) later(name string, d int64, f func()) {
 	t := r.disturb(name)
 	t.to = lasting
+	if r.settling { // what ends only now comes back at once
+		d = 0
+	}
 	x := &restore{name: name, f: func() {
 		t.to = r.W.Now()
 		f()
