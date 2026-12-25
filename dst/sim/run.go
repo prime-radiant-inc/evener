@@ -82,6 +82,7 @@ type Runner struct {
 	Phases   []Phase
 	Film     *Film
 	Ends     []End
+	asked    []End                       // every Stop of a program, whether or not it was answered
 	cuts     []cut                       // when the power went
 	acting   map[string]func(end ActEnd) // actions a client has yet to finish
 	editing  map[*Client]bool            // who has a waiting message on the way back to the box

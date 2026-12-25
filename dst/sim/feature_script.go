@@ -83,7 +83,9 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 			params["name"] = l.rest
 		default:
 			params["clientMutationId"], params["expectedInstanceId"] = fmt.Sprintf("script-%d-%d", len(r.recitals), i), chat.ID
-			if l.verb != "stop" {
+			if l.verb == "stop" {
+				r.asked = append(r.asked, End{chat.ID, w.Now().Microseconds(), "stopped", chat})
+			} else {
 				params["input"] = inputOf(l.rest)
 				l.said = &Submission{Marker: markerOf(l.rest), Client: "peer", Chat: chat.Slot, Mode: l.verb, At: w.Now().Microseconds(), text: l.rest}
 				r.Sent = append(r.Sent, l.said)

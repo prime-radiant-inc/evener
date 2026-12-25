@@ -5,6 +5,7 @@ package sim
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -40,10 +41,13 @@ func (r *Runner) checkCutTurns(records map[int]*Record) {
 
 // stoppedAt reports whether a Stop, or an end that a person chose, can have cut
 // off a turn that began at a time. A Stop may be carried out long after it was
-// pressed.
+// pressed, and a daemon may have saved one before it could answer.
 func (r *Runner) stoppedAt(c *Chat, began int64) bool {
-	return r.stoppedSince(c, began) || slices.ContainsFunc(r.Ends, func(e End) bool {
-		return e.Session == c.ID && e.Why == "stopped" && r.heededAt(e) >= began
+	return r.stoppedSince(c, began) || slices.ContainsFunc(r.asked, func(e End) bool {
+		return e.Session == c.ID && e.At >= began
+	}) || slices.ContainsFunc(r.W.heeded, func(h heeded) bool {
+		_, id, _ := strings.Cut(h.thread, ":")
+		return id == c.ID && h.at >= began
 	})
 }
 

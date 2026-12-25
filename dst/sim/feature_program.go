@@ -97,6 +97,7 @@ func (r *Runner) program(s Step) {
 	case "stop":
 		method = "turn/interrupt"
 		at := w.Now().Microseconds()
+		r.asked = append(r.asked, End{chat.ID, at, "stopped", chat})
 		done = func(outcome string) {
 			if outcome == agreed {
 				r.Ends = append(r.Ends, End{chat.ID, at, "stopped", chat})
