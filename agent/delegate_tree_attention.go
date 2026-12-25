@@ -363,9 +363,13 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 // stopQuietsNewsLocked reports whether a stop still keeps news saved at savedAt
 // from waking the delegate: a stop of this process that the delegate has not run
 // since, or an earlier one if the news is of that time too. News without a time
-// counts as that old. Callers must hold c.mu.
+// counts as that old. A delegate that can never run again has no next run to wait
+// for, so its news goes on to the root. Callers must hold c.mu.
 func (c *delegateTreeController) stopQuietsNewsLocked(delegateID string, savedAt time.Time) bool {
 	_, stopped := c.stopHistory.completedAt[delegateID]
+	if _, closedID := c.ancestorFenceLocked(delegateID); closedID != "" {
+		return false
+	}
 	return stopped && (c.stopHistory.inProcess[delegateID] || savedAt.IsZero() || savedAt.Before(c.startedAt))
 }
 

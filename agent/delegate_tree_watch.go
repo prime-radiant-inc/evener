@@ -236,11 +236,12 @@ func (c *delegateTreeController) stableWatchReceiver(receiverSessionID, receiver
 	if aggregate == nil || aggregate.Descriptor.ChildSessionID != receiverSessionID {
 		return nil, errWatchReceiverGone
 	}
+	// A closed delegate may still have a runtime, which reads nothing any more.
+	if aggregate.Phase == delegatestore.PhaseClosed {
+		return nil, errWatchReceiverGone
+	}
 	receiver := c.deliveryReceiverLocked(receiverDelegateID)
 	if receiver == nil {
-		if aggregate.Phase == delegatestore.PhaseClosed {
-			return nil, errWatchReceiverGone
-		}
 		return nil, errDelegateDeliveryReceiverUnavailable
 	}
 	return receiver, nil

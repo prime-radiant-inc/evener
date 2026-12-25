@@ -369,3 +369,120 @@ func TestWatchSendIsSavedOnceHoweverOftenItIsTried(t *testing.T) {
 		t.Fatalf("the journal holds the waiting send %d times, want once", got)
 	}
 }
+
+// close closes the delegate for good, as the removal of its lane does.
+func (f *stoppedNewsFixture) close(t *testing.T, root *Session) {
+	t.Helper()
+	plans, err := root.delegateController.closeSharedDelegateResumability(root, f.delegateID, sharedWorkspaceLaneRemovalReason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.executeDelegateMutationPlans(plans); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *stoppedNewsFixture) rootReceived(t *testing.T, state jobstore.WatchSendState) int {
+	t.Helper()
+	return countAttentionEntries(t, transcriptPath(f.stateDir, f.meta.ID), stableWatchAttentionID(state))
+}
+
+// A delegate that is closed for good has no next run, and neither has one below
+// it. What waited for that run goes to the root.
+func TestNewsThatWaitedForADelegateGoesToTheRootWhenItIsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		coldSource, resident, nested bool
+	}{
+		{name: "live source"},
+		{name: "live source, receiver with a runtime", resident: true},
+		{name: "live source, receiver below the closed one", nested: true},
+		{name: "source without a runtime", coldSource: true},
+		{name: "source without a runtime, receiver below the closed one", coldSource: true, nested: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStoppedNewsFixture(t)
+			source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+			receiver := f.idleDelegateRestoreInputFixture
+			if tc.nested {
+				receiver = addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_nested", f.delegateID)
+			}
+			start := time.Unix(1_700_001_000, 0)
+			root := f.start(t, start)
+			defer func() { root.Close() }()
+			if tc.resident {
+				if _, _, err := root.restoreColdDelegateAttentionRuntime(f.delegateID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.stop(t, root)
+			f.clk.Advance(time.Minute)
+			state := watchSendOwedTo(receiver, "waited", 0)
+			state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+			state.CreatedAt, state.UpdatedAt = f.clk.Now(), f.clk.Now()
+			if tc.coldSource {
+				saveWatchSend(t, delegateCommandJournal(source), state)
+			} else {
+				_, sub, err := root.restoreColdDelegateAttentionRuntime(source.delegateID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				oweWatchSend(t, sub.sess, state)
+				if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+					t.Fatal(err)
+				}
+				requireOwedWatchSends(t, sub.sess, state.DeliveryID)
+			}
+			f.close(t, root)
+			if tc.nested {
+				testwait.Until(t, "the root to have attention to hand on", func() bool { return len(root.delegateController.unheldDelegateAttentionIDs(receiver.delegateID)) != 0 })
+				if _, err := root.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testwait.Until(t, "the root to receive the news", func() bool { return f.rootReceived(t, state) != 0 })
+			root.Close()
+			root = f.start(t, start.Add(time.Hour))
+			if got := f.rootReceived(t, state); got != 1 {
+				t.Fatalf("the root has the news %d times, want once", got)
+			}
+		})
+	}
+}
+
+func TestNewsOfAStoppedDelegateClosedWithoutAHandOverGoesToTheRootAtTheNextStart(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	nextStart := f.stoppedBefore(t)
+	state := watchSendOwedTo(f.idleDelegateRestoreInputFixture, "waited", 0)
+	state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+	saveWatchSend(t, delegateCommandJournal(source), state)
+	appendToDelegateJournal(t, &f.idleDelegateRestoreInputFixture, delegatestore.Event{
+		Kind:               delegatestore.EventDelegateResumabilityClosed,
+		TS:                 nextStart.Add(-time.Minute),
+		DelegateID:         f.delegateID,
+		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: sharedWorkspaceLaneRemovalReason},
+	})
+	for range 2 {
+		root := f.start(t, nextStart)
+		root.Close()
+		if got := f.rootReceived(t, state); got != 1 {
+			t.Fatalf("the root has the news %d times, want once", got)
+		}
+	}
+}
+
+// The last frame of an ended watch that waits for the next run of a stopped
+// delegate does not keep that delegate's lane: nobody can clear such a watch.
+func TestNewsThatWaitsForAStoppedDelegateDoesNotKeepItsLane(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	f.stop(t, root)
+	f.clk.Advance(time.Minute)
+	state := f.oweNews(t, root, "waits")
+	requireOwedWatchSends(t, root, state.DeliveryID)
+	if root.subtreeWatchesTargeting(f.delegateID, delegateChildSession(f.idleDelegateRestoreInputFixture)) {
+		t.Fatal("the news that waits for the delegate counts as a watch on it")
+	}
+}

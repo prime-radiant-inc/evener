@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -482,8 +483,12 @@ type delegateMutationPlans struct {
 	attentionFinalization *delegateSettlementClaim
 	shellRepairs          []delegateShellRepairPlan
 	warnings              []events.WarningData
-	// stopCompleted wakes the sources of the watch sends the stop held back.
-	stopCompleted bool
+	// watchNewsFreed wakes the live sources of watch sends, because what held
+	// some of them back is over.
+	watchNewsFreed bool
+	// closedDelegateID is a delegate that was closed for good. What waited for
+	// its next run, or for that of one below it, goes on to the root.
+	closedDelegateID string
 }
 
 func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTreeController, error) {
@@ -1421,7 +1426,7 @@ func (c *delegateTreeController) closeStableWorktreeResumability(owner *Session,
 		return delegateWorktreeSnapshot{}, false, delegateMutationPlans{}, err
 	}
 	row := c.stableWorktreeSnapshotLocked(delegateID, c.durable[delegateID])
-	return row, false, delegateMutationPlans{updates: []delegateUpdatePlan{plan}}, nil
+	return row, false, delegateMutationPlans{updates: []delegateUpdatePlan{plan}, closedDelegateID: delegateID}, nil
 }
 
 // sharedWorkspaceLaneRemovalReason is the durable resumability-closure reason
@@ -1483,7 +1488,7 @@ func (c *delegateTreeController) closeSharedDelegateResumability(owner *Session,
 	if err != nil {
 		return delegateMutationPlans{}, err
 	}
-	return delegateMutationPlans{updates: []delegateUpdatePlan{plan}}, nil
+	return delegateMutationPlans{updates: []delegateUpdatePlan{plan}, closedDelegateID: delegateID}, nil
 }
 
 func (c *delegateTreeController) exactLeaseLocked(lease delegateLease) (*delegatestore.Aggregate, *delegateLiveState, error) {
@@ -1712,8 +1717,19 @@ func (c *delegateTreeController) emitDelegateUpdates(plans delegateMutationPlans
 	for _, plan := range plans.updates {
 		c.emitDelegateUpdate(plan)
 	}
-	if plans.stopCompleted && c != nil {
+	if c == nil {
+		return
+	}
+	if plans.watchNewsFreed || plans.closedDelegateID != "" {
 		c.wakeOwedWatchSources()
+	}
+	if plans.closedDelegateID != "" {
+		c.mu.Lock()
+		closed := c.subtreeMembersLocked(plans.closedDelegateID)
+		c.mu.Unlock()
+		if err := c.deliverColdWatchSends(closed); err != nil {
+			slog.Warn("watch news of a closed delegate waits for the next start", "delegate", plans.closedDelegateID, "err", err)
+		}
 	}
 }
 

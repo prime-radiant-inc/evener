@@ -557,7 +557,10 @@ func (s *Session) subtreeWatchesTargeting(id, receiverSessionID string) bool {
 // watchesTargeting reports whether any armed watch config sends to id, any
 // pending/terminal-flush watch-send frame resolves send_to id, or a
 // stable-receiver watch's receiver identity names id, in this job manager.
-// Read under jm.mu.
+//
+// The last frame of an ended watch that waits for the next run of a stopped
+// delegate does not count: nobody can clear that watch, and the closure hands
+// its frame to the root.
 //
 // A stable-receiver watch (the observer-sidecar class, #655,
 // configureStableWatchOnSource) synthesizes send.To as the
@@ -582,6 +585,12 @@ func (s *Session) subtreeWatchesTargeting(id, receiverSessionID string) bool {
 // call, before a disposed receiver could ever see a delivery — see
 // TestDescendantReceiverWatchSurvivesJobManagerClose.
 func (jm *jobManager) watchesTargeting(id, receiverSessionID string) bool {
+	unready := make(map[string]bool)
+	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
+		if jm.watchReceiverUnready(delivery) {
+			unready[delivery.state.DeliveryID] = true
+		}
+	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, cfg := range jm.watches {
@@ -598,6 +607,13 @@ func (jm *jobManager) watchesTargeting(id, receiverSessionID string) bool {
 		}
 	}
 	for cfg := range jm.terminalFlush {
+		waits := len(cfg.pending) != 0
+		for _, state := range cfg.pending {
+			waits = waits && state != nil && unready[state.DeliveryID]
+		}
+		if waits {
+			continue
+		}
 		for key := range cfg.pending {
 			if key.ResolvedSendTo == id {
 				return true

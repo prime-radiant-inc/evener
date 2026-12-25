@@ -808,7 +808,7 @@ func (c *delegateTreeController) CloseResumability(actor delegateActor, delegate
 	if err != nil {
 		return delegateMutationPlans{}, err
 	}
-	return delegateMutationPlans{updates: []delegateUpdatePlan{plan}}, nil
+	return delegateMutationPlans{updates: []delegateUpdatePlan{plan}, closedDelegateID: delegateID}, nil
 }
 
 // Close fences the whole controller before joining or starting teardown. It
