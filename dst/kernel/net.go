@@ -107,6 +107,10 @@ type Conn struct {
 func (c *Conn) Owner() *Proc { return c.p }
 func (c *Conn) Peer() *Proc  { return c.peer.p }
 
+// Left reports whether the other end has closed the connection, though the
+// news of it may still be on the way.
+func (c *Conn) Left() bool { return c.peer.closed }
+
 // Answers reports whether this is the end that accepted the connection.
 func (c *Conn) Answers() bool { return c.server }
 

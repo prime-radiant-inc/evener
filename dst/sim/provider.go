@@ -82,13 +82,13 @@ func (p *Provider) run(*kernel.Proc) int {
 	mux.HandleFunc("/v1/models", p.models)
 	mux.HandleFunc("/v1/chat/completions", p.chat)
 	s := http.Server{Handler: mux, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-		return context.WithValue(ctx, asker{}, c.(*kernel.Conn).Peer())
+		return context.WithValue(ctx, asker{}, c.(*kernel.Conn))
 	}}
 	_ = s.Serve(l)
 	return 0
 }
 
-// asker names the process at the other end of a request's connection.
+// asker names the connection of a request.
 type asker struct{}
 
 func (p *Provider) models(rw http.ResponseWriter, _ *http.Request) {
@@ -222,7 +222,9 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		defer func() { p.away-- }()
 	}
 	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id"), Model: body.Model, Effort: body.Effort}
-	c.from, _ = r.Context().Value(asker{}).(*kernel.Proc)
+	if conn := connOf(r); conn != nil {
+		c.from = conn.Peer()
+	}
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {
@@ -443,7 +445,7 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 		t := &Round{Call: c, P: p, Mark: mark, s: s, why: "stop"}
 		model(t, d)
 		s.finish(t.why)
-		c.Done = r.Context().Err() == nil
+		c.Done = waited(r)
 		return
 	}
 	tool := func(i int, name string, args map[string]any) { s.tool(c, i, name, args) }
@@ -509,7 +511,19 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 		}
 	}
 	s.finish(why)
-	c.Done = r.Context().Err() == nil
+	c.Done = waited(r)
+}
+
+// waited reports whether the caller still wants the answer. One who gave up
+// on a request that the network held back has not always been heard to.
+func waited(r *http.Request) bool {
+	conn := connOf(r)
+	return r.Context().Err() == nil && (conn == nil || !conn.Left())
+}
+
+func connOf(r *http.Request) *kernel.Conn {
+	conn, _ := r.Context().Value(asker{}).(*kernel.Conn)
+	return conn
 }
 
 // pause waits unless the caller goes away.
