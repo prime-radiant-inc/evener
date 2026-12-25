@@ -95,11 +95,11 @@ is accepted all the same. It waits for the turn that runs, ends or is being
 recovered, runs after the messages queued before it and ahead of those queued
 after it, and no goal continuation or notification turn goes in between. A
 Stop's hold is the one exception: the start that releases it runs first, and the
-parked messages and steers follow in their own order. Another session's message,
-a human-note edit and the daemon's own steering have no place in this order:
-they ride in whichever turn runs next and get their own only when nothing else
-waits. The same goes for steering when the journal, written by an older version,
-does not say whether it or the waiting message came first.
+parked messages, steers and starts follow in their own order. Another session's
+message, a human-note edit and the daemon's own steering have no place in this
+order: they ride in whichever turn runs next and get their own only when nothing
+else waits. The same goes for steering when the journal, written by an older
+version, does not say whether it or the waiting message came first.
 
 A start is refused as not accepted only when a later turn cannot give what it
 asked for. One that needs a session at rest (`requireIdle`, which scheduled runs
@@ -137,7 +137,10 @@ when it names a message this session never queued. Cancel is refused when the
 message no longer stands where the client saw it.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
-`SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
+`SteeringHeld`. A start that waits behind a parked message or a person's parked
+steer waits with it until the hold is released, or until nothing parked is left
+ahead of it. A start with nothing parked ahead of it runs once the Stop is done.
+A fresh start, queue, steer, drain or promote clears both holds;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
 harness failure. An admitted Stop keeps durable ownership until it completes even
 if the requesting client disconnects, so a retry reports the recorded receipt as

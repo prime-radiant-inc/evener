@@ -513,7 +513,7 @@ func claimableSteeringCarrier(snapshot *clientMutationSnapshot, steering steerin
 		return "", ""
 	}
 	for _, pending := range snapshot.PendingExecutions {
-		if !steering.noStartRunner && isClaimableStartPending(pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
+		if !steering.noStartRunner && isClaimableStartPending(pending) && !startParked(snapshot, pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
 			return "", ""
 		}
 	}
@@ -1323,8 +1323,8 @@ func reserveClientMutationTurnID(snapshot *clientMutationSnapshot, record *clien
 }
 
 // releaseHoldsBehindStart lets go of what a Stop parked. The start that ends
-// the wait, just accepted, runs ahead of all of it, so the parked messages and
-// steers get new places behind it, in the order they had.
+// the wait, just accepted, runs ahead of all of it, so the parked messages, steers
+// and starts get new places behind it, in the order they had.
 func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
 	var parked []string
 	if snapshot.SteeringHeld {
@@ -1332,6 +1332,11 @@ func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
 	}
 	if snapshot.QueueHeld {
 		parked = append(parked, clientMutationQueueClientMutationIDs(snapshot.InputQueue)...)
+	}
+	for id, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart && startParked(snapshot, pending) {
+			parked = append(parked, id)
+		}
 	}
 	place := func(id string) uint64 {
 		sequence, _ := clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
@@ -1348,6 +1353,10 @@ func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
 		if pending, ok := snapshot.PendingExecutions[id]; ok {
 			pending.TurnID = record.StableTurnID
 			snapshot.PendingExecutions[id] = pending
+		}
+		if reservation, ok := snapshot.BudgetReservations[id]; ok && reservation.TurnID != "" {
+			reservation.TurnID = record.StableTurnID
+			snapshot.BudgetReservations[id] = reservation
 		}
 	}
 	snapshot.QueueHeld = false
