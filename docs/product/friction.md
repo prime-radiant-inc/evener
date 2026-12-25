@@ -32,7 +32,6 @@ and should not be presented as reproduced production incidents.
 
 | Case | Priority | User-visible consequence | Owning subsystems |
 | --- | --- | --- | --- |
-| [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
 | [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped, also after a reload; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
 | [C06](#c06-rejected-image-message-recovery) | Medium | Rejected image messages cannot be restored intact for correction | S03, S11 |
@@ -71,37 +70,6 @@ and should not be presented as reproduced production incidents.
 
 ## Clients and everyday work
 
-### C01 Browser first connection
-
-**Current behavior.** A transport failure before the first successful browser
-handshake closes the client. Established connections retry automatically, but
-this startup path waits for Retry to create a new client. Native already owns a
-foreground lifecycle that creates subsequent attempts.
-
-**Evidence.** Shared `performHandshake` and `handleSocketLoss` in
-[client.ts](../../appwire-client/typescript/client.ts#L536) distinguish first
-connection from established reconnect. Browser
-[handleRetry](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx#L159)
-constructs the replacement; native
-[hubConnection](../../mobile-native/src/hubConnection.ts#L195) retries itself.
-`ConnectionBanner.test.tsx` tests the manual replacement path.
-
-**Decision.** The browser automatically recovers a failed first connection.
-Retain one startup retry owner with paced, capped backoff and no attempt or
-elapsed-time limit for recoverable failures. Preserve the route and draft while
-the hub is unavailable; online or focus events can advance recovery without
-creating competing clients. Replacement or explicit cancellation ends the old
-owner's attempts. Show quiet connection progress rather than requiring Retry to
-restart recovery. An actual authentication or protocol requirement must remain
-accurate and actionable; a transport failure alone does not require user
-intervention. Implementation remains pending.
-
-**Acceptance.** Open the browser while the hub is unavailable, then restore the
-hub without touching the page, including after a prolonged outage. Exactly one
-client becomes usable and the user's work remains intact. Repeated focus events
-and late results from a replaced client cannot create duplicate connections or
-overwrite the active client's state. Successful connection retires recovery.
-
 ### C02 Uncertain session creation
 
 **Current behavior.** Keyed `thread/start` deduplicates retries by optional
@@ -132,7 +100,9 @@ half-written one and makes it again under the same id. A deleted fork answers
 feature; an older one receives the request without it. The browser and the iPhone
 app keep an unanswered fork's key in memory and the Expo app keeps a message
 fork's in its saved fork request; each reuses it while the request is unchanged
-and drops it on an answer, `notAccepted` or `targetDeleted`. On a hub without the
+and drops it on an answer, `notAccepted` or `targetDeleted`. An aside copies the
+parent as it stands, so its key also goes once another message has reached the
+parent; agent output and a reread of the parent keep it. On a hub without the
 feature a repeated fork makes another session, and the Expo app asks first.
 
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),

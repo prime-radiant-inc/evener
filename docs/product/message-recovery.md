@@ -440,8 +440,9 @@ as [described above](#a-stop-whose-session-has-no-daemon).
 - A Stop pressed after the message wins, also one that got no answer itself. On
   the phones the message is held like the others of that Stop, with **Send now**
   and Discard or Cancel. In the browser it stays delivery-uncertain with its Edit
-  and Remove, and the messages behind it go on. A discarded or removed message
-  never goes again.
+  and Remove, and the messages behind it go on. In the browser, ending the
+  session counts like such a Stop: nothing written before it starts the session
+  again. A discarded or removed message never goes again.
 - A session that a person must resume keeps its messages until then, the
   uncertain ones too. A deleted session refuses the message and starts no
   daemon.
@@ -583,6 +584,13 @@ rows recorded before a resume rewrote the conversation ref do not follow the
 resumed conversation, and keystrokes typed inside a crash window are
 best-effort.
 
+What the browser's storage refuses in this outbox, such as a send behind a waiting
+message, a Stop, a Clear or a queue action, is reported in the app's words, never
+the browser's (`MutationStorageError` in
+[mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+keeps the browser's error as its cause). A refused send keeps its draft. A hub's
+refusal keeps the hub's own text.
+
 ### Browser seat and selection ownership
 
 A conversation seat exists as pane identity: placement mints a fresh seat for
@@ -714,6 +722,15 @@ messages leave. When the phone's storage fails while such a read is
 being taken in, the client reads the session again by itself, at growing
 intervals, until messages can leave.
 
+A read that catches the Android client up on the session already open takes no
+action away. A model change, a rename or another direct action pressed meanwhile
+goes out at once, by the capabilities of the last read and of every status since;
+one that a status has withdrawn is refused. The client refuses direct actions,
+sending nothing, while another session opens or while it reads a replacement the
+hub has named for this one, so none reaches a session the person has not seen.
+It refuses them too after a read that says the session is gone, or whose answer
+it cannot take in, until a later read succeeds.
+
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
 with the message's text and Discard. As in the browser, the row goes by itself
 once the conversation shows that the message ran or was taken out of the queue,
@@ -804,6 +821,9 @@ replaced will never describe a turn it accepted, so the copy retires once a
 Clear's receipt, an authoritative read or a saved read without a daemon names
 the replacement. The iPhone settles again on a resync while it holds accepted
 copies, because another client's Clear reaches it that way.
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, or the app dies

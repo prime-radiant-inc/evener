@@ -19,6 +19,7 @@ import type {
 	AnyNotification,
 	AppwireClient,
 	AppwireClientLike,
+	ForkParent,
 	ThreadSubscriptionLease,
 	InputItem,
 	MethodName,
@@ -41,6 +42,8 @@ import {
 	acquireThreadSubscription,
 	hydrateThread,
 	isStaleCursorError,
+	isThreadNotFound,
+	mutationErrorData,
 	RequestTimeoutError,
 	supportsForkIdempotency,
 	UnansweredForks,
@@ -179,9 +182,9 @@ export interface ConversationRecoveryActions {
 	forceStop(): Promise<void>;
 	resume(): Promise<void>;
 	/** Whether the service has a thread open to address, so a stop or resume
-	 * sent now reaches the hub instead of throwing before it. A read installs
-	 * the thread ref only when it succeeds, and clears it while it is in
-	 * flight, so this is false then. */
+	 * sent now reaches the hub instead of throwing before it. Only a read that
+	 * succeeds installs the thread ref; a catch-up read of the same session
+	 * leaves it in force, and opening a session withholds it until then. */
 	canAddressThread(): boolean;
 }
 
@@ -209,7 +212,9 @@ export interface ConversationGoalActions {
 }
 
 export interface ConversationForkActions {
-	forkAside(): Promise<ThreadForkResponse>;
+	/** `parent` is what the client holds of the session, which tells a repeated
+	 * request from one made after another message. */
+	forkAside(parent: ForkParent | null): Promise<ThreadForkResponse>;
 }
 
 export interface ConversationTurnForkActions {
@@ -335,6 +340,12 @@ const CANONICAL_MUTATION_PROJECTION: Readonly<Record<MutationKind, "pending" | "
 	interrupt: "reflected",
 	clear: "reflected",
 };
+
+/** Whether a refused read says that no later one can serve the session: it was
+ * deleted, or the hub finds neither a daemon nor saved history for it. */
+export function sessionIsGone(error: unknown): boolean {
+	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
+}
 
 /** An action the service refused by itself, before anything left the phone. */
 export class ActionNotSentError extends Error {}
@@ -531,14 +542,14 @@ export function createConversationService<ReadLease = unknown>(
 
 	// Current thread identity and capabilities, set by open() / readProjection().
 	// Mutations check these before reaching the wire; a re-read on
-	// actionUnavailable refreshes them. ref+capabilities form one fail-closed
-	// lifecycle pair: a new open/readProjection clears BOTH ref=null and
-	// capabilities=null BEFORE awaiting so the service is fail-closed while the
-	// read is in flight (a mutation cannot send against a prior thread's gates
-	// or the pending thread's not-yet-validated ref). The pair is installed
-	// together only on the current epoch's success; a failed read leaves both
-	// null, so requireRef-only operations (setReasoningEffort, cancelQueued,
-	// loadOlder) also fail before any wire call.
+	// actionUnavailable refreshes them. ref+capabilities form one lifecycle
+	// pair, installed together only on the current epoch's success. Opening a
+	// session clears BOTH before awaiting, so a mutation cannot send against a
+	// prior thread's gates or the pending thread's not-yet-validated ref, and a
+	// failed open leaves both null: requireRef-only operations
+	// (setReasoningEffort, cancelQueued, loadOlder) also fail before any wire
+	// call. A catch-up read of the session already open keeps the pair, with the
+	// capabilities pushed since, until its answer replaces it.
 	let ref: string | null = null;
 	let subscription: { ref: string; lease: ThreadSubscriptionLease } | null = null;
 	const subscribedRead = (threadRef: string) => {
@@ -559,6 +570,11 @@ export function createConversationService<ReadLease = unknown>(
 		pushed: { threadId: string; caps: ThreadCapabilities } | null;
 	} | null = null;
 	let capabilities: ThreadCapabilities | null = null;
+	// A frame named another thread under the open ref: a Clear elsewhere put a
+	// new session there. Most actions carry the ref alone, so one sent now could
+	// land in a session the person has not seen; the read this owes withholds the
+	// address until it answers.
+	let replacedElsewhere = false;
 	let notificationUnsub: (() => void) | null = null;
 	type PendingProjection = {
 		ref: string;
@@ -586,26 +602,31 @@ export function createConversationService<ReadLease = unknown>(
 		return threadRef;
 	}
 
-	function beginOpen(threadRef: string): number {
-		opening = {
-			ref: threadRef,
-			threadId: ref === threadRef ? threadId : null,
-			pushed: null,
-		};
-		// Starting a new open invalidates the prior epoch and clears BOTH ref
-		// and capabilities before the await, so the service is truly fail-closed
-		// while the read is in flight: no mutation or requireRef-only operation
-		// (setReasoningEffort, cancelQueued, loadOlder) can reach the wire until
-		// the pair is installed together on success. The requested threadRef is
-		// captured only in the epoch; it is NOT written to ref until success.
-		openEpoch += 1;
-		const epoch = openEpoch;
+	function forgetThread(): void {
 		ref = null;
 		modelScope = null;
 		instanceId = null;
 		threadId = null;
 		capabilities = null;
-		return epoch;
+	}
+
+	function beginOpen(threadRef: string, catchUp = false): number {
+		opening = {
+			ref: threadRef,
+			threadId: ref === threadRef ? threadId : null,
+			pushed: null,
+		};
+		// Starting a read invalidates the prior epoch, so a stale answer installs
+		// nothing. Unless it catches up on the session already open, it also
+		// clears ref and capabilities before the await: no mutation or
+		// requireRef-only operation (setReasoningEffort, cancelQueued, loadOlder)
+		// can reach the wire until the pair is installed together on success. The
+		// requested threadRef is captured only in the epoch; it is NOT written to
+		// ref until success.
+		openEpoch += 1;
+		if (!catchUp || ref !== threadRef || replacedElsewhere) forgetThread();
+		replacedElsewhere = false;
+		return openEpoch;
 	}
 
 	function readWithPushedCapabilities(thread: Thread, epoch: number): Thread {
@@ -650,9 +671,9 @@ export function createConversationService<ReadLease = unknown>(
 			// The compatibility cursor is intentionally ignored: open() must send
 			// exactly the canonical unbounded subscribed open request. Bounded
 			// live projection lives exclusively in readProjection; cursor paging
-			// lives exclusively in thread/turns/list. beginOpen clears BOTH ref
-			// and capabilities before the await so the service is fail-closed
-			// during the read; the pair is installed together only on success.
+			// lives exclusively in thread/turns/list. An open clears BOTH ref and
+			// capabilities before the await so the service is fail-closed during
+			// the read; the pair is installed together only on success.
 			const epoch = beginOpen(threadRef);
 			const readLease = options.onReadStart?.(threadRef);
 			const response: ThreadReadResponse = await subscribedRead(threadRef).read({ includeTurns: true });
@@ -693,7 +714,7 @@ export function createConversationService<ReadLease = unknown>(
 		async readProjection(threadRef, heldSnapshot) {
 			const pagingInstance =
 				ref === threadRef ? instanceId : pendingProjection?.ref === threadRef ? pendingProjection.instanceId : null;
-			const epoch = beginOpen(threadRef);
+			const epoch = beginOpen(threadRef, true);
 			const readLease = options.onReadStart?.(threadRef);
 			const readOnce = (snapshot?: SnapshotIdentity) =>
 				subscribedRead(threadRef).read({
@@ -710,21 +731,33 @@ export function createConversationService<ReadLease = unknown>(
 				let response: ThreadReadResponse;
 				let replacedHeldHistory = false;
 				try {
-					response = await readOnce(heldSnapshot);
+					try {
+						response = await readOnce(heldSnapshot);
+					} catch (error) {
+						// A held snapshot that predates the server's bounded update log
+						// is refused with transcriptItemCursorStale. The refusal
+						// indicts the held window, not the thread: without a
+						// fallback, every refresh and reconnect re-derives the same
+						// stale window from the retained history and fails the same
+						// way, so the conversation cannot recover. Retry exactly once
+						// with no held snapshot: the fresh window replaces the held
+						// history through this same publish, and the draft lives in
+						// the store, untouched here.
+						if (heldSnapshot === undefined || !isStaleCursorError(error)) throw error;
+						response = await readOnce(undefined);
+						replacedHeldHistory = true;
+					}
 				} catch (error) {
-					// A held snapshot that predates the server's bounded update log
-					// is refused with transcriptItemCursorStale. The refusal
-					// indicts the held window, not the thread: without a
-					// fallback, every refresh and reconnect re-derives the same
-					// stale window from the retained history and fails the same
-					// way, so the conversation cannot recover. Retry exactly once
-					// with no held snapshot: the fresh window replaces the held
-					// history through this same publish, and the draft lives in
-					// the store, untouched here.
-					if (heldSnapshot === undefined || !isStaleCursorError(error)) throw error;
-					response = await readOnce(undefined);
-					replacedHeldHistory = true;
+					if (openEpoch === epoch) {
+						if (sessionIsGone(error)) forgetThread();
+						// The address that stands no longer waits on this read.
+						if (ref !== null) opening = null;
+					}
+					throw error;
 				}
+				// From here the answer decides, not what was known before it: one
+				// that cannot be taken in leaves the service fail-closed.
+				if (openEpoch === epoch) forgetThread();
 				// Compute ALL response-derived projection work BEFORE committing the
 				// pair — a throw in hydration or projectConversation (or a
 				// malformed response) leaves ref+capabilities null/fail-closed. Only
@@ -773,9 +806,9 @@ export function createConversationService<ReadLease = unknown>(
 
 		async loadOlder(cursor, before) {
 			const pending = pendingProjection;
-			if (ref === null && pending !== null && pending.instanceId !== null) {
-				// A same-session refresh closes mutation gates while validating its
-				// snapshot. Paging waits for validation while retaining its cursor.
+			if ((ref === null || opening !== null) && pending !== null && pending.instanceId !== null) {
+				// A page is seated against the projection a refresh is about to
+				// install. Paging waits for it while retaining its cursor.
 				const expected = pending;
 				let projection: PendingProjection = pending;
 				for (;;) {
@@ -824,6 +857,14 @@ export function createConversationService<ReadLease = unknown>(
 				notificationUnsub();
 			}
 			const unsubscribe = client.onNotification((notification) => {
+				const target = notification.params as { ref?: string; threadId?: string };
+				if (ref !== null && target.ref === ref && target.threadId && target.threadId !== threadId) {
+					if (opening === null) replacedElsewhere = true;
+					else {
+						forgetThread();
+						opening.threadId = null;
+					}
+				}
 				if (notification.method === "thread/status/changed") {
 					const params = notification.params;
 					const committed = ref !== null && params.ref === ref && params.threadId === threadId;
@@ -832,7 +873,7 @@ export function createConversationService<ReadLease = unknown>(
 						params.ref === opening.ref &&
 						(opening.threadId === null || params.threadId === opening.threadId);
 					if ((committed || pending) && params.capabilities !== undefined) {
-						// Preserve pushes during hydration without permitting mutations until its read succeeds.
+						// A push during a read is newer than its answer, which must not undo it.
 						try {
 							const next = extractCapabilities(params.capabilities);
 							if (committed) capabilities = next;
@@ -972,10 +1013,10 @@ export function createConversationService<ReadLease = unknown>(
 			return response;
 		},
 
-		async forkAside() {
+		async forkAside(parent) {
 			requireCap("forkFromTurn", "forkAside");
 			const parentRef = requireRef();
-			const response = await unansweredAsides.send(client, { ref: parentRef, aside: true }, idFactory);
+			const response = await unansweredAsides.send(client, { ref: parentRef, aside: true }, parent, idFactory);
 			const childRef = nonemptyString(response.thread?.evener?.ref, "aside session reference");
 			if (childRef === parentRef) throw new Error("The aside response did not identify a new session.");
 			return response;
@@ -1010,8 +1051,11 @@ export function createConversationService<ReadLease = unknown>(
 		async models() {
 			if (ref === null || !modelScope) throw new ModelCatalogUnboundError("No model catalog scope is available.");
 			const epoch = openEpoch;
-			const catalog = await client.request("model/list", { ...modelScope });
-			if (epoch !== openEpoch) throw new ModelCatalogUnboundError("The conversation changed while loading models.");
+			const scope = modelScope;
+			const catalog = await client.request("model/list", { ...scope });
+			// A catch-up read that was already out can move the session elsewhere.
+			if (epoch !== openEpoch || modelScope?.harness !== scope.harness || modelScope?.cwd !== scope.cwd)
+				throw new ModelCatalogUnboundError("The conversation changed while loading models.");
 			return catalog;
 		},
 
@@ -1085,11 +1129,7 @@ export function createConversationService<ReadLease = unknown>(
 			// flight before close cannot republish into the closed service.
 			openEpoch += 1;
 			opening = null;
-			ref = null;
-			modelScope = null;
-			instanceId = null;
-			threadId = null;
-			capabilities = null;
+			forgetThread();
 		},
 	};
 }
