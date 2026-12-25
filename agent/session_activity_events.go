@@ -126,6 +126,18 @@ func (jm *jobManager) noteWatchActivity(receiver string) {
 	jm.watchActivityReceivers[receiver] = struct{}{}
 	jm.watchActivityMu.Unlock()
 }
+
+// publishReleasedWatches tells the receivers of every watch that its armed
+// state moved: once the runtime is released, nothing proves that it is armed.
+func (jm *jobManager) publishReleasedWatches() {
+	jm.mu.Lock()
+	for _, cfg := range jm.watches {
+		jm.noteWatchActivity(cfg.receiverSessionID)
+	}
+	jm.mu.Unlock()
+	jm.publishWatchActivity()
+}
+
 func (jm *jobManager) publishWatchActivity() {
 	jm.publishWatchActivityContext(noBound)
 }
