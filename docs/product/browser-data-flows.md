@@ -283,6 +283,9 @@ for the background queue.
    only its latest page. Updates that arrived during the read still refresh the
    older rows the page holds. A read that fails or is replaced leaves them to the
    next one. Row versions decide, so no row returns to an older state.
+   A read that does not know when the session started or was last written keeps
+   the times the page holds for the same session. Another session at the same
+   ref does not take them over.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
    stops at the first matching item for a single update. A second lookup in
    the same turn builds an identity index for the rest of the merge. Display
