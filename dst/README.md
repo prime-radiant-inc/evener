@@ -135,6 +135,14 @@ it still means the same after the code has changed. `dst/plans/open` holds plans
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
+A plan can name, under `undo`, a patch in `dst/plans/undo` that takes its repair out
+again. `dstrecall -plans dst/plans -clean PROGRAM -out DIR -clients web,expo` then
+builds the program without each of these repairs and says whether the plan reports it. One
+that stays silent guards nothing any more, because the code around it has changed: it was
+`never reached`, or `reached, not noticed`. The command ends with an error then. The
+nightly job is the place for it; every patch takes a build. The iPhone client is not
+built anew for a patch, so a plan for a repair in Swift names none.
+
 `dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
 defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.
 

@@ -185,7 +185,14 @@ func readHelpers(file string) map[string]*helper {
 
 // hurt reports whether a helper has lost something that it cannot work without.
 func (r *Runner) hurt(h *helper) bool {
-	return r.isLost(h.session) || r.without != "" && h.account == r.without
+	return r.isLost(h.session) || r.unaccounted(h)
+}
+
+// unaccounted reports whether a helper works with an account that the owner has
+// removed since. Nothing can bring it back, so what it is owed goes to the
+// conversation at once.
+func (r *Runner) unaccounted(h *helper) bool {
+	return r.without != "" && h.account == r.without && !r.isLost(h.session)
 }
 
 // stranded counts the hurt helpers that are still to be told something.
@@ -276,6 +283,12 @@ func (r *Runner) checkWork(last bool) (open bool) {
 				case n == 0:
 					r.W.fault("lost", fmt.Sprintf("report %s of %s counts as delivered, but %s never got it", x, names[h.session], names[boss]))
 				}
+			}
+			if alive && !above(id, stopped) && r.unaccounted(h) && h.gaveUp.UnixNano() < c.Daemon.Start {
+				for _, x := range slices.Sorted(maps.Keys(h.notices)) {
+					r.W.fault("stuck", fmt.Sprintf("nobody was told %s, which %s was owed when its account was removed", x, names[h.session]))
+				}
+				continue
 			}
 			if !calm[h.session] && !(last && alive && !above(id, stopped)) {
 				open = open || (h.open || len(h.notices) > 0) && alive && !above(id, stopped)

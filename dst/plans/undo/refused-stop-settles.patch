@@ -1,0 +1,13 @@
+diff --git a/appwire-client/typescript/state/mutation/dispatcher.ts b/appwire-client/typescript/state/mutation/dispatcher.ts
+index c8b3be1a33..c113a7aa36 100644
+--- a/appwire-client/typescript/state/mutation/dispatcher.ts
++++ b/appwire-client/typescript/state/mutation/dispatcher.ts
+@@ -676,7 +676,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
+         this.#onStorageChange([record.targetRef], { kind: "transientRefusal", projectedShapeUnchanged });
+         return "stop";
+       }
+-      if (record.method === "turn/interrupt" && refusedStopAsIdle(error)) {
++      if (record.method === "turn/interrupt" && false) {
+         await this.#storage.settleApplied(record.clientMutationId);
+         this.#onStorageChange([record.targetRef]);
+         return "advance";

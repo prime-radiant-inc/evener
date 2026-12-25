@@ -29,5 +29,6 @@
    "chat": 1
   }
  ],
- "slow": 200
+ "slow": 200,
+ "undo": "refused-stop-settles.patch"
 }
