@@ -503,7 +503,7 @@ retired together.
 A client holds an unbroken run of rows down from the live end and one cursor
 for what is older. A latest-window read that merges into held rows returns a
 cursor of its own, for the rows below its window. One rule decides which of
-the two continues, on the web and in the Expo app
+the two continues
 ([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
 
 - The held cursor, or the held end of history, continues while held rows reach
@@ -533,11 +533,7 @@ which moves the cursor past them. Any other hub pages down through them, and
 each row merges into the copy already held.
 
 When a page or a read comes from the saved index as a fallback, the live cursor
-is kept for the live view's return. In the Expo app a saved view pages by
-position on a hub that advertises `pageBefore`. On any other hub, as for a
-session on another machine, it pages by the saved index's own cursor, and a
-page without one ends it. A refused saved cursor re-reads like a live one, and
-the scroll goes on in whichever view that read brings.
+is kept for the live view's return.
 
 ## Browser transcript cache
 

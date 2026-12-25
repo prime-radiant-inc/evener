@@ -245,9 +245,9 @@ not one of the `evener/thread/*` activity reads below and carries no delegate,
 job or watch rows.
 
 A working session is stuck after ten minutes without transcript motion, and
-never while one of its subagents runs. The web session pane, the phone tray and
-the phone Board all read that one rule from `@evener/appwire-client`
-(`isStuck`). The web's short quiet hint at twenty seconds is a separate, softer
+never while one of its subagents runs. The web session pane reads that rule
+from `@evener/appwire-client` (`isStuck`); the iPhone app ports it in
+[`SessionActivityRules`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/SessionActivityRules.swift). The web's short quiet hint at twenty seconds is a separate, softer
 state that is not called stuck.
 
 Transcript delegate cards and status indicators use the same
@@ -387,7 +387,7 @@ The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
 
-The phone's [alert feed](../../mobile-native/src/alerts/alertEvents.ts) follows
+The iPhone app's [session events](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift) follow
 Board bands. A new nonblocking Warning waits while live children run. A warning
 that remains alerts when the last child settles; one that clears first never
 alerts. Warnings carrying a pending question or approval remain immediately
@@ -397,10 +397,9 @@ offline rules still apply. Combined banners, Needs you counts and Next
 navigation use the same Board attention membership.
 
 The browser's [`effectiveSessionState`](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx)
-and the phone's [`boardState`](../../appwire-client/typescript/state/navigation/liveAttention.ts) own
-these projections. The browser uses the shared navigation store; the phone keeps
-its existing BoardController/NavigationPages delivery and shared decoding.
-Both reuse the [shared live tally selector](../../appwire-client/typescript/state/navigation/selectors.ts).
+and the iPhone app's [Board attention rules](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift) own
+these projections. The browser uses the shared navigation store and the
+[shared live tally selector](../../appwire-client/typescript/state/navigation/selectors.ts).
 Status does not reconstruct counts from loaded child rows or acquire activity
 collection demand. Hub aggregation and domain activity authority stay independent.
 
@@ -769,9 +768,8 @@ has its header but cannot be read fails the read: its attention is unknown, not
 absent. The next daemon start closes a delegate that has no transcript or header
 as not resumable and keeps the session.
 
-The [delegate projection](../../agent/session_activity_delegates.go),
+The [delegate projection](../../agent/session_activity_delegates.go) and
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
-and [phone outcome adapter](../../mobile-native/src/subagents/subagentModel.ts)
 define this boundary. The recordings include real done, failed, stopped and
 resumed runs; regenerate them with `make fuzz-goldens` when the producer changes.
 
@@ -1271,20 +1269,10 @@ questions and approvals keep their attention treatment. A list's active strip
 combines its terminal outcomes in its quiet Done segment and disappears when
 none of its rows is running.
 
-The native binding retains shared membership across disconnection and client
-replacement, passing the filtered snapshot and its adopted boot generation to
-the next store as [shared client responsibilities](#shared-client-responsibilities)
-describes; the disconnected Agents list renders that sanitized tree. Its shared
-store owns paging, retries and later-page replay; the screen owns filter,
-search, independent disclosures and visible page demand.
-A successful page that only changes a closed fold's count keeps the observed
-end demand, because the native list emits its end callback once per content
-length. Each resource's shared loading/error state gates that demand. New visible
-rows, changed content geometry or scrolling away require a fresh native edge
-observation; an unfocused screen supplies no new demand. Errors recover through
-the shared backoff, and disposal rejects delayed pages. Renderer tests exercise
-the installed native edge latch, stable qualified row identity and preserved
-view intent through recovery.
+The iPhone app's
+[`SessionActivityStore`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/SessionActivityStore.swift)
+owns paging, retries and replay from the root when a page cursor goes stale; the
+screens own filter, search and disclosure.
 Physical-device scroll geometry, safe areas, keyboard and VoiceOver behavior
 require separate qualification.
 
@@ -1774,25 +1762,11 @@ transcript for a job log. Saved layouts restore a legacy session-ref
 transcript pane as its conversation pane; job-log transcript panes keep
 their pane.
 
-The [native binding](../../mobile-native/src/subagents/subagentTree.ts) projects
-subtree activity through the same shared store. Summary holders and collection
-holders acquire demand separately, and client replacement fences old replies.
-Its retained rendering tree does not own a separate network or retry loop.
-Client lifetime changes retire pending model replies even when the same client
-object later returns; accepted model evidence remains useful during disconnect.
-[Stop-request display records](../../mobile-native/src/subagents/stopRequests.ts)
-use the authoritative child ref and raw delegate ID, so another source's equal
-ID cannot acquire that request's label or suppress its stop control.
-[Conversation reads](../../mobile-native/src/conversation/services/conversation.ts) and
-[session links](../../mobile-native/src/session/sessionMessage.ts) use the same
-additive thread lease as activity, preserving another holder when a screen closes.
-
 The [browser ownership tests](../../cmd/evener-hub/frontend/src/stores/sessionActivitySubscriptions.test.ts),
-[visible paging and action tests](../../cmd/evener-hub/frontend/src/shell/activitybar/activityApi.test.tsx),
-[native binding tests](../../mobile-native/src/subagents/sessionActivityBinding.test.ts)
-and [native lease tests](../../mobile-native/src/session/sessionActivityLeases.test.ts)
-exercise these boundaries. Browser geometry and native bundling are separate
-qualification gates; these contracts do not establish a device or provider run.
+[visible paging and action tests](../../cmd/evener-hub/frontend/src/shell/activitybar/activityApi.test.tsx)
+and the iPhone app's
+[activity store tests](../../ios/Packages/EvenerKit/Tests/EvenerCoreTests/Activity/SessionActivityStoreTests.swift)
+exercise these boundaries. Browser geometry is a separate qualification gate; these contracts do not establish a device or provider run.
 
 ## Navigation boundary
 
@@ -1812,7 +1786,7 @@ keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
 
-While the React Native Board is visible, it retries failed reads of the mixed
+While a Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the
 section’s ordinary total plus the mixed rows already assigned to that section.
 
@@ -1857,6 +1831,6 @@ When changing this boundary, update the [subsystem map](subsystems.md), public
 contracts, domain producers, routing tests and actual client lifetimes together.
 Preserve user-visible assertions when migrating an activity consumer to a new
 API, and verify recorded delegate outcomes in `agent/testdata/subagentwire`
-through the shared adapter and phone renderer. Paging tests must cover refresh
+through the shared adapter. Paging tests must cover refresh
 and reconnect after loading multiple pages, including a visible row on a later
 page. The APIs are useful independently of a particular panel or navigation layout.

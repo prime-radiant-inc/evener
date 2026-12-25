@@ -174,8 +174,7 @@ draft. Send stays disabled while recovery ownership is being consolidated.
 ## A Clear among a client's messages
 
 The browser and the iPhone send a Clear from the same durable line as the
-messages, so the messages behind it wait for its outcome. The Android client asks
-for it directly, and nothing queues behind it.
+messages, so the messages behind it wait for its outcome.
 
 - A session that runs a turn, holds a queue or waits for an answer does not
   offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
@@ -324,158 +323,6 @@ stopped by then, the message resumes it like any other.
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
 
-The Android client also reads a session that no screen holds again while a
-message for it waits, after 1 second and then doubling to every 30 seconds. The
-message therefore goes out when the machine returns, not when someone opens the
-session. These timed looks take only the sessions it could not read, so one
-machine that is away never makes the client resume another session, whose resume
-was refused, again and again.
-
-## Android development client
-
-The following SQLite and native screen contracts apply to the deferred Android
-client.
-
-The transcript ghosts and Queue sheet share the same eligible local messages,
-including offline waiting messages and messages held by Stop. Edit appends to
-current work; Remove deletes only the selected durable identity. Local Edit
-waits for a loaded, saved, non-submitting draft and completed image encoding.
-Remove does not require an empty or ready composer. Queue-sheet Edit closes the
-sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery. A message
-behind a delivery-uncertain one says that it waits for the person to check or
-discard that one, not that it is sending.
-
-When a read finds that the session is gone, because it was deleted or the hub
-knows neither a daemon nor saved history for it, no later read can send or
-settle what the phone still has for it. Every such message then waits with the
-refused ones, whether it was unsent, sent without an answer, or accepted and not
-yet recorded. The row says that the session is gone and offers Discard, and Edit
-for a message without attachments. A message a Stop held stays as it is.
-
-The native screen passes the complete composition through online, offline and
-command submission: text, image bytes and names, selections, mentions and exact
-recovery source IDs. Image-only and selection-only work can be sent. Existing
-slash-command attachment routing is unchanged. When the leading built-in
-invocation is itself a selected skill or command mention, the complete
-composition routes as a message. A selection elsewhere in the composition does
-not change a leading `/queue` or other built-in command route.
-Accepted daemon queue editing
-remains text-only; delivery-uncertain Discard and rejected recovery keep their
-separate controls and restrictions.
-
-Drafts and mutations live in separate SQLite databases. An Edit first claims the
-source as durable editing recovery, then saves its ID beside the draft. Reopening
-the screen reacquires any unowned editing sources, including a claim interrupted
-before draft save. A source is hidden only when saved draft ownership represents
-that exact ID. If the initial append save fails, the prior draft has no source ID,
-so the retained source stays visible and recoverable. If a later typing save fails,
-the last saved draft still owns its source IDs; those sources stay hidden from
-Discard while Retry saving preserves the captured composition. Restored image
-capacity can also complete a pending append. Recovery never sends automatically.
-
-Replacing a recovered draft with a goal command parks the previous composition —
-its text, images and recovery source IDs — in the native draft record instead of
-re-appending it, so reconciliation leaves the goal composition alone and `/goal`
-still routes as a built-in command. The park appears as a draft ghost: Edit
-restores it whole once the composer is empty, and Discard clears it and releases
-its source IDs. Inserting an image reconciles mentions against the resulting
-text: a label the insertion splits loses its mention and canonical selection,
-while a label before or after the insertion keeps its shifted offset.
-
-An identity-changing resume never carries the composer draft or its recovery
-ownership to the resumed ref. Its text, image bytes, skill and command
-selections, editing recovery source IDs, `unconfirmed` composition, capture
-token, and recovery resend acknowledgements all stay with the retired session.
-The replacement screen opens on the resumed ref with no retained draft and
-cannot restore the retired composition. Only the admitted message rows the
-resume is answering move; a resumed destination that already holds work is left
-untouched.
-
-Browser and native outboxes share one receipt-settlement rule from the AppWire
-package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receipt
-keeps an accepted copy of an input-bearing turn and of a note save until
-authoritative state describes it, a receipt-only control keeps none, and a
-recovery row a composer has edited outlives settlement.
-
-An ordinary native submit stores its full `unconfirmed` composition with a local
-capture token. If enqueue commits but draft confirmation fails, that token also
-remains on the local mutation row, tying the row to that uncertainty copy. Before
-Edit or Remove, the native coordinator proves the exact queued row and current
-target identity. A retained editing row must also match the current thread and
-instance identity before it is cleared or appended. The coordinator clears only
-an `unconfirmed` record with the same token, then uses the existing guarded
-Edit/Remove or appends the retained source to the latest draft. The token proves
-local ownership, not daemon admission. Missing or different tokens, including
-older records without token metadata, stay manual and do not block an unrelated
-valid action. If persisting a matching clear fails, the action is blocked and the
-row remains its owner. Remove does not require an otherwise ready composer. The
-built-in completion marker remains evidence of a successful non-message command,
-not message admission.
-
-```mermaid
-flowchart LR
-  Capture[Store uncertain composition with local token] --> Row[Durable local row carries token]
-  Row --> Proof[Prove exact row and current target identity]
-  Proof --> Clear[Persist clear for matching token only]
-  Clear --> Action[Existing guarded Edit or Remove]
-  Action --> Owner[Retained recovery or removed row]
-```
-
-```mermaid
-flowchart LR
-  Source[Retained editing source] --> Capture[Draft captures source IDs]
-  Capture -->|Explicit Send| Receipt[Mutation transaction consumes exact sources and records receipt]
-  Receipt --> Confirm[Draft confirms captured work and persists acknowledgment marker]
-  Confirm --> Ack[Mutation store acknowledges receipt]
-  Ack --> Clear[Draft removes acknowledgment marker]
-```
-
-`queuedMessageControls.ts` reconciles these checkpoints after admission, reopen
-and storage repair. Receipt proof must match the captured IDs; a missing outbox
-row alone proves nothing. Unconsumed captured work returns beside newer typing
-for an explicit Send. Failed acknowledgment exposes Retry without sending again.
-
-Native built-in commands use a separate completion checkpoint. A successful
-non-message command such as `/compact`, `/goal`, `/model`, `/clear`, `/aside`,
-reasoning, shutdown, interrupt, a local command, or an argless queue drain clears
-the edited command and records its exact recovered source IDs before cleanup.
-Cleanup deletes only those IDs and never invokes the command again. Until cleanup
-finishes, the completion marker keeps those rows out of Discard and prevents
-automatic restoration. A cleanup failure stays visible with Retry; newer draft
-text remains usable and is not cleared. A failed command keeps the command and
-its recovered sources. `/steer` and `/queue` carry real message input through the
-ordinary outbox and settle recovery only on the matching resend receipt. Clearing
-the goal with `clear=true` sends `/goal` without consuming the unrelated current
-draft or its recovery ownership.
-
-The browser retries failed empty-source cleanup on its existing serialized
-queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
-when the source is disposed, replaced, edited, or cleanup succeeds. Native cleanup
-uses the screen's explicit Retry after storage failure. Both clients keep command
-execution separate from cleanup, but neither can promise exactly-once external
-RPC effects if the process or storage is lost before any successful local
-completion evidence can persist.
-
-For offline screen recreation, `screens.tsx` stores only the last observed
-matching-ref, connected/open `{threadId, instanceId}` in existing device Storage
-under `queued-message-identity:v1:` plus the composite hub/ref key. Reads, writes
-and null-client registration belong to effects. A current matching conversation
-supersedes this cache. The cache is local Edit/Remove authority only: it does not
-restore a conversation, enable Send, acquire transport or grant capabilities.
-Invalid or failed storage remains visible through Retry; a failed write is not
-durable success. No selected outbox row supplies this identity.
-
-Older native records may retain wire image bytes but lack their original composer
-image-reference associations. Edit preserves their stored prose, including literal
-and gapped `[image N]` references, and assigns attachments noncolliding markers.
-The existing toast asks the user to check references before sending. It cannot
-reconstruct an association that was never stored.
-
-Broader [C05 convergence](friction.md) and C06 rejected-image recovery remain
-deferred. These controls do not establish the cause of a reported screenshot
-duplicate; only a reproduced identity/projection case can establish that cause.
-
 ## Owners and checks
 
 - Shared policy and composition: `appwire-client/typescript/state/mutation` and
@@ -496,29 +343,11 @@ duplicate; only a reproduced identity/projection case can establish that cause.
 - End-to-end component checks: `composer/Composer.queuedMessages.test.tsx`, using
   the real composer, stores and IndexedDB adapter with external transport and
   browser-platform seams.
-- Native integration and cached local identity: `mobile-native/src/screens.tsx`.
-- Native conversation store: `conversation/state/conversation.ts`; its durable
-  pending-row binding is `conversation/state/pendingMutations.ts` and its deferred
-  reread after a mutation settles is `conversation/state/trailingReread.ts`.
-  The screen's composer draft, handoff retry and staged images are
-  `session/useComposerDraft.ts`.
-- Native mutation authority: `nativeMutationRuntime.ts` and
-  `mutationOutboxStorage.ts`; draft ownership and bytes: `draftDocument.ts` and
-  `draftRepository.ts`; separate-store coordination: `queuedMessageControls.ts`;
-  successful non-message built-ins use `submitBuiltinCommand` and durable
-  completion markers, while `/steer` and `/queue` retain receipt settlement.
-- Native acquisition and projections: `useNativeMutationRecovery.ts`,
-  `MutationRecoveryPanel.tsx` and `session/ghosts.ts`; surfaces:
-  `session/GhostRows.tsx` and `QueueSheet.tsx`.
-- Native checks: `queuedMessageControls.render.test.tsx` renders the production
-  screen and persisted component journeys; `useNativeMutationRecovery.render.test.tsx`
-  checks effect-only acquisition/registration. Other native paths in this list
-  are relative to `mobile-native/src/`.
 
 Paths beginning with `composer/` are under
 `cmd/evener-hub/frontend/src/panes/session/`. Browser recovery consolidates one
-durable owner; native drafts retain exact source IDs across separate stores.
+durable owner.
 
-See [S03 and S11](subsystems.md), the [native guide](../../mobile-native/README.md),
+See [S03 and S11](subsystems.md), the [iPhone app guide](../../ios/README.md),
 the [web guide](../web-ui/README.md) and the historical
 [Stop/outbox design](../design/stop-cancellation-outbox.md).
