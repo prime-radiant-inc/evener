@@ -214,16 +214,15 @@ func (r *hubRelay) startRelayForThread(ctx context.Context, thread appwire.Threa
 // attaching the relay here keeps a session nobody has open free of a
 // daemon-side subscription, which the daemon would count as a viewer. The
 // signal is idempotent, and it takes no ownership: the re-read it asks for is
-// the one that is fenced.
+// the one that is fenced. The daemon serves the session's delegates too, so
+// their readers are told the same.
 func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	ref, threadID := relayThreadRef(thread)
 	if threadID == "" {
 		return
 	}
-	broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-		ThreadID: threadID,
-		Ref:      ref,
-	})
+	r.resyncLocalThread(ref, threadID)
+	r.resyncDelegates("", threadID)
 }
 
 // resyncUnfencedSession tells the clients that have a session or one of its
@@ -231,26 +230,32 @@ func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 // read it while it was fenced, and what they read withholds every action until
 // they read again.
 func (r *hubRelay) resyncUnfencedSession(was hubcore.LiveEntry) {
-	resync := func(ref, threadID string) {
-		broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref})
-	}
-	resync(hubcore.LiveRowRef(was), was.SessionID)
-	stateDir := was.StateDir
+	r.resyncLocalThread(hubcore.LiveRowRef(was), was.SessionID)
+	r.resyncDelegates(was.StateDir, was.SessionID)
+}
+
+// resyncDelegates tells the readers of the delegates of a session to read
+// again. Without a state directory, the saved session names it.
+func (r *hubRelay) resyncDelegates(stateDir, sessionID string) {
 	if stateDir == "" && r.cfg.Past != nil {
-		if saved, ok := r.cfg.Past.Find(was.SessionID); ok {
+		if saved, ok := r.cfg.Past.Find(sessionID); ok {
 			stateDir = saved.StateDir
 		}
 	}
 	if stateDir == "" {
 		return
 	}
-	delegates, err := agent.SessionOwnedDelegateIDs(r.server.Lifetime(), stateDir, was.SessionID)
+	delegates, err := agent.SessionOwnedDelegateIDs(r.server.Lifetime(), stateDir, sessionID)
 	if err != nil {
-		r.log.Warn(fmt.Sprintf("readers of the delegates of %s are not told that its daemon is gone: %v", was.SessionID, err))
+		r.log.Warn(fmt.Sprintf("readers of the delegates of %s are not told to read again: %v", sessionID, err))
 	}
 	for _, id := range delegates {
-		resync(localAppRef(id), id)
+		r.resyncLocalThread(localAppRef(id), id)
 	}
+}
+
+func (r *hubRelay) resyncLocalThread(ref, threadID string) {
+	broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref})
 }
 
 // broadcastLocalThread tells every client that has a local session open. A
