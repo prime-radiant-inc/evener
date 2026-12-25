@@ -12,6 +12,9 @@ const inotifyEventHeader = 16
 // DirOpens returns a function that reports how often dir itself was opened
 // since the last call. A process opens a directory it writes into only to sync
 // it or to list it.
+//
+// The kernel joins equal events that follow each other, so the watch also takes
+// what tells two opens apart: the close, and a name created between them.
 func DirOpens(t testing.TB, dir string) func() int {
 	t.Helper()
 	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
@@ -19,7 +22,7 @@ func DirOpens(t testing.TB, dir string) func() int {
 		t.Fatalf("watch %s: %v", dir, err)
 	}
 	t.Cleanup(func() { _ = syscall.Close(fd) })
-	if _, err := syscall.InotifyAddWatch(fd, dir, syscall.IN_OPEN); err != nil {
+	if _, err := syscall.InotifyAddWatch(fd, dir, syscall.IN_OPEN|syscall.IN_CLOSE|syscall.IN_CREATE); err != nil {
 		t.Fatalf("watch %s: %v", dir, err)
 	}
 	return func() int {
