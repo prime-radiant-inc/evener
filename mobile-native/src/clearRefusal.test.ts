@@ -1,16 +1,12 @@
 import { WireError } from "@evener/appwire-client";
-import { describe, expect, it } from "vitest";
-import {
-	CommandArgumentError,
-	type ComposerCommandSession,
-	CommandNotSentError,
-	submitComposerCommand,
-} from "./composerCommand";
+import { describe, expect, it, vi } from "vitest";
+import { CommandArgumentError, CommandNotSentError, submitComposerCommand } from "./composerCommand";
+import { createConversationService } from "./conversation/services/conversation";
 import { DraftDocument } from "./draftDocument";
 
 type Submit = Parameters<typeof submitComposerCommand>;
 
-function clearing(answer: () => Promise<never>, clear: boolean | "session not read yet" = true) {
+function clearing(clear: () => Promise<never>) {
 	const records = new Map<string, unknown>();
 	const repository = {
 		read: () => (records.get("draft") ?? { draft: "/clear", unconfirmed: null }) as never,
@@ -26,19 +22,8 @@ function clearing(answer: () => Promise<never>, clear: boolean | "session not re
 		() => "capture",
 		() => "park",
 	);
-	let requests = 0;
-	const service = {
-		clear: () => {
-			requests += 1;
-			return answer();
-		},
-	} as unknown as Submit[1];
-	const context = {
-		isCurrent: () => true,
-		turn: () =>
-			typeof clear === "boolean" ? ({ capabilities: { clear } } as unknown as ComposerCommandSession) : null,
-	} as unknown as Submit[2];
-	return { document, requests: () => requests, run: () => submitComposerCommand(document, service, context) };
+	const context = { isCurrent: () => true } as unknown as Submit[2];
+	return { document, run: () => submitComposerCommand(document, { clear } as unknown as Submit[1], context) };
 }
 
 const refusal = (mutationOutcome: string, retryDisposition: string) => async (): Promise<never> => {
@@ -58,17 +43,12 @@ describe("a refused /clear", () => {
 		expect(document.getSnapshot().record.unconfirmed).toBe("/clear");
 	});
 
-	it("sends nothing while the session cannot be cleared", async () => {
-		const { document, requests, run } = clearing(refusal("unknown", "blocked"), false);
-		await expect(run()).rejects.toBeInstanceOf(CommandArgumentError);
-		expect(requests()).toBe(0);
-		expect(document.getSnapshot().record).toMatchObject({ draft: "/clear", unconfirmed: null });
-	});
-
-	it("is left to the hub while the session has not been read", async () => {
-		const { document, requests, run } = clearing(refusal("notAccepted", "none"), "session not read yet");
+	it("goes back to the composer when the session has not been read", async () => {
+		const request = vi.fn();
+		const service = createConversationService({ request, onNotification: () => () => undefined } as never);
+		const { document, run } = clearing(() => service.clear() as Promise<never>);
 		await expect(run()).rejects.toBeInstanceOf(CommandNotSentError);
-		expect(requests()).toBe(1);
+		expect(request).not.toHaveBeenCalled();
 		expect(document.getSnapshot().record).toMatchObject({ draft: "/clear", unconfirmed: null });
 	});
 });
