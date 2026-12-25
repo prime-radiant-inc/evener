@@ -75,7 +75,7 @@ func Main(evener func()) {
 	flag.StringVar(&o.Heap, "heapprofile", "", "write what the simulator holds at the end of a run")
 	flag.StringVar(&o.Steps, "steps", "", "write the scheduler's decisions to this file")
 	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
-	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
+	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses and the second time without skipping what was computed before, and report a difference as a problem")
 	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
 	limit := flag.Duration("limit", 0, "start no more runs after this long")
 	flag.Parse()
@@ -152,7 +152,7 @@ func Main(evener func()) {
 				return
 			}
 			delete(first, n/2)
-			if x.Trace != r.Trace || x.Sched != r.Sched || x.Died != r.Died {
+			if same := x.Trace == r.Trace && x.Sched == r.Sched && x.Died == r.Died; !same && !(x.Full && r.Full) {
 				r.Problems = append(r.Problems, Problem{Kind: "harness", Detail: fmt.Sprintf("not repeatable: %d events %s and %d events %s", x.Events, x.Trace, r.Events, r.Trace)})
 			}
 		}
@@ -239,6 +239,7 @@ type Result struct {
 	Phases    []Phase        `json:"phases,omitempty"` // and where it and that of the client hosts went
 	Problems  []Problem      `json:"problems,omitempty"`
 	Known     []Problem      `json:"known,omitempty"`
+	Full      bool           `json:"full,omitempty"` // it took too much memory; where that ends a run depends on the machine
 	Died      string         `json:"died,omitempty"` // the simulator itself failed
 	Refusals  []Refusal      `json:"refusals,omitempty"`
 	Logged    []string       `json:"logged,omitempty"`
@@ -323,7 +324,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Phases: r.Phases}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Phases: r.Phases, Full: w.full}
 	if r.Film != nil {
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()

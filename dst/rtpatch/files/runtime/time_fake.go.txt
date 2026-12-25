@@ -33,6 +33,7 @@ func write(fd uintptr, p unsafe.Pointer, n int32) int32 {
 //go:nosplit
 func simSelectRand(n uint32) uint32 {
 	if sim.on {
+		sim.calls++
 		return simrandn(n)
 	}
 	return cheaprandn(n)

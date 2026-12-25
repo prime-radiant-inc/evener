@@ -17,6 +17,8 @@ import (
 	"slices"
 	"syscall"
 	"unsafe"
+
+	"primeradiant.com/evener/dst/replay"
 )
 
 // supervisor runs plans. Each worker has a nursery: this program again,
@@ -50,6 +52,7 @@ type job struct {
 	Plan  Plan
 	Opt   options
 	Shift int            // bytes to waste first, so that everything has another address
+	Again bool           // the second run of -twice
 	Pids  map[string]int // of the client hosts
 }
 
@@ -158,6 +161,7 @@ func born(hosts map[string]*Host) {
 	if err != nil {
 		fatal(err)
 	}
+	replay.Check = j.Again
 	for kind, h := range hosts {
 		h.pid = j.Pids[kind]
 	}
@@ -167,6 +171,9 @@ func born(hosts map[string]*Host) {
 		}
 	}
 	r := child(j.Plan, root, j.Opt, hosts)
+	for _, x := range replay.Wrong {
+		r.Problems = append(r.Problems, Problem{Kind: "harness", Detail: "not the same when done again: " + x})
+	}
 	if j.Opt.Keep {
 		if err := keep(j.Opt.Root+"/kept", os.DirFS(root)); err != nil {
 			fmt.Fprintln(os.Stderr, "dst: keep the disk:", err)
@@ -229,11 +236,7 @@ func (s *supervisor) run(next func() (Plan, bool), done func(int, *Result)) erro
 			if !ok {
 				break
 			}
-			shift := s.shift
-			if s.twice && count%2 == 1 {
-				shift += 5e6
-			}
-			if err := s.give(w, p, shift); err != nil {
+			if err := s.give(w, p, s.twice && count%2 == 1); err != nil {
 				return err
 			}
 			w.number = count
@@ -276,7 +279,11 @@ func (s *supervisor) all(plans []Plan) ([]*Result, error) {
 	return out, err
 }
 
-func (s *supervisor) give(w *worker, p Plan, shift int) error {
+func (s *supervisor) give(w *worker, p Plan, again bool) error {
+	shift := s.shift
+	if again {
+		shift += 5e6
+	}
 	if err := w.out.Truncate(0); err != nil {
 		return err
 	}
@@ -284,7 +291,7 @@ func (s *supervisor) give(w *worker, p Plan, shift int) error {
 	for kind, h := range w.hosts {
 		pids[kind] = h.pid
 	}
-	b, err := json.Marshal(job{Plan: p, Opt: s.o, Shift: shift, Pids: pids})
+	b, err := json.Marshal(job{Plan: p, Opt: s.o, Shift: shift, Again: again, Pids: pids})
 	if err != nil {
 		return err
 	}

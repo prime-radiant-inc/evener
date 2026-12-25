@@ -55,6 +55,7 @@ type World struct {
 	busy     map[string]bool    // conversations that run a turn, as last told to any client
 	began    map[string][]int64 // when they became busy
 	at       []alarm
+	full     bool // it was ended because it took too much memory
 	burst    struct {
 		until time.Duration
 		from  int
@@ -307,6 +308,7 @@ func (w *World) runaway(busy bool) bool {
 		return true
 	}
 	if w.turns++; (busy || w.turns%1024 == 0) && memoryMB() > memoryLimit {
+		w.full = true
 		w.fault("harness", fmt.Sprintf("this run used more than %d MB", memoryLimit))
 		return true
 	}
