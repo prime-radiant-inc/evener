@@ -1827,6 +1827,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 	s.attachTranscript(tw, transcriptEntries)
+	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
+		observe(s)
+	}
 	// readAppended reads what a restore-time replay appended to the transcript,
 	// so later restore steps (crash closure, skill reconciliation, delegate
 	// attention rearm, and SessionStart TranscriptEntries) see the full file.

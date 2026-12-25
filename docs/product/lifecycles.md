@@ -137,9 +137,13 @@ copy of a row wins.
 A turn whose final answer is recorded is over even if the daemon died before it
 recorded the end. [Restore](../../agent/session_execution_answered.go) records
 the missing tool results and a `completed` completion dated to the answer, and
-does not call the model for that turn again. A message that only reported
-progress does not end the turn, and neither does an answer a configured Stop
-hook had not yet decided on: those turns are reclaimed. A turn an accepted Stop
+does not call the model for that turn again. If a later turn already follows
+that answer, only the completion is recorded, because tool results must stand
+right behind their calls. A message that only reported progress does not end the
+turn, and neither does an answer a configured Stop hook had not yet decided on:
+those turns are reclaimed. The hook's decision is saved only with the
+completion, so an answer it had already allowed also runs again if the daemon
+dies in the short gap between the two. A turn an accepted Stop
 names ends `interrupted`, wherever between the Stop and the recorded end the
 daemon died.
 
