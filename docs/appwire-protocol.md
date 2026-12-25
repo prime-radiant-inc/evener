@@ -76,9 +76,10 @@ change it, edit the catalog and/or the prose template
 4. **Notifications.** While subscribed, the server pushes the notifications in
    the catalog below (turn/item lifecycle, deltas, queue and status changes,
    jobs, warnings).
-5. **Reconnect + resynchronize.** On a dropped socket, authenticate and
-   initialize again, restore subscriptions, then hydrate from authoritative
-   snapshots. A replacing subscription is appropriate only when the caller owns
+5. **Reconnect + resynchronize.** Bound every connection attempt, opening the
+   socket included: a silent network reports neither success nor failure. On a
+   dropped socket, authenticate and initialize again, restore subscriptions, then
+   hydrate from authoritative snapshots. A replacing subscription is appropriate only when the caller owns
    the connection's subscription set. Recorded history repairs the view, but
    transient events are not guaranteed to replay without loss. Fence results
    from the old connection generation instead of merging them into new state.
