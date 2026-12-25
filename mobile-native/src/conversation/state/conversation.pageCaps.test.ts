@@ -99,6 +99,7 @@ describe("ConversationStore", () => {
 					],
 					evener: evenerWith({ activeTurnId: "t0" }),
 				}),
+				true,
 			);
 			store.setState({ olderCursor: "cursor-1" });
 			const ctrl = makeControlledRead(service);
@@ -107,6 +108,8 @@ describe("ConversationStore", () => {
 					turns: [makeTurn({ id: "t0", status: "inProgress", items: rereadItems })],
 					evener: evenerWith({ activeTurnId: "t0" }),
 				}),
+				ALL_TRUE_CAPS,
+				{ epoch: 2 },
 			);
 			store.getState().applyNotification(resyncFrame());
 			await ctrl.started(1);
@@ -118,6 +121,7 @@ describe("ConversationStore", () => {
 				expect(rows(store).some((item) => pageIds.has(item.id))).toBe(true);
 			}
 			store.getState().applyNotification(frame);
+			expect(markdownOf(store, "X")).toBe("live-final-text");
 			ctrl.release();
 			await ctrl.completed(1);
 			await yieldMicrotask();
@@ -705,14 +709,14 @@ describe("ConversationStore", () => {
 				...agentMessageItem("wire-x", "live", "inProgress"),
 				transcriptKey: "stable-x",
 			});
-			const { store, service } = await openProjectedWithItems(items);
+			const { store, service } = await openProjectedWithItems(items, { versioned: true });
 			expect(rows(store).filter((item) => item.transcriptKey === "stable-x")).toHaveLength(1);
 			store.getState().applyNotification(
 				historyUpdated({
 					items: [
 						{
 							...{
-								...agentMessageItem("wire-x", "live", "completed"),
+								...agentMessageItem("wire-x", "settled", "completed"),
 								transcriptKey: "stable-x",
 							},
 							turnId: "t0",
@@ -720,12 +724,15 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
-			// A reread whose snapshot ends before that item: the row goes with it,
+			expect(rowById(store, "wire-x")).toMatchObject({ markdown: "settled", streaming: false });
+			// A newer epoch's snapshot ends before that item: the row goes with it,
 			// exactly once, leaving nothing behind under either identity.
 			service.readProjectionResult = makeReadProjectionResult(
 				makeThread({
 					turns: [makeTurn({ id: "t0", items: items.slice(0, 499) })],
 				}),
+				ALL_TRUE_CAPS,
+				{ epoch: 2 },
 			);
 			await store.getState().rehydrate(service);
 			expect(rows(store).filter((item) => item.transcriptKey === "stable-x")).toEqual([]);
@@ -882,7 +889,11 @@ describe("ConversationStore", () => {
 			service: FakeConversationService;
 		}> {
 			const service = new FakeConversationService();
-			service.readProjectionResult = makeReadProjectionResult(makeThread({ turns: [makeTurn({ id: "t0", items })] }));
+			service.readProjectionResult = makeReadProjectionResult(
+				makeThread({ turns: [makeTurn({ id: "t0", items })] }),
+				ALL_TRUE_CAPS,
+				true,
+			);
 			const store = createConversationStore();
 			await store.getState().openProjected(service, "ref-1");
 			return { store, service };
@@ -925,6 +936,7 @@ describe("ConversationStore", () => {
 				}),
 			);
 
+			expect(rowById(store, "unrelated")).toBeDefined();
 			const row = rowById(store, "wire-a");
 			expect(row?.kind).toBe("activity");
 			expect(row?.kind === "activity" && row.members?.[1]?.detail.output).toBe(boundedBefore);
@@ -1203,10 +1215,10 @@ describe("ConversationStore", () => {
 		});
 
 		it("preserves a later clustered member's output when a sparse completion omits text", async () => {
-			const { store } = await openProjectedWithItems([
-				reasoningItem("wire-a", "key-a", "first"),
-				reasoningItem("wire-b", "key-b", "accumulated"),
-			]);
+			const { store } = await openProjectedWithItems(
+				[reasoningItem("wire-a", "key-a", "first"), reasoningItem("wire-b", "key-b", "accumulated", "inProgress")],
+				true,
+			);
 
 			store.getState().applyNotification(
 				historyUpdated({
@@ -1224,6 +1236,10 @@ describe("ConversationStore", () => {
 				}),
 			);
 
+			expect(store.getState().conversation?.turns.flatMap((turn) => turn.items.map((item) => item.status))).toEqual([
+				"completed",
+				"completed",
+			]);
 			const [memberA, memberB] = clusterMembers(store, "wire-a");
 			expect(memberB?.detail.output).toBe("accumulated");
 			expect(memberA?.detail.output).toBe("first");
