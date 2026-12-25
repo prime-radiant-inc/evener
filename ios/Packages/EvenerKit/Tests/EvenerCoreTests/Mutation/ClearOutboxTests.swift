@@ -48,6 +48,29 @@ struct ClearOutboxTests {
         #expect(connection.calls(to: .threadClear).count == 1)
     }
 
+    // MARK: Held by a Stop before the Clear
+
+    @Test func messagesAStopHeldComeBackWhenTheirConversationIsCleared() async throws {
+        let runtime = makeRuntime()
+        connection.isConnected = false
+        let written = try send("written before the clear", on: runtime)
+        try runtime.stop(testTarget)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [written.clientMutationId])
+
+        connection.isConnected = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        connection.on(.threadClear) { ThreadClearResponse(receipt: clearReceipt($0.clientMutationId)) }
+        try runtime.clear(testTarget)
+        #expect(await settled { runtime.heldByStop(for: testTarget.ref).isEmpty })
+
+        let back = runtime.refused(for: testTarget.ref)
+        #expect(back.map(\.clientMutationId) == [written.clientMutationId])
+        #expect(back.first?.canRestoreDraft == true)
+        #expect(back.first?.settleRefusal == .instanceChanged)
+        #expect(connection.calls(to: .turnStart).isEmpty)
+    }
+
     // MARK: Accepted before the Clear
 
     /// The conversation in place of the cleared one, as a read shows it.

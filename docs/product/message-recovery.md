@@ -485,7 +485,9 @@ for it directly, and nothing queues behind it.
 - A message pressed before the Clear never moves, also when it reaches the line
   behind it. Neither does one that went out, a resend that repeats an earlier
   attempt under its id, or a control of the old conversation's queue. The old
-  conversation's instance refuses them, and they wait for the person.
+  conversation's instance refuses them, and they wait for the person. Once the
+  Clear has settled, the iPhone offers a message that a Stop held before it with
+  Edit instead of **Send now**, because its conversation is gone.
 - A Clear of unknown outcome keeps its place when it is offered again, so it
   never erases a message written after it.
 - A Clear offered again after its answer was lost finds another instance behind
