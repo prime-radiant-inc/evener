@@ -713,7 +713,7 @@ describe("AppwireClient retryNow", () => {
     // makes, before its own first await) runs synchronously inside
     // retryNow() itself, not on the next backoff tick.
     expect(sockets).toHaveLength(2);
-    expect(vi.getTimerCount()).toBe(0); // the pending backoff timer was cleared, no new one armed yet
+    expect(vi.getTimerCount()).toBe(1); // only this dial's open deadline: the pending backoff timer was cleared
 
     socketAt(sockets, 1).open();
     await flushUntil(() => client.state === "ready");
