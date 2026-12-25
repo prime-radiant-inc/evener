@@ -814,15 +814,8 @@ test("live-next focuses the session pane even when the URL already matches", asy
   // The URL now matches B while the PANEL holds focus.
   expect(workspaceStore.getState().focusedPaneId).toMatch(/^pane_sessionTasks_/);
 
-  // The URL-equal press: previous from the panel. focusedSessionRef() is
-  // null (the panel is not a session pane), so previous wraps to the list
-  // HEAD... which is A, not the panel's B. Hmm - the URL changes to A. The
-  // decisive URL-equal case is NEXT from B's panel: null current targets
-  // the FIRST live row (A), and the URL is ALREADY /s/local%3Alive-b only
-  // if... no. The decisive case as documented: pressing next with the URL
-  // already on the TARGET. Target A, URL /s/local%3Alive-b -> differs.
-  // Target B, URL on B: previous with current=null targets the LAST row
-  // (B): URL EQUAL. That press must still refocus the session pane.
+  // The URL-equal press: the panel holds focus, so previous has no current
+  // session and targets the LAST live row (B), which the URL already names.
   await user.keyboard("{Alt>}{Shift>}{ArrowLeft}{/Shift}{/Alt}");
   // The press must refocus the session pane (the navigation the user asked
   // for), even though the URL did not move - it already named B.
