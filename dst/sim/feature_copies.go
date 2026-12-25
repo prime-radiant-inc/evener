@@ -124,12 +124,12 @@ func (r *Runner) fork(c *Client, s Step) {
 		send()
 		return
 	}
-	rows := slices.DeleteFunc(slices.Clone(v.Open.Rows), func(x Row) bool { return x.Kind != "user" || markerOf(x.Text) == "" })
+	rows := slices.DeleteFunc(slices.Clone(v.Open.Rows), func(x Row) bool { return x.Kind != "user" || len(markersIn(x.Text)) == 0 })
 	if len(rows) == 0 {
 		return
 	}
 	row := rows[max(len(rows)-1-n, 0)]
-	asked.before = markerOf(row.Text)
+	asked.before = markersIn(row.Text)[0]
 	action := map[string]any{"do": "fork", "key": row.Key}
 	if mode == "edit" {
 		action["text"] = s.Text
