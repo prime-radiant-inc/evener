@@ -24,7 +24,7 @@
    "text": "m2 [wait 700]"
   },
   {
-   "at": 9750,
+   "at": 9704,
    "do": "stop",
    "on": "web-1",
    "chat": 1
