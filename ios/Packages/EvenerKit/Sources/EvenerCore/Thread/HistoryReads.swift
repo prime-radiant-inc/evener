@@ -98,11 +98,21 @@ extension ThreadModel {
     }
 
     /// Keeps the waiting input `held` shows for the same thread when the read
-    /// behind this model could not tell what waits.
+    /// behind this model could not tell what waits. A read that could keeps
+    /// the starts `held` knows to be due while all of them still wait: a turn
+    /// that began since would have taken the first.
     mutating func keepWaitingInput(of held: ThreadModel) {
-        guard waitingInputUnknown, held.threadId == threadId else { return }
+        guard held.threadId == threadId else { return }
+        guard waitingInputUnknown else {
+            let accepted = pendingMutations.filter { $0.executionState == "accepted" }
+            if status.type != ThreadStatusValue.active, held.startsDue.isSubset(of: accepted.map(\.clientMutationId)) {
+                startsDue = held.startsDue
+            }
+            return
+        }
         queue = held.queue
         pendingMutations = held.pendingMutations
+        startsDue = held.startsDue
     }
 
     /// `fields` laid over this model, as the reference spreads a read's

@@ -296,6 +296,8 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  The store notes in memory which starts arrived with no parked message ahead
+  of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending
   input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no

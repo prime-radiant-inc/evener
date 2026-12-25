@@ -99,7 +99,8 @@ rows carrying their `steeringKind` and user-sourced note steering carrying
 
 Every client holds the same set of waiting inputs, whether it was open when they
 changed or opens later. The browser and the iPhone show all of them. The Android
-app shows the queue and, of the other inputs, those sent from the same phone.
+app shows the queue and, of the other inputs, those sent from the same phone,
+those of a stopped session, and a start behind something a Stop parked.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
 among them, in the thread's `pendingMutations`. A read returns that set, and
 `thread/pending-mutations/changed` gives subscribers the whole new set each time
@@ -113,6 +114,11 @@ one when the daemon accepts it and one when a turn takes it.
 
 An accepted steer with no turn to join, one that a Stop parked included, reads on
 the web and the iPhone as delivering with the next turn, not as still being sent.
+An accepted start reads the same way on every client while no turn runs and a
+parked message or steer is ahead of it, and the user's next Send still goes out
+as a Send that runs first. A client that opens or reconnects between the
+acceptance of an ordinary start and its turn, while older messages are parked,
+shows that start as going with the next turn too, until its turn begins.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the

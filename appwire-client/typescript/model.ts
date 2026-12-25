@@ -548,6 +548,10 @@ export interface ThreadModel {
   runningTurnId?: string;
   queue: QueueState | null;
   pendingMutations?: PendingMutation[];
+  /** The starts among `pendingMutations` whose arrival showed that no queued
+   * message is parked ahead of them. Only the frames tell: neither the set nor
+   * the queue says which of a start and a queued message came first. */
+  startsDue?: readonly string[];
   /** The read behind this model could not tell which input still waits
    * (withHeldWaitingInput). */
   waitingInputUnknown?: boolean;

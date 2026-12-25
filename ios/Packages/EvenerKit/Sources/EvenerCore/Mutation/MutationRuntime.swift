@@ -437,7 +437,7 @@ public final class MutationRuntime {
         guard store.awaitsBinding(targetRef) else { return }
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
         let target = MutationTarget(thread)
-        var pendingSend = hasPendingSend(to: targetRef, countingProvisional: false)
+        var pendingSend = hasPendingSend(to: targetRef, on: thread, countingProvisional: false)
         try store.bindProvisional(targetRef) { record in
             var bound = target
             if let shown = record.instanceId, shown != target.expectedInstanceId {
@@ -730,19 +730,21 @@ public final class MutationRuntime {
 
     /// Whether this phone has a turn/start of its own to `ref` the session has
     /// not shown yet (ownPendingSend): a second message then queues behind it.
-    /// A provisional message counts: whatever its verb becomes, it was
-    /// pressed first.
-    public func hasPendingSend(to ref: String) -> Bool {
-        hasPendingSend(to: ref, countingProvisional: true)
+    /// One that `thread` shows waiting behind something a Stop parked does not
+    /// count: a plain Send runs ahead of it. A provisional message counts:
+    /// whatever its verb becomes, it was pressed first.
+    public func hasPendingSend(to ref: String, on thread: ThreadModel?) -> Bool {
+        hasPendingSend(to: ref, on: thread, countingProvisional: true)
     }
 
-    private func hasPendingSend(to ref: String, countingProvisional: Bool) -> Bool {
+    private func hasPendingSend(to ref: String, on thread: ThreadModel?, countingProvisional: Bool) -> Bool {
+        let behindParked = thread?.startsBehindParked ?? []
         let isStart: (MutationRecord) -> Bool = {
             if case .start = $0.payload { return countingProvisional || $0.provisional != true }
             return false
         }
         return store.outbox(for: ref).contains { isStart($0) && $0.state != .canceled }
-            || store.accepted(for: ref).contains(where: isStart)
+            || store.accepted(for: ref).contains { isStart($0) && !behindParked.contains($0.clientMutationId) }
     }
 
     private static func pendingInput(_ record: MutationRecord, _ delivery: PendingInput.Delivery) -> PendingInput? {

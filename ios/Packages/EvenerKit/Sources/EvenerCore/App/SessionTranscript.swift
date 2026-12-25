@@ -138,7 +138,7 @@ public final class SessionTranscript {
         let inputs = pendingInputs().filter { !recorded.contains($0.id) }
         let projected = (model?.pendingMutations ?? []).filter { !recorded.contains($0.clientMutationId) }
         return PendingRows(queue: model?.queue, statusType: model?.status.type ?? "", pending: inputs,
-                           projected: projected)
+                           projected: projected, startsBehindParked: model?.startsBehindParked ?? [])
     }
 
     /// Whether the dock under this transcript has its cards for waiting
