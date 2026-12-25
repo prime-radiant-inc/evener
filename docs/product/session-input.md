@@ -176,7 +176,8 @@ A Stop parks the durable queue and pending steering with `QueueHeld` and
 session's news for its idle delegates wait with them. A start that waits behind a
 parked message or a person's parked steer waits with it until the hold is
 released, or until nothing parked is left ahead of it. A start with nothing parked
-ahead of it runs once the Stop is done. A fresh start, queue, steer, drain or
+ahead of it runs once the Stop is done. A turn begun by a notice, such as the end
+of a background job, leaves parked steers alone. A fresh start, queue, steer, drain or
 promote clears both holds and wakes the session for what waited;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
 harness failure. An admitted Stop keeps durable ownership until it completes
@@ -185,10 +186,16 @@ receipt as replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
 prompt of a failed turn is never replayed automatically. A helper that still has
 news to take waits for the person too: while a hold stands, the retry that would
-bring it the news does not wake the session. ACP task reminders and
-human-note edits use the same steering rail, with daemon-sourced task steering
-rows carrying their `steeringKind` and user-sourced note steering carrying
-`source: user`.
+bring it the news does not wake the session. ACP task
+reminders and human-note edits use the same steering rail, with daemon-sourced
+task steering rows carrying their `steeringKind` and user-sourced note steering
+carrying `source: user`.
+
+A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
+is a fresh start as well: it clears both holds, takes the parked steers along,
+and the parked queue runs after it. A prompt the turn limit refuses clears
+nothing. What the harness writes itself and what a delegate's owner sends it are
+not the person's word and leave both holds.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the

@@ -708,11 +708,16 @@ func reservedClientMutationTurns(snapshot *clientMutationSnapshot) uint64 {
 	return reserved
 }
 
-func (s *Session) claimDirectClientMutationTurn(acceptedTurnsFloor uint64) error {
+// claimDirectClientMutationTurn takes one turn of the budget for an input that
+// comes without a client mutation. userSpeaks says that a person wrote it: like
+// an accepted turn/start it ends the wait a Stop began, so what the Stop parked
+// goes with this turn or runs after it. A refused prompt releases nothing.
+func (s *Session) claimDirectClientMutationTurn(acceptedTurnsFloor uint64, userSpeaks bool) error {
 	if err := s.ensureClientMutationStore(); err != nil {
 		return err
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	released := false
+	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		if snapshot.AcceptedTurns < acceptedTurnsFloor {
 			snapshot.AcceptedTurns = acceptedTurnsFloor
 		}
@@ -724,8 +729,17 @@ func (s *Session) claimDirectClientMutationTurn(acceptedTurnsFloor uint64) error
 			}
 		}
 		snapshot.AcceptedTurns++
+		if userSpeaks && (snapshot.QueueHeld || snapshot.SteeringHeld) {
+			snapshot.QueueHeld = false
+			snapshot.SteeringHeld = false
+			released = true
+		}
 		return nil
 	})
+	if err == nil && released {
+		s.unparkRootDelegateAttention()
+	}
+	return err
 }
 
 // returnClaimedDirectClientMutationTurn gives back the one turn a direct input's
