@@ -63,9 +63,23 @@ struct Waiting {
         }
     }
 
-    /// The bubble in the transcript, with the images under it.
-    init(sending row: PendingRow, images: [String]) {
-        self.init(row, caption: BubbleWords.state(row), controls: [])
+    /// The rows of the bubbles in the transcript.
+    static func bubbles(of scope: SessionScope) -> [PendingRow] {
+        let presentation = scope.presentation
+        return presentation.isReady
+            ? presentation.blocks.compactMap { block -> PendingRow? in
+                if case .pending(let row) = block.content { row } else { nil }
+            }
+            : scope.transcript.pending.inTranscript(dockShowsWaiting: scope.transcript.dockShowsWaiting).shown
+    }
+
+    /// The bubble in the transcript, with the images under it. Touch and hold
+    /// offers Discard for what only this phone holds.
+    init(bubble row: PendingRow, of scope: SessionScope, images: [String] = []) {
+        var isLocal = false
+        if case .pending = row.origin { isLocal = true }
+        let canDiscard = isLocal && scope.composer.actions(for: row).contains(.remove)
+        self.init(row, caption: BubbleWords.state(row), controls: canDiscard ? [.discard] : [])
         self.images = images
     }
 

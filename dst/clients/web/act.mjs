@@ -241,11 +241,9 @@ async function latest(page) {
   return taken;
 }
 
-// Any other visible control, by test id or accessible name. With `strip` it is the one in the status strip over the page,
-// whose words a form or a message may have on a control of its own.
-async function press(page, { testid, label, strip }) {
-  const root = strip ? find(page.document, "[role=status][data-reason]") : page.document;
-  const el = root === null ? null : testid === undefined ? button(root, label) : find(root, `[data-testid="${testid}"]`);
+// Any other visible control, by test id or accessible name.
+async function press(page, { testid, label }) {
+  const el = testid === undefined ? button(page.document, label) : find(page.document, `[data-testid="${testid}"]`);
   if (el === null) return refused("no such control");
   if (!enabled(el)) return refused("the control is disabled");
   await page.click(el);

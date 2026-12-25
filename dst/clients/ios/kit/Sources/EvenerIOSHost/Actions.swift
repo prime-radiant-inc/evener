@@ -249,7 +249,8 @@ extension Phone {
     private func waiting(_ action: JSON, _ wanted: [Waiting.Control]) async throws -> JSON {
         let scope = try onScreen()
         let composer = scope.composer, key = action["key"]?.string ?? ""
-        guard let message = Waiting.messages(of: scope).first(where: { $0.key == key }) else {
+        let shown = Waiting.messages(of: scope) + Waiting.bubbles(of: scope).map { Waiting(bubble: $0, of: scope) }
+        guard let message = shown.first(where: { $0.key == key }) else {
             throw Refused("no such waiting message")
         }
         guard let control = message.controls.first(where: wanted.contains) else {

@@ -74,14 +74,9 @@ extension Phone {
         let dock = Dock(scope)
         let actions = composer.actions
         let model = scope.thread.model
-        let sending = presentation.isReady
-            ? presentation.blocks.compactMap { block -> PendingRow? in
-                if case .pending(let row) = block.content { row } else { nil }
-            }
-            : scope.transcript.pending.inTranscript(dockShowsWaiting: scope.transcript.dockShowsWaiting).shown
         let route = model?.imageSessionRoute
-        let pending = sending.map { row in
-            Waiting(sending: row, images: row.images(sessionRoute: route).map { screen.shown($0.image) })
+        let pending = Waiting.bubbles(of: scope).map { row in
+            Waiting(bubble: row, of: scope, images: row.images(sessionRoute: route).map { screen.shown($0.image) })
         } + Waiting.messages(of: scope) + Waiting.folded(of: scope)
         return [
             "ref": .string(scope.ref),

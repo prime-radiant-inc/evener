@@ -336,14 +336,8 @@ func (r *Runner) checkWork(last bool) (open bool) {
 				if !calm[session] {
 					continue
 				}
-				if session != c.ID && w.began.UnixNano() < c.Daemon.Start && (w.ended == 0 || w.pending && !w.told) {
-					// A helper is not looked after until somebody needs it again.
-					// Its commands may be written off before that.
-					r.W.known("helper's lost command", fmt.Sprintf("%s of %s runs for ever, or it does not know the end", id, names[session]))
-				} else if w.ended == 0 {
+				if w.ended == 0 {
 					r.W.fault("stuck", fmt.Sprintf("%s of %s runs for ever", id, names[session]))
-				} else if w.pending && !w.told && session != c.ID && w.began.UnixNano() < c.Daemon.Start {
-					r.W.known("helper's lost command", fmt.Sprintf("%s sleeps and has yet to be told that %s ended", names[session], id))
 				} else if w.pending && !w.told && c.Gone != "cleared" {
 					r.W.fault("stuck", fmt.Sprintf("%s was never told that %s ended", names[session], id))
 				}
@@ -351,13 +345,6 @@ func (r *Runner) checkWork(last bool) (open bool) {
 		}
 	}
 	return open
-}
-
-// stoppedWithHelpers reports whether somebody pressed Stop in a conversation
-// that has helpers.
-func (r *Runner) stoppedWithHelpers(c *Chat) bool {
-	return c.File != "" && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" }) &&
-		len(readHelpers(filepath.Join(strings.TrimSuffix(c.File, ".transcript.jsonl"), "delegates.jsonl"))) > 0
 }
 
 // checkCured looks for tools that still fail for want of a disk when that has

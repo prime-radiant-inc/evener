@@ -190,7 +190,6 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 	r.spoils = slices.DeleteFunc(r.spoils, func(old spoiled) bool { return old.path == path }) // only the last damage says what is left
 	r.spoils = append(r.spoils, spoiled{c, kind, path, text})
 	r.disturb("bad file")
-	r.W.misread = r.W.misread || kind == "index" || kind == "helper index"
 }
 
 // isSpoiled reports whether a file was damaged for good.
