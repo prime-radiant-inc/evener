@@ -50,7 +50,7 @@ func setThreadName(ctx context.Context, server *appserver.Server, cfg hubcore.We
 		if err == nil && mutation.announce != nil {
 			// Still under target ownership, so subscribers get the frames in
 			// the order the saves committed.
-			server.Broadcast(mutation.announce.Ref, appwire.NotifyThreadNameChanged, *mutation.announce)
+			broadcastLocalThread(server, mutation.announce.Ref, mutation.announce.ThreadID, appwire.NotifyThreadNameChanged, *mutation.announce)
 		}
 		return mutation, err
 	})
@@ -65,7 +65,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	if ref.SourceID != appwire.LocalSourceID || threadNameIsLive(cfg, ref.ThreadID) || cfg.Past == nil {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindConversation(ref.ThreadID)
 	if !ok {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
@@ -100,11 +100,11 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	// OnChange notification it fires is consumed by the main wiring (see
 	// main.go), not by the rename completion below.
 	cfg.Past.UpdateMeta(entry.Row().ID, meta)
-	threadID := entry.Row().ID
+	row := entry.Row()
 	return threadNameMutation{
 		projectKey: projectKeyForStateDir(entry.StateDir),
 		announce: &appwire.ThreadNameChangedParams{
-			ThreadID: threadID, Ref: localAppRef(threadID), Name: meta.Name, Source: meta.NameSource,
+			ThreadID: row.ID, Ref: pastRowRef(cfg, row), Name: meta.Name, Source: meta.NameSource,
 		},
 	}, nil
 }
@@ -131,7 +131,7 @@ func refreshThreadNameMeta(cfg hubcore.WebConfig, ref appwire.Ref, name string) 
 	if ref.SourceID != appwire.LocalSourceID || cfg.Past == nil {
 		return mutation
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindConversation(ref.ThreadID)
 	if !ok {
 		return mutation
 	}

@@ -704,6 +704,48 @@ describe("MutationDispatcher", () => {
     expect(changes.flat()).toContain("ref-a");
   });
 
+  // A hub that names neither the mutation nor its outcome refuses a Clear the
+  // session does not offer now. What keeps the Clear out, such as a question to
+  // the person, can need the work queued behind it.
+  test("a clear the session does not offer goes to recovery and the FIFO advances", async () => {
+    const outbox = storage(new IDBFactory(), "clear-unavailable", ["clear-a", "answer-a"]);
+    const clear = await outbox.enqueueIntent(clearIntent());
+    const answer = await outbox.enqueueIntent(queueIntent());
+    const client = new FakeClient();
+    client.on("thread/clear", () => {
+      throw new WireError("refused", -32014, { evenerErrorInfo: "actionUnavailable" });
+    });
+    client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId) }));
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getOutbox(clear.clientMutationId)).toBeUndefined();
+    expect(await outbox.getRecovery(clear.clientMutationId)).toMatchObject({ recoveryKind: "rejected" });
+    expect(queueCalls(client).map((params) => params.clientMutationId)).toEqual([answer.clientMutationId]);
+  });
+
+  // A daemon on its way out does not know what became of the clear, and a note
+  // is withheld from a closing session that the next offer resumes.
+  test.each([
+    { name: "clear", intent: clearIntent, data: { mutationOutcome: "unknown", retryDisposition: "automatic" } },
+    { name: "message", intent: queueIntent, data: {} },
+  ])("an unavailable $name whose outcome is open stays at the head", async ({ name, intent, data }) => {
+    const outbox = storage(new IDBFactory(), `unavailable-open-${name}`, ["mutation-a"]);
+    const record = await outbox.enqueueIntent(intent());
+    const client = new FakeClient();
+    const refuse = () => {
+      throw new WireError("refused", -32014, { evenerErrorInfo: "actionUnavailable", ...data });
+    };
+    client.on("thread/clear", refuse);
+    client.on("turn/queue", refuse);
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getOutbox(record.clientMutationId)).toMatchObject({ state: "submitting" });
+  });
+
   // Round-5 review H1 (classification half): the pre-daemon refusal - the hub
   // refused the request's shape without executing any of it, so the daemon
   // journaled nothing for the wire - leaves the wire delivery-uncertain, and
@@ -776,6 +818,48 @@ describe("MutationDispatcher", () => {
     const recovery = await outbox.getRecovery(record.clientMutationId);
     expect(recovery).toMatchObject({ recoveryKind: "rejected" });
     expect((recovery as { wireDeliveryUncertain?: boolean })?.wireDeliveryUncertain).toBeFalsy();
+  });
+
+  test.each([
+    { name: "its only attempt", reported: true, meanwhile: async () => {} },
+    {
+      name: "one of two attempts",
+      reported: false,
+      meanwhile: async (outbox: MutationOutboxIndexedDB, id: string) => void (await outbox.markAttempted(id)),
+    },
+    {
+      name: "a row whose replacement still goes out",
+      reported: false,
+      meanwhile: async (outbox: MutationOutboxIndexedDB, id: string) => {
+        await outbox.markUnknown(id, "blockedUnknown");
+        await outbox.restoreProvenAbsent("ref-a", new Set());
+      },
+    },
+  ])("an unjournaled refusal of $name is reported as final: $reported", async ({ reported, meanwhile }) => {
+    const indexedDB = new IDBFactory();
+    const outbox = storage(indexedDB, "refused-final", ["mutation-a", "mutation-b"]);
+    const record = await outbox.enqueueIntent(queueIntent("ref-a", "refused"));
+    const client = new FakeClient();
+    let answers = 0;
+    client.on("turn/queue", async (params) => {
+      if (++answers > 1) throw new Error("connection lost");
+      await meanwhile(outbox, record.clientMutationId);
+      throw new WireError("refused", -32011, {
+        clientMutationId: params.clientMutationId,
+        mutationOutcome: "notAccepted",
+        retryDisposition: "none",
+      });
+    });
+    const refused: string[] = [];
+    const dispatcher = new MutationDispatcher(outbox, {
+      getClient: () => client,
+      onRefused: ({ clientMutationId }) => refused.push(clientMutationId),
+    });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getRecovery(record.clientMutationId)).toBeDefined();
+    expect(refused).toEqual(reported ? [record.clientMutationId] : []);
   });
 
   // The journaled twin pin: a rejection the daemon journaled carries no
@@ -1486,6 +1570,18 @@ describe("MutationDispatcher", () => {
     outbox.close();
   });
 
+  test("a replay that could not ask about a copy reports it unresolved", async () => {
+    const outbox = storage(new IDBFactory(), "accepted-unasked-replay", ["accepted-a"]);
+    const record = await outbox.enqueueIntent(queueIntent("ref-a", "queued"));
+    await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => null });
+
+    await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set())).rejects.toThrow();
+
+    expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
+    outbox.close();
+  });
+
   test("a pending replay keeps an accepted copy the snapshot did not name", async () => {
     const outbox = storage(new IDBFactory(), "accepted-pending-replay", ["accepted-a"]);
     const record = await outbox.enqueueIntent(queueIntent("ref-a", "queued"));
@@ -1799,7 +1895,8 @@ describe("MutationDispatcher", () => {
       client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
       const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
 
-      await dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true });
+      // The copy is unresolved, so the caller keeps its claim to another ask.
+      await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true })).rejects.toThrow();
 
       expect(client.calls).toEqual([]);
       expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
@@ -1817,7 +1914,8 @@ describe("MutationDispatcher", () => {
       client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
       const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
 
-      await dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true });
+      // The copy is unresolved, so the caller keeps its claim to another ask.
+      await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true })).rejects.toThrow();
 
       expect(queueCalls(client)).toEqual([]);
       expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();

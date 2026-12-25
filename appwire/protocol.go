@@ -182,7 +182,7 @@ var Methods = []MethodSpec{
 	{MethodThreadTurnItemsList, ThreadTurnItemsListParams{}, ThreadTurnItemsListResponse{}, ScopeUnimplemented, "Codex-parity: paginated items for one turn. Experimental even in Codex (returns method-not-supported) and served by no evener router."},
 	{MethodThreadStart, ThreadStartParams{}, ThreadStartResponse{}, ScopeHub, "Starts a new thread and attaches a live-update relay."},
 	{MethodThreadResume, ThreadResumeParams{}, ThreadResumeResponse{}, ScopeHub, "Resumes an existing session and attaches its relay."},
-	{MethodThreadFork, ThreadForkParams{}, ThreadForkResponse{}, ScopeHub, "Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model."},
+	{MethodThreadFork, ThreadForkParams{}, ThreadForkResponse{}, ScopeHub, "Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused."},
 	{MethodThreadClear, ThreadClearParams{}, ThreadClearResponse{}, ScopeBoth, "Clears the thread's conversation when no turn, queued, or approval work is unresolved."},
 	{MethodThreadModelSet, ThreadModelSetParams{}, EmptyResponse{}, ScopeBoth, "Changes the session's model/provider."},
 	{MethodEvenerThreadNameSet, ThreadNameSetParams{}, EmptyResponse{}, ScopeBoth, "Sets a user-chosen session title (rename)."},
@@ -418,7 +418,7 @@ func ValidateMutationParams(method string, raw json.RawMessage) error {
 // fields at all declare EmptyParams, so "no payload" and "payload
 // undescribed" read differently. The constant NotifyEvenerContextPressure is
 // intentionally absent — it is defined but emitted by nothing (context
-// pressure rides on the Thread snapshot instead).
+// pressure rides on the Thread snapshot and ThreadStatusChangedParams.Meters).
 var Notifications = []NotificationSpec{
 	{NotificationRuntimeSessionObservation, SessionRuntimeObservation{}, "Targeted private bound-connection status observation or consumer end. Not a durable job_watch delivery."},
 	{NotifyThreadStarted, ThreadStartedParams{}, "Session started; carries the initial Thread snapshot."},
@@ -426,6 +426,7 @@ var Notifications = []NotificationSpec{
 	{NotifyThreadStatusChanged, ThreadStatusChangedParams{}, "Thread status (type + active flags) changed."},
 	{NotifyThreadQueueChanged, ThreadQueueChangedParams{}, "The per-session input queue depth/preview changed."},
 	{NotifyConversationProvenanceChanged, ConversationProvenanceChangedParams{}, "Authoritative conversational admission, retirement or request coverage changed."},
+	{NotifyPendingMutationsChanged, PendingMutationsChangedParams{}, "The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images."},
 	{NotifyThreadNameChanged, ThreadNameChangedParams{}, "The session title changed (generated or user-renamed)."},
 	{NotifyThreadModelChanged, ThreadModelChangedParams{}, "The session's model/provider changed mid-session (thread/model/set or an equivalent switch)."},
 	{NotifyThreadReasoningEffortChanged, ThreadReasoningEffortChangedParams{}, "The session's reasoning effort changed mid-session (thread/reasoning-effort/set)."},

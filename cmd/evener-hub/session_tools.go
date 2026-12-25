@@ -888,7 +888,7 @@ func fetchSavedTranscriptItem(
 	// the session it was minted for. journal is the session that answered the
 	// read which minted this cursor, so the fetch opens it; the ref still
 	// decides whether this hub's saved index answers at all.
-	entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: journal})
+	entry, ok := pastEntryForRead(cfg, namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: journal}))
 	if !ok {
 		return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 	}
@@ -1644,6 +1644,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
+						// A refusal from the discovered owner is judged as a first
+						// read's would be: that owner is serving the session.
+						if isLiveOwnerAnswer(err) {
+							allowPast = false
+						}
 					}
 					if ctx.Err() != nil {
 						if read != nil {

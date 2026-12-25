@@ -2,7 +2,10 @@
 
 A session on a connected host is addressed by a host-qualified ref such as
 `m5max:<id>`. The controller routes reads and actions to the hub on that host;
-the session itself runs on the owning machine.
+the session itself runs on the owning machine. The ref stays the same
+when a Clear replaces the session behind it, so a forwarded read or action
+names the session by its ref and carries a thread ID only if the caller gave
+one.
 
 ## Effective capability
 
@@ -36,6 +39,11 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/resume`, `thread/fork`, `thread/clear`, and the
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
+
+A fork of a remote session carries the client's `clientMutationId` to the owning
+hub when that hub announces `threadForkIdempotency`, so asking again after a lost
+answer returns the fork it already made. An older owning hub receives the fork
+without the id and makes a session for every request.
 
 ## Messages between hosts
 
@@ -130,9 +138,14 @@ A forwarded mutation whose response is lost is reported as outcome unknown
 rather than retried blindly, because the controller cannot tell whether the
 host applied it.
 
-A page the controller has already read in full is served from its retained
-window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back.
+Older history in the full view is read from the host's hub while it is connected,
+because a recorded command or turn can still change after it was first read. A
+page the controller has already read in full is served from its retained window
+while the host is detached, so continuing that page keeps working; a page outside
+the retained window needs the connection back. Older outline pages always do. The
+window holds each item, and each turn's status and usage, as last observed: a
+page that reaches only part of a turn updates that turn for all of its retained
+items.
 
 ## Related
 

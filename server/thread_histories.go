@@ -24,16 +24,10 @@ type threadHistories struct {
 	// root is the served root thread, the owner of every descendant history
 	// ensureDescendant admits; detachExcept sets it.
 	root string
-	// lastEpoch is the epoch each detached thread's history ended at: a
-	// history recreated for the thread starts there, so a thread's epochs
-	// never go backwards within this boot generation (one per process; a
-	// thread/clear replaces the served root, whose new session is another
-	// thread). It holds one number per thread the process ever served.
-	lastEpoch map[string]uint64
-	// lastDone is, for each detached thread, the done channel of the history
-	// detached last: the thread's next history announces nothing before it
-	// closes, so one history at a time speaks for a thread, in order.
-	lastDone map[string]<-chan struct{}
+	// last is, for each detached thread, where the history detached last left
+	// it: the thread's next history continues there. It holds one entry per
+	// thread the process ever served.
+	last map[string]*retiredHistory
 	// unclosed counts the histories created here whose close has not
 	// finished, detached ones included: a replace or release closes what it
 	// detached on its own goroutine, and close waits for those as well
@@ -49,10 +43,9 @@ type threadHistories struct {
 // given capacity and a notice budget of the given byte limit.
 func newThreadHistories(cacheCapacity, budgetBytes int) *threadHistories {
 	return &threadHistories{
-		cache:     transcriptindex.NewCache(cacheCapacity),
-		budget:    appoverlay.NewBudget(budgetBytes),
-		lastEpoch: map[string]uint64{},
-		lastDone:  map[string]<-chan struct{}{},
+		cache:  transcriptindex.NewCache(cacheCapacity),
+		budget: appoverlay.NewBudget(budgetBytes),
+		last:   map[string]*retiredHistory{},
 	}
 }
 
@@ -139,7 +132,6 @@ func (r *threadHistories) ensureLocked(
 	if r.closing {
 		return nil
 	}
-	epoch = max(epoch, r.lastEpoch[threadID])
 	h := newThreadHistory(threadHistoryConfig{
 		publication:    publication,
 		threadID:       threadID,
@@ -153,7 +145,7 @@ func (r *threadHistories) ensureLocked(
 		recordedLength: recordedLength,
 		epoch:          epoch,
 		bootGeneration: bootGeneration,
-		after:          r.lastDone[threadID],
+		previous:       r.last[threadID],
 		onClosed:       r.unclosed.Done,
 	})
 	// Counted once it exists (construction panics on a missing boot
@@ -202,17 +194,16 @@ func (r *threadHistories) detach(threadID string) *threadHistory {
 }
 
 // detachLocked removes threadID's history and retires it: it takes no more
-// entries and recovers no more (its epoch is final), and a history recreated
-// for the thread starts at that epoch, once this one has closed. Callers hold
-// r.mu and close what they detached.
+// entries and recovers no more, and a history recreated for the thread
+// continues from it (retiredHistory). Callers hold r.mu and close what they
+// detached.
 func (r *threadHistories) detachLocked(threadID string) *threadHistory {
 	loaded, ok := r.threads.LoadAndDelete(threadID)
 	if !ok {
 		return nil
 	}
 	h := loaded.(*threadHistory)
-	r.lastEpoch[threadID] = max(r.lastEpoch[threadID], h.retire())
-	r.lastDone[threadID] = h.done
+	r.last[threadID] = h.retire()
 	r.publications.CompareAndDelete(threadID, h.historyPublication)
 	return h
 }

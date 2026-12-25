@@ -1428,6 +1428,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		workMillis:               meta.WorkMillis,
 		lastTurnEndedAt:          meta.LastTurnEndedAt,
 		lastMessage:              meta.LastMessage,
+		workspaceRef:             meta.WorkspaceRef,
 		fork: forkInfo{
 			parentID:   meta.ParentSessionID,
 			divergence: meta.DivergenceTurn,
@@ -3016,6 +3017,13 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	if s == nil || s.jobManager == nil {
 		return nil
 	}
+	// Restoring the job manager ended the watches the released runtime left
+	// registered. Every caller has installed this runtime by now, so a read made
+	// on the invalidation shows them ended.
+	for _, watch := range s.jobManager.watchesLostAtRestore {
+		s.jobManager.noteWatchActivity(watch.ReceiverSessionID)
+	}
+	s.jobManager.publishWatchActivity()
 	if err := s.restoreSideEffect("reconcile_lost_jobs", s.jobManager.reconcileLostJobs); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
