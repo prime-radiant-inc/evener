@@ -250,10 +250,15 @@ the hub or the line between them goes away, and it keeps the daemon from
 retiring. It ends when it is done, when it fails, or with Stop, Clear or the
 close of the session; one that is stopped leaves the history as it was.
 
-A session has at most one. Every later request joins the one that runs, and all
-of them are answered when it ends, with its outcome. A request whose client
-leaves is dropped alone. A failure that no request is left to hear is published
-as a session warning.
+A session has at most one, and every later request joins the one that runs. A
+request is answered with the outcome when the compaction ends within 25 seconds
+of that request's arrival. After that it is answered as accepted, which says
+only that the compaction goes on: the answer comes before a client gives up on
+its request, which it does after 30 seconds. A request whose client leaves is
+dropped alone. A failure is published once as a session warning when any request
+was answered as accepted or left before it; requests still waiting are answered
+with it all the same. When every request was answered with the failure, there is
+no warning. A compaction that Stop, Clear or the close ended publishes none.
 
 While it runs, the thread is `active` for every client, which offers Stop.
 Messages and Clear are taken all the same: a message starts its turn at once,
