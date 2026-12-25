@@ -186,6 +186,7 @@ type Client struct {
 	acts     int             // how often its user did something that may change what a list of it shows
 	frames   int             // messages that reached it
 	wrote    []time.Duration // when its user wrote or answered something
+	missed   map[string]any  // the last change of its storage while it was closed
 }
 
 type socket struct {
@@ -224,6 +225,14 @@ func (c *Client) Start() error {
 	c.joined = false
 	c.Hidden = "visible"
 	c.hc = nil
+	if c.missed != nil { // it names no client, for this one has yet to boot
+		if r, err := c.Host.call(c.missed); err != nil {
+			panic(hostDead{err})
+		} else if !r.OK {
+			c.w.fault("harness", fmt.Sprintf("%s: storage: %s", c.ID, r.Error))
+		}
+		c.missed = nil
+	}
 	options := map[string]any{}
 	if c.at != "" {
 		options["path"] = c.at
@@ -351,10 +360,12 @@ func (c *Client) step(now time.Time) bool {
 }
 
 // storage makes the client's durable storage fail after so many writes, or
-// work again.
+// work again. A closed client finds it so when it starts.
 func (c *Client) storage(fault string, ms, after int) {
+	c.missed = map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after}
 	if c.Running() {
-		c.do(map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after})
+		c.do(c.missed)
+		c.missed = nil
 	}
 }
 
