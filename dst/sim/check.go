@@ -471,9 +471,9 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			}
 		}
 	}
-	// A phone keeps the message of an unconfirmed start in its new-session form, which has to be opened to show it.
+	// The message of an unconfirmed start stays in the new-session form, which has to be opened to show it.
 	for _, s := range r.Sent {
-		if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind == "expo" && c.Running() {
+		if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind != "ios" && c.Running() {
 			if taken, why := r.act(c, map[string]any{"do": "form"}); taken || why == "pending" {
 				w.Run(time.Second, nil)
 				keep(c.ID, c.Look())

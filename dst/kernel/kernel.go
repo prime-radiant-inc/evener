@@ -47,7 +47,7 @@ type Proc struct {
 	Why        string // how it ended
 	Ending     bool   // it runs no more, but the kernel is still taking it down
 	Exited     bool
-	Crashed    bool // by CrashAt
+	Crashed    bool      // by CrashAt
 	Fell       time.Time // when it ran for the last time, once it has ended
 	WaitStatus uint32
 	reaped     bool

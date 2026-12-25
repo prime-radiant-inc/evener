@@ -29,6 +29,7 @@ export async function act(realm, action) {
 const PAGE = "[data-testid=activity-sidebar], [data-testid=rail]";
 const ACTIONS = {
   start,
+  form: async (page) => ended(await toForm(page)),
   open,
   leave,
   send,
@@ -224,14 +225,22 @@ async function press(page, { testid, label }) {
 
 // How long a person waits for a form that says it is still working out its defaults, over a slow line.
 const SETTLING = 30_000;
+
+const cardOf = (doc) => find(doc, "[data-testid=spawn-prompt-card]");
+
+// Opens the new-session form, and answers why it cannot.
+async function toForm(page) {
+  const { document: doc, realm } = page;
+  if (cardOf(doc) !== null) return null;
+  if (!(await page.click(button(doc, /^new session$/i)))) return "no New session control";
+  return (await realm.until(() => cardOf(doc) !== null, PATIENCE)) ? null : "the new-session form did not appear";
+}
+
 // Without a text it presses Start for what the form already holds.
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
-  const card = () => find(doc, "[data-testid=spawn-prompt-card]");
-  if (card() === null) {
-    if (!(await page.click(button(doc, /^new session$/i)))) return refused("no New session control");
-    if (!(await realm.until(() => card() !== null, PATIENCE))) return refused("the new-session form did not appear");
-  }
+  const closed = await toForm(page);
+  if (closed !== null) return refused(closed);
   if (host !== undefined) {
     const reason = await chooseHost(page, host);
     if (reason !== null) return refused(reason);
@@ -255,7 +264,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
     if (input === null) return refused("no attachment control");
     await page.files(input, images);
   }
-  if (text !== undefined && !(await page.type(find(card(), "[role=textbox]"), text))) return refused("the prompt is read-only");
+  if (text !== undefined && !(await page.type(find(cardOf(doc), "[role=textbox]"), text))) return refused("the prompt is read-only");
   const submit = () => find(doc, "[data-testid=spawn-submit]");
   await realm.until(() => submit() === null || enabled(submit()), PATIENCE);
   if (submit() === null || !enabled(submit())) return refused(find(doc, "[data-testid=spawn-start-reason]")?.textContent ?? "Start is disabled");
