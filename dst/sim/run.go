@@ -504,17 +504,19 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 // browser share their unsent text, so a person leaves alone what they already
 // sent from another tab.
 func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
-	left := func() string {
+	box := func() string {
 		v := c.Look()
-		text := ""
 		switch {
 		case v == nil:
 		case starting && v.Starting != nil:
-			text = v.Starting.Draft.Text
+			return v.Starting.Draft.Text
 		case !starting && v.Open != nil:
-			text = v.Open.Draft.Text
+			return v.Open.Draft.Text
 		}
-		m := markersIn(text)
+		return ""
+	}
+	left := func() string {
+		m := markersIn(box())
 		if len(m) == 0 || m[0] == next {
 			return ""
 		}
@@ -527,11 +529,21 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	if held == "" {
 		return ""
 	}
-	// The client put this text back into the box and said that the message may
-	// still be queued. Who sees it in the conversation does not send it again.
-	if r.unsure[held] && c.shows(held) {
-		r.act(c, map[string]any{"do": "draft", "text": ""})
-		return left()
+	// The client put a text back into the box and said that the message may
+	// still be queued. Who then sees it in the conversation takes it out of the
+	// box again, and keeps what else is there.
+	doubtful := func(m string) bool { return r.unsure[m] }
+	if slices.ContainsFunc(markersIn(box()), doubtful) {
+		there := func(m string) bool { return r.unsure[m] && c.shows(m) }
+		r.W.Run(time.Second, func() bool { return slices.ContainsFunc(markersIn(box()), there) })
+		parts := strings.Split(box(), "\n\n")
+		kept := slices.DeleteFunc(slices.Clone(parts), func(part string) bool { return slices.ContainsFunc(markersIn(part), there) })
+		if len(kept) < len(parts) {
+			r.act(c, map[string]any{"do": "draft", "text": strings.Join(kept, "\n\n")})
+			if held = left(); held == "" {
+				return ""
+			}
+		}
 	}
 	do := "send"
 	if starting {
