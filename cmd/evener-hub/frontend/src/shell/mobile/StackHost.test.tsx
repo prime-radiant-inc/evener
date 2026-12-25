@@ -2323,46 +2323,32 @@ test("a real session pane's scaffold-published title lands in the top bar", asyn
   await vi.waitFor(() => expect(screen.getByTestId("topbar-title").textContent).toBe("local:ref_titled"));
 });
 
-// Only "session origin" remains. Its three retired siblings - "exact cycle",
-// "mixed cycle" and "missing farther ancestor" - each focused a transcript
-// pane whose parentRef also named a session pane, so transcriptOpenOrigin
-// could select that exact pane over the fallback's session preference. A
-// transcript pane is now only ever a job log (PR 4373), whose ref can never
-// also name a session pane, so the origin record cannot be made decisive for
-// them; they were retired rather than re-modelled onto a shape the product
-// no longer produces.
-test.each(["session origin"])(
-  "exact Open origin Back: $0 follows the selected edge rather than a same-ref sibling",
-  async (shape) => {
-    const { recordTranscriptOpenOrigin } = await import("../workspace");
-    const workspace = workspaceStore.getState();
-    const owner = workspace.openPane("session", { ref: "local:owner" });
-    const siblingId = workspace.openPane("session", { ref: "local:b" });
-    const aId = openConversation("local:a", "local:b");
-    const bId = workspace.openPane("transcript", {
-      ref: "local:b",
-      parentRef: shape === "missing farther ancestor" ? "local:missing" : "local:a",
-    });
-    const retained = workspaceStore.getState().panes;
-    const a = retained.find((pane) => pane.id === aId)!;
-    const b = retained.find((pane) => pane.id === bId)!;
-    const sibling = retained.find((pane) => pane.id === siblingId)!;
-    recordTranscriptOpenOrigin(a, shape === "session origin" ? sibling : b);
-    if (shape !== "mixed cycle") recordTranscriptOpenOrigin(b, a);
-    workspace.focusPane(aId);
-    render(<StackHost />);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    if (shape === "session origin" || shape === "missing farther ancestor") {
-      expect(workspaceStore.getState().focusedPaneId).toBe(shape === "session origin" ? siblingId : bId);
-      expect(workspaceStore.getState().panes).toEqual(retained);
-      await openSessionsPanel(user);
-    }
-    expect(workspaceStore.getState().panes).toEqual(retained);
-    expect(workspaceStore.getState().mainPane()?.id).toBe(owner);
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-  },
-);
+// Back from a transcript pane follows the origin recorded when it was opened,
+// not a different pane that happens to share the ref.
+test("exact Open origin Back: the session origin follows the selected edge rather than a same-ref sibling", async () => {
+  const { recordTranscriptOpenOrigin } = await import("../workspace");
+  const workspace = workspaceStore.getState();
+  const owner = workspace.openPane("session", { ref: "local:owner" });
+  const siblingId = workspace.openPane("session", { ref: "local:b" });
+  const aId = openConversation("local:a", "local:b");
+  const bId = workspace.openPane("transcript", { ref: "local:b", parentRef: "local:a" });
+  const retained = workspaceStore.getState().panes;
+  const a = retained.find((pane) => pane.id === aId)!;
+  const b = retained.find((pane) => pane.id === bId)!;
+  const sibling = retained.find((pane) => pane.id === siblingId)!;
+  recordTranscriptOpenOrigin(a, sibling);
+  recordTranscriptOpenOrigin(b, a);
+  workspace.focusPane(aId);
+  render(<StackHost />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(workspaceStore.getState().focusedPaneId).toBe(siblingId);
+  expect(workspaceStore.getState().panes).toEqual(retained);
+  await openSessionsPanel(user);
+  expect(workspaceStore.getState().panes).toEqual(retained);
+  expect(workspaceStore.getState().mainPane()?.id).toBe(owner);
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+});
 
 test("exact Open origin Back: valid local history wins over a recorded origin", async () => {
   const { openTranscript } = await import("../../panes/session/transcript/openTranscript");
