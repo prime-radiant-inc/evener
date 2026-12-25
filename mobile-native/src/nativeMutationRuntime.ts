@@ -9,10 +9,12 @@ import {
 	createSecureUUID,
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
+	unansweredStopsHoldingUnsent,
 	validConsumedClientMutationIds,
 	MutationDispatcher,
 	MutationOutbox,
 	type MutationAttachmentRef,
+	type MutationDiscoveryReason,
 	type MutationIntent,
 	type MutationOutboxRecord,
 	type MutationOutboxOptions,
@@ -33,6 +35,9 @@ import {
 } from "./conversation/state/conversationMutation";
 import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
+
+// How often a message that waits behind a parked Stop reads its session again.
+const PARKED_STOP_READ_MS = 30_000;
 
 export interface NativeMutationRuntimeOptions {
 	createMutationId?: () => string;
@@ -100,6 +105,17 @@ export interface NativeMutationReadLease {
 // keeps targetRef raw because the daemon knows only the conversation ref.
 export function nativeMutationTargetKey(hubId: string, targetRef: string): string {
 	return JSON.stringify([hubId, targetRef]);
+}
+
+// The read that settles a target's records: the window the session's own read
+// uses, without its subscription.
+function readToSettle(client: AppwireClientLike, ref: string): Promise<ThreadReadResponse> {
+	return client.request("thread/read", {
+		ref,
+		includeTurns: true,
+		itemsView: "fragment",
+		itemLimit: READ_ITEM_LIMIT,
+	});
 }
 
 function nativeRandomSource(): SecureRandomSource {
@@ -176,7 +192,15 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	readonly #unsettledConsumed = new Set<string>();
 	readonly #targets = new Map<
 		string,
-		{ client: AppwireClientLike; token: symbol; readToken?: symbol; unsubscribe: () => void }
+		{
+			hubId: string;
+			targetRef: string;
+			client: AppwireClientLike;
+			token: symbol;
+			readToken?: symbol;
+			parkedStopReadAt?: number;
+			unsubscribe: () => void;
+		}
 	>();
 	readonly #blockedTargets = new Set<string>();
 	// A cached screen identity is sufficient for local actions, even without a
@@ -237,8 +261,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		});
 		const outboxOptions: MutationOutboxOptions = {
 			getClient: (targetRef) => this.#getClient(targetRef),
-			onDiscover: (targetRefs) => {
+			onDiscover: (targetRefs, reason) => {
 				void this.#dispatcher.dispatchTargets(targetRefs).catch(() => undefined);
+				for (const targetRef of targetRefs) void this.#readPastParkedStop(targetRef, reason).catch(() => undefined);
 			},
 		};
 		if (options.setInterval && options.clearInterval) {
@@ -526,7 +551,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// release a target by itself after a reconnect.
 			void this.connectionReady();
 		});
-		this.#targets.set(key, { client, token, unsubscribe });
+		this.#targets.set(key, { hubId, targetRef, client, token, unsubscribe });
 		this.#blockedTargets.add(key);
 		return () => {
 			unsubscribe();
@@ -622,6 +647,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (pruned.length > 0) this.#notifyStorageChange([lease.targetKey]);
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
+			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
 			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			for (const record of records) {
@@ -639,6 +665,30 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		this.#blockedTargets.delete(lease.targetKey);
 		void this.#dispatcher.dispatchTargets([lease.targetKey]).catch(() => undefined);
 		return "reconciled";
+	}
+
+	/** Reads the session of an open target whose message waits behind a parked
+	 * Stop: the read settles that Stop or sends it again. The target is open, so
+	 * neither its screen nor the flush reads for the message. */
+	async #readPastParkedStop(targetKey: string, reason: MutationDiscoveryReason): Promise<void> {
+		const target = this.#targets.get(targetKey);
+		if (!target) return;
+		const last = target.parkedStopReadAt;
+		if (reason !== "enqueue" && last !== undefined && this.#now() - last < PARKED_STOP_READ_MS) return;
+		const stops = unansweredStopsHoldingUnsent(await this.storage.listOutbox(targetKey));
+		if (!stops.some((stop) => stop.state === "blockedUnknown") || this.#blockedTargets.has(targetKey)) return;
+		const lease = this.beginAuthoritativeRead(target.hubId, target.targetRef, target.client);
+		if (!lease) return;
+		target.parkedStopReadAt = lease.startedAt;
+		let response: ThreadReadResponse;
+		try {
+			response = await readToSettle(target.client, target.targetRef);
+		} catch {
+			// The failed read proved nothing, so the target is open as before.
+			if (this.#isCurrentRead(lease)) this.#blockedTargets.delete(targetKey);
+			return;
+		}
+		await this.reconcileAuthoritativeRead(lease, response);
 	}
 
 	/** Releases a registered target that is waiting for an authoritative read,
@@ -675,12 +725,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		if (!lease) return "blocked";
 		let response: ThreadReadResponse;
 		try {
-			response = await client.request("thread/read", {
-				ref: targetRef,
-				includeTurns: true,
-				itemsView: "fragment",
-				itemLimit: READ_ITEM_LIMIT,
-			});
+			response = await readToSettle(client, targetRef);
 		} catch {
 			return "blocked";
 		}
@@ -782,12 +827,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 				if (!afterLease) return "resumed";
 				let after: ThreadReadResponse;
 				try {
-					after = await client.request("thread/read", {
-						ref: resolvedRef,
-						includeTurns: true,
-						itemsView: "fragment",
-						itemLimit: READ_ITEM_LIMIT,
-					});
+					after = await readToSettle(client, resolvedRef);
 				} catch {
 					return "resumed";
 				}
