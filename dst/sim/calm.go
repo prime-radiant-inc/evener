@@ -46,6 +46,9 @@ func (r *Runner) refused(c *Client, what, why string) {
 	if c == nil || !c.Running() || !c.joined || r.W.Now()-c.since < 5*time.Second || !r.calm(r.W.Now(), 10*time.Second, 0) {
 		return
 	}
+	if r.versions != nil && r.versions.parted(c) { // it says that something must be updated first
+		return
+	}
 	if !strings.Contains(why, "failed: ") && what != "start" { // the control was not there
 		return
 	}

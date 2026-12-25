@@ -105,6 +105,11 @@ type Kernel struct {
 	gaps    map[string]int
 	locks   map[inode][]recordLock
 	OnExit  func(p *Proc)
+	// OnImage is told of every program that begins, in a new process or in
+	// place of the program a process ran before.
+	OnImage func(p *Proc)
+	// Edit may change in place what a process is about to write to a file.
+	Edit func(p *Proc, path string, data []byte)
 	// Startup says how long a program takes to load before it does anything.
 	// Programs rely on it: a process that records its own start in the clock
 	// tick it was created in looks like one that reused a process id.
@@ -332,6 +337,9 @@ func (k *Kernel) run(p *Proc, pr Program, env []string) {
 		syscall.SimSetEnviron(env)
 		if InitImage != nil {
 			InitImage(p)
+		}
+		if k.OnImage != nil {
+			watch(func() { k.OnImage(p) })
 		}
 		if k.Startup != nil {
 			time.Sleep(k.Startup(p))

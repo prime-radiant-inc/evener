@@ -66,8 +66,7 @@ type Runner struct {
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
-	lacks    map[string][]string       // what the hub and the daemons that start now are too old for
-	version  map[*kernel.Proc][]string // the same for those that run
+	versions *versions // nil when every program is of one version
 }
 
 type restore struct {

@@ -379,6 +379,9 @@ func (k *Kernel) do(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 			return a[2], 0
 		}
 		a[0] = uintptr(fd)
+		if f := p.fds[fd]; k.Edit != nil && f != nil && int(nr) == unix.SYS_WRITE && strings.HasPrefix(f.path, k.Root) {
+			watch(func() { k.Edit(p, f.path, mem(a[1], a[2])) })
+		}
 		r, e := raw(nr, a)
 		k.wakeReaders()
 		if f := p.fds[fd]; f != nil && e == 0 && strings.HasPrefix(f.path, k.Root) {

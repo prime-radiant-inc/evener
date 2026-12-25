@@ -37,8 +37,8 @@ type Network struct {
 	Loopback *Link
 	// LinkOf picks the link for a new connection.
 	LinkOf func(from *Proc, to *Proc) *Link
-	// Pass sees what a process sends to another, and may change it in place.
-	Pass func(from, to *Proc, data []byte)
+	// Pass sees what a process sends to another, and returns what arrives.
+	Pass func(c *Conn, data []byte) []byte
 	// Between is the link from one machine to another, whoever answers there.
 	Between *Link
 	links   []*Link
@@ -98,7 +98,18 @@ type Conn struct {
 	rd, wr    deadline
 	readWait  chan struct{}
 	writeWait chan struct{}
+	Tag       any // whatever Pass wants to remember about this direction
 }
+
+// Owner is the process at this end, Peer the one at the other.
+func (c *Conn) Owner() *Proc { return c.p }
+func (c *Conn) Peer() *Proc  { return c.peer.p }
+
+// Answers reports whether this is the end that accepted the connection.
+func (c *Conn) Answers() bool { return c.server }
+
+// Back is the other direction of the connection.
+func (c *Conn) Back() *Conn { return c.peer }
 
 type deadline struct {
 	at    time.Time
@@ -367,7 +378,7 @@ func (c *Conn) Write(b []byte) (int, error) {
 		n := min(room, len(b)-done)
 		data := append([]byte(nil), b[done:done+n]...)
 		if c.n.Pass != nil {
-			c.n.Pass(c.p, c.peer.p, data)
+			watch(func() { data = c.n.Pass(c, data) })
 		}
 		done += n
 		c.inflight += n
