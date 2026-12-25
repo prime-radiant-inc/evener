@@ -77,6 +77,12 @@ answered on another device. A restated status, and a frame that carries
 that read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.
 
+A new connection reads the session before the iPhone app takes anything in it as
+current. Until that read lands, the question card stays with the choices already
+made, and goes when a status frame says that no question waits. The app adds no
+question to the card in that time, since an answer given on another device may
+not show yet, and the card's Send reports that the answer did not go out.
+
 ## An answer that is taken back
 
 A client stops offering a question once its answer is in the outbox, before
