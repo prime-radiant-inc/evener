@@ -96,24 +96,26 @@ func pickSaved(files map[string][]string, kind string, n int) (string, string) {
 }
 
 // parts says which part of a conversation needs a kind of file: what makes it,
-// and what looks at it again.
+// and what looks at it again. The weight says how often it is damaged: most
+// often what the session writes anew with every change and has nowhere else.
 var parts = []struct {
-	kinds []string
-	verbs []string
-	make  func(g *generator) string
-	again func(g *generator) string
+	weight int
+	kinds  []string
+	verbs  []string
+	make   func(g *generator) string
+	again  func(g *generator) string
 }{
-	{[]string{"tasks"}, []string{"[tasks "}, func(g *generator) string { return fmt.Sprintf("tasks %d", g.r.in(1, 4)) },
+	{4, []string{"tasks"}, []string{"[tasks "}, func(g *generator) string { return fmt.Sprintf("tasks %d", g.r.in(1, 4)) },
 		func(g *generator) string { return g.r.pick("tasks 2", "done 1") }},
-	{[]string{"helper meta", "helper record", "helper jobs", "helper tasks", "helper attention", "helper log", "helper index", "helpers"}, []string{"[crew ", "[heirs ", "[helpers "},
+	{2, []string{"helper meta", "helper record", "helper jobs", "helper tasks", "helper attention", "helper log", "helper index", "helpers"}, []string{"[crew ", "[heirs ", "[helpers "},
 		func(g *generator) string { return treeWork(g) },
 		func(g *generator) string {
 			return fmt.Sprintf("follow %d %d %d", g.r.n(4), g.r.n(len(works)), g.r.in(20, 3000))
 		}},
-	{[]string{"jobs"}, []string{"[job", "[ticks "}, func(g *generator) string { return fmt.Sprintf("jobs %d %d", g.r.in(1, 4), g.r.in(50, 9000)) },
+	{2, []string{"jobs"}, []string{"[job", "[ticks "}, func(g *generator) string { return fmt.Sprintf("jobs %d %d", g.r.in(1, 4), g.r.in(50, 9000)) },
 		func(g *generator) string { return "look" }},
-	{[]string{"meta"}, []string{"[note "}, func(g *generator) string { return "load notes_agent_set] [note 1" }, func(g *generator) string { return "load notes_agent_set] [note 2" }},
-	{kinds: []string{"record", "attention", "log", "index", "requests", "queue"}},
+	{3, []string{"meta"}, []string{"[note "}, func(g *generator) string { return "load notes_agent_set] [note 1" }, func(g *generator) string { return "load notes_agent_set] [note 2" }},
+	{weight: 1, kinds: []string{"record", "attention", "log", "index", "requests", "queue"}},
 }
 
 // spoiled is a file that a plan has damaged for good.
@@ -231,7 +233,11 @@ var _ = Register(&Feature{
 				g.marker++
 				return Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: fmt.Sprintf("m%d [%s] [say]", g.marker, verbs)}
 			}
-			part := parts[g.r.n(len(parts))]
+			var weights []int
+			for _, p := range parts {
+				weights = append(weights, p.weight)
+			}
+			part := parts[g.r.weighted(weights)]
 			made := slices.ContainsFunc(g.p.Steps, func(s Step) bool {
 				return s.Chat == chat && slices.ContainsFunc(part.verbs, func(v string) bool { return strings.Contains(s.Text, v) })
 			})
@@ -240,7 +246,7 @@ var _ = Register(&Feature{
 				g.at += g.pause()
 			}
 			s := Step{Do: "spoil", On: "daemon", Chat: chat, Text: g.r.pick(part.kinds...), Mode: "read", N: g.r.n(100), For: int64(g.r.in(2000, 40000))}
-			if g.r.one(50) {
+			if g.r.one(65) {
 				s.Mode = g.r.pick("gone", "empty", "torn", "garbage")
 			}
 			next := Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: g.text()}
