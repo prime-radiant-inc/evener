@@ -324,7 +324,9 @@ for the background queue.
    open, the body is asked for again after pauses that grow from 1 to 30 seconds,
    and at once when the connection comes back. Closing the row or the
    conversation ends that. A position the hub reports missing is not asked for
-   again unless the row gets a newer version. Each session sends at most two
+   again unless the row gets a newer version. An open tool, thought, scaffold or
+   memory row then says that the step is no longer in the transcript, until a
+   body arrives. Each session sends at most two
    reads of 64 bodies at a time, and all sessions on a connection together send
    at most eight, half of the slow reads the hub runs at once for one connection.
    If a local page fails to load in either direction, the reader keeps its
