@@ -73,7 +73,7 @@ takes such a frame as a reason for one read of the session when the status
 changes to `awaiting`, or changes while the page still shows a wait and the
 session has not shut down. The read brings the question, or takes away one
 answered on another device. A restated status, and a frame that carries
-`askPending`, cause no read. The native clients read again when a turn settles:
+`askPending`, cause no read. The iPhone app reads again when a turn settles:
 that read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.
 

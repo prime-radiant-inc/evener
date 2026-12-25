@@ -100,7 +100,7 @@ remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
 unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
 refusal speaks only for the press it answers: after an earlier press under the
-same key whose outcome is unknown, the browser, native and iPhone clients keep
+same key whose outcome is unknown, the browser and iPhone clients keep
 the key and the start stays unconfirmed, so the next Start reuses the key.
 
 Keyed `thread/fork` uses the same store, announced by

@@ -137,8 +137,7 @@ readable in the call's body and leaves the call `interrupted`. When other input
 already follows the round, the result stays in the model's request alone, because
 a result recorded there would no longer follow its call.
 
-Until the session runs again, the browser, the shared native client and the
-Swift iPhone client show the call as `interrupted`, the status its settlement
+Until the session runs again, the browser and the iPhone app show the call as `interrupted`, the status its settlement
 records. `callsAreCutOff`, in the [shared
 client](../../appwire-client/typescript/transcriptHistory.ts) and in the [iPhone
 client](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/OverlayDisplay.swift),
