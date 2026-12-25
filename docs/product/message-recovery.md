@@ -169,6 +169,28 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+## A Clear among a client's messages
+
+The browser and the iPhone send a Clear from the same durable line as the
+messages, so the messages behind it wait for its outcome. The Android client asks
+for it directly, and nothing queues behind it.
+
+- A session that runs a turn, holds a queue or waits for an answer does not
+  offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
+  not to be retried. It leaves the line as a refused control and the messages
+  behind it go out, also the answer that the session waits for. The person
+  presses Clear again when it is offered.
+- While the session is still being resumed there is no refusal: the Clear is
+  offered until a daemon answers it. A session whose daemon is on its way out
+  refuses it to be retried automatically.
+- A hub that refuses with `actionUnavailable` and names neither the mutation nor
+  an outcome ends the Clear as well, because a hub checks the action before it
+  does anything. For another mutation such an answer settles nothing: a hub also
+  withholds a note save from a session that is closing.
+- A Clear offered again after its answer was lost finds another instance behind
+  the ref than the one it names. The hub then leaves the answer to the daemon's
+  journal, whatever the new conversation offers.
+
 ## Transactions and races
 
 The press captures the durable row and Stop epoch together. Storage revalidates
