@@ -40,7 +40,7 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | A settings action can change the conversation that replaced the one on screen | S03, S05, S08 |
+| [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | A session action can reach, and a goal can start, the conversation that replaced the one on screen | S03, S05, S08 |
 | [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
 | [C17](#c17-the-reason-a-session-cannot-start) | Medium | A message to a session that cannot start waits without a reason | S03, S11 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
@@ -462,19 +462,29 @@ scenario here.
 
 ### C15 Session actions after a Clear elsewhere
 
-**Current behavior.** In every client, a model or vision model change, a reasoning
-effort, a rename, a compaction, a goal and a shutdown name the session by its ref
-alone. A Clear keeps the ref and replaces the conversation behind it. When
-another client cleared the session and this one has not heard of it yet, such an
-action reaches the replacement, which the person has not seen. Messages, Stop,
-Clear and queue cancellation carry the instance they were meant for, and the
-daemon refuses them.
+**Current behavior.** A model or vision model change, a reasoning effort, a
+rename, a compaction, a goal and a shutdown name the session by its ref alone. A
+Clear keeps the ref and replaces the conversation behind it. When another client
+cleared the session and this one has not heard of it yet, such an action reaches
+the replacement, which the person has not seen, and nobody is told. A goal is the
+worst case: the model starts working on it in the replacement at once. A shutdown
+stops the replacement's daemon, and a model, effort or title meant for the old
+conversation holds in the new one. Messages, Stop, Clear, notes and queue
+cancellation carry the instance they were meant for, and the daemon refuses them.
+The window is the time that the news of the Clear takes to reach the client: one
+network trip, or as long as a slow or stalled connection holds it back.
 
-**Evidence.** The browser's requests in
-[threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts)
-send `ref` without an instance, and their parameters in
-[types_turn.go](../../appwire/types_turn.go) have no field for one. The daemon
-checks them with `requireRootMutationTarget` in
+**Evidence.** In the crash simulator, with the connection of one client stalled
+for 1.5 seconds while another cleared the session, a model change, effort,
+rename, compaction, goal and shutdown from the browser and from the iPhone app
+were all answered by the replacement, whose model began to work on the goal. The
+vision model change is known from the code only, and so is what a compaction does
+to a replacement that already has content. Neither client repeats these requests
+when their answer is lost. They are sent without an instance by
+[threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts) and
+[SessionCommands.swift](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionCommands.swift),
+and their parameters in [types_turn.go](../../appwire/types_turn.go) have no
+field for one. The daemon checks them with `requireRootMutationTarget` in
 [appwire_thread_settings.go](../../server/appwire_thread_settings.go), which
 accepts the stable ref for whatever conversation it serves;
 `requireRootMutationIdentity` beside it also compares the instance.
