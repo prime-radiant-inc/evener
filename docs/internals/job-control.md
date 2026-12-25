@@ -1441,10 +1441,13 @@ Semantics:
   hold, which parks execution until the client accepts a new start.
 - A delegate stop also ends every timer the stopped delegates armed for
   themselves, at rest or running, including one that a tool call still in flight
-  arms behind the stop, in a run or in a notification turn. The user's Stop of
-  one delegate ends that delegate's own timers and leaves those of its
-  descendants. Watches that other sessions hold and that deliver to a stopped
-  delegate stay armed, and the result lists them.
+  arms behind the stop, in a run or in a notification turn. So does the stop of
+  an agent by the `run_code` script that started it, and the end of a script for
+  each agent it did not await, unless the agent has since started a newer run.
+  An agent that was awaited and settled keeps its timers when the script ends.
+  The user's Stop of one delegate ends that delegate's own timers and leaves
+  those of its descendants. Watches that other sessions hold and that deliver to
+  a stopped delegate stay armed, and the result lists them.
 - If graceful stop needs internal forceful cleanup after timeout, that is an implementation detail of `job_stop`; there is no separate model-facing `job_kill`.
 - Implementations may continue escalation asynchronously after returning `running/stop_pending`; terminal notification remains armed and must report the eventual final state. If an implementation completes escalation before returning, it must still stay within the caller-visible wait budget or return `running/stop_pending`.
 - `job_stop` must actually signal/abort the runtime before finalizing as stopped/cancelled.
