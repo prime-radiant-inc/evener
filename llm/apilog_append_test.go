@@ -792,7 +792,7 @@ func TestAPILoggerFailureDoesNotChangeProviderResult(t *testing.T) {
 }
 
 func TestStampEndpointURL(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	StampEndpointURL(nil, "https://example.invalid/api", APILogCredentialMaterial{})
 	resp := &Response{Raw: map[string]any{"other": 1}}
 	StampEndpointURL(resp, "https://endpoint-user:endpoint-password@example.invalid/api?endpoint_token=endpoint-query#endpoint-fragment", APILogCredentialMaterial{})

@@ -100,11 +100,29 @@ client-mutation turn under the same ID with a recorded reopen marker; the
 [execution owner](../../agent/session_execution.go) retains that protocol rather
 than applying the declared graph as a blanket journal-write guard.
 
+A turn whose final answer is recorded is over even if the daemon died before it
+recorded the end. [Restore](../../agent/session_execution_answered.go) records
+the missing tool results and a `completed` completion dated to the answer, and
+does not call the model for that turn again. If a later turn already follows
+that answer, only the completion is recorded, because tool results must stand
+right behind their calls. A message that only reported progress does not end the
+turn, and neither does an answer a configured Stop hook had not yet decided on:
+those turns are reclaimed. The hook's decision is saved only with the
+completion, so an answer it had already allowed also runs again if the daemon
+dies in the short gap between the two. A turn an accepted Stop
+names ends `interrupted`, wherever between the Stop and the recorded end the
+daemon died.
+
 ### Job
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
 `failed`, `exhausted`, `cancelled`, `stopped`. A job is created `running` and
-moves once to a terminal status.
+moves once to a terminal status. `stopped` with the reason `runtime_lost` says
+that nobody saw the job end; an end that was seen replaces it.
+
+Stopping a delegate ends the jobs at and below it, each with the outcome it had.
+The jobs of every other delegate keep running, and a job whose process this
+daemon still has is never `runtime_lost`.
 
 `completed` is the only success. `command_exited_nonzero`, `command_killed`,
 `failed`, and `exhausted` roll up as failure. `cancelled` and `stopped` roll up
@@ -167,6 +185,12 @@ ACP harness and its parent cannot interleave a read-modify-write.
 
 States: `active`, `complete`, `blocked`. `complete` and `blocked` are terminal.
 `SetTerminal` only moves an `active` goal.
+
+Setting, replacing or clearing the goal writes the session meta before the
+request is answered and before the goal starts work, so a confirmed change
+survives a daemon crash. When that write fails, the change applies to the
+running session and a warning says that it was not saved, as for the session's
+other settings.
 
 ### Goal admission
 
@@ -320,7 +344,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore closes abandoned executions once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen. | [Crash closure, pending work and same-ID reopen](../../agent/session_execution_resume_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go) |
 | Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go) |
 | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
