@@ -299,6 +299,51 @@ func TestDeadProcessRequestWaitsForItsRetry(t *testing.T) {
 	}
 }
 
+// A request whose effect the disk refused may never be retried either. An
+// attempt that still runs beside it is not let go with it.
+func TestRefusedRequestDoesNotBlockRetirement(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+	request, err := newClientMutationRequest(clientMutationMethodUrlsRemove, "running", struct{ ID string }{ID: "link"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := s.clientMutations.reserve(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steer := func() error {
+		_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "steer", Input: []appwire.InputItem{{Type: "text", Text: "typed"}}})
+		return err
+	}
+	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("no space left") }
+	if err := steer(); err == nil {
+		t.Fatal("the steer succeeded on a disk that refused it")
+	}
+	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	if blockers := s.retirementInputBlockers(); len(blockers) == 0 {
+		t.Error("the running attempt does not hold the daemon")
+	}
+	if err := s.clientMutations.update(running.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		rejectClientMutation(record, appwire.Conflict("no such link"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if blockers := s.retirementInputBlockers(); len(blockers) != 0 {
+		t.Errorf("retirement blockers = %+v, want none for the refused steer", blockers)
+	}
+	for range 2 {
+		if err := steer(); err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+	}
+	if steering := s.clientMutations.snapshot().SteeringOrder; !slices.Equal(steering, []string{"steer"}) {
+		t.Errorf("steering = %v, want the steer once", steering)
+	}
+}
+
 // A person removed the message, so a restart completes the removal whether or
 // not a retry comes.
 func TestDeadProcessCancelRemovesItsMessage(t *testing.T) {
