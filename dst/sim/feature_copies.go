@@ -33,6 +33,9 @@ var _ = Register(&Feature{
 			case 2:
 				s.Mode, s.Text = fmt.Sprintf("edit %d", g.r.n(3)), g.text()
 			}
+			if g.r.one(50) {
+				s.For = int64(g.r.in(500, 8000))
+			}
 			return s, true
 		}},
 		{10, func(g *generator, c int) (Step, bool) {
@@ -76,6 +79,8 @@ type copying struct {
 	by     *Client     // who presses for it
 	at     int64
 	params string // what the peer asks the hub for; "" for a client's own request
+	got    string // the session that the hub answered with
+	again  bool   // the person has asked twice
 }
 
 // copyFor finds the copy that somebody asked the hub for. A person who turned
@@ -93,7 +98,8 @@ func (r *Runner) copyFor(from ask) *copying {
 
 // fork makes a second conversation of the one on the screen: all of it, or
 // what comes before one of the last messages of the person. That one is then
-// written anew there, or not.
+// written anew there, or not. If the client says that it failed, the person asks
+// once more after the time that For says.
 func (r *Runner) fork(c *Client, s Step) {
 	if c == nil || !c.Running() {
 		return
@@ -150,8 +156,28 @@ func (r *Runner) fork(c *Client, s Step) {
 			asked.typed = nil
 		}
 	}
-	if taken, why := r.actThen(c, action, ended); why != "pending" {
-		ended(taken, why)
+	p := c.Proc
+	once := func(taken bool, why string) {
+		if taken || s.For == 0 || asked.again || r.versions.lacked("forks") || lacks(action, why) {
+			ended(taken, why)
+			return
+		}
+		asked.again = true
+		r.later("fork again", s.For, func() {
+			if c.Proc != p || p.Exited || r.onScreen(c, s.Chat) != s.Chat {
+				ended(false, why)
+				return
+			}
+			if !slices.Contains(r.copies[r.refOf(from)], asked) { // the first answer counts for the hub, if not for the client
+				r.copies[r.refOf(from)] = append(r.copies[r.refOf(from)], asked)
+			}
+			if taken, why := r.actThen(c, action, ended); why != "pending" {
+				ended(taken, why)
+			}
+		})
+	}
+	if taken, why := r.actThen(c, action, once); why != "pending" {
+		once(taken, why)
 	}
 }
 
@@ -225,6 +251,13 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		if source == nil || s == nil {
 			return
 		}
+		if s.got != "" { // the same request again
+			if s.got != m.Thread.ID && !r.versions.lacked("forks") {
+				r.W.fault("repeated", fmt.Sprintf("the fork of chat %d that %s asked for again is another session", source.Slot, from.client))
+			}
+			return
+		}
+		s.got = m.Thread.ID
 		first := ""
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)

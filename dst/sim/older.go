@@ -55,6 +55,7 @@ var novelties = map[string]novelty{
 	"waiting": {facts: []string{"awaitingAnswer", "awaitingAnswerTurnId"}, status: []string{"awaitingAnswer"}, rows: []string{"awaiting_answer"}},
 	"facts": {facts: []string{"pendingQuestion", "failure", "activity", "lastTurnEndedAt", "lastMessage", "subagents", "access", "defaultReasoningEffort"},
 		rows: []string{"wake_pending", "approval_pending", "question", "failure", "last_message", "turn_ended_at"}},
+	"forks":     {hub: true, features: []string{"threadForkIdempotency"}, strict: params("clientMutationId", "thread/fork")},
 	"meters":    {status: []string{"meters", "endedTurnId", "failedToolCalls", "askPending"}},
 	"consumed":  {anywhere: []string{"consumedClientMutationIds"}},
 	"retiring":  {methods: []string{"evener/daemon/status", "evener/daemon/retire", "evener/daemon/idle-timeout/set"}},

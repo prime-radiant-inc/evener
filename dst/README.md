@@ -137,9 +137,10 @@ version has run there. The step is `found`:
 - `mode` is any of `fold` (an old checkpoint), `jobs` (a job that ran, a helper of a retired kind),
   `steer` (a reminder no turn had taken) and `pin` (pinned in an index of the old form).
 
-The feature `forks` starts another conversation from an earlier message: `{"do":"fork","chat":2,"n":1,"text":"m5 [say]"}`
-replaces the message before the newest one in the conversation on the screen. The hub writes the copy, so
-the simulator knows a fork by what the hub wrote, and compares the copy with the older conversation.
+The feature `copies` makes a second conversation of one: `{"do":"fork","chat":1,"n":2,"mode":"edit 0","text":"m5 [say]"}`.
+`n` is the number that the copy gets. `mode` is `aside` (all of it), or `edit k` or `defer k` (what comes before the
+k-th last message, which is then written anew, or not). `for` says after how long the person asks again if the client
+reports a failure. Such a request must not make another copy.
 
 ## Rules for checks
 
