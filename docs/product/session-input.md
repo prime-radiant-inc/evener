@@ -114,6 +114,14 @@ one when the daemon accepts it and one when a turn takes it.
 An accepted steer with no turn to join, one that a Stop parked included, reads on
 the web and the iPhone as delivering with the next turn, not as still being sent.
 
+While no daemon runs the session, the hub answers a read from the saved journal,
+so what waits stays on every screen until the next daemon takes it. When the
+journal cannot be read, or a daemon may be changing it, the answer carries
+`waitingInputUnknown` beside an empty queue and set. History is served all the
+same, and a client keeps the waiting inputs it shows until a read or a frame can
+tell. One that has none yet shows none: nothing can name them to it before a
+daemon runs.
+
 ## Messages from other sessions
 
 A top-level session can write to another on the same hub with `delegate_send`
