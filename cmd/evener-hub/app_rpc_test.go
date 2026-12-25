@@ -1296,6 +1296,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 
 	expected := []string{
 		appwire.MethodHubSessionToolsInput,
+		appwire.MethodHubSessionToolsPeer,
 		appwire.MethodThreadList,
 		appwire.MethodThreadRead,
 		appwire.MethodThreadHistoryRead,

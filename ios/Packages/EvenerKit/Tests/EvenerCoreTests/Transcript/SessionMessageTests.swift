@@ -49,6 +49,12 @@ import Testing
         }
     }
 
+    /// The hub reaches its hosts by the names its own sessions record.
+    @Test func aLocalSessionOpensASenderOnAConnectedHost() throws {
+        let local = InlineAgentResolver(ref: "local:here", model: nil)
+        #expect(local.inlineAgent(for: try received(frame(from: "alpha:sender")))?.target == .session("alpha:sender"))
+    }
+
     @Test func chatShowsAReceivedMessage() {
         let turn = makeTurn([
             makeItem("peer", "steering", text: frame(from: "local:sender")) {

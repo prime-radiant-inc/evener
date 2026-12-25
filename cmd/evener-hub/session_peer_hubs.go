@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,24 +19,26 @@ import (
 // peerHubListTimeout bounds how long one unresponsive hub delays a listing.
 const peerHubListTimeout = 5 * time.Second
 
-// controllerHubs holds the hubs that attached to this one, by hub ID.
+// controllerHubs holds the hubs that attached to this one, by hub ID. A
+// controller has one client per live bridge, the newest last.
 type controllerHubs struct {
 	mu      sync.Mutex
-	clients map[string]appwire.SessionHubClient
+	clients map[string][]appwire.SessionHubClient
 }
 
-// add keeps client until its connection ends. A reconnect replaces it.
+// add keeps client until its connection ends.
 func (c *controllerHubs) add(id string, client appwire.SessionHubClient, lifetime context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.clients == nil {
-		c.clients = map[string]appwire.SessionHubClient{}
+		c.clients = map[string][]appwire.SessionHubClient{}
 	}
-	c.clients[id] = client
+	c.clients[id] = append(c.clients[id], client)
 	context.AfterFunc(lifetime, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.clients[id] == client {
+		c.clients[id] = slices.DeleteFunc(c.clients[id], func(live appwire.SessionHubClient) bool { return live == client })
+		if len(c.clients[id]) == 0 {
 			delete(c.clients, id)
 		}
 	})
@@ -59,8 +62,8 @@ func (o *sessionOperations) peerHubs() []peerHub {
 		}
 	}
 	o.controllers.mu.Lock()
-	for id, client := range o.controllers.clients {
-		hubs = append(hubs, peerHub{id, client.Invoke})
+	for id, clients := range o.controllers.clients {
+		hubs = append(hubs, peerHub{id, clients[len(clients)-1].Invoke})
 	}
 	o.controllers.mu.Unlock()
 	slices.SortFunc(hubs, func(a, b peerHub) int { return strings.Compare(a.source, b.source) })
@@ -130,6 +133,9 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 	response.Actor = appwire.SessionActor{Kind: "peer"}
 	switch {
 	case request.Peers != nil:
+		if !validPeerHubID(request.Peers.Source) {
+			return response, appwire.InvalidParams("a listing between hubs names the hub it asks")
+		}
 		page, err := o.localPeers(ctx, "", *request.Peers)
 		if err != nil {
 			return appwire.SessionOperationResponse{}, err
@@ -170,7 +176,8 @@ func requalifyRef(raw, from, to string) (string, bool) {
 	return ref.String(), true
 }
 
-// list asks a hub for one page of its sessions, named as this hub names them.
+// list asks a hub for one page of its sessions. Rows outside its own namespace
+// are dropped, and a page over the limits is refused.
 func (h peerHub) list(ctx context.Context, request appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, peerHubListTimeout)
 	defer cancel()
@@ -183,10 +190,12 @@ func (h peerHub) list(ctx context.Context, request appwire.SessionPeersRequest) 
 	}
 	page := appwire.SessionPeersResponse{NextCursor: response.Peers.NextCursor}
 	for _, peer := range response.Peers.Peers {
-		if ref, ok := requalifyRef(peer.Ref, appwire.LocalSourceID, h.source); ok {
-			peer.Ref = ref
+		if ref, err := appwire.ParseRef(peer.Ref); err == nil && ref.SourceID == h.source {
 			page.Peers = append(page.Peers, peer)
 		}
+	}
+	if fits, err := peersPageFits(page); err != nil || !fits {
+		return appwire.SessionPeersResponse{}, cmp.Or(err, error(appwire.Unavailable("the hub returned an oversized peer list")))
 	}
 	return page, nil
 }

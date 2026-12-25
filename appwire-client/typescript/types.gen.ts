@@ -5292,6 +5292,11 @@ export interface SessionPeerTasks {
 export interface SessionPeersRequest {
   search?: string;
   cursor?: string;
+  /**
+   * Source is set between hubs: what the asking hub calls the answering one.
+   * Rows carry refs under it, so search and page limits see the final text.
+   */
+  source?: string;
 }
 
 export interface SessionPeersResponse {

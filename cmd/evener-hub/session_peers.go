@@ -30,6 +30,9 @@ var errPeerMessagingOff = appwire.InvalidRequest("peer messaging is off on this 
 // connected hub. A hub that cannot answer is named and skipped.
 func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerView, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
 	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
+	if !o.cfg.PeerMessaging {
+		return response, errPeerMessagingOff
+	}
 	at, err := decodePeersCursor(p.Cursor)
 	if err != nil {
 		return response, err
@@ -49,7 +52,7 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		if hub.source < at.Source {
 			continue
 		}
-		request := appwire.SessionPeersRequest{Search: p.Search}
+		request := appwire.SessionPeersRequest{Search: p.Search, Source: hub.source}
 		if hub.source == at.Source {
 			request.Cursor = at.Cursor
 		}
@@ -64,7 +67,8 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		if err != nil {
 			return response, err
 		}
-		fits, err := peersPageFits(response.Peers, page.Peers, restart)
+		merged := appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, page.Peers), Unreachable: response.Unreachable, NextCursor: restart}
+		fits, err := peersPageFits(merged)
 		if err != nil {
 			return response, err
 		}
@@ -72,7 +76,7 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 			response.NextCursor = restart
 			return response, nil
 		}
-		response.Peers = append(response.Peers, page.Peers...)
+		response.Peers = merged.Peers
 		if page.NextCursor != "" {
 			response.NextCursor, err = peersCursor{Source: hub.source, Cursor: page.NextCursor}.encode()
 			return response, err
@@ -89,10 +93,11 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 	if !o.cfg.PeerMessaging {
 		return response, errPeerMessagingOff
 	}
+	source := cmp.Or(p.Source, appwire.LocalSourceID)
 	var rows []appwire.Thread
 	entries := map[string]hubcore.LiveEntry{}
 	for _, entry := range o.cfg.Roster.Listing() {
-		ref := peerRef(entry)
+		ref := peerRef(source, entry)
 		if entry.Crashed || ref == caller {
 			continue
 		}
@@ -112,7 +117,7 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 	// resume continues after the last row on the page.
 	resume := ""
 	for _, row := range rows {
-		peer := o.peerFromEntry(entries[row.Evener.Ref])
+		peer := o.peerFromEntry(row.Evener.Ref, entries[row.Evener.Ref])
 		branch, known := branches[peer.CWD]
 		if !known {
 			branch = o.peerBranch(ctx, peer)
@@ -123,7 +128,7 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 			continue
 		}
 		cursor := encodeDiscoveryCursor(row)
-		fits, err := peersPageFits(response.Peers, []appwire.SessionPeer{peer}, cursor)
+		fits, err := peersPageFits(appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, []appwire.SessionPeer{peer}), NextCursor: cursor})
 		if err != nil {
 			return response, err
 		}
@@ -137,16 +142,13 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 	return response, nil
 }
 
-// peersPageFits reports whether a page of rows, then more, then a cursor stays
-// within the page limits.
-func peersPageFits(rows, more []appwire.SessionPeer, cursor string) (bool, error) {
-	page := slices.Concat(rows, more)
-	raw, err := json.Marshal(appwire.SessionPeersResponse{Peers: page, NextCursor: cursor})
-	return len(page) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
+func peersPageFits(page appwire.SessionPeersResponse) (bool, error) {
+	raw, err := json.Marshal(page)
+	return len(page.Peers) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
-func peerRef(entry hubcore.LiveEntry) string {
-	return appsource.LocalDaemonWorkspaceRef(appwire.LocalSourceID, entry.Entry, cmp.Or(entry.SessionID, entry.ThreadID))
+func peerRef(source string, entry hubcore.LiveEntry) string {
+	return appsource.LocalDaemonWorkspaceRef(source, entry.Entry, cmp.Or(entry.SessionID, entry.ThreadID))
 }
 
 // peerBranch asks git, because a saved branch is the one the session started
@@ -158,10 +160,10 @@ func (o *sessionOperations) peerBranch(ctx context.Context, peer appwire.Session
 	return hubGitHead(ctx, o.cfg, appwire.GitHeadParams{CWD: peer.CWD}).Head
 }
 
-func (o *sessionOperations) peerFromEntry(entry hubcore.LiveEntry) appwire.SessionPeer {
+func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry) appwire.SessionPeer {
 	id := cmp.Or(entry.SessionID, entry.ThreadID)
 	peer := appwire.SessionPeer{
-		Ref:        peerRef(entry),
+		Ref:        ref,
 		Name:       entry.ProbedName(),
 		CWD:        cmp.Or(entry.CurrentWorkingDir, entry.WorkingDir),
 		Status:     entry.Status,

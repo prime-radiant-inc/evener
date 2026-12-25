@@ -61,11 +61,10 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		case <-rebound:
 		case <-timer.C:
 		}
-		var again error
-		response, again = client.Invoke(ctx, request)
-		// Finding no way to the receiver leaves the first answer still lost.
-		if wire, ok := errors.AsType[appwire.WireError](again); !ok || wire.Code != appwire.CodeUnavailable {
-			err = again
+		// Only a receipt settles the first attempt. A refusal describes the
+		// receiver now, not when the first copy reached it.
+		if retried, again := client.Invoke(ctx, request); again == nil {
+			response, err = retried, nil
 		}
 	}
 	if err != nil {

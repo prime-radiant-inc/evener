@@ -4528,18 +4528,24 @@ public struct SessionPeerTasks: Codable, Hashable, Sendable {
 public struct SessionPeersRequest: Codable, Hashable, Sendable {
     public var search: String
     public var cursor: String
+    /// Source is set between hubs: what the asking hub calls the answering one.
+    /// Rows carry refs under it, so search and page limits see the final text.
+    public var source: String
 
     public init(
         search: String = "",
-        cursor: String = ""
+        cursor: String = "",
+        source: String = ""
     ) {
         self.search = search
         self.cursor = cursor
+        self.source = source
     }
 
     private enum CodingKeys: String, CodingKey {
         case search
         case cursor
+        case source
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4550,6 +4556,7 @@ public struct SessionPeersRequest: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.search = try container.decodeIfPresent(String.self, forKey: .search) ?? ""
         self.cursor = try container.decodeIfPresent(String.self, forKey: .cursor) ?? ""
+        self.source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4559,6 +4566,9 @@ public struct SessionPeersRequest: Codable, Hashable, Sendable {
         }
         if !self.cursor.isEmpty {
             try container.encode(self.cursor, forKey: .cursor)
+        }
+        if !self.source.isEmpty {
+            try container.encode(self.source, forKey: .source)
         }
     }
 }

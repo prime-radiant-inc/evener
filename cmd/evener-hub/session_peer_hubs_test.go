@@ -2,12 +2,14 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent"
@@ -101,19 +103,81 @@ func TestPeersCrossConnectedHubsBothWays(t *testing.T) {
 	}
 }
 
+// A session keeps its cursor across a hub restart, so one that points into a
+// connected hub must not outlive the switch.
+func TestPeersOffRefusesAConnectedHubsCursor(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	cursor, err := peersCursor{Source: "alpha"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs, _ := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{Cursor: cursor}); len(refs) == 0 {
+		t.Fatal("the cursor reaches no sessions")
+	}
+	controller.owner.cfg.PeerMessaging = false
+	if page, err := controller.owner.peers(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionPeersRequest{Cursor: cursor}); err == nil {
+		t.Fatalf("listed %+v with peer messaging off", page)
+	}
+}
+
+func TestPeersSearchMatchesRefsAsTheyAreShown(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	for _, prefix := range []string{"alpha:", "local:"} {
+		refs, _ := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{Search: prefix})
+		if len(refs) == 0 || slices.ContainsFunc(refs, func(ref string) bool { return !strings.HasPrefix(ref, prefix) }) {
+			t.Errorf("a search for %q found %v", prefix, refs)
+		}
+	}
+}
+
+// Two host names can lead to one machine, so one controller can hold two
+// bridges to it.
+func TestControllerOutlivesOneOfItsBridges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		owner := &sessionOperations{}
+		first, second := &hostHubPeer{host: "first"}, &hostHubPeer{host: "second"}
+		older, closeOlder := context.WithCancel(t.Context())
+		newer, closeNewer := context.WithCancel(t.Context())
+		defer closeOlder()
+		owner.controllers.add("controller-id", first, older)
+		owner.controllers.add("controller-id", second, newer)
+		closeNewer()
+		synctest.Wait()
+		if got := owner.peerHubs(); len(got) != 1 || got[0].source != "controller-id" {
+			t.Fatalf("after one bridge closed: %+v", got)
+		}
+		closeOlder()
+		synctest.Wait()
+		if got := owner.peerHubs(); len(got) != 0 {
+			t.Fatalf("after both bridges closed: %+v", got)
+		}
+	})
+}
+
 func TestPeersPagesAcrossHubsWithoutLossOrRepeats(t *testing.T) {
 	t.Parallel()
+	for _, name := range []string{"alpha", strings.Repeat("h", 200)} {
+		testPeersPagesAcrossHubs(t, name)
+	}
+}
+
+func testPeersPagesAcrossHubs(t *testing.T, name string) {
+	t.Helper()
 	entries := func(first, count int) []hubcore.LiveEntry {
 		var out []hubcore.LiveEntry
 		for n := range count {
 			entry := peerEntry(first+n, "s"+strings.Repeat("x", n))
-			entry.AgentNote = strings.Repeat("n", 900)
+			entry.AgentNote = strings.Repeat("n", 450)
 			out = append(out, entry)
 		}
 		return out
 	}
 	controller, host := newMessageHub(t, entries(10, 20)...), newMessageHub(t, entries(10, 30)...)
-	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	connectHubs(t, controller.owner, "controller-id", host.owner, name)
 	seen := map[string]int{}
 	request := appwire.SessionPeersRequest{}
 	for pages := 0; ; pages++ {
@@ -123,6 +187,10 @@ func TestPeersPagesAcrossHubsWithoutLossOrRepeats(t *testing.T) {
 		}
 		if len(refs) == 0 || len(refs) > peersPageLimit || pages > 50 {
 			t.Fatalf("page %d holds %d rows", pages, len(refs))
+		}
+		// The rest of job_list's 20,000 characters is room for the cursor.
+		if raw, err := json.Marshal(page.Peers); err != nil || len(raw) > peersPageMaxJSONBytes {
+			t.Fatalf("page %d holds %d bytes of rows, %v", pages, len(raw), err)
 		}
 		if page.NextCursor == "" {
 			break
