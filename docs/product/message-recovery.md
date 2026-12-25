@@ -67,7 +67,9 @@ Controls follow that ownership, not the preview text or connection status.
 The browser checks a newly uncertain send against session history. While it
 waits for proof, one IndexedDB transaction every two seconds checks for changes
 another tab may have made without announcing them. An unchanged, parked queue
-gets another history check after a minute. A new send, a peer notification,
+gets another history check after a minute, or sooner when the pause of
+[a message whose session has no daemon](#a-message-whose-session-has-no-daemon)
+ends. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
 
@@ -113,8 +115,10 @@ evidence row beside the live successor, and the wire's settlement or removal
 retires it with the rest. The live successor always owns the row and its
 controls, whether a press or an automatic history check requeued the message
 and wherever the evidence row sorts. When a daemon stops before it settles such
-a message, its saved session cannot prove the outcome: Retry stays disabled,
-and **Edit message** and **Remove from queue** let later messages move.
+a message, its saved session cannot prove the outcome. Retry stays disabled: the
+browser [sends the original again by itself](#a-message-whose-session-has-no-daemon).
+**Edit message** and **Remove from queue** stay available while the message is
+uncertain, and let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
@@ -554,11 +558,16 @@ has died, no daemon can answer, and only one of those messages would start one.
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
   the saved index without a fallback reason. The messages behind the Stop go out
   as they would after its answer.
-- A Stop with nothing behind it stays. The session's unfinished turn runs again
-  when the session next runs, and the client sends the Stop again on its next
-  live read, which ends that turn. A message written in the meantime makes the
-  client read the session again and settles the Stop as above.
+- A Stop with nothing behind it stays, and is not sent to the stopped session:
+  there is no turn to end, and a Stop must not start a daemon. By itself it also
+  causes no further reads. The session's unfinished turn runs again when the
+  session next runs, and the client sends the Stop once on its next live read,
+  which ends that turn. A client makes that read when the hub asks for one, when
+  it opens the conversation and when it reconnects. A message written in the
+  meantime makes the client read the session again and settles the Stop as
+  above.
 - What the Stop held stays held, and the Stop epoch stays where the press put it.
+  A held message that the person sends counts as a message behind the Stop.
 - Any other read leaves the Stop in its place, because the daemon may still run:
   one that failed, such as for a machine that is away; saved history that stands
   in for a failed live read; a session whose daemon must be restarted; and a hub
@@ -567,8 +576,40 @@ has died, no daemon can answer, and only one of those messages would start one.
   person must resume keeps its messages waiting for that.
 - The daemon may have died before it recorded a Stop that settles this way. Its
   unfinished turn then runs again ahead of the message, and a new Stop ends it.
-- Only a Stop settles this way. A message, a Clear or a note save asks for
-  something that is still to be done, so it stays delivery-uncertain.
+- Only a Stop settles this way. A message or a note save asks for something that
+  is still to be done; see the next section. A Clear leaves the line; see
+  [A Clear among a client's messages](#a-clear-among-a-clients-messages).
+
+## A message whose session has no daemon
+
+A message can be on its way when the hub or the session's daemon goes. Its
+outcome is then unknown, and while no daemon runs the session no later read can
+tell: only a request starts one. The browser and the iPhone
+therefore send the original again when a read establishes, as for a Stop, that no
+daemon runs the session. A note save goes the same way. A Stop does not: it waits
+as [described above](#a-stop-whose-session-has-no-daemon).
+
+- A message the read names is settled and not sent.
+- The original keeps its id and its place before the later messages. The hub
+  starts the session's daemon for it, and the session's journal knows the id: a
+  message it already accepted gets its recorded answer, and any other runs once.
+  This also holds when the first request arrives after all.
+- When no answer comes again, the client waits before it sends the message once
+  more: 1 second, then doubling to every 30 seconds, for as long as it is
+  connected and whether or not a screen shows the session. The browser starts at
+  2 seconds and doubles to a minute. A client neither reads nor sends once
+  nothing is uncertain.
+- A Stop pressed after the message wins, also one that got no answer itself. On
+  the iPhone the message is held like the others of that Stop, with **Send now**
+  and Discard. In the browser it stays delivery-uncertain with its Edit
+  and Remove, and the messages behind it go on. In the browser, ending the
+  session counts like such a Stop: nothing written before it starts the session
+  again. A discarded or removed message never goes again.
+- A session that a person must resume keeps its messages until then, the
+  uncertain ones too. A deleted session refuses the message and starts no
+  daemon.
+- Any other read leaves the message delivery-uncertain, because a daemon may
+  still run and answer. The client reads again after the same pauses.
 
 ## Owners and checks
 
