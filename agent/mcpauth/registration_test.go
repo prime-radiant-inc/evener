@@ -306,6 +306,7 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 				case <-r.Context().Done():
 				case <-releaseCIMD:
 				}
+				panic(http.ErrAbortHandler) // returning would send an empty 200
 			default:
 				http.NotFound(w, r)
 			}
