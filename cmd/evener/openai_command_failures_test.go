@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -404,6 +405,26 @@ func TestChooseLoginModeMatrix(t *testing.T) {
 		if mode != tc.wantMode || reason != tc.wantReason {
 			t.Errorf("chooseLoginMode(device=%v, browser=%v) with headless=%s = (%q, %q), want (%q, %q)",
 				tc.device, tc.browser, tc.headless, mode, reason, tc.wantMode, tc.wantReason)
+		}
+	}
+}
+
+func TestBrowserOpenCommandPerOperatingSystem(t *testing.T) {
+	const url = "https://auth.example.test/authorize?a=1&b=2"
+	tests := []struct {
+		goos     string
+		wantName string
+		wantArgs []string
+	}{
+		{"darwin", "open", []string{url}},
+		{"windows", "rundll32", []string{"url.dll,FileProtocolHandler", url}},
+		{"linux", "xdg-open", []string{url}},
+		{"freebsd", "xdg-open", []string{url}},
+	}
+	for _, tc := range tests {
+		name, args := browserOpenCommand(tc.goos, url)
+		if name != tc.wantName || !slices.Equal(args, tc.wantArgs) {
+			t.Errorf("browserOpenCommand(%q) = %q %q, want %q %q", tc.goos, name, args, tc.wantName, tc.wantArgs)
 		}
 	}
 }

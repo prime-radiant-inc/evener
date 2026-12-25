@@ -51,23 +51,26 @@ var openAIDeviceLoginAction = func(ctx context.Context, stateDir, instanceName s
 }
 
 var (
-	openAIRuntimeGOOS           = runtime.GOOS
-	openAIExecCommand           = exec.Command
 	resolveOpenAIStateDirAction = resolveOpenAIStateDir
 	isHeadlessLoginAction       = isHeadlessLogin
 )
 
-var openAIBrowserOpener = func(rawURL string) error {
-	var cmd *exec.Cmd
-	switch openAIRuntimeGOOS {
+// browserOpenCommand names the command that opens rawURL in the default
+// browser on goos.
+func browserOpenCommand(goos, rawURL string) (name string, args []string) {
+	switch goos {
 	case "darwin":
-		cmd = openAIExecCommand("open", rawURL)
+		return "open", []string{rawURL}
 	case "windows":
-		cmd = openAIExecCommand("rundll32", "url.dll,FileProtocolHandler", rawURL)
+		return "rundll32", []string{"url.dll,FileProtocolHandler", rawURL}
 	default:
-		cmd = openAIExecCommand("xdg-open", rawURL)
+		return "xdg-open", []string{rawURL}
 	}
-	return cmd.Start()
+}
+
+var openAIBrowserOpener = func(rawURL string) error {
+	name, args := browserOpenCommand(runtime.GOOS, rawURL)
+	return exec.Command(name, args...).Start()
 }
 
 var (
