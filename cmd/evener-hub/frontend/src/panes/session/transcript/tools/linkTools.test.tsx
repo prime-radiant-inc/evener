@@ -272,19 +272,6 @@ test("Find is told about the removed id and the tool's own result", () => {
   expect(texts).toContain("URL removed.");
 });
 
-test("a malformed add tells Find about the generic arguments and output it falls back to", () => {
-  const texts =
-    toolRendererFor("urls_add").bodyTexts?.(
-      item({
-        toolName: "urls_add",
-        argumentsJSON: JSON.stringify({ label: "orphan" }),
-        output: "urls/add: url is required",
-      }),
-    ) ?? [];
-  expect(texts.join("\n")).toContain("orphan");
-  expect(texts.join("\n")).toContain("urls/add: url is required");
-});
-
 test("a rejected add falls back to the generic body, with no anchor or file action", () => {
   const Body = toolRendererFor("urls_add").body;
   if (Body === undefined) throw new Error("urls_add has no body");

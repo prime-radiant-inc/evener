@@ -17,6 +17,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +29,6 @@ const (
 	timingWarnRatio           = 1.1
 	timingWallBackstopRatio   = 2.5
 	timingGoBudgetFloor       = 2.0
-	timingSlowdownMinBudget   = 5.0
 	timingSlowdownMinPackages = 3
 	timingCPUMetric           = "package-cpu-seconds"
 	timingWebKey              = "web"
@@ -37,28 +37,32 @@ const (
 	timingWorstFail           = 2
 )
 
-// timingTestResult is one TEST row: a top-level test or subtest.
+// timingTestResult is one TEST row: a top-level test or subtest, and which of
+// the measurement's files it is from.
 type timingTestResult struct {
+	part    int
 	pkg     string
 	name    string
 	seconds float64
 }
 
 // timingMeasurement is the TSV the producers write: per-package wall and CPU
-// seconds plus the per-test rows the ceiling check reads.
+// seconds plus the per-test rows the ceiling check reads. One file holds the
+// rows of one machine, and path names it.
 type timingMeasurement struct {
+	path  string
 	sums  map[string]float64
 	cpus  map[string]float64
 	tests []timingTestResult
 }
 
 type timingCompareOptions struct {
-	measuredPath string
-	budgetPath   string
-	bless        bool
-	check        bool
-	strict       bool
-	blessFull    bool
+	measuredPaths []string
+	budgetPath    string
+	bless         bool
+	check         bool
+	strict        bool
+	blessFull     bool
 }
 
 func timingCompareMain(args []string) int {
@@ -69,15 +73,20 @@ func runTimingCompare(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("timing-compare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o timingCompareOptions
-	fs.StringVar(&o.measuredPath, "measured", "", "the SUM/CPU/TEST/PKG rows to compare")
+	fs.Func("measured", "the SUM/CPU/TEST/PKG rows one machine measured; repeat it for a measurement split over several", func(path string) error {
+		o.measuredPaths = append(o.measuredPaths, path)
+		return nil
+	})
 	fs.StringVar(&o.budgetPath, "budget", "", "the testing-budget.json to compare against")
 	fs.BoolVar(&o.bless, "bless", false, "rewrite the budget from this measurement")
 	fs.BoolVar(&o.check, "check", false, "apply the check's exit policy")
 	fs.BoolVar(&o.strict, "strict", false, "with --check, fail on a failure verdict")
 	fs.BoolVar(&o.blessFull, "bless-full", false, "this run measured the whole budgeted surface, so a bless may drop unmeasured entries")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(stderr, "usage: evener-dev timing-compare --measured FILE --budget FILE [--check] [--strict] [--bless] [--bless-full]\n\n"+
+		_, _ = fmt.Fprint(stderr, "usage: evener-dev timing-compare --measured FILE [--measured FILE]... --budget FILE [--check] [--strict] [--bless] [--bless-full]\n\n"+
 			"Compare one measurement's TSV rows against testing-budget.json using the test-timing-budget ratchet's rules.\n"+
+			"Each --measured FILE holds the rows of one machine: a package's rows add up over the files, and each file's\n"+
+			"share is judged by the speed of the machine that measured it.\n"+
 			"--bless rewrites the budget in the checked-in format; --bless-full also drops entries\n"+
 			"the measurement does not contain. A broken measurement or malformed budget exits 1;\n"+
 			"with --check, --strict makes a FAIL verdict nonzero. Without --check the verdicts print\n"+
@@ -86,7 +95,7 @@ func runTimingCompare(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if o.measuredPath == "" || o.budgetPath == "" || fs.NArg() != 0 {
+	if len(o.measuredPaths) == 0 || o.budgetPath == "" || fs.NArg() != 0 {
 		fs.Usage()
 		return 2
 	}
@@ -97,7 +106,7 @@ func runTimingCompare(args []string, stdout, stderr io.Writer) int {
 // ignored, as the Python comparator ignored it; a row of a known kind with the
 // wrong field count or an unparseable duration is a broken measurement.
 func readTimingMeasurement(path string) (timingMeasurement, error) {
-	m := timingMeasurement{sums: map[string]float64{}, cpus: map[string]float64{}}
+	m := timingMeasurement{path: path, sums: map[string]float64{}, cpus: map[string]float64{}}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return m, err
@@ -172,11 +181,16 @@ func readTimingBudgetFile(path string) (any, error) {
 }
 
 func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
-	measurement, err := readTimingMeasurement(o.measuredPath)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "evener-dev timing-compare: %v\n", err)
-		return 1
+	var parts []timingMeasurement
+	for _, path := range o.measuredPaths {
+		part, err := readTimingMeasurement(path)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "evener-dev timing-compare: %v\n", err)
+			return 1
+		}
+		parts = append(parts, part)
 	}
+	measurement := addTimingMeasurements(parts)
 
 	// A Go package whose tests ran without test-cpu-exec was measured without
 	// the number its budget is in: that is a broken measurement in every mode,
@@ -305,14 +319,26 @@ func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
 		c.lines = append(c.lines, "STALE UNITS: testing-budget.json does not record \"metric\": \""+timingCPUMetric+"\", so its numbers are not in the units this run measured; every ratio failure below warns, with its numbers, until a rebaseline records them.")
 	}
 
-	cpuSlowdown := runnerSlowdown(measurement.cpus, packages, staleUnits)
-	wallSlowdown := runnerSlowdown(measurement.sums, wallPackages, staleUnits)
-	for _, item := range []struct {
-		what   string
-		factor float64
-	}{{"CPU", cpuSlowdown}, {"wall", wallSlowdown}} {
-		if item.factor > timingWarnRatio {
-			c.lines = append(c.lines, fmt.Sprintf("NOTE  this run's packages sit at a median %.2fx of their %s budgets: the runner is slow, so %s failure limits below are scaled by %.2fx", item.factor, item.what, item.what, item.factor))
+	// scaledCPUs and scaledWalls are what the measurement would have been on
+	// machines as fast as the budgets': each part's share over its own slowdown.
+	scaledCPUs, scaledWalls := map[string]float64{}, map[string]float64{}
+	wallRatios := make([]runnerRatios, len(parts))
+	for i, part := range parts {
+		cpuRatios := newRunnerRatios(part.cpus, measurement.cpus, packages, staleUnits)
+		wallRatios[i] = newRunnerRatios(part.sums, measurement.sums, wallPackages, staleUnits)
+		for pkg, seconds := range part.cpus {
+			scaledCPUs[pkg] += seconds / cpuRatios.slowdown(pkg)
+		}
+		for pkg, seconds := range part.sums {
+			scaledWalls[pkg] += seconds / wallRatios[i].slowdown(pkg)
+		}
+		for _, item := range []struct {
+			what   string
+			ratios runnerRatios
+		}{{"CPU", cpuRatios}, {"wall", wallRatios[i]}} {
+			if factor := item.ratios.slowdown(""); factor > timingWarnRatio {
+				c.lines = append(c.lines, fmt.Sprintf("NOTE  the packages in %s sit at a median %.2fx of their %s budgets: its runner is slow, so each one's %s failure limit is scaled by the median of the others", filepath.Base(part.path), factor, item.what, item.what))
+			}
 		}
 	}
 
@@ -326,10 +352,10 @@ func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
 				c.lines = append(c.lines, fmt.Sprintf("WARN  %s: %.2fs cpu, %.2fs wall, no budget entry (add one to testing-budget.json)", pkg, cpu, wall))
 				c.raise(timingWorstWarn)
 			} else {
-				ok = c.judge(pkg, cpu, cpuBudget, "cpu", timingFailRatio, cpuSlowdown, true)
+				ok = c.judge(pkg, cpu, scaledCPUs[pkg], cpuBudget, "cpu", timingFailRatio, true)
 			}
 			if hasWall {
-				ok = c.judge(pkg, wall, wallBudget, "wall", timingWallBackstopRatio, wallSlowdown, false) && ok
+				ok = c.judge(pkg, wall, scaledWalls[pkg], wallBudget, "wall", timingWallBackstopRatio, false) && ok
 			}
 			if ok {
 				c.lines = append(c.lines, fmt.Sprintf("OK    %s: %.2fs cpu (budget %.2fs), %.2fs wall", pkg, cpu, cpuBudget, wall))
@@ -341,7 +367,7 @@ func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
 			c.raise(timingWorstWarn)
 			continue
 		}
-		if c.judge(pkg, wall, wallBudget, "wall", timingFailRatio, wallSlowdown, true) {
+		if c.judge(pkg, wall, scaledWalls[pkg], wallBudget, "wall", timingFailRatio, true) {
 			c.lines = append(c.lines, fmt.Sprintf("OK    %s: %.2fs wall (budget %.2fs)", pkg, wall, wallBudget))
 		}
 	}
@@ -349,7 +375,7 @@ func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
 	for _, t := range measurement.tests {
 		named, namedCeiling, ok := testCeiling(t.name, perTestCeilings)
 		if ok {
-			if t.seconds > namedCeiling*wallSlowdown {
+			if t.seconds > namedCeiling*wallRatios[t.part].slowdown(t.pkg) {
 				c.lines = append(c.lines, fmt.Sprintf("FAIL  %s: test %s took %.2fs, over its %ss ceiling (named '%s' in testing-budget.json perTestCeiling)", t.pkg, t.name, t.seconds, pythonG(namedCeiling), named))
 				c.raise(timingWorstFail)
 			} else {
@@ -428,9 +454,12 @@ func (c *timingComparator) raise(level int) {
 	}
 }
 
-func (c *timingComparator) judge(pkg string, measured, budget float64, unit string, failRatio, slowdown float64, warn bool) bool {
+// judge holds one package to its budget. The failure limit applies to scaled,
+// the measurement with each runner's slowdown taken out; the report and the
+// warning are about what was measured.
+func (c *timingComparator) judge(pkg string, measured, scaled, budget float64, unit string, failRatio float64, warn bool) bool {
 	ratio := timingRatio(measured, budget)
-	if ratio/slowdown > failRatio {
+	if timingRatio(scaled, budget) > failRatio {
 		if c.staleUnits {
 			c.lines = append(c.lines, fmt.Sprintf("WARN  %s: %.2fs %s over stale budget %.2fs (%.2fx > %sx; not enforced until a rebaseline)", pkg, measured, unit, budget, ratio, pythonG(failRatio)))
 			c.raise(timingWorstWarn)
@@ -458,17 +487,50 @@ func timingRatio(measured, budget float64) float64 {
 	return 0
 }
 
-// runnerSlowdown is the run's own slowdown: the median measured/budget ratio
-// over packages whose budget is big enough to be signal, and only with enough
-// of them for a median to mean "the runner" and not "one package".
-func runnerSlowdown(measured, budgets map[string]float64, staleUnits bool) float64 {
-	if staleUnits {
-		return 1
+// addTimingMeasurements adds up the parts of a split measurement.
+func addTimingMeasurements(parts []timingMeasurement) timingMeasurement {
+	total := timingMeasurement{sums: map[string]float64{}, cpus: map[string]float64{}}
+	for i, part := range parts {
+		for pkg, seconds := range part.sums {
+			total.sums[pkg] += seconds
+		}
+		for pkg, seconds := range part.cpus {
+			total.cpus[pkg] += seconds
+		}
+		for _, test := range part.tests {
+			test.part = i
+			total.tests = append(total.tests, test)
+		}
 	}
+	return total
+}
+
+// runnerRatios is what one part says about how slow the machine that measured it
+// was: the measured/budget ratio of each package that can tell. A budget on the
+// floor says nothing about what its package costs, and a package that another
+// part measured some of has no whole measurement here.
+type runnerRatios map[string]float64
+
+func newRunnerRatios(measured, total, budgets map[string]float64, staleUnits bool) runnerRatios {
+	ratios := runnerRatios{}
+	for pkg, seconds := range measured {
+		if budget := budgets[pkg]; !staleUnits && budget > timingGoBudgetFloor && seconds == total[pkg] {
+			ratios[pkg] = seconds / budget
+		}
+	}
+	return ratios
+}
+
+// slowdown is the machine's slowdown as pkg is judged by it: the median ratio of
+// the other packages, so that a package that got more expensive does not raise
+// its own limit, and 1 when that is below 1. Fewer than three others do not tell
+// a slow machine from a package that got more expensive: pkg is then held to the
+// plain limits.
+func (r runnerRatios) slowdown(pkg string) float64 {
 	var ratios []float64
-	for pkg, budget := range budgets {
-		if m, ok := measured[pkg]; ok && budget >= timingSlowdownMinBudget {
-			ratios = append(ratios, m/budget)
+	for other, ratio := range r {
+		if other != pkg {
+			ratios = append(ratios, ratio)
 		}
 	}
 	if len(ratios) < timingSlowdownMinPackages {
@@ -476,16 +538,10 @@ func runnerSlowdown(measured, budgets map[string]float64, staleUnits bool) float
 	}
 	slices.Sort(ratios)
 	mid := len(ratios) / 2
-	var median float64
 	if len(ratios)%2 == 1 {
-		median = ratios[mid]
-	} else {
-		median = (ratios[mid-1] + ratios[mid]) / 2
+		return max(1, ratios[mid])
 	}
-	if median < 1 {
-		return 1
-	}
-	return median
+	return max(1, (ratios[mid-1]+ratios[mid])/2)
 }
 
 // testCeiling returns the ceiling for name or its nearest named parent. An

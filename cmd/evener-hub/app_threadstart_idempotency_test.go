@@ -91,6 +91,18 @@ func spawnerWritingEntry(t *testing.T, runDir string, entry rendezvous.Entry, sp
 	}}
 }
 
+// serveStartedThreadReads answers the read a hub attaches live updates with
+// once its start succeeds.
+func serveStartedThreadReads(server *appserver.Server) {
+	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		threadID := strings.TrimPrefix(params.Ref, "local:")
+		appserver.SubscribeWithAdmission(ctx, threadID, false)
+		return appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID: threadID, SessionID: threadID, Source: "local", Evener: appwire.EvenerThread{Ref: params.Ref, InstanceID: threadID},
+		}}, nil
+	})
+}
+
 func TestThreadStartIdempotencyInvalidClientMutationID(t *testing.T) {
 	stateRoot := t.TempDir()
 	var spawns atomic.Int32
@@ -1331,6 +1343,7 @@ func TestThreadStartIdempotencyRemoteCapableForwardsAndDedups(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		mu.Lock()
 		seenMutationIDs = append(seenMutationIDs, params.ClientMutationID)
@@ -1420,6 +1433,7 @@ func TestThreadStartIdempotencyRemoteCapableErrorsAndNotSent(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		remoteStartCalls.Add(1)
 		if mode.Load() == 0 {
@@ -1578,6 +1592,7 @@ func TestThreadStartIdempotencyRemoteCapablePostSendDropAndRetry(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		n := spawns.Add(1)
 		disp := appwire.MutationDispositionApplied
@@ -1689,6 +1704,7 @@ func TestThreadStartIdempotencyOlderRemoteRefusesKeyedAllowsKeyless(t *testing.T
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadList: true, TurnStart: true}, // ThreadStartIdempotency == false
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, _ appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		remoteCalls.Add(1)
 		return appwire.ThreadStartResponse{

@@ -1850,13 +1850,9 @@ func registerThreadHandlers(
 			return appwire.ThreadStartResponse{}, err
 		}
 		if err := relays.startRelayForThread(ctx, resp.Thread); err != nil {
-			appserver.Notify(ctx, appwire.NotifyWarning, appwire.WarningParams{
-				ThreadID: resp.Thread.ID,
-				Ref:      resp.Thread.Evener.Ref,
-				Source:   "hub",
-				Title:    "Live updates unavailable",
-				Message:  "thread started, but Hub could not attach live updates: " + err.Error(),
-			})
+			// The start stands. Opening the session attaches again, and a
+			// failure there is that read's error.
+			log.Warn("Could not attach live updates to the started session", "ref", resp.Thread.Evener.Ref, "error", err)
 		}
 		return resp, nil
 	})

@@ -1,6 +1,9 @@
 package makefile
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // TestParseFamilySummaryOnly is the minimal shape: a one-line summary and
 // nothing else. Required by task-10-brief.md Step 1.
@@ -356,4 +359,108 @@ func TestParseFamilyFieldSeparatorShapes(t *testing.T) {
 			t.Fatalf("got %+v, want Summary %q", got, want)
 		}
 	})
+}
+
+// TestParseFamilyRejectionReasons pins which sentinel each malformed family
+// file is rejected with, so a caller (and `make help`) can tell one rejection
+// from another with errors.Is.
+func TestParseFamilyRejectionReasons(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want error
+	}{
+		{"non-comment line between block and rule", "## Summary\nfoo bar baz\nbuild:\n\tgo build .\n", ErrBlockDetached},
+		{"blank line between block and rule", "## Summary\n\nbuild:\n\tgo build .\n", ErrBlockDetached},
+		{"block above a directive", "## Summary\n.PHONY: build\n", ErrBlockOnDirective},
+		{"block above a target-specific variable", "## Summary\ninstall-home: PREFIX := $(HOME)/.local\n", ErrBlockOnTargetVariable},
+		{"block with fields but no summary", "## trigger: CI\nbuild:\n\tgo build .\n", ErrBlockWithoutSummary},
+		{"rule with no block", "build:\n\tgo build .\n", ErrTargetUnannotated},
+		{"block never attached to a rule", "## Summary\n", ErrBlockUnattached},
+		{"continuation opens the block", "##   continuation\nbuild:\n\tgo build .\n", ErrContinuationWithoutBlock},
+		{"no space after the hashes", "##no space\nbuild:\n\t@true\n", ErrMalformedAnnotationLine},
+		{"two spaces after the hashes", "##  two spaces\nbuild:\n\t@true\n", ErrMalformedAnnotationLine},
+		{"four spaces after the hashes", "##    four spaces\nbuild:\n\t@true\n", ErrMalformedAnnotationLine},
+		{"hashes alone", "##\nbuild:\n\t@true\n", ErrMalformedAnnotationLine},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseFamily([]byte(tt.src))
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("ParseFamily error = %v, want one wrapping %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestParseFamilyEmptyInputYieldsNoTargets: a family file with no rules is
+// not an error.
+func TestParseFamilyEmptyInputYieldsNoTargets(t *testing.T) {
+	got, err := ParseFamily(nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ParseFamily(nil) = %+v, %v; want no targets and no error", got, err)
+	}
+}
+
+// TestTargetHasFields: any one structured field moves a target out of the
+// compact list; the summary and name alone do not.
+func TestTargetHasFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		target Target
+		want   bool
+	}{
+		{"empty", Target{}, false},
+		{"name and summary only", Target{Name: "clean", Summary: "Remove binaries."}, false},
+		{"proves only", Target{Proves: "It compiles."}, true},
+		{"trigger only", Target{Trigger: "CI."}, true},
+		{"requires only", Target{Requires: "go."}, true},
+		{"fails-when only", Target{FailsWhen: "tests fail."}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.target.HasFields(); got != tt.want {
+				t.Fatalf("HasFields() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRuleShape pins what counts as a rule line. The Makefile audits in
+// internal/devtool/repoaudit read rule lines through this predicate too.
+func TestRuleShape(t *testing.T) {
+	tests := []struct {
+		name     string
+		line     string
+		wantName string
+		wantRest string
+		wantOK   bool
+	}{
+		{"rule with prerequisite", "build: dep", "build", "dep", true},
+		{"rule with nothing after the colon", "build:", "build", "", true},
+		{"directive is rule-shaped", ".PHONY: build", ".PHONY", "build", true},
+		{"prerequisite whitespace is trimmed", "build:   a b  ", "build", "a b", true},
+		{"target-specific variable keeps its remainder", "install-home: PREFIX := x", "install-home", "PREFIX := x", true},
+		{"no colon", "not a rule", "", "", false},
+		{"empty line", "", "", "", false},
+		{"comment without a colon", "# comment", "", "", false},
+		{"comment with a colon", "# note: something", "", "", false},
+		{"comment with a colon and no space", "#note: something", "", "", false},
+		{"annotation line", "## summary: text", "", "", false},
+		{"recipe line", "\tgo build: x", "", "", false},
+		{"indented line", " build: x", "", "", false},
+		{"variable assignment", "A := 1", "", "", false},
+		{"variable assignment without a space", "A:=1", "", "", false},
+		{"name containing a space", "foo bar: x", "", "", false},
+		{"name containing a tab", "foo\tbar: x", "", "", false},
+		{"empty name", ": x", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name, rest, ok := RuleShape(tt.line)
+			if ok != tt.wantOK || name != tt.wantName || rest != tt.wantRest {
+				t.Fatalf("RuleShape(%q) = (%q, %q, %v), want (%q, %q, %v)", tt.line, name, rest, ok, tt.wantName, tt.wantRest, tt.wantOK)
+			}
+		})
+	}
 }

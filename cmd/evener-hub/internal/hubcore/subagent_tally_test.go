@@ -9,9 +9,9 @@ import (
 	"primeradiant.com/evener/server"
 )
 
-// fuzzScenarioStatusProber_KeepsTheTreesSubagentTally: the probe keeps the
+// TestStatusProber_KeepsTheTreesSubagentTally: the probe keeps the
 // listed root's whole-tree tally (S3).
-func fuzzScenarioStatusProber_KeepsTheTreesSubagentTally(t *testing.T) {
+func TestStatusProber_KeepsTheTreesSubagentTally(t *testing.T) {
 	want := appwire.SubagentTally{Running: 2, Failed: 1, Done: 57}
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "th_tally",
@@ -25,10 +25,10 @@ func fuzzScenarioStatusProber_KeepsTheTreesSubagentTally(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_FingerprintMovesWithTheSubagentTally: a subagent failing
+// TestRoster_FingerprintMovesWithTheSubagentTally: a subagent failing
 // changes the row's last line, so navigation must invalidate. The counts move
 // only on a delegate's lifecycle, never on a probe tick.
-func fuzzScenarioRoster_FingerprintMovesWithTheSubagentTally(t *testing.T) {
+func TestRoster_FingerprintMovesWithTheSubagentTally(t *testing.T) {
 	entry := func(tally appwire.SubagentTally) map[string]LiveEntry {
 		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusActive, Subagents: tally}}
 	}
@@ -40,11 +40,11 @@ func fuzzScenarioRoster_FingerprintMovesWithTheSubagentTally(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_RootRowsCarryTheTreesSubagentTally: a live root's
+// TestBuildTree_RootRowsCarryTheTreesSubagentTally: a live root's
 // Live, project and NeedsYou rows carry its tally from one closure, and so does
 // the flat Live row of a live session the past index has no meta for yet;
 // an ended session carries none.
-func fuzzScenarioBuildTree_RootRowsCarryTheTreesSubagentTally(t *testing.T) {
+func TestBuildTree_RootRowsCarryTheTreesSubagentTally(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	tally := appwire.SubagentTally{Running: 1, Failed: 1, Done: 2}
 	metas := []schema.SessionMeta{
@@ -81,11 +81,11 @@ func fuzzScenarioBuildTree_RootRowsCarryTheTreesSubagentTally(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_CrashedRootCarriesNoSubagentTally: a crash-retained
+// TestBuildTree_CrashedRootCarriesNoSubagentTally: a crash-retained
 // entry keeps its daemon's last probe, but that daemon runs nothing, so none of
 // its rows carries a tally: the same rule that drops a crashed entry's listed
 // children.
-func fuzzScenarioBuildTree_CrashedRootCarriesNoSubagentTally(t *testing.T) {
+func TestBuildTree_CrashedRootCarriesNoSubagentTally(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{ID: "01CRASHED", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01CRASHED", Status: "errored", Crashed: true, Subagents: appwire.SubagentTally{Running: 2, Failed: 1}}}
@@ -101,12 +101,12 @@ func fuzzScenarioBuildTree_CrashedRootCarriesNoSubagentTally(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_SubagentFailuresNeverRaiseTheRootsOwnState: a
+// TestBuildTree_SubagentFailuresNeverRaiseTheRootsOwnState: a
 // subagent's failure counts on its coordinator's tally and nowhere else. The
 // coordinator's own state, attention level and Needs you membership follow only
 // its own status, and its project header stays calm (Jesse: the coordinator
 // row is red only if the coordinator failed).
-func fuzzScenarioBuildTree_SubagentFailuresNeverRaiseTheRootsOwnState(t *testing.T) {
+func TestBuildTree_SubagentFailuresNeverRaiseTheRootsOwnState(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	tally := appwire.SubagentTally{Failed: 2, Done: 1}
 	metas := []schema.SessionMeta{{ID: "01ROOT", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}

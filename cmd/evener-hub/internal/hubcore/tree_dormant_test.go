@@ -29,7 +29,7 @@ import (
 //   - a session whose first turn is in flight, or which failed before any
 //     model response, carries an accepted input — the user DID ask it
 //     something, which is exactly the claim the row must never deny.
-func fuzzScenarioBuildTree_MarksNeverRunSessionDormant(t *testing.T) {
+func TestBuildTree_MarksNeverRunSessionDormant(t *testing.T) {
 	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name  string
@@ -99,7 +99,7 @@ func fuzzScenarioBuildTree_MarksNeverRunSessionDormant(t *testing.T) {
 // and askPending, for the fact this kata adds. Asserts the flag is actually SET
 // on both rows, so it cannot pass by both listings being equally and quietly
 // wrong.
-func fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnDormancy(t *testing.T) {
+func TestBuildTree_LiveAndProjectRowsAgreeOnDormancy(t *testing.T) {
 	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{
 		ID:        "01NEVERRAN",

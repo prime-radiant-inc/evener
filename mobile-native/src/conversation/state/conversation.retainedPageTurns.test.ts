@@ -245,11 +245,6 @@ describe("ConversationStore", () => {
 						threadId: "thread-1",
 						instanceId: "instance-1",
 						usage: null,
-						items: Array.from({ length: 492 }, (_, j) => ({
-							kind: "user" as const,
-							id: `f-${j}`,
-							text: `f-${j}`,
-						})),
 						// The fresh window's rows are model-backed: under the cutover the
 						// rows are reprojected from the model's turns on every frame, so a
 						// synthetic items array no turn carries would vanish on the first
@@ -1305,11 +1300,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: Array.from({ length: 480 }, (_, j) => ({
-						kind: "user" as const,
-						id: `f-${j}`,
-						text: `f-${j}`,
-					})),
 					turns: [{ id: "ft", status: "completed", items: [], usage: { inputTokens: 1, outputTokens: 1 } }],
 					olderCursor: "c0",
 				}),
@@ -1385,11 +1375,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: Array.from({ length: 480 }, (_, j) => ({
-						kind: "user" as const,
-						id: `f-${j}`,
-						text: `f-${j}`,
-					})),
 					turns: [{ id: "ft", status: "completed", items: [], usage: { inputTokens: 1, outputTokens: 1 } }],
 					olderCursor: "c0",
 				}),
@@ -1504,11 +1489,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: Array.from({ length: 480 }, (_, j) => ({
-						kind: "user" as const,
-						id: `f-${j}`,
-						text: `f-${j}`,
-					})),
 					turns: [{ id: "ft", status: "completed", items: [], usage: { inputTokens: 1, outputTokens: 1 } }],
 					olderCursor: "c0",
 				}),
@@ -1611,11 +1591,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: Array.from({ length: 480 }, (_, j) => ({
-						kind: "user" as const,
-						id: `f-${j}`,
-						text: `f-${j}`,
-					})),
 					turns: [{ id: "ft", status: "completed", items: [], usage: { inputTokens: 1, outputTokens: 1 } }],
 					olderCursor: "c0",
 				}),
@@ -1713,11 +1688,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: Array.from({ length: 480 }, (_, j) => ({
-						kind: "user" as const,
-						id: `f-${j}`,
-						text: `f-${j}`,
-					})),
 					turns: [{ id: "ft", status: "completed", items: [], usage: { inputTokens: 1, outputTokens: 1 } }],
 					olderCursor: "c0",
 				}),
@@ -1817,11 +1787,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: Array.from({ length: 480 }, (_, j) => ({
-						kind: "user" as const,
-						id: `f-${j}`,
-						text: `f-${j}`,
-					})),
 					turns: [{ id: "ft", status: "completed", items: [], usage: { inputTokens: 1, outputTokens: 1 } }],
 					olderCursor: "c0",
 				}),
@@ -1915,7 +1880,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "kk", text: "kk row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2005,7 +1969,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "kk", text: "kk row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2093,7 +2056,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "k", text: "k row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2183,7 +2145,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "kk", text: "kk row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2280,7 +2241,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "kk", text: "kk row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2370,7 +2330,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "kk", text: "kk row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2455,7 +2414,6 @@ describe("ConversationStore", () => {
 			const store = createConversationStore();
 			const read = () => ({
 				conversation: makeConversation({
-					items: [{ kind: "user" as const, id: "fa", text: "fa row" }],
 					turns: hydrateThread(
 						{
 							thread: makeThread({
@@ -2543,7 +2501,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user" as const, id: "kk", text: "kk row" }],
 					turns: [
 						{
 							id: "rt",
@@ -2636,11 +2593,6 @@ describe("ConversationStore", () => {
 						threadId: "thread-1",
 						instanceId: "instance-1",
 						usage: null,
-						items: Array.from({ length: 500 }, (_, j) => ({
-							kind: "user" as const,
-							id: `f-${j}`,
-							text: `f-${j}`,
-						})),
 						turns: [
 							{
 								id: "rt",

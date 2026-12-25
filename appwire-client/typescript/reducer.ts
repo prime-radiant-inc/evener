@@ -693,9 +693,7 @@ function applyNotificationToThread<M extends ThreadModel>(
       // conversion), so the next snapshot would not carry it either. Drop
       // it client-side; only the liveness signal survives.
       // A v6 model shows warnings as overlay notices, and its display turns
-      // are derived, so a minted item would vanish at the next derivation. The
-      // hub's own relay-attach warning (cmd/evener-hub/app_rpc.go) still comes
-      // as this notification and needs a v6 home before Task 20 deletes it.
+      // are derived, so a minted item would vanish at the next derivation.
       // bootGeneration "" (EMPTY_HISTORY's own spelling) means no real read
       // ever stamped one — applyReadModel's caller (a service layer that
       // hydrates outside this package's own snapshot branch) can mint a

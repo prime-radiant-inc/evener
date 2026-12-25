@@ -245,6 +245,16 @@ func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (Wor
 	return WorktreeSwitchResult{Path: matchedPath, Branch: matchedBranch}, nil
 }
 
+// Sentinels for the adopt operation's refusals, so callers (and tests) can
+// classify a refusal without matching production copy.
+var (
+	errWorktreeOutsideManagedRoot   = errors.New("outside the managed worktree root")
+	errWorktreeDetachedHead         = errors.New("detached HEAD")
+	errWorktreeBranchNameMismatch   = errors.New("a managed worktree's directory name must equal its branch name")
+	errWorktreeLockedByAnotherOwner = errors.New("locked by another owner")
+	errWorktreeAlreadyManaged       = errors.New("already managed")
+)
+
 // worktreeAdopt performs the adopt operation: convert a worktree that sits
 // under the managed root with no metadata sidecar into a managed one, by
 // writing the sidecar it lacks. This is the ONLY route out of the unmanaged
@@ -309,8 +319,8 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	rel, underManaged := relPathUnderManagedDir(canonicalArg, projectDir)
 	if !underManaged {
 		return WorktreeAdoptResult{}, fmt.Errorf(
-			"manage_worktree adopt: %s is outside the managed worktree root %s; only worktrees under it can be adopted (you can still switch to it by path)",
-			entry.Path, projectDir)
+			"manage_worktree adopt: %s is %w %s; only worktrees under it can be adopted (you can still switch to it by path)",
+			entry.Path, errWorktreeOutsideManagedRoot, projectDir)
 	}
 	name := filepath.ToSlash(rel)
 	if verr := worktree.ValidateName(name); verr != nil {
@@ -323,12 +333,12 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// the mismatch is refused instead of recorded.
 	branch := strings.TrimPrefix(entry.Branch, "refs/heads/")
 	if branch == "" {
-		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s has a detached HEAD; check out branch %q in it first", entry.Path, name)
+		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s has a %w; check out branch %q in it first", entry.Path, errWorktreeDetachedHead, name)
 	}
 	if branch != name {
 		return WorktreeAdoptResult{}, fmt.Errorf(
-			"manage_worktree adopt: %s has branch %q checked out but would be managed under the name %q; a managed worktree's directory name must equal its branch name",
-			entry.Path, branch, name)
+			"manage_worktree adopt: %s has branch %q checked out but would be managed under the name %q; %w",
+			entry.Path, branch, name, errWorktreeBranchNameMismatch)
 	}
 
 	// Lock state: unlocked or our own crash residue is ours to claim; anything
@@ -342,14 +352,14 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 				detail = "no reason given"
 			}
 			return WorktreeAdoptResult{}, fmt.Errorf(
-				"manage_worktree adopt: %s is locked by another owner (%s); refusing to claim a worktree someone else occupies",
-				entry.Path, detail)
+				"manage_worktree adopt: %s is %w (%s); refusing to claim a worktree someone else occupies",
+				entry.Path, errWorktreeLockedByAnotherOwner, detail)
 		}
 	}
 
 	metaDir := metaDirForProject(projectDir)
 	if _, scErr := worktree.ReadSidecar(metaDir, name); scErr == nil {
-		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is already managed as %q; adopt only takes over unmanaged worktrees", entry.Path, name)
+		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is %w as %q; adopt only takes over unmanaged worktrees", entry.Path, errWorktreeAlreadyManaged, name)
 	} else if !os.IsNotExist(scErr) {
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: reading metadata: %w", scErr)
 	}

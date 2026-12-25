@@ -556,7 +556,7 @@ it("confirms a restart and clears it when the hub returns on a new incarnation a
 		readiness.set(true);
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	});
-	expect(updates.controller.getState().restartTimedOut).toBe(false);
+	expect(updates.controller.getState()).toMatchObject({ restarting: false, restartTimedOut: false });
 });
 
 it("opens Display inside the sheet, valued with this phone's appearance", async () => {

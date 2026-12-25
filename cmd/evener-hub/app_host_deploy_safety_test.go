@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv"
@@ -214,7 +215,10 @@ func TestHostDeployFilesystemSafety(t *testing.T) {
 				}
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestHostDeployFilesystemSafety$")
-			cmd.Env = append(os.Environ(), hubtestenv.RootVar+"="+testEnv.Root, hostSafetyChildCaseEnv+"="+name, hostSafetyChildRootEnv+"="+root)
+			// A cleanup that cannot prove its hub stopped marks its process's
+			// root for keeping, so the child makes one of its own, under this
+			// process's TMPDIR, and that goes when this process ends.
+			cmd.Env = append(withoutEnv(os.Environ(), sandboxtest.RootVar), hubtestenv.RootVar+"="+testEnv.Root, hostSafetyChildCaseEnv+"="+name, hostSafetyChildRootEnv+"="+root)
 			out, err := cmd.CombinedOutput()
 			switch name {
 			case "hash-file", "hash-stderr", "hash-absent":

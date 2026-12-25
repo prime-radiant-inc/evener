@@ -83,7 +83,7 @@ in the context card.
 6. **[browser-free] Regression guard on the two-row agreement** — the
    property step 2 samples once, pinned for every tier builder:
    ```bash
-   go test ./cmd/evener-hub/internal/hubcore -run '^FuzzHubcoreScenarios$' -count=1
+   go test ./cmd/evener-hub/internal/hubcore -run '^TestBuildTree_LiveAndProjectRowsAgree' -count=1
    ```
 
 ## Expected
@@ -105,10 +105,9 @@ in the context card.
   `StateWord("errored", false) == "Error"` (`hubapi/attention.go:58-79`).
   This pins vocabulary only; it does not claim this scenario produced a live
   `errored` state.
-- **Step 6**: `fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnState` and
-  `fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnAPendingAsk` pass
-  (`cmd/evener-hub/internal/hubcore/tree_live_agreement_test.go:47,96`,
-  registered at `scenarios_fuzz_test.go:32-33`).
+- **Step 6**: `TestBuildTree_LiveAndProjectRowsAgreeOnState` and
+  `TestBuildTree_LiveAndProjectRowsAgreeOnAPendingAsk` pass
+  (`cmd/evener-hub/internal/hubcore/tree_live_agreement_test.go`).
 - **Falsification (whole card)**: if a rail row's category contradicts the
   wire's detailed state (for example, the rail says `Working` while the
   HoverCard says `AWAITING`), if the HoverCard loses the
