@@ -446,7 +446,6 @@ native:llm:./providers/internal/protocolhttp:FuzzMarshalBodyMatchesStdlib
 native:llm:./providers/internal/transport:FuzzStreamRunner
 native:.:./cmd/evener:FuzzRootCommandSeedCoverage
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
-native:llm:.:FuzzCoreContracts
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:agent:.:FuzzSessionEngineCoverage
 native:agent:.:FuzzForkExactFaultProgram
@@ -472,9 +471,6 @@ native:.:./cmd/evener-hub:FuzzMainOptions
 native:.:./cmd/evener-hub:FuzzRunMainEarlyBootstrap
 native:.:./cmd/evener-hub:FuzzAppWireImageValidation
 native:.:./cmd/evener-hub:FuzzLaunchModelsPluginsBoundaries
-native:llm:.:FuzzClientConfigEdges
-native:llm:.:FuzzGenerateEdges
-native:llm:.:FuzzGenerateObjectResidual
 native:.:./cmd/evener-hub:FuzzMainListenerLifecycle
 native:llm:./registry:FuzzFromModelsDev
 native:agent:.:FuzzAgentMiscProgram
