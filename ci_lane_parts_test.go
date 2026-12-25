@@ -272,6 +272,45 @@ func TestCIModuleLanesRunEveryModuleOnce(t *testing.T) {
 	}
 }
 
+// A CI runner is its job's alone, so a cell runs as many packages and shards at
+// once whether or not its own checkout and cache restore are still in the load
+// average when the gate starts.
+func TestCIModuleLanesIgnoreTheRunnersSetupLoad(t *testing.T) {
+	for _, lane := range []struct{ job, target string }{
+		{"race-root-parts", "test-race"},
+		{"race-module-shards", "test-race"},
+		{"tests-parts", "test"},
+	} {
+		t.Run(lane.job, func(t *testing.T) {
+			for _, run := range moduleRuns(t, lane.job, lane.target) {
+				quiet, busy := laneBudgets(t, run, "0"), laneBudgets(t, run, "9")
+				if quiet != busy {
+					t.Errorf("%s runs with budgets\n%s\non a quiet runner but\n%s\nafter a busy setup", run.cell, quiet, busy)
+				}
+			}
+		})
+	}
+}
+
+// laneBudgets is what the gate gives each module of the run, and the shards of
+// its sharded packages, on a 4-core runner whose measured load is load.
+func laneBudgets(t *testing.T, run moduleRun, load string) string {
+	t.Helper()
+	env := []string{"LOAD_AWARE_LOAD1=" + load}
+	for name, value := range run.env {
+		env = append(env, name+"="+value)
+	}
+	script := ". " + gateBudgetsLib + "\ngate_source_helper " + gateBudgetsHelper + "\n" +
+		"load_aware_cores() { printf 4; }\ngate_init_budgets\n"
+	for _, module := range strings.Fields(run.env["MODULES"]) {
+		script += "echo " + module + ": $(gate_module_flags " + module + ")\n"
+		for _, prefix := range map[string][]string{".": {"HUB", "CLI"}, "agent": {"AGENT"}}[module] {
+			script += "echo " + prefix + " shards: $" + prefix + "_SHARD_CONCURRENCY at once, $" + prefix + "_SHARD_PARALLEL wide\n"
+		}
+	}
+	return runSourcedGateEnv(t, script, env...)
+}
+
 // makeRecipe is what the cell's make targets would run, recipe by recipe.
 func makeRecipe(t *testing.T, cell laneCell) string {
 	t.Helper()
