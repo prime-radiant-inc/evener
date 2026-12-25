@@ -120,9 +120,12 @@ export function pane(screen, realm) {
     canSend: slot !== null && !stopping && enabled(slot),
     canSteer: data.some((row) => row.kind === "ghost" && row.ghost.buttons.includes("steerNow")),
     canStop: slot !== null && stopping && enabled(slot),
-    hasOlder: conversation !== null && (state.olderCursor !== null || state.trimmedAbove),
+    hasOlder: conversation !== null && hasOlder(state),
   };
 }
+
+// Saved history pages from its own oldest row until a page comes back empty, and keeps the live cursor meanwhile.
+const hasOlder = ({ savedView, olderCursor, trimmedAbove }) => (savedView ? !savedView.exhausted : olderCursor !== null || trimmedAbove);
 
 // The phone gives no state to what only shows once it is recorded.
 const base = (row, kind, text, extra) => ({ key: row.transcriptKey ?? row.id, kind, text, images: [], status: "completed", pending: false, turn: row.turnId ?? "", ...extra });

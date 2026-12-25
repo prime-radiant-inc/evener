@@ -483,7 +483,12 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	}
 	if pending != "" {
 		x.Why = "the form never became ready"
-		r.acting[pending] = note
+		r.acting[pending] = func(taken bool, why string) {
+			if !x.starting { // the screen may have changed before the press
+				x.Chat = r.onScreen(c, x.Chat)
+			}
+			note(taken, why)
+		}
 		return
 	}
 	note(taken, why)
