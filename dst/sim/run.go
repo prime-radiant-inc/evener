@@ -242,6 +242,10 @@ func (r *Runner) watch() {
 			}
 			if c.ID == "" && strings.Contains(string(data), c.First+" [") {
 				c.ID, c.File, c.Daemon = m[1], path, p
+				if c.Host != "" && !r.W.remote(p) { // the form of the web page falls back to its own machine
+					r.W.known("started on another machine", fmt.Sprintf("chat %d was asked for on %s and runs on the machine of the hub", c.Slot, c.Host))
+					c.Host = ""
+				}
 				return
 			}
 		}
