@@ -156,6 +156,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	r.answered = map[string]time.Duration{}
 	r.copies = map[string][]*copying{}
 	w.OnReply = r.replied
+	w.OnTold = r.told
 	w.OnAct = func(id string, taken bool, why string) {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)

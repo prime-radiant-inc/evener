@@ -281,6 +281,14 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 	}
 }
 
+// told hears a later answer about a conversation that was asked to be cleared.
+func (r *Runner) told(lost ask, result json.RawMessage) {
+	var now final
+	if chat := r.chatOf(lost.thread); chat != nil && json.Unmarshal(result, &now) == nil && now.Thread.ID != "" && now.Thread.ID != chat.ID && slices.Contains(r.W.unsure, lost) {
+		r.replied(lost, []byte(`{"thread":{"id":"`+now.Thread.ID+`"}}`))
+	}
+}
+
 // learn finds out what became of requests whose answers never came.
 func (r *Runner) learn() {
 	for _, x := range slices.Clone(r.W.unsure) {

@@ -61,6 +61,7 @@ type World struct {
 	unsure   []ask                                  // reshaping requests of which nobody has heard the end
 	Requests map[string]request                     // what sessions asked permission for, by request
 	OnReply  func(from ask, result json.RawMessage) // hears of new, cleared and deleted conversations
+	OnTold   func(from ask, result json.RawMessage) // hears what an answer says about a Clear whose own answer is missing
 	busy     map[string]bool                        // conversations that run a turn, as last told to any client
 	began    map[string][]int64                     // when they became busy
 	heeded   []heeded

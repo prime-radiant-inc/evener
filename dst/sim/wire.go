@@ -260,6 +260,15 @@ func (c *Client) answered(s *socket, data []byte) {
 			_ = json.Unmarshal(data, &m)
 			c.w.After(0, func() { c.w.OnReply(from, m.Result) })
 		}
+		// A Clear whose own answer was lost is known from the next answer that names the session of this address.
+		if i := slices.IndexFunc(c.w.unsure, func(x ask) bool { return x.method == "thread/clear" && x.thread == from.thread }); i >= 0 && from.method != "thread/clear" {
+			var m struct {
+				Result json.RawMessage `json:"result"`
+			}
+			lost := c.w.unsure[i]
+			_ = json.Unmarshal(data, &m)
+			c.w.After(0, func() { c.w.OnTold(lost, m.Result) })
+		}
 		return
 	}
 	e := m.Error
