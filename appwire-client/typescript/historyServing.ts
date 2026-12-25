@@ -1,5 +1,5 @@
 import { isPlainObject } from "./plainObject";
-import type { ThreadHistoryReadResponse } from "./types.gen";
+import type { ThreadHistoryReadResponse, ThreadReadResponse } from "./types.gen";
 import { WIRE_FIELD_KEYS } from "./types.gen";
 
 export type HistoryServingFacts = Pick<
@@ -36,6 +36,19 @@ export function historyReplacesWindow(value: object): boolean {
   if (facts.servedFrom === undefined) return facts.authoritative === true;
   return (
     facts.servedFrom === "live-daemon" || (facts.servedFrom === "saved-index" && facts.fallbackReason === undefined)
+  );
+}
+
+// Whether the hub established that no daemon runs the thread it answered for.
+// The status alone cannot say so: a saved view that stands in for a failed
+// live read reads notLoaded too, and names its fallback. A hub that sends no
+// serving facts establishes nothing.
+export function servedWithoutDaemon(response: ThreadReadResponse): boolean {
+  const facts = historyServingFacts(response);
+  return (
+    response.thread.status.type === "notLoaded" &&
+    facts?.servedFrom === "saved-index" &&
+    facts.fallbackReason === undefined
   );
 }
 
