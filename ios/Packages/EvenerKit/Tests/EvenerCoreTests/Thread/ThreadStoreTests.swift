@@ -309,12 +309,18 @@ struct ThreadStoreTests {
     }
 
     /// Without outlines a reread brings the latest window alone, which cannot
-    /// say what the missed frames changed on an older page.
-    @Test func aResyncWithoutOutlinesReadsHeldOlderPagesAgain() async throws {
+    /// say what the missed frames changed on the older pages.
+    @Test func aResyncWithoutOutlinesReadsHeldOlderPagesAgainInPlace() async throws {
         let window = K.turn("t1", 1, [K.item("t1", 9)], status: "inProgress")
-        var older = K.item("t1", 2) { $0.status = "inProgress" }
-        let key = older.transcriptKey
-        wire.respond(to: turnsList) { _ in K.page([K.turn("t1", 1, [older], status: "inProgress")]) }
+        var middle = K.item("t1", 5) { $0.status = "inProgress" }
+        var oldest = K.item("t1", 2) { $0.status = "inProgress" }
+        let held = [middle, oldest].map(\.transcriptKey)
+        func page(_ call: FakeThreadWire.Call) -> ThreadHistoryTurnsListResponse {
+            let first = (try? call.decoded(ThreadTurnsListParams.self))?.cursor == "earlier"
+            return K.page([K.turn("t1", 1, [first ? middle : oldest], status: "inProgress")],
+                          nextCursor: first ? "earliest" : "beyond")
+        }
+        wire.respond(to: turnsList) { page($0) }
         wire.responders[historyRead.name] = { call in
             guard let request = try? call.decoded(ThreadReadParams.self) else { return .hold }
             if request.itemsView == "outline" { return .failure(wireError(.outlineUnsupported)) }
@@ -325,20 +331,89 @@ struct ThreadStoreTests {
         defer { handle.release() }
         let leave = handle.store.olderPages.activate("reader")
         defer { leave() }
+        func shown() -> [String?] {
+            let items = handle.store.model?.history?.turns.flatMap(\.items) ?? []
+            return held.map { key in items.first { $0.transcriptKey == key }?.status }
+        }
+        try await handle.store.olderPages.request().value
+        try await handle.store.olderPages.request().value
+        try #require(shown() == ["inProgress", "inProgress"])
+
+        middle.status = "completed"
+        middle.version = 90
+        oldest.status = "completed"
+        oldest.version = 91
+        // The first page is read again; the second fails once.
+        let pages = wire.calls(to: turnsList.name).count
+        wire.responders[turnsList.name] = { call in
+            if self.wire.calls(to: self.turnsList.name).count == pages + 2 { return .failure(FakeWireError.scripted) }
+            return (try? JSONValue(encoding: page(call))).map(FakeThreadWire.Answer.value) ?? .hold
+        }
+        stores.receive(.notification(K.resync()))
+        await clock.waitForSleeper()
+        #expect(shown() == ["completed", "inProgress"])
+        #expect(handle.store.model?.olderCursor == "beyond")
+
+        clock.advance(by: .seconds(60))
+        await eventually { shown() == ["completed", "completed"] }
+        #expect(shown() == ["completed", "completed"])
+        #expect(handle.store.model?.olderCursor == "beyond")
+        #expect(wire.calls(to: turnsList.name).count == pages + 3)
+    }
+
+    /// A full read for reconciliation moves the held cut past the missed
+    /// frames without naming what they changed on the older pages.
+    @Test func aReconcilingReadAfterAResyncLeavesOlderPagesToTheOutlineRead() async throws {
+        wire.offersHistoryOutlines = true
+        let window = K.turn("t1", 1, [K.item("t1", 9)], status: "inProgress")
+        var older = K.item("t1", 2) { $0.status = "inProgress" }
+        let key = older.transcriptKey
+        wire.respond(to: turnsList) { _ in K.page([K.turn("t1", 1, [older], status: "inProgress")], nextCursor: "beyond") }
+        serve([window], olderCursor: "earlier")
+        let handle = await opened()
+        defer { handle.release() }
+        let leave = handle.store.olderPages.activate("reader")
+        defer { leave() }
         func shown() -> String? {
             handle.store.model?.history?.turns.flatMap(\.items).first { $0.transcriptKey == key }?.status
         }
         try await handle.store.olderPages.request().value
         try #require(shown() == "inProgress")
 
-        older.status = "completed"
-        older.version = 90
-        let before = reads.count
+        // The resync and the reconciliation share the read after this one.
+        wire.respond(to: historyRead) { _ in nil }
+        handle.store.requestRead()
+        await eventually { self.wire.heldCalls.count == 1 }
         stores.receive(.notification(K.resync()))
-        await eventually { self.reads.count > before && !handle.store.isReading }
-        #expect(shown() == nil)
-        try await handle.store.olderPages.request().value
+        let asked = Task { try await handle.store.readLatestWindow() }
+        await Task.yield()
+        for (index, view) in [(1, "outline"), (2, "full")] {
+            let request = try #require(reads.last)
+            #expect(reads.count == index + 1)
+            #expect(request.itemsView == view)
+            var answer = K.read(index == 1 ? [] : [window], length: index == 1 ? 100 : 120,
+                                requestGeneration: request.requestGeneration, olderCursor: index == 1 ? "" : "earlier")
+            answer.deltaOnly = index == 1
+            answer.changes = index == 1 ? HistoryChanges() : nil
+            try wire.resolve(try #require(wire.heldCalls.first), with: answer)
+            if index == 1 { await eventually { self.reads.count == 3 } }
+        }
+        _ = try await asked.value
+        #expect(shown() == "inProgress")
+
+        await eventually { self.reads.count == 4 }
+        let owed = try #require(reads.last)
+        #expect(owed.itemsView == "outline")
+        #expect(owed.heldSnapshot == SnapshotIdentity(incarnation: "inc_a", length: 100))
+        older.status = "completed"
+        older.version = 110
+        var answer = K.read([], length: 120, requestGeneration: owed.requestGeneration)
+        answer.deltaOnly = true
+        answer.changes = HistoryChanges(items: [older])
+        try wire.resolve(try #require(wire.heldCalls.first), with: answer)
+        await eventually { !handle.store.isReading }
         #expect(shown() == "completed")
+        #expect(reads.count == 4)
     }
 
     @Test func anOlderPageIsMergedBeforeTheFrameThatFollowsIt() async throws {
