@@ -106,6 +106,11 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		for _, s := range v.Sessions {
 			n[s.Ref]++
 		}
+		for _, chat := range r.chats() { // archived it stands elsewhere, until its next message
+			if ref := r.refOf(chat); n[ref] == 0 && slices.ContainsFunc(r.W.Decided, func(d *Decision) bool { return d.What == "archived" && d.Of == chat.ID && d.Value == "true" && !d.No }) {
+				delete(g.list, ref)
+			}
+		}
 		r.compareSights(c, g, "a session in the list", g.list, n, nil, false, noticed)
 	}
 	pages := map[string]map[string]*sighting{}
