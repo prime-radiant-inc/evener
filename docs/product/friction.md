@@ -50,6 +50,7 @@ and should not be presented as reproduced production incidents.
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
 | [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
 | [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
+| [R11](#r11-a-session-whose-own-job-file-is-damaged) | Medium | A session with a damaged job file does not open, and its messages wait for ever | S08, S12 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -773,6 +774,34 @@ its session runs again.
 **Discuss.** Whether waiting messages, a cut-off turn or an active goal bring a
 session back after an ordinary restart of the machine, and what becomes of the
 setting then.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### R11 A session whose own job file is damaged
+
+**Current behavior.** A session whose own `jobs.jsonl` is damaged before its last
+line does not start. Messages sent to it keep waiting, and nothing in the client
+says why. No file changes: the conversation and the job file stay whole on disk.
+A cut-off last line and zero bytes at the end do not count as damage; the next
+append cuts them. A delegate's damaged job file sets only that delegate aside
+([R04](#r04-idle-child-blocks-parent-restore)).
+
+**Evidence.** The start reads the file twice and fails on either read:
+`repairStableWatchStoreForBootstrap` in
+[delegate_tree_watch.go](../../agent/delegate_tree_watch.go), and the job manager
+that [session_init.go](../../agent/session_init.go) opens.
+
+**Discuss.** How the conversation opens while the damaged file stays as it is.
+Two ways are known:
+
+- A second file takes the new commands. Background work goes on, but every
+  reader of the job file, older daemons among them, has to know the second file,
+  and it needs a rule for the day the first one is repaired.
+- The session opens without its job list. The conversation goes on and the saved
+  form stays the same, but the session can start no background command, watch or
+  delegate until the file is repaired, and every caller that expects a job
+  manager has to handle its absence.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
