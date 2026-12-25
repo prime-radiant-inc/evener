@@ -880,11 +880,15 @@ type ViewState struct {
 	Listed   map[string][]string `json:"listed"`
 	Folded   bool                `json:"folded"` // a part of that page stands closed
 	Alerts   []string            `json:"alerts"`
-	Projects []struct {
-		Key      string `json:"key"`
-		Favorite bool   `json:"favorite"`
-		Folded   bool   `json:"folded"`
-	} `json:"projects"`
+	Projects []Project           `json:"projects"`
+}
+
+// Project is a project in the list of a client.
+type Project struct {
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Favorite bool   `json:"favorite"`
+	Folded   bool   `json:"folded"`
 }
 
 // Listed is a session in the list of a client.
@@ -892,6 +896,7 @@ type Listed struct {
 	Ref      string `json:"ref"`
 	Title    string `json:"title"`
 	Status   string `json:"status"`
+	Project  string `json:"project"` // the name of its project
 	NeedsYou bool   `json:"needsYou"`
 	Unread   bool   `json:"unread"`
 }

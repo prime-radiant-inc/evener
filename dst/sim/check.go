@@ -310,7 +310,7 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 		if v == nil || w == nil || len(v.Sessions) == 0 || len(w.Sessions) == 0 {
 			return ""
 		}
-		return diff(r.listLines(w.Sessions, same), r.listLines(v.Sessions, same))
+		return diff(r.listLines(w, v, same), r.listLines(v, w, same))
 	}
 	for _, c := range r.chats() {
 		views := all[c.Slot]
@@ -320,7 +320,7 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 				continue
 			}
 			same := r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
-			d := diff(r.listLines(f.Sessions, same), r.listLines(v.Sessions, same))
+			d := diff(r.listLines(f, v, same), r.listLines(v, f, same))
 			if d != "" && slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Host != "" }) {
 				d = again(x, same)
 			}
@@ -357,9 +357,16 @@ func (r *Runner) knowsSeen(ref string) bool {
 // when everything has settled.
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
-func (r *Runner) listLines(list []Listed, unread bool) []string {
+// listLines tells what the list of v says. A session that other lacks is left
+// out where other shows its project folded: which projects stand open is the
+// matter of each page.
+func (r *Runner) listLines(v, other *ViewState, unread bool) []string {
 	var out []string
-	for _, x := range list {
+	for _, x := range v.Sessions {
+		shows := slices.ContainsFunc(other.Sessions, func(y Listed) bool { return y.Ref == x.Ref })
+		if !shows && slices.ContainsFunc(other.Projects, func(p Project) bool { return p.Folded && p.Name == x.Project }) {
+			continue
+		}
 		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, unread && x.Unread && r.knowsSeen(x.Ref)))
 	}
 	return out
