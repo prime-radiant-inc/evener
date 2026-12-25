@@ -239,7 +239,7 @@ func (r *Runner) checkChoices(e *Evidence) {
 		goal := ""
 		if g := now.Thread.Evener.Goal; g != nil {
 			goal = g.Objective
-			if g.Status == "active" && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) {
+			if g.Status == "active" && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) && !(e.Records[chat.Slot] != nil && e.Records[chat.Slot].asking()) {
 				w.fault("stuck", fmt.Sprintf("chat %d has the goal %q, but nobody works at it", chat.Slot, goal))
 			}
 		}

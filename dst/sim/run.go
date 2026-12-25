@@ -300,6 +300,9 @@ func (r *Runner) begins(p *kernel.Proc, id string, data []byte) {
 func (c *Chat) unborn() bool { return c.File == "" && c.ID == c.early }
 
 func markerOf(text string) string {
+	if m := markersIn(text); len(m) > 0 { // a picture may be named in front of it
+		return m[0]
+	}
 	m, _, _ := strings.Cut(text, " ")
 	return m
 }
