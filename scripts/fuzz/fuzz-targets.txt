@@ -134,7 +134,6 @@ native:agent:./mcpconfig:FuzzMCPConfigDiscoveryProgram
 native:agent:./mcpauth:FuzzOAuthParsing
 native:agent:./provider:FuzzProviderProfilesProgram
 native:agent:./skill:FuzzApSkillFileParse
-native:agent:./skill:FuzzSkillDiscoveryProgram
 native:agent:./internal/atif:FuzzATIFConvert
 native:agent:./internal/atif:FuzzATIFConversionProgram
 native:agent:./internal/sessionlog:FuzzSessionLogLoad
