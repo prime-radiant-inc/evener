@@ -38,6 +38,7 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 		t.Errorf("the step runs if %q for the tree %s", ahead.If, ahead.Env["TREE"])
 	}
 	ago := func(age time.Duration) string { return time.Now().Add(-age).UTC().Format(time.RFC3339) }
+	unreadable := ""
 	skips := func(change map[string]any, job, end string) (string, bool) {
 		t.Helper()
 		run := map[string]any{"html_url": "https://example.test/runs/1", "id": 9, "run_attempt": 1, "status": "completed", "conclusion": "success", "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
@@ -56,23 +57,29 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 		runs := list()
 		run["status"], run["conclusion"] = "completed", end
 		shim := t.TempDir()
-		// The first request fails, the run ends during the second sleep, and the
-		// list of successes lags behind.
+		// The first request fails, and the run ends during the second sleep. The
+		// list of successes lags behind, or one of the two lists is unreadable in
+		// the end.
 		writeTestFile(t, filepath.Join(shim, "sleep"), []byte("#!/bin/sh\necho >>\"$SLEPT\"\n"), 0o755)
 		writeTestFile(t, filepath.Join(shim, "gh"), []byte(`#!/bin/sh
 sleeps=$(cat "$SLEPT" 2>/dev/null | wc -l)
 case "$2" in
 'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100')
 	[ "$sleeps" -gt 0 ] || exit 1
+	calls=$(cat "$SLEPT.calls" 2>/dev/null | wc -l)
+	echo >>"$SLEPT.calls"
+	if [ "$UNREADABLE" = all ] && [ "$calls" -gt 0 ]; then echo '{"message": "error"}'; exit 1; fi
 	if [ "$sleeps" -gt 1 ]; then printf '%s' "$ENDED"; else printf '%s' "$RUNS"; fi ;;
-'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100&status=success') printf '%s' "$RUNS" ;;
+'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100&status=success')
+	if [ "$UNREADABLE" = successes ]; then echo '{"message": "error"}'; exit 1; fi
+	printf '%s' "$RUNS" ;;
 'repos/o/r/actions/runs/9/jobs?per_page=100') printf '{"jobs": [{"conclusion": "%s"}]}' "$JOB" ;;
 *) exit 1 ;;
 esac
 `), 0o755)
 		slept := filepath.Join(shim, "slept")
 		cmd := exec.Command("bash", "-e", "-c", ahead.Run)
-		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+runs, "ENDED="+list(), "SLEPT="+slept, "JOB="+job, "TREE="+tree,
+		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+runs, "ENDED="+list(), "SLEPT="+slept, "JOB="+job, "UNREADABLE="+unreadable, "TREE="+tree,
 			"LANES="+ahead.Env["LANES"], "GITHUB_REPOSITORY=o/r", "GITHUB_OUTPUT="+filepath.Join(shim, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(shim, "summary"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("the step failed: %v\n%s", err, out)
@@ -112,6 +119,11 @@ esac
 	}
 	if got, waited := skips(map[string]any{"status": "in_progress", "conclusion": nil}, "failure", "failure"); got != "" || waited {
 		t.Errorf("a run under way with a failed job: waited %t, skips %q", waited, got)
+	}
+	for _, unreadable = range []string{"all", "successes"} {
+		if got, _ := skips(nil, "success", "success"); got != skip {
+			t.Errorf("with the list of %s runs unreadable, a passed run makes the group skip %q, want %q", unreadable, got, skip)
+		}
 	}
 	needed := map[string]bool{}
 	for _, check := range []string{"static", "web", "race-root", "race-modules", "tests", "fuzz"} {

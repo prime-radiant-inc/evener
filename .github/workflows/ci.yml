@@ -122,9 +122,10 @@ jobs:
             fi
             sleep 10
           done
-          # The list of successes reaches further back, but may lag behind.
-          run="$({ gh api "$runs"; gh api "$runs&status=success"; } |
-            jq -rs --arg tree "$TREE" "first(.[].workflow_runs[] | select(.conclusion == \"success\" and $same).html_url) // \"\"")"
+          # The list of successes reaches further back, but may lag behind. A pass
+          # in one list counts whether or not the other can be read.
+          run="$({ gh api "$runs"; gh api "$runs&status=success"; true; } |
+            jq -rs --arg tree "$TREE" "first(.[].workflow_runs[]? | select(.conclusion == \"success\" and $same).html_url) // \"\"")"
           echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
           [ -n "$run" ] || exit 0
           echo "skip=$LANES" >> "$GITHUB_OUTPUT"
