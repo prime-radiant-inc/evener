@@ -408,11 +408,21 @@ func (r *Runner) checkInsistence() {
 // asking reports whether the conversation waits for an answer of the person,
 // which comes as a message. Nothing else is told to the model until then.
 func (rec *Record) asking() bool {
-	open := false
+	open := map[string]bool{}
 	for _, x := range rec.Entries {
-		open = (open || slices.ContainsFunc(x.Calls, func(c SavedCall) bool { return c.Name == "ask_user" && !c.Result })) && x.Kind != "USER_INPUT"
+		for _, c := range x.Calls {
+			if c.Name == "ask_user" && !c.Result {
+				open[c.ID] = true
+			}
+		}
+		if x.Kind == "USER_INPUT" && !x.Named {
+			clear(open)
+		}
+		for _, id := range x.Answers {
+			delete(open, id)
+		}
 	}
-	return open
+	return len(open) > 0
 }
 
 // entries are the entries of a record, if there is one.

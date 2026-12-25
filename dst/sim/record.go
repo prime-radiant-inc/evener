@@ -35,6 +35,10 @@ type Entry struct {
 	Broken string
 	// Said names the call whose words the entry marks as given to the person.
 	Said string
+	// Answers names the questions that a person's message answers, once the
+	// entry says which; otherwise it answers every one that is open.
+	Answers []string
+	Named   bool
 	// Old marks what a copy has from its source.
 	Old bool
 }
@@ -95,6 +99,11 @@ func parseEntry(line []byte) (Entry, bool) {
 			Completion struct {
 				Status string `json:"status"`
 			} `json:"completion"`
+			Asked *struct {
+				Calls []struct {
+					ID string `json:"callId"`
+				} `json:"calls"`
+			} `json:"ask_resolution"`
 			Communicate struct {
 				EndTurn bool   `json:"end_turn"`
 				CallID  string `json:"call_id"`
@@ -123,6 +132,12 @@ func parseEntry(line []byte) (Entry, bool) {
 	x := Entry{Seq: e.Seq, At: e.Turn.At, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
 	if s := e.Turn.Completion.Status; s != "completed" {
 		x.Broken = s
+	}
+	if e.Turn.Asked != nil {
+		x.Named = true
+		for _, c := range e.Turn.Asked.Calls {
+			x.Answers = append(x.Answers, c.ID)
+		}
 	}
 	var text []string
 	for _, c := range e.Turn.Message.Content {
