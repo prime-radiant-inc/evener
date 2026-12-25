@@ -175,13 +175,6 @@ func TestEnrichThreadFileBackedOutputImagesIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestAppendOutputImagesUniqueDedupesBySHAAcrossDifferentURLs covers the
-// interaction read_file's file-backed descriptor (source "read-file", URL
-// via /doc/image) creates with the pre-existing tool-result descriptor a past
-// thread read already attaches for the exact same call (source "tool-result",
-// URL via the sha-addressed /s/.../images/ route, app_threadread.go's
-// projectReplayOutputImages) - same underlying bytes, same sha, two different
-// URLs. outputImageDescriptorKey must treat that as one image, not two.
 // The key identifies an image by its strongest handle: content hash, then URL,
 // then path. Two descriptors of the same bytes must key alike, so the hash wins
 // even when a URL or path is also set.
@@ -209,6 +202,13 @@ func TestOutputImageDescriptorKeyPrefersTheStrongestHandle(t *testing.T) {
 	}
 }
 
+// TestAppendOutputImagesUniqueDedupesBySHAAcrossDifferentURLs covers the
+// interaction read_file's file-backed descriptor (source "read-file", URL
+// via /doc/image) creates with the pre-existing tool-result descriptor a past
+// thread read already attaches for the exact same call (source "tool-result",
+// URL via the sha-addressed /s/.../images/ route, app_threadread.go's
+// projectReplayOutputImages) - same underlying bytes, same sha, two different
+// URLs. outputImageDescriptorKey must treat that as one image, not two.
 func TestAppendOutputImagesUniqueDedupesBySHAAcrossDifferentURLs(t *testing.T) {
 	existing := []appwire.OutputImage{{Source: "tool-result", SHA: "abc123", URL: "/s/01DOC/images/abc123"}}
 	extra := []appwire.OutputImage{{Source: "read-file", SHA: "abc123", URL: "/doc/image?session=01DOC&path=shot.png"}}
