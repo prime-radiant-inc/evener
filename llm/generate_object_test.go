@@ -321,18 +321,18 @@ func TestGenerateObject_ReturnsTheProviderError(t *testing.T) {
 	providerErr := ErrorFromHTTPStatus("openai", 400, "bad request", nil, nil)
 
 	got := generateObjectOutcome(object, Response{}, providerErr)
-	if limit, ok := errors.AsType[Error](got.err); !ok || limit.StatusCode() != 400 || got.object != nil {
+	if provided, ok := errors.AsType[Error](got.err); !ok || provided.StatusCode() != 400 || got.object != nil {
 		t.Fatalf("GenerateObject = %+v, want the provider's 400 and no object", got)
 	}
 	// The provider fails before any text arrives, and again mid-stream.
 	got = streamObjectOutcome(object, StreamEvent{Type: StreamEventError, Err: providerErr})
-	if limit, ok := errors.AsType[Error](got.err); !ok || limit.StatusCode() != 400 || got.object != nil {
+	if provided, ok := errors.AsType[Error](got.err); !ok || provided.StatusCode() != 400 || got.object != nil {
 		t.Fatalf("StreamGenerateObject = %+v, want the provider's 400 and no object", got)
 	}
 	got = streamObjectOutcome(object,
 		StreamEvent{Type: StreamEventTextDelta, Delta: `{"a"`},
 		StreamEvent{Type: StreamEventError, Err: providerErr})
-	if limit, ok := errors.AsType[Error](got.err); !ok || limit.StatusCode() != 400 || got.object != nil {
+	if provided, ok := errors.AsType[Error](got.err); !ok || provided.StatusCode() != 400 || got.object != nil {
 		t.Fatalf("StreamGenerateObject after partial text = %+v, want the provider's 400 and no object", got)
 	}
 }
