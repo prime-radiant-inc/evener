@@ -1511,8 +1511,8 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
 
   // The settle-time retirement ruling: a settled note save is the note's
   // truth, and an OLDER blockedUnknown note row on the same target is stale
-  // work that a later reconcile could still re-queue as a fresh row at the
-  // ref's tail - dispatching the older text AFTER the newer save landed. The
+  // work that a later reconcile could still re-queue as a fresh row -
+  // dispatching the older text AFTER the newer save landed. The
   // mint's own ordering guard only sees newer saves that are still queued or
   // waiting; a newer save that already settled is invisible to it. Retire the
   // older row to terminal "superseded" here, in the settlement's own write:
@@ -1899,11 +1899,9 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
           continue;
         }
         // A note save is per-session state, not FIFO work: a newer save for
-        // the same note that is already queued or waiting carries the truth,
-        // and a mint queues at the ref's TAIL - minting THIS older row
-        // behind it would dispatch the stale note text after the newer save
-        // and overwrite it. The older row settles superseded without minting;
-        // the newer save is the note's one live send.
+        // the same note that is already queued or waiting carries the truth.
+        // The older row settles superseded without minting; the newer save
+        // is the note's one live send.
         if (record.method === "notes/human/set" && (await this.#newerNoteSaveWaiting(transaction, record))) {
           await requestResult(store.put({ ...record, state: "superseded" }));
           retiredIds.push(record.clientMutationId);
@@ -1917,8 +1915,13 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         // bring. The fresh row inherits the predecessor's wire id (the row
         // is delivery-uncertain: the daemon may already have applied it,
         // and a re-submission under the inherited id replays rather than
-        // double-applies), and queues at the ref's tail.
-        await requestResult(store.put({ ...record, state: "superseded" }));
+        // double-applies), and takes over the predecessor's place in the
+        // ref's order: rows written later stay behind it, still parked or
+        // never attempted. A sequence names one row per ref, so the
+        // predecessor, which no longer dispatches, moves to a new one before
+        // the fresh row is added.
+        const retiredSequence = await this.#allocateSequence(transaction, targetRef);
+        await requestResult(store.put({ ...record, state: "superseded", intentSequence: retiredSequence }));
         retiredIds.push(record.clientMutationId);
         const fresh = await this.#mintFreshRow(
           transaction,
@@ -1927,7 +1930,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
             stopEpoch: targetStopEpoch,
             displayedStopEpoch,
             bornCanceled: false,
-            preserveOriginClientId: true,
+            automaticReopen: true,
           },
           retiredIds,
         );
@@ -2884,7 +2887,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   }
 
   // The enqueue shape every mint shares (mintRetryFromRow and the
-  // reconcile's innocent re-queue): a sequence at the ref's tail, a fresh
+  // reconcile's innocent re-queue): a place in the ref's order, a fresh
   // storage key asserted absent from all three active stores, both stop
   // epochs read in the caller's own transaction and stamped as this row's
   // birth captures - immutable for its whole life - the composition's
@@ -2904,21 +2907,26 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       stopEpoch: number;
       displayedStopEpoch: number | undefined;
       bornCanceled: boolean;
-      // The automatic requeue (reconciliation's proven-absent mint) can run
-      // in ANY tab, and the fresh row must keep the SENDER's provenance or
-      // the sender's recordSubmittedHere never claims it and its own
-      // Send/Queue routing mis-routes behind the send. An explicit Retry
-      // press is a user-chosen actor and stamps the pressing tab.
-      preserveOriginClientId?: boolean;
+      // Reconciliation's proven-absent mint. It can run in ANY tab, and the
+      // fresh row must keep the SENDER's provenance or the sender's
+      // recordSubmittedHere never claims it and its own Send/Queue routing
+      // mis-routes behind the send. No person moved the message either, so
+      // the row keeps the source's sequence, which the caller has freed, and
+      // the creation time pending rows are ordered by. An explicit Retry
+      // press is a user-chosen actor: it stamps the pressing tab and queues
+      // at the ref's tail.
+      automaticReopen?: boolean;
     },
     retiredIds: string[],
   ): Promise<MutationOutboxRecord> {
-    let intentSequence = await this.#allocateSequence(transaction, source.targetRef);
-    let createdAt = this.#now();
+    let intentSequence = fresh.automaticReopen
+      ? source.intentSequence
+      : await this.#allocateSequence(transaction, source.targetRef);
+    let createdAt = fresh.automaticReopen ? source.createdAt : this.#now();
     // A Clear that may have gone out keeps its place: behind a message written
     // after it, it would erase that message. The superseded row takes the tail
     // instead, because a ref never holds one sequence twice.
-    if (source.method === "thread/clear" && source.state === "blockedUnknown") {
+    if (!fresh.automaticReopen && source.method === "thread/clear" && source.state === "blockedUnknown") {
       await requestResult(
         transaction.objectStore(OUTBOX_STORE).put({ ...source, state: "superseded", intentSequence }),
       );
@@ -2945,7 +2953,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         clientMutationId: inheritWireId ? inheritedWireId : clientMutationId,
       },
       clientMutationId,
-      originClientId: fresh.preserveOriginClientId ? (source.originClientId ?? ownClientId()) : ownClientId(),
+      originClientId: fresh.automaticReopen ? (source.originClientId ?? ownClientId()) : ownClientId(),
       intentSequence,
       createdAt,
       state: fresh.bornCanceled ? "canceled" : "submitting",
