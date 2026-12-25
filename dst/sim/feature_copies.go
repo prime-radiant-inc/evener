@@ -331,6 +331,10 @@ func inherit(rec, source *Record) {
 	}
 }
 
+// old reports whether a conversation has the settings of a time before the run,
+// itself or from what it is a copy of.
+func (c *Chat) old() bool { return c != nil && (c.past || c.From.old()) }
+
 // checkCopy compares a copy with what it was made of: it begins with the same
 // entries, and has the messages that came before the point.
 func (r *Runner) checkCopy(c *Chat, rec, source *Record) {

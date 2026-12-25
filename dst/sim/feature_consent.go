@@ -193,7 +193,7 @@ func (r *Runner) checkConsent() {
 		if marker == "" { // the beginning of a file, from a daemon that died; it does not say of which
 			continue
 		}
-		if slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.Chats[s.Chat] != nil && r.Chats[s.Chat].past }) {
+		if slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.Chats[s.Chat].old() }) {
 			continue
 		}
 		if a := heard[w.path("home/outside/"+f.Name())]; !a.yes && !a.unsure {

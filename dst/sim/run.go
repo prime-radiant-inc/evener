@@ -509,6 +509,9 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		return
 	}
 	x.starting, x.boot = action["do"] == "start", c.Boot
+	if !x.starting { // another one may have come up while the box was being emptied
+		x.Chat = r.onScreen(c, s.Chat)
+	}
 	taken, why, pending := c.Act(action)
 	note := func(taken bool, why string) {
 		x.Taken, x.Why = taken, why
