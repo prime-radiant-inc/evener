@@ -36,7 +36,7 @@ export type RecoveryGhostRow = Pick<
 	NativeMutationRecoveryRow,
 	"clientMutationId" | "status" | "reason" | "text" | "actions"
 > &
-	Partial<Pick<NativeMutationRecoveryRow, "carriesAttachments" | "queuedText" | "stop">>;
+	Partial<Pick<NativeMutationRecoveryRow, "carriesAttachments" | "queuedText">>;
 
 export type GhostOrigin =
 	| { kind: "queue"; entry: QueueEntryRef }
@@ -116,7 +116,6 @@ const CAPTIONS: Record<GhostState, string> = {
 const STEER_REFUSED = "Couldn't steer with this";
 /** Why a message for a deleted session comes back; the hub sends no words. */
 const SESSION_GONE = "the session is gone";
-const STOP_REFUSED = "Couldn't stop this turn";
 const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it was.";
 
 /** A message the phone holds until it can send it (ruling 14): nothing is
@@ -344,13 +343,12 @@ function recoveryGhost(row: RecoveryGhostRow, confirmButtons: GhostAction[]): Gh
 	const refused = gone || row.status === "rejected";
 	const canEdit = row.actions.includes("restore");
 	const buttons: GhostAction[] = refused ? (canEdit ? ["edit", "discard"] : ["discard"]) : confirmButtons;
-	let refusal = row.queuedText === undefined ? CAPTIONS.refused : STEER_REFUSED;
-	if (row.stop) refusal = STOP_REFUSED;
+	const refusal = row.queuedText === undefined ? CAPTIONS.refused : STEER_REFUSED;
 	const reason = gone ? SESSION_GONE : row.reason;
 	return {
 		key: `recovery:${row.clientMutationId}`,
 		state: refused ? "refused" : "unconfirmed",
-		text: row.queuedText || row.text || (row.stop ? "Stop" : "Message"),
+		text: row.queuedText || row.text || "Message",
 		caption: refused ? (reason ? `${refusal} · ${reason}` : refusal) : CAPTIONS.unconfirmed,
 		buttons,
 		menu: !refused && canEdit ? ["edit"] : [],
