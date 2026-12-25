@@ -205,6 +205,24 @@ it("says why the hub's hosts didn't load when its first answer is a refusal", as
 	expect(renderedText(page.tree)).toContain("the hub is still starting");
 });
 
+it("stops its spinner once the hub refused the list, and lists the hosts when a later read lands", async () => {
+	const spinning = () => page.tree.root.findAll((node) => (node.type as unknown) === "ActivityIndicator");
+	const fleet = scriptedFleet([hostRow("paradise-park")]);
+	const answer = fleet.client.request.bind(fleet.client);
+	let refusing = true;
+	fleet.client.request = (async (method: string, params: unknown) => {
+		if (refusing) throw new WireError("refused", -32000);
+		return answer(method as never, params as never);
+	}) as never;
+	const page = await mount(fleet);
+	expect(spinning()).toEqual([]);
+	refusing = false;
+	await act(async () => {
+		await page.hosts.read();
+	});
+	expect(page.row("paradise-park")).not.toBeNull();
+});
+
 it("reads the live sessions again when the connection comes back", async () => {
 	const fleet = scriptedFleet([hostRow("paradise-park")], [liveSession("paradise-park:a", "paradise-park")]);
 	const answer = fleet.client.request.bind(fleet.client);
