@@ -226,7 +226,10 @@ async function start(phone, { text, images = [], host, cwd, model }) {
   if (starting() && (text === undefined || !(await phone.until(() => !starting(), STARTING)))) return refused("abandoned");
   if (prompt(phone) === null) {
     if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
-    const control = find(phone.screen, testId("new-session"));
+    // The Board that was only just opened still connects.
+    const plus = () => find(phone.screen, testId("new-session"));
+    await phone.until(() => plus() !== null && enabled(plus()), PATIENCE);
+    const control = plus();
     if (control === null || !enabled(control)) return refused(control === null ? "no New session control" : "New session is disabled");
     await phone.press(control);
     if (!(await phone.until(() => prompt(phone) !== null, PATIENCE))) return refused("the new-session form did not appear");
