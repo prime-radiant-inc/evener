@@ -15,7 +15,7 @@ import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IDBUpgradeError } from "./idbConnection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import type { MutationOutboxRecord } from "./mutationOutbox";
-import { MutationOutboxIndexedDB, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
+import { MutationOutboxIndexedDB, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { blockedUpgradeRequest, wedgeDatabaseOpens } from "./testing/stalledIndexedDB";
@@ -1347,6 +1347,50 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     await threadsStore.getState().send("ref_a", "sent while the connection is retired");
     expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
     expect(threadsStore.getState().mutationReconciliationStorageBlocked.has("ref_a")).toBe(true);
+  });
+
+  // Every durable action behind an undelivered message ends in a refusal when
+  // storage does. A person reads that refusal, so it never carries the
+  // database's own text; the original stays reachable as the cause.
+  type Actions = ReturnType<typeof threadsStore.getState>;
+  test.each<[string, (actions: Actions) => Promise<unknown>]>([
+    ["Send", (actions) => actions.send("ref_a", "second")],
+    ["Queue", (actions) => actions.queue("ref_a", "second")],
+    ["Steer", (actions) => actions.steer("ref_a", "second")],
+    ["Drain", (actions) => actions.drainAsSteer("ref_a", "second")],
+    ["Stop", (actions) => actions.interrupt("ref_a")],
+    ["Clear", (actions) => actions.clearThread("ref_a")],
+    ["Note save", (actions) => actions.setHumanNote("ref_a", "note")],
+    ["Promote", (actions) => actions.promoteQueuedAsSteer("ref_a", 0, "entry_1", { text: "queued" })],
+    ["Cancel queued", (actions) => actions.cancelQueued("ref_a", 0, "entry_1")],
+  ])("%s refused by storage never reports the database's text", async (_action, act) => {
+    const refusal = new DOMException("MARKER-from-the-database", "UnknownError");
+    let refuse = false;
+    setMutationStorageForTests(
+      new MutationOutboxIndexedDB({
+        beforeCommit: (operation) => {
+          if (refuse && (operation === "enqueueIntent" || operation === "enqueueInterruptAndCancel")) throw refusal;
+        },
+      }),
+    );
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/start", () => new Promise(() => {}));
+    await threadsStore.getState().send("ref_a", "first");
+    await flushUntilArrived("the first message to leave", () =>
+      fake.calls.some((call) => call.method === "turn/start"),
+    );
+    const sentBefore = fake.calls.filter((call) => /^(turn|notes)\/|clear/.test(call.method)).length;
+
+    refuse = true;
+    const error = await act(threadsStore.getState()).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(MutationStorageError);
+    expect(String(error)).not.toContain(refusal.message);
+    expect((error as Error).cause).toBe(refusal);
+    expect(fake.calls.filter((call) => /^(turn|notes)\/|clear/.test(call.method))).toHaveLength(sentBefore);
   });
 
   // The fallback answers storage failures only. An error that is not one - the

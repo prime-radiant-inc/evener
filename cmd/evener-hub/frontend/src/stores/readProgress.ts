@@ -1,5 +1,4 @@
-// The web's read progress, mirroring the phone's BoardSeen
-// (mobile-native/src/board/hubSeen.ts + board/boardMemory.ts). The unread
+// The web's read progress. The unread
 // marker means "there are replies here you have not read", never "a person is
 // needed": needs-you is the session's live state, and the two never stand in
 // for each other.

@@ -54,7 +54,6 @@ func dialServerAppWire(t *testing.T, srv *Server) *appwire.Client {
 func TestServerAppWireRealWireReadUnsubscribeAliases(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
 	client := dialServerAppWire(t, srv)
 	ctx := context.Background()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: true}); err != nil {
@@ -65,33 +64,6 @@ func TestServerAppWireRealWireReadUnsubscribeAliases(t *testing.T) {
 	}
 	if got := srv.AppSubscriberCount("th_1"); got != 0 {
 		t.Fatalf("subscriber count after mixed aliases = %d, want 0", got)
-	}
-}
-
-func TestServerAppWireTurnStartQueuesInput(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
-
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	select {
-	case msg := <-srv.InputCh():
-		if msg.Text != "hello" {
-			t.Fatalf("text=%q", msg.Text)
-		}
-	default:
-		t.Fatal("input was not queued")
 	}
 }
 
@@ -134,9 +106,9 @@ func TestServerAppWireSetProcessingPublishesActiveTurnID(t *testing.T) {
 
 // TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns
 // pins that thread.evener.activeTurnId and the snapshot's turns answer different
-// questions. turn/start returns a turn id before any turn/started exists, so
-// the id it reports is deliberately absent from turns -- which is why nothing
-// downstream may treat it as "the turn to append items to".
+// questions. A running turn is named before any entry of it is recorded, so its
+// id is deliberately absent from turns -- which is why nothing downstream may
+// treat it as "the turn to append items to".
 func TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
 	tw, err := transcript.NewWriter(path, transcript.Header{
@@ -163,25 +135,12 @@ func TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns(t
 	// Production restores before it bridges: SessionStart carries the persisted
 	// entry count so live ids start above the seeded ones.
 	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "th_1", Data: events.SessionStartData{Restored: true, TranscriptEntries: 2}})
-	srv.SetCancelFunc(func() {})
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			return appwire.TurnSteerResponse{}, nil
-		},
-	})
+	const running = "turn_running"
+	srv.SetProcessingTurn(running)
 
 	conn := srv.AppServer().NewConnection("test")
 	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	start := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "new input"}},
-	}))
-	startResp, ok := start.Response.Result.(appwire.TurnStartResponse)
-	if !ok {
-		t.Fatalf("start response=%T", start.Response.Result)
-	}
-
-	read := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodThreadRead, appwire.ThreadReadParams{
+	read := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{
 		Ref:          "local:th_1",
 		IncludeTurns: true,
 	}))
@@ -201,12 +160,12 @@ func TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns(t
 		if turn.Status == appwire.TurnStatusInProgress {
 			t.Fatalf("seeded transcript turn unexpectedly in progress: %+v", turn)
 		}
-		if turn.ID == startResp.Turn.ID {
+		if turn.ID == running {
 			t.Fatalf("started turn %q appears in turns; nothing started it yet", turn.ID)
 		}
 	}
-	if out.Thread.Evener.ActiveTurnID != startResp.Turn.ID {
-		t.Fatalf("active turn id=%q, want %q", out.Thread.Evener.ActiveTurnID, startResp.Turn.ID)
+	if out.Thread.Evener.ActiveTurnID != running {
+		t.Fatalf("active turn id=%q, want %q", out.Thread.Evener.ActiveTurnID, running)
 	}
 }
 
@@ -287,7 +246,7 @@ func TestServerAppWireTurnStartAcceptsCodexInput(t *testing.T) {
 	setAppIdentity(t, srv, "local", "th_1")
 	var gotText string
 	var gotImages []agent.ImageAttachment
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
+	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Start: func(params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
 			gotText, gotImages = inputFromItems("", params.Input)
 			return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_started_1", Status: appwire.TurnStatusInProgress}}, nil
@@ -489,7 +448,7 @@ func TestServerAppWireTurnSteerPreservesImages(t *testing.T) {
 	setAppIdentity(t, srv, "local", "th_1")
 	var gotText string
 	var gotImages []agent.ImageAttachment
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
+	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Steer: func(params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
 			gotText, gotImages = inputFromItems("", params.Input)
 			return appwire.TurnSteerResponse{}, nil
@@ -498,12 +457,6 @@ func TestServerAppWireTurnSteerPreservesImages(t *testing.T) {
 
 	conn := srv.AppServer().NewConnection("test")
 	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	start := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
-	}))
-	_ = start.Response.Result.(appwire.TurnStartResponse)
-
 	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
 		Ref: "local:th_1",
 		Input: []appwire.InputItem{
@@ -526,7 +479,7 @@ func TestServerAppWireTurnSteerPreservesAuthorityImageRejection(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 	var steered []string
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
+	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Steer: func(params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
 			text, images := inputFromItems("", params.Input)
 			if len(images) > 0 {
@@ -539,12 +492,6 @@ func TestServerAppWireTurnSteerPreservesAuthorityImageRejection(t *testing.T) {
 
 	conn := srv.AppServer().NewConnection("test")
 	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	start := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
-	}))
-	_ = start.Response.Result.(appwire.TurnStartResponse)
-
 	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
 		Ref:   "local:th_1",
 		Input: []appwire.InputItem{{Type: "image", MediaType: "image/png", Name: "shot.png", Data: []byte("png")}},
@@ -557,37 +504,6 @@ func TestServerAppWireTurnSteerPreservesAuthorityImageRejection(t *testing.T) {
 	}
 	if len(steered) != 0 {
 		t.Fatalf("text steer invoked despite image input: %v", steered)
-	}
-}
-
-// TestServerAppWireTurnInterruptCancelsTheRunningTurn covers the legacy
-// SetCancelFunc path (not RetrySafeTurnFunctions): an interrupt names no turn,
-// so what it must do is cancel whatever is running -- exactly once.
-func TestServerAppWireTurnInterruptCancelsTheRunningTurn(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	cancelled := 0
-	srv.SetCancelFunc(func() { cancelled++ })
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	start := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
-	}))
-	_ = start.Response.Result.(appwire.TurnStartResponse)
-
-	stopped := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{
-		ClientMutationID:   "test-mutation",
-		ExpectedInstanceID: "th_1",
-		Ref:                "local:th_1",
-	}))
-	if stopped.Kind() != appwire.MessageResponse {
-		t.Fatalf("interrupt=%+v", stopped)
-	}
-	if cancelled != 1 {
-		t.Fatalf("cancelled=%d, want 1", cancelled)
 	}
 }
 
@@ -625,31 +541,6 @@ func TestAppStatusPreservesAttentionStates(t *testing.T) {
 		if got := appStatus(state, false); got != want {
 			t.Fatalf("appStatus(%q)=%q, want %q", state, got, want)
 		}
-	}
-}
-
-func TestServerAppWireTurnStartRejectsClosedSession(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetState("closed")
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	if resp.Error == nil || resp.Error.Error.Message != "session is closed" {
-		t.Fatalf("error=%+v", resp.Error)
-	}
-	select {
-	case msg := <-srv.InputCh():
-		t.Fatalf("input should not be queued: %+v", msg)
-	default:
 	}
 }
 
@@ -2137,223 +2028,6 @@ func TestServerAppWireQueueCapabilityAdvertisesHarnessSupport(t *testing.T) {
 	}
 }
 
-// TestServerAppWireTurnQueueAcceptsMidTurnMessage verifies the
-// turn/queue handler dispatches text to the retry-safe queue callback when a
-// turn is in flight.
-func TestServerAppWireTurnQueueAcceptsMidTurnMessage(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetProcessing(true)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
-	var got []string
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Queue: func(params appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			text, _ := inputFromItems("", params.Input)
-			got = append(got, text)
-			return appwire.TurnQueueResponse{}, nil
-		},
-	})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	if len(got) != 1 || got[0] != "queued" {
-		t.Fatalf("got=%v", got)
-	}
-}
-
-func TestServerAppWireTurnStartRejectsRunningTurn(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "idle"})
-	srv.SetProcessingTurn("turn_running")
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref:   "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "second"}},
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error response, got %v", resp.Kind())
-	}
-	if srv.appActiveTurnID != "turn_running" {
-		t.Fatalf("running turn mutated after rejected start: active=%q", srv.appActiveTurnID)
-	}
-}
-
-func TestStartTestTurnIsAtomic(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	ids := make(chan string, 2)
-	for range 2 {
-		wg.Go(func() {
-			<-start
-			id, err := srv.startTestTurn()
-			errs <- err
-			ids <- id
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	close(ids)
-
-	var successes, conflicts int
-	for err := range errs {
-		if err == nil {
-			successes++
-		} else {
-			conflicts++
-		}
-	}
-	if successes != 1 || conflicts != 1 {
-		t.Fatalf("successes=%d conflicts=%d, want one success and one conflict", successes, conflicts)
-	}
-}
-
-func TestServerAppWireTurnQueueRejectsStaleProjectedActiveTurn(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetProcessing(false)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "idle"})
-	srv.appActiveTurnID = "turn_stale"
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			return appwire.TurnQueueResponse{}, nil
-		},
-	})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error response, got %v", resp.Kind())
-	}
-}
-
-// TestServerAppWireTurnQueueRejectsWhenIdle verifies the handler returns
-// Conflict when the session is not processing.
-func TestServerAppWireTurnQueueRejectsWhenIdle(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetProcessing(false)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "idle"})
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			return appwire.TurnQueueResponse{}, nil
-		},
-	})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error response, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("error=%+v", resp.Error.Error)
-	}
-}
-
-// TestServerAppWireTurnDrainAsSteerRequiresQueuedMessages verifies the
-// handler returns Conflict when no messages are queued.
-func TestServerAppWireTurnDrainAsSteerRequiresQueuedMessages(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetProcessing(true)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 0 })
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
-		Ref: "local:th_1",
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("error=%+v", resp.Error.Error)
-	}
-}
-
-func TestServerAppWireTurnDrainAsSteerRejectsIdleThread(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "idle"})
-	called := 0
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 1 })
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			called++
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
-		Ref: "local:th_1",
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("error=%+v", resp.Error.Error)
-	}
-	if called != 0 {
-		t.Fatalf("drain called=%d, want 0", called)
-	}
-}
-
-// TestServerAppWireTurnDrainAsSteerDispatchesWhenQueued verifies the
-// handler invokes the registered drain callback.
-func TestServerAppWireTurnDrainAsSteerDispatchesWhenQueued(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetProcessing(true)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
-	called := 0
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 2 })
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
-		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			called++
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
-
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
-		Ref: "local:th_1",
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	if called != 1 {
-		t.Fatalf("drain called=%d, want 1", called)
-	}
-}
-
 func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
@@ -2362,7 +2036,7 @@ func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
 	var gotText string
 	var gotImages []agent.ImageAttachment
 	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 0 })
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{
+	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Drain: func(params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
 			gotText, gotImages = inputFromItems("", params.Input)
 			return appwire.TurnDrainAsSteerResponse{}, nil

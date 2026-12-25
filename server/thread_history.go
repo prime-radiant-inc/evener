@@ -94,9 +94,9 @@ type threadHistoryConfig struct {
 	// bootGeneration is the daemon's boot generation, stamped on every
 	// history/updated.
 	bootGeneration string
-	// after, when set, is closed once the thread's previous history has
-	// announced its last entry; the new one projects nothing before that.
-	after <-chan struct{}
+	// previous, when set, is the thread's history before this one, which the
+	// new one continues.
+	previous *retiredHistory
 	// onClosed, when set, runs once, the first time a close of the history
 	// finishes: its registry waits on it before closing the shared cache.
 	onClosed func()
@@ -104,6 +104,24 @@ type threadHistoryConfig struct {
 	// threadHistoryMaxQueuedBytes.
 	maxQueuedBytes int64
 	publication    *historyPublication
+}
+
+// retiredHistory is where a detached history left its thread, for the thread's
+// next history to continue.
+type retiredHistory struct {
+	// epoch is the resync epoch it ended at. The next history starts there, so
+	// a thread's epochs never go backwards within this boot generation (one
+	// per process; a thread/clear replaces the served root, whose new session
+	// is another thread).
+	epoch uint64
+	// done closes once it has announced its last entry. The next history
+	// announces nothing before that, so one history at a time speaks for a
+	// thread, in order.
+	done <-chan struct{}
+	// published is the length it published history through, set when done
+	// closes. Entries recorded between two histories reach no hook, so the
+	// next one publishes everything past this length.
+	published int64
 }
 
 // threadHistory is one thread's history projection. The transcript's
@@ -151,9 +169,10 @@ type threadHistory struct {
 	recordedLength int64
 	ordinal        uint64
 	hooked         bool
-	// published is the length clients hold history through: set to the
-	// first hooked entry's offset (reads cover everything before it), then
-	// advanced by each projection.
+	// published is the length clients hold history through: at first where the
+	// thread's previous history stopped or, without one, what was recorded
+	// before this history or the first hooked entry's offset (reads cover
+	// everything before it). Each projection advances it.
 	published int64
 	following []followingPublication
 	epoch     uint64
@@ -166,6 +185,8 @@ type threadHistory struct {
 	// head (or the recorded length). Only a recovery closes it.
 	gap    *overlayGap
 	closed bool
+	// left is what the registry keeps of this history once it is retired.
+	left *retiredHistory
 	// recovering reports a failed thread a read is rebuilding: it stays
 	// failed (so concurrent reads wait on serial for the outcome), while the
 	// hook queues again so nothing after the rebuild's boundary is lost.
@@ -248,10 +269,15 @@ func newThreadHistory(cfg threadHistoryConfig) *threadHistory {
 	publication.mu.Lock()
 	publication.history = h
 	if publication.paired {
+		h.recordedLength = max(h.recordedLength, publication.completeLength)
 		h.published = publication.completeLength
 	}
+	if cfg.previous != nil {
+		h.epoch = max(h.epoch, cfg.previous.epoch)
+		h.published = 0 // until run knows where the previous history stopped
+	}
 	publication.mu.Unlock()
-	go h.run(cfg.after)
+	go h.run(cfg.previous)
 	return h
 }
 
@@ -506,14 +532,15 @@ func (h *threadHistory) recoverForRead() error {
 	return nil
 }
 
-// retire stops the history taking entries and starting a recovery, and
-// returns its epoch, which is then final. A retired history still publishes
-// what it has when it closes.
-func (h *threadHistory) retire() uint64 {
+// retire stops the history taking entries and starting a recovery, so its
+// epoch is final, and returns where it leaves the thread. A retired history
+// still publishes what it has when it closes.
+func (h *threadHistory) retire() *retiredHistory {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-	return h.epoch
+	h.left = &retiredHistory{epoch: h.epoch, done: h.done}
+	return h.left
 }
 
 // retired reports whether the history was retired (or closed).
@@ -553,13 +580,19 @@ func (h *threadHistory) beginRead() error {
 	return nil
 }
 
-// run projects each wake's recorded entries until close, starting once after
-// is closed (nil: at once). A closing history first projects what is recorded
-// (finish).
-func (h *threadHistory) run(after <-chan struct{}) {
+// run projects each wake's recorded entries until close. It continues previous,
+// if there is one, once that has closed. A closing history first projects what
+// is recorded (finish).
+func (h *threadHistory) run(previous *retiredHistory) {
 	defer close(h.done)
-	if after != nil {
-		<-after
+	if previous != nil {
+		<-previous.done
+		h.serial.Lock()
+		h.mu.Lock()
+		h.advancePublishedLocked(previous.published)
+		h.mu.Unlock()
+		h.serial.Unlock()
+		h.wakeUp()
 	}
 	healthy := true
 	for {
@@ -609,7 +642,8 @@ func (h *threadHistory) step() bool {
 // finish is a closing history's last projection: every entry recorded up to
 // the recorded length is published before the goroutine stops. A history
 // that is failed, resyncing or was stopped mid-recovery publishes nothing
-// more; its clients re-read.
+// more; its clients re-read. Either way the thread's next history learns where
+// this one stopped.
 func (h *threadHistory) finish(healthy bool) {
 	h.serial.Lock()
 	defer h.serial.Unlock()
@@ -619,6 +653,11 @@ func (h *threadHistory) finish(healthy bool) {
 	h.mu.Unlock()
 	if healthy && target > published {
 		_ = h.project(target, published, epoch)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.left != nil {
+		h.left.published = h.published
 	}
 }
 

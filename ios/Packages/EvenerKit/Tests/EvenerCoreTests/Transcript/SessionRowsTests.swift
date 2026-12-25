@@ -540,6 +540,27 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(running.shown.map(\.state) == [.queued])
     }
 
+    /// No turn runs that a stopped session's queue could wait for: it goes
+    /// with the next one, as whatever else the session holds.
+    @Test(arguments: ["ended", "closed", "notLoaded"])
+    func aStoppedSessionsQueueGoesWithTheNextTurn(_ status: String) {
+        let rows = PendingRows(
+            queue: QueueState(depth: 5, ids: ["a", "b", "c", "d", "e"]), statusType: status,
+            pending: [
+                PendingInput(id: "queued", text: "x", attachmentCount: 0, delivery: .queued, kind: .queue),
+                PendingInput(id: "uncertain", text: "y", attachmentCount: 0, delivery: .uncertain),
+            ])
+        #expect(rows.shown.map(\.id) == ["queue:a", "queue:b", "queue:c", "pending:uncertain"])
+        #expect(rows.shown.map(\.state) == [.nextTurn, .nextTurn, .nextTurn, .uncertain])
+        #expect(rows.moreQueued == 3)
+        // The dock has no card for them, so it does not count the rest either.
+        #expect(rows.inDock.map(\.id) == ["pending:uncertain"])
+        #expect(rows.moreInDock == 0)
+        let transcript = rows.inTranscript(dockShowsWaiting: true)
+        #expect(transcript.shown.map(\.id) == ["queue:a", "queue:b", "queue:c"])
+        #expect(transcript.moreQueued == 3)
+    }
+
     @Test func threeQueuedShowAndTheRestAreCounted() {
         let queue = QueueState(depth: 5, ids: ["a", "b", "c", "d", "e"])
         let rows = PendingRows(
@@ -590,6 +611,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             let dock = dockShowsWaiting ? rows.inDock : []
             #expect((dock + transcript.shown).map(\.id).sorted() == rows.shown.map(\.id).sorted())
             // The count of those without a card is told in one place too.
+            #expect(transcript.moreQueued + (dockShowsWaiting ? rows.moreInDock : 0) == rows.moreQueued)
             #expect(transcript.moreQueued == (dockShowsWaiting ? 0 : rows.moreQueued))
             if dockShowsWaiting {
                 #expect(transcript.shown.map(\.state) == [.sending, status == "active" ? .sending : .nextTurn])

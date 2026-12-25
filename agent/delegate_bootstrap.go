@@ -291,7 +291,9 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 		controller.mu.Lock()
 		stopPending := controller.stop != nil
 		controller.mu.Unlock()
-		if !stopPending {
+		// A pass that settled a run made its own evidence stale and planned
+		// nothing on it: the commands of every delegate wait for the next pass.
+		if !stopPending && len(plans.updates) == 0 {
 			return deliveries, nil
 		}
 		if len(plans.updates) == 0 && len(plans.deliveries) == 0 && len(plans.shellRepairs) == 0 && len(plans.attention) == 0 {

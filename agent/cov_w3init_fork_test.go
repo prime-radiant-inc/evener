@@ -138,8 +138,7 @@ func TestW3Init_ForkSession_NewWriterError(t *testing.T) {
 
 // TestW3Init_ForkSession_ParentMetaSaveError covers the parent-fork-label save
 // failure arm: the child is written and saved successfully, but the parent
-// meta's atomic temp write collides with a pre-planted directory at its .tmp
-// path.
+// meta's save finds a directory where its cross-process lock belongs.
 func TestW3Init_ForkSession_ParentMetaSaveError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -148,12 +147,11 @@ func TestW3Init_ForkSession_ParentMetaSaveError(t *testing.T) {
 	s2cov_writeRawTranscript(t, stateDir, id, s2cov_headerLine(t, id), lines)
 	s2cov_saveParentMeta(t, stateDir, id)
 
-	// SaveSessionMeta writes <id>.meta.json.tmp then renames. Planting a directory
-	// there makes the parent's temp write fail while the child save (a different
-	// id) succeeds.
-	tmp := filepath.Join(stateDir, schema.SessionsSubdir, id+".meta.json.tmp")
-	if err := os.Mkdir(tmp, 0o755); err != nil {
-		t.Fatalf("mkdir tmp block: %v", err)
+	// A directory in the lock's place refuses the parent's save while the child's
+	// (a different id) succeeds.
+	lock := filepath.Join(stateDir, schema.SessionsSubdir, id+schema.SessionMetaLockSuffix)
+	if err := errors.Join(os.Remove(lock), os.Mkdir(lock, 0o755)); err != nil {
+		t.Fatalf("plant a directory for the lock: %v", err)
 	}
 
 	_, err := ForkSession(stateDir, id, 1, "x", "branch-label")

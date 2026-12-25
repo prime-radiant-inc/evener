@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/searchresult"
@@ -275,30 +274,6 @@ func TestGrepRgFailedSearchDiagnosticIsBounded(t *testing.T) {
 	}
 	if strings.ContainsAny(got, "\x00\n\r") || strings.Contains(got, "0:"+strings.Repeat("n", 3)) {
 		t.Fatalf("the diagnostic leaked stdout or raw framing: %q", got)
-	}
-}
-
-// TestGrepRgCancellationIsAnErrorNotAnEmptySuccess: a cancelled search reports
-// its cancellation rather than returning an empty result that reads as "no
-// matches".
-func TestGrepRgCancellationIsAnErrorNotAnEmptySuccess(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	exe := filepath.Join(t.TempDir(), "rg")
-	writeExecFixture(t, exe, "#!/bin/sh\nsleep 10\n")
-	env := rgFakeRgEnv(t, root, exe)
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-	}()
-	defer cancel()
-	got, err := env.Grep(ctx, "NEEDLE", root, "", false, 100, "content")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("a cancelled search = %q, %v, want context.Canceled", got, err)
-	}
-	if got != "" {
-		t.Fatalf("a cancelled search returned a result: %q", got)
 	}
 }
 

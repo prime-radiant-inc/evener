@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -17,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
 )
 
@@ -64,6 +66,88 @@ func TestClientMutationSnapshotAnswersDuringAnotherMutationsDurableWrite(t *test
 	}
 	if got := store.snapshot().ActiveTurnID; got != "turn-1" {
 		t.Fatalf("active turn after commit = %q, want turn-1", got)
+	}
+}
+
+func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
+	disk, err := fault.NewPowerLossFs("/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := newClientMutationStoreFS(disk, "/state", "session-1", clientMutationFaults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for revision := range uint64(3) {
+		if err := store.mutate(func(next *clientMutationSnapshot) error {
+			next.QueueRevision = revision + 1
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for cut, after := range disk.AfterPowerLoss() {
+			restored, err := newClientMutationStoreFS(after, "/state", "session-1", clientMutationFaults{})
+			if err != nil {
+				t.Fatalf("%s, after save %d: %v", cut, revision+1, err)
+			}
+			if got := restored.snapshot().QueueRevision; got != revision+1 {
+				t.Fatalf("%s: the store holds revision %d, want %d", cut, got, revision+1)
+			}
+		}
+	}
+}
+
+// refusedDirSyncFs refuses the first sync of the directory dir.
+type refusedDirSyncFs struct {
+	afero.Fs
+	dir     string
+	refused bool
+}
+
+type refusedSyncDir struct{ afero.File }
+
+func (refusedSyncDir) Sync() error { return syscall.EIO }
+
+func (f *refusedDirSyncFs) Open(name string) (afero.File, error) {
+	file, err := f.Fs.Open(name)
+	if err != nil || f.refused || filepath.Clean(name) != f.dir {
+		return file, err
+	}
+	f.refused = true
+	return refusedSyncDir{File: file}, nil
+}
+
+// A mutation stands although the disk refused to sync a directory above it, and
+// the next one confirms what that sync left open.
+func TestNextClientMutationConfirmsARefusedDirectorySync(t *testing.T) {
+	for _, dir := range []string{"/state", "/state/" + clientMutationPersistSubdir} {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			disk, err := fault.NewPowerLossFs("/state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := newClientMutationStoreFS(&refusedDirSyncFs{Fs: disk, dir: dir}, "/state", "session-1", clientMutationFaults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for revision := range uint64(2) {
+				if err := store.mutate(func(next *clientMutationSnapshot) error {
+					next.QueueRevision = revision + 1
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for cut, after := range disk.AfterPowerLoss() {
+				restored, err := newClientMutationStoreFS(after, "/state", "session-1", clientMutationFaults{})
+				if err != nil {
+					t.Fatalf("%s: %v", cut, err)
+				}
+				if got := restored.snapshot().QueueRevision; got != 2 {
+					t.Fatalf("%s: the store holds revision %d, want 2", cut, got)
+				}
+			}
+		})
 	}
 }
 
@@ -520,9 +604,9 @@ func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
 	const rejectedMutationID = "fresh-session-rejection"
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: rejectedMutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "reject me"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
 	}); err == nil {
-		t.Fatal("second AcceptClientMutationStart succeeded while a turn was active")
+		t.Fatal("a reply behind a waiting start was accepted")
 	}
 	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending := snapshot.PendingExecutions[mutationID]

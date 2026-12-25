@@ -88,30 +88,43 @@ func (r *sessionMessageRates) release(sender, id string) {
 	r.sent[sender] = slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return m.id == id })
 }
 
-// message delivers one session's text to another, resuming a receiver whose
-// process has exited. Every fact about the sender comes from its authenticated
-// binding and the roster.
+// message sends one session's text to another, here or on a connected hub.
+// Every fact about the sender comes from its authenticated binding and the
+// roster.
 func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
-	proof, err := sessionInputProof(ctx, caller.Ref)
-	if err != nil {
+	if _, err := sessionInputProof(ctx, caller.Ref); err != nil {
 		return none, err
 	}
-	proof.Actor = appwire.SessionActor{Kind: "peer"}
+	if m.From != nil {
+		return none, appwire.InvalidParams("a session does not name its own sender")
+	}
+	sender := appwire.SessionMessageSender{Ref: caller.Ref, Name: caller.Ref}
+	if entry, ok := o.liveEntry(caller.Ref); ok {
+		peer := o.peerFromEntry(caller.Ref, entry)
+		sender.Name, sender.Project = peer.Name, peer.Project
+	}
+	if ref, err := appwire.ParseRef(m.Ref); err == nil && ref.SourceID != appwire.LocalSourceID {
+		return o.messageAcross(ctx, ref, sender, m)
+	}
+	return o.deliverMessage(ctx, sender, m)
+}
+
+// deliverMessage hands a message to one of this hub's own sessions, resuming a
+// receiver whose process has exited.
+func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
+	var none appwire.SessionMessageResponse
 	if m.ClientMutationID == "" {
 		return none, appwire.InvalidParams("a session message needs a clientMutationId")
 	}
-	fresh, err := o.admitSessionMessage(ctx, caller, m)
+	proof := &appwire.SessionActorProof{CallerRef: sender.Ref, Actor: appwire.SessionActor{Kind: "peer"}}
+	fresh, err := o.admitSessionMessage(ctx, appwire.ManagerView{Ref: sender.Ref}, m)
 	if err != nil {
 		return none, err
 	}
 	params := appwire.SessionMessageDeliverParams{
-		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: caller.Ref, Text: m.Text,
-		Provenance: provenance.WithSessionMessage(m.Provenance, caller.Ref, m.ClientMutationID),
-	}
-	if entry, ok := o.liveEntry(caller.Ref); ok {
-		sender := o.peerFromEntry(entry)
-		params.FromName, params.FromProject = sender.Name, sender.Project
+		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: sender.Name, FromProject: sender.Project, Text: m.Text,
+		Provenance: provenance.WithSessionMessage(m.Provenance, sender.Ref, m.ClientMutationID),
 	}
 	response, err := withSessionResume(ctx, o.cfg, o.sources, m.Ref, m.ClientMutationID, nil, func() (appwire.SessionMessageResponse, error) {
 		source, err := sourceForThread(o.sources, m.Ref, "")
@@ -123,7 +136,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 			return none, appwire.InvalidRequest("session messages reach this hub's own sessions only").NotAccepted(m.ClientMutationID)
 		}
 		return local.DeliverSessionMessage(ctx, params, func(instance string) string {
-			return o.messageRates.pin(caller.Ref, m.ClientMutationID, instance)
+			return o.messageRates.pin(sender.Ref, m.ClientMutationID, instance)
 		})
 	})
 	wire, ok := errors.AsType[appwire.WireError](err)
@@ -132,7 +145,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 		err = wire
 	}
 	if data, _ := appwire.DecodedErrorData(wire.Data); fresh && data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
-		o.messageRates.release(caller.Ref, m.ClientMutationID)
+		o.messageRates.release(sender.Ref, m.ClientMutationID)
 	}
 	return response, err
 }
@@ -156,7 +169,7 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 		return false, appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
 	}
 	if !o.cfg.PeerMessaging {
-		return refuse("peer messaging is off on this hub (peer_messaging in hub.toml)")
+		return false, errPeerMessagingOff.NotAccepted(m.ClientMutationID)
 	}
 	if strings.TrimSpace(m.Text) == "" {
 		return refuse("the message has no text")
@@ -189,7 +202,7 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 		if liveEntryArchived(o.cfg, live, decisions, now) {
 			return refuse("that session is archived")
 		}
-	} else if past, ok := o.cfg.Past.FindForRead(ref.ThreadID); ok && pastArchived(past, decisions, now) {
+	} else if past, ok := o.cfg.Past.FindForRead(o.cfg.Past.CurrentSession(ref.ThreadID)); ok && pastArchived(past, decisions, now) {
 		return refuse("that session is archived")
 	}
 	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {

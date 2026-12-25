@@ -121,7 +121,8 @@ func (c *hubAuthController) TestCredentials(ctx context.Context, params appwire.
 	c.credentialTests[key] = call
 	c.credentialTestMu.Unlock()
 
-	call.result, call.err = c.runCredentialTest(ctx, name, asserted, loader)
+	// The callers that join this probe are still there when this one leaves.
+	call.result, call.err = c.runCredentialTest(context.WithoutCancel(ctx), name, asserted, loader)
 	c.credentialTestMu.Lock()
 	if current := c.credentialTests[key]; current == call {
 		delete(c.credentialTests, key)

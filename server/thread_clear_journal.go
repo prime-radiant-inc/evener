@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
@@ -48,7 +49,9 @@ type threadClearJournal struct {
 // persists to. It holds no lock: Server.mu guards it, and every method here
 // expects the caller to hold that lock.
 type threadClearJournalFile struct {
-	path    string
+	path string
+	// records are the file's as they stood at startup, with this process's own
+	// changes since. Other daemons keep changing their own refs' in the file.
 	records map[string]threadClearRecord
 	// loadErr is why the journal could not be read at startup; while set, no
 	// clear can be recorded, so none may run.
@@ -64,13 +67,38 @@ func openThreadClearJournal(stateDir string) threadClearJournalFile {
 	return threadClearJournalFile{path: path, records: records, loadErr: err}
 }
 
-func (j *threadClearJournalFile) persist() error {
-	return persistThreadClearJournal(j.path, j.records)
+// persist writes this journal's records for ref and leaves every other ref's as
+// the file has them. The daemons of a project share the file, and only the one
+// that serves a ref changes that ref's records.
+func (j *threadClearJournalFile) persist(ref string) error {
+	if j.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
+		return fmt.Errorf("create thread clear journal directory: %w", err)
+	}
+	unlock, err := schema.LockFile(j.path + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock thread clear journal: %w", err)
+	}
+	defer unlock()
+	records, err := loadThreadClearJournal(j.path)
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(records, func(_ string, record threadClearRecord) bool { return record.Ref == ref })
+	for id, record := range j.records {
+		if record.Ref == ref {
+			records[id] = record
+		}
+	}
+	return persistThreadClearJournal(j.path, records)
 }
 
 // threadClearReservation remembers the records a reservation superseded, so a
 // failed clear can put them back.
 type threadClearReservation struct {
+	ref      string
 	before   map[string]threadClearRecord
 	reserved map[string]threadClearRecord
 }
@@ -89,11 +117,11 @@ func (j *threadClearJournalFile) reserve(record threadClearRecord) (threadClearR
 		}
 	}
 	j.records[record.ClientMutationID] = record
-	if err := j.persist(); err != nil {
+	if err := j.persist(record.Ref); err != nil {
 		j.records = before
 		return threadClearReservation{}, err
 	}
-	return threadClearReservation{before: before, reserved: maps.Clone(j.records)}, nil
+	return threadClearReservation{ref: record.Ref, before: before, reserved: maps.Clone(j.records)}, nil
 }
 
 // release withdraws a reservation whose clear installed nothing. The records it
@@ -102,11 +130,11 @@ func (j *threadClearJournalFile) reserve(record threadClearRecord) (threadClearR
 // journal cannot be persisted, memory goes back to the reservation the journal
 // last persisted: disk may already hold the rollback if only the post-rename
 // directory sync failed, but either state is safe, since every persist
-// rewrites the whole file from memory and a retry that re-invokes the clear
+// rewrites the ref's records from memory and a retry that re-invokes the clear
 // re-runs work that failed without installing anything.
 func (j *threadClearJournalFile) release(r threadClearReservation) error {
 	j.records = r.before
-	if err := j.persist(); err != nil {
+	if err := j.persist(r.ref); err != nil {
 		j.records = r.reserved
 		return err
 	}
@@ -122,7 +150,7 @@ func (j *threadClearJournalFile) markApplied(clientMutationID string, response *
 	applied.State = threadClearApplied
 	applied.Response = response
 	j.records[clientMutationID] = applied
-	if err := j.persist(); err != nil {
+	if err := j.persist(applied.Ref); err != nil {
 		j.records[clientMutationID] = reserved
 		return err
 	}
@@ -168,12 +196,6 @@ func loadThreadClearJournal(path string) (map[string]threadClearRecord, error) {
 }
 
 func persistThreadClearJournal(path string, records map[string]threadClearRecord) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create thread clear journal directory: %w", err)
-	}
 	ids := make([]string, 0, len(records))
 	for id := range records {
 		ids = append(ids, id)
