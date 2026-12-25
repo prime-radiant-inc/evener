@@ -107,3 +107,50 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 		t.Fatalf("provider requests = %d, want one additional owner report", got)
 	}
 }
+
+// A daemon's shutdown cancels the context its whole tree lives under and marks
+// the sessions closing only afterwards. News that reaches a helper in between
+// starts no run: one would end unread at once and its end would start the next.
+func TestDelegateAttentionStartsNoRunOnceTheTreesLifetimeIsOver(t *testing.T) {
+	t.Parallel()
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	lifetime, end := context.WithCancel(context.Background())
+	defer end()
+	root := restoreSupervisionRoot(t, fixture, nil)
+	root.cfg.LifetimeContext = lifetime
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	started := make(chan struct{}, 1)
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateAttentionStartCommitted = func(*subagent) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+		}
+	})
+	end()
+	const attentionID = "attention:after-the-end"
+	armStableSupervisionAttention(t, sub, attentionID, "news")
+	if !root.driveDelegateAttention(sub) {
+		t.Error("the drive left the news to a notification turn")
+	}
+	select {
+	case <-started:
+		t.Error("news started a run whose context had ended")
+	default:
+	}
+	// Its failure on the ended context would count as the helper's own and stop
+	// the work below it for good.
+	if root.driveSubagentNotificationTurn(sub) {
+		t.Error("a notification turn started on a context that had ended")
+	}
+	rows := pendingAttentionRowsForTest(t, root.delegateController, fixture.delegateID)
+	if len(rows) != 1 || rows[0].AttentionID != attentionID {
+		t.Errorf("pending news = %#v, want it left for the close", rows)
+	}
+}
