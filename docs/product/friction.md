@@ -1229,6 +1229,32 @@ learned to answer such a request must still be handled.
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
 
+### H15 A connection for every page read from an older daemon
+
+**Current behavior.** The hub opens a new connection to a session's daemon for
+every call that a read makes, and closes it afterwards. A daemon that cannot
+answer a window in one response makes the hub walk its older pages, one call
+each. Several pages open on a busy session then cost many short connections, and
+the daemon projects its transcript again for each of them. The content is right;
+the cost is processor time and memory churn on the machine that runs the session.
+
+**Evidence.** `withClientCallMapper` in
+[local_daemon.go](../../cmd/evener-hub/internal/appsource/local_daemon.go) dials,
+initializes and closes around each call; `localDaemonHiddenHistory` in
+[source.go](../../cmd/evener-hub/internal/appsource/source.go) makes one
+`ListTurns` call per page, each after the one before. In a simulated run with an
+older daemon and 58 background jobs that finished within seconds, about 175 reads
+by clients became 978 connections to one daemon, up to 413 of them within one
+simulated second.
+
+**Discuss.** Whether the calls of one page walk share a connection: they follow
+one another, so nothing in the walk itself needs more than one. Whether reads of
+the same session that arrive together also share one answer needs its own look,
+because each reader names the history it already holds.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
 ## Agent capabilities and terminal workflow
 
 ### T01 Tool-call parking
