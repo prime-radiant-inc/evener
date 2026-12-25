@@ -891,10 +891,10 @@ struct MutationRuntimeTests {
 
         try push(executionState: "claimed")
         for _ in 0..<50 { await Task.yield() }
-        #expect(runtime.hasPendingSend(to: ref))
+        #expect(runtime.hasPendingSend(to: ref, on: nil))
 
         try push(executionState: "failureRecording")
-        #expect(await settled { !runtime.hasPendingSend(to: ref) })
+        #expect(await settled { !runtime.hasPendingSend(to: ref, on: nil) })
     }
 
     @Test func aNonAuthoritativeReadNeverRetiresAnAcceptedCopy() async throws {
