@@ -766,13 +766,14 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   // A canceled row's only exits are an explicit Retry and the thread going
   // away; this is the going-away half, called when a clear lands or the hub's
   // deletion fence proves the ref is gone. Returns the deleted ids.
-  async discardCanceled(targetRef: string): Promise<string[]> {
+  async discardCanceled(targetRef: string, keepInstanceId?: string): Promise<string[]> {
     return this.#write(OUTBOX_STORE, "discardCanceled", async (transaction) => {
       const store = transaction.objectStore(OUTBOX_STORE);
       const records = await requestResult<MutationOutboxRecord[]>(store.getAll());
       const discarded: string[] = [];
       for (const record of records) {
         if (record.targetRef !== targetRef || record.state !== "canceled") continue;
+        if (keepInstanceId !== undefined && (record.instanceId ?? record.threadId) === keepInstanceId) continue;
         await requestResult(store.delete(record.clientMutationId));
         discarded.push(record.clientMutationId);
       }

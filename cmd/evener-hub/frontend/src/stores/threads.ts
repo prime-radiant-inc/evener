@@ -1955,6 +1955,17 @@ function notifyMutationPersistence(targetRefs: Iterable<string>, committed?: Mut
   }
 }
 
+// Not awaited: the Clear settles without this read. One that fails is retried by
+// its hydration owner, or by the next connection.
+function rereadAfterReplayedClear(targetRef: string): void {
+  void threadsStore
+    .getState()
+    .refreshThread(targetRef)
+    .catch(() => {});
+  const client = getWiredClient();
+  if (client) void refreshWatchedThread(client, getReadyEpoch(), targetRef, true);
+}
+
 async function applyClearResponse(targetRef: string, response: ThreadClearResponse): Promise<void> {
   invalidateGoalResponseFallback(targetRef);
   // The cleared model must never publish while the ref's canceled rows are
@@ -1963,9 +1974,20 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
   // but still holds live canceled rows in storage. The discard stays
   // best-effort - a failed write keeps the rows and publishes anyway - and
   // retryBlockedMutation's press-time refusal is what closes that residue.
-  await discardCanceledMutations(targetRef);
-  const now = Date.now();
-  const model = hydrateThread({ thread: response.thread }, targetRef, now);
+  // A replayed receipt shows the replacement as the Clear left it. What has
+  // reached the replacement since is not this response's to retire or hide.
+  const model = hydrateThread({ thread: response.thread }, targetRef, Date.now());
+  const instanceId = threadInstanceID(model);
+  const replayed = response.receipt.disposition === "replayed";
+  await discardCanceledMutations(targetRef, replayed ? instanceId : undefined);
+  if (replayed) {
+    const { threads, watchedThreads } = threadsStore.getState();
+    const shown = [threads.get(targetRef), watchedThreads.get(targetRef)].filter((held) => held !== undefined);
+    if (shown.length > 0 && shown.every((held) => threadInstanceID(held) === instanceId)) {
+      rereadAfterReplayedClear(targetRef);
+      return;
+    }
+  }
   // The session-content clear's cache hook: the cleared model is a bare
   // hydrate with no history, so it would never match the write gates;
   // deleting the record in the same step is what keeps a cleared session's
@@ -1992,11 +2014,12 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
     // This authoritative replacement retired the shell's pending read, so
     // publishThreadHydration will never clear its verification metadata.
     const cacheLifetimes = releaseCacheShell(state.cacheLifetimes, targetRef);
+    const authoritative = !replayed && response.thread.evener.mutationStateAuthoritative === true;
     const mutationAuthorityRefs = new Set(state.mutationAuthorityRefs);
-    if (response.thread.evener.mutationStateAuthoritative === true) mutationAuthorityRefs.add(targetRef);
+    if (authoritative) mutationAuthorityRefs.add(targetRef);
     else mutationAuthorityRefs.delete(targetRef);
     const mutationSnapshotRefs = new Set(state.mutationSnapshotRefs);
-    if (response.thread.evener.mutationStateAuthoritative === true) mutationSnapshotRefs.add(targetRef);
+    if (authoritative) mutationSnapshotRefs.add(targetRef);
     else mutationSnapshotRefs.delete(targetRef);
     return {
       cacheLifetimes,
@@ -2007,6 +2030,7 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
         : state.hydrations,
     };
   });
+  if (replayed) rereadAfterReplayedClear(targetRef);
 }
 
 function dispatchGenerationReady(): boolean {
@@ -4724,11 +4748,11 @@ function markThreadDeletedIfFenced(ref: string, err: unknown): void {
 // the hub proves it deleted, its canceled rows leave with it. Best-effort —
 // a storage failure keeps the rows visible for an explicit Retry, and the
 // next clear/delete retries the removal.
-function discardCanceledMutations(targetRef: string): Promise<void> {
+function discardCanceledMutations(targetRef: string, keepInstanceId?: string): Promise<void> {
   const runtime = getMutationRuntime();
   if (!runtime) return Promise.resolve();
   return runtime.storage
-    .discardCanceled(targetRef)
+    .discardCanceled(targetRef, keepInstanceId)
     .then(() => {
       if (!isCurrentMutationRuntime(runtime)) return;
       // Rows left the outbox: in-flight reads for the ref are stale, whether or
