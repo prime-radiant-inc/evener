@@ -111,6 +111,7 @@ func (c *delegateTreeController) BeginSteerPersistence(actor delegateActor, dele
 		author:     c.transcriptActorAuthorLocked(actor),
 	}
 	c.steeringClaims[claim.token] = claim
+	live.messagedGeneration = claim.lease.generation
 	c.evidenceVersion++
 	return claim, nil
 }

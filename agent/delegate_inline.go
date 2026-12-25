@@ -32,8 +32,8 @@ const (
 	// inlineStopCompleted means this call's generation stop was admitted and
 	// drained, so the handle's lane is this call's to dispose.
 	inlineStopCompleted inlineStopOutcome = iota
-	// inlineStopStale means the delegate advanced to a later generation, so
-	// this teardown has nothing left to stop.
+	// inlineStopStale means a message took the delegate to a later generation,
+	// which this teardown must leave alone, with the timers of the delegate.
 	inlineStopStale
 	// inlineStopCoveredByAncestor means an ancestor subtree stop already owns
 	// the target's cancellation; nothing here may wait on that stop or
