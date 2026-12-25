@@ -89,11 +89,13 @@ struct SessionCommandsTests {
         try handle.scope.composer.setText("/compact")
         let compacting = Task { try await handle.scope.submitComposer() }
         _ = try #require(await wire.next("thread/compact/start"))
-        for _ in 0..<7 {
-            await wire.clock.waitForSleeper()
-            wire.clock.advance(by: .seconds(5))
-            for _ in 0..<50 { await Task.yield() }
-        }
+        // The connection starts the call's limit after its frame has gone out,
+        // and time must not move before that.
+        await until { wire.clock.hasSleeper(until: .seconds(30)) }
+        wire.clock.advance(by: .seconds(20))
+        // The hub answered the heartbeat, so the connection outlasts the call.
+        await until { wire.clock.hasSleeper(until: .seconds(40)) }
+        wire.clock.advance(by: .seconds(10))
         #expect(try await compacting.value == nil)
         #expect(handle.scope.composer.draft.text.isEmpty)
         #expect(wire.session.isConnected)
