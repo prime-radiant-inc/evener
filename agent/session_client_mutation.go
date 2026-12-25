@@ -806,14 +806,21 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		return appwire.TurnStartResponse{}, err
 	}
 	var response appwire.TurnStartResponse
-	taken := questionTaken(s.clientMutations, s.QuestionReplied)
+	s.mu.Lock()
+	newest := s.conversation.reply
+	s.mu.Unlock()
+	taken := questionTaken(s.clientMutations, newest, s.QuestionReplied)
+	preconditions := clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration}
+	if answersQuestion(params) && params.ExpectedAskRevision == nil {
+		preconditions.AskCaptures = []clientMutationAskCapture{s.captureComposedAnswer(newest)}
+	}
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
-		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+		preconditions: preconditions,
 		requireIdle:   params.RequireIdle,
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		if len(params.Input) == 0 {
@@ -917,14 +924,15 @@ func pendingAnswersQuestion(snapshot *clientMutationSnapshot, id string) bool {
 // session: it adds a reply that waits there, and one accepted since that has
 // recorded its message already. The sample reads the store first: a reply that
 // waits no more after that is in the conversation.
-func questionTaken(store *clientMutationStore, replied func() bool) func(*clientMutationSnapshot) bool {
+func questionTaken(store *clientMutationStore, newest questionReply, replied func() bool) func(*clientMutationSnapshot) bool {
 	var before clientMutationSnapshot
 	if store != nil {
 		before = store.committed()
 	}
 	taken := func(snapshot *clientMutationSnapshot) bool {
 		for id, pending := range snapshot.PendingExecutions {
-			if pending.Method != clientMutationMethodStart || !pendingAnswersQuestion(snapshot, id) {
+			if pending.Method != clientMutationMethodStart || !pendingAnswersQuestion(snapshot, id) ||
+				!newest.answeredBy(snapshot.Journal[id].Preconditions.askResolution()) {
 				continue
 			}
 			_, known := before.PendingExecutions[id]

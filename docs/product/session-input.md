@@ -121,21 +121,20 @@ again. A question takes one reply: of two clients that answer it, the first
 answers, and the reply of the other goes back to its composer instead of running
 as a second message. A reply is a start whose text a question form composed (its
 first line is `[answers]`) or that names the revision of the open questions. It
-is refused while the start of another reply waits, and once another reply has
-run until the session asks again; the second kind also when the open questions
-are no longer the ones it names. A reply that the model never got to, because
-its turn failed or was stopped, does not count: the same answer can be given
-again. A turn that goes on by itself, after a crash or once a full disk has
-room, still holds its reply. Any other text is an ordinary message and runs
+is refused while the start of another reply to the same question waits, and once
+that reply has run until the session asks again; the second kind also when the
+open questions are no longer the ones it names. A reply that the model never got
+to, because its turn failed or was stopped, does not count: the same answer can
+be given again. A turn that goes on by itself, after a crash or once a full disk
+has room, still holds its reply. Any other text is an ordinary message and runs
 next. It is no answer, whether it was sent before the question or after it: a
 reply that meets it, waiting or running, is accepted and runs behind it,
 although the clients stop showing the question once the message runs. The words
 of a refused reply wait with the refused messages. The composer takes them
 without the `[answers]` line, so sent from there they are an ordinary message;
 [while its question is open on Android](session-questions.md) they are the whole
-reply again.
-The turn limit of a session and a Stop that is being carried out refuse every
-start.
+reply again. The turn limit of a session and a Stop that is being carried out
+refuse every start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
 queued message or a steer: a client may still show a turn whose daemon has just
