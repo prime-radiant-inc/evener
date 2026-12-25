@@ -2077,6 +2077,26 @@ test("steers a running turn takes stand above the queue, and no other row moves"
     expect(order(type, steers)).toEqual([...others.slice(0, 4), "z", "a", ...others.slice(4)]);
 });
 
+test("a turn of another harness leaves an accepted steer behind the message queued before it", () => {
+  const { queue, pendingMutations } = sharedQueue("first", "last");
+  const order = (harness: string) =>
+    project({
+      model: threadModel({
+        status: { type: "active" },
+        harness,
+        queue,
+        pendingMutations: [...pendingMutations, acceptedSteer("steer", 2)],
+      }),
+      submittedHere: new Map([
+        ["first", 10],
+        ["steer", 20],
+        ["last", 30],
+      ]),
+    }).map((row) => row.id);
+  expect(order("evener")).toEqual(["steer", "first", "last"]);
+  expect(order("claude")).toEqual(["first", "steer", "last"]);
+});
+
 test("a list an older daemon sorted by id leaves this client's messages in the order it wrote them", () => {
   const model = threadModel({
     pendingMutations: [acceptedSteer("a", 9), acceptedSteer("b", 8), acceptedSteer("c", 7)],

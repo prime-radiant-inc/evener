@@ -11,7 +11,7 @@
 
 import type { ComposerMention } from "../../composerInput";
 import { canonicalSkillNames } from "../../composerInput";
-import type { ThreadModel } from "../../model";
+import { hasForeignHarness, type ThreadModel } from "../../model";
 import { isQueueParked, isTurnActive, SHUT_DOWN_STATUSES } from "../../submitRouting";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { composerVerb } from "./composerMethods";
@@ -685,7 +685,8 @@ function isAcceptedSteer(row: PendingMessage): boolean {
 
 // The turn that runs takes the accepted steers before the next queued message
 // gets a turn, whichever of them the session accepted first. The steers keep
-// their order, and so do all other rows.
+// their order, and so do all other rows. Another harness takes no steer during
+// a turn, so there the order of acceptance stands.
 function steersAboveQueue<A extends MutationAttachmentRef>(rows: PendingMessage<A>[]): PendingMessage<A>[] {
   const head = rows.findIndex((row) => row.queueIndex !== undefined && !isAcceptedSteer(row));
   if (head < 0) return rows;
@@ -1371,7 +1372,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
   const ordered = orderRows([...own, ...carriedRows], takenPosition, sessionPlaces(model?.pendingMutations));
-  return (isTurnActive(statusType) ? steersAboveQueue(ordered) : ordered).map((row) => {
+  const turnTakesSteers = isTurnActive(statusType) && !(model && hasForeignHarness(model));
+  return (turnTakesSteers ? steersAboveQueue(ordered) : ordered).map((row) => {
     const displayId = row.queueEntryIds.map((id) => sourceIdByEntryId.get(id)).find((id) => id !== undefined);
     return displayId ? { ...row, displayId } : row;
   });

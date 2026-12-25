@@ -383,6 +383,8 @@ that waits there counts in every tab, whichever tab wrote it.
 - While a turn runs, the steers the session has accepted stand above its queue in
   the browser and on Android, in the session's order: that turn takes them, also
   when a queued message was accepted first. The other messages keep their places.
+  In a session of another harness, which takes steers only between turns, the
+  browser keeps the order of acceptance.
 - The daemon's history names a message that starts to run before its queue lets
   go of it. The browser and Android leave such an entry out of the waiting
   messages, and Android out of the Queue chip's count too, by the client mutation
