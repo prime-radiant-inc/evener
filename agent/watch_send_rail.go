@@ -349,7 +349,6 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 			state.ReceiverDelegateID,
 			state.DeliveryID,
 			state.UpdateSeq,
-			state.EndNotice,
 		)
 		if err != nil {
 			return false, err
@@ -1546,6 +1545,8 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	return result, errors.Join(errs...)
 }
 
+// pendingWatchSendDeliveries lists what jm still owes, the oldest send first
+// whichever watch or run made it.
 func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSendState) bool) []pendingWatchSendDelivery {
 	jm.mu.Lock()
 
@@ -1579,6 +1580,9 @@ func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSen
 			deliveries = append(deliveries, delivery)
 		}
 	}
+	slices.SortStableFunc(deliveries, func(a, b pendingWatchSendDelivery) int {
+		return a.state.CreatedAt.Compare(b.state.CreatedAt)
+	})
 	return deliveries
 }
 
