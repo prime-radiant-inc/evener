@@ -49,6 +49,10 @@ type delegateWorktreeReport struct {
 	HeadSHA string `json:"head_sha"`
 	Ahead   int    `json:"ahead_commits"`
 	Dirty   bool   `json:"dirty"`
+	// Unchanged means no commits past the base on HEAD or the branch, and nothing
+	// modified, staged or untracked. Ignored files do not count, and disposal
+	// deletes them with the folder.
+	Unchanged bool `json:"unchanged,omitempty"`
 	// DisposalHint carries the completion nudge. It MUST be exported: an
 	// unexported field is silently dropped by encoding/json. Empty (and
 	// omitted) unless the receiving session has the dispose op and owns the
@@ -226,10 +230,19 @@ func sendMessageFailed(target string, err error) sendMessageResult {
 	}
 }
 
-func (s *Session) descriptorWorktreeReport(desc delegatestore.Descriptor) *delegateWorktreeReport {
+// line is the report as a tool result prints it.
+func (r *delegateWorktreeReport) line() string {
+	return fmt.Sprintf("worktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t, unchanged=%t",
+		r.Path, r.Branch, r.HeadSHA, r.Ahead, r.Dirty, r.Unchanged)
+}
+
+// descriptorWorktreeReport describes a delegate's lane. A running delegate can
+// still write to it, so only a finished run's lane is reported unchanged.
+func (s *Session) descriptorWorktreeReport(desc delegatestore.Descriptor, running bool) *delegateWorktreeReport {
 	report := s.delegateWorktreeReport(desc.Isolation, desc.WorkingDir)
 	if report != nil {
-		report.DisposalHint = s.delegateDisposalHint(desc, filepath.Base(report.Path), report.Dirty)
+		report.Unchanged = report.Unchanged && !running
+		report.DisposalHint = s.delegateDisposalHint(desc, filepath.Base(report.Path), report.Dirty, report.Unchanged)
 	}
 	return report
 }
@@ -275,16 +288,20 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if err != nil {
 		return nil
 	}
-	ahead, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
+	ahead, branchCounted, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
 	if !ok {
 		return nil
 	}
 	return &delegateWorktreeReport{
-		Path: lanePath, Branch: sidecar.Branch, HeadSHA: headSHA, Ahead: ahead, Dirty: !clean,
+		Path: lanePath, Branch: sidecar.Branch, HeadSHA: headSHA, Ahead: ahead, Dirty: !clean, Unchanged: clean && branchCounted && ahead == 0,
 	}
 }
 
-func (s *Session) delegateDisposalHint(desc delegatestore.Descriptor, delegateID string, dirty bool) string {
+// saveIgnoredFilesClause is the parent's half of a delegate naming ignored
+// files to keep: disposal deletes them with the folder.
+const saveIgnoredFilesClause = " First copy out any ignored file the delegate asked you to keep."
+
+func (s *Session) delegateDisposalHint(desc delegatestore.Descriptor, delegateID string, dirty, unchanged bool) string {
 	if s == nil || !isDelegateID(delegateID) {
 		return ""
 	}
@@ -297,9 +314,12 @@ func (s *Session) delegateDisposalHint(desc delegatestore.Descriptor, delegateID
 		return ""
 	}
 	if dirty {
-		return fmt.Sprintf("Inspect or resume this delegate before disposal; manage_worktree op=dispose id=%s refuses dirty worktrees, and force_dirty discards uncommitted changes.", delegateID)
+		return fmt.Sprintf("Inspect or resume this delegate before disposal; manage_worktree op=dispose id=%s refuses dirty worktrees, and force_dirty discards uncommitted changes.", delegateID) + saveIgnoredFilesClause
 	}
-	return fmt.Sprintf("When you're done with this delegate's work (e.g., after merging it), dispose its worktree and branch: manage_worktree op=dispose id=%s.", delegateID)
+	if unchanged {
+		return fmt.Sprintf("This delegate's worktree is unchanged. Once it needs no follow-up, dispose it: manage_worktree op=dispose id=%s. Disposal permanently ends the delegate.", delegateID) + saveIgnoredFilesClause
+	}
+	return fmt.Sprintf("Once this delegate needs no follow-up, dispose its worktree: manage_worktree op=dispose id=%s. Add keep_branch=true to keep unmerged commits on its branch. Disposal permanently ends the delegate.", delegateID) + saveIgnoredFilesClause
 }
 
 func (s *Session) useDelegateWorktreeControlPolicy(env *execenv.LocalExecutionEnvironment, mainRoot string) error {

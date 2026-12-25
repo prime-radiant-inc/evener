@@ -212,10 +212,8 @@ A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
 client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
-other subscribers missed nothing and get none.
-
-A read of a session on [another machine](remote-sessions.md) can be answered
-behind updates that are newer than the answer. The page
+other subscribers missed nothing and get none. The answer of a read can also
+arrive behind updates that are newer than it. The page
 [keeps those updates](history-content.md#outline-history-reads), on screen and in
 its saved outline.
 
@@ -382,6 +380,9 @@ for the background queue.
   drain, promotion, queue cancellation, interrupt, Clear and human notes use
   this path. Only the [four ordinary send verbs](../../appwire-client/typescript/state/mutation/composerMethods.ts)
   can go directly on storage failure, subject to ordering and admission checks.
+  Send, Queue and Steer are also stored
+  [while the hub is away](message-recovery.md#the-order-of-a-clients-own-messages),
+  and the reconnect sends them.
   Send becomes a queued message while a turn runs or an earlier message of this
   browser [still waits in the outbox](message-recovery.md#the-order-of-a-clients-own-messages).
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
