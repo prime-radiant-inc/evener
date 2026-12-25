@@ -76,6 +76,7 @@ import {
   oldestConnectedPosition,
   pruneBackgroundHistoryBodies,
   readDisposition,
+  refreshHeldRows,
   refuseOlderCursor,
   resolvePendingEscalation,
   retireThreadSubscriptions,
@@ -86,6 +87,7 @@ import {
   wireRejectionPayload,
   wireThreadSubscriptions,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
 } from "@evener/appwire-client";
 import {
@@ -96,6 +98,7 @@ import {
   DIRECT_FALLBACK_METHODS,
   type MutationDiscoveryReason,
   MutationDispatcher,
+  neverLeftClient,
   notificationMutationIdentities,
   type PendingMessageFile,
   type PendingMessageImage,
@@ -146,6 +149,7 @@ import {
 import { acknowledgeHumanNote, resetHumanNoteDrafts } from "./humanNoteDrafts";
 import { KeyedWaiters } from "./keyedWaiters";
 import {
+  effectiveWireId,
   type MutationAttachment,
   type MutationCommit,
   type MutationIntent,
@@ -463,6 +467,7 @@ export interface ThreadsStoreState {
   // request. It is gated: a non-empty selection requires the target's
   // advertised capabilities.skillInput to be true, and a refusal throws
   // before anything durable is written (composerMutationIntent's own gate).
+  // onEnqueued hears the id of the outbox row that holds the message, if one does.
   send(
     ref: string,
     text: string,
@@ -471,6 +476,7 @@ export interface ThreadsStoreState {
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
     compositionOwnerId?: string,
+    onEnqueued?: (clientMutationId: string) => void,
   ): Promise<void>;
   // Re-issues the failed turn's continuation. `expectedTurnId` is the failure
   // the rendered action belonged to: activation rechecks the canonical latest
@@ -1821,6 +1827,8 @@ function replaceUndeliveredMutations(ref: string, clientMutationIds: Iterable<st
 // read's snapshot be discarded by an older one.
 const mutationStateGenerations = new Map<string, number>();
 function noteMutationStateChange(ref: string): void {
+  // The last journal ask did not cover a copy accepted since.
+  acceptedCopyReplayKeys.delete(ref);
   mutationStateGenerations.set(ref, (mutationStateGenerations.get(ref) ?? 0) + 1);
 }
 // The mutation-state generation a ref's last authoritative read covered.
@@ -1902,6 +1910,33 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
+
+// What became of a message that provably did not reach its session: the person
+// took it back, the hub refused it for good, or, with `requeuedAs`, the person
+// put it in line again under a new id. It is named by the id it goes out under.
+interface UnsentMessageChange {
+  clientMutationId: string;
+  requeuedAs?: string;
+}
+type UnsentMessageListener = (change: UnsentMessageChange) => void;
+const unsentMessageListeners = new Set<UnsentMessageListener>();
+
+export function subscribeUnsentMessages(listener: UnsentMessageListener): () => void {
+  unsentMessageListeners.add(listener);
+  return () => unsentMessageListeners.delete(listener);
+}
+
+function publishUnsentMessage(change: UnsentMessageChange): void {
+  for (const listener of unsentMessageListeners) listener(change);
+}
+
+function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
+  if (!neverLeftClient(record)) return;
+  publishUnsentMessage({
+    clientMutationId: record.clientMutationId,
+    ...(requeuedAs === undefined ? {} : { requeuedAs }),
+  });
+}
 
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
   return runtime?.active === true && mutationRuntime === runtime;
@@ -2525,6 +2560,9 @@ function getMutationRuntime(): MutationRuntime | null {
     onTransientRefusal: (record) => {
       if (!isCurrentMutationRuntime(runtime)) return;
       markTransientMutationRefusal(runtime, record);
+    },
+    onRefused: (record) => {
+      if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -3651,6 +3689,7 @@ export async function retryBlockedMutation(
     // registration trackOutboxWrite just took, so unreadable storage cannot
     // strand the guard on a row that no longer exists.
     noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
@@ -3734,7 +3773,10 @@ export async function editQueuedMutation(
   const { record, stopEpoch } = await capture;
   if (!record || !canEditQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return undefined;
   const recovery = await runtime.storage.editQueuedMessage(record, { stopEpoch });
-  if (recovery) noteHandledMutation(clientMutationId);
+  if (recovery) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return recovery;
@@ -3747,7 +3789,10 @@ export async function removeQueuedMutation(clientMutationId: string, targetRef: 
   const { record, stopEpoch } = await capture;
   if (!record || !canRemoveQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return false;
   const removed = await runtime.storage.removeQueuedMessage(record, { stopEpoch });
-  if (removed) noteHandledMutation(clientMutationId);
+  if (removed) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return removed;
@@ -4561,6 +4606,7 @@ async function readThreadHydration(
     (poisonedOutline ||
       refreshDiscardsBase ||
       (previewIncarnation !== undefined && previewIncarnation === response.snapshot?.incarnation));
+  if (pending.baseModel) pending.baseModel = withHeldBackRows(pending.baseModel, ref, pending);
   const base = pending.baseModel ?? (preserveFallback ? timedOutPreview : undefined);
   const model =
     (!discardHeldHistory || preserveFallback) && (!paintedPreview || response.deltaOnly) && base?.history !== undefined
@@ -4574,7 +4620,7 @@ async function readThreadHydration(
             threadsStore.getState().threads.get(ref),
           )
         : applyReadResponse(base, response, now, frontier)
-      : hydrateThread(response, ref, now, frontier);
+      : withHeldWaitingInput(hydrateThread(response, ref, now, frontier), base);
   // The response cut retires buffered input from the legacy hydrator because
   // its snapshot is authoritative for that route. The entry repository also
   // receives this input, but only comparable versions may supersede the read:
@@ -4847,7 +4893,9 @@ function captureComposerStopBarrier(ref: string): Promise<number> | undefined {
   return captured;
 }
 
-async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<void> {
+// Resolves to the id of the durable row it wrote; a send that went out directly
+// has none.
+async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined> {
   // The recovery fence is enforced at the shared admission every durable
   // action funnels through (enqueueMutationIntent's central check), so the
   // alternate send paths - the palette's slash fallthrough, the ask dock's
@@ -4869,8 +4917,9 @@ async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<
   // the composer already marked owns the marker, so this call does not end it.
   const release = markInputSubmission(intent.targetRef);
   try {
-    await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
+    const record = await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
     if (sendResumesModel(intent.targetRef)) void resumeFencedForSend(intent.targetRef);
+    return record?.clientMutationId;
   } finally {
     release();
   }
@@ -5905,6 +5954,26 @@ function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string,
   pending.routing = pendingHydrationRouting(ref, model);
 }
 
+// An answer of whole rows names only its window, so an update held back for it
+// is the only word on a held row outside that window. An outline answer names
+// every change since the held snapshot, or replaces the window.
+function withHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+  if (outlineProtocolEnabled(pending.client) && !outlineReadsDisabled(ref)) return model;
+  return refreshHeldRows(
+    model,
+    pending.notifications.map((update) => update.notification),
+  );
+}
+
+// The page's own model takes the rows of a read that ends without an answer. An
+// offscreen conversation keeps no bodies, as with a live update.
+function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+  const refreshed = withHeldBackRows(model, ref, pending);
+  return refreshed !== model && isEntryTranscriptBackgroundOnly(ref)
+    ? normalizeBackgroundHistoryBodies(ref, refreshed)
+    : refreshed;
+}
+
 function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration): void {
   if (pending.backgroundBytes <= 0) return;
   residencyIfCreated?.releasePending(ref, pending.backgroundBytes);
@@ -6182,10 +6251,11 @@ function beginThreadHydration(
   const attempt = (trackedHydrationAttempts.get(ref) ?? 0) + 1;
   trackedHydrationAttempts.set(ref, attempt);
   const previousPending = pendingThreadHydrations.get(ref);
+  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingThreadHydrations);
   const readSequence = (threadReadSequences.get(ref) ?? 0) + 1;
   threadReadSequences.set(ref, readSequence);
-  const { baseModel, requestGeneration } = issuedGenerationFor(model);
+  const { baseModel, requestGeneration } = issuedGenerationFor(held);
   if (baseModel && baseModel !== model) putThreadModel(ref, baseModel);
   const pending = {
     client,
@@ -6211,6 +6281,7 @@ function beginWatchedHydration(
   includeTurns: boolean,
 ): PendingThreadHydration {
   const previousPending = pendingWatchedHydrations.get(ref);
+  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingWatchedHydrations);
   // Only a history-requesting read orders the repair-status sequence: a
   // lean watch the hub can answer without touching the transcript index
@@ -6226,7 +6297,7 @@ function beginWatchedHydration(
   } else {
     readSequence = threadReadSequences.get(ref) ?? 0;
   }
-  const { baseModel, requestGeneration } = issuedGenerationFor(model);
+  const { baseModel, requestGeneration } = issuedGenerationFor(held);
   if (baseModel && baseModel !== model) putWatchedThreadModel(ref, baseModel);
   const pending = {
     client,
@@ -6405,12 +6476,17 @@ function publishThreadHydration(
 }
 
 // The identity set each ref last replayed with. A repository read that proves
-// the same set again has nothing new to ask the journal, and these reads are
+// the same set again has nothing new to ask the journal until the ref's outbox
+// state changes (noteMutationStateChange), and these reads are
 // frequent (every end/final/repair read), each costing a full optimistic-store
 // scan when it runs.
 const acceptedCopyReplayKeys = new Map<string, string>();
 
+// A page without any row says nothing about delivery: the session may not have
+// loaded its history yet. A page of rows does, also when it names no input,
+// because one long turn's tool rows can fill it.
 function shouldReplayAcceptedCopies(ref: string, response: ThreadReadResponse, model: ThreadModel): boolean {
+  if (!model.turns.some((turn) => turn.items.length > 0)) return false;
   const ids = [...authoritativeMutationIds(response, model)].sort();
   const key = ids.join("\u0000");
   if (acceptedCopyReplayKeys.get(ref) === key) return false;
@@ -6440,20 +6516,17 @@ function reconcileAcceptedReadRecovery(ref: string, response: ThreadReadResponse
   // no storage runtime: the registry is in-memory.
   if (authoritative) pruneConsumedQueueRows(ref, model);
   if (runtime && authoritative && shouldReplayAcceptedCopies(ref, response, model)) {
-    const recorded = transcriptMutationIds(model);
     // An older daemon can omit consumed ids for a promotion. These reads are
     // accepted history, so they are the same boundary as a tracked hydration:
     // ask the journal whether an absent retained source was delivered. An
     // overlapping tracked publication re-asks for the same ref; the
     // dispatcher coalesces that.
-    if (recorded.size > 0) {
-      void runtime.dispatcher.reconcileAcceptedCopies(ref, authoritativeMutationIds(response, model)).catch(() => {
-        // A replay that failed (transient backpressure on the journal ask)
-        // resolved nothing: a later read with the SAME identities must ask
-        // again, not skip on the memo this pass already claimed.
-        acceptedCopyReplayKeys.delete(ref);
-      });
-    }
+    void runtime.dispatcher.reconcileAcceptedCopies(ref, authoritativeMutationIds(response, model)).catch(() => {
+      // A replay that failed (transient backpressure on the journal ask)
+      // resolved nothing: a later read with the SAME identities must ask
+      // again, not skip on the memo this pass already claimed.
+      acceptedCopyReplayKeys.delete(ref);
+    });
   }
   if (runtime && authoritative) {
     // A copy accepted before another client replaced this session cannot be
@@ -6538,6 +6611,7 @@ async function publishAndReconcileThreadHydration(
     });
   }
   pruneConsumedQueueRows(ref, published);
+  retireUnlistedQueueRows(ref, pending, hydration.response, published);
   const snapshotCurrent =
     mutationStateGeneration === undefined || (mutationStateGenerations.get(ref) ?? 0) === mutationStateGeneration;
   threadsStore.setState((state) => {
@@ -6665,6 +6739,7 @@ async function publishAndReconcileThreadHydration(
           published.status.type === "restartRequired" ||
           published.status.type === "notLoaded"
         ) {
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
             if (record.state === "submitting")
@@ -6796,8 +6871,10 @@ async function publishAndReconcileThreadHydration(
       // An older daemon can omit consumed ids. A complete snapshot that
       // already records a user item is the point to ask the journal whether
       // an absent retained source was delivered, so storage and routing
-      // retire alongside the projection.
-      if (recorded.size > 0) {
+      // retire alongside the projection. A page of rows that names no input
+      // asks once per set of identities. The ask that reconcileAcceptedReadRecovery
+      // makes finds no client while this reconciliation runs, and frees its claim.
+      if (recorded.size > 0 || shouldReplayAcceptedCopies(ref, hydration.response, published)) {
         void runtime.dispatcher
           .reconcileAcceptedCopies(ref, authoritativeMutationIds(hydration.response, published))
           .catch(() => acceptedCopyReplayKeys.delete(ref));
@@ -7051,7 +7128,6 @@ function handleNotification(n: AnyNotification): void {
       }
     }
   }
-  const { threads, frameTimes, watchedThreads } = threadsStore.getState();
   if (route) {
     const refs = "ref" in route ? [route.ref] : [...(currentRefsByThreadId.get(route.threadId) ?? [])];
     for (const ref of refs) {
@@ -7092,6 +7168,9 @@ function handleNotification(n: AnyNotification): void {
     collectPendingRefs(pendingWatchedHydrations, n, refs, acceptedPendingRefs);
     if (refs.size > 0) pendingWatchedRefs = refs;
   }
+  // Read after the frame was offered to the pending reads: one that cannot hold
+  // it publishes what it held.
+  const { threads, frameTimes, watchedThreads } = threadsStore.getState();
   const {
     updated: threadUpdates,
     changedRefs: changedThreads,
@@ -7518,6 +7597,11 @@ function scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pend
   // must be able to see that no attempt is in flight for this ref. A newer
   // attempt already owns the entry, so leave that one — and its retry — alone.
   if (pendingHydrations.get(ref) !== pending) return;
+  // The retry may answer with whole rows, which name no older change.
+  const { threads, watchedThreads } = threadsStore.getState();
+  const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
+  const kept = shown && shownWithHeldBackRows(shown, ref, pending);
+  if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
   retirePendingHydration(ref, pending, pendingHydrations);
   // A durably deleted target is terminal (see the `deletedRefs` field doc):
   // retire the lifecycle — cancelling its retry and settling any owner — and
@@ -8134,7 +8218,12 @@ const pendingConsumedSettlements = new Map<string, Set<string>>();
 // this client never held a local copy of them. One entry per ref owns both the
 // rows and the array the projection reads, so the array stays the same identity
 // until the rows change and invalidation is a single delete.
-type ConsumedQueueRows = { rows: Map<string, ConsumedQueueEntry>; list: ConsumedQueueEntry[] | undefined };
+// `leftAfterRead` is the newest read asked for when a row was last added.
+type ConsumedQueueRows = {
+  rows: Map<string, ConsumedQueueEntry>;
+  list: ConsumedQueueEntry[] | undefined;
+  leftAfterRead: number;
+};
 const consumedQueueRows = new Map<string, ConsumedQueueRows>();
 
 function invalidateConsumedQueueRows(ref: string): void {
@@ -8177,8 +8266,11 @@ function consumeQueueRows(
     // retire is the permanent-Delivering bug this whole path exists to end.
     const vanished = disappeared.has(entryId) && !!clientMutationId;
     if (!carried && !vanished) continue;
-    if (!entry?.rows.has(entryId)) added = true;
-    entry ??= { rows: new Map(), list: undefined };
+    entry ??= { rows: new Map(), list: undefined, leftAfterRead: 0 };
+    if (!entry.rows.has(entryId)) {
+      added = true;
+      entry.leftAfterRead = threadReadSequences.get(ref) ?? 0;
+    }
     entry.list = undefined;
     entry.rows.set(entryId, {
       entryId,
@@ -8197,7 +8289,8 @@ function consumeQueueRows(
 
 // The consumed rows still awaiting an authoritative replacement. A published,
 // current, mutation-authoritative snapshot that records the entry's own
-// identity settles them: the projection hides them from then on.
+// identity settles them: the projection hides them from then on. So does a
+// read that no longer lists the entry as waiting (retireUnlistedQueueRows).
 const NO_CONSUMED_QUEUE_ENTRIES: ConsumedQueueEntry[] = [];
 
 export function consumedQueueEntriesFor(ref: string): ConsumedQueueEntry[] {
@@ -8242,6 +8335,45 @@ function pruneConsumedQueueRows(ref: string, model: ThreadModel | undefined): vo
     changed = true;
   }
   if (!changed) return;
+  if (entry.rows.size === 0) consumedQueueRows.delete(ref);
+  else invalidateConsumedQueueRows(ref);
+}
+
+// Retire carried rows that a read shows wait no longer. The daemon lists an
+// input as queued or pending until the transcript records it, so a live
+// session's read that lists it as neither proves that it is recorded or
+// canceled, also when the message lies before the page. A read asked for
+// before the entry left the queue may be older than that change, and an empty
+// page may come from a session that has not loaded its history: neither proves
+// anything. A delta repeats the queue and the pending set but not the held rows.
+function retireUnlistedQueueRows(
+  ref: string,
+  read: PendingThreadHydration,
+  response: ThreadReadResponse,
+  published: ThreadModel,
+): void {
+  const entry = consumedQueueRows.get(ref);
+  if (!entry || read.readSequence <= entry.leftAfterRead) return;
+  const { evener, status, turns } = response.thread;
+  if (
+    evener.mutationStateAuthoritative !== true ||
+    evener.resumeRequired === true ||
+    status.type === "restartRequired" ||
+    status.type === "notLoaded"
+  )
+    return;
+  const page = response.deltaOnly === true ? published.history?.turns : turns;
+  if (!page?.some((turn) => (turn.items?.length ?? 0) > 0)) return;
+  const waiting = new Set([...(evener.queue?.ids ?? []), ...(evener.queue?.clientMutationIds ?? [])]);
+  for (const mutation of evener.pendingMutations ?? []) {
+    waiting.add(mutation.clientMutationId);
+    for (const id of mutation.queueEntryIds ?? []) waiting.add(id);
+  }
+  const before = entry.rows.size;
+  for (const [entryId, row] of entry.rows) {
+    if (!waiting.has(entryId) && !waiting.has(row.clientMutationId)) entry.rows.delete(entryId);
+  }
+  if (entry.rows.size === before) return;
   if (entry.rows.size === 0) consumedQueueRows.delete(ref);
   else invalidateConsumedQueueRows(ref);
 }
@@ -9105,9 +9237,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     }
   },
 
-  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
+  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId, onEnqueued) {
     const stopBarrier = captureComposerStopBarrier(ref);
-    await sendMutationIntent(
+    const clientMutationId = await sendMutationIntent(
       await composerMutationIntent(
         ref,
         "send",
@@ -9116,6 +9248,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ),
       stopBarrier,
     );
+    if (clientMutationId !== undefined) onEnqueued?.(clientMutationId);
   },
 
   async continueTurn(ref, expectedTurnId) {

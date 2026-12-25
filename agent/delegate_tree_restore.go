@@ -62,6 +62,9 @@ type delegateShellRepairPlan struct {
 	terminalWatchJobIDs []string
 	unnotifiedTerminal  []shellNotificationIdentity
 	suppressOwnerNotify bool
+	// ownerRests leaves everything but the end of a running command to the
+	// opening of the delegate, which tells it.
+	ownerRests bool
 }
 
 type delegateReconcileRequirements struct {
@@ -311,7 +314,10 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	for id := range c.durable {
 		allIDs = append(allIDs, id)
 	}
-	slices.Sort(allIDs)
+	// A parent's journal copies its delegates' commands, so theirs come first.
+	slices.SortFunc(allIDs, func(a, b string) int {
+		return compareDelegateLeafFirst(c.delegateDepthLocked(a), a, c.delegateDepthLocked(b), b)
+	})
 	for _, id := range allIDs {
 		covered := c.stopCoversLocked(id)
 		// A running delegate settles its own commands, and what its journal does
@@ -322,6 +328,13 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
 		if !known {
 			continue
+		}
+		// A delegate that lost its run rests until somebody needs it, and news
+		// would wake it. Its commands get their end; opening it tells it of them.
+		latest := c.durable[id].LatestOutcome
+		ownerRests := !covered && latest != nil && latest.Reason == delegateRuntimeLost
+		if ownerRests {
+			shell = shellRuntimeLossEvidence{runningJobIDs: shell.runningJobIDs}
 		}
 		// A plan must have work to do. A pending notification alone outside a
 		// stop is not work: the notification stays pending by design and only a
@@ -340,6 +353,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 			terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),
 			unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
 			suppressOwnerNotify: covered,
+			ownerRests:          ownerRests,
 		})
 	}
 	if c.stop == nil {
@@ -624,19 +638,9 @@ func (c *delegateTreeController) acknowledgeRetryableStopDeliveriesLocked(stop *
 			if errors.Is(err, errDelegateStaleLease) {
 				continue
 			}
-			if errors.Is(err, errDelegateNotControllable) ||
-				errors.Is(err, delegatestore.ErrStoreUnusable) ||
-				errors.Is(err, delegatestore.ErrStoreClosed) {
-				// Permanent store failures join errDelegateNotControllable:
-				// production never swaps c.store, so the retry would poll
-				// forever.
-				//
-				// The lost-result warnings already accumulated above still ride
-				// this result. They are NOT delivery replay plans -- the pass is
-				// abandoning this receipt's acknowledgment, not replaying any --
-				// but they are news about receipts that are already gone from the
-				// store, so no later pass can rediscover them. Throwing them away
-				// here would discard a finding this same pass had proved.
+			if errors.Is(err, errDelegateNotControllable) || !delegateJournalCanRecover(err) {
+				// A closed store joins errDelegateNotControllable: production
+				// never swaps c.store, so the retry would poll forever.
 				//
 				// The lost-result warnings already accumulated above still ride
 				// this result. They are NOT delivery replay plans -- the pass is
@@ -1148,6 +1152,9 @@ func (c *delegateTreeController) executeDelegateAttentionCleanup(plan delegateAt
 	return err
 }
 
+// delegateRuntimeLost is the outcome reason of a run whose daemon died.
+const delegateRuntimeLost = "runtime_lost"
+
 func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (delegateMutationPlans, error) {
 	plans := delegateMutationPlans{}
 	remaining := c.reconcileOrder[:0]
@@ -1170,7 +1177,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 				Kind:    delegatestore.PacketTerminalError,
 				Message: json.RawMessage(`"delegate runtime was lost before the generation settled"`),
 			}
-			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, "runtime_lost", endedAt, packet)
+			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, delegateRuntimeLost, endedAt, packet)
 			events = []delegatestore.Event{terminal, finish}
 			if inlineOnly {
 				events = append(events, delegatestore.Event{
