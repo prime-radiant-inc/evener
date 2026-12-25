@@ -5,28 +5,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 // The tests that need the real sandbox skip or fail without bubblewrap, so the
 // action either leaves one that isolates or fails its job. The package lists
 // the runner image carries can name a version the mirror has since dropped.
 func TestEnforcingSandboxFetchesPackageListsOnlyWhenTheImagesAreStale(t *testing.T) {
-	data, err := os.ReadFile(".github/actions/enforcing-sandbox/action.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var action struct {
-		Runs struct {
-			Steps []struct {
-				Run string `yaml:"run"`
-			} `yaml:"steps"`
-		} `yaml:"runs"`
-	}
-	if err := yaml.Unmarshal(data, &action); err != nil {
-		t.Fatal(err)
-	}
+	script := readActionSteps(t, ".github/actions/enforcing-sandbox/action.yml")[0].Run
 	// apt-get installs when the lists are current: from the start, or once an
 	// update that works has run. Everything else the action calls is a stub.
 	const fake = `#!/bin/sh
@@ -67,7 +52,7 @@ esac
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.Command("bash", "-eo", "pipefail", "-c", action.Runs.Steps[0].Run)
+			cmd := exec.Command("bash", "-eo", "pipefail", "-c", script)
 			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE="+dir, "UPDATE="+tc.update, "BWRAP="+tc.bwrap)
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != tc.wantOK {

@@ -198,10 +198,10 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-1.56.1
 
-      # The runner image has the libraries Chromium links, and Playwright names a
-      # missing one instead of starting. The journeys' text is in the fonts the
-      # app serves and in Liberation, which the image has: --with-deps would add
-      # only fonts for scripts no journey shows.
+      # Without --with-deps: the runner image has the libraries Chromium links,
+      # and Playwright names a missing one instead of starting. It also leaves
+      # out fonts for a few signs, such as the command key and the star, which
+      # then show as boxes. No journey looks at how a sign is drawn.
       - name: Install Playwright Chromium
         run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
 
