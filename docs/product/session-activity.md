@@ -1806,6 +1806,11 @@ keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
 
+The Board hides Projects when the current connection’s catalog loads empty, even
+if the manifest counts a project. An empty catalog from an earlier connection
+does not hide the section: the Board reads the catalog again, once, on the new
+connection. Loaded rows stay in view until that read lands.
+
 While the React Native Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the
 section’s ordinary total plus the mixed rows already assigned to that section.
