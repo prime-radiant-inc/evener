@@ -208,6 +208,11 @@ non-self transition; `done` and `cancelled` are settled but not terminal
 because reopening clears `completed_at`. Only one task may be `in_progress`.
 Writers from every session sharing the store serialize across processes, so an
 ACP harness and its parent cannot interleave a read-modify-write.
+Each saved change is synced to disk before it replaces the previous list, so a
+power cut leaves a complete list. A zero-length task file holds no list: the
+session continues with an empty one and accepts new tasks, and saved-session
+snapshots report no task counts for it. A file with unreadable contents is kept
+as it is, and the task tool reports the list unavailable until the file loads.
 
 ### Goal
 

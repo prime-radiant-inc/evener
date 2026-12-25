@@ -2526,11 +2526,12 @@ func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry, meta 
 // persistedTaskAggregate returns a task count only when the session has a
 // persisted task file. TaskStore.Load treats a missing file as an empty store,
 // which is correct for evener/tasks/list but would turn an unsupported or old
-// session into a false authoritative zero in a thread snapshot. Check presence
-// first, then reuse TaskStore.Load and View for the actual data semantics.
+// session into a false authoritative zero in a thread snapshot. The same holds
+// for a zero-length file, whose list was lost. Check presence first, then reuse
+// TaskStore.Load and View for the actual data semantics.
 func persistedTaskAggregate(stateDir, sessionID string) *appwire.TaskAggregate {
 	path := filepath.Join(stateDir, "tasks", sessionID+".json")
-	if _, err := os.Stat(path); err != nil {
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
 		return nil
 	}
 	tasks := taskpkg.NewTaskStore(stateDir, sessionID)
