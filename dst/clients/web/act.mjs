@@ -4,7 +4,7 @@ import * as events from "../lib/events.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
 import { button, editorText, enabled, find, findAll, labelOf, Page, propsAbove } from "./page.mjs";
-import { composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
+import { composerIn, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
 import * as sessions from "./sessions.mjs";
 import { addressed, hideOverview, hideSessions, pagesShown, survey, visit } from "./screen.mjs";
 
@@ -28,8 +28,8 @@ const ACTIONS = {
   "remove-pending": (page, { key }) => pendingAction(page, key, /^(Remove from queue|Dismiss)$/),
   "retry-pending": (page, { key }) => pendingAction(page, key, "Retry"),
   "steer-pending": (page, { key }) => pendingAction(page, key, "Steer now"),
-  clear: (page) => send(page, { text: "/clear" }),
-  compact: (page) => send(page, { text: "/compact" }),
+  clear: (page) => command(page, "/clear"),
+  compact: (page) => command(page, "/compact"),
   ...manage.ACTIONS,
   ...sessions.ACTIONS,
   "load-older": loadOlder,
@@ -42,6 +42,16 @@ const ACTIONS = {
   survey: async (page, { of }) => ended(await survey(page, of)),
 };
 const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "notes", "compact", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
+
+// A person puts aside what stands in the composer while they type a command there.
+async function command(page, text) {
+  const form = composerIn(openPane(page));
+  const editor = form === null ? null : find(form, "[role=textbox]");
+  const held = editor === null ? "" : editorText(editor);
+  const result = await send(page, { text });
+  if (held !== "") await draft(page, { text: held });
+  return result;
+}
 
 // ---- moving around ----
 

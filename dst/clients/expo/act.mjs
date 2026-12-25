@@ -92,7 +92,7 @@ async function clear(phone) {
   const screen = session(phone);
   const text = screen === null ? "" : (pane(screen, phone.realm).draft?.text ?? "");
   const result = await send(phone, { text: "/clear" });
-  if (!result.taken && session(phone) !== null) await draft(phone, { text });
+  if ((!result.taken || text !== "") && session(phone) !== null) await draft(phone, { text });
   return result;
 }
 
