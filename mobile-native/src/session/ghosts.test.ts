@@ -414,16 +414,15 @@ describe("messages that didn't make it (spec 14)", () => {
 			note: "This message carried an image, so it can't be restored to the draft here.",
 		});
 		expect(ghosts(session("idle"), [], null, [row()], true)[0]?.note).toBeUndefined();
-		const orphanWithImage = row({ status: "orphaned", actions: ["discard"], carriesAttachments: true });
-		expect(ghosts(session("idle"), [], null, [orphanWithImage], true)[0]?.note).toBeUndefined();
 	});
 
-	it("asks you to check a message the phone couldn't place", () => {
-		expect(ghosts(session("idle"), [], null, [row({ status: "orphaned" })], true)[0]).toMatchObject({
-			state: "unconfirmed",
-			buttons: ["check", "discard"],
-			menu: ["edit"],
-		});
+	it("gives a message back whose session is gone, with nothing left to check", () => {
+		for (const connected of [true, false])
+			expect(ghosts(null, [], null, [row({ status: "orphaned", reason: undefined })], connected)[0]).toMatchObject({
+				state: "refused",
+				buttons: ["edit", "discard"],
+				menu: [],
+			});
 	});
 
 	it("orders steers, the queue, sends, then everything that needs a look", () => {
@@ -571,7 +570,6 @@ describe("the phone's own outbox (phase 6)", () => {
 		expect(ghosts(session("idle"), [lost], null, [], true)[0]?.buttons).toEqual(["check", "discard"]);
 		expect(ghosts(session("idle"), [lost], null, [], false)[0]?.buttons).toEqual(["discard"]);
 		expect(ghosts(session("idle"), [], unsent("maybe sent"), [], false)[0]?.buttons).toEqual(["discard"]);
-		expect(ghosts(session("idle"), [], null, [row({ status: "orphaned" })], false)[0]?.buttons).toEqual(["discard"]);
 	});
 
 	it("never lets a message a Stop held stand in for an unconfirmed draft's send", () => {

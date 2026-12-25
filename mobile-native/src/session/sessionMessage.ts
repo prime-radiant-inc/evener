@@ -144,13 +144,16 @@ export interface SessionTarget {
  * phone's durable outbox is this client's own
  * (createConversationMutationPendingPort), and the runtime remembers what it
  * submitted, so a send the daemon lists as pending after its record settled
- * still counts as this phone's. */
+ * still counts as this phone's.
+ *
+ * resumeOwed: the session runs nothing before a resume, also when the message
+ * queues behind a waiting one, which cannot go out before it either. */
 export async function readSendAction(
 	runtime: Pick<NativeMutationRuntime, "read" | "submittedHere">,
 	client: ConversationClientLike,
 	hubId: string,
 	ref: string,
-): Promise<{ action: SendAction; target: SessionTarget }> {
+): Promise<{ action: SendAction; resumeOwed: boolean; target: SessionTarget }> {
 	const response = await client.request("thread/read", {
 		ref,
 		includeTurns: true,
@@ -169,9 +172,11 @@ export async function readSendAction(
 		runtime.submittedHere(targetKey),
 		() => true,
 	);
+	// The read just answered, so the connection is up.
+	const action = sendAction(session, pending, true);
 	return {
-		// The read just answered, so the connection is up.
-		action: sendAction(session, pending, true),
+		action,
+		resumeOwed: action === "resume" || session.resumeRequired === true,
 		target: { hubId, ref, threadId: session.threadId, instanceId: session.instanceId ?? session.threadId },
 	};
 }

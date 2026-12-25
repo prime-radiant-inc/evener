@@ -579,6 +579,8 @@ repeated probe; invalidated unchanged sources revalidate their file evidence wit
 A descendant admitted after an established source above it was opened is new:
 its journal holds nothing older, so a summary folds it from its start within the
 same budget, and an open client counts a subagent started while it watches.
+Any source above it can establish this, so opening a new descendant's own list
+does not hide the counts of the branch below it.
 Every other cold source, such as a descendant that predates that source, is
 never created or scanned merely for a badge. Source replacement or shrinkage
 retires establishment rather than rebuilding replacement history.
@@ -779,11 +781,15 @@ lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
 
 A delegate is recorded before its own transcript exists, so a process lost in
-between leaves a delegate without one. A saved thread read still lists that
-delegate, with only the attention the delegate journal queues, and the
-conversation stays readable. A delegate transcript that exists but cannot be
-read fails the read: its attention is unknown, not absent. The next daemon start
-closes the delegate without a transcript as not resumable and keeps the session.
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. A saved thread read still lists that delegate, with
+only the attention the delegate journal queues, and the conversation stays
+readable. A transcript that has its header but cannot be read, or one that is
+gone although the delegate reported or its session was saved, fails the read:
+its attention is unknown, not absent. A delegate whose first input was refused
+ran nothing and counts as never having had a transcript. The next daemon start
+closes a delegate that has no transcript or header as not resumable and keeps
+the session.
 
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
@@ -852,8 +858,12 @@ a refresh of observed unknown counts. Later pages share that deadline. A page th
 completes its list always counts as progress: the saved session that answers after
 a daemon died has no counts until a list read builds them, and its list can be as
 complete as the one already shown. A summary requested before such a page and
-answered after it is read once more when it still names the count unknown, so an
-open client ends with the counts a new client reads. A summary with
+answered after it is read once more when it still names the count unknown or
+answers from another source epoch, so an open client ends with the counts a new
+client reads. A page from another source epoch than the summary's refreshes the
+summary even when its counts are known. A page also disproves a refusal that the
+session has no source to answer, so a summary refused that way is asked for once
+more; one whose request itself is refused is not. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
@@ -1025,7 +1035,12 @@ read can acquire membership while obtaining its rich response. Membership
 acquisition and final release are ordered. A reader that waits on another's
 first read shares its failure, unless the source refused only the outline view or
 held snapshot that read asked for: that says nothing about the session, so the
-waiting reader subscribes for itself or joins the owner's next read. On a
+waiting reader subscribes for itself or joins the owner's next read. A failure
+that arrives after a newer read subscribed is ignored. A refused subscription
+says nothing about the summary or lists it kept from being read: when any owner's
+read later subscribes, the activity store asks once more for each one it
+observes, and for a closed list when it next opens. A list or summary that the
+hub itself refused is not asked for again by a subscription. On a
 same-thread resync, session and subtree activity owners share one pending
 metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
@@ -1128,7 +1143,10 @@ reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
 An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status.
+for status. While the row stays open, a failed read repeats with growing pauses
+until it lands; a refusal that no retry can clear (the job or its session is
+gone, or the request is invalid) ends the repeats. A job's hover card reads its
+tail the same way.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
@@ -1816,8 +1834,11 @@ next page, even if every row so far belongs to the other list. Switching lists
 keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
-A Projects section that was empty before a reconnect shows and is read again
-while the hub counts a project; only the new connection's own catalog hides it.
+
+The Board hides Projects when the current connection’s catalog loads empty, even
+if the manifest counts a project. An empty catalog from an earlier connection
+does not hide the section: the Board reads the catalog again, once, on the new
+connection. Loaded rows stay in view until that read lands.
 
 While the React Native Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the

@@ -132,11 +132,15 @@ struct ClearOutboxTests {
         return (clear, message)
     }
 
-    @Test func aClearWithNoAnswerFromAStoppedSessionWaitsForThePerson() async throws {
+    /// Also where the hub sends no serving facts.
+    @Test(arguments: [ThreadWireValues.ServedFrom.savedIndex, ""])
+    func aClearWithNoAnswerFromAStoppedSessionWaitsForThePerson(servedFrom: String) async throws {
         let runtime = makeRuntime()
         let (clear, message) = try await loseTheAnswer(runtime)
         connection.on(.evenerThreadHistoryRead) { _ in
-            historyRead(status: ThreadStatusValue.notLoaded, authoritative: false)
+            var read = historyRead(status: ThreadStatusValue.notLoaded, authoritative: false)
+            read.servedFrom = servedFrom
+            return read
         }
         let asked = connection.calls(to: .threadClear).count
         await runtime.connected(generation: 1)

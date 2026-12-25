@@ -4,6 +4,9 @@ package sim
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -65,6 +68,7 @@ func (r *Runner) Settle() {
 	r.heal()
 	for _, p := range w.K.Procs() {
 		p.CrashNever()
+		p.FailAt(nil)
 	}
 	for w.Hub.Ending {
 		w.Run(100*time.Millisecond, nil)
@@ -87,39 +91,147 @@ func (r *Runner) Settle() {
 			f.Settle(r)
 		}
 	})
+	r.reopenPhones()
 	r.retryFirst()
 	r.settled()
 	for _, c := range w.Clients {
 		if c.Running() {
+			r.startAgain(c)
 			r.pressAgain(c, true, "")
 			r.pressAgain(c, false, "")
+			for range 3 {
+				if !r.retryPending(c, "uncertain") {
+					break
+				}
+				r.W.Run(3*time.Second, nil)
+			}
 		}
 	}
 	r.settled()
+	r.lookAtForms()
 	if r.Plan.Wake {
 		r.wake()
 	}
-	if len(r.spoils) > 0 {
+	if len(r.spoils) > 0 || r.without != "" {
 		// Healthy work goes on beside what is damaged. What cannot be done
-		// without the damaged file is given up after some minutes.
-		r.checkWork(false)
-		w.Run(7*time.Minute, nil)
+		// without the damaged file or the account is given up after some
+		// minutes, for one helper after the other.
+		if r.checkWork(false) {
+			w.Run(time.Duration(min(max(r.stranded(), 1), 4))*6*time.Minute+time.Minute, nil)
+		}
 	}
+	r.ring()
 	if r.Plan.Seed%4 == 0 {
 		r.listen(2 * time.Minute)
 	}
-	r.awaitTimers()
 	r.undone()
 }
 
-// retryFirst presses Retry in clients whose first connection failed; that they
-// do not retry by themselves is case C01.
+// placeUnsaved is what the Android app says when it could not save which screen
+// is open.
+const placeUnsaved = "This screen could not be saved for reopening after restart."
+
+// reopenPhones closes and opens the Android apps that keep a message to
+// themselves after their storage works again, which is case C05, or that go on
+// complaining. Those that recovered by themselves stay as they are.
+func (r *Runner) reopenPhones() {
+	again := false
+	for _, c := range r.W.Clients {
+		if c.Host.Kind != "expo" || !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.what == "storage" && t.client == c }) {
+			continue
+		}
+		v := c.Look()
+		for range 7 { // the app tries to save again at least every 30 s
+			if v == nil || len(v.Alerts) == 0 {
+				break
+			}
+			r.W.Run(5*time.Second, nil)
+			v = c.Look()
+		}
+		if v == nil {
+			continue
+		}
+		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "sending" || x.State == "waiting" })
+		if stuck {
+			r.W.known("C05", c.ID+" keeps a message to itself since its storage failed")
+		}
+		if len(v.Alerts) > 0 {
+			says := strings.Join(v.Alerts, "; ")
+			if v.Alerts[0] == placeUnsaved && len(v.Alerts) == 1 {
+				r.W.known("an Android phone that could not save which screen is open does not try again until somebody opens another", c.ID+": "+says)
+			} else {
+				r.W.fault("stuck", c.ID+" goes on warning about its storage after that works again: "+says)
+			}
+		} else if !stuck {
+			continue
+		}
+		c.Stop(false)
+		_ = c.Start()
+		again = true
+	}
+	if again {
+		r.W.Run(5*time.Second, nil)
+	}
+}
+
+// startAgain goes back to the form of a conversation that never began: whoever
+// left it while the client could not say whether the hub had heard finds the
+// text there and presses Start again. A phone keeps it for the next launch.
+func (r *Runner) startAgain(c *Client) {
+	for _, s := range slices.Backward(r.Sent) {
+		if s.Client != c.ID || !s.starting {
+			continue
+		}
+		if chat := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && (s.boot == c.Boot || c.Host.Kind == "expo") && c.Host.Kind != "ios" && chat != nil && chat.First == s.Marker && chat.ID == "" {
+			if v := c.Look(); v != nil && v.Starting != nil {
+				return // pressAgain does it
+			}
+			if taken, _ := r.act(c, map[string]any{"do": "start"}); taken {
+				s.again = true
+				r.W.Run(5*time.Second, nil)
+			}
+		}
+		return
+	}
+}
+
+// retryFirst presses Retry in clients that say they gave up their first
+// connection; that they do not go on by themselves is case C01. A client that
+// says it is connecting leaves its user waiting.
 func (r *Runner) retryFirst() {
 	for _, c := range r.W.Clients {
-		if v := c.Look(); v != nil && !v.Connected && !c.joined {
+		if v := c.Look(); v != nil && !v.Connected && !c.joined && v.Phase == "closed" {
 			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
-			r.act(c, map[string]any{"do": "press", "label": "Retry"})
-			r.W.Run(2*time.Second, nil)
+			for range 12 { // the button shows up after a while
+				taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry"})
+				r.W.Run(2*time.Second, nil)
+				if taken {
+					break
+				}
+			}
+		} else if v != nil && !v.Connected && v.Path == "Hubs" { // it could not read which hubs it knows, and asks to be opened again
+			c.Stop(false)
+			_ = c.Start()
+			r.W.Run(5*time.Second, nil)
+		}
+	}
+}
+
+// lookAtForms remembers what still waits in the new-session forms: a start
+// whose outcome the hub cannot tell stays there for a person to press again.
+func (r *Runner) lookAtForms() {
+	r.inForm = map[string]string{}
+	for _, c := range r.W.Clients {
+		v := c.Look()
+		if v == nil {
+			continue
+		}
+		text := v.Aside
+		if v.Starting != nil {
+			text += " " + v.Starting.Draft.Text
+		}
+		for _, m := range markersIn(text) {
+			r.inForm[m] = c.ID
 		}
 	}
 }
@@ -164,24 +276,31 @@ func (r *Runner) settled() {
 }
 
 // scrollUp loads the older part of a long conversation, page by page. A page
-// that the client asked for with an outdated cursor brings no rows but a fresh
-// cursor, so a person scrolls again, and on a slow line waits longer.
+// may hold only rows that are not drawn, one asked for with an outdated cursor
+// brings no rows but a fresh cursor, and an empty one ends the history. So it
+// is stuck when several in turn show nothing new.
 func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
-	idle := 0
+	barren := 0
 	for range 30 {
 		if v == nil || v.Open == nil || !v.Open.HasOlder {
 			return v
 		}
-		had := len(v.Open.Rows)
+		had := v.Open.Rows
 		taken, why := r.act(c, map[string]any{"do": "load-older"})
-		r.W.Run(time.Second+time.Duration(idle)*5*time.Second, nil)
-		if v = c.Look(); v == nil || v.Open == nil || !v.Open.HasOlder || len(v.Open.Rows) > had {
-			idle = 0
-			continue
+		for range 6 { // a cursor that has become stale costs the app another round
+			r.W.Run(time.Second, nil)
+			if v = c.Look(); v == nil || v.Open == nil || !v.Open.HasOlder || !reflect.DeepEqual(v.Open.Rows, had) {
+				break
+			}
 		}
-		if idle++; idle == 3 {
-			r.W.fault("stuck", fmt.Sprintf("%s cannot load the older part of chat %d above %d rows (%v %s)", c.ID, chat.Slot, had, taken, why))
+		if v == nil || v.Open == nil || !reflect.DeepEqual(v.Open.Rows, had) { // a page may only complete a row
+			barren = 0
+		} else {
+			barren++
+		}
+		if barren == 3 && v.Open.HasOlder {
+			r.W.fault("stuck", fmt.Sprintf("%s cannot load the older part of chat %d above %d rows (%v %s)", c.ID, chat.Slot, len(had), taken, why))
 			return v
 		}
 	}
@@ -199,10 +318,10 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 	}
 	r.W.Run(3*time.Second, nil)
 	for _, c := range r.W.Clients {
-		end := c.Look()
+		first := c.Look()
 		v := r.scrollUp(c, chat)
-		if v != nil && v.Open != nil && end != nil && end.Open != nil && len(v.Open.Pending) == 0 { // it is drawn only at the end of the list
-			v.Open.Pending = end.Open.Pending
+		if first != nil && first.Open != nil && v != nil && v.Open != nil { // what waits is at the end, and a page draws only what is on its screen
+			v.Open.Pending, v.Open.Questions = first.Open.Pending, first.Open.Questions
 		}
 		out[c.ID] = v
 	}

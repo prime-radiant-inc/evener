@@ -49,6 +49,9 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"fork": (*Runner).fork,
 		"compact": func(r *Runner, c *Client, s Step) {
+			if c == nil || !c.Running() || r.pressAgain(c, false, "") != "" { // the command takes the place of what the box holds
+				return
+			}
 			r.wish(c, s, map[string]any{}, "thread/compact/start", map[string]any{"ref": nil})
 		},
 		"clear": func(r *Runner, c *Client, s Step) {
@@ -170,7 +173,7 @@ func (r *Runner) fork(c *Client, s Step) {
 	if p := c.Proc; s.For > 0 && !r.versions.lacked("forks") {
 		// The copy opens by itself. Whoever still sees the old conversation asks for it again.
 		r.W.After(ms2(int(s.For)), func() {
-			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.turned[c] > asked.at ||
+			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.visited[c] > asked.at ||
 				asked.got != "" && c.Host.Kind == "web" { // a wide page shows the new conversation beside the old one
 				return
 			}
@@ -251,7 +254,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended"})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)

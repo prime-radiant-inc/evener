@@ -275,6 +275,9 @@ type Server struct {
 	// appDescendantHistorySource is the descendants' recorded-entry hook's
 	// lock-free view of the served root (see descendantHistorySource).
 	appDescendantHistorySource atomic.Pointer[descendantHistorySource]
+	// appUnwrittenRoot is the served root while its transcript does not exist,
+	// nil otherwise; ReplaceAppIdentity stores it.
+	appUnwrittenRoot atomic.Pointer[unwrittenRoot]
 	// appActiveTurnID is the running execution SetProcessingTurn published.
 	appActiveTurnID string
 	// appCompactingThreadID is the root whose session compacts at a client's
@@ -357,7 +360,6 @@ type Server struct {
 	// first binding strands a Manager tool woken by SetHubClient.
 	testOnlySessionToolsPublished func(*runtimeHubClients)
 	sandboxEscalationResolveAs    func(string, bool, schema.SessionActor) error
-	cancelFunc                    context.CancelFunc
 	goalFunc                      func(objective string) (bool, error)
 	// notesHumanSetFunc is called by the appwire notes/human/set method. The
 	// callback returns the full atomic acceptance result, including its receipt.
@@ -650,22 +652,6 @@ func (s *Server) SetState(state string) {
 func (s *Server) IncrementTurns() {
 	s.mu.Lock()
 	s.status.Turns++
-	s.mu.Unlock()
-}
-
-// SetCancelFunc sets the cancel function used by turn/interrupt.
-// The session loop arms it per turn and clears it between turns, so it answers
-// "is a cancel armed right now" and nothing more durable than that.
-//
-// It is deliberately not what appCapabilities reads for Interrupt: that bit
-// follows the retry-safe handler the RPC dispatches through
-// (SetRetrySafeTurnFunctions), because a harness wired only with a cancel
-// would answer turn/interrupt with Unavailable. Reading this per-turn field
-// for the capability also published "a turn is running and cannot be stopped"
-// in the gaps between arming and publishing (kata 5gdv).
-func (s *Server) SetCancelFunc(cancel context.CancelFunc) {
-	s.mu.Lock()
-	s.cancelFunc = cancel
 	s.mu.Unlock()
 }
 

@@ -389,6 +389,7 @@ public final class MutationRuntime {
         let restartRequired = status == ThreadStatusValue.restartRequired
         let notLoaded = status == ThreadStatusValue.notLoaded
         let resumeRequired = read.thread.evener.resumeRequired
+        var offeredAgain = false
         do {
             try dispatcher.reconcileIdentities(ids)
             if read.thread.evener.mutationStateAuthoritative, !restartRequired, !notLoaded, !resumeRequired {
@@ -417,6 +418,13 @@ public final class MutationRuntime {
                     let shown = MutationTarget(
                         ref: targetRef, threadId: read.thread.id, instanceId: read.thread.evener.instanceId.nonEmpty)
                     try store.setAsideUnansweredClears(targetRef, shown: shown)
+                }
+                // No later read can tell what became of the rest: only a
+                // request starts a daemon. The originals go out again under
+                // their own ids, so the session's journal answers each or
+                // runs it once.
+                if read.servedWithoutDaemon, !resumeRequired {
+                    offeredAgain = try store.reopenUnanswered(targetRef)
                 }
             }
         } catch {
@@ -458,7 +466,9 @@ public final class MutationRuntime {
             settleFailed(targetRef)
             return
         }
-        settleFailures[targetRef] = nil
+        // Requests that keep going unanswered go out again after growing
+        // pauses: each may start a daemon.
+        if offeredAgain { settleFailed(targetRef) } else { settleFailures[targetRef] = nil }
         openTargets[targetRef] = generation
         settles[targetRef] = nil
         await dispatcher.dispatch([targetRef])

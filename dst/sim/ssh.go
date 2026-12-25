@@ -32,6 +32,7 @@ const (
 	frameEnd     = 'E' // the input is over
 	frameOut     = 'o'
 	frameErr     = 'e'
+	frameOver    = 'O' // the command says no more, though it may still listen
 	frameExit    = 'x' // how the command ended
 	frameAlive   = 'k' // asks for an answer
 	frameHere    = 'K' // the answer
@@ -232,9 +233,11 @@ func (w *World) ssh(p *kernel.Proc) int {
 				ended <- complain("client_loop: send disconnect: Connection reset by peer")
 				return
 			case kind == frameOut:
-				_, _ = os.Stdout.Write(w.said(o.command, body))
+				_, _ = os.Stdout.Write(w.arrives(o.command, body))
 			case kind == frameErr:
-				_, _ = os.Stderr.Write(w.said(o.command, body))
+				_, _ = os.Stderr.Write(w.arrives(o.command, body))
+			case kind == frameOver:
+				_ = os.Stdout.Close()
 			case kind == frameExit:
 				ended <- int(body[0])
 				return
@@ -342,7 +345,10 @@ func (f *framed) command(text string) {
 		}
 	}()
 	var streams sync.WaitGroup
-	streams.Go(func() { f.copy(frameOut, out) })
+	streams.Go(func() {
+		f.copy(frameOut, out)
+		_ = f.send(frameOver, nil)
+	})
 	streams.Go(func() { f.copy(frameErr, bad) })
 	streams.Wait()
 	code := 0
@@ -358,8 +364,8 @@ func (f *framed) command(text string) {
 	}
 }
 
-// said is what arrives of the output of a command.
-func (w *World) said(command string, data []byte) []byte {
+// arrives is what arrives of the output of a command.
+func (w *World) arrives(command string, data []byte) []byte {
 	if w.Says != nil {
 		return w.Says(command, data)
 	}

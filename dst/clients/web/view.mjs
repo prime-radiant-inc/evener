@@ -16,6 +16,8 @@ export function view(realm) {
   Object.assign(out, organized(doc));
   const pages = pagesShown(realm.window);
   if (pages.length > 0) out.pages = pages;
+  const activity = pages.find((name) => name.startsWith("overview "));
+  if (activity !== undefined) out.listed = { [activity]: findAll(doc, "[data-activity-anchor]").map((el) => el.getAttribute("data-activity-anchor")) };
   const toasts = toastsOf(doc).map((el) => el.textContent);
   if (toasts.length > 0) out.toasts = toasts;
   const panes = openPanes(doc);

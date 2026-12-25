@@ -472,6 +472,10 @@ type Session struct {
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
@@ -774,28 +778,15 @@ type Session struct {
 	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
 	// named when this process restored the session, and only when the pending
 	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs;
-	// a follow-up turn/start behind it is the user speaking again, so
-	// AcceptClientMutationStart admits it once the inherited turn is actually
-	// running (see recoveredTurnRunning).
-	//
-	// A queue-origin turn (a queued message that was mid-run at the crash)
-	// deliberately leaves this empty even though it also leaves ActiveTurnID
-	// set: no follow-up is admitted behind it. The claim path prefers starts,
-	// so a follow-up start admitted behind an inherited queue turn would wait
-	// for a claim that can never come. It stays refused, which is the pre-fix
-	// behaviour.
+	// turn a dead process left mid-flight, which restore reclaims and re-runs.
+	// The claim path runs it before every start accepted behind it, also when
+	// its id carries no place in the accepted order, and gives its claim back
+	// once when its run fails before its message is recorded.
 	//
 	// It is a per-process fact and is deliberately never persisted. A turn id
 	// is never reused, so the field needs no clearing: once the inherited turn
 	// ends, no later active turn can equal it again.
 	recoveredTurnID string
-	// resumedForMutation is the turn/start this process was launched for, "" when
-	// none was named. Its sender saw a session at rest, and the turns this
-	// process takes first are the ones the last process left, so
-	// AcceptClientMutationStart admits it behind them, whatever they are and
-	// whenever it arrives. Set once at restore.
-	resumedForMutation string
 	// execution is the running execution's bookkeeping (session_execution.go).
 	execution executionState
 	// failedClosed is set when a served session fails closed
@@ -803,9 +794,10 @@ type Session struct {
 	failedClosed failClosedState
 	// disk is the wait for a disk that refused a write (session_disk_wait.go).
 	disk diskWait
-	// transcriptCreateErr is why the session's transcript could not be
-	// created, nil when it was (or none was wanted). Set once at construction.
-	transcriptCreateErr error
+	// missingTranscript is the header of the transcript that could not be created
+	// at launch, nil once the session has one (or when none was wanted); guarded
+	// by mu. See createMissingTranscript.
+	missingTranscript *transcript.Header
 	// userInputEntry is the 1-based entry index of the latest USER_INPUT
 	// entry the session recorded, 0 before one is; guarded by mu.
 	userInputEntry int
@@ -817,8 +809,7 @@ type Session struct {
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
 	// cutOffRounds holds the last round of each execution pending client work
-	// will run again, when the round has calls without a recorded result;
-	// guarded by mu. See recordCutOffResults.
+	// will run again; guarded by mu. See resumeCutOffRound.
 	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
@@ -2324,6 +2315,15 @@ func (s *Session) CostFor(ref string) *registry.Cost {
 	return res.Caps.Cost
 }
 
+// configSnapshot returns a copy of the config taken under s.mu, for a caller that
+// needs the whole value: copying it reads the settings that may change while a
+// turn runs. The caller must not hold s.mu.
+func (s *Session) configSnapshot() SessionConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
+}
+
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.
 // Takes effect on the next request (spec).
 func (s *Session) SetReasoningEffort(effort string) error {
@@ -2449,6 +2449,10 @@ type pendingModelSwitch struct {
 	// back to the queue's newest choice instead of resting on the
 	// just-committed model until the pick's own boundary.
 	profile *provider.Profile
+	// fallbacks are the session's model fallbacks that stay valid under
+	// profile. The metadata names them beside the pick, because a restore
+	// refuses a saved fallback its model cannot use.
+	fallbacks []string
 }
 
 // modelSwitchFence bounds one switch application's commit to the pick that
@@ -2492,6 +2496,9 @@ type modelSwitchFence struct {
 // History representability is re-checked at that boundary against the settled
 // history; a switch that fails there surfaces as a transcript warning, is
 // dropped rather than retried, and its acceptance is retracted.
+//
+// The metadata names an accepted pick before SetModel returns (savedPickLocked),
+// so a daemon that ends before the boundary restores on the picked model.
 func (s *Session) SetModel(provider, model string) error {
 	release, admissionErr := s.beginRetirementMutation("admission")
 	if admissionErr != nil {
@@ -2604,6 +2611,7 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 		}
 	}
 	s.mu.Unlock()
+	s.maybeAutoSave()
 	if announce != nil {
 		// The pick is accepted: the next turn runs on it, and a subscriber's
 		// label plus thread/read must say so now - the same accept-time
@@ -2619,6 +2627,7 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 // point after a newer one queued (a slow preflight), and it must not become the
 // newest choice merely by arriving last. Callers hold s.mu.
 func (s *Session) enqueuePendingModelLocked(entry pendingModelSwitch) {
+	entry.fallbacks, _ = s.partitionModelFallbacks(entry.profile)
 	s.pendingModels = append(s.pendingModels, entry)
 }
 
@@ -2665,6 +2674,28 @@ func (s *Session) newestPendingModelIndexLocked() int {
 	return newest
 }
 
+// savedPickLocked is the accepted pick the session metadata names in place of
+// the running profile, or nil when none waits. It is the newest one that no
+// committed pick superseded and that the history so far can move to: a restore
+// runs on the saved model without the boundary's history check. Callers hold
+// s.mu.
+func (s *Session) savedPickLocked() *pendingModelSwitch {
+	picks := slices.Clone(s.pendingModels)
+	if s.modelValidating != nil {
+		picks = append(picks, *s.modelValidating)
+	}
+	var newest *pendingModelSwitch
+	for i := range picks {
+		pick := &picks[i]
+		if pick.seq <= s.modelPickAccepted || (newest != nil && pick.seq < newest.seq) ||
+			len(unrepresentableHistoryKinds(s.history, pick.profile.Protocol())) > 0 {
+			continue
+		}
+		newest = pick
+	}
+	return newest
+}
+
 // applyPendingModelSwitch applies queued switches once no rounds remain. Its
 // callers are the input loop's two ownership points: before admitting each
 // turn (where the previous turn's deferred settlement has already run) and at
@@ -2698,7 +2729,9 @@ func (s *Session) applyPendingModelSwitch() {
 func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 	for {
 		s.mu.Lock()
-		if s.state == SessionProcessing && !inWaitingCall {
+		// A closing session commits no switch. Its picks stay queued, so the
+		// metadata its close saves still names the newest one.
+		if (s.state == SessionProcessing && !inWaitingCall) || s.closingOrClosedLocked() {
 			s.mu.Unlock()
 			return
 		}
@@ -2719,8 +2752,10 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 			return
 		}
 		err := s.applyModelSwitch(pending.target, pending.primedInstance, pending.primedListing, modelSwitchFence{pickSeq: pending.seq})
-		s.clearModelValidating()
+		s.clearModelValidating(err)
 		if err != nil {
+			// The metadata must stop naming the pick the session will not run.
+			s.maybeAutoSave()
 			s.emit(events.WarningData{
 				Message: "queued model switch to " + pending.target.ref() + " did not apply: " + err.Error(),
 				Source:  "model_switch",
@@ -2744,8 +2779,12 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 // pair. The caller has settled that application, and its outcome - the
 // committed profile, a re-queued entry, or the retraction announcement - now
 // owns the advertised pair on its own.
-func (s *Session) clearModelValidating() {
+func (s *Session) clearModelValidating(applyErr error) {
 	s.mu.Lock()
+	if pick := s.modelValidating; applyErr == nil && pick != nil && s.closingOrClosedLocked() && pick.seq > s.modelPickAccepted {
+		// The close cut the application short, so the pick is still owed.
+		s.pendingModels = append(s.pendingModels, *pick)
+	}
 	s.modelValidating = nil
 	s.mu.Unlock()
 }
@@ -2873,6 +2912,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: listedInstance, primedListing: listing, seq: fence.pickSeq, profile: nextProfile})
 		s.wakeQuotaWaitLocked()
 		s.mu.Unlock()
+		s.maybeAutoSave()
 		// Queued is accepted for the next boundary, so the pick is published
 		// the same moment the queue path above publishes one.
 		s.announceNextModel(nextProfile)
@@ -4078,7 +4118,7 @@ func (s *Session) recordTurn(live, persisted schema.Turn) transcript.Record {
 // latches a refusal, and announcing it on the ordinary path would hold a full
 // authoritative buffer until the whole close cascade expired.
 func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) transcript.Record {
-	rec, _ := s.recordTurnVia(transcript.DoorBuffered, false, bound, warn, live, persisted)
+	rec, _ := s.recordTurnVia(bound, transcript.DoorBuffered, false, warn, live, persisted)
 	return rec
 }
 
@@ -4086,13 +4126,13 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 // turn goes on with them, so an entry the disk refused is owed until it takes
 // one. It returns the write's error.
 func (s *Session) recordToolResults(door transcript.Door, live, persisted schema.Turn) error {
-	_, err := s.recordTurnVia(door, true, noBound, func(w events.WarningData) { s.emit(w) }, live, persisted)
+	_, err := s.recordTurnVia(noBound, door, true, func(w events.WarningData) { s.emit(w) }, live, persisted)
 	return err
 }
 
 // recordTurnVia is recordTurnOn through door, reporting the write's error too.
 // owed makes persisted a debt when the disk refuses it.
-func (s *Session) recordTurnVia(door transcript.Door, owed bool, bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
+func (s *Session) recordTurnVia(bound context.Context, door transcript.Door, owed bool, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
 	live.SkillState = live.SkillState.Clone()
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
@@ -4254,6 +4294,9 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 		return transcript.Record{}, nil
 	}
 	if err := s.recordOwedResultsLocked(); err != nil {
+		if refused, ok := errors.AsType[refusedEntryError](err); ok {
+			err = refusedEntryError{error: refused, entry: t}
+		}
 		return transcript.Record{}, err
 	}
 	return s.appendTranscriptLocked(t, door, place)
@@ -4268,6 +4311,9 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	if err != nil && writer.Poisoned() {
 		// The writer refuses everything from here: a served session stops.
 		_ = s.failClosed(errTranscriptRefusesRecords())
+	}
+	if err != nil && !rec.Recorded && !writer.Closed() && !errors.Is(err, transcript.ErrUnencodable) {
+		err = refusedEntryError{error: err, entry: t}
 	}
 	if door == transcript.DoorSynced && rec.Recorded && err == nil {
 		s.diskTookEntry()
@@ -4418,12 +4464,15 @@ func (s *Session) closeAttachedTranscript() error {
 }
 
 // holdTurnUntilTranscriptReady queues t and reports true when the session has
-// not yet reached attachTranscript. The caller snapshots the attached writer
-// under the same session lock after this readiness check.
+// not yet reached attachTranscript, or is served and waits to create the
+// transcript it lacks: it runs no turn meanwhile, so what it queues is little.
+// The caller snapshots the attached writer under the same session lock after
+// this readiness check.
 func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
+	served := s.servedByDaemon()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.transcriptReady {
+	if s.transcriptReady && (s.missingTranscript == nil || !served) {
 		return false
 	}
 	s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, t)
@@ -4439,12 +4488,27 @@ func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
 func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.Entries) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
+	// Buffered, not emitted directly (kata et0x): construction always attaches
+	// before its caller's emitSessionStartEnvelope, so SESSION_START has not
+	// fired yet — same reasoning as the NewSession transcript-create-failed
+	// warning above it in the buffer's doc comment.
+	s.attachTranscriptLocked(w, existing, func(warning events.WarningData) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, warning)
+	})
+}
+
+// attachTranscriptLocked is attachTranscript with attentionMu held. It tells
+// warn about every write that failed. What was recorded before a transcript that
+// could not be created stays held for the one createMissingTranscript creates.
+func (s *Session) attachTranscriptLocked(w *transcript.Writer, existing *transcript.Entries, warn func(events.WarningData)) {
 	s.mu.Lock()
 	s.setTranscriptLocked(w)
 	s.seedExecutionFrontier(existing)
 	s.transcriptReady = true
-	held := s.pendingTranscriptTurns
-	s.pendingTranscriptTurns = nil
+	var held []schema.Turn
+	if s.missingTranscript == nil {
+		held, s.pendingTranscriptTurns = s.pendingTranscriptTurns, nil
+	}
 	s.mu.Unlock()
 	s.registerTranscriptFrontier()
 	for _, t := range held {
@@ -4453,20 +4517,43 @@ func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.En
 		s.noteRecordedLocked(rec)
 		s.mu.Unlock()
 		if err != nil {
-			// Buffered, not emitted directly (kata et0x): attachTranscript always
-			// runs before its caller's emitSessionStartEnvelope, so SESSION_START
-			// has not fired yet — same reasoning as the NewSession transcript-
-			// create-failed warning above it in the buffer's doc comment.
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+			warn(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 		}
 	}
 	s.publishTranscriptLocked(w.RecordedLength())
 	// A replayed append whose whole line landed but did not sync returned nil
-	// and queued its diagnostic on the writer; buffer it the same way, since
-	// SESSION_START has not fired yet.
-	s.drainTranscriptWarnings(func(warning events.WarningData) {
-		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, warning)
-	})
+	// and queued its diagnostic on the writer.
+	s.drainTranscriptWarnings(warn)
+}
+
+// createMissingTranscript creates the transcript that could not be created at
+// launch, as launch would have, with what the session recorded since. It does
+// nothing for a session that lacks none.
+func (s *Session) createMissingTranscript() error {
+	var warnings []events.WarningData
+	err := func() error {
+		s.attentionMu.Lock()
+		defer s.attentionMu.Unlock()
+		s.mu.Lock()
+		hdr := s.missingTranscript
+		s.mu.Unlock()
+		if hdr == nil {
+			return nil
+		}
+		w, err := s.createNewTranscript(*hdr)
+		if err != nil {
+			return fmt.Errorf("create transcript: %w", err)
+		}
+		s.mu.Lock()
+		s.missingTranscript = nil
+		s.mu.Unlock()
+		s.attachTranscriptLocked(w, nil, func(w events.WarningData) { warnings = append(warnings, w) })
+		return nil
+	}()
+	for _, warning := range warnings {
+		s.emit(warning)
+	}
+	return err
 }
 
 // sclock returns the session's injected clock. Production always sets s.clock
@@ -4570,18 +4657,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		return s.appendTurnAfterTranscriptWriteLocked(
 			t,
 			func() error { return s.writeTranscriptDeferredLocked(t) },
-			func() {
-				s.history = append(s.history, t)
-				s.proseBeforeTurn = s.runProse
-				if t.Message.Text() != "" {
-					s.runProse = true
-				}
-				// The round's entry is recorded: the next model call is a new
-				// round (a pause_turn continuation, a bare-text retry, the next
-				// tool round).
-				s.roundID = ""
-				s.noteAgentMessageLocked(lastAgentText(t.Message))
-			},
+			func() { s.adoptReplyLocked(t) },
 		)
 	}()
 	s.surfaceTranscriptWarnings()
@@ -4589,6 +4665,20 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
 	return err
+}
+
+// adoptReplyLocked adds the model's recorded reply t to the live history.
+// Callers hold s.mu.
+func (s *Session) adoptReplyLocked(t schema.Turn) {
+	s.history = append(s.history, t)
+	s.proseBeforeTurn = s.runProse
+	if t.Message.Text() != "" {
+		s.runProse = true
+	}
+	// The round's entry is recorded: the next model call is a new round (a
+	// pause_turn continuation, a bare-text retry, the next tool round).
+	s.roundID = ""
+	s.noteAgentMessageLocked(lastAgentText(t.Message))
 }
 
 // maybeAutoSave persists the session metadata if StateDir is configured.
@@ -4657,7 +4747,17 @@ func (s *Session) saveSessionMetaLocked() error {
 	// this write would persist the pre-mutation notes and lose the mutation on
 	// the next restore.
 	human, agentNote, urls, _ := s.notesLiveSnapshot()
+	// Sampled before the metadata: a pick that commits in between is then named
+	// by both, never by neither.
+	s.mu.Lock()
+	pick := s.savedPickLocked()
+	s.mu.Unlock()
 	meta := s.metaWithNotes(human, agentNote, urls)
+	if pick != nil {
+		meta.ProfileID, meta.Model = pick.profile.ID(), pick.profile.Model()
+		meta.ContextWindow, meta.ContextWindowSource = budgetingWindow(pick.profile)
+		meta.Config.ModelFallbacks = pick.fallbacks
+	}
 	if fs := s.cfg.testOnly.metaFS; fs != nil {
 		return schema.SaveSessionMetaWithFS(fs, s.stateDir, meta)
 	}

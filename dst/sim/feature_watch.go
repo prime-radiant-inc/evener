@@ -77,7 +77,14 @@ var _ = Register(&Feature{
 			if rec == nil || c.Daemon == nil || r.stopPressed(c) || rec.asking() {
 				continue
 			}
-			set, fired, asking := rec.timers(c.Daemon.Start)
+			set, fired := c.timers(rec)
+			asking := false // a question holds back what would begin a turn
+			for _, x := range rec.Entries {
+				asking = asking && x.Kind != "USER_INPUT"
+				for _, call := range x.Calls {
+					asking = asking || call.Name == "ask_user"
+				}
+			}
 			for _, id := range slices.Sorted(maps.Keys(fired)) {
 				if n := fired[id]; n > 1 {
 					r.W.fault("repeated", fmt.Sprintf("timer %s of chat %d went off %d times", id, c.Slot, n))
@@ -92,21 +99,18 @@ var _ = Register(&Feature{
 	},
 })
 
-// timers lists the timers that the present daemon has set, with the time when
-// each is due, and how often each went off. A question that waits for its
-// answer holds back what would begin a turn.
-func (rec *Record) timers(since int64) (set map[string]time.Time, fired map[string]int, asking bool) {
+// timers returns the timers that the present daemon was asked for, with the
+// moment when each is due, and how often each timer of the record went off.
+func (c *Chat) timers(rec *Record) (set map[string]time.Time, fired map[string]int) {
 	set, fired = map[string]time.Time{}, map[string]int{}
 	for _, x := range rec.Entries {
-		asking = asking && x.Kind != "USER_INPUT"
 		if x.Kind == "STEERING" {
 			for _, m := range timerDue.FindAllStringSubmatch(x.Text, -1) {
 				fired[m[1]]++
 			}
 		}
 		for _, call := range x.Calls {
-			asking = asking || call.Name == "ask_user"
-			if m := timerSet.FindStringSubmatch(call.Text); call.Result && m != nil && x.At.UnixNano() > since {
+			if m := timerSet.FindStringSubmatch(call.Text); call.Result && m != nil && x.At.UnixNano() > c.Daemon.Start {
 				s, _ := strconv.Atoi(m[2])
 				set[m[1]] = x.At.Add(time.Duration(s) * time.Second)
 			}
@@ -115,24 +119,25 @@ func (rec *Record) timers(since int64) (set map[string]time.Time, fired map[stri
 			}
 		}
 	}
-	return set, fired, asking
+	return set, fired
 }
 
-// awaitTimers waits for the timers that are still to go off, because a turn
-// that one begins while the conversations are compared would make them differ.
-func (r *Runner) awaitTimers() {
-	last := time.Now()
+// ring lets every timer go off that a session has set. The records are read
+// once, before the screens are compared with them, so nothing may begin a turn
+// in between.
+func (r *Runner) ring() {
+	var last time.Time
 	for _, c := range r.chats() {
 		if c.File == "" || c.Daemon == nil || c.Daemon.Exited {
 			continue
 		}
 		rec, err := ReadRecord(c.File)
-		if err != nil {
-			continue // reported with the records
+		if err != nil { // Check says so
+			continue
 		}
-		set, fired, _ := rec.timers(c.Daemon.Start)
-		for id, due := range set {
-			if fired[id] == 0 && due.After(last) {
+		set, _ := c.timers(rec)
+		for _, due := range set {
+			if due.After(last) {
 				last = due
 			}
 		}

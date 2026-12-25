@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { appwireAliases, bundle, options, toolRoot } from "../lib/bundle.mjs";
+import { writeBundle } from "../lib/dist.mjs";
+
+const since = Date.now();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { root, outDir, minify } = options(here, "DST_WEB_DIST");
@@ -42,7 +45,8 @@ const resources = {
   },
 };
 
-const { free } = await bundle({
+const page = path.join(frontend, "index.html");
+const { code, free, files } = await bundle({
   name: "web",
   entry: path.join(here, "src/app.ts"),
   cwd: here,
@@ -54,10 +58,9 @@ const { free } = await bundle({
   define: { "import.meta.env.DEV": "false", "import.meta.env.PROD": "true", "import.meta.env.MODE": '"production"' },
   minify,
   outDir,
+  own: [fileURLToPath(import.meta.url), page],
 });
-const index = fs.readFileSync(path.join(frontend, "index.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
+const index = fs.readFileSync(page, "utf8").replace(/<!--[\s\S]*?-->/g, "");
 const part = (tag) => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(index)[1];
-fs.writeFileSync(
-  path.join(outDir, "app.json"),
-  JSON.stringify({ root, free, ports: [...ports].sort(), html: { head: part("head").trim(), body: part("body").replace(/<script[\s\S]*?<\/script>/g, "").trim() } }),
-);
+const html = { head: part("head").trim(), body: part("body").replace(/<script[\s\S]*?<\/script>/g, "").trim() };
+writeBundle(outDir, code, { root, free, ports: [...ports].sort(), html }, files, since);

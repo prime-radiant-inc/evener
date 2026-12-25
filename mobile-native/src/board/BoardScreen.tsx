@@ -540,14 +540,11 @@ function Board({
 	const liveTotal = liveRows(bands).length;
 	// Every category keeps its section; only the chips hide empty ones.
 	const pins = snapshot.pins.rows;
-	const { view: projectsView, count: projectsCount, controller: projectsController } = projectSections.projects;
+	const { view: projectsView, count: projectsCount } = projectSections.projects;
 	const archivedCount = projectSections.archived.count;
 	// Projects shows while the manifest counts projects, until its catalog
-	// loads empty; the chip follows the section. Only this connection's own
-	// catalog can hide it: the view keeps an earlier connection's rows, and the
-	// catalog is read only for a section that shows.
-	const projectsLoaded = projectsController?.getSnapshot().projects.loaded ?? projectsView.loaded;
-	const projectsShown = projectsCount > 0 && !(projectsLoaded && projectsView.projects.length === 0);
+	// loads empty; the chip follows the section.
+	const projectsShown = projectsCount > 0 && !(projectsView.loaded && projectsView.projects.length === 0);
 	const chips: ChipProps[] = [];
 	const liveChipCount = manifest?.sections.live.count ?? liveTotal;
 	if (liveChipCount > 0)
@@ -884,6 +881,7 @@ function Board({
 	const opening = focused ? shownSections.filter((shown) => !shown.folded).map((shown) => shown.section) : [];
 	const openingKey = opening.join(" ");
 	// The sections' controllers change together, with the connection.
+	const projectsController = projectSections.projects.controller;
 	const legacyController = projectSections.legacy.controller;
 	useEffect(() => {
 		for (const section of opening) projectSections[section].open();

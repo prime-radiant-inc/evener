@@ -50,9 +50,8 @@ test("no lightbox is open before any thumbnail is clicked", () => {
 // --- size="large" (read_file image reads: the image displays at up to
 // 600px square instead of the default 96px thumbnail) ---------------------
 
-// jsdom computes no layout: the 600px cap itself is the layoutguard case
-// read-file-image-600px. Here, the size picks whether the img reserves the
-// fixed 96px thumbnail box.
+// jsdom computes no layout, so the 600px cap itself is unchecked here: the
+// size picks whether the img reserves the fixed 96px thumbnail box.
 test('size="large" shows the image whole instead of reserving a 96px thumbnail box', () => {
   render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} size="large" />);
   const img = screen.getByTestId("image-gallery-thumb").querySelector("img")!;

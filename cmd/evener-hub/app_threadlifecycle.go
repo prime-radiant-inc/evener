@@ -1337,7 +1337,6 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			return appwire.ThreadResumeResponse{}, admissionRefusal(ctx, resumeReq.ACPHarness, acpdiag.LauncherResume, resumeReq.WorkingDir, err)
 		}
 	}
-	resumeReq.ResumedForMutation = resumedForMutation(ctx)
 	resumeReq.CompletionOwned = launch.reason != automaticResume
 	resumeReq.ActiveResume = launch.active
 	resumeReq.Caller = launch.caller

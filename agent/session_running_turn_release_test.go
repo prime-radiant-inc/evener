@@ -8,10 +8,9 @@ import (
 
 // TestReleaseRunningTurnIDRecoversFromARefusedWrite is kata fbmy's strand. A
 // release the client mutation store refuses leaves ActiveTurnID naming a turn
-// that is already dead, and every later turn on the session is refused against
-// it: mintRunningTurnID answers turnNameHeld and AcceptClientMutationStart
-// answers Conflict("turn is already active"). Nothing outside a daemon restart
-// clears it — forgetRunningTurnNoOneOwns runs at load and nowhere else — so a
+// that is already dead, and what needs the slot waits for it: mintRunningTurnID
+// answers turnNameHeld and no steer gets a carrier turn. Nothing outside a
+// daemon restart clears it — forgetRunningTurnNoOneOwns runs at load and nowhere else — so a
 // single failed write wedges the session for the life of the process.
 //
 // The recovery has to re-attempt the WRITE. Release runs once, in the unwind of

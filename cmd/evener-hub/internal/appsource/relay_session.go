@@ -901,7 +901,9 @@ func (s *relaySession) recoverCanonicalFeed() {
 	// owed is what the connection of epoch still has to resume. A ref leaves
 	// it once its read succeeded and its listeners were told, so retrying a
 	// ref the daemon refuses neither re-reads nor re-announces the others.
-	// Only a replaced connection makes every planned ref owed again.
+	// A refused ref stays owed only while a live lease demands it: the last
+	// read's target is planned without any demand. Only a replaced connection
+	// makes every planned ref owed again, and starts the backoff anew.
 	var owed []appwire.ThreadReadParams
 	var epoch uint64
 	attempt := 0
@@ -913,6 +915,11 @@ func (s *relaySession) recoverCanonicalFeed() {
 			return
 		}
 		if live := s.liveEpochLocked(); live == 0 || live != epoch {
+			// An epoch of zero has no connection behind it: those are failed
+			// dials, whose backoff goes on.
+			if epoch != 0 {
+				attempt = 0
+			}
 			plan, retiring := s.planRecoveryLocked()
 			if retiring {
 				s.mu.Unlock()
@@ -921,7 +928,7 @@ func (s *relaySession) recoverCanonicalFeed() {
 			owed, epoch = plan, live
 		} else {
 			owed = slices.DeleteFunc(owed, func(params appwire.ThreadReadParams) bool {
-				return params.Subscribe && !s.recoveryRefDemandedLocked(params.Ref, params.ThreadID)
+				return !s.recoveryRefDemandedLocked(params.Ref, params.ThreadID)
 			})
 			if len(owed) == 0 {
 				s.recovering = false

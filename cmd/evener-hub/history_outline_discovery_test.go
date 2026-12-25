@@ -18,7 +18,8 @@ import (
 
 // A subscribed outline read that only the roster refresh can route is answered
 // by the live owner it discovered: that owner's refusal reaches the client, and
-// saved history answers only once the owner cannot be reached.
+// saved history answers only when there is no owner to reach. A read without a
+// subscription takes saved history over the owner's transient error.
 func TestDiscoveredOwnerRefusalIsNotAnsweredFromSavedHistory(t *testing.T) {
 	// Not parallel: replaces the shared roster refresh.
 	outline := appwire.FeatureSet{HistoryOutlineV1: true}
@@ -26,12 +27,19 @@ func TestDiscoveredOwnerRefusalIsNotAnsweredFromSavedHistory(t *testing.T) {
 		name     string
 		features appwire.FeatureSet
 		answer   error
+		// absent: the refresh finds no daemon for the session.
+		absent bool
+		// detached: the read asks for no subscription.
+		detached bool
 		// want is the refusal the client must receive; empty means saved history.
 		want appwire.ErrorInfo
 	}{
 		{name: "owner lacks the outline view", want: appwire.ErrorOutlineUnsupported},
 		{name: "owner is rebuilding its index", features: outline, answer: appwire.TranscriptIndexRebuilding(), want: appwire.ErrorTranscriptIndexRebuilding},
 		{name: "owner no longer serves the session", features: outline, answer: appwire.SessionUnavailable("fixture")},
+		{name: "there is no owner", absent: true},
+		{name: "detached read, owner lacks the outline view", detached: true, want: appwire.ErrorOutlineUnsupported},
+		{name: "detached read, owner is rebuilding its index", features: outline, answer: appwire.TranscriptIndexRebuilding(), detached: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, saved, _ := seedIndexedPastSession(t,
@@ -58,13 +66,18 @@ func TestDiscoveredOwnerRefusalIsNotAnsweredFromSavedHistory(t *testing.T) {
 				}
 				return []appsource.LocalDaemonEntry{{Entry: entry}}
 			}, http.DefaultClient))
-			cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{Entry: entry, SessionID: id})
+			cfg.Roster = hubcore.NewRosterWithEntries()
+			wantAttempts := int32(1)
+			if !test.absent {
+				cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{Entry: entry, SessionID: id})
+				wantAttempts = 2
+			}
 			var attempts atomic.Int32
 			cfg.RelayHooks.BeforeReadThread = func() { attempts.Add(1) }
 			previous := hubRosterRefresh
 			hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
 				// Only recovery from the failed first read discovers the owner.
-				if attempts.Load() > 0 {
+				if !test.absent && attempts.Load() > 0 {
 					discovered.Store(true)
 				}
 				return nil
@@ -73,10 +86,10 @@ func TestDiscoveredOwnerRefusalIsNotAnsweredFromSavedHistory(t *testing.T) {
 			client := dialHubClientForConfig(t, cfg, sources)
 
 			response, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
-				Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, Subscribe: true,
+				Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, Subscribe: !test.detached,
 			})
-			if got := attempts.Load(); got != 2 {
-				t.Fatalf("live read attempts = %d, want the unrouted read and its retry", got)
+			if got := attempts.Load(); got != wantAttempts {
+				t.Fatalf("live read attempts = %d, want %d: the unrouted read, and a retry once an owner is found", got, wantAttempts)
 			}
 			if test.want == "" {
 				if err != nil {

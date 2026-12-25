@@ -35,7 +35,6 @@ and should not be presented as reproduced production incidents.
 | [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
 | [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
-| [C05](#c05-native-outbox-convergence) | High | A queued message can remain parked after one proof-read failure | S03, S05, S11 |
 | [C06](#c06-rejected-image-message-recovery) | Medium | Rejected image messages cannot be restored intact for correction | S03, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
 | [C08](#c08-remote-provider-setup-at-launch) | Medium | Remote setup sends the user away from an otherwise usable setup path | S02, S07, S15 |
@@ -43,7 +42,6 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [R01](#r01-transcript-durability-stop) | Medium | A turn a storage failure cut short is not resumed, and a chat whose transcript was never created stays stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
@@ -134,18 +132,6 @@ fork's in its saved fork request; each reuses it while the request is unchanged
 and drops it on an answer, `notAccepted` or `targetDeleted`. On a hub without the
 feature a repeated fork makes another session, and the Expo app asks first.
 
-Keyed `thread/fork` uses the same store, announced by
-`features.threadForkIdempotency`. The hub records the new session's id before it
-writes the session, and a session's saved metadata is the last file a fork
-writes, so after a restart the same request finds the finished fork, or clears a
-half-written one and makes it again under the same id. A deleted fork answers
-`targetDeleted`. A remote fork's key is forwarded only to a hub that announces the
-feature; an older one receives the request without it. The browser and the iPhone
-app keep an unanswered fork's key in memory and the Expo app keeps a message
-fork's in its saved fork request; each reuses it while the request is unchanged
-and drops it on an answer, `notAccepted` or `targetDeleted`. On a hub without the
-feature a repeated fork makes another session, and the Expo app asks first.
-
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
 [CreationStore](../../cmd/evener-hub/internal/hubcore/creation_store.go),
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),
@@ -208,43 +194,6 @@ losing the reader's position. A healthy idle chat emits no recovery reads or
 rebuilds; after a failure recovers, advancing the retry clock produces no further
 recovery requests.
 
-### C05 Native outbox convergence
-
-**Current behavior.** Before sending queued input, native reads authoritative
-state. A failed read can return `blocked`, bypass the retry-on-throw path, and
-leave the target parked until another record, connection, revisit or Check.
-Already-unknown outcomes also lack an automatic proof-read owner. Storage-startup
-backoff and ordinary offline flushing already work; this is a narrower gap.
-
-**Evidence.** [settleTarget](../../mobile-native/src/nativeMutationRuntime.ts#L392)
-converts read failure to `blocked`;
-[outboxFlush](../../mobile-native/src/outbox/outboxFlush.ts#L165) waits for another
-event, and its [waiting filter](../../mobile-native/src/outbox/outboxFlush.ts#L288)
-excludes `blockedUnknown`. `outboxFlush.test.ts` tests these returned-blocked and
-unknown-state paths separately from storage retry.
-
-**Decision.** Keep reconciling queued and unconfirmed input automatically until
-it is delivered, confirmed already applied, explicitly stopped, or genuinely
-rejected and needs correction. Own recovery for unresolved targets while the
-app can communicate with the hub, including sessions behind other screens.
-Backoff bounds the request rate without an attempt limit; a failed proof read
-must not abandon the original send intent. Reconcile before dispatch and retain
-the original mutation identity: settle an already-applied operation without
-resending, and retry the original operation when authoritative state establishes
-that it was not accepted. Preserve stop epochs, stale-client rejection and
-explicit Stop or cancel holds. Unknown outcomes require reconciliation, not
-blind replay. Empty or fully settled outboxes need no added recovery polling.
-One browser-side bound is implemented: a failed send-resumes resume drive is
-retried automatically with capped backoff while the restart obligation stands.
-Native convergence itself remains pending.
-
-**Acceptance.** Queue input, leave for Board, reconnect, fail the first proof
-read through a prolonged outage, then let reads succeed without another event.
-The original operation sends or settles exactly once, with its text and
-attachments intact. An already-applied operation settles without resending;
-Stop-held input stays held. A stale connection cannot release newer holds or
-dispatch input, and no recovery reads continue after the outbox settles.
-
 ### C06 Rejected image message recovery
 
 **Current behavior.** Native can restore rejected text-only input to the draft,
@@ -265,8 +214,8 @@ recovery record until the restored draft is durably saved, so interruption
 during restoration cannot lose the composition. If an image is genuinely
 unavailable, retain everything else and identify the missing attachment so the
 user can replace or remove it. Do not silently omit it. Transient failures and
-uncertain delivery follow C05's automatic reconciliation; this editing path is
-for a confirmed rejection that requires correction. Implementation remains
+uncertain delivery [settle by themselves](message-recovery.md); this editing path
+is for a confirmed rejection that requires correction. Implementation remains
 pending.
 
 **Acceptance.** Reject input containing text and two images, correct the cause,
@@ -571,38 +520,6 @@ image is ever brought back rather than removed.
 scenario here.
 
 ## Runtime and continuing intent
-
-### R01 Transcript durability stop
-
-**Current behavior.** A served session whose transcript cannot record what it
-announces stops, retries its transcript with backoff for as long as it is open,
-and admits input again by itself (see
-[survive-and-reconcile](history-content.md#summary-failure-diagnostics)). Two
-restrictions remain. A turn the stop interrupted before its answer was recorded
-ends interrupted and is not run again: its work continues with the user's next
-message. A session whose transcript could not be created at launch has no file
-to retry, so it refuses input until a restart creates one.
-
-**Evidence.** [retryDisk](../../agent/session_disk_wait.go) and
-[repairStoppedTranscript](../../agent/session_fail_closed.go) end a stop;
-`TestAStoppedSessionResumesAfterEveryTranscriptFailure` shows the interrupted
-turn, and `TestAServedSessionWithNoTranscriptFailsClosed` the missing file.
-
-**Decision.** Once persistence works and the interrupted state is reconciled,
-automatically resume the already-authorized task, including after a prolonged
-outage. Honor existing budgets, explicit Stop and newer instructions. Distinguish
-absent records, retained unsynced records and ambiguous completion; inspect
-actual results instead of blindly replaying uncertain tool effects. Preserve
-damaged evidence when a remaining uncertainty needs resolution. Implementation
-remains pending for both restrictions.
-
-**Acceptance.** Interrupt a turn by refusing its message's transcript entry, then
-heal storage. The same chat resumes the authorized work without a restart or
-another user message; retained output appears once and uncertain completed
-actions are not duplicated. Explicit Stop, exhausted budgets and superseding
-instructions remain effective. A chat launched while storage refused its
-transcript accepts input once storage recovers. Genuinely damaged authoritative
-history remains preserved for resolution.
 
 ### R02 Finished turn ownership
 
@@ -1493,9 +1410,8 @@ These are useful patterns and preservation checks, rather than new fix requests.
   A fallback button by itself does not establish a manual-only experience.
 - Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L717)
   bounds opening and transaction stalls, retires stale handles and rejects late
-  owners. Browser unknown mutations also trigger discovery/reconciliation. Native
-  storage-startup backoff and ordinary offline flush exist. Preserve these while
-  addressing C05; uncertain commit outcome still needs reconciliation.
+  owners. Unknown mutations trigger discovery and reconciliation in every client.
+  Native storage-startup backoff and ordinary offline flush exist.
 - Server [history reads](../../server/history_read.go#L85) can rebuild a failed
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript

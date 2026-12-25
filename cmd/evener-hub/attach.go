@@ -118,7 +118,9 @@ func runAttach(args []string, stderr io.Writer, deps mainDeps) (err error) {
 			return err
 		}
 	}
-	report, err := resolveHubEndpoint(ctx, endpointOptions{configPath: opts.configPath, configExplicit: opts.configExplicit}, deps)
+	waitCtx, stopWaiting := context.WithTimeout(ctx, attachDialTimeout)
+	defer stopWaiting()
+	report, err := waitHubEndpoint(waitCtx, endpointOptions{configPath: opts.configPath, configExplicit: opts.configExplicit}, deps)
 	if err != nil {
 		return err
 	}

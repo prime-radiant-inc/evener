@@ -164,6 +164,9 @@ func (v *versions) hubAt(where string) *kernel.Proc {
 
 // hub is what the first machine's hub lacks, or will lack once it runs.
 func (v *versions) hub() []string {
+	if v == nil {
+		return nil
+	}
 	if p := v.hubAt("hub"); p != nil {
 		return v.running[p]
 	}

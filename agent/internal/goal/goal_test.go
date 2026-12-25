@@ -1,6 +1,7 @@
 package goal
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -459,5 +460,136 @@ func TestResetNoProgressStreak(t *testing.T) {
 	s.SetTerminal(StatusBlocked, "impediment", t2)
 	if _, changed := s.ResetNoProgressStreak(t2.Add(time.Minute)); changed {
 		t.Fatal("ResetNoProgressStreak on blocked goal must return changed=false")
+	}
+}
+
+func TestSetTerminalWithoutGoalReturnsFalse(t *testing.T) {
+	t.Parallel()
+	if NewStore().SetTerminal(StatusComplete, "done", clock()) {
+		t.Fatal("SetTerminal succeeded without a goal")
+	}
+}
+
+func TestPersistStateReportsNoGoalWhenAbsent(t *testing.T) {
+	t.Parallel()
+	s := NewStore()
+	if ps, ok := s.PersistState(); ok || ps != (PersistedState{}) {
+		t.Fatalf("new store PersistState = (%+v, %v), want zero and false", ps, ok)
+	}
+	s.Set("obj", clock())
+	s.Clear()
+	if ps, ok := s.PersistState(); ok || ps != (PersistedState{}) {
+		t.Fatalf("cleared store PersistState = (%+v, %v), want zero and false", ps, ok)
+	}
+}
+
+// TestRestoreStateReproducesPersistedGoal verifies that every persisted field
+// survives a restore, for both an active goal carrying a stall intervention and
+// a terminal goal.
+func TestRestoreStateReproducesPersistedGoal(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
+
+	active := NewStore()
+	active.Set("finish <task>", t0)
+	active.RecordContinuation(true, t0.Add(time.Second))
+	active.RecordContinuation(false, t0.Add(2*time.Second))
+	active.ApplyProgressAssessment(ProgressVerdict{Status: ProgressStalled, Evidence: "same error", NextStep: "inspect", ImpedimentKey: "key"}, t0.Add(3*time.Second))
+	active.FoldContinuation(false, true, t0.Add(4*time.Second))
+
+	if persisted, _ := active.PersistState(); !persisted.EvalLoopDetected {
+		t.Fatalf("active goal PersistState = %+v, want EvalLoopDetected", persisted)
+	}
+
+	blocked := NewStore()
+	blocked.Set("investigate", t0)
+	blocked.SetTerminal(StatusBlocked, "stalled", t0.Add(time.Second))
+
+	for name, store := range map[string]*Store{"active": active, "blocked": blocked} {
+		persisted, ok := store.PersistState()
+		if !ok || !persisted.CreatedAt.Equal(t0) {
+			t.Fatalf("%s: PersistState = (%+v, %v), want a goal created at %v", name, persisted, ok, t0)
+		}
+		restored := NewStore()
+		restored.RestoreState(persisted)
+		got, ok := restored.PersistState()
+		if !ok || !reflect.DeepEqual(got, persisted) {
+			t.Fatalf("%s: restored PersistState = (%+v, %v), want %+v", name, got, ok, persisted)
+		}
+		want, _ := store.Snapshot()
+		if snap, ok := restored.Snapshot(); !ok || snap != want {
+			t.Fatalf("%s: restored Snapshot = (%+v, %v), want %+v", name, snap, ok, want)
+		}
+	}
+}
+
+// TestTerminalGoalIgnoresFurtherContinuationsAndReportsStallBlockOnce verifies
+// that a goal blocked by a repeated stall stays blocked, reports its concrete
+// impediment exactly once, and records no further continuation turns.
+func TestTerminalGoalIgnoresFurtherContinuationsAndReportsStallBlockOnce(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
+	s := NewStore()
+	s.Set("ship", t0)
+	s.RecordContinuation(false, t0.Add(time.Second))
+	s.ApplyProgressAssessment(ProgressVerdict{Status: ProgressStalled, Evidence: "first stall", NextStep: "pivot"}, t0.Add(2*time.Second))
+	s.ApplyProgressAssessment(ProgressVerdict{Status: ProgressStalled, Evidence: "persistent impediment"}, t0.Add(3*time.Second))
+	before, _ := s.PersistState()
+
+	if snap, active := s.RecordContinuation(true, t0.Add(4*time.Second)); active || snap.Status != StatusBlocked {
+		t.Fatalf("continuation on blocked goal = (%+v, %v), want blocked and inactive", snap, active)
+	}
+	if after, _ := s.PersistState(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("continuation on blocked goal changed state: %+v, want %+v", after, before)
+	}
+	if snap, outcome := s.ApplyProgressAssessment(ProgressVerdict{Status: ProgressProgressing}, t0.Add(4*time.Second)); outcome != OutcomeBlocked || snap.Status != StatusBlocked {
+		t.Fatalf("assessment on blocked goal = (%+v, %v), want blocked", snap, outcome)
+	}
+	if after, _ := s.PersistState(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("assessment on blocked goal changed state: %+v, want %+v", after, before)
+	}
+	if s.SetTerminal(StatusComplete, "late", t0.Add(5*time.Second)) {
+		t.Fatal("SetTerminal replaced an auto-blocked goal")
+	}
+	report, reported := s.TakeTerminalReport()
+	if !reported || report.Status != StatusBlocked || report.StopReason != "persistent impediment" {
+		t.Fatalf("terminal report = (%+v, %v), want blocked with the concrete impediment", report, reported)
+	}
+	if _, reported := s.TakeTerminalReport(); reported {
+		t.Fatal("terminal report emitted twice")
+	}
+}
+
+func TestTakeTerminalReportOnlyOnceForTerminalGoal(t *testing.T) {
+	s := NewStore()
+
+	if snap, ok := s.TakeTerminalReport(); ok || snap != (Snapshot{}) {
+		t.Fatalf("empty store TakeTerminalReport() = (%+v, %v), want zero snapshot and false", snap, ok)
+	}
+
+	now := time.Unix(123, 0).UTC()
+	s.Set("test goal", now)
+	if snap, ok := s.TakeTerminalReport(); ok || snap != (Snapshot{}) {
+		t.Fatalf("active goal TakeTerminalReport() = (%+v, %v), want zero snapshot and false", snap, ok)
+	}
+
+	if !s.SetTerminal(StatusComplete, "done", now.Add(time.Minute)) {
+		t.Fatal("SetTerminal() = false, want true")
+	}
+	want := Snapshot{Objective: "test goal", Status: StatusComplete, StopReason: "done"}
+	snap, ok := s.TakeTerminalReport()
+	if !ok || snap != want {
+		t.Fatalf("first terminal TakeTerminalReport() = (%+v, %v), want (%+v, true)", snap, ok, want)
+	}
+
+	if snap, ok := s.TakeTerminalReport(); ok || snap != (Snapshot{}) {
+		t.Fatalf("second terminal TakeTerminalReport() = (%+v, %v), want zero snapshot and false", snap, ok)
+	}
+}
+
+func TestRecordContinuationWithoutGoalIsInactive(t *testing.T) {
+	snap, active := NewStore().RecordContinuation(true, time.Unix(123, 0).UTC())
+	if active || snap != (Snapshot{}) {
+		t.Fatalf("RecordContinuation() without goal = (%+v, %v), want zero snapshot and false", snap, active)
 	}
 }

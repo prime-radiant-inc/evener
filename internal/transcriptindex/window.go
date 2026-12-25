@@ -398,38 +398,12 @@ func (x *Index) rank(position appwire.ThreadItemPosition, flush []appitempaging.
 	}
 	slot, found, err := x.findItem(position)
 	if err != nil {
-		return 0, x.fail(err)
+		return 0, err
 	}
 	if !found {
-		if err := x.itemsInOrder(); err != nil {
-			return 0, x.fail(err)
-		}
 		return 0, appwire.TranscriptItemCursorStale()
 	}
 	return prelude + slot, nil
-}
-
-// itemsInOrder reports errCorrupt when the item records do not ascend by
-// position within the entries read: a search that probed such a record can
-// miss an item the transcript holds.
-func (x *Index) itemsInOrder() error {
-	const chunk = 256
-	var last itemRecord
-	for start := uint64(0); start < x.items.n; start += chunk {
-		count := min(uint64(chunk), x.items.n-start)
-		buf, err := x.items.read(start, int(count))
-		if err != nil {
-			return err
-		}
-		for i := range count {
-			record := decodeItem(buf[i*itemRecordSize:])
-			if record.Entry > x.meta.Entries || record.Entry < last.Entry || (record.Entry == last.Entry && record.Part <= last.Part) {
-				return fmt.Errorf("%w: item records out of order at %d", errCorrupt, start+i)
-			}
-			last = record
-		}
-	}
-	return nil
 }
 
 // findItem binary-searches the item records for the item at position.
@@ -926,35 +900,11 @@ func (r *reader) entry(offset int64, length uint32) (*schema.Turn, error) {
 	return entry, nil
 }
 
-// readLine reads the transcript line of length bytes at offset. A damaged
-// record can name any place, so a long line must lie within the transcript
-// before it sizes a buffer.
-func (x *Index) readLine(offset int64, length uint32) ([]byte, error) {
-	if length > longLineBytes {
-		info, err := x.transcript.Stat()
-		if err != nil {
-			return nil, fmt.Errorf("stat transcript: %w", err)
-		}
-		if offset < 0 || int64(length) > info.Size()-offset {
-			return nil, fmt.Errorf("%w: transcript entry past the transcript's end", errCorrupt)
-		}
-	}
+// readEntry reads and decodes the entry line of length bytes at offset.
+func (x *Index) readEntry(offset int64, length uint32) (*schema.Turn, error) {
 	line := make([]byte, length)
 	if _, err := x.transcript.ReadAt(line, offset); err != nil {
 		return nil, fmt.Errorf("%w: read transcript entry: %w", errCorrupt, err)
-	}
-	return line, nil
-}
-
-// longLineBytes is the line length from which readLine checks the transcript's
-// size first.
-const longLineBytes = 1 << 20
-
-// readEntry reads and decodes the entry line of length bytes at offset.
-func (x *Index) readEntry(offset int64, length uint32) (*schema.Turn, error) {
-	line, err := x.readLine(offset, length)
-	if err != nil {
-		return nil, err
 	}
 	// The index strictly decoded this line when it indexed it, and
 	// validation proves the bytes unchanged since.
@@ -1193,9 +1143,9 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 // ordinal and why it does not decode, which decoding the line again tells.
 func (r *reader) unreadable(record itemRecord, turnID string) (appwire.ThreadItem, error) {
 	ordinal := record.Opener.Ordinal
-	line, err := r.x.readLine(record.Opener.Offset, record.Opener.Length)
-	if err != nil {
-		return appwire.ThreadItem{}, err
+	line := make([]byte, record.Opener.Length)
+	if _, err := r.x.transcript.ReadAt(line, record.Opener.Offset); err != nil {
+		return appwire.ThreadItem{}, fmt.Errorf("%w: read transcript entry: %w", errCorrupt, err)
 	}
 	reason := "it does not decode"
 	if _, err := transcript.DecodeEntry(bytes.TrimSpace(line)); err != nil {
@@ -1508,7 +1458,7 @@ func (x *Index) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitemp
 			}
 			seen[position] = true
 			rank, err := x.rank(position, flush)
-			if errors.Is(err, errCorrupt) || errors.Is(err, ErrRebuildRequired) {
+			if errors.Is(err, errCorrupt) {
 				return err
 			}
 			if err != nil {

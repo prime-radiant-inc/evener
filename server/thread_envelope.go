@@ -714,9 +714,25 @@ func (s *Server) announcePendingMutations(threadID, sourceID, ref string) {
 		}
 		s.appEnvelope.pendingMutationsUnannounced = false
 		return []appserver.SequencedNotification{s.appNotifier.Record(ref, appwire.NotifyPendingMutationsChanged, appwire.PendingMutationsChangedParams{
-			ThreadID: threadID, Ref: ref, PendingMutations: append([]appwire.PendingMutation{}, s.appEnvelope.PendingMutations...),
+			ThreadID: threadID, Ref: ref, PendingMutations: withoutImageBytes(s.appEnvelope.PendingMutations),
 		})}
 	})
+}
+
+// withoutImageBytes is a copy of pending for a push, never nil. Every move of the
+// set goes whole to every subscriber and stays in the replay history, so the
+// bytes of its images travel only in the reads, which answer with pending itself.
+func withoutImageBytes(pending []appwire.PendingMutation) []appwire.PendingMutation {
+	pushed := append([]appwire.PendingMutation{}, pending...)
+	for i := range pushed {
+		pushed[i].Input = slices.Clone(pushed[i].Input)
+		for j := range pushed[i].Input {
+			if pushed[i].Input[j].Type == "image" {
+				pushed[i].Input[j].Data = nil
+			}
+		}
+	}
+	return pushed
 }
 
 // assign copies exactly the named facets out of next. notesStale and urlsStale

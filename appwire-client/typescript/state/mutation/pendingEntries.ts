@@ -40,9 +40,9 @@ export interface PendingTurnEntry {
   // names the projection currently DESCRIBING the row and flips to
   // "authoritative" the moment a hydrate reports the same clientMutationId:
   // one submission, two describers. Send/queue routing asks whose submission it
-  // is (deriveSendQueueAvailability's tier 6 counts strictly this client's own
-  // sends, never the daemon's session-wide projection of every client's), and
-  // that answer cannot change when a hydrate lands.
+  // is once the session accepted it (ownPendingSend counts strictly this
+  // client's, never the daemon's session-wide projection of every client's),
+  // and that answer cannot change when a hydrate lands.
   fromThisClient: boolean;
   // A queue entry a confirmed receipt or pending projection says this
   // command's message owns. A promotion's expected entry is only a
@@ -180,44 +180,40 @@ export function queueEntryAt(
   };
 }
 
-// Whether THIS client has input of its own on its way that opens a turn on a
-// session that reads idle: deriveSendQueueAvailability's tier 6 input. A fast
-// second message is composed while the thread still reads idle; routed to
-// turn/start it is refused with Conflict("turn is already active").
+// Whether input is on its way that opens a turn on a session that reads idle:
+// deriveSendQueueAvailability's tier 6 input. A fast second message is composed
+// while the thread still reads idle, and belongs in the queue behind the first.
 //
-// A send counts until the session reflects it. Any other input counts while it
-// waits in this client's outbox: it was composed while the session worked or
-// was out of reach, and it goes out ahead of a message written now. Once the
-// session accepted it, the session orders it, and a plain send may still have
-// to run ahead of what a Stop parked.
+// Whatever waits in the outbox counts, whichever tab wrote it: the tabs share
+// one outbox, sent in one order, so it goes out ahead of a message written now.
+// An accepted send of this client counts until the session reflects it, and an
+// accepted queued message until the session shows it. From then on the session
+// orders its queue, and a plain send may have to run ahead of what a Stop
+// parked.
 //
-// Someone else's pending input never counts: a routing decision must not
-// follow another tab's or the TUI's. It is fromThisClient, not entry.source,
-// that says whose a send is, because a hydrate landing mid-send re-describes
-// this client's own unsettled send as "authoritative". blockedUnknown counts:
-// the response was lost, so its turn may already be running. A canceled row
-// does not count: Stop wrote its cancellation before dispatch, so no turn can
-// be running because of it.
+// Input the session accepted from another client never counts: a routing
+// decision must not follow another tab's or the TUI's. It is fromThisClient,
+// not entry.source, that says whose a send is, because a hydrate landing
+// mid-send re-describes this client's own unsettled send as "authoritative".
+// blockedUnknown counts: the response was lost, so its turn may already be
+// running. A canceled row does not count: Stop wrote its cancellation before
+// dispatch, so no turn can be running because of it.
 //
-// The answer is "held" when every such send waits in a session that shut down
-// before running it. It still comes first, so a message behind it queues; but
-// it is not on its way, so it is not the send that resumes the session.
+// The answer is "held" when the session already has all of it: sends that wait
+// in a session that shut down before running them, and accepted queued
+// messages. They still come first, so a message behind them queues; but they
+// are not on their way, so none of them is the send that resumes the session.
 export type PendingSend = boolean | "held";
 
 export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | undefined): PendingSend {
+  const unshownQueue = (entry: PendingTurnEntry) => entry.method === "queue" && entry.source === "optimistic";
   const ahead = (entries ?? []).filter(
-    (entry) => (entry.method === "send" || entry.source === "outbox") && isOwnUnsettledEntry(entry),
+    (entry) =>
+      entry.state !== "canceled" &&
+      (entry.source === "outbox" || (entry.fromThisClient && (entry.method === "send" || unshownQueue(entry)))),
   );
   if (ahead.length === 0) return false;
-  return ahead.every((entry) => entry.state === "held") ? "held" : true;
-}
-
-// The provenance/state half of "this client has input the session has not
-// settled": another client's entry never counts, and a canceled row is a
-// cancellation the client itself wrote before dispatch, so no submission of
-// ours can still be in flight because of it.
-function isOwnUnsettledEntry(entry: PendingTurnEntry): boolean {
-  return entry.fromThisClient && entry.state !== "canceled";
+  return ahead.every((entry) => entry.state === "held" || unshownQueue(entry)) ? "held" : true;
 }
 
 // Whether THIS client has any composer input still unresolved, for Retry's
@@ -230,10 +226,11 @@ function isOwnUnsettledEntry(entry: PendingTurnEntry): boolean {
 // This is not readiness. Null or undefined entries mean the pending read has
 // not answered yet, so a false result here is not proof the read completed;
 // the caller loads that state from its owner. Ordinary composer routing asks
-// ownPendingSend above instead, which leaves accepted queue input out.
+// ownPendingSend above instead.
 export function ownPendingTurnInput(entries: readonly PendingTurnEntry[] | null | undefined): boolean {
   return (entries ?? []).some(
-    (entry) => (entry.method === "send" || entry.method === "queue") && isOwnUnsettledEntry(entry),
+    (entry) =>
+      (entry.method === "send" || entry.method === "queue") && entry.fromThisClient && entry.state !== "canceled",
   );
 }
 
@@ -446,8 +443,8 @@ function outboxEntry(
     source: record.state === "accepted" ? "optimistic" : "outbox",
     // The outbox is shared per origin, so a durable record is this client's
     // own submission only when it is unattributed (predates the owner field)
-    // or names this client - another client's in-flight send must not claim
-    // tier-6 routing here.
+    // or names this client - an accepted send of another client's must not
+    // claim tier-6 routing here.
     fromThisClient: isOwnMutationRecord(record),
     ...(typeof queueEntryId === "string" ? { queueEntryId } : {}),
     ...(typeof queueRevision === "number" ? { queueRevision } : {}),

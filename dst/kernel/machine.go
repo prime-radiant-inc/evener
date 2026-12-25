@@ -31,6 +31,7 @@ type Machine struct {
 	Off      bool // it has no power
 	boots    int
 	bootAt   int64
+	Pids     int // how many process ids it has; 0: so many that none comes back
 	procs    map[int]*Proc
 	nextPid  int
 	ports    map[string]*Listener // by port, and by path for Unix sockets
@@ -47,6 +48,23 @@ func (k *Kernel) newMachine(root string, disk *Disk) *Machine {
 	k.machines = append(k.machines, m)
 	return m
 }
+
+// countOn goes to the next free process id. Ids of processes that somebody has
+// waited for come back. It reports whether there is one.
+func (m *Machine) countOn() bool {
+	for tries := 0; m.Pids == 0 || tries < m.Pids; tries++ {
+		if m.nextPid++; m.Pids > 0 && m.nextPid > firstPid+m.Pids {
+			m.nextPid = firstPid + 1
+		}
+		if p := m.procs[m.nextPid]; p == nil || p.reaped {
+			return true
+		}
+	}
+	return false
+}
+
+// Machines returns the computers of the run.
+func (k *Kernel) Machines() []*Machine { return slices.Clone(k.machines) }
 
 // First is the machine that every run has.
 func (k *Kernel) First() *Machine { return k.machines[0] }
@@ -122,6 +140,19 @@ func (m *Machine) PowerOff(lazy bool, spare func(p *Proc) bool) {
 	}
 }
 
+// Sync brings everything that programs wrote to the disk, as a machine does
+// that is switched off in order.
+func (m *Machine) Sync() {
+	if v := m.unsynced; v != nil {
+		for id, u := range v.data {
+			_ = unix.Close(u.fd)
+			delete(v.data, id)
+		}
+		v.order = nil
+		v.sync(-1)
+	}
+}
+
 // PowerOn boots the machine: process ids start over, and it has a new boot id.
 // What was sent to it meanwhile arrives and finds nobody.
 func (m *Machine) PowerOn() {
@@ -153,6 +184,7 @@ func (m *Machine) absent(path string) (string, bool) {
 	if len(m.k.machines) < 2 || !under(path, m.k.Root) {
 		return "", false
 	}
+	path = strings.TrimRight(path, "/")
 	owner := m.k.machines[0]
 	for _, o := range m.k.machines[1:] {
 		if under(path, o.Root) {

@@ -19,7 +19,6 @@ func FuzzPackageUnion(f *testing.F) {
 		t.Run("TestResolveTargetUnknownTarget", TestResolveTargetUnknownTarget)
 		t.Run("TestReleaseAssetPlatforms", TestReleaseAssetPlatforms)
 		t.Run("TestInstallPrefix", TestInstallPrefix)
-		t.Run("TestFirstNonEmpty", TestFirstNonEmpty)
 		t.Run("TestDownloadErrors", TestDownloadErrors)
 		t.Run("TestDownloadSucceeds", TestDownloadSucceeds)
 		t.Run("TestExtractReleaseArchiveMissingBinary", TestExtractReleaseArchiveMissingBinary)

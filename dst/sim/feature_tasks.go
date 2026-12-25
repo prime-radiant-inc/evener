@@ -36,7 +36,7 @@ var _ = Register(&Feature{
 			t.Tool("task_list", map[string]any{"intent": "Finishing", "update": []any{map[string]any{"id": max(d.n, 1), "status": "done"}}})
 		},
 	},
-	Check: func(r *Runner, _ *Evidence) {
+	Check: func(r *Runner, e *Evidence) {
 		for _, c := range r.chats() {
 			// Helpers work on a list of their own or on that of their parent.
 			files, saved := savedBy(c), map[string]bool{}
@@ -57,7 +57,13 @@ var _ = Register(&Feature{
 				if rec == nil {
 					continue
 				}
-				for _, x := range rec.Entries {
+				if file == c.File {
+					rec = e.Records[c.Slot]
+				}
+				for _, x := range rec.entries() {
+					if x.Old { // a copy begins with an empty list
+						continue
+					}
 					for _, call := range x.Calls {
 						for _, title := range taskTitle.FindAllString(call.State, -1) {
 							if !saved[title] {

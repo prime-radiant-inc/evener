@@ -624,8 +624,11 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 	}
 	w, err := writeTranscriptHeader(fs, f, tail, header, sync)
 	if err != nil {
-		_ = f.Close() // cleanup on error path; the header error is what matters
+		// Cleanup on the error path; the header error is what matters. Readers
+		// refuse a file without its header, and take none for not created yet.
+		_ = f.Close()
 		tail.release()
+		_ = fs.Remove(path)
 		return nil, err
 	}
 	return w, nil

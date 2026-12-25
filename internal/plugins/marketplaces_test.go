@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -699,6 +700,138 @@ func TestFailedFetch_LeavesNoPartialClone(t *testing.T) {
 				t.Fatalf("entry = %+v, want it unchanged at %+v", got, seeded["acme"])
 			}
 		})
+	}
+}
+
+// A marketplace takes its name from the caller or, failing that, from its
+// catalog; one that has neither is refused and nothing is recorded.
+func TestAddMarketplace_ACatalogWithNoNameNeedsOneFromTheCaller(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"), `{"owner":{"name":"o"},"plugins":[]}`)
+	src := Source{Kind: SourceDirectory, Path: dir}
+	m, ctx := newManagerCtx(t)
+
+	if _, err := m.AddMarketplace(ctx, "", src); err == nil {
+		t.Fatal("a marketplace with no name from either side was added")
+	}
+	if mk, err := m.ListMarketplaces(ctx); err != nil || len(mk) != 0 {
+		t.Fatalf("ListMarketplaces = %v, %v; want nothing recorded", mk, err)
+	}
+	if _, err := m.AddMarketplace(ctx, "given", src); err != nil {
+		t.Fatalf("AddMarketplace with a given name: %v", err)
+	}
+	if mk, err := m.ListMarketplaces(ctx); err != nil || len(mk) != 1 || mk["given"].Source.Path != dir {
+		t.Fatalf("ListMarketplaces = %v, %v; want the marketplace under its given name", mk, err)
+	}
+}
+
+// A marketplace whose clone fails to arrive registers nothing and leaves no
+// staging clone, for every kind of git source.
+func TestAddMarketplace_AFailedFetchRegistersNothingAndLeavesNoStaging(t *testing.T) {
+	skipWithoutGit(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	for name, src := range map[string]Source{
+		"url":        {Kind: SourceURL, URL: missing},
+		"git-subdir": {Kind: SourceGitSubdir, URL: missing, Path: "catalog"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, ctx := newManagerCtx(t)
+			if _, err := m.AddMarketplace(ctx, "acme", src); err == nil {
+				t.Fatal("a marketplace that could not be fetched was added")
+			}
+			if mk, err := m.ListMarketplaces(ctx); err != nil || len(mk) != 0 {
+				t.Fatalf("ListMarketplaces = %v, %v; want nothing recorded", mk, err)
+			}
+			mustNotExist(t, m.marketplaceDir(stagingCloneName))
+			mustNotExist(t, m.marketplaceDir("acme"))
+		})
+	}
+}
+
+// A fetched clone that cannot be moved into its place registers nothing and
+// leaves neither the clone nor the staging directory behind.
+func TestAddMarketplace_AClonePlacementThatFailsRegistersNothing(t *testing.T) {
+	skipWithoutGit(t)
+	repo := makeMarketplaceRepo(t, "acme")
+	m, ctx := newManagerCtx(t)
+	m.Stderr = io.Discard
+	origRename := marketplaceRename
+	t.Cleanup(func() { marketplaceRename = origRename }) // package-wide seam: keep this test serial.
+	marketplaceRename = func(string, string) error { return errors.New("rename refused") }
+
+	if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: repo}); err == nil {
+		t.Fatal("a marketplace whose clone could not be placed was added")
+	}
+	if mk, err := m.ListMarketplaces(ctx); err != nil || len(mk) != 0 {
+		t.Fatalf("ListMarketplaces = %v, %v; want nothing recorded", mk, err)
+	}
+	mustNotExist(t, m.marketplaceDir(stagingCloneName))
+	mustNotExist(t, m.marketplaceDir("acme"))
+}
+
+// A marketplaces file that exists but cannot be read is a failure, never an
+// empty store that the next save would write over.
+func TestMarketplaceOperations_RefuseAMarketplacesFileTheyCannotRead(t *testing.T) {
+	dir := makeDirectoryMarketplace(t, "acme", "widget")
+	for _, test := range []struct {
+		name string
+		run  func(ctx context.Context, m *Manager) error
+	}{
+		{"ListMarketplaces", func(ctx context.Context, m *Manager) error { _, err := m.ListMarketplaces(ctx); return err }},
+		{"AddMarketplace", func(ctx context.Context, m *Manager) error {
+			_, err := m.AddMarketplace(ctx, "", Source{Kind: SourceDirectory, Path: dir})
+			return err
+		}},
+		{"RemoveMarketplace", func(ctx context.Context, m *Manager) error { return m.RemoveMarketplace(ctx, "acme") }},
+		{"RefreshMarketplace", func(ctx context.Context, m *Manager) error { return m.RefreshMarketplace(ctx, "acme") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m, ctx := newManagerCtx(t)
+			m.Stderr = io.Discard
+			// A directory where the file belongs: reading it fails, and the
+			// failure is not "absent".
+			if err := os.MkdirAll(m.marketplacesFile(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := test.run(ctx, m); err == nil {
+				t.Fatal("the operation succeeded over a marketplaces file it could not read")
+			}
+			if info, err := os.Stat(m.marketplacesFile()); err != nil || !info.IsDir() {
+				t.Fatalf("the unreadable marketplaces file was replaced: %v, %v", info, err)
+			}
+		})
+	}
+}
+
+// A marketplaces file holding JSON null is an empty store like any other: it
+// lists as empty and takes a new marketplace.
+func TestMarketplaces_AFileHoldingNullIsAnEmptyStore(t *testing.T) {
+	dir := makeDirectoryMarketplace(t, "acme", "widget")
+	m, ctx := newManagerCtx(t)
+	if err := os.MkdirAll(m.Root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.marketplacesFile(), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mk, err := m.ListMarketplaces(ctx)
+	if err != nil || mk == nil || len(mk) != 0 {
+		t.Fatalf("ListMarketplaces = %#v, %v; want an empty, non-nil store", mk, err)
+	}
+	if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceDirectory, Path: dir}); err != nil {
+		t.Fatalf("AddMarketplace into the null store: %v", err)
+	}
+	if mk, err := m.ListMarketplaces(ctx); err != nil || len(mk) != 1 {
+		t.Fatalf("ListMarketplaces = %v, %v; want the added marketplace", mk, err)
+	}
+}
+
+// Refreshing a marketplace that is not registered says so.
+func TestRefreshMarketplace_ReportsAnUnregisteredMarketplace(t *testing.T) {
+	m, ctx := newManagerCtx(t)
+	if err := m.RefreshMarketplace(ctx, "nowhere"); !errors.Is(err, ErrMarketplaceNotFound) {
+		t.Fatalf("RefreshMarketplace = %v, want ErrMarketplaceNotFound", err)
 	}
 }
 

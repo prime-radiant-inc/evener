@@ -18,8 +18,15 @@ export function view(realm) {
   const out = { connected: phase === "ready", phase, path: phone.route?.name ?? "", sessions: [] };
   const page = pageShown(phone);
   if (page !== null) out.pages = [page];
+  const activity = phone.route?.name === "Activity" ? find(phone.screen, (el) => el.type === "FlatList") : null;
+  if (activity !== null) out.listed = { [page]: activity.props.data.map(activity.props.keyExtractor) };
   const toasts = findAll(container, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("toast:")).map((el) => textOf(find(el, (e) => e.type === "Text") ?? el));
   if (toasts.length > 0) out.toasts = toasts;
+  const alerts = findAll(container, (el) => el.props.accessibilityRole === "alert").map(textOf);
+  const preferences = phone.screen === null ? null : propsAbove(phone.screen, (p) => p.value?.offlineStorageUnavailable !== undefined)?.value;
+  const shortcuts = preferences?.snapshot?.keybindings; // its page says so, whichever page is in front
+  if (shortcuts?.draftError || shortcuts?.storageUnavailable || preferences?.offlineStorageUnavailable) alerts.push(shortcuts?.draftError ?? "shortcuts: storage unavailable");
+  if (alerts.length > 0) out.alerts = alerts;
   if (device.dialogs.length > 0) out.dialog = { title: device.dialogs.at(-1).title, buttons: device.dialogs.at(-1).buttons.map((b) => b.label) };
   const screen = conversationScreen(container);
   if (screen !== null) out.open = pane(screen, realm);
@@ -132,9 +139,13 @@ export function pane(screen, realm) {
     canSend: slot !== null && !stopping && enabled(slot),
     canSteer: data.some((row) => row.kind === "ghost" && row.ghost.buttons.includes("steerNow")),
     canStop: slot !== null && stopping && enabled(slot),
-    hasOlder: conversation !== null && (state.savedView ? !state.savedView.exhausted && (state.pagesBefore !== false || state.savedView.cursor !== null) : state.olderCursor !== null || state.trimmedAbove),
+    hasOlder: conversation !== null && hasOlder(state),
   };
 }
+
+// Saved history pages from its own oldest row until a page comes back empty, and keeps the live cursor meanwhile.
+const hasOlder = ({ savedView, pagesBefore, olderCursor, trimmedAbove }) =>
+  (savedView ? !savedView.exhausted && (pagesBefore !== false || savedView.cursor !== null) : olderCursor !== null || trimmedAbove);
 
 // The phone gives no state to what only shows once it is recorded.
 const base = (row, kind, text, extra) => ({ key: row.transcriptKey ?? row.id, kind, text, images: [], status: "completed", pending: false, turn: row.turnId ?? "", ...extra });
@@ -220,6 +231,9 @@ export function waiting(screen) {
   throw new Error(`${folded} waiting messages cannot be read`);
 }
 
+// Whether only this phone knows of a waiting message: it never left, was refused, or nobody can say where it is.
+export const isOwn = ({ state, origin }) => origin.kind !== "queue" && state !== "steering" && state !== "queued";
+
 // The control that opens the messages the list only counts.
 export const moreQueued = (screen) => find(transcript(screen), (el) => el.type === "Pressable" && keyAbove(el, (k) => k === "ghost:moreQueued") !== null);
 
@@ -230,7 +244,7 @@ function pending(ghost, screen, onScreen) {
     key: ghost.key,
     text: ghost.text,
     images: drawn === null ? [] : stagedImages(drawn),
-    state: ghost.localQueued ? "waiting" : ghost.state === "steering" && WAITS.test(ghost.caption) ? "held" : STATES[ghost.state],
+    state: ghost.localQueued && ghost.state !== "held" ? "waiting" : ghost.state === "steering" && WAITS.test(ghost.caption) ? "held" : STATES[ghost.state],
     kind: ghost.state,
     caption: ghost.caption,
     ...(ghost.origin.clientMutationId ? { mutation: ghost.origin.clientMutationId } : {}),

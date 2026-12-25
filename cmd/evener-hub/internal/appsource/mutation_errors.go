@@ -46,14 +46,15 @@ func remoteHubUnavailable(id, detail string) error {
 	return remoteHubUnavailableError{appwire.SessionUnavailable(message)}
 }
 
-// MutationNeverForwarded reports whether err, the failure of a mutation on one
-// session, proves that the mutation was not sent to the session's remote hub.
-// Every loss after it was sent is a mutationOutcomeUnknown, so an unreachable
-// hub that still shows as one was met before that: when the call found no
-// channel, or when a read the mutation needed first lost it.
-func MutationNeverForwarded(err error) bool {
-	_, ok := errors.AsType[remoteHubUnavailableError](err)
-	return ok
+// MutationNeverForwarded returns the refusal in err, the failure of a mutation
+// on one session, that proves the mutation was not sent to the session's remote
+// hub, and false when err proves no such thing. Every loss after it was sent is
+// a mutationOutcomeUnknown, so an unreachable hub that still shows as one was
+// met before that: when the call found no channel, or when a read the mutation
+// needed first lost it. The refusal carries plain ErrorData.
+func MutationNeverForwarded(err error) (appwire.WireError, bool) {
+	unavailable, ok := errors.AsType[remoteHubUnavailableError](err)
+	return unavailable.WireError, ok
 }
 
 // isTransportLoss reports the failure shapes every source's transport shares:

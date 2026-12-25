@@ -1,0 +1,46 @@
+{
+ "guards": "^flicker",
+ "seed": 780028,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "eyes"
+ ],
+ "steps": [
+  {
+   "at": 100,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [run 6000] [say]"
+  },
+  {
+   "at": 3000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 3300,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 3900,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [say]",
+   "mode": "steer"
+  }
+ ]
+}

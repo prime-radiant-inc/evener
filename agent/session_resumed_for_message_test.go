@@ -10,8 +10,8 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// resumeForMessage restores the session a dead daemon left in dir, launched for
-// the message "woke". The model runs first on its first request.
+// resumeForMessage restores the session a dead daemon left in dir, as a message
+// that wakes it does. The model runs first on its first request.
 func resumeForMessage(t *testing.T, dir, id string, first func(sess *Session)) *Session {
 	t.Helper()
 	meta, err := schema.LoadSessionMeta(dir, id)
@@ -25,7 +25,7 @@ func resumeForMessage(t *testing.T, dir, id string, first func(sess *Session)) *
 		return agenttest.FinalResponse("done")
 	})...))
 	restored, err = RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta,
-		RestoreSessionConfig{StateDir: dir, ResumedForMutation: "cm-woke", testOnly: sharingHostProbe(testConfig{})})
+		RestoreSessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
 	if err != nil {
 		t.Fatalf("restore the session: %v", err)
 	}
@@ -36,7 +36,7 @@ func resumeForMessage(t *testing.T, dir, id string, first func(sess *Session)) *
 // The person who wakes a session sends a message to a session at rest. The
 // daemon may first take what the last one left, and the message waits for that
 // instead of coming back to the person.
-func TestTheMessageADaemonWasStartedForRunsBehindTheWorkItFound(t *testing.T) {
+func TestTheMessageThatWakesASessionRunsBehindTheWorkItLeft(t *testing.T) {
 	t.Parallel()
 
 	t.Run("messages that waited in the queue", func(t *testing.T) {
@@ -92,6 +92,21 @@ func TestTheMessageADaemonWasStartedForRunsBehindTheWorkItFound(t *testing.T) {
 		assertRanInOrder(t, restored, "taken", "woke")
 	})
 
+	t.Run("another client's message sent meanwhile", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		queueOneMutation(t, crashed, "cm-waiting", "waiting")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(sess *Session) {
+			startMutation(t, sess, "other")
+			startMutation(t, sess, "woke")
+		})
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "waiting", "other", "woke")
+	})
+
 	t.Run("a start this daemon has not taken yet", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -124,25 +139,4 @@ func TestTheMessageADaemonWasStartedForRunsBehindTheWorkItFound(t *testing.T) {
 		runServeProbes(t, restored)
 		assertRanInOrder(t, restored, "woke")
 	})
-}
-
-func TestAnotherMessageIsRefusedWhileTheDaemonRunsTheWorkItFound(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	crashed := newOrderTestSession(t, dir, nil)
-	queueOneMutation(t, crashed, "cm-waiting", "waiting")
-	crashed.Close()
-
-	var refused error
-	restored := resumeForMessage(t, dir, crashed.ID(), func(sess *Session) {
-		_, refused = sess.AcceptClientMutationStart(appwire.TurnStartParams{
-			ClientMutationID: "cm-other",
-			Input:            []appwire.InputItem{{Type: "text", Text: "other"}},
-		})
-	})
-	runServeProbes(t, restored)
-	if !isClientMutationConflict(refused) {
-		t.Fatalf("another start while the queued message runs = %v, want a conflict", refused)
-	}
-	assertRanInOrder(t, restored, "waiting")
 }

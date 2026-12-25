@@ -34,7 +34,7 @@ func WithStore(path string, use func(*Store) error) (err error) {
 	writer := writerOf(path)
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
-	if writer.store != nil && writer.store.canWrite() {
+	if writer.store != nil {
 		return use(writer.store)
 	}
 	store, err := openFs(afero.NewOsFs(), path)
@@ -45,8 +45,14 @@ func WithStore(path string, use func(*Store) error) (err error) {
 	return use(store)
 }
 
-func (s *Store) canWrite() bool {
+// handOver leaves the journal to a store that is about to open on it. It takes
+// a refused append back first, so that the next store does not read it as a
+// record. Where the disk refuses, the bytes are the next store's from then on,
+// and this one never cuts them.
+func (s *Store) handOver() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ensureOpenLocked() == nil
+	if s.takeBackRefusedLocked() != nil {
+		s.refused.wrote = nil
+	}
 }

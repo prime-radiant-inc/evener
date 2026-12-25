@@ -241,7 +241,7 @@ extension WireMethod where Params == TurnStartParams, Result == TurnStartRespons
 }
 
 extension WireMethod where Params == TurnSteerParams, Result == TurnSteerResponse {
-    /// Injects a steering message into the active turn.
+    /// Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session.
     public static var turnSteer: WireMethod<TurnSteerParams, TurnSteerResponse> { WireMethod<TurnSteerParams, TurnSteerResponse>("turn/steer") }
 }
 
@@ -1056,7 +1056,7 @@ extension WireNotification where Params == ConversationProvenanceChangedParams {
 }
 
 extension WireNotification where Params == PendingMutationsChangedParams {
-    /// The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it.
+    /// The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images.
     public static var threadPendingMutationsChanged: WireNotification<PendingMutationsChangedParams> { WireNotification<PendingMutationsChangedParams>("thread/pending-mutations/changed") }
 }
 

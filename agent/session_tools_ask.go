@@ -69,7 +69,9 @@ func (s *Session) isSubagentSession() bool {
 	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent || s.cfg.ToolsOnlyChild
 }
 
-func interactiveRootSession(cfg SessionConfig, subagent bool) bool {
+// interactiveRootSession takes the config by pointer so that a turn, with or
+// without the session lock, reads only fields that are fixed at construction.
+func interactiveRootSession(cfg *SessionConfig, subagent bool) bool {
 	return !cfg.NonInteractive && cfg.spawn.parentSessionID == "" && !subagent
 }
 
@@ -77,7 +79,7 @@ func interactiveRootSession(cfg SessionConfig, subagent bool) bool {
 // human-partner root session. Unlike hasHumanPartnerToAsk, an attached
 // --ask-responder does not make a one-shot headless run interactive.
 func (s *Session) isInteractiveRoot() bool {
-	return interactiveRootSession(s.cfg, s.isSubagentSession())
+	return interactiveRootSession(&s.cfg, s.isSubagentSession())
 }
 
 // hasHumanPartnerToAsk reports whether someone can answer this session: an

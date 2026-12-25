@@ -708,17 +708,20 @@ If both input persistence and that compensating atomic batch append fail, the
 exact non-launched runtime binding remains installed and capacity
 remains held. A process-local recovery-required latch rejects model, tool,
 steer, and successor admission without changing durable lifecycle authority.
-Explicit stop may settle that exact lease, and restart deterministically folds
-the durable running generation as failed/runtime_lost. The provider is never
-launched through this failure path.
+The running daemon keeps the batch in memory and appends it again with backoff
+until the journal takes it. Explicit stop may settle that exact lease first, and
+restart deterministically folds the durable running generation as
+failed/runtime_lost. The provider is never launched through this failure path.
 
 The same recovery-required latch protects an exact running binding when a
 terminal-preparation append fails and the fallback atomic finish cannot be
 persisted. The controller retains the binding, capacity, and finalization
-claim. Only an exact covering stop may repair the generation: it fsyncs the
-canonical stopped run finish first and releases process state only after that
-append succeeds. A failed repair leaves the same stop and exact binding intact
-for retry.
+claim, keeps the run's own outcome in memory, and retries the finish with
+backoff until the journal takes it. Two things can end the retries first. An
+exact covering stop fsyncs the canonical stopped run finish and releases process
+state only after that append succeeds; a failed one leaves the same stop and
+exact binding intact for retry. A session that closes, or a crash, leaves the
+durable running generation, which restart folds as failed/runtime_lost.
 
 ### Steer a running delegate
 
@@ -990,10 +993,22 @@ If the stop-request append fails, no cancellation is dispatched and aggregate
 state is unchanged. Once the append succeeds, cancellation-plan failures leave
 the stop pending and return an honest error; retry reuses the same pending
 operation rather than reopening the subtree or appending a competing stop.
-If a stop reconciliation driver previously returned an append error, close
-joins that exact driver and retries the same pending stop. Persistent store
-failure returns promptly; a successful retry clears the failed driver result
-and lets close continue without inventing a second stop identity.
+
+A stop reconciliation driver that meets a failure ends with it at once: a
+refused append of the stopped run finish, of an attention resolution or of the
+stop completion, a shell repair its journal refuses, or evidence that cannot be
+read. Whoever waits for that driver sees the failure and never waits through a
+pause. The stop warns once and gets a new driver for the same pending operation
+after a pause that doubles up to its ceiling, for as long as the session lives.
+The deliveries a failed pass had planned stay with the store for the next one.
+Until a driver completes the stop, a stop of any delegate outside it is refused
+target_busy and the daemon cannot retire. Three things end the retries: the
+stop's completion, a second request for the same stop, which starts a driver of
+its own at once, and a close. Close joins the current driver and retries the
+same pending stop within its own budget. Persistent store failure returns
+promptly there; a successful retry clears the failed driver result and lets
+close continue without inventing a second stop identity. A closed store takes
+nothing any more, so no driver follows that failure.
 
 After restart, a requested but incomplete stop is reconstructed before any
 new admission. No old runtime exists, so running generations settle

@@ -92,6 +92,7 @@ type Conn struct {
 	closed    bool
 	server    bool      // the accepting half
 	gone      bool      // the route is lost, see Link.Vanish
+	dead      bool      // broken here, whether or not the other end was told, see Link.Reset
 	lastAt    time.Time // when the last segment sent to the peer arrives
 	flying    []func()  // sent, not yet arrived
 	held      []func()  // arrivals waiting for the link to come back
@@ -171,6 +172,7 @@ func (n *Network) listen(address string) (*Listener, error) {
 	l := &Listener{n: n, p: p, key: port, addr: &net.TCPAddr{IP: ip, Port: num}}
 	m.ports[port] = l
 	p.lists[l] = true
+	n.k.lives(p, Listens)
 	return l, nil
 }
 
@@ -187,6 +189,7 @@ func (n *Network) listenUnix(path string) (*Listener, error) {
 	l := &Listener{n: n, p: p, key: p.file(path), addr: &net.UnixAddr{Name: path, Net: "unix"}}
 	p.On.ports[l.key] = l
 	p.lists[l] = true
+	n.k.lives(p, Listens)
 	return l, nil
 }
 
@@ -267,6 +270,7 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 	l.queue = append(l.queue, b)
 	ring(&l.wait)
 	n.k.Trace.net(p, l.p, "connect", n.nconn, nil)
+	n.k.lives(l.p, Called)
 	return a, nil
 }
 
@@ -388,10 +392,10 @@ func (c *Conn) Write(b []byte) (int, error) {
 			if len(data) < n { // Pass keeps the rest, and no reader makes room
 				ring(&c.writeWait)
 			}
-			if q.closed {
-				// Data for a closed socket is answered with a reset.
-				c.send(func() {})
-				c.fail(syscall.EPIPE, syscall.ECONNRESET)
+			if q.closed || q.dead {
+				// Data for a closed socket is answered with a reset. Until that
+				// arrives, the writer is told that all is well.
+				q.send(func() { c.fail(syscall.EPIPE, syscall.ECONNRESET) })
 				return
 			}
 			if q.inErr != nil {
@@ -461,36 +465,43 @@ func (l *Link) arrive(of func(c *Conn) bool) {
 	}
 }
 
-// hold keeps a segment until the link is back. Between machines that includes
-// the end of a connection whose process is gone by then.
+// hold keeps a segment until the link is back. That includes what a process
+// sent last, and the end of its connection, if it is gone by then.
 func (c *Conn) hold(arrive func()) {
-	if c.closed && c.link == c.n.Between {
-		c.link.late = append(c.link.late, arrive)
+	if c.closed || c.dead {
+		c.link.late = append(append(c.link.late, c.held...), arrive)
+		c.held = nil
 		return
 	}
 	c.held = append(c.held, arrive)
 }
 
-// Reset breaks every connection on the link. With silent set, only the
-// dialling or accepting half learns at once; the other finds out when it
-// next writes.
-func (l *Link) Reset(silent bool) int {
+// Told says which end of a connection hears that it is broken.
+type Told int
+
+const (
+	Both     Told = iota
+	Dialler       // the other end waits on, and finds out when it next writes
+	Accepter      // the same the other way round
+)
+
+// Reset breaks every connection on the link.
+func (l *Link) Reset(told Told) int {
 	n := 0
 	for _, c := range sortedConns(l.conns) {
-		if c.closed || c.inErr != nil {
+		if c.server || c.closed || c.inErr != nil || c.dead || c.peer.dead {
 			continue
 		}
 		n++
 		c.held, c.peer.held = nil, nil
-		if silent {
-			q := c.peer
+		if told != Accepter {
+			c.dead = true
 			c.fail(syscall.ECONNRESET, syscall.ECONNRESET)
-			q.outErr = syscall.ECONNRESET
-			delete(l.conns, q)
-			continue
 		}
-		c.fail(syscall.ECONNRESET, syscall.ECONNRESET)
-		c.peer.fail(syscall.ECONNRESET, syscall.ECONNRESET)
+		if told != Dialler {
+			c.peer.dead = true
+			c.peer.fail(syscall.ECONNRESET, syscall.ECONNRESET)
+		}
 	}
 	return n
 }
@@ -552,8 +563,12 @@ func (c *Conn) vanish() {
 			q.fail(syscall.ECONNRESET, syscall.ECONNRESET)
 			return
 		}
+		// The end of a TCP stream does not say whether anybody still listens:
+		// the answer to the next thing written does.
 		q.inErr = io.EOF
-		q.outErr = syscall.EPIPE
+		if q.local.Network() == "unix" {
+			q.outErr = syscall.EPIPE
+		}
 		ring(&q.readWait)
 		ring(&q.writeWait)
 	})
