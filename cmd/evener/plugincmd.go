@@ -124,10 +124,7 @@ func runPluginMarketplace(args []string, stdout, stderr io.Writer) error {
 		if strings.HasPrefix(*gitRef, "refs/") {
 			return errors.New("--ref takes a branch or tag name, not a fully qualified ref")
 		}
-		src, err := parseMarketplaceSourceArg(srcArg)
-		if err != nil {
-			return err
-		}
+		src := parseMarketplaceSourceArg(srcArg)
 		if *gitRef != "" {
 			if !src.Kind.HasRemote() {
 				return errors.New("--ref applies only to git sources, not a local directory")
@@ -243,15 +240,15 @@ func renderCatalog(w io.Writer, cat plugins.Catalog, asJSON bool) error {
 
 // parseMarketplaceSourceArg maps a CLI arg to a Source: "owner/repo" → github,
 // "https://…"/"git@…" → url, an existing local path → directory.
-func parseMarketplaceSourceArg(arg string) (plugins.Source, error) {
+func parseMarketplaceSourceArg(arg string) plugins.Source {
 	switch {
 	case strings.HasPrefix(arg, "https://"), strings.HasPrefix(arg, "http://"), strings.HasPrefix(arg, "git@"):
-		return plugins.Source{Kind: plugins.SourceURL, URL: arg}, nil
+		return plugins.Source{Kind: plugins.SourceURL, URL: arg}
 	case strings.Count(arg, "/") == 1 && !strings.Contains(arg, ":") && !strings.HasPrefix(arg, "."):
-		return plugins.Source{Kind: plugins.SourceGitHub, Repo: arg}, nil
+		return plugins.Source{Kind: plugins.SourceGitHub, Repo: arg}
 	default:
 		// treat as a local directory path
-		return plugins.Source{Kind: plugins.SourceDirectory, Path: arg}, nil
+		return plugins.Source{Kind: plugins.SourceDirectory, Path: arg}
 	}
 }
 

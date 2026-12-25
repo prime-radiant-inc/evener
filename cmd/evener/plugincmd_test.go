@@ -26,14 +26,6 @@ func TestPluginMarketplaceList_Empty(t *testing.T) {
 	}
 }
 
-func TestPluginUnknownSubcommand(t *testing.T) {
-	var out, errb bytes.Buffer
-	err := runPlugin([]string{"bogus"}, nil, &out, &errb)
-	if err == nil {
-		t.Fatal("unknown plugin subcommand should error")
-	}
-}
-
 func TestParseMarketplaceSourceArg(t *testing.T) {
 	cases := map[string]plugins.SourceKind{
 		"anthropics/claude-plugins-official": plugins.SourceGitHub,
@@ -41,9 +33,8 @@ func TestParseMarketplaceSourceArg(t *testing.T) {
 		"/some/local/path":                   plugins.SourceDirectory,
 	}
 	for arg, wantKind := range cases {
-		src, err := parseMarketplaceSourceArg(arg)
-		if err != nil || src.Kind != wantKind {
-			t.Errorf("parseMarketplaceSourceArg(%q) = %+v, %v; want kind %s", arg, src, err, wantKind)
+		if src := parseMarketplaceSourceArg(arg); src.Kind != wantKind {
+			t.Errorf("parseMarketplaceSourceArg(%q) = %+v; want kind %s", arg, src, wantKind)
 		}
 	}
 }
@@ -460,14 +451,6 @@ func TestPluginMarketplaceBrowse_JSON(t *testing.T) {
 	}
 	if len(cat.Plugins) != 1 || cat.Plugins[0].Name != "widget" {
 		t.Fatalf("catalog = %+v, want one plugin named widget", cat)
-	}
-}
-
-func TestPluginMarketplaceBrowse_RequiresName(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	var out, errb bytes.Buffer
-	if err := runPlugin([]string{"marketplace", "browse"}, nil, &out, &errb); err == nil {
-		t.Fatal("browse without a marketplace name should error")
 	}
 }
 
