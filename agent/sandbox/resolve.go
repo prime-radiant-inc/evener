@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -1212,7 +1213,7 @@ func withEvenerSecretMasks(masked []string, host HostFacts, worktree string, pre
 	for _, s := range secrets {
 		landing := physicalLanding(s.Path)
 		if s.Precreate && precreate {
-			_ = os.MkdirAll(landing, 0o700)
+			_ = fsatomic.MkdirAll(landing, 0o700)
 		}
 		for _, p := range []string{s.Path, landing} {
 			if !isUnderAnyRoot(p, masked) {

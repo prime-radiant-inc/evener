@@ -7,6 +7,8 @@ import (
 	"os"
 	"sync"
 	"syscall"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // ownershipFlock is the syscall seam behind withOwnershipLock. Tests replace
@@ -56,7 +58,7 @@ func StrongOwnershipAvailable() bool { return true }
 // mutual exclusion. Blocking flock (not LOCK_NB) so a replacement's write
 // queues behind a stale remove instead of failing spuriously.
 func withOwnershipLock(dir string, pid int, fn func() error) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := fsatomic.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create rendezvous dir: %w", err)
 	}
 	f, err := os.OpenFile(ownershipLockPath(dir, pid), os.O_CREATE|os.O_RDWR, 0o600)

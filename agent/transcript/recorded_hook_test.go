@@ -97,7 +97,7 @@ func TestRecordedHookSeesAnotherWritersAppend(t *testing.T) {
 // takes its ordinal afterwards.
 func TestRecordedHookNeverSeesARolledBackAppend(t *testing.T) {
 	base := afero.NewMemMapFs()
-	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(5))), faultTranscriptPath, faultTestHeader(), true)
+	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(created+1))), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

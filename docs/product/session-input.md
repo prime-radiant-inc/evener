@@ -30,6 +30,10 @@ ancestor names the ancestor's scratch: the descendant's session-scoped document
 read cannot serve it, and the row shows the file as a non-opening marker rather
 than a control that would open an unreadable document.
 
+A stored file and the folders made for it are on the disk before the message
+that names it is recorded. A power cut cannot keep the message and lose the
+file, unless the system empties its temporary folder at boot.
+
 Hub ingress enforces the shared attachment caps before anything is forwarded or
 spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
 cumulatively across files, and 64 MiB across all attachments. File input is a
