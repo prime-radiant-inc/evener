@@ -317,6 +317,11 @@ func (r *Runner) onScreen(c *Client, planned int) int {
 					return x.Slot
 				}
 			}
+			for _, x := range r.chats() { // it may have been deleted elsewhere
+				if x.ID != "" && x.Gone == "deleted" && v.Open.Ref == r.refOf(x) {
+					return x.Slot
+				}
+			}
 		}
 	}
 	return planned
