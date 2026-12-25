@@ -179,6 +179,12 @@ re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
+A session whose daemon speaks another protocol is read from saved history too,
+and that read withholds every action. When that daemon is gone, by a forced
+shutdown, an exit or a crash, or a daemon of the hub's own version serves the
+session instead, the hub sends the same resync to the readers of the session and
+of its delegates.
+
 A hub that relays a session of a remote host is a subscriber of that host's
 hub, and its clients' re-reads reach the host as snapshots. Its
 [remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)

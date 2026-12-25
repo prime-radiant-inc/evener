@@ -421,6 +421,9 @@ type Roster struct {
 	// (the crashed path) or its rendezvous file is (a clean exit). Never for
 	// a claim parked unresolved - that daemon may still be there.
 	onSessionGone func(gone LiveEntry)
+	// onFenceEnded, when set via SetOnFenceEnded, is fired by Refresh for a
+	// session that a daemon of another protocol holds no longer.
+	onFenceEnded func(was LiveEntry)
 }
 
 // NewRoster returns a Roster that scans runDir on demand.
@@ -547,6 +550,23 @@ func (r *Roster) SetOnSessionGone(fn func(gone LiveEntry)) {
 	r.mu.Lock()
 	r.onSessionGone = fn
 	r.mu.Unlock()
+}
+
+// SetOnFenceEnded registers a callback fired by Refresh, once, for each session
+// whose daemon spoke another protocol and holds it no longer: it left for good,
+// or a daemon of this version serves the session now. It runs after the gone
+// hook. No relay feeds the subscribers of such a session, so nothing else tells
+// them that it takes messages again.
+func (r *Roster) SetOnFenceEnded(fn func(was LiveEntry)) {
+	r.mu.Lock()
+	r.onFenceEnded = fn
+	r.mu.Unlock()
+}
+
+// fenced reports whether the entry's daemon speaks another protocol. A claim
+// parked unresolved carries no status, only the protocol its file names.
+func (e LiveEntry) fenced() bool {
+	return !e.Crashed && (e.Status == appwire.ThreadStatusRestartRequired || e.Protocol != "" && e.Protocol != appwire.ProtocolVersion)
 }
 
 // Refresh re-scans the rendezvous dir and updates the in-memory roster.
@@ -767,8 +787,10 @@ type listingPublication struct {
 	changed        bool
 	statusChanges  []string
 	gone           []LiveEntry
+	fenceEnded     []LiveEntry
 	onStatusChange func(sessionIDs ...string)
 	onSessionGone  func(gone LiveEntry)
+	onFenceEnded   func(was LiveEntry)
 	onChange       func()
 }
 
@@ -788,12 +810,21 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 		gone:           sessionsGone(prevBySess, prevUnconfirmed, bySess, unconfirmed),
 		onStatusChange: r.onStatusChange,
 		onSessionGone:  r.onSessionGone,
+		onFenceEnded:   r.onFenceEnded,
 		onChange:       r.onChange,
+	}
+	for _, was := range publication.gone {
+		if was.fenced() {
+			publication.fenceEnded = append(publication.fenceEnded, was)
+		}
 	}
 	for id, cur := range bySess {
 		prev, had := prevBySess[id]
 		if had && (prev.Status != cur.Status || prev.probedName != cur.probedName || cur.LastTurnEndedAt.After(prev.LastTurnEndedAt)) {
 			publication.statusChanges = append(publication.statusChanges, id)
+		}
+		if had && prev.fenced() && !cur.Crashed && !cur.fenced() {
+			publication.fenceEnded = append(publication.fenceEnded, CloneLiveEntry(prev))
 		}
 	}
 	slices.Sort(publication.statusChanges)
@@ -811,6 +842,11 @@ func (p listingPublication) fire() {
 	if p.onSessionGone != nil {
 		for _, entry := range p.gone {
 			p.onSessionGone(entry)
+		}
+	}
+	if p.onFenceEnded != nil {
+		for _, entry := range p.fenceEnded {
+			p.onFenceEnded(entry)
 		}
 	}
 	if p.changed && p.onChange != nil {
