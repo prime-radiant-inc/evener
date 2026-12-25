@@ -996,8 +996,11 @@ func (x *Index) extend(length int64) error {
 		// records instead, which the replay extends from the same place the
 		// interrupted extension did.
 		counts, err := x.committedItemCountsByTurn()
+		if errors.Is(err, errCorrupt) {
+			return x.rebuild(length, "")
+		}
 		if err != nil {
-			return x.fail(err)
+			return err
 		}
 		x.builder.replayOrdinals = counts
 	} else {
@@ -1065,7 +1068,16 @@ func (x *Index) extend(length int64) error {
 		}
 		return x.rebuild(length, x.meta.Incarnation)
 	}
-	return x.writeMeta()
+	// Cutting the update log reads committed records back, and those can be
+	// damaged. Nothing else would rebuild them: Open closes a handle that
+	// cannot catch up, and its stale mark goes with it.
+	if err := x.writeMeta(); !errors.Is(err, errCorrupt) {
+		return err
+	}
+	if err := x.resetOutlines(); err != nil {
+		return err
+	}
+	return x.rebuild(length, "")
 }
 
 // repairBuilder brings x.builder up to date with the covered records when
