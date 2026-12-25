@@ -40,6 +40,7 @@ const session = (type: string, texts: string[] = [], over: Partial<GhostSource> 
 	status: { type },
 	capabilities: caps(),
 	queue: queue(texts),
+	turns: [],
 	...over,
 });
 const pending = (over: Partial<PendingTurnEntry> = {}): PendingTurnEntry => ({
@@ -76,6 +77,32 @@ describe("queued messages (spec 8.5)", () => {
 			menu: ["edit", "cancel"],
 			origin: { kind: "queue", entry: { index: 0, id: "queue_1" } },
 		});
+	});
+
+	it("leaves out a queued message the transcript holds, and shows it again once it does not", () => {
+		const holding = (clientMutationId?: string): ThreadModel["turns"] => [
+			{
+				id: "t1",
+				status: "inProgress",
+				items: [{ id: "i1", turnId: "t1", type: "userMessage", text: "same words", clientMutationId }],
+			},
+		];
+		// The third entry comes from a daemon that names no submission for it.
+		const at = session("active", ["same words", "same words", "same words"]);
+		const waiting = { ...at, queue: { ...at.queue, clientMutationIds: ["m1", "m2", ""] } } as GhostSource;
+		const entries = (turns: ThreadModel["turns"]) =>
+			ghosts({ ...waiting, turns }, [], null, [], true).map(({ origin }) => origin.kind === "queue" && origin.entry);
+		expect(entries(holding("m1"))).toEqual([
+			{ index: 1, id: "queue_2" },
+			{ index: 2, id: "queue_3" },
+		]);
+		const all = [
+			{ index: 0, id: "queue_1" },
+			{ index: 1, id: "queue_2" },
+			{ index: 2, id: "queue_3" },
+		];
+		expect(entries([])).toEqual(all);
+		expect(entries(holding())).toEqual(all);
 	});
 
 	it("offers no Steer now to a harness that can't steer", () => {

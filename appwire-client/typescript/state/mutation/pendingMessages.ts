@@ -150,7 +150,7 @@ export interface PendingMessagesInput<A extends MutationAttachmentRef = Mutation
   consumedQueueEntries?: readonly ConsumedQueueEntry[];
   model: ThreadModel | undefined;
   // Ids the client has already seen as delivered. A later bounded read that
-  // drops the item cannot resurrect the row.
+  // drops the item cannot resurrect the row, unless the queue lists the message.
   deliveredHere?: ReadonlySet<string>;
   // The transcript identity set, when the caller already computed it for the
   // same model. Avoids a second full transcript walk per projection.
@@ -1125,7 +1125,10 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const localRecord = familyRecord(local);
     const pending = mutationId ? pendingById.get(mutationId) : undefined;
     const id = mutationId ?? (entryId ? `queue:${entryId}` : `queue:${index}`);
-    if (isDelivered(id)) continue;
+    // The queue is the session's word that a message waits, so only a transcript
+    // that holds the message outweighs it. What this page saw recorded earlier
+    // does not: a message can return to the queue.
+    if (transcriptIds.has(id)) continue;
     // The steer that took the entry can be recorded before the queue without
     // the entry arrives.
     if (entryId && recordedOwnerOf({ entryId, clientMutationId: id })) continue;
