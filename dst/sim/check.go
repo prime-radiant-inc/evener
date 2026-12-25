@@ -595,7 +595,9 @@ func (r *Runner) cutInTurn(c *Call) bool {
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
 	for _, d := range r.Ends {
-		from, until := c.At, d.At
+		// A request on its way outlives the daemon that sent it, by less than
+		// the next daemon needs to start.
+		from, until := c.At-1e4, d.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {
