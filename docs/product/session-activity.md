@@ -1033,7 +1033,12 @@ read can acquire membership while obtaining its rich response. Membership
 acquisition and final release are ordered. A reader that waits on another's
 first read shares its failure, unless the source refused only the outline view or
 held snapshot that read asked for: that says nothing about the session, so the
-waiting reader subscribes for itself or joins the owner's next read. On a
+waiting reader subscribes for itself or joins the owner's next read. A failure
+that arrives after a newer read subscribed is ignored. A refused subscription
+says nothing about the summary or lists it kept from being read: when any owner's
+read later subscribes, the activity store asks once more for each one it
+observes, and for a closed list when it next opens. A list or summary that the
+hub itself refused is not asked for again by a subscription. On a
 same-thread resync, session and subtree activity owners share one pending
 metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
