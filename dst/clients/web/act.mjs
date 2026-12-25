@@ -234,6 +234,8 @@ async function start(page, { text, images = [], host, cwd, model }) {
   if (card() === null) {
     if (!(await page.click(button(doc, /^new session$/i)))) return refused("no New session control");
     if (!(await realm.until(() => card() !== null, PATIENCE))) return refused("the new-session form did not appear");
+    // It opens with what an earlier start left there, and nobody types over that unseen.
+    if (text !== undefined && !["", text].includes(editorText(find(card(), "[role=textbox]")))) return refused("the form holds an earlier message");
   }
   if (host !== undefined) {
     const reason = await chooseHost(page, host);
