@@ -273,6 +273,12 @@ collapsing the card releases its share of the watch. A mounted card keeps its
 last five quotes and counts so the reader keeps their place while the watch
 reconnects on return. The parent still supplies status, and an open child
 conversation keeps its own subscription. Preview cards never start a watch.
+A daemon that resumed a session loads a resting subagent only when there is work
+for it. Until then a card reads the subagent's saved history. When a subagent
+that somebody has open starts, its parent's update makes the hub ask the daemon
+which subagents it serves, and every reader of a newly listed one is told to
+read again. Without a relay of the parent, the hub notices at its next check of
+the daemons, at most about five seconds later.
 The count leaves out a turn that ended before it recorded anything, as a page of
 history does.
 
