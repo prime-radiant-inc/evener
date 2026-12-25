@@ -329,6 +329,9 @@ const CANONICAL_MUTATION_PROJECTION: Readonly<Record<MutationKind, "pending" | "
 	clear: "reflected",
 };
 
+/** An action the service refused by itself, before anything left the phone. */
+export class ActionNotSentError extends Error {}
+
 function requireObject(raw: unknown, label: string): Record<string, unknown> {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
 		throw new Error(`ConversationService: ${label} is not an object`);
@@ -609,13 +612,13 @@ export function createConversationService<ReadLease = unknown>(
 	}
 
 	function requireRef(): string {
-		if (ref === null) throw new Error("ConversationService: no thread open");
+		if (ref === null) throw new ActionNotSentError("ConversationService: no thread open");
 		return ref;
 	}
 
 	function requireCap(cap: keyof ThreadCapabilities, action: string): void {
 		if (capabilities === null || !capabilities[cap]) {
-			throw new Error(`Action "${action}" is not available for this thread`);
+			throw new ActionNotSentError(`Action "${action}" is not available for this thread`);
 		}
 	}
 

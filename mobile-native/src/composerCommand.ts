@@ -6,8 +6,10 @@ import {
 	hasForeignHarness,
 	matchBuiltinInvocation,
 	mergeSlashCommands,
+	mutationErrorData,
 } from "@evener/appwire-client";
 import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
+import { ActionNotSentError } from "./conversation/services/conversation";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -80,7 +82,8 @@ export function builtinComposerItems(session: ComposerCommandSession) {
 
 export class CommandArgumentError extends Error {}
 
-/** A command the phone refused before anything left it: its text goes back to
+/** A command that ran nowhere, because the phone refused it before anything
+ * left it or the hub answered that it did not take it: its text goes back to
  * the composer to try again, rather than standing as a send to confirm. It is
  * a CommandArgumentError so the screen shows its message like any refusal; a
  * handler that treats it differently tests for it first, as the restore in
@@ -178,7 +181,12 @@ export async function submitComposerCommand(
 		);
 	if (id === "clear") {
 		operation = async () => {
-			const response = await service.clear();
+			const response = await service.clear().catch((error: unknown) => {
+				// The hub answered that nothing was cleared, so nothing is left to confirm.
+				if (error instanceof Error && mutationErrorData(error)?.mutationOutcome === "notAccepted")
+					throw new CommandNotSentError(`Couldn't clear the session: ${error.message}`);
+				throw error;
+			});
 			afterSubmit = () => context.cleared(response);
 		};
 	} else if (id === "aside") {
@@ -271,7 +279,11 @@ export async function submitComposerCommand(
 			id === "steer" || id === "queue" ? document.submit.bind(document) : document.submitBuiltinCommand.bind(document);
 		await submit(async (_text, _images, captureContext) => {
 			if (!context.isCurrent()) return false;
-			await operation(captureContext);
+			await operation(captureContext).catch((error: unknown) => {
+				if (error instanceof ActionNotSentError)
+					throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
+				throw error;
+			});
 			completed = match.command.id;
 			return true;
 		});

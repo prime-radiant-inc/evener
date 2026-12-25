@@ -1,5 +1,5 @@
 import { forkRefusedForGood, friendlyErrorMessage, sameJsonValue } from "@evener/appwire-client";
-import type { ConversationTurnForkActions } from "./conversation/services/conversation";
+import { ActionNotSentError, type ConversationTurnForkActions } from "./conversation/services/conversation";
 import type { DraftLibrary } from "./draftLibrary";
 import {
 	type ForkCheckpoint,
@@ -104,6 +104,16 @@ export class ForkActions {
 			try {
 				response = await this.service.forkFromTurn(target.entryIndex, repeatable ? checkpoint.id : undefined);
 			} catch (error) {
+				if (error instanceof ActionNotSentError) {
+					// An earlier request under this checkpoint may still have made a fork.
+					if (!same) {
+						storing = true;
+						this.repository.removeIf(checkpoint);
+						this.publish({ checkpoint: null });
+					}
+					this.publish({ pending: false, error: "The session can't be forked right now. Nothing was sent." });
+					return null;
+				}
 				if (!repeatable) throw error;
 				// The hub's own refusal means there is no fork to come back for.
 				if (forkRefusedForGood(error)) {
