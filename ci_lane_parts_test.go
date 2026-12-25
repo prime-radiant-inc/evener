@@ -533,8 +533,8 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	}
 	hubPart := func(share float64) string { return row("/cmd/evener-hub", share) }
 	agentPart := func(share float64) string { return row("/agent", share) }
-	restPart := func(share float64) string {
-		return row("/agent/execenv", share) + row("/llm", 1.2*share) + row("/llm/registry", share)
+	restPart := func(share, execenv float64) string {
+		return row("/agent/execenv", execenv) + row("/agent/doctor", share) + row("/agent/sandbox", share) + row("/llm", 0.5*share) + row("/llm/registry", 0.8*share)
 	}
 	const (
 		hub1, hub2     = "gate-timing-root-hub-1.tsv", "gate-timing-root-hub-2.tsv"
@@ -555,9 +555,11 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	}{
 		{"parts within the budget together", map[string]string{hub1: hubPart(0.5), hub2: hubPart(0.5)}, "skipped", true},
 		{"parts over the budget only together", map[string]string{hub1: hubPart(0.9), hub2: hubPart(0.9)}, "skipped", false},
-		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(0.6), nonrootRest: restPart(1.35)}, "skipped", true},
-		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.35)}, "skipped", false},
-		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9)}, "skipped", false},
+		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 1.6)}, "skipped", true},
+		{"a dearer package on a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 2.3)}, "skipped", false},
+		{"a dearer package on a normal runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1, 1.6)}, "skipped", false},
+		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.4, 1.4)}, "skipped", false},
+		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9, 0.9)}, "skipped", false},
 		{"reports within the budget together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", true},
 		{"reports over the budget only together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", false},
 		{"no reports from a suite that ran", map[string]string{hub1: hubPart(0.5)}, "success", false},
