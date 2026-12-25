@@ -578,6 +578,11 @@ so navigation sees all completed turns in that batch. Neither roster updates
 nor saved history reads wait for full-text search. Search can reuse a committed index
 to apply later changes but serves it only at the current metadata revision.
 
+S06's session search matches a session by its ID, title or prompt, and by its
+message text. A message matches when it holds every unquoted word as a
+whole-word prefix, and the text in double quotes as those words together and
+in order.
+
 S06's local session-deletion owner also removes the session's voice journal
 records, including journals unopened by this process. Session and project
 deletion share cleanup and retry behavior; refusal preserves those records.
