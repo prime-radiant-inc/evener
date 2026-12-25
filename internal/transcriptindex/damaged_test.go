@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -627,8 +628,11 @@ func TestASoundIndexIsNeverTakenForADamagedOne(t *testing.T) {
 				more := joinLines(lines[from:min(from+step, len(lines))])
 				appendBytes(t, path, more)
 				catchUp(t, openIndex(t, path, dir))
+				// The reference does not show an inherited message that still
+				// waits for its result, so it is only asked after the last line.
+				rebuilt := allCandidates(t, openIndex(t, path, t.TempDir()))
 				var positions []appwire.ThreadItemPosition
-				for _, c := range referenceCandidates(t, path) {
+				for _, c := range rebuilt {
 					positions = append(positions, c.Position)
 				}
 				if len(positions) > 0 {
@@ -642,9 +646,14 @@ func TestASoundIndexIsNeverTakenForADamagedOne(t *testing.T) {
 				}
 				reader := openRefusing(t, path, dir)
 				catchUp(t, reader)
-				assertAllCandidates(t, reader, path)
+				if got := allCandidates(t, reader); !reflect.DeepEqual(got, rebuilt) {
+					t.Fatalf("after line %d the index holds\n%s\na rebuilt one\n%s", from, dump(got), dump(rebuilt))
+				}
 				length += len(more)
 			}
+			reader := openRefusing(t, path, dir)
+			catchUp(t, reader)
+			assertAllCandidates(t, reader, path)
 		})
 	}
 }
