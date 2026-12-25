@@ -909,7 +909,9 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const row = rowFromBase({ ...entry, id: wireId }, families, pendingById, inputCache, resolveAttachmentPreviewUrl);
     if (row.method === "drain" && row.optimistic && !pendingById.has(wireId)) {
       if (row.queueEntryIds.length > 0) drained.push(...row.queueEntryIds, wireId);
-      if (row.displayText === "") wordless.set(wireId, row.queueEntryIds);
+      // The shown text says nothing of an image that shows itself.
+      const empty = row.displayText === "" && row.imageCount === 0 && row.fileCount === 0;
+      if (empty) wordless.set(wireId, row.queueEntryIds);
       const { queueEntryId: _taken, ...own } = row;
       rows.set(wireId, { ...own, queueEntryIds: [] });
     } else rows.set(wireId, row);
