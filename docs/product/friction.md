@@ -41,6 +41,7 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
+| [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | An action on Android can change the conversation that replaced the one on screen | S03, S05, S08 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
@@ -492,6 +493,32 @@ image is ever brought back rather than removed.
 
 **When discussed.** Record the accepted behavior with its acceptance
 scenario here.
+
+### C15 Session actions after a Clear elsewhere
+
+**Current behavior.** On Android, a model or vision model change, a reasoning
+effort, a rename, a compaction, a goal and a shutdown name the session by its ref
+alone. A Clear keeps the ref and replaces the conversation behind it. When
+another client cleared the session and the phone has not heard of it yet, such an
+action reaches the replacement, which the person has not seen. Messages, Stop,
+Clear and queue cancellation carry the instance they were meant for, and the
+daemon refuses them.
+
+**Evidence.** The requests in
+[conversation.ts](../../mobile-native/src/conversation/services/conversation.ts)
+send `ref` without an instance, and their parameters in
+[types_turn.go](../../appwire/types_turn.go) have no field for one. The daemon
+checks them with `requireRootMutationTarget` in
+[appwire_thread_settings.go](../../server/appwire_thread_settings.go), which
+accepts the stable ref for whatever conversation it serves;
+`requireRootMutationIdentity` beside it also compares the instance.
+
+**Discuss.** Whether these requests carry an expected instance that the daemon
+compares, which is what closes the gap, and what a client shows when the action
+is refused for it.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
 
 ## Runtime and continuing intent
 
