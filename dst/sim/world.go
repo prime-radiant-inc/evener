@@ -40,7 +40,9 @@ type World struct {
 	Off      bool // the machine has no power
 	HubPort  int
 	Provider *Provider
-	Far      *Far // the second machine, in runs that have one
+	Far      *Far                                     // the second machine, in runs that have one
+	Asks     func(args []string) []string             // may change what a command that came through ssh is told
+	Says     func(command string, data []byte) []byte // and what it answers
 	Start    time.Time
 
 	Clients []*Client

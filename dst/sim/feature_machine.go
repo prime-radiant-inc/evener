@@ -117,7 +117,7 @@ func setupFar(r *Runner) error {
 }
 
 func readyFar(r *Runner) {
-	if w := r.W; !w.stopped() && !w.Run(time.Minute, w.Far.attached) {
+	if w := r.W; !w.stopped() && !r.versions.farOlder() && !w.Run(time.Minute, w.Far.attached) {
 		w.fault("unreachable", "the hub did not attach to the other machine within a minute of its start")
 	}
 	watchLink(r)
@@ -163,6 +163,7 @@ func settleFar(r *Runner) {
 		w.fault("start", "the hub of the other machine did not come back within 30 s")
 		return
 	}
+	r.updateFar()
 	from := w.Now()
 	if !w.Run(backWithin, w.Far.attached) {
 		w.fault("unreachable", fmt.Sprintf("%v after everything was repaired the hub has not attached to the other machine again", backWithin))

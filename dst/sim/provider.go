@@ -244,6 +244,9 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	turn := c.Session + "/" + c.Marker
+	if n := len(body.Messages); n > 0 && goal.MatchString(body.Messages[n-1].text()) {
+		delete(p.rounds, turn) // every turn of a goal begins with the first round
+	}
 	if folded { // the rounds before the summary are not in the request any more
 		c.Round = max(c.Round, p.rounds[turn])
 	}

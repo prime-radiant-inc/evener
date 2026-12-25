@@ -348,6 +348,9 @@ func (s *script) run(args []string, files [3]*os.File, redirected bool) int {
 	case "nohup":
 		return s.run(args[1:], files, true)
 	default:
+		if s.w.Asks != nil {
+			args = s.w.Asks(args)
+		}
 		return s.program(args, files, redirected)
 	}
 	s.w.fault("harness", "the login shell cannot run "+strings.Join(args, " "))

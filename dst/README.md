@@ -125,6 +125,7 @@ Everything between two programs passes through it.
 - `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
   names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
 - The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
+  A second machine that is too old for the hub is refused, until somebody updates it and presses Connect.
 
 The feature `past` puts conversations on the disk that older versions saved, before anything of this
 version has run there. The step is `found`:
