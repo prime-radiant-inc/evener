@@ -144,7 +144,11 @@ func (c *delegateTreeController) AbortWatchEnqueue(receipt *delegateWatchReceipt
 	c.signalStopProgressLocked()
 }
 
-func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
+// AcquireWatchDelivery admits the delivery of a send its source already made.
+// The send outlives the run that made it: a source that has ended that run, or
+// begun another, still owes it, and a run never comes back, so refusing it for
+// its generation would refuse it for ever.
+func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()
 	if retirementErr != nil {
 		return nil, retirementErr
@@ -152,7 +156,7 @@ func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGen
 	defer retirementRelease()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.validateWatchReceiptLocked(sourceID, sourceGeneration, receiverID, terminalSource); err != nil {
+	if err := c.validateWatchRouteLocked(sourceID, receiverID); err != nil {
 		return nil, err
 	}
 	for _, receipt := range c.watchDeliveries {
@@ -240,15 +244,29 @@ func (c *delegateTreeController) watchSourceSessions() []*Session {
 	return sessions
 }
 
+// validateWatchReceiptLocked admits a new send. Only the source's current run
+// may start one; terminalSource lets that run's end notice in after it closed.
 func (c *delegateTreeController) validateWatchReceiptLocked(sourceID string, sourceGeneration uint64, receiverID string, terminalSource bool) error {
-	if c.closing {
-		return errDelegateTargetBusy
+	if err := c.validateWatchRouteLocked(sourceID, receiverID); err != nil {
+		return err
 	}
 	if sourceID != "" {
 		aggregate := c.durable[sourceID]
-		if aggregate == nil || aggregate.Generation != sourceGeneration || (!terminalSource && !aggregate.CurrentRunOpen) {
+		if aggregate.Generation != sourceGeneration || (!terminalSource && !aggregate.CurrentRunOpen) {
 			return errDelegateStaleLease
 		}
+	}
+	return nil
+}
+
+// validateWatchRouteLocked checks that both ends of a watch send are delegates
+// this controller knows, whatever run either is in.
+func (c *delegateTreeController) validateWatchRouteLocked(sourceID, receiverID string) error {
+	if c.closing {
+		return errDelegateTargetBusy
+	}
+	if sourceID != "" && c.durable[sourceID] == nil {
+		return errDelegateStaleLease
 	}
 	if receiverID != "" && c.durable[receiverID] == nil {
 		return errDelegateNotControllable
