@@ -115,6 +115,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			if held { // nothing before its own message is tried again
 				theirs, mine = without("[disabled]", theirs), without("[disabled]", mine)
 			}
+			theirs, mine = established(theirs, mine)
 			if d := diff(theirs, mine); d != "" {
 				for _, x := range []*Client{r.client(freshOf(c)), c} {
 					w.K.Trace.Note(x.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(screens[x.ID][region], " / ")))
@@ -150,6 +151,28 @@ func without(mark string, lines []string) []string {
 		out[i] = strings.Replace(l, mark, "", 1)
 	}
 	return out
+}
+
+// uncounted is a number that nobody has established yet. Only opening the list
+// of what it counts does that (docs/product/session-activity.md).
+const uncounted = ", count unknown)"
+
+// established takes the numbers out of two screens that one of them does not
+// know, and out of a list of changes the numbers that a list opened later gave.
+func established(a, b []string) ([]string, []string) {
+	var whats []string
+	for _, l := range slices.Concat(a, b) {
+		if what, ok := strings.CutSuffix(l, uncounted); ok {
+			whats = append(whats, strings.TrimPrefix(what, "was ")+", ")
+		}
+	}
+	known := func(lines []string) []string {
+		return slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
+			l = strings.TrimPrefix(strings.TrimPrefix(l, "was "), "now ")
+			return slices.ContainsFunc(whats, func(what string) bool { return strings.HasPrefix(l, what) })
+		})
+	}
+	return known(a), known(b)
 }
 
 // unreadLine is what only an unread session has.
