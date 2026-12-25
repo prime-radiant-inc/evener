@@ -2436,6 +2436,10 @@ type pendingModelSwitch struct {
 	// back to the queue's newest choice instead of resting on the
 	// just-committed model until the pick's own boundary.
 	profile *provider.Profile
+	// fallbacks are the session's model fallbacks that stay valid under
+	// profile. The metadata names them beside the pick, because a restore
+	// refuses a saved fallback its model cannot use.
+	fallbacks []string
 }
 
 // modelSwitchFence bounds one switch application's commit to the pick that
@@ -2479,6 +2483,9 @@ type modelSwitchFence struct {
 // History representability is re-checked at that boundary against the settled
 // history; a switch that fails there surfaces as a transcript warning, is
 // dropped rather than retried, and its acceptance is retracted.
+//
+// The metadata names an accepted pick before SetModel returns (savedPickLocked),
+// so a daemon that ends before the boundary restores on the picked model.
 func (s *Session) SetModel(provider, model string) error {
 	release, admissionErr := s.beginRetirementMutation("admission")
 	if admissionErr != nil {
@@ -2591,6 +2598,7 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 		}
 	}
 	s.mu.Unlock()
+	s.maybeAutoSave()
 	if announce != nil {
 		// The pick is accepted: the next turn runs on it, and a subscriber's
 		// label plus thread/read must say so now - the same accept-time
@@ -2606,6 +2614,7 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 // point after a newer one queued (a slow preflight), and it must not become the
 // newest choice merely by arriving last. Callers hold s.mu.
 func (s *Session) enqueuePendingModelLocked(entry pendingModelSwitch) {
+	entry.fallbacks, _ = s.partitionModelFallbacks(entry.profile)
 	s.pendingModels = append(s.pendingModels, entry)
 }
 
@@ -2652,6 +2661,28 @@ func (s *Session) newestPendingModelIndexLocked() int {
 	return newest
 }
 
+// savedPickLocked is the accepted pick the session metadata names in place of
+// the running profile, or nil when none waits. It is the newest one that no
+// committed pick superseded and that the history so far can move to: a restore
+// runs on the saved model without the boundary's history check. Callers hold
+// s.mu.
+func (s *Session) savedPickLocked() *pendingModelSwitch {
+	picks := slices.Clone(s.pendingModels)
+	if s.modelValidating != nil {
+		picks = append(picks, *s.modelValidating)
+	}
+	var newest *pendingModelSwitch
+	for i := range picks {
+		pick := &picks[i]
+		if pick.seq <= s.modelPickAccepted || (newest != nil && pick.seq < newest.seq) ||
+			len(unrepresentableHistoryKinds(s.history, pick.profile.Protocol())) > 0 {
+			continue
+		}
+		newest = pick
+	}
+	return newest
+}
+
 // applyPendingModelSwitch applies queued switches once no rounds remain. Its
 // callers are the input loop's two ownership points: before admitting each
 // turn (where the previous turn's deferred settlement has already run) and at
@@ -2685,7 +2716,9 @@ func (s *Session) applyPendingModelSwitch() {
 func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 	for {
 		s.mu.Lock()
-		if s.state == SessionProcessing && !inWaitingCall {
+		// A closing session commits no switch. Its picks stay queued, so the
+		// metadata its close saves still names the newest one.
+		if (s.state == SessionProcessing && !inWaitingCall) || s.closingOrClosedLocked() {
 			s.mu.Unlock()
 			return
 		}
@@ -2706,8 +2739,10 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 			return
 		}
 		err := s.applyModelSwitch(pending.target, pending.primedInstance, pending.primedListing, modelSwitchFence{pickSeq: pending.seq})
-		s.clearModelValidating()
+		s.clearModelValidating(err)
 		if err != nil {
+			// The metadata must stop naming the pick the session will not run.
+			s.maybeAutoSave()
 			s.emit(events.WarningData{
 				Message: "queued model switch to " + pending.target.ref() + " did not apply: " + err.Error(),
 				Source:  "model_switch",
@@ -2731,8 +2766,12 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 // pair. The caller has settled that application, and its outcome - the
 // committed profile, a re-queued entry, or the retraction announcement - now
 // owns the advertised pair on its own.
-func (s *Session) clearModelValidating() {
+func (s *Session) clearModelValidating(applyErr error) {
 	s.mu.Lock()
+	if pick := s.modelValidating; applyErr == nil && pick != nil && s.closingOrClosedLocked() && pick.seq > s.modelPickAccepted {
+		// The close cut the application short, so the pick is still owed.
+		s.pendingModels = append(s.pendingModels, *pick)
+	}
 	s.modelValidating = nil
 	s.mu.Unlock()
 }
@@ -2860,6 +2899,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: listedInstance, primedListing: listing, seq: fence.pickSeq, profile: nextProfile})
 		s.wakeQuotaWaitLocked()
 		s.mu.Unlock()
+		s.maybeAutoSave()
 		// Queued is accepted for the next boundary, so the pick is published
 		// the same moment the queue path above publishes one.
 		s.announceNextModel(nextProfile)
@@ -4582,7 +4622,17 @@ func (s *Session) saveSessionMetaLocked() error {
 	// this write would persist the pre-mutation notes and lose the mutation on
 	// the next restore.
 	human, agentNote, urls, _ := s.notesLiveSnapshot()
+	// Sampled before the metadata: a pick that commits in between is then named
+	// by both, never by neither.
+	s.mu.Lock()
+	pick := s.savedPickLocked()
+	s.mu.Unlock()
 	meta := s.metaWithNotes(human, agentNote, urls)
+	if pick != nil {
+		meta.ProfileID, meta.Model = pick.profile.ID(), pick.profile.Model()
+		meta.ContextWindow, meta.ContextWindowSource = budgetingWindow(pick.profile)
+		meta.Config.ModelFallbacks = pick.fallbacks
+	}
 	if fs := s.cfg.testOnly.metaFS; fs != nil {
 		return schema.SaveSessionMetaWithFS(fs, s.stateDir, meta)
 	}
