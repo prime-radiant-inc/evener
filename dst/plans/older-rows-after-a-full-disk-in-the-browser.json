@@ -1,0 +1,110 @@
+{
+ "name": "older-rows-after-a-full-disk-in-the-browser",
+ "seed": 2751311,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 31,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say 6 205]"
+  },
+  {
+   "at": 1446,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m3 [ask] [say 4 234]"
+  },
+  {
+   "at": 1448,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m4 [run 464] [fail 568] [say]"
+  },
+  {
+   "at": 4791,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m5 [many 4 173] [say 5 144]"
+  },
+  {
+   "at": 5153,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m6 [fail 680] [say 4 190]"
+  },
+  {
+   "at": 5184,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m7 [run 620] [fail 272] [say]"
+  },
+  {
+   "at": 7340,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m8 [many 2 106] [run 1384] [job 780] [say]"
+  },
+  {
+   "at": 7340,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m9 [fail 87] [run 631] [say]"
+  },
+  {
+   "at": 41988,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m12 [ask] [say]"
+  },
+  {
+   "at": 41988,
+   "do": "answer",
+   "on": "web-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 2,
+    "for": 82,
+    "limit": 8000
+   }
+  },
+  {
+   "at": 42236,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m13 [run 578] [fail 649] [say]"
+  },
+  {
+   "at": 42530,
+   "do": "storage",
+   "on": "web-1",
+   "mode": "quota",
+   "for": 1034
+  },
+  {
+   "at": 42783,
+   "do": "retry-pending",
+   "on": "web-1",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "failures"
+ ]
+}
