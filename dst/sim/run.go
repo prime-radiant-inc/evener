@@ -684,15 +684,17 @@ func (r *Runner) pending(c *Client, s Step) {
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)
 		if !taken {
-			r.unsure[was] = r.unsure[was] || s.Do == "edit"
 			return
 		}
+		delete(r.unsure, was)
 		r.withdraw(was, how)
 		if s.Do == "edit" {
 			r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 		}
 	}
-	r.editing[c] = s.Do == "edit"
+	if s.Do == "edit" { // the box may hold the text before the hub has said that it left the queue
+		r.editing[c], r.unsure[was] = true, true
+	}
 	switch taken, why := r.actThen(c, action, done); {
 	case taken:
 		done(true, why)
