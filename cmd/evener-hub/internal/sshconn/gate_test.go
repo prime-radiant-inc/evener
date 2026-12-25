@@ -270,7 +270,6 @@ func TestEnsureDeployHookRunsUnderTheGateBeforeAnyRemoteWrite(t *testing.T) {
 			// The stopped on-disk build speaks an older protocol, so the
 			// ladder decides to deploy this controller's build.
 			opLaunchCheck: []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`),
-			opHealth:      []byte(`{"version":"oldsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`),
 		}),
 		startFn: goodStartFn(t),
 	}
@@ -310,7 +309,7 @@ type ensureCommandSighting struct {
 // build and then restarts the hub onto it. The hook creates a real record and
 // returns its scope plus a finish that transitions the record the way the hub's
 // own finish does. restartErr, when non-nil, fails the restart leg's
-// `systemctl restart`.
+// relaunch.
 func ensureDeployTestHarness(t *testing.T, restartErr error) (*Manager, *hostops.Store, *string, *[]ensureCommandSighting) {
 	t.Helper()
 	return ensureDeployTestHarnessInstalling(t, restartErr, "newsha")
@@ -326,7 +325,7 @@ func ensureDeployTestHarnessInstalling(t *testing.T, restartErr error, installed
 			if call == 0 {
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"` + installedVersion + `","launch_flags":["api-log"]}`), nil
+			return launchContract(installedVersion), nil
 		},
 		func(int) ([]byte, error) {
 			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
@@ -438,10 +437,10 @@ func TestEnsureDeployKeepsTheRecordOpenThroughTheRestartLeg(t *testing.T) {
 // restart leg that fails must record the failure on the record the deploy kept
 // open — never a `complete` record for an operation that did not finish.
 func TestEnsureRestartLegFailureFailsTheStillOpenRecord(t *testing.T) {
-	m, store, recordID, seen := ensureDeployTestHarness(t, errors.New("systemctl restart failed"))
+	m, store, recordID, seen := ensureDeployTestHarness(t, errors.New("relaunch failed"))
 
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "systemctl restart failed") {
+	if err == nil || !strings.Contains(err.Error(), "relaunch failed") {
 		t.Fatalf("Ensure error = %v, want the restart leg's failure surfaced", err)
 	}
 	restarts := restartSightings(*seen)
@@ -460,7 +459,7 @@ func TestEnsureRestartLegFailureFailsTheStillOpenRecord(t *testing.T) {
 	if record.State != hostops.StateFailed {
 		t.Fatalf("record state = %q, want failed after the restart leg failed", record.State)
 	}
-	if record.Result == nil || !strings.Contains(record.Result.Message, "systemctl restart failed") {
+	if record.Result == nil || !strings.Contains(record.Result.Message, "relaunch failed") {
 		t.Fatalf("record result = %+v, want the restart leg's failure verbatim", record.Result)
 	}
 }
@@ -593,10 +592,10 @@ func TestEnsureRestartOnlyMintsRecordAndKeepsItOpen(t *testing.T) {
 // restart-only leg records `failed` on the record the hook minted, never a
 // `complete` record for an operation that did not finish.
 func TestEnsureRestartOnlyLegFailureRecordsFailed(t *testing.T) {
-	m, store, recordID, seen := ensureRestartTestHarness(t, errors.New("systemctl restart failed"))
+	m, store, recordID, seen := ensureRestartTestHarness(t, errors.New("relaunch failed"))
 
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "systemctl restart failed") {
+	if err == nil || !strings.Contains(err.Error(), "relaunch failed") {
 		t.Fatalf("Ensure error = %v, want the restart leg's failure surfaced", err)
 	}
 	restarts := restartSightings(*seen)
@@ -610,7 +609,7 @@ func TestEnsureRestartOnlyLegFailureRecordsFailed(t *testing.T) {
 	if record.State != hostops.StateFailed {
 		t.Fatalf("record state = %q, want failed after the restart-only leg failed", record.State)
 	}
-	if record.Result == nil || !strings.Contains(record.Result.Message, "systemctl restart failed") {
+	if record.Result == nil || !strings.Contains(record.Result.Message, "relaunch failed") {
 		t.Fatalf("record result = %+v, want the leg's failure verbatim", record.Result)
 	}
 }
@@ -645,11 +644,7 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no restart recorder wired") {
 		t.Fatalf("Ensure error = %v, want the no-recorder refusal", err)
 	}
-	for _, command := range commands {
-		if strings.Contains(command, "systemctl restart") {
-			t.Fatalf("the refused attempt ran a mutating restart anyway: %s", command)
-		}
-	}
+	requireNoRemoteOps(t, fr, "the refused attempt started a hub anyway", opRelaunch)
 	if len(commands) == 0 {
 		t.Fatal("the attempt ran no commands at all: the refusal must land at the leg, after the read-only probes §6 allows")
 	}

@@ -19,7 +19,7 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { clearDraft, readComposerDraft, writeDraft } from "../panes/session/composer/draft";
 import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
@@ -2813,6 +2813,64 @@ test("promoteQueuedAsSteer keeps an already-translated marker literal in its opt
   expect(input?.[1]).toMatchObject({ type: "image", metadata: { marker: "1", attachmentRefId: "image-1" } });
 });
 
+test.each([true, false])(
+  "a journal ask that fails after a reconnect keeps the copy for the next one, authoritative=%s",
+  async (authoritative) => {
+    const unhandled = vi.fn();
+    // The web typecheck carries no Node types; the runner is Node.
+    const { process } = globalThis as unknown as {
+      process: Record<"on" | "off", (event: "unhandledRejection", listener: () => void) => void>;
+    };
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => process.off("unhandledRejection", unhandled));
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+    const outbox = await storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", clientMutationId: "m1", input: [{ type: "text", text: "kept" }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "kept" }] },
+    });
+    await storage.markAttempted(outbox.clientMutationId);
+    await storage.settleApplied(outbox.clientMutationId, { retainDisplayCopy: true });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    fake.on("thread/read", () =>
+      readResponse("ref_a", {
+        evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: authoritative },
+      }),
+    );
+    const initialize = fake.initializeResult;
+    if (!initialize) throw new Error("FakeClient has no initialize result");
+    fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+    let answers = false;
+    fake.on("evener/mutation/status", (params) => {
+      if (!answers) throw new RequestTimeoutError("no answer");
+      return {
+        receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState: "reflected" })),
+      };
+    });
+    const asks = () => fake.calls.filter((call) => call.method === "evener/mutation/status").length;
+    await threadsStore.getState().ensureThread("ref_a");
+
+    fake.emitStateChange("reconnecting");
+    fake.emitStateChange("ready");
+    await flushIndexedDBUntil(() => asks() === 1);
+    await settleCallerContinuations();
+    expect(asks()).toBe(1);
+    expect(await storage.getOptimistic("m1")).toBeDefined();
+
+    answers = true;
+    fake.emitStateChange("reconnecting");
+    fake.emitStateChange("ready");
+    await flushIndexedDBUntil(async () => (await storage.getOptimistic("m1")) === undefined);
+    expect(await storage.getOptimistic("m1")).toBeUndefined();
+    expect(unhandled).not.toHaveBeenCalled();
+    storage.close();
+  },
+);
+
 test("a reconnect asks the journal for a saved session's retained copy", async () => {
   const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
   const outbox = await storage.enqueueIntent({
@@ -2858,4 +2916,143 @@ test("a reconnect asks the journal for a saved session's retained copy", async (
   // Only the read-only ask ran: the saved read proved no payload replay.
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   storage.close();
+});
+
+describe("a failed replay of an accepted copy", () => {
+  // Every attempt to learn the copy's outcome is one status ask. The transcript
+  // names no input, so nothing but the connection's own replay asks.
+  async function reconnectWithCopy(live: boolean) {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+    onTestFinished(() => {
+      storage.close();
+      vi.useRealTimers();
+    });
+    await storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", clientMutationId: "m1", input: [{ type: "text", text: "waiting" }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "waiting" }] },
+    });
+    await storage.markAttempted("m1");
+    await storage.settleApplied("m1", { retainDisplayCopy: true });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    const hub = { live, answer: async (): Promise<"pending" | "reflected"> => "reflected" };
+    fake.on("thread/read", (params) => {
+      const ref = params.ref ?? "ref_a";
+      return readResponse(ref, {
+        evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: hub.live },
+      });
+    });
+    const initialize = fake.initializeResult;
+    if (!initialize) throw new Error("FakeClient has no initialize result");
+    fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+    fake.on("evener/mutation/status", async (params) => {
+      const projectionState = await hub.answer();
+      return { receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState })) };
+    });
+    await threadsStore.getState().ensureThread("ref_a");
+    await flushIndexedDBUntil(() => false);
+    const asks = () => fake.calls.filter((call) => call.method === "evener/mutation/status").length;
+    const reconnect = () => {
+      fake.emitStateChange("reconnecting");
+      fake.emitStateChange("ready");
+    };
+    const discover = async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushIndexedDBUntil(() => false);
+    };
+    const resync = async () => {
+      fake.emitNotification({ method: "evener/thread/resync", params: { ref: "ref_a", threadId: "thr_ref_a" } });
+      await flushIndexedDBUntil(() => false);
+    };
+    const settled = async () => (await storage.getOptimistic("m1")) === undefined;
+    return { fake, hub, asks, reconnect, discover, resync, settled };
+  }
+  const refuse = async (): Promise<never> => {
+    throw new Error("journal busy");
+  };
+
+  test.each([true, false])("is asked again while the connection stays up (live session: %s)", async (authoritative) => {
+    const { hub, asks, reconnect, discover, settled } = await reconnectWithCopy(authoritative);
+    hub.answer = refuse;
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    await flushIndexedDBUntil(() => false);
+    expect(await settled()).toBe(false);
+
+    hub.answer = async () => "reflected";
+    await discover();
+    expect(await settled()).toBe(true);
+  });
+
+  test("is asked again after its session ended", async () => {
+    const { fake, hub, asks, reconnect, discover, resync, settled } = await reconnectWithCopy(true);
+    hub.answer = refuse;
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    await flushIndexedDBUntil(() => false);
+    hub.live = false;
+    await resync();
+    hub.answer = async () => "reflected";
+    await discover();
+    expect(await settled()).toBe(true);
+    // A saved read proves no payload replay.
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  });
+
+  test("on a resync is asked again, and an answered one is not repeated at each later resync", async () => {
+    const { hub, asks, reconnect, discover, resync } = await reconnectWithCopy(true);
+    hub.answer = async () => "pending";
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    await flushIndexedDBUntil(() => false);
+    hub.answer = refuse;
+    await resync();
+    expect(asks()).toBe(2);
+
+    hub.answer = async () => "pending";
+    await discover();
+    expect(asks()).toBe(3);
+    await resync();
+    await discover();
+    await resync();
+    expect(asks()).toBe(3);
+  });
+
+  test("is asked at a widening distance while the hub keeps refusing", async () => {
+    const { hub, asks, reconnect, discover, settled } = await reconnectWithCopy(true);
+    hub.answer = refuse;
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    for (let tick = 0; tick < 60; tick += 1) await discover();
+    expect(asks()).toBeGreaterThan(3);
+    expect(asks()).toBeLessThan(12);
+
+    hub.answer = async () => "reflected";
+    for (let tick = 0; tick < 30; tick += 1) await discover();
+    expect(await settled()).toBe(true);
+  });
+
+  test("cut off by a dropped connection runs again on the next one", async () => {
+    const { fake, hub, asks, reconnect, settled } = await reconnectWithCopy(true);
+    let drop: (error: Error) => void = () => {};
+    hub.answer = () =>
+      new Promise<never>((_, reject) => {
+        drop = reject;
+      });
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    fake.emitStateChange("reconnecting");
+    drop(new Error("connection closed"));
+    await flushIndexedDBUntil(() => false);
+
+    hub.answer = async () => "reflected";
+    fake.emitStateChange("ready");
+    await flushIndexedDBUntil(settled);
+    expect(await settled()).toBe(true);
+  });
 });

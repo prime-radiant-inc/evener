@@ -27,12 +27,6 @@ import (
 	"primeradiant.com/evener/execsupport/syncio"
 )
 
-// cleanupBarrierProofBudget bounds the graceful-shutdown proof in the tests
-// below, whose fixtures hold the owned process at an exit barrier. The barrier
-// state is proven before the proof runs, so one probe iteration is the whole
-// decision; the budget only has to outlast that iteration and its wait.
-const cleanupBarrierProofBudget = 300 * time.Millisecond
-
 const managerCleanupHelperEnv = "EVENER_MANAGER_CLEANUP_PROCESS_HELPER"
 const managerCleanupListenEnv = "EVENER_MANAGER_CLEANUP_PROCESS_LISTEN"
 const managerCleanupReadyEnv = "EVENER_MANAGER_CLEANUP_PROCESS_READY"

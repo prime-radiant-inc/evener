@@ -800,8 +800,10 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 	t.Run("inline budget drops oldest entries first", func(t *testing.T) {
 		t.Parallel()
 		sess, host := transparentResultsSession(t)
-		chunk := strings.Repeat("z", 100_000)
-		for i := range 90 {
+		// Large enough that the byte budget evicts before the entry cap does.
+		chunk := strings.Repeat("z", 200_000)
+		const noted = 50
+		for i := range noted {
 			id := fmt.Sprintf("c-%02d", i)
 			sess.noteOuterToolResult(transparentResultsCall(id, "shell", `{}`), nil, transparentResultsExecResult("shell", id, chunk, false), "")
 		}
@@ -809,8 +811,20 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("last: %v", err)
 		}
-		if last["callId"] != "c-89" {
+		if last["callId"] != "c-49" {
 			t.Fatalf("last = %#v, want the newest entry to survive inline eviction", last["callId"])
+		}
+		if _, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "stat", Ref: "call:c-00"}); err == nil {
+			t.Fatal("the oldest entry outlived the inline budget")
+		}
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		held := 0
+		for _, entry := range sess.outerToolResults {
+			held += len(entry.Output)
+		}
+		if held > outerToolResultsInlineBytes || held+len(chunk) <= outerToolResultsInlineBytes {
+			t.Fatalf("%d entries hold %d bytes, want as many as the %d-byte budget allows", len(sess.outerToolResults), held, outerToolResultsInlineBytes)
 		}
 	})
 }
