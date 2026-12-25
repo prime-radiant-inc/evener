@@ -1,0 +1,50 @@
+{
+ "seed": 1016759,
+ "slow": 135,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 248,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 5813,
+   "do": "power",
+   "mode": "lazy",
+   "for": 1632
+  },
+  {
+   "at": 9225,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 9225,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "n": 1
+  },
+  {
+   "at": 22416,
+   "do": "clear",
+   "on": "ios-1",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "copies",
+  "power"
+ ],
+ "wake": true
+}

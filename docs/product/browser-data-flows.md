@@ -367,6 +367,8 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` shows every other open tab and device
   the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  A read marked `waitingInputUnknown` replaces neither the queue nor the pending
+  input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
@@ -380,7 +382,8 @@ for the background queue.
   cancels unattempted sends as it records the session interrupt.
   An interrupt with no answer goes out again on a live read only while the turn it
   was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
-  the page keeps that turn in memory, never in IndexedDB. It settles when a
+  the page keeps that turn in memory, never in IndexedDB. The person's Retry is a
+  new press and goes out whatever runs. The interrupt settles when a
   message waits behind it and a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and asks for no reads by itself while no daemon
@@ -404,7 +407,7 @@ for the background queue.
   remembers in page memory which outbox row carried which answers, and offers
   them again when the thread store reports that this page
   [took that row back](session-questions.md#an-answer-that-is-taken-back)
-  before it left the browser.
+  before it left the browser, or that the hub refused it for good.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
   An older daemon's status frames

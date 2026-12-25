@@ -39,8 +39,15 @@ var _ = Register(&Feature{
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"visit": func(r *Runner, c *Client, s Step) {
-			if _, why := r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N}); why == "" || why == "pending" {
-				r.more[c] = unfolded{s.N, c.Boot}
+			// A visit that something else cut short left the page folded.
+			done := func(taken bool, _ string) {
+				if taken {
+					r.more[c] = unfolded{s.N, c.Boot}
+				}
+			}
+			r.more[c] = unfolded{}
+			if taken, _ := r.actThen(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N}, done); taken {
+				done(true, "")
 			}
 		},
 	},

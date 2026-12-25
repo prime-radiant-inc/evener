@@ -91,6 +91,7 @@ import {
   wireRejectionPayload,
   wireThreadSubscriptions,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "@evener/appwire-client";
@@ -1917,8 +1918,9 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 
-// What the person did with a message that provably never left this client: took
-// it back, or, with `requeuedAs`, put it in line again under a new id.
+// What became of a message that provably did not reach its session: the person
+// took it back, the hub refused it for good, or, with `requeuedAs`, the person
+// put it in line again under a new id. It is named by the id it goes out under.
 interface UnsentMessageChange {
   clientMutationId: string;
   requeuedAs?: string;
@@ -1931,10 +1933,16 @@ export function subscribeUnsentMessages(listener: UnsentMessageListener): () => 
   return () => unsentMessageListeners.delete(listener);
 }
 
+function publishUnsentMessage(change: UnsentMessageChange): void {
+  for (const listener of unsentMessageListeners) listener(change);
+}
+
 function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
   if (!neverLeftClient(record)) return;
-  for (const listener of unsentMessageListeners)
-    listener({ clientMutationId: record.clientMutationId, ...(requeuedAs === undefined ? {} : { requeuedAs }) });
+  publishUnsentMessage({
+    clientMutationId: record.clientMutationId,
+    ...(requeuedAs === undefined ? {} : { requeuedAs }),
+  });
 }
 
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
@@ -2581,6 +2589,9 @@ function getMutationRuntime(): MutationRuntime | null {
     onTransientRefusal: (record) => {
       if (!isCurrentMutationRuntime(runtime)) return;
       markTransientMutationRefusal(runtime, record);
+    },
+    onRefused: (record) => {
+      if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -3701,6 +3712,7 @@ export async function retryBlockedMutation(
         fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
     );
     if (!minted) return false;
+    if (minted.method === "turn/interrupt") runtime.dispatcher.noteStoppedTurn(minted, pressModel?.runningTurnId);
     // The mint removed the predecessor row, so its in-memory delivery
     // registration resolves here, synchronously - the same shape the resend
     // path gives the recovery row it consumes. The fresh row keeps the
@@ -3709,6 +3721,8 @@ export async function retryBlockedMutation(
     noteHandledMutation(clientMutationId);
     noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
+  } else if (record.method === "turn/interrupt") {
+    runtime.dispatcher.noteStopPressedAgain(record, pressModel?.runningTurnId);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
   // Only fresh reconciliation may settle it or restore it for dispatch.
@@ -3742,8 +3756,10 @@ export async function retryBlockedMutation(
   // makes it born-canceled rather than absorbed. A refused mint (the row's
   // durable destination or instance no longer matches the press) falls
   // through to the decision read below - the row it left parked reports
-  // itself. Background retry modes never take this branch.
-  if (record.state === "blockedUnknown" && mode === "user") {
+  // itself. Background retry modes never take this branch. A Stop stays parked
+  // when the read found no daemon that could take it: it must not start one.
+  const stopHasNoDaemon = record.method === "turn/interrupt" && retryBlockedForTarget(record.targetRef);
+  if (record.state === "blockedUnknown" && mode === "user" && !stopHasNoDaemon) {
     const stillParked = await runtime.storage.getOutbox(clientMutationId);
     if (stillParked?.state === "blockedUnknown") {
       const minted = await trackOutboxWrite(
@@ -4659,7 +4675,7 @@ async function readThreadHydration(
             threadsStore.getState().threads.get(ref),
           )
         : applyReadResponse(base, response, now, frontier)
-      : hydrateThread(response, ref, now, frontier);
+      : withHeldWaitingInput(hydrateThread(response, ref, now, frontier), base);
   // The response cut retires the buffered input its snapshot contains
   // (applyHydrationResponseCut). The entry repository also
   // receives this input, but only comparable versions may supersede the read:
@@ -9454,7 +9470,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
-      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record.clientMutationId, runningTurnId),
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record, runningTurnId),
     );
   },
 

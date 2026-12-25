@@ -721,6 +721,38 @@ describe("ConversationStore", () => {
 			expect(changedRow?.kind === "user" ? changedRow.text : undefined).toBe("row 7 finished");
 		});
 
+		// The waiting input is no part of the replaced window: a recovery read
+		// that could not tell what waits may not empty it.
+		it("keeps the waiting input when the recovery read cannot tell what waits", async () => {
+			const waiting = {
+				queue: { revision: 4, depth: 1, texts: ["later"], ids: ["queue_1"], clientMutationIds: ["m-later"] },
+				pendingMutations: [
+					{
+						clientMutationId: "m-later",
+						method: "turn/queue",
+						executionState: "accepted",
+						projectionState: "pending",
+						queueEntryIds: ["queue_1"],
+						input: [{ type: "text", text: "later" }],
+					},
+				],
+			};
+			const service = new FakeConversationService();
+			service.openConv = makeConversation({ items: positionedRows(100, 200), ...waiting }, true);
+			const store = createConversationStore();
+			await store.getState().openProjected(service, "ref-1");
+
+			service.readProjectionResult = {
+				conversation: makeConversation({ items: positionedRows(150, 200), waitingInputUnknown: true }, true),
+				olderCursor: "fresh-cursor",
+				replacedHeldHistory: true,
+			};
+			await store.getState().rehydrate(service);
+
+			expect(store.getState().olderCursor).toBe("fresh-cursor");
+			expect(store.getState().conversation).toMatchObject(waiting);
+		});
+
 		// A frame that lands while the recovery read is awaited is newer than
 		// the read's snapshot: replacing the stale base must not discard the
 		// frame's own content — a final message or tool completion that

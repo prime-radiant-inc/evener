@@ -173,10 +173,14 @@ present. Full delegate, job, and watch history stays on the
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
 and transcript instead of serving the older row. The whole index is derived:
-a read that meets damaged records, through any view, has it thrown away and
-rebuilt. A live session's read waits for the rebuild and answers; a hub's read
-of a saved session answers `transcriptIndexRebuilding` while its background
-repair runs. The transcript itself is only read.
+a read that meets damage, through any view, has it thrown away and rebuilt.
+Damage is a record or a string it names that is blank or lies past what the
+index counts, and a call id other than the one in the transcript entry it was
+taken from, without which a finished command would go on running. What an
+interrupted extension left past those counts is none: the next one takes the
+index up where they end. A live session's read waits for the rebuild and
+answers; a hub's read of a saved session answers `transcriptIndexRebuilding`
+while its background repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. After a resync that window names no
 changes to the older pages the iPhone holds. They stay on screen while the phone
@@ -239,9 +243,9 @@ its journal stays on disk and readable by its thread ID. A replacement that was
 cleared in turn also stays readable by the ref its own ID forms, as history
 only: a resume under that ref starts the newest session. Deleting the
 conversation removes every session it moved through. A question about what one
-session recorded, such as the receipt of a message or the outcome of a
-scheduled run, names that session and is answered from its journal, also when
-the ref repeats the ID.
+session recorded, such as the receipt of a message, the outcome of a scheduled
+run or the rest of a truncated item, names that session and is answered from its
+journal, also when the ref repeats the ID.
 
 A claim is worth nothing while another session serves the conversation. When a
 Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses

@@ -69,11 +69,11 @@ func attachments(planned string) (text string, pictures [][]byte) {
 		return ""
 	})
 	text = strings.Join(strings.Fields(text), " ")
-	if pad > 0 {
-		text += "\n" + filler(pad)
-	}
 	if len(message.FindAllString(text, 1)) == 0 {
 		text += " [say]" // without any work the message would not be recognised again
+	}
+	if pad > 0 {
+		text += "\n" + filler(pad)
 	}
 	return text, pictures
 }
@@ -162,7 +162,8 @@ var _ = Register(&Feature{
 		}
 		for _, s := range r.Sent {
 			_, pictures := attachments(s.text)
-			if !saved[s.Marker] || s.Mode == "edit" { // the words that go with a fork carry no pictures
+			// The words that go with a fork carry no pictures, nor do a script's.
+			if !saved[s.Marker] || s.Mode == "edit" || r.client(s.Client) == nil {
 				continue
 			}
 			for _, c := range r.W.Clients {

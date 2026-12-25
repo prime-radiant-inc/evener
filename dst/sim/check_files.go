@@ -171,7 +171,7 @@ func (l *ledger) check(r *Runner) {
 	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
 		s := l.w.Recorded[m]
-		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.isLost(s.In) && !r.cutInTurn(r.roundOf(s.In, m)) {
+		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.isTorn(s.In) && !r.cutInTurn(r.roundOf(s.In, m)) {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}
 	}

@@ -3,13 +3,18 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -41,14 +46,14 @@ func (g *gatedSummarizer) Stream(context.Context, llm.Request) (llm.Stream, erro
 	return nil, llm.ErrStreamUnsupported
 }
 
-func newGatedCompactionSession(t *testing.T) (*Session, *gatedSummarizer) {
+func newGatedCompactionSession(t *testing.T, opts ...sessionOpt) (*Session, *gatedSummarizer) {
 	t.Helper()
 	summarizer := &gatedSummarizer{entered: make(chan struct{}, 8), release: make(chan struct{})}
 	client := llm.NewClient()
 	client.Register(newFakeAdapter("openai"))
 	client.Register(summarizer)
-	s := newSession(t, withClient(client), withStateDir(t.TempDir()),
-		withProfile(WithCheapModel(NewOpenAIProfile("gpt-5.2"), summarizer.Name()+"/model")))
+	s := newSession(t, append(opts, withClient(client), withStateDir(t.TempDir()),
+		withProfile(WithCheapModel(NewOpenAIProfile("gpt-5.2"), summarizer.Name()+"/model")))...)
 	seedNumberedSessionHistory(t, s, 12)
 	return s, summarizer
 }
@@ -171,6 +176,148 @@ func TestUnheardCompactionFailureIsPublished(t *testing.T) {
 	awaitValue(t, warnings, "a warning")
 	if holdsSummary(t, s) {
 		t.Fatal("the refused compaction landed")
+	}
+}
+
+// A request is answered before its client gives up on it. A failure is told once
+// to each request: by its answer, or by a warning to those gone or answered
+// before it.
+func TestCompactionRequestIsAnsweredWithinItsBound(t *testing.T) {
+	t.Parallel()
+	fakeClock := agenttest.NewFakeClock()
+	s, summarizer := newGatedCompactionSession(t, withClock(fakeClock))
+	joined := make(chan struct{}, 2)
+	updateSessionTestConfig(s, func(cfg *testConfig) { cfg.compactionRequestWaiting = func() { joined <- struct{}{} } })
+	warnings := make(chan string, 64)
+	s.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		if warning, ok := ev.Data.(events.WarningData); ok {
+			warnings <- warning.Message
+		}
+	}, func() {})
+	var atEnd func()
+	s.SetCompactionRunningFunc(func(on bool) {
+		if !on && atEnd != nil {
+			atEnd()
+		}
+	})
+	request := func(ctx context.Context) <-chan error {
+		answer := make(chan error, 1)
+		go func() { answer <- s.RequestCompaction(ctx) }()
+		awaitValue(t, joined, "the request waiting")
+		return answer
+	}
+	// fail lets the running compaction end and returns the warnings of it.
+	fail := func() []string {
+		const fence = "fence"
+		s.mu.Lock()
+		running := s.requestedCompaction
+		s.mu.Unlock()
+		summarizer.release <- struct{}{}
+		awaitValue(t, running.done, "the end of the compaction")
+		s.emit(events.WarningData{Message: fence})
+		var published []string
+		for {
+			message := awaitValue(t, warnings, "the fence")
+			if message == fence {
+				return published
+			}
+			published = append(published, message)
+		}
+	}
+	// A transcript that takes no entry refuses every finished fold.
+	if err := s.closeAttachedTranscript(); err != nil {
+		t.Fatal(err)
+	}
+	patient := context.Background()
+
+	first := request(patient)
+	awaitValue(t, summarizer.entered, "the summarizer call")
+	second := request(patient)
+	fakeClock.Advance(compactionAnswerBound - time.Second)
+	published := fail()
+	failure := awaitValue(t, first, "the answer within the bound")
+	if failure == nil || awaitValue(t, second, "the joined answer within the bound") == nil {
+		t.Fatal("a failure within the bound was answered as accepted")
+	}
+	told := func(published []string) int {
+		count := 0
+		for _, message := range published {
+			if message == failure.Error() {
+				count++
+			}
+		}
+		return count
+	}
+	if got := told(published); got != 0 {
+		t.Fatalf("a failure every request was answered with was published %d times", got)
+	}
+
+	for _, early := range []string{"answered", "left"} {
+		ctx, leave := context.WithCancel(patient)
+		t.Cleanup(leave)
+		first = request(ctx)
+		awaitValue(t, summarizer.entered, "the summarizer call")
+		fakeClock.Advance(compactionAnswerBound - time.Second)
+		second = request(patient)
+		if early == "left" {
+			leave()
+			awaitValue(t, first, "the client leaving")
+		} else {
+			fakeClock.Advance(time.Second)
+			if err := awaitValue(t, first, "the answer at the bound"); err != nil {
+				t.Fatalf("a request whose compaction goes on was told %v", err)
+			}
+		}
+		if got := told(fail()); got != 1 {
+			t.Errorf("a failure after one request %s was published %d times, want 1", early, got)
+		}
+		if awaitValue(t, second, "the later request's answer") == nil {
+			t.Errorf("a request within its own bound was not told of the failure after another %s", early)
+		}
+	}
+
+	// The bound passes while the compaction ends: the answer tells or the
+	// warning does, never both or neither.
+	atEnd = func() { fakeClock.Advance(compactionAnswerBound) }
+	for range 50 {
+		answer := request(patient)
+		awaitValue(t, summarizer.entered, "the summarizer call")
+		heard := told(fail())
+		if awaitValue(t, answer, "the answer at the end") != nil {
+			heard++
+		}
+		if heard != 1 {
+			t.Fatalf("a failure at the bound was told %d times, want 1", heard)
+		}
+	}
+}
+
+// The answer comes before any client gives up on it.
+func TestCompactionAnswerBoundIsBelowClientRequestLimits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file, declaration string
+		unit              time.Duration
+	}{
+		{"../appwire-client/typescript/client.ts", `const DEFAULT_REQUEST_TIMEOUT_MS = ([\d_]+);`, time.Millisecond},
+		{"../ios/Packages/EvenerKit/Sources/AppWire/HubConnection.swift", `static var defaultTimeout: Duration \{ \.seconds\((\d+)\) \}`, time.Second},
+	} {
+		source, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		match := regexp.MustCompile(tc.declaration).FindSubmatch(source)
+		if match == nil {
+			t.Errorf("%s no longer declares its request limit as %s", tc.file, tc.declaration)
+			continue
+		}
+		value, err := strconv.Atoi(strings.ReplaceAll(string(match[1]), "_", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if limit := time.Duration(value) * tc.unit; compactionAnswerBound >= limit {
+			t.Errorf("a request is answered after %v, but %s gives up after %v", compactionAnswerBound, tc.file, limit)
+		}
 	}
 }
 

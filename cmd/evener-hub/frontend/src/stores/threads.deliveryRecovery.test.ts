@@ -531,6 +531,82 @@ test.each([
   expect(sent("turn/interrupt")).toBe(1);
 });
 
+test("a Stop goes out for its turn alone, however often its answer is lost", async () => {
+  const { storage, serve, sent } = await loseStop();
+  for (const times of [2, 3]) {
+    // The daemon goes each time, so a new copy of the Stop waits for the next.
+    serve(savedRead());
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(() => false, 60);
+    serve(liveRead());
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(() => sent("turn/interrupt") === times);
+    await flushIndexedDBUntil(() => false, 60);
+    expect(sent("turn/interrupt")).toBe(times);
+  }
+  serve(liveRead({ activeTurnId: "turn-later" }));
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sent("turn/interrupt")).toBe(3);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+// The ids under which the session knows the Stops sent so far.
+const sentStops = (fake: ReturnType<typeof connectFakeClient>) =>
+  fake.calls
+    .filter((call) => call.method === "turn/interrupt")
+    .map((call) => (call.params as { clientMutationId: string }).clientMutationId);
+
+test.each([
+  { knew: "no turn", opened: liveRead({}) },
+  { knew: "a turn that is over", opened: liveRead() },
+])("Retry sends a Stop with no answer to the turn that runs then, when the page knew $knew", async ({ opened }) => {
+  const { storage, fake, serve } = await loseStop(opened);
+  await storage.markUnknown("lost-stop-1", "blockedUnknown");
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(liveRead({ activeTurnId: "turn-later" }));
+  expect(await retryBlockedMutation("lost-stop-1")).toBe(true);
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sentStops(fake)).toEqual(["lost-stop-1", "lost-stop-1"]);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+test.each([
+  { runs: "the turn that ran at the Retry", next: liveRead({ activeTurnId: "turn-later" }), goes: true },
+  { runs: "another turn", next: liveRead({ activeTurnId: "turn-last" }), goes: false },
+])("a Stop pressed again whose answer is lost too goes out again only for $runs", async ({ next, goes }) => {
+  const { storage, fake, serve } = await loseStop(liveRead({}));
+  await storage.markUnknown("lost-stop-1", "blockedUnknown");
+  threadsStore.setState(({ threads }) => ({
+    threads: new Map(threads).set("ref_a", { ...threads.get("ref_a")!, runningTurnId: "turn-later" }),
+  }));
+  serve(liveRead({ activeTurnId: "turn-later" }));
+  await retryBlockedMutation("lost-stop-1");
+  await flushIndexedDBUntil(() => sentStops(fake).length === 2);
+  await flushIndexedDBUntil(() => false, 60);
+
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(next);
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sentStops(fake)).toHaveLength(goes ? 3 : 2);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+test.each([
+  { knows: "the turn", opened: liveRead(), kept: ["blockedUnknown"] },
+  { knows: "no turn", opened: liveRead({}), kept: [] },
+])("Retry of a Stop starts no daemon when the page knows $knows", async ({ opened, kept }) => {
+  const { storage, fake, serve } = await loseStop(opened);
+  await storage.markUnknown("lost-stop-1", "blockedUnknown");
+  serve(savedRead());
+  await retryBlockedMutation("lost-stop-1");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sentStops(fake)).toEqual(["lost-stop-1"]);
+  const waiting = (await storage.listOutbox("ref_a")).filter((record) => record.state !== "superseded");
+  expect(waiting.map((record) => record.state)).toEqual(kept);
+});
+
 // The messages sent so far, by the id their session knows and in order.
 const sentMessages = (fake: ReturnType<typeof connectFakeClient>) =>
   fake.calls

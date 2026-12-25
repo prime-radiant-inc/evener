@@ -1554,11 +1554,29 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	jm.mu.Unlock()
 
 	localRecs := make(map[string]*jobstore.JobRecord, len(recs))
+	copies := make(map[string]*jobstore.JobRecord)
 	for jobID, rec := range recs {
 		if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
+			copies[jobID] = rec
 			continue
 		}
 		localRecs[jobID] = rec
+	}
+	// The owner forwards an end once, when it has one. A copy that missed it
+	// takes it from the owner's journal, whether or not the owner opens again.
+	// Where that cannot be read, the copy stays as it is for the next restore.
+	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
+	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
+		if jm.emit != nil {
+			jm.emit(events.EventWarning, unread.warning(), nil)
+		}
+	} else if err != nil {
+		return err
+	}
+	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
+		if err := jm.forwardEvent(ends[jobID]); err != nil {
+			return err
+		}
 	}
 
 	for _, finished := range jobstore.Reconcile(localRecs, live, jm.now()) {

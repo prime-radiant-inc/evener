@@ -271,14 +271,14 @@ async function toForm(page) {
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
   // The form of a session that is still starting closes when the answer comes, whatever was typed into it since.
-  const card = () => find(doc, "[data-testid=spawn-prompt-card]");
-  const starting = () => card() !== null && propsAbove(card(), (p) => p.draft?.fields !== undefined && p.draft?.busyRef !== undefined)?.draft.busyRef.current === true;
-  if (starting() && (text === undefined || !(await realm.until(() => !starting(), SETTLING)))) return refused("abandoned");
-  const opened = card() === null;
+  const starting = () => propsAbove(cardOf(doc), (p) => p.draft?.fields !== undefined && p.draft?.busyRef !== undefined)?.draft.busyRef.current === true;
+  const busy = () => cardOf(doc) !== null && starting();
+  if (busy() && (text === undefined || !(await realm.until(() => !busy(), SETTLING)))) return refused("abandoned");
+  const opens = cardOf(doc) === null;
   const closed = await toForm(page);
   if (closed !== null) return refused(closed);
   // It opens with what an earlier start left there, and nobody types over that unseen.
-  if (opened && text !== undefined && !["", text].includes(editorText(find(card(), "[role=textbox]")))) return refused("the form holds an earlier message");
+  if (opens && text !== undefined && !["", text].includes(editorText(find(cardOf(doc), "[role=textbox]")))) return refused("the form holds an earlier message");
   if (host !== undefined) {
     const reason = await chooseHost(page, host);
     if (reason !== null) return refused(reason);

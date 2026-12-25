@@ -359,7 +359,7 @@ func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 		}
 	}
 	v := c.Look()
-	if v == nil || v.Open == nil || c.Host.Kind != "web" { // a phone says how many more wait, and lists them on a page of their own
+	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
 		return v
 	}
 	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {

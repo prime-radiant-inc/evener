@@ -174,6 +174,9 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // can show its message; the dispatcher itself stops the loop rather than
   // spinning on the refusal.
   onTransientRefusal?: (record: MutationOutboxRecord<A>, error: WireError) => void;
+  // Fired when the hub refused a record for good and no attempt of it can
+  // have landed or still go out. A refusal that leaves either open is silent.
+  onRefused?: (record: MutationOutboxRecord<A>) => void;
   // May be async: the clear's model publication owns the response's side
   // effects (including any best-effort cleanup the host awaits before
   // publishing), and the attempt does not settle the clear's own record
@@ -197,6 +200,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #onStorageChange: NonNullable<MutationDispatcherOptions<A>["onStorageChange"]>;
   readonly #onBlockedMutation: NonNullable<MutationDispatcherOptions<A>["onBlockedMutation"]>;
   readonly #onTransientRefusal: NonNullable<MutationDispatcherOptions<A>["onTransientRefusal"]>;
+  readonly #onRefused: NonNullable<MutationDispatcherOptions<A>["onRefused"]>;
   readonly #onClearResponse: NonNullable<MutationDispatcherOptions<A>["onClearResponse"]>;
   readonly #prepareHumanNoteResponse: NonNullable<MutationDispatcherOptions<A>["prepareHumanNoteResponse"]>;
   readonly #onHumanNoteReconciled: NonNullable<MutationDispatcherOptions<A>["onHumanNoteReconciled"]>;
@@ -208,10 +212,14 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #acceptedCopyReplayStatusOnly = new Map<string, boolean>();
   // The records whose request is out and may still be answered.
   readonly #attempting = new Set<string>();
-  // The turn that ran when the person pressed each waiting Stop, where the
-  // client knew it. No record holds it, so it is unknown to any other page and
-  // after a restart.
+  // The turn that ran when the person last pressed each waiting Stop, where the
+  // client knew it, by the id the daemon knows the Stop under: every copy of it
+  // carries that one. No record holds the turn, so it is unknown to any other
+  // page and after a restart.
   readonly #stoppedTurns = new Map<string, string>();
+  // The Stops that the person pressed again and that have not gone out since,
+  // by the same id.
+  readonly #pressedAgain = new Set<string>();
 
   constructor(storage: MutationOutboxStorage<A>, options: MutationDispatcherOptions<A>) {
     this.#storage = storage;
@@ -220,6 +228,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     this.#onStorageChange = options.onStorageChange ?? (() => undefined);
     this.#onBlockedMutation = options.onBlockedMutation ?? (() => undefined);
     this.#onTransientRefusal = options.onTransientRefusal ?? (() => undefined);
+    this.#onRefused = options.onRefused ?? (() => undefined);
     this.#onClearResponse = options.onClearResponse ?? (() => undefined);
     this.#prepareHumanNoteResponse = options.prepareHumanNoteResponse ?? (() => () => undefined);
     this.#onHumanNoteReconciled = options.onHumanNoteReconciled ?? (() => undefined);
@@ -227,8 +236,21 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   }
 
   // Remembers which turn a Stop was pressed against.
-  noteStoppedTurn(clientMutationId: string, turnId: string | undefined): void {
-    if (turnId) this.#stoppedTurns.set(clientMutationId, turnId);
+  noteStoppedTurn(stop: MutationOutboxRecord<A>, turnId: string | undefined): void {
+    if (turnId) this.#stoppedTurns.set(wireMutationId(stop), turnId);
+    else this.#stoppedTurns.delete(wireMutationId(stop));
+  }
+
+  // The person's Retry of a Stop is a new press: the Stop goes out at the next
+  // live read, whatever runs then, and is meant for `turnId` from there on.
+  noteStopPressedAgain(stop: MutationOutboxRecord<A>, turnId: string | undefined): void {
+    this.noteStoppedTurn(stop, turnId);
+    this.#pressedAgain.add(wireMutationId(stop));
+  }
+
+  #forgetStop(wireId: string): void {
+    this.#stoppedTurns.delete(wireId);
+    this.#pressedAgain.delete(wireId);
   }
 
   async dispatchTargets(targetRefs: Iterable<string>): Promise<void> {
@@ -269,7 +291,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
             }
           : options;
         const record = await this.#storage.settleApplied(clientMutationId, settlementOptions);
-        this.#stoppedTurns.delete(clientMutationId);
+        this.#forgetStop(record ? wireMutationId(record) : clientMutationId);
         if (record?.method === "notes/human/set") this.#onHumanNoteReconciled(record);
         if (record) targetRefs.add(record.targetRef);
       }),
@@ -282,9 +304,10 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   // end a later turn. Where the read establishes that no daemon runs the
   // session, so do the Stops that hold a record: they would hold it until a
   // daemon answers, and only the record can start one. Any other Stop stays:
-  // its turn runs, or runs again when the session next starts. `live` says that
-  // a daemon answered with its complete state; a read that is neither settles
-  // nothing.
+  // its turn runs, or runs again when the session next starts. One that the
+  // person pressed again is for what runs now, so a live read lets it go out
+  // and a session without a daemon has nothing for it. `live` says that a daemon
+  // answered with its complete state; a read that is neither settles nothing.
   async settleUnansweredStops(
     response: ThreadReadResponse,
     live: boolean,
@@ -293,12 +316,15 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     if (!live && !servedWithoutDaemon(response)) return;
     const records = await listRecords();
     const settled = records.filter((record) => {
-      // A Stop the person retried has not gone out itself, and one whose
-      // request is still out waits for that answer.
-      if (!isUnansweredStop(record) || record.attempted === false) return false;
-      if (this.#attempting.has(record.clientMutationId)) return false;
-      const turnId = this.#stoppedTurns.get(record.clientMutationId);
-      return turnId === undefined || (live && showsTurnEnded(response, turnId));
+      // One whose request is still out waits for that answer.
+      if (!isUnansweredStop(record) || this.#attempting.has(record.clientMutationId)) return false;
+      const wireId = wireMutationId(record);
+      if (!live) this.#pressedAgain.delete(wireId);
+      if (this.#pressedAgain.has(wireId)) return false;
+      const turnId = this.#stoppedTurns.get(wireId);
+      // A copy that has not gone out may be another page's press.
+      if (turnId === undefined) return record.attempted !== false;
+      return live && showsTurnEnded(response, turnId);
     });
     if (!live) settled.push(...unansweredStopsHoldingUnsent(records));
     await this.reconcileIdentities(settled.map((record) => record.clientMutationId));
@@ -611,13 +637,35 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       // proof of non-delivery. Live recovery retries the original payload.
       if (this.#getClient(targetRef, current.method) !== client) return true;
       this.#attempting.add(current.clientMutationId);
+      this.#pressedAgain.delete(wireMutationId(current));
       try {
         if ((await this.#attempt(client, current, payload)) === "stop") return false;
       } finally {
         this.#attempting.delete(current.clientMutationId);
       }
-      this.#stoppedTurns.delete(current.clientMutationId);
+      this.#forgetStop(wireMutationId(current));
     }
+  }
+
+  // Moves a refused record to recovery and reports it once nothing of it is
+  // left open: the daemon journaled the rejection, or the refused attempt is
+  // the only one its wire id ever had and no other row carries it on.
+  async #recoverRefused(
+    record: MutationOutboxRecord<A>,
+    reason: string | undefined,
+    wireDeliveryUncertain: boolean,
+  ): Promise<void> {
+    const recovery = await this.#storage.transferToRecovery(record.clientMutationId, "rejected", reason, {
+      wireDeliveryUncertain,
+    });
+    this.#onStorageChange([record.targetRef]);
+    if (!recovery) return;
+    const onlyAttempt =
+      recovery.clientMutationId === record.clientMutationId &&
+      recovery.state !== "superseded" &&
+      recovery.unresolvedAttempts === 1 &&
+      neverLeftClient(record);
+    if (!wireDeliveryUncertain || onlyAttempt) this.#onRefused(record);
   }
 
   async #attempt(
@@ -695,10 +743,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
           // nothing for the wire and an outstanding attempt of the same wire
           // can still apply. The recovery carries the uncertainty so its
           // resend inherits the wire identity and the journal replays.
-          await this.#storage.transferToRecovery(record.clientMutationId, "rejected", rejectionReason(error, data), {
-            wireDeliveryUncertain: true,
-          });
-          this.#onStorageChange([record.targetRef]);
+          await this.#recoverRefused(record, rejectionReason(error, data), true);
           return "advance";
         }
         return "stop";
@@ -762,10 +807,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         // wire, an outstanding attempt of the same wire can still apply, and
         // a fresh-id resend would double-deliver (round-6 H). Forgetting to
         // stamp is harmless now: unmarked means uncertain, inherit, replay.
-        await this.#storage.transferToRecovery(record.clientMutationId, "rejected", rejectionReason(error, data), {
-          wireDeliveryUncertain: data?.cause !== "journaledRejection",
-        });
-        this.#onStorageChange([record.targetRef]);
+        await this.#recoverRefused(record, rejectionReason(error, data), data?.cause !== "journaledRejection");
         return "advance";
       }
       if (data?.mutationOutcome === "targetDeleted") {

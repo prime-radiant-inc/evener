@@ -64,7 +64,7 @@ var _ = Register(&Feature{
 		}},
 	},
 	Setup: func(r *Runner) error {
-		v := &versions{r: r, installed: map[string][]string{}, running: map[*kernel.Proc][]string{}}
+		v := &versions{r: r, installed: map[string][]string{}, running: map[*kernel.Proc][]string{}, busy: map[*kernel.Proc]map[string]*standing{}}
 		for _, s := range r.Plan.Steps {
 			if s.Do == "version" {
 				v.installed[s.On] = strings.Fields(s.Text)

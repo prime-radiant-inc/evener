@@ -278,9 +278,11 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 		}
 		deliveries = append(deliveries, plans.deliveries...)
 		for _, plan := range plans.shellRepairs {
-			if err := executeDelegateShellRepair(plan, controller.now()); err != nil {
+			warnings, err := controller.repairShells(plan)
+			if err != nil {
 				return nil, err
 			}
+			controller.rootRuntime.publishDrainWarnings(context.Background(), false, warnings)
 		}
 		for _, plan := range plans.attention {
 			if err := controller.executeDelegateAttentionCleanup(plan); err != nil {
@@ -291,7 +293,9 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 		controller.mu.Lock()
 		stopPending := controller.stop != nil
 		controller.mu.Unlock()
-		if !stopPending {
+		// A pass that settled a run made its own evidence stale and planned
+		// nothing on it: the commands of every delegate wait for the next pass.
+		if !stopPending && len(plans.updates) == 0 {
 			return deliveries, nil
 		}
 		if len(plans.updates) == 0 && len(plans.deliveries) == 0 && len(plans.shellRepairs) == 0 && len(plans.attention) == 0 {

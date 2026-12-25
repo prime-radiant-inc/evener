@@ -196,6 +196,13 @@ func (r *Runner) isSpoiled(path string) bool {
 	return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.path == path })
 }
 
+// isTorn reports whether the end of a helper's own record was cut off.
+func (r *Runner) isTorn(session string) bool {
+	return slices.ContainsFunc(r.spoils, func(s spoiled) bool {
+		return s.kind == "helper record" && strings.HasSuffix(s.path, session+".transcript.jsonl")
+	})
+}
+
 // isLost reports whether a helper has lost a file that it cannot work without.
 func (r *Runner) isLost(session string) bool {
 	return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return losable[s.kind] && strings.Contains(s.path, session) })
@@ -269,7 +276,7 @@ var _ = Register(&Feature{
 		"spoil": func(r *Runner, _ *Client, s Step) { // and the daemon is gone
 			if c := r.Chats[s.Chat]; c != nil && c.Daemon != nil {
 				if !c.Daemon.Exited {
-					r.disturb("death") // it may have had no name yet
+					r.disturb("death").daemon = true // it may have had no name yet
 					r.W.K.Kill(c.Daemon, "killed by the plan")
 				}
 				r.spoil(c, s, losable)
