@@ -76,6 +76,7 @@ type Runner struct {
 	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
+	leaving  *kernel.Proc                            // the hub that was last asked to end
 	vanished time.Duration                           // when connections last led nowhere
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
@@ -357,6 +358,7 @@ func (r *Runner) Do(s Step) {
 			w.K.Kill(chat.Daemon, "killed by the plan")
 		}
 	case "term":
+		r.leaving = w.Hub
 		r.stopHub(s, func(p *kernel.Proc) { w.K.Signal(p, syscall.SIGTERM) })
 	case "hold": // what goes on meanwhile is the model's
 	case "crash":

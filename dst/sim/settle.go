@@ -68,7 +68,7 @@ func (r *Runner) Settle() {
 	for _, p := range w.K.Procs() {
 		p.CrashNever()
 	}
-	for w.Hub.Ending {
+	for w.Hub.Ending || w.Hub == r.leaving && !w.Hub.Exited {
 		w.Run(100*time.Millisecond, nil)
 	}
 	if w.Hub.Exited {
