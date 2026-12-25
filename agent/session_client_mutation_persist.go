@@ -202,8 +202,8 @@ func ClientMutationInputIdentities(data []byte, sessionID string) (map[string]st
 // forgetRunningTurnNoOneOwns drops an ActiveTurnID that no pending turn/start
 // or turn/queue names. A running turn does not survive the process that ran
 // it: an id left behind by an ungraceful exit has nothing that can ever settle
-// it, and AcceptClientMutationStart's "turn is already active" precondition
-// would then reject every later turn/start for the life of the session. An id
+// it, and every steering carrier and every turn the daemon starts for itself
+// would wait behind it for the life of the session. An id
 // a pending user turn still names is a different thing — that turn/start is
 // reclaimed and re-run by restore, and it needs its compare-and-commit target
 // intact. NextTurnSequence is deliberately untouched: ids stay monotonic
