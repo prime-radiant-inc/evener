@@ -36,6 +36,7 @@ import {
   schemaPathKind,
   selectedPluginNames,
   slashCommandInvocation,
+  stripMarkerAt,
   type TextSplice,
   withPluginSelection,
 } from "@evener/appwire-client";
@@ -105,6 +106,7 @@ import { FileCompletionMenu } from "../session/composer/FileCompletionMenu";
 import { SkillEditor, type SkillEditorHandle, type SkillEditorValue } from "../session/composer/SkillEditor";
 import { SlashCompletionMenu } from "../session/composer/SlashCompletionMenu";
 import { maskSkillAtoms } from "../session/composer/skillDocument";
+import { UnbackedAttachmentNotice } from "../session/composer/UnbackedAttachmentNotice";
 import { resolveCompletionTokens, useFileCompletion } from "../session/composer/useFileCompletion";
 import { useSlashCompletion } from "../session/composer/useSlashCompletion";
 import {
@@ -147,15 +149,20 @@ import {
   applySpawnURL,
   carryPendingShare,
   controllerDefaultDirectory,
+  forgetStartedForm,
+  holdDraftSaving,
   markModelChoice,
   prepareShareAppend,
   reseedSpawnDirectory,
+  resumeDraftSaving,
   retargetSpawnDraft,
   type SpawnDraft,
+  savedFormHoldsShare,
   selectSpawnDirectory,
   setDraftField,
   shareIsPlaced,
   spawnDraftsStore,
+  startFormKey,
   updateSpawnPrompt,
   useDraftField,
   withoutPlacedShares,
@@ -174,6 +181,7 @@ import {
   type SpawnRequest,
   type StartFailureContext,
   spawnRequestFingerprint,
+  splitSpawnRequest,
   startThread,
 } from "./startThread";
 import { usePluginPreview } from "./usePluginPreview";
@@ -458,8 +466,11 @@ function SpawnForm({
     // Guarded on a loaded manifest: while the sources are still in flight
     // hostChoice is a provisional "local", and rewriting the draft then would
     // discard a persisted remote host that is merely still loading.
-    if (sources.length > 0 && source !== hostChoice) setSource(hostChoice);
-  }, [sources.length, source, hostChoice, setSource]);
+    if (sources.length > 0 && source !== hostChoice) {
+      holdDraftSaving(draft);
+      setSource(hostChoice);
+    }
+  }, [draft, sources.length, source, hostChoice, setSource]);
 
   // The explicit attach trigger (component 06's Connect action). A configured
   // host with no live channel is listed offline and its spawn option is
@@ -676,6 +687,7 @@ function SpawnForm({
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
   const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
+  const [missingAttachments] = useDraftField(draft, "missingAttachments");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
   const [restoreEpoch, setRestoreEpoch] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: project and URL changes authoritatively replace the editor document
@@ -950,6 +962,7 @@ function SpawnForm({
     for (const retained of spawnDraftsStore.getState().drafts.values()) {
       if (retained.fields.getState().pendingShares.some((share) => share.id === id)) return;
     }
+    if (savedFormHoldsShare(id)) return;
     const current = draft.fields.getState();
     if (files.length === 0) {
       const { prompt, start } = prepareShareAppend(draft, text);
@@ -1106,6 +1119,7 @@ function SpawnForm({
   function selectHost(id: string): void {
     if (busyRef.current) return;
     setSource(id);
+    resumeDraftSaving(draft);
   }
   function openHostsSettings(): void {
     navigate("/settings/hosts");
@@ -2863,7 +2877,7 @@ function SpawnForm({
       finishBusy();
       return;
     }
-    const spawnReq: SpawnRequest = {
+    const resolvedReq: SpawnRequest = {
       cwd,
       harness: harness || undefined,
       source: submittedSource,
@@ -2886,22 +2900,41 @@ function SpawnForm({
         manager,
       }),
     };
+    const hubFeatures = client.initializeResult?.features;
     const supportsStartIdempotency =
-      client.initializeResult?.features?.threadStartIdempotency === true &&
+      hubFeatures?.threadStartIdempotency === true &&
       (isLocalHost(submittedSource) || chosenSource?.threadStartIdempotency === true);
+    // Nobody has said yet whether the hub or the host takes a key. That is no
+    // reason to let go of one an unanswered start went out under.
+    const startIdempotencyUnknown =
+      hubFeatures === undefined ||
+      (hubFeatures.threadStartIdempotency === true && !isLocalHost(submittedSource) && sources.length === 0);
+    const form = startFormKey(
+      cwd,
+      { ...latestFields, source: submittedSource, prompt, skillNames, commandNames, mentions },
+      submission.attachments,
+    );
+    const existing = draft.fields.getState().pendingStart;
+    // A key from a saved form goes back with the request it went out with: what
+    // the hub defaults fill in may not have loaded again, or may have changed.
+    const { composition, launch } = splitSpawnRequest(resolvedReq);
+    const spawnReq: SpawnRequest =
+      existing?.fingerprint === null && existing.form === form ? { ...existing.launch, ...composition } : resolvedReq;
+    const fingerprint = spawnRequestFingerprint(spawnReq);
+    const repeatsExisting =
+      existing !== null &&
+      (existing.fingerprint === null ? existing.form === form : existing.fingerprint === fingerprint);
     let clientMutationId: string | undefined;
     let retriesUncertainStart = false;
-    if (supportsStartIdempotency) {
-      const fingerprint = spawnRequestFingerprint(spawnReq);
-      const existing = draft.fields.getState().pendingStart;
-      if (existing?.fingerprint === fingerprint) {
-        clientMutationId = existing.clientMutationId;
-        retriesUncertainStart = existing.uncertain;
-      } else {
-        clientMutationId = createSecureUUID();
-        draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false } });
-      }
-    } else if (draft.fields.getState().pendingStart !== null) {
+    if (repeatsExisting && (supportsStartIdempotency || startIdempotencyUnknown)) {
+      clientMutationId = existing.clientMutationId;
+      retriesUncertainStart = existing.uncertain;
+    } else if (supportsStartIdempotency) {
+      clientMutationId = createSecureUUID();
+      // Saved with the form before the request leaves, so a page that ends here
+      // still knows the key.
+      draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false, form, launch } });
+    } else if (existing !== null) {
       draft.fields.setState({ pendingStart: null });
     }
     let ref: string;
@@ -2926,8 +2959,8 @@ function SpawnForm({
       });
       return;
     }
-    // A launch draft lives only in this document. Its App Group file protects
-    // the prompt until the person starts the session and the hub accepts it.
+    // The App Group file keeps a share until the person starts the session and
+    // the hub accepts it.
     // Every share the launch placed is acknowledged on its own: each owns a
     // separate App Group copy, so one share's receipt never stands for another's.
     const placedShareIds = builtinMatch ? [] : submission.shareIds;
@@ -2976,6 +3009,7 @@ function SpawnForm({
       updatePrompt("");
     }
     attachments.clearSubmitted(submission.submittedMarkers);
+    if (clientMutationId) forgetStartedForm(clientMutationId);
     if (draft.fields.getState().pluginSelection === pluginSelection) {
       handlePluginSelectionChange({ mode: "default" });
     }
@@ -3033,7 +3067,7 @@ function SpawnForm({
     // A staged file this target cannot take must never ride the launch. The
     // notice beside the draft says why; the chord reaches this function with
     // no disabled control to stop it.
-    if (fileStartBlocked) return;
+    if (fileStartBlocked || hasUnbackedReference) return;
     if (attachments.hasPending) {
       toasts.push("error", "Attachment is still processing.");
       return;
@@ -3103,7 +3137,8 @@ function SpawnForm({
     // held briefly, never dead-ended, and the same reasoning as handleSpawn's
     // applies (the state is already explained, and a repeating chord must not
     // stack toasts).
-    if (hostCatalogPending || modelHostPending || harnessUnavailable || fileStartBlocked) return;
+    if (hostCatalogPending || modelHostPending || harnessUnavailable || fileStartBlocked || hasUnbackedReference)
+      return;
     startBusy();
     const submission = captureLaunchPrompt();
     const ownsLaunchView = captureLaunchView();
@@ -3178,6 +3213,22 @@ function SpawnForm({
       client?.initializeResult?.features?.fileInput) === true;
   const canStartWithFiles =
     controllerFileInput && harnessesHostSettled === submittedSource && selectedHarness?.fileInput === true;
+  // References the saved form staged whose bytes did not come back with it.
+  const unbackedReferences = (stagedImageRanges ?? []).filter((range) => {
+    const key = attachmentMarkerKey(range.kind, range.marker);
+    return (
+      missingAttachments.includes(key) &&
+      !attachments.items.some((item) => attachmentMarkerKey(item.kind, item.marker) === key)
+    );
+  });
+  const hasUnbackedReference = unbackedReferences.length > 0;
+  function removeUnbackedReferences(): void {
+    for (const range of [...unbackedReferences].reverse()) {
+      const { text, cursor } = textEditor.read();
+      const stripped = stripMarkerAt(text, cursor, range);
+      textEditor.write(stripped.value, stripped.cursor ?? cursor, undefined, stripped.splice);
+    }
+  }
   const fileStartBlocked = nativeSettings ? carriesFiles && !canStartWithFiles : attachments.items.length > 0;
   const startBlocked =
     busy ||
@@ -3187,6 +3238,7 @@ function SpawnForm({
     providerInstancesPending ||
     pluginSelectionBlocked ||
     fileStartBlocked ||
+    hasUnbackedReference ||
     harnessUnavailable ||
     hostCatalogPending ||
     modelHostPending ||
@@ -3528,6 +3580,14 @@ function SpawnForm({
           <InlineNotice tone="danger" live="off" data-testid="spawn-file-unsupported">
             This harness can't take the staged attachments. Remove them to start, or choose a harness that accepts them.
           </InlineNotice>
+        )}
+        {hasUnbackedReference && (
+          <UnbackedAttachmentNotice
+            data-testid="spawn-unbacked-attachment"
+            references={unbackedReferences}
+            acceptsAttachments={acceptsAttachments}
+            onRemove={removeUnbackedReferences}
+          />
         )}
         {startDiagnostic && (
           <HarnessDiagnosticNotice
