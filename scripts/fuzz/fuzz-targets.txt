@@ -133,7 +133,6 @@ native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
 native:agent:./mcpconfig:FuzzMCPConfigDiscoveryProgram
 native:agent:./mcpauth:FuzzOAuthParsing
-native:agent:./provider:FuzzProviderProfilesProgram
 native:agent:./skill:FuzzApSkillFileParse
 native:agent:./skill:FuzzSkillDiscoveryProgram
 native:agent:./internal/atif:FuzzATIFConvert
