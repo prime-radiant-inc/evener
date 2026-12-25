@@ -1,0 +1,13 @@
+{
+ "name": "storage-works-again-while-the-app-is-closed",
+ "guards": "^(stuck|lost|unanswered|repeated|order)",
+ "seed": 1027867,
+ "clients": [{"id": "ios-1", "kind": "ios"}],
+ "steps": [
+  {"at": 50, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 6000, "do": "hide", "on": "ios-1", "chat": 1, "mode": "offline", "for": 4000},
+  {"at": 6100, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [say]"},
+  {"at": 7000, "do": "storage", "on": "ios-1", "mode": "quota", "for": 2000},
+  {"at": 8000, "do": "reload", "on": "ios-1", "mode": "close", "for": 3000}
+ ]
+}
