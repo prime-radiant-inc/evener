@@ -1,8 +1,8 @@
 // The dashed ghost bubbles at the transcript's end, just above the composer
 // (spec 8.5 and 14):
 // - steers on their way to the agent's next step;
-// - your queued messages, in the order they will send;
-// - your messages a Stop held before they left the phone;
+// - your queued messages, in the order they will send, or held after a Stop
+//   parked them;
 // - your messages not yet reflected;
 // - anything the phone couldn't confirm, or the hub refused.
 import {
@@ -113,10 +113,6 @@ const CAPTIONS: Record<GhostState, string> = {
 	refused: "Couldn't send this",
 };
 
-/** A queued message of a session at rest, with no turn to wait for. The hub
- * doesn't say whether a Stop left it there. */
-const SENDS_NEXT_TURN = "Queued · sends with the next turn";
-
 const STEER_REFUSED = "Couldn't steer with this";
 const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it was.";
 
@@ -205,7 +201,7 @@ export function ghosts(
 			record !== undefined && canEditQueuedMessage(record) && !!local && localQueuedEditReady(local.readiness);
 		const first = out.length;
 		// A message a Stop held before it left the phone comes back as held,
-		// with Send now and Cancel, like the queue of a session at rest (spec 8.5).
+		// with Send now and Cancel, like a queue a Stop parks (spec 8.5).
 		if (entry.state === "canceled") {
 			// A held drain sends only the queue it saw; once that has changed the
 			// hub would refuse it, and the queue shows its messages again.
@@ -286,13 +282,14 @@ export function steeringWithQueue(
 function queueGhosts(session: GhostSource): Ghost[] {
 	const queue = session.queue;
 	const depth = queue?.depth ?? 0;
-	const resting = isQueueParked(session.status.type, depth);
+	const held = isQueueParked(session.status.type, depth);
 	const canDrain = sessionControls(session.status.type, session.capabilities, depth).drain;
+	const state: GhostState = held ? "held" : "queued";
 	return Array.from({ length: depth }, (_, index): Ghost => {
 		const id = queue?.ids?.[index];
 		const fullText = queue?.texts?.[index] ?? "";
 		const text = queuedMessageText(queue, index) || "Queued message";
-		const buttons: GhostAction[] = resting
+		const buttons: GhostAction[] = held
 			? canDrain
 				? ["sendNow", "cancel"]
 				: ["cancel"]
@@ -305,9 +302,9 @@ function queueGhosts(session: GhostSource): Ghost[] {
 		const menu: GhostAction[] = fullText.trim() && !carriesAttachments ? ["edit", "cancel"] : ["cancel"];
 		return {
 			key: `queue:${id ?? `index-${index}`}`,
-			state: "queued",
+			state,
 			text,
-			caption: resting ? SENDS_NEXT_TURN : CAPTIONS.queued,
+			caption: CAPTIONS[state],
 			buttons: id ? buttons : [],
 			menu: id ? menu : [],
 			origin: { kind: "queue", entry: { index, id: id ?? "" } },
