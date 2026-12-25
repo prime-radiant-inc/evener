@@ -4,7 +4,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -54,7 +53,7 @@ func (r *Registry) resolveDefaultRow(rec *record, depth resolveDepth) (Resolved,
 		in, ok := r.simPresence("")
 		in.rec = rec
 		return in, ok
-	}, simSamePresence, func() simRow {
+	}, func(in *simPresence) bool { return in.r == r && in.rec == rec && in.still() }, func() simRow {
 		res, ok := r.simResolveDefaultRow(rec, depth)
 		res.Warnings = slices.Clip(res.Warnings)
 		return simRow{res, ok}
@@ -67,7 +66,7 @@ func (r *Registry) ResolveInstancePresence(name string) (Resolved, error) {
 	for i := range len(name) {
 		slot = slot*31 + uintptr(name[i])
 	}
-	out := simPresences.Do(slot, func() (simPresence, bool) { return r.simPresence(name) }, simSamePresence, func() simResolved {
+	out := simPresences.Do(slot, func() (simPresence, bool) { return r.simPresence(name) }, func(in *simPresence) bool { return in.r == r && in.name == name && in.still() }, func() simResolved {
 		res, err := r.simResolveInstancePresence(name)
 		// Whoever adds to these gets a copy.
 		res.Warnings, res.CredentialHeaderNames = slices.Clip(res.Warnings), slices.Clip(res.CredentialHeaderNames)
@@ -83,28 +82,48 @@ func (r *Registry) simPresence(name string) (in simPresence, ok bool) {
 	if reflect.ValueOf(r.env).Pointer() != reflect.ValueOf(os.LookupEnv).Pointer() {
 		return in, false
 	}
-	if r.creds != nil && name != "" {
-		store, can := r.creds.(interface {
-			SimPeek(name string) (key string, has, ok bool)
-		})
-		if !can {
-			return in, false
-		}
-		if in.key, in.has, can = store.SimPeek(name); !can {
-			return in, false
-		}
-	}
-	if !r.liveMu.TryRLock() {
+	if in.key, in.has, ok = r.simKey(name); !ok || !r.liveMu.TryRLock() {
 		return in, false
 	}
 	defer r.liveMu.RUnlock()
 	for instance, l := range r.live {
 		in.live = append(in.live, simListing{instance, reflect.ValueOf(l.rows).Pointer(), l.authoritative})
 	}
-	slices.SortFunc(in.live, func(a, b simListing) int { return strings.Compare(a.instance, b.instance) })
 	return in, true
 }
 
-func simSamePresence(a, b *simPresence) bool {
-	return a.r == b.r && a.rec == b.rec && a.name == b.name && a.env == b.env && a.key == b.key && a.has == b.has && slices.Equal(a.live, b.live)
+// simKey is the key that the credentials store has for an instance.
+func (r *Registry) simKey(name string) (key string, has, ok bool) {
+	if r.creds == nil || name == "" {
+		return "", false, true
+	}
+	store, ok := r.creds.(interface {
+		SimPeek(name string) (key string, has, ok bool)
+	})
+	if !ok {
+		return "", false, false
+	}
+	return store.SimPeek(name)
+}
+
+// still reports whether simPresence would return in now.
+func (in *simPresence) still() bool {
+	r := in.r
+	if in.env != syscall.SimEnvGen() {
+		return false
+	}
+	if key, has, ok := r.simKey(in.name); !ok || key != in.key || has != in.has || !r.liveMu.TryRLock() {
+		return false
+	}
+	defer r.liveMu.RUnlock()
+	if len(r.live) != len(in.live) {
+		return false
+	}
+	for _, was := range in.live {
+		l, ok := r.live[was.instance]
+		if !ok || reflect.ValueOf(l.rows).Pointer() != was.rows || l.authoritative != was.all {
+			return false
+		}
+	}
+	return true
 }

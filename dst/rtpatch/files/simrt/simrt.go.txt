@@ -204,6 +204,7 @@ func quiet() bool
 // compute and get the state of a few files: it waited for something, read the
 // clock, made another system call or used an address as a map key for the
 // first time.
+//go:noescape
 //go:linkname Measure
 func Measure(m *Meter, f func())
 
@@ -214,5 +215,6 @@ func Again(m *Meter)
 
 // Aside runs f, which must neither block nor read the clock, without taking
 // anything from the simulation.
+//go:noescape
 //go:linkname Aside
 func Aside(f func())

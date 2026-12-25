@@ -35,7 +35,7 @@ type call[In, Out any] struct {
 	out   Out
 	files []file
 	took  *simrt.Meter
-	times int
+	times int // it took the same so often in a row; below 0, it did more than compute so often
 }
 
 // file is the state of a file that a call got.
@@ -51,10 +51,12 @@ func (f *file) look() {
 	_, _, f.errno = syscall.Syscall6(syscall.SYS_NEWFSTATAT, 0, uintptr(unsafe.Pointer(f.path)), uintptr(unsafe.Pointer(&f.state)), f.flags, 0, 0)
 }
 
+var now file // only one goroutine at a time looks
+
 func (c *call[In, Out]) changed() bool {
-	for _, f := range c.files {
-		now := f
-		if now.look(); now != f {
+	for i := range c.files {
+		now = c.files[i]
+		if now.look(); now != c.files[i] {
 			return true
 		}
 	}
@@ -65,42 +67,60 @@ func (c *call[In, Out]) changed() bool {
 // the first one also does what a program does only once.
 const sure = 2
 
-// Do returns f() for the input that input returns. same compares two inputs.
-// input and same run aside, so they must not block; input returns false if the
-// input cannot be told.
-func (t *Table[In, Out]) Do(slot uintptr, input func() (In, bool), same func(a, b *In) bool, f func() Out) (out Out) {
+// hopeless is how often a call has to do more than compute before that is
+// expected of it, and it is measured only now and then.
+const hopeless = -3
+
+// Do returns f() for the input that input returns, or false if that cannot be
+// told. still reports whether an input is what input would return now. Both run
+// aside, so they must not block. Memory is never freed during a run, so a
+// skipped call should not allocate, and still should not either.
+func (t *Table[In, Out]) Do(slot uintptr, input func() (In, bool), still func(*In) bool, f func() Out) Out {
 	at := &t.slots[slot%uintptr(len(t.slots))]
-	var in In
-	known, again := false, false
-	was := *at
-	simrt.Aside(func() {
-		if in, known = input(); known {
-			again = was != nil && same(&was.in, &in) && !was.changed()
-		}
-	})
-	if !known {
-		return f()
+	was, again := *at, false
+	if was != nil && (was.times < 0 || was.took.Known()) {
+		simrt.Aside(func() { again = still(&was.in) && !was.changed() })
 	}
-	again = again && was.took.Known()
 	if again && was.times >= sure && !Check {
 		simrt.Again(was.took)
 		return was.out
 	}
-	c := &call[In, Out]{in: in, took: new(simrt.Meter), times: 1}
-	simrt.Measure(c.took, func() { out = f() })
+	if !again {
+		was = nil
+	} else if was.times < 0 {
+		if was.times--; was.times < hopeless && was.times%32 != 0 {
+			return f()
+		}
+	}
+	return compute(at, was, input, still, f)
+}
+
+// compute returns f() and remembers it at the place at. was is what that place
+// holds if it is for the same input.
+func compute[In, Out any](at **call[In, Out], was *call[In, Out], input func() (In, bool), still func(*In) bool, f func() Out) Out {
+	c := &call[In, Out]{took: new(simrt.Meter), times: 1}
+	known := false
+	simrt.Aside(func() { c.in, known = input() })
+	if !known {
+		return f()
+	}
+	simrt.Measure(c.took, func() { c.out = f() })
 	if c.took.More {
-		return out
+		if was == nil {
+			c.times = -1
+			*at = c
+		}
+		return c.out
 	}
 	simrt.Aside(func() {
-		if in, known = input(); !known || !same(&c.in, &in) || again && was.changed() {
+		if !still(&c.in) || was != nil && was.changed() {
 			return
 		}
-		c.out = out
-		if again && was.took.Same(c.took) {
+		if was != nil && was.times > 0 && was.took.Same(c.took) {
 			c.times = was.times + 1
 		}
-		if Check && again && was.times >= sure && (c.times == 1 || !reflect.DeepEqual(out, was.out)) {
-			Wrong = append(Wrong, fmt.Sprintf("%T: %+v and then %+v", out, was.out, out))
+		if Check && was != nil && was.times >= sure && (c.times == 1 || !reflect.DeepEqual(c.out, was.out)) {
+			Wrong = append(Wrong, fmt.Sprintf("%T: %+v and then %+v", c.out, was.out, c.out))
 		}
 		for i := range c.took.Looks {
 			l := &c.took.Looked[i]
@@ -109,5 +129,5 @@ func (t *Table[In, Out]) Do(slot uintptr, input func() (In, bool), same func(a, 
 		}
 		*at = c
 	})
-	return out
+	return c.out
 }
