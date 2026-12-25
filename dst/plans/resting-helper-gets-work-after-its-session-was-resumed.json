@@ -1,0 +1,13 @@
+{
+ "guards": "\"transcript\" of a fresh client.*subagent-stats",
+ "undo": "readers-of-helpers-hear-nothing.patch",
+ "seed": 4050062,
+ "clients": [{"id": "web-1", "kind": "web"}],
+ "uses": ["tree"],
+ "steps": [
+  {"at": 7063, "do": "start", "on": "web-1", "chat": 2, "text": "m6 [crew 1006 1 13 526] [say]"},
+  {"at": 36000, "do": "kill", "on": "daemon", "chat": 2},
+  {"at": 43000, "do": "kill", "on": "hub"},
+  {"at": 50000, "do": "send", "on": "web-1", "chat": 2, "text": "m7 [run 3000] [follow 0 0 2000] [say]"}
+ ]
+}

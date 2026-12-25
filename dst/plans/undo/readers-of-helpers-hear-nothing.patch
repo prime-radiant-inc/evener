@@ -1,0 +1,10 @@
+--- a/cmd/evener-hub/app_rpc.go
++++ b/cmd/evener-hub/app_rpc.go
+@@ -1619,7 +1619,6 @@
+ 	}
+ 	if cfg.Roster != nil {
+ 		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+-		cfg.Roster.SetOnSubagentsServed(relay.resyncDelegates)
+ 	}
+ 	if observeHubRelay != nil {
+ 		observeHubRelay(relay)

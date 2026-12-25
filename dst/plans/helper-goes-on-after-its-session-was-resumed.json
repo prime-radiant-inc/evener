@@ -1,6 +1,6 @@
 {
  "guards": "\"transcript\" of a fresh client.*subagent-stats",
- "undo": "resume-tells-the-readers-of-helpers.patch",
+ "undo": "readers-of-helpers-hear-nothing.patch",
  "seed": 4050062,
  "clients": [{"id": "web-1", "kind": "web"}],
  "uses": ["tree"],
