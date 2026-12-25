@@ -3455,9 +3455,10 @@ func TestSanitizeEndpointURL(t *testing.T) {
 // TestInstances_RefusedWritesLeaveCredentialsAlone: whatever stops a write
 // from landing, whether the config directory cannot take a new file, the
 // config path cannot be read, the file is one the registry cannot load, or
-// the registry's last reload failed, every mutation refuses and the instance keeps its stored key and its OAuth
-// record. The rename and the removal are the two mutations that move or delete
-// credentials, so they run against an instance that holds both.
+// the registry's last reload failed, every mutation refuses and the instance
+// keeps its stored key and its OAuth record. The rename and the removal are
+// the two mutations that move or delete credentials, so they run against an
+// instance that holds both.
 func TestInstances_RefusedWritesLeaveCredentialsAlone(t *testing.T) {
 	const oldSchema = "default = \"openai\"\n[instances.openai]\ntype = \"openai\"\n"
 	for _, tc := range []struct {
