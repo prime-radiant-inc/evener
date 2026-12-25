@@ -36,6 +36,38 @@ type clientMutationTranscriptItems struct {
 	Steering bool
 }
 
+// steeringOutcome is the terminal state the transcript's entry for a steer
+// stands for: a steering turn was incorporated, a failure turn is a skill
+// selection that could not be prepared. It is empty when neither is recorded.
+func (items clientMutationTranscriptItems) steeringOutcome() string {
+	switch {
+	case items.Failure:
+		return "failed"
+	case items.Steering:
+		return "incorporated"
+	}
+	return ""
+}
+
+// noteClientMutationTranscriptItem folds one recorded turn into what the
+// transcript holds for each client mutation.
+func noteClientMutationTranscriptItem(recorded map[string]clientMutationTranscriptItems, turn schema.Turn) {
+	if turn.ClientMutationID == "" {
+		return
+	}
+	items := recorded[turn.ClientMutationID]
+	items.StableTurnID = turn.StableTurnID
+	switch turn.Kind {
+	case schema.TurnUserInput:
+		items.User = true
+	case schema.TurnFailure:
+		items.Failure = true
+	case schema.TurnSteering:
+		items.Steering = true
+	}
+	recorded[turn.ClientMutationID] = items
+}
+
 // ClientMutationProjection returns the reconstructible retry-safe queue and
 // pending-input view from one durable mutation-store generation.
 func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
@@ -1676,19 +1708,14 @@ func (s *Session) restoreDurableClientMutationQueues() {
 	s.recoveredTurnID = s.recoveredStartTurnID()
 	incorporated := make(map[string]string, len(s.restoredClientMutationTurns))
 	maps.Copy(incorporated, s.restoredClientMutationTurns)
-	// steeringOutcome is the terminal state the transcript's entry for a steer
-	// stands for: a steering turn was incorporated, a failure turn is a skill
-	// selection that could not be prepared. It is read from the FULL
-	// transcript index (restoredClientMutationItems) and the resumed history
-	// both: the history starts at the last compaction, and a steer recorded
-	// before it is still recorded.
+	// steeringOutcome is read from the FULL transcript index
+	// (restoredClientMutationItems) and the resumed history both: the history
+	// starts at the last compaction, and a steer recorded before it is still
+	// recorded.
 	steeringOutcome := map[string]string{}
 	for id, items := range s.restoredClientMutationItems {
-		switch {
-		case items.Failure:
-			steeringOutcome[id] = "failed"
-		case items.Steering:
-			steeringOutcome[id] = "incorporated"
+		if outcome := items.steeringOutcome(); outcome != "" {
+			steeringOutcome[id] = outcome
 		}
 	}
 	for _, turn := range s.history {
@@ -1706,81 +1733,7 @@ func (s *Session) restoreDurableClientMutationQueues() {
 		if snapshot.AcceptedTurns < uint64(s.turns) {
 			snapshot.AcceptedTurns = uint64(s.turns)
 		}
-		for id, pending := range snapshot.PendingExecutions {
-			record := snapshot.Journal[id]
-			if pending.ExecutionState == "failureRecording" {
-				continue
-			}
-			if pending.Method != clientMutationMethodQueue && pending.Method != clientMutationMethodStart {
-				// Client steering: the table below, not this loop.
-				continue
-			}
-			if stableTurnID, ok := incorporated[id]; ok && stableTurnID == pending.TurnID {
-				record.ExecutionState = "incorporated"
-				record.ProjectionState = appwire.MutationProjectionReflected
-				pending.ExecutionState = "incorporated"
-				pending.ProjectionState = appwire.MutationProjectionReflected
-				snapshot.PendingExecutions[id] = pending
-				snapshot.Journal[id] = record
-				continue
-			}
-			if pending.ExecutionState != "claimed" {
-				continue
-			}
-			if pending.Method == clientMutationMethodQueue {
-				if err := returnClaimedQueuedMutation(snapshot, id, pending, &record); err != nil {
-					return err
-				}
-			} else {
-				pending.ExecutionState = "accepted"
-				snapshot.PendingExecutions[id] = pending
-				if snapshot.AcceptedTurns > 0 {
-					snapshot.AcceptedTurns--
-				}
-				snapshot.BudgetReservations[id] = clientMutationBudgetReservation{
-					TurnID: pending.TurnID,
-					Slots:  1,
-				}
-			}
-			record.ExecutionState = "accepted"
-			snapshot.Journal[id] = record
-		}
-		// Compatibility, and the only such rule: a store written before steers
-		// were accepted until recorded can hold a steer the old popSteeringHead
-		// marked "claimed". It is accepted again here, so the table below
-		// decides it like any other: recorded, it is finalized; unrecorded, it
-		// never landed and is queued once.
-		for _, id := range snapshot.SteeringOrder {
-			if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "claimed" {
-				pending.ExecutionState = "accepted"
-				snapshot.PendingExecutions[id] = pending
-				record := snapshot.Journal[id]
-				record.ExecutionState = "accepted"
-				snapshot.Journal[id] = record
-			}
-		}
-		// Client steering: the transcript is the record of delivery. A steer
-		// it holds (by id and reserved turn) was delivered by a turn that died
-		// before the store's incorporation write and is finalized; one it does
-		// not hold is still queued, accepted. A hold naming nothing (a snapshot
-		// written before #710 could park steering unconditionally at Stop, and
-		// the finalization can retire the last steer a Stop parked) is released
-		// by rule H; release only, never arm, since restore is not a Stop
-		// (TestRestoredSteeringWakesWhenTheDaemonAttaches).
-		reconcileClientSteering(snapshot, func(id string) string {
-			if stableTurnID, ok := incorporated[id]; !ok || stableTurnID != snapshot.PendingExecutions[id].TurnID {
-				return ""
-			}
-			// A steer the transcript holds under its reserved turn is
-			// recorded whatever the entry's kind; a match never reads as
-			// unrecorded.
-			if state := steeringOutcome[id]; state != "" {
-				return state
-			}
-			return "incorporated"
-		}, false)
-		snapshot.QueueRevision++
-		return nil
+		return reconcileClientMutationsWithTranscript(snapshot, incorporated, steeringOutcome)
 	}); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
@@ -1791,6 +1744,93 @@ func (s *Session) restoreDurableClientMutationQueues() {
 	}
 	s.publishedQueueRevision = snapshot.QueueRevision
 	s.steeringQueue = append(s.steeringQueue, clientSteeringFromSnapshot(snapshot)...)
+}
+
+// reconcileClientMutationsWithTranscript settles a snapshot whose process is
+// gone against what the transcript holds: an execution it recorded is
+// incorporated, and a claim it does not hold never ran and waits again.
+// incorporated maps each recorded mutation to its stable turn; steeringOutcome
+// holds the terminal state of the recorded steers.
+//
+// It is a pure function of its arguments. Restore commits its result, and a
+// read of a session no daemon runs projects it without saving, so both answer
+// the same waiting input.
+func reconcileClientMutationsWithTranscript(snapshot *clientMutationSnapshot, incorporated, steeringOutcome map[string]string) error {
+	for id, pending := range snapshot.PendingExecutions {
+		record := snapshot.Journal[id]
+		if pending.ExecutionState == "failureRecording" {
+			continue
+		}
+		if pending.Method != clientMutationMethodQueue && pending.Method != clientMutationMethodStart {
+			// Client steering: the table below, not this loop.
+			continue
+		}
+		if stableTurnID, ok := incorporated[id]; ok && stableTurnID == pending.TurnID {
+			record.ExecutionState = "incorporated"
+			record.ProjectionState = appwire.MutationProjectionReflected
+			pending.ExecutionState = "incorporated"
+			pending.ProjectionState = appwire.MutationProjectionReflected
+			snapshot.PendingExecutions[id] = pending
+			snapshot.Journal[id] = record
+			continue
+		}
+		if pending.ExecutionState != "claimed" {
+			continue
+		}
+		if pending.Method == clientMutationMethodQueue {
+			if err := returnClaimedQueuedMutation(snapshot, id, pending, &record); err != nil {
+				return err
+			}
+		} else {
+			pending.ExecutionState = "accepted"
+			snapshot.PendingExecutions[id] = pending
+			if snapshot.AcceptedTurns > 0 {
+				snapshot.AcceptedTurns--
+			}
+			snapshot.BudgetReservations[id] = clientMutationBudgetReservation{
+				TurnID: pending.TurnID,
+				Slots:  1,
+			}
+		}
+		record.ExecutionState = "accepted"
+		snapshot.Journal[id] = record
+	}
+	// Compatibility, and the only such rule: a store written before steers
+	// were accepted until recorded can hold a steer the old popSteeringHead
+	// marked "claimed". It is accepted again here, so the table below
+	// decides it like any other: recorded, it is finalized; unrecorded, it
+	// never landed and is queued once.
+	for _, id := range snapshot.SteeringOrder {
+		if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "claimed" {
+			pending.ExecutionState = "accepted"
+			snapshot.PendingExecutions[id] = pending
+			record := snapshot.Journal[id]
+			record.ExecutionState = "accepted"
+			snapshot.Journal[id] = record
+		}
+	}
+	// Client steering: the transcript is the record of delivery. A steer
+	// it holds (by id and reserved turn) was delivered by a turn that died
+	// before the store's incorporation write and is finalized; one it does
+	// not hold is still queued, accepted. A hold naming nothing (a snapshot
+	// written before #710 could park steering unconditionally at Stop, and
+	// the finalization can retire the last steer a Stop parked) is released
+	// by rule H; release only, never arm, since restore is not a Stop
+	// (TestRestoredSteeringWakesWhenTheDaemonAttaches).
+	reconcileClientSteering(snapshot, func(id string) string {
+		if stableTurnID, ok := incorporated[id]; !ok || stableTurnID != snapshot.PendingExecutions[id].TurnID {
+			return ""
+		}
+		// A steer the transcript holds under its reserved turn is
+		// recorded whatever the entry's kind; a match never reads as
+		// unrecorded.
+		if state := steeringOutcome[id]; state != "" {
+			return state
+		}
+		return "incorporated"
+	}, false)
+	snapshot.QueueRevision++
+	return nil
 }
 
 func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string) error {
