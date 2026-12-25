@@ -1552,7 +1552,9 @@ describe("rowsForProjectedTurn's per-turn cache", () => {
 			["call_unrelated", askRefs("call_unrelated")],
 		]);
 		const secondPass = projectTimeline({ turns: [sharedTurn] } as unknown as ThreadModel, asksB);
+		expect(firstPass).toHaveLength(1);
 		expect(secondPass).toEqual(firstPass);
+		expect(secondPass[0]).toBe(firstPass[0]);
 	});
 
 	// The cache keys on the config's VALUE, not its object identity: the seam
