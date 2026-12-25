@@ -114,7 +114,8 @@ applies is reported as not built.
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
 defect is fixed, add its plan here, with times instead of counted disk writes, so that
-it still means the same after the code has changed. `make crash-sim` searches with new
+it still means the same after the code has changed. `dst/plans/open` holds plans of
+findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
 ## Parts
