@@ -631,9 +631,10 @@ function itemIdentity(it: ItemModel): {
 	};
 }
 
-// The settled text plus any in-flight delta chunks a live reducer accumulated.
+// A live item's pendingText is its whole accumulated text, not a tail after
+// `text`.
 function itemMarkdown(it: ItemModel): string {
-	return it.pendingText ? it.text + pendingTextJoined(it.pendingText) : it.text;
+	return it.pendingText ? pendingTextJoined(it.pendingText) : it.text;
 }
 
 // A reasoning row's detail: its text, and how long the thought took. The wire

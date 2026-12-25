@@ -202,7 +202,7 @@ function thinkingTokens(item: ItemModel): number {
 		(total, chunks) => total + pendingTextJoined(chunks).length,
 		0,
 	);
-	const text = item.text.length + (item.pendingText ? pendingTextJoined(item.pendingText).length : 0);
+	const text = (item.pendingText ? pendingTextJoined(item.pendingText) : item.text).length;
 	return Math.round(Math.max(summaries, text) / 4);
 }
 

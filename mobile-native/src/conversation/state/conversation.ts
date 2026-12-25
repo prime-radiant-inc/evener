@@ -87,8 +87,9 @@ import {
 	historyNewlyInvalidated,
 	pageContributedKeys,
 	reconcileCrossTurnReissues,
+	recordedTurns,
 	stripFieldsOmittedByRead,
-	withSyncedHistoryTurns,
+	withRecordedTurns,
 } from "./rowTransforms";
 import { createTrailingReread } from "./trailingReread";
 import { createTransientWarnings } from "./transientWarnings";
@@ -737,9 +738,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// invariant reducer.history.test.ts pins for every OTHER caller), so a full
 	// turn's withdrawal of an item it omits is this store's own product
 	// decision (RoboRev round 18-20), applied after the reducer's own merge —
-	// to `turns` AND model.history.turns together (withSyncedHistoryTurns),
-	// or the next frame's withDisplay resurrects the withdrawn row from
-	// history.turns.
+	// to the recorded turns (withRecordedTurns), or the next frame's withDisplay
+	// resurrects the withdrawn row from history.turns. A full turn lists what is
+	// recorded, so it withdraws no overlay row.
 	function withdrawOmittedFullTurns(turns: readonly TurnModel[], n: AnyNotification): readonly TurnModel[] {
 		if (n.method !== "history/updated") return turns;
 		const fullTurnIds = (n.params.turns ?? []).filter((turn) => turn.itemsView === "full").map((turn) => turn.id);
@@ -782,10 +783,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		// folds them; only history/updated can introduce this (every other
 		// method is scalar-only or overlay-only, per the reducer's own
 		// dispatch), so other methods skip the scan.
-		const reconciled =
-			n.method === "history/updated" ? reconcileCrossTurnReissues(conversation.turns, next.turns) : next.turns;
-		const turns = withdrawOmittedFullTurns(reconciled, n);
-		return turns === next.turns ? next : withSyncedHistoryTurns({ ...next, turns: [...turns] }, turns);
+		if (n.method !== "history/updated") return next;
+		const recorded = recordedTurns(next);
+		const turns = withdrawOmittedFullTurns(reconcileCrossTurnReissues(conversation.turns, recorded), n);
+		return turns === recorded ? next : withRecordedTurns(next, turns);
 	}
 
 	// One rule for folding a frame into a model: the reducer's own fold plus
@@ -1139,6 +1140,23 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 			return { ...turn, items: [] };
 		});
 		return trimmed ? bounded : turns;
+	}
+
+	// The same bound over a model's record. The shown turns decide which turns
+	// are in the window (an overlay row can be all that keeps a turn there), and
+	// the recorded turn behind each one outside it sheds its items.
+	function boundRecordedTurns(
+		model: MobileConversation,
+		retainedItems: MobileTimelineItem[],
+		activeTurnId?: string,
+	): MobileConversation {
+		const bounded = boundRetainedTurns(model.turns, retainedItems, activeTurnId);
+		if (bounded === model.turns) return model;
+		const shed = new Set(bounded.filter((turn, index) => turn !== model.turns[index]).map((turn) => turn.id));
+		return withRecordedTurns(
+			model,
+			recordedTurns(model).map((turn) => (shed.has(turn.id) ? { ...turn, items: [] } : turn)),
+		);
 	}
 
 	const pendingBinding = createPendingMutationBinding(() => storeGet?.().conversation);
@@ -2023,13 +2041,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// (applyThreadNotification) do.
 					let mergedTurns: TurnModel[] =
 						mergesHeldHistory && currentConvForMerge !== null && !replaceHeldHistory && !fallback
-							? [...reconcileCrossTurnReissues(currentConvForMerge.turns, appliedModel.turns)]
-							: [...appliedModel.turns];
+							? [...reconcileCrossTurnReissues(currentConvForMerge.turns, recordedTurns(appliedModel))]
+							: recordedTurns(appliedModel);
 					// Fallback omissions are not authoritative over held payloads.
 					if (mergesHeldHistory && currentConvForMerge !== null && !replaceHeldHistory && !fallback) {
-						mergedTurns = stripFieldsOmittedByRead(mergedTurns, conversation.turns);
+						mergedTurns = stripFieldsOmittedByRead(mergedTurns, recordedTurns(conversation));
 					}
-					let merged = withSyncedHistoryTurns({ ...appliedModel, turns: mergedTurns }, mergedTurns);
+					let merged = withRecordedTurns(appliedModel, mergedTurns);
 					if (liveAdvancedPastRead) {
 						const readSnapshotLength = conversation.history?.length ?? 0;
 						for (const frame of framesDuringRead) {
@@ -2042,7 +2060,6 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							}
 							merged = foldNotification(merged, frame);
 						}
-						mergedTurns = [...merged.turns];
 					}
 					// The wire-truth cursor is applyReadModel's own: it already keeps
 					// the held older cursor when the retained history overlaps this
@@ -2092,16 +2109,15 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// came from.
 					let seatedRehydrateItems: MobileTimelineItem[] | null = null;
 					if (mergesHeldHistory) {
-						const rehydrateModel = { ...merged, turns: mergedTurns };
-						const rehydrateSeated = transientWarnings.seat(projectTimeline(rehydrateModel, undefined, projectConfig));
+						const rehydrateSeated = transientWarnings.seat(projectTimeline(merged, undefined, projectConfig));
 						// RoboRev panel: the keep-window is level-independent at this
 						// merge too — a coarse rehydrate must not shed the payloads of
 						// the turns the level hides (retentionWindowItems unions the
 						// show-everything cap; the null config keeps the seated window
 						// alone).
-						mergedTurns = boundRetainedTurns(
-							mergedTurns,
-							retentionWindowItems(rehydrateModel, retainedRows(rehydrateSeated), projectConfig ?? null),
+						merged = boundRecordedTurns(
+							merged,
+							retentionWindowItems(merged, retainedRows(rehydrateSeated), projectConfig ?? null),
 							conversation.activeTurnId,
 						);
 						seatedRehydrateItems = rehydrateSeated;
@@ -2129,25 +2145,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// shed rows, leave the notice no anchor to seat at, and the
 					// carried-filter prune would retire a warning the cap kept.
 					const { conversation: committedConversation, trimmed: rehydrateTrimmed } = capAndTruncate(
-						withSyncedHistoryTurns(
-							seatedRehydrateItems === null
-								? projectConversation(
-										{
-											...merged,
-											turns: mergedTurns,
-											olderCursor: merged.olderCursor,
-										},
-										undefined,
-										projectConfig,
-									)
-								: {
-										...merged,
-										turns: mergedTurns,
-										olderCursor: merged.olderCursor,
-										items: seatedRehydrateItems,
-									},
-							mergedTurns,
-						),
+						seatedRehydrateItems === null
+							? projectConversation(merged, undefined, projectConfig)
+							: { ...merged, items: seatedRehydrateItems },
 					);
 					const commitBase: Partial<ConversationState> = {
 						conversation: committedConversation,
@@ -2328,11 +2328,14 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						const pageFallback = savedView === null && historyFallback(pageFacts);
 						const effectiveSavedView: SavedViewPaging | null =
 							savedView ?? (pageFallback ? { identity: savedViewIdentity(currentConv), exhausted: false } : null);
+						// A page that names no snapshot merges into the model's `turns`
+						// and leaves its history alone, so those are the recorded turns.
+						const pageBase: MobileConversation = { ...currentConv, turns: recordedTurns(currentConv) };
 						const versionedMerge =
 							effectiveSavedView !== null
-								? mergeSavedViewPage(currentConv, result.turnsPage)
-								: mergeOlderItemPage(currentConv, result.turnsPage);
-						if (versionedMerge === currentConv) {
+								? mergeSavedViewPage(pageBase, result.turnsPage)
+								: mergeOlderItemPage(pageBase, result.turnsPage);
+						if (versionedMerge === pageBase) {
 							// A real discard (pageDisposition's "discard" branch, or a
 							// stale-model race) returns the model UNCHANGED — the exact
 							// object passed in. This is strictly narrower than comparing
@@ -2399,9 +2402,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// matches turns by id alone and never removes an item, so this
 						// is the one dedup it does not do on its own; fold it exactly as
 						// the live-frame path (applyThreadNotification) does.
-						const strippedPageTurns: TurnModel[] = [
-							...reconcileCrossTurnReissues(currentConv.turns, versionedMerge.turns),
-						];
+						const pageTurns = reconcileCrossTurnReissues(
+							currentConv.turns,
+							versionedMerge.history === pageBase.history ? versionedMerge.turns : recordedTurns(versionedMerge),
+						);
 						// The rows re-project from the merged model. mergedInput is the
 						// pre-cap projection.
 						// RoboRev review round 4: the transient warnings seat into it
@@ -2413,9 +2417,16 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// including the omission fence its observed range records; a
 						// base taken from currentConv alone would drop it and let a
 						// later fallback re-add a row this page omitted.
-						const mergedModel = withSyncedHistoryTurns(
-							{ ...currentConv, history: versionedMerge.history ?? currentConv.history, turns: strippedPageTurns },
-							strippedPageTurns,
+						// The merge's older frontier rides along: it decides where an
+						// overlay notice with no loaded predecessor shows.
+						const mergedModel = withRecordedTurns(
+							{
+								...currentConv,
+								history: versionedMerge.history ?? currentConv.history,
+								olderCursor: versionedMerge.olderCursor,
+								olderFrontier: versionedMerge.olderFrontier,
+							},
+							pageTurns,
 						);
 						// The page merge projects at the user's display config, exactly
 						// as the rehydrate and frame paths do: one projector, one level.
@@ -2440,22 +2451,18 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// merge too (retentionWindowItems unions the show-everything
 						// cap; the null config keeps pageMerged alone) — a coarse page
 						// load must not shed the payloads of the turns the level hides.
-						const boundedTurns = boundRetainedTurns(
-							strippedPageTurns,
+						const boundedConversation = boundRecordedTurns(
+							pageConversation,
 							retentionWindowItems(mergedModel, pageMerged, get().displayConfig),
 							currentConv.activeTurnId,
 						);
 						set({
 							// conversation.olderCursor is the wire truth (result.nextCursor).
-							conversation: withSyncedHistoryTurns(
-								{
-									...pageConversation,
-									...(pageFallback && pageFacts !== undefined ? { servingFacts: pageFacts } : {}),
-									turns: boundedTurns,
-									olderCursor: effectiveSavedView !== null ? (state.olderCursor ?? undefined) : result.nextCursor,
-								},
-								boundedTurns,
-							),
+							conversation: {
+								...boundedConversation,
+								...(pageFallback && pageFacts !== undefined ? { servingFacts: pageFacts } : {}),
+								olderCursor: effectiveSavedView !== null ? (state.olderCursor ?? undefined) : result.nextCursor,
+							},
 							olderCursor: nextCursor,
 							trimmedAbove: pageTrimmed,
 							hasEarlierItems: result.hasEarlierItems ?? get().hasEarlierItems,

@@ -263,7 +263,9 @@ describe("projectedRow — item entries", () => {
 	});
 
 	it("maps an agent message to the assistant row and joins pending deltas", () => {
-		const row = projectedRow(itemEntry(item({ type: "agentMessage", text: "hel", pendingText: ["lo", "!"] }), true));
+		const row = projectedRow(
+			itemEntry(item({ type: "agentMessage", text: "hello!", pendingText: ["hel", "lo", "!"] }), true),
+		);
 		expect(row).toEqual<MobileTimelineItem>({
 			kind: "assistant",
 			id: "i1",

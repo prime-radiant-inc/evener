@@ -151,8 +151,8 @@ describe("the tray's line (spec 8.3)", () => {
 		const streamed = item({
 			type: "reasoning",
 			status: "inProgress",
-			text: "x".repeat(800),
-			pendingText: ["x".repeat(2_000), "x".repeat(6_000)],
+			text: "x".repeat(8_800),
+			pendingText: ["x".repeat(2_800), "x".repeat(6_000)],
 			reasoningSummaries: [["x".repeat(400)]],
 		});
 		expect(trayLine(session({ turns: [turn([streamed])] }), NOW)?.text).toBe("Thinking… · 2.2K tokens");
