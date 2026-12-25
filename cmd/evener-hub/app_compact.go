@@ -34,7 +34,24 @@ func compactThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources
 // the ref and replaces the instance behind it, so once the instance this Clear
 // names is gone, this Clear may be what replaced it. Only the daemon's journal
 // can tell, and it answers whether or not the replacement can be cleared now.
+//
+// A Clear that the hub cannot check is refused rather than offered again: the
+// person may have gone on by the time it would empty the session.
+//
+// A Clear whose answer was lost is offered once more here, because not every
+// client offers one again. If that fails too, the first answer stands: the
+// second failure says nothing about the first attempt.
 func clearThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
+	resp, err := offerThreadClear(ctx, cfg, sources, params)
+	if data, _ := typedWireErrorData(err); data.MutationOutcome == appwire.MutationOutcomeUnknown && data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		if again, againErr := offerThreadClear(ctx, cfg, sources, params); againErr == nil {
+			return again, nil
+		}
+	}
+	return resp, err
+}
+
+func offerThreadClear(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
 	return withSessionResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, nil, func() (appwire.ThreadClearResponse, error) {
 		source, err := sourceForThread(sources, params.Ref, "")
 		if err != nil {
@@ -42,7 +59,7 @@ func clearThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *
 		}
 		resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: params.Ref, IncludeTurns: false})
 		if err != nil {
-			return appwire.ThreadClearResponse{}, err
+			return appwire.ThreadClearResponse{}, refusedBeforeSend(params.ClientMutationID, err)
 		}
 		instance := cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.ID)
 		if instance == "" || instance == strings.TrimSpace(params.ExpectedInstanceID) {
@@ -59,7 +76,7 @@ func clearThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *
 func ensureThreadActionAvailable(ctx context.Context, source appsource.Source, ref, clientMutationID, action string) error {
 	resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: false})
 	if err != nil {
-		return err
+		return uncheckedError{err}
 	}
 	return threadActionRefusal(resp.Thread, action, clientMutationID)
 }
@@ -80,9 +97,23 @@ func threadActionRefusal(thread appwire.Thread, action, clientMutationID string)
 	disposition := appwire.RetryDispositionNone
 	if thread.Status.Type == appwire.ThreadStatusClosed {
 		disposition = appwire.RetryDispositionAutomatic
+	} else if reason := clearBlockedReason(thread); action == "clear" && reason != "" {
+		// The daemon refuses the same Clear with this answer.
+		return appwire.MutationNotAccepted(clientMutationID, reason)
 	}
 	refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, disposition)
 	return refusal
+}
+
+// clearBlockedReason is the unfinished work of thread that keeps it from being
+// cleared, or empty.
+func clearBlockedReason(thread appwire.Thread) string {
+	state := thread.Evener
+	return appwire.ClearBlockedReason(
+		thread.Status.Type == appwire.ThreadStatusActive || strings.TrimSpace(state.ActiveTurnID) != "",
+		state.Queue.Depth > 0 || len(state.PendingMutations) > 0,
+		state.PendingQuestion != nil || len(state.PendingEscalations) > 0,
+	)
 }
 
 func threadActionAvailable(caps appwire.ThreadCapabilities, action string) bool {
