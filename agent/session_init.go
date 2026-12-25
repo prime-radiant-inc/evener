@@ -396,6 +396,19 @@ func (s *Session) createTranscript(faultPoint string, hdr transcript.Header) (*t
 	return transcript.NewWriter(tpath, hdr)
 }
 
+// createNewTranscript creates the transcript of a session that begins with hdr.
+func (s *Session) createNewTranscript(hdr transcript.Header) (*transcript.Writer, error) {
+	w, err := s.createTranscript("new_transcript", hdr)
+	if err != nil {
+		return nil, err
+	}
+	w.SyncInterval = 1 * time.Second
+	// Only this session's own turns count as failures; a forked delegate's
+	// inherited prefix belongs to its parent.
+	w.TrackFailures(nil, s.fork.divergence)
+	return w, nil
+}
+
 // installContextStrategy selects the configured context strategy and registers
 // the tools it provides.
 func (s *Session) installContextStrategy() error {
@@ -740,22 +753,16 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		hdr := s.transcriptHeader(s.sclock().Now().UTC())
 		hdr.AgentTasks = agentTasks
 		var twErr error
-		tw, twErr = s.createTranscript("new_transcript", hdr)
+		tw, twErr = s.createNewTranscript(hdr)
 		if twErr != nil {
 			// Buffered, not emitted directly (kata et0x): SESSION_START has not
 			// fired yet at this point in construction, and every other
 			// construction-time diagnostic already waits for it.
 			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript create failed: %v", twErr)})
-			// A served session fails closed on it at its first input
-			// (session_fail_closed.go); an unserved one runs without a
+			// A served session creates it before its first turn
+			// (createMissingTranscript); an unserved one runs without a
 			// transcript, as it always has.
-			s.transcriptCreateErr = twErr
-		}
-		if tw != nil {
-			tw.SyncInterval = 1 * time.Second
-			// Only this session's own turns count as failures; a forked
-			// delegate's inherited prefix belongs to its parent.
-			tw.TrackFailures(nil, s.fork.divergence)
+			s.missingTranscript = &hdr
 		}
 	}
 	if inheritedContext != nil {
@@ -1845,7 +1852,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	// An execution the crashed process left open ended when it died: record
 	// it interrupted, unless recovery is about to run it again.
-	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All()) {
+	warnUnclosed := func(err error) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
+	}
+	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
 		if err := readAppended("closing crashed executions"); err != nil {
 			return nil, err
 		}
@@ -1876,7 +1886,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, fmt.Errorf("recover client mutation interrupt: %w", err)
 	}
 	// An execution left open for work the recovery just retired unrun is over.
-	closedAbandoned := s.closeAbandonedExecutions()
+	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
 	s.mu.Lock()
 	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
 	s.mu.Unlock()

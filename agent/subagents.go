@@ -2191,7 +2191,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn

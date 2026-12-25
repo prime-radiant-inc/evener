@@ -88,6 +88,10 @@ var ErrWriterPoisoned = errors.New("transcript writer refuses further appends af
 // reads a dropped write as durable.
 var ErrWriterClosed = errors.New("transcript writer is closed")
 
+// ErrUnencodable marks an entry that no transcript line can hold: no later
+// attempt records it, whatever the disk takes.
+var ErrUnencodable = errors.New("transcript entry cannot be encoded")
+
 // ErrRetainedUnsynced marks a DoorSynced Record call whose whole record is in
 // the file but could be made durable by neither its own fsync nor the recovery
 // barrier.
@@ -625,8 +629,11 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 	}
 	w, err := writeTranscriptHeader(fs, f, tail, header, sync)
 	if err != nil {
-		_ = f.Close() // cleanup on error path; the header error is what matters
+		// Cleanup on the error path; the header error is what matters. Readers
+		// refuse a file without its header, and take none for not created yet.
+		_ = f.Close()
 		tail.release()
+		_ = fs.Remove(path)
 		return nil, err
 	}
 	return w, nil
@@ -785,7 +792,7 @@ func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRet
 	for i, turn := range turns {
 		start := w.entryBuf.Len()
 		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn.Turn, MachineryFlagged: true}); encErr != nil {
-			return nil, nil, fmt.Errorf("marshal transcript entry: %w", encErr)
+			return nil, nil, fmt.Errorf("marshal transcript entry: %w: %w", ErrUnencodable, encErr)
 		}
 		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn.Turn}
 	}

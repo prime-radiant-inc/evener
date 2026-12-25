@@ -334,6 +334,24 @@ func fixtures() []fixture {
 		entryLine(results(result("o3", "", "never called"))),
 	}
 
+	// legacyCallsLeftUnanswered: calls a legacy entry announced whose results
+	// never came, came too late, or came behind a marker that closed the
+	// call's group. The last one stands at the end of the conversation.
+	legacyCallsLeftUnanswered := []fixtureLine{
+		entryLine(user("lose a result")),
+		entryLine(assistant(call("ll1", "shell", `{"cmd":"date"}`))),
+		entryLine(standalone(schema.TurnHookCompleted, "a hook ran")),
+		entryLine(user("go on")),
+		entryLine(assistant(call("ll2", "shell", `{"cmd":"make"}`), call("ll3", "read_file", `{}`))),
+		entryLine(results(result("ll3", "read_file", "contents"))),
+		entryLine(user("and on")),
+		entryLine(results(result("ll2", "shell", "finished after all"))),
+		entryLine(assistant(call("ll4", "shell", `{"cmd":"ls"}`))),
+		entryLine(standalone(schema.TurnHookCompleted, "another hook ran")),
+		entryLine(results(result("ll4", "shell", "listing"))),
+		entryLine(assistant(text("done"), call("ll5", "shell", `{"cmd":"sleep"}`))),
+	}
+
 	communicateNames := []fixtureLine{
 		entryLine(user("names")),
 		entryLine(assistant(call("n1", "communicate", `{"content":"hi"}`), call("n2", "read_file", `{}`))),
@@ -409,6 +427,7 @@ func fixtures() []fixture {
 		{name: "basic", header: prelude, lines: basic},
 		{name: "communicate", header: header, lines: communicate},
 		{name: "orphans", header: header, lines: orphans},
+		{name: "legacy calls left unanswered", header: header, lines: legacyCallsLeftUnanswered},
 		{name: "communicate names", header: header, lines: communicateNames},
 		{name: "communicate rejected", header: header, lines: communicateRejected},
 		{name: "communicate distant echo", header: header, lines: communicateDistant},
@@ -594,6 +613,17 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(completion("turn_m18", schema.TurnCompleted, 50, 10)),
 	}
 
+	// A daemon of the new format goes on with a conversation whose last legacy
+	// call has no result, while a delivery lands before the next turn opens.
+	legacyCallCutOff := []fixtureLine{
+		entryLine(user("legacy work")),
+		entryLine(assistant(call("lg2", "shell", `{"cmd":"make"}`))),
+		entryLine(opens("turn_d3", delivery, steering("a job finished"))),
+		entryLine(opens("turn_m29", execution, user("go on in the new format"))),
+		entryLine(inTurn("turn_m29", assistant(text("going on")))),
+		entryLine(completion("turn_m29", schema.TurnCompleted, 100, 10)),
+	}
+
 	question := inTurn("turn_m19", user("fold me"))
 	answer := inTurn("turn_m19", withUsage(assistant(text("original answer"), call("fc1", "read_file", `{}`)), 2, 2, 0, 4))
 	answered := inTurn("turn_m19", results(result("fc1", "read_file", "original result")))
@@ -683,15 +713,35 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(completion("turn_m26", schema.TurnCompleted, 98, 10)),
 	}
 
+	lostResults := []fixtureLine{
+		// lc1's result could not be saved, and the turn went on to its answer.
+		entryLine(opens("turn_m27", execution, user("lose a result and go on"))),
+		entryLine(inTurn("turn_m27", inRound(assistant(text("calling"), call("lc1", "shell", `{"cmd":"date"}`), call("lc2", "read_file", `{}`)), "r_31"))),
+		entryLine(inTurn("turn_m27", results(result("lc2", "read_file", "contents")))),
+		entryLine(inTurn("turn_m27", inRound(assistant(call("lc3", "shell", `{"cmd":"ls"}`)), "r_32"))),
+		entryLine(inTurn("turn_m27", results(result("lc3", "shell", "listing")))),
+		entryLine(inTurn("turn_m27", inRound(assistant(text("done")), "r_33"))),
+		entryLine(completion("turn_m27", schema.TurnCompleted, 99, 10)),
+		// lc4's result was lost too, and the process died in a later round.
+		entryLine(opens("turn_m28", execution, user("lose a result, then crash"))),
+		entryLine(inTurn("turn_m28", inRound(assistant(call("lc4", "shell", `{"cmd":"date"}`)), "r_34"))),
+		entryLine(inTurn("turn_m28", inRound(assistant(call("lc5", "shell", `{"cmd":"ls"}`)), "r_35"))),
+		entryLine(inTurn("turn_m28", results(result("lc5", "shell", "listing")))),
+		entryLine(reopen("turn_m28")),
+		entryLine(inTurn("turn_m28", inRound(assistant(call("lc6", "shell", `{"cmd":"sleep"}`)), "r_36"))),
+	}
+
 	return []fixture{
 		{name: "new format session", header: prelude, lines: session},
 		{name: "interrupted call", header: header, lines: interruptedCall},
 		{name: "calls cut off before a reopen", header: header, lines: reclaimedCalls},
+		{name: "results lost before later rounds", header: header, lines: lostResults},
 		{name: "gap turns", header: header, lines: gaps},
 		{name: "delivery inside an execution", header: header, lines: deliveries},
 		{name: "failed execution and retry", header: header, lines: failedRetry},
 		{name: "open and reclaimed", header: header, lines: reclaimed},
 		{name: "legacy prefix", header: header, lines: legacyPrefix},
+		{name: "legacy call cut off by a new format turn", header: header, lines: legacyCallCutOff},
 		{name: "fold copies", header: header, lines: folds},
 		{name: "communicate echoes", header: header, lines: echoes},
 		{name: "notices", header: header, lines: notices},

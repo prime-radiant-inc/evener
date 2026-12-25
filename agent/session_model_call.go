@@ -2283,7 +2283,7 @@ func (s *Session) emitAssistantResponse(ctx context.Context, resp llm.Response, 
 				Model: resp.Model,
 			})
 		}
-		if !skipHistory {
+		if !skipHistory && !modelResp.recorded {
 			persistErr = s.appendAssistantTurnWithAcceptance(resp, finalAttempt, acceptedReply, quietYield, quietCompanion)
 			if persistErr != nil {
 				return

@@ -270,11 +270,27 @@ func TestTerminalJobStatusTranscriptFailureLeavesNotificationPending(t *testing.
 	if got := s.peekNotifications(); got != 1 {
 		t.Errorf("pending notifications = %d, want 1 after transcript failure", got)
 	}
-	if got := len(s.history); got != historyLen {
-		t.Errorf("history turns = %d, want %d after transcript failure", got, historyLen)
+	// The round ran, so the conversation keeps what it answered, and the disk
+	// is owed the entry.
+	if got := len(s.history); got != historyLen+1 {
+		t.Errorf("history turns = %d, want %d after transcript failure", got, historyLen+1)
 	}
-	if _, ok := findToolResultInHistory(s.history, call.ID); ok {
-		t.Error("failed terminal job_status result entered live history")
+	if _, ok := findToolResultInHistory(s.history, call.ID); !ok {
+		t.Error("the job_status result the disk refused is missing from live history")
+	}
+
+	fs.fail = false
+	if err := s.closeAttachedTranscript(); err != nil {
+		t.Fatalf("close the transcript once the disk takes it: %v", err)
+	}
+	recorded := 0
+	for _, entry := range decodeTranscriptEntries(t, fs, "/session.jsonl") {
+		if _, ok := findToolResultInHistory([]schema.Turn{entry.Turn}, call.ID); ok {
+			recorded++
+		}
+	}
+	if recorded != 1 {
+		t.Errorf("the transcript holds the job_status result %d times, want once", recorded)
 	}
 }
 

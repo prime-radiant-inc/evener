@@ -13,6 +13,7 @@ import type {
   OverlayItem,
   ThreadItem,
   ThreadModel,
+  ThreadReadParams,
   ThreadReadResponse,
   ThreadTurnsListResponse,
   Turn,
@@ -2066,6 +2067,63 @@ describe("cached outline open", () => {
       }
     } finally {
       unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it.each(["delta", "full"])("keeps the updates that overtake an older %s answer, also on disk", async (mode) => {
+    const rows = Array.from({ length: 5 }, (_, entry) => outlineRow(entry, entry + 1));
+    const snapshot = (length: number) => ({ incarnation: INCARNATION, length });
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () => responseFixture({ snapshot: snapshot(2), turns: turnsFromRows(rows.slice(0, 2)) })),
+    );
+    const shown = () =>
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    try {
+      await threadsStore.getState().ensureThread(REF);
+      await settleOutlineWritesForTests();
+      const answer = deferred<ThreadReadResponse>();
+      let asked: ThreadReadParams | undefined;
+      client.on("thread/read", (params) => {
+        asked = params;
+        return answer.promise;
+      });
+      const refreshed = threadsStore.getState().refreshThread(REF);
+      await flushUntil(() => asked !== undefined, "the read");
+      // The source answered at 3 and recorded one more row, which arrives first.
+      emitHistory(client, { length: 3, items: rows.slice(2, 3) });
+      client.emitNotification({
+        method: "thread/status/changed",
+        params: { ref: REF, threadId: THREAD_ID, status: { type: "active" } },
+      });
+      emitHistory(client, { length: 4, items: rows.slice(3, 4) });
+      const requestGeneration = asked?.requestGeneration;
+      answer.resolve(
+        mode === "delta"
+          ? responseFixture({
+              snapshot: snapshot(3),
+              response: { requestGeneration, deltaOnly: true, changes: { items: rows.slice(2, 3), turns: [] } },
+            })
+          : responseFixture({
+              snapshot: snapshot(3),
+              turns: turnsFromRows(rows.slice(0, 3)),
+              response: { requestGeneration },
+            }),
+      );
+      await refreshed;
+      expect(shown()).toEqual(rows.slice(0, 4).map((row) => row.id));
+      expect(threadsStore.getState().threads.get(REF)?.status.type).toBe("active");
+      emitHistory(client, { length: 5, items: rows.slice(4) });
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      await settleOutlineWritesForTests();
+      await flushLiveWrite(liveSession());
+      const saved = (await port.getSessionByRef(HUB, REF)).session;
+      expect(saved?.meta.snapshotLength).toBe(5);
+      expect(saved?.items.map((row) => row.transcriptKey).sort()).toEqual(rows.map((row) => row.id));
+    } finally {
       threadsStore.getState().releaseThread(REF);
     }
   });

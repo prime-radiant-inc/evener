@@ -84,8 +84,8 @@ func (s *Session) wakeQuotaWaitForSteer() {
 }
 
 // noteSteeringDrainLocked records that a steering drain begins: user
-// steering accepted before now is in the drain or already delivered. The
-// caller holds s.mu.
+// steering accepted before now is in the drain, already delivered, or parked by
+// a Stop. The caller holds s.mu.
 func (s *Session) noteSteeringDrainLocked() {
 	s.steerArrivalsDrained = s.steerArrivals
 }
