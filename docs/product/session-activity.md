@@ -237,6 +237,8 @@ Opening a session (on the web, a pane opening or the page becoming visible
 with it open) marks it seen through the later of an unseen turn end and motion
 after that mark. The web reads that session's activity once per open for this,
 and a read whose connection was replaced is read again through the new one.
+A mark the hub did not answer [waits in the browser](browser-data-flows.md#attention-activity-and-panels)
+and goes again after a reconnect.
 
 The phone Board's pulse meter and quiet presentation, and the `lastMovedAt`
 behind the web's seen mark, come from a different, hub-level read:

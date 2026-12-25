@@ -40,9 +40,14 @@ interface DeviceState {
 }
 interface PendingMark {
   /** The hub time the opening read through, in ms. */
-  seenThrough: number;
+  readonly seenThrough: number;
+  /** The row was marked unread at a time this mark already covers, so clearing
+   * that unread is the mark's whole purpose. */
+  readonly clearsUnread: boolean;
   /** The hub answered a call carrying this mark. */
   acknowledged: boolean;
+  /** The client whose call carrying this mark is still out. */
+  sentOn: object | null;
 }
 
 const EMPTY_DEVICE: DeviceState = { adopted: false, epoch: null, sessions: {} };
@@ -101,7 +106,8 @@ export class SessionReadProgress {
   };
 
   /** Records an opening read: `seenThrough` is the hub time the read reached
-   * (a turn end or a later motion), absent when the hub has nothing to mark. */
+   * (a turn end or a later motion), absent when the hub has nothing to mark.
+   * One mark waits per session, and its time only moves forward. */
   markRead(row: ReadProgressRow, seenThrough?: number): void {
     let changed = false;
     if (hubTime(row.turn_ended_at) === null) {
@@ -110,8 +116,15 @@ export class SessionReadProgress {
     }
     if (seenThrough !== undefined && Number.isFinite(seenThrough) && seenThrough > 0) {
       const current = this.pending.get(row.ref);
-      if (current === undefined || current.seenThrough < seenThrough) {
-        this.pending.set(row.ref, { seenThrough, acknowledged: false });
+      const through = Math.max(seenThrough, current?.seenThrough ?? 0);
+      const clearsUnread = row.unseen === true && (hubTime(row.seen_through) ?? 0) >= through;
+      if (
+        current === undefined ||
+        current.acknowledged ||
+        current.seenThrough < through ||
+        (clearsUnread && !current.clearsUnread)
+      ) {
+        this.pending.set(row.ref, { seenThrough: through, clearsUnread, acknowledged: false, sentOn: null });
         changed = true;
       }
     }
@@ -124,6 +137,19 @@ export class SessionReadProgress {
     const entry = this.pending.get(ref);
     if (!entry || entry.seenThrough !== seenThrough || entry.acknowledged) return;
     entry.acknowledged = true;
+    this.changed();
+  }
+
+  /** The marks the hub has not answered, by session ref. */
+  waitingMarks(): [string, PendingMark][] {
+    return [...this.pending].filter(([, mark]) => !mark.acknowledged);
+  }
+
+  /** Forgets a waiting mark, so the row shows the hub's own state again. A
+   * newer mark that took its place stays. */
+  dropMark(ref: string, mark: PendingMark): void {
+    if (this.pending.get(ref) !== mark) return;
+    this.pending.delete(ref);
     this.changed();
   }
 
