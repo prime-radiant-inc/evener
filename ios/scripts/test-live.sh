@@ -54,10 +54,10 @@ hub_log="$run_dir/hub.log"
 mkdir -p "$run_dir"
 
 echo "$SCRIPT_NAME: building the hub and the tests" >&2
-# On a CI runner, .build holds tests that saved-build.sh restored. They are
+# In GitHub Actions, .build holds tests that saved-build.sh restored. They are
 # compiled here if there are none or they do not load.
 kit="$ios_dir/Packages/EvenerKit"
-{ [ -n "${CI:-}" ] && [ -d "$kit/.build" ] && swift test list --skip-build --package-path "$kit" >/dev/null ||
+{ [ -n "${GITHUB_ACTIONS:-}" ] && [ -d "$kit/.build" ] && swift test list --skip-build --package-path "$kit" >/dev/null ||
   exec "$ios_dir/scripts/test-kit.sh" --build-only; } &
 kit_build=$!
 (cd "$repo_root" && go build -o "$run_dir/evener" ./cmd/evener) || {

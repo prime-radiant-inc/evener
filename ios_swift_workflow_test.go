@@ -590,7 +590,10 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 		writeTestFile(t, filepath.Join(bin, name), []byte(stub), 0o755)
 	}
 	output := filepath.Join(runner, "output")
-	job := readCacheWorkflow(t, iosSwiftWorkflowPath)[lane]
+	jobs := readCacheWorkflow(t, iosSwiftWorkflowPath)
+	job := jobs[lane]
+	passed := strings.ReplaceAll(job.Env["PASSED_RUN"], "${{ needs.changes.outputs.passed-run }}", jobs["changes"].Outputs["passed-run"])
+	passed = strings.ReplaceAll(passed, "${{ steps.passed.outputs.run }}", passedRun)
 	expand := func(value string) string {
 		packed, _ := os.ReadFile(output)
 		name, _ := strings.CutPrefix(strings.TrimSpace(string(packed)), "name=")
@@ -601,7 +604,7 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 		cmd := exec.Command("bash", "-e", "-c", expand(step.Run))
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"SAVED_BUILD="+job.Env["SAVED_BUILD"], "PASSED_RUN="+strings.ReplaceAll(job.Env["PASSED_RUN"], "${{ needs.changes.outputs.passed-run }}", passedRun),
+			"SAVED_BUILD="+job.Env["SAVED_BUILD"], "PASSED_RUN="+passed,
 			"ImageVersion=image", "GITHUB_REPOSITORY=owner/repo", "GITHUB_RUN_ID=1",
 			"GITHUB_OUTPUT="+output, "ARTIFACTS="+artifacts, "BUILD="+build, "FOUND="+filepath.Join(runner, "found"))
 		out, err := cmd.CombinedOutput()
@@ -721,7 +724,7 @@ func TestIOSPairingRunsThePassedKitTests(t *testing.T) {
 		runSavedBuildLane(t, "kit", artifacts, run, "", build)
 	}
 	writeTestFile(t, filepath.Join(artifacts, "6-ios-build-kit-image-xcode-1A1.zip"), []byte("damaged"), 0o644)
-	for _, c := range []struct{ name, ci, passedRun, want string }{
+	for _, c := range []struct{ name, actions, passedRun, want string }{
 		{"the run that passed", "true", "5", "passed"},
 		{"no run passed", "true", "", "next"},
 		{"it saved nothing", "true", "4", "next"},
@@ -729,7 +732,7 @@ func TestIOSPairingRunsThePassedKitTests(t *testing.T) {
 		{"its tests do not load", "true", "9", "next"},
 		{"a developer's Mac, where they can be old", "", "5", "next"},
 	} {
-		t.Setenv("CI", c.ci)
+		t.Setenv("GITHUB_ACTIONS", c.actions)
 		if ran, _ := runSavedBuildLane(t, "pairing", artifacts, "", c.passedRun, "next"); ran != c.want {
 			t.Errorf("%s: pairing ran the tests of build %q, want %q", c.name, ran, c.want)
 		}
