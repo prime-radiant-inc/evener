@@ -301,7 +301,7 @@ stopped, so only one of those messages would start one.
 - The daemon may have died before it recorded the Stop. Its unfinished turn is
   then recovered like any other when the session next runs, and a new Stop ends
   it.
-- On the Android client a Stop also settles when it is refused because no turn
+- A Stop also settles when it is refused because no turn
   runs (`turnNotRunning`) or because no daemon serves the session
   (`sessionUnavailable`, not to be retried). A Stop refused for any other reason
   stays visible as a refused Stop.
