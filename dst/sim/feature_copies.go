@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -270,6 +271,9 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		}
 		old := *source
 		old.Slot, old.Of, old.Gone, old.Born = 1000+len(r.Chats), source.Slot, "cleared", asked
+		if old.Ref != "" { // it had taken the address over; its own name is all that is left to it
+			old.Ref = cmp.Or(old.Host, "local") + ":" + old.ID
+		}
 		r.Chats[old.Slot] = &old
 		for _, c := range r.chats() { // copies were made of what it was
 			if c.From == source {
