@@ -1018,6 +1018,13 @@ func TestDaemonLogTail(t *testing.T) {
 			}
 		})
 	}
+	t.Run("log path that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		l := &daemonLog{path: t.TempDir()}
+		if got := l.tail(1024); got != "" {
+			t.Fatalf("tail of an unreadable log = %q, want empty", got)
+		}
+	})
 	t.Run("missing file", func(t *testing.T) {
 		t.Parallel()
 		l := &daemonLog{path: filepath.Join(t.TempDir(), "nonexistent.log")}
@@ -1114,8 +1121,9 @@ func TestCopyDaemonLogSnapshotRefusals(t *testing.T) {
 	errBoom := errors.New("boom")
 	t.Run("negative size", func(t *testing.T) {
 		t.Parallel()
-		if err := copyDaemonLogSnapshot(io.Discard, strings.NewReader("x"), -1); err == nil {
-			t.Fatal("negative size accepted")
+		err := copyDaemonLogSnapshot(io.Discard, strings.NewReader("x"), -1)
+		if err == nil || errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("negative size error = %v, want a refusal that is not a short copy", err)
 		}
 	})
 	t.Run("read error is returned", func(t *testing.T) {
