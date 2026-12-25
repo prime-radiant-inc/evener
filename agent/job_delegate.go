@@ -229,6 +229,18 @@ func sendMessageFailed(target string, err error) sendMessageResult {
 	}
 }
 
+// startedDelegateWorktreeReport describes the lane of a delegate that is just
+// starting. A fresh lane has no changes yet, which is no reason to dispose it,
+// so the report makes no unchanged claim.
+func (s *Session) startedDelegateWorktreeReport(desc delegatestore.Descriptor) *delegateWorktreeReport {
+	report := s.descriptorWorktreeReport(desc)
+	if report != nil {
+		report.Unchanged = false
+		report.DisposalHint = s.delegateDisposalHint(desc, filepath.Base(report.Path), report.Dirty, false)
+	}
+	return report
+}
+
 func (s *Session) descriptorWorktreeReport(desc delegatestore.Descriptor) *delegateWorktreeReport {
 	report := s.delegateWorktreeReport(desc.Isolation, desc.WorkingDir)
 	if report != nil {

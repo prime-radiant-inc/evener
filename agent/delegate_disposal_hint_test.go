@@ -108,6 +108,10 @@ func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T
 			if created.DelegateID == "" || created.ChildSessionID == "" {
 				t.Fatalf("delegate creation result = %+v", created)
 			}
+			// Unchanged is what a finished run left, so a start never claims it.
+			if created.Worktree != nil && created.Worktree.Unchanged {
+				t.Fatalf("creation result says the lane is unchanged: %+v", created.Worktree)
+			}
 			if created.Worktree == nil || created.Worktree.Path == "" {
 				t.Fatalf("delegate creation omitted its isolated worktree: %+v", created)
 			}
