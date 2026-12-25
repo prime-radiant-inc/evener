@@ -17,8 +17,6 @@ var (
 	childID    = regexp.MustCompile(`\\?"child_session_id\\?":\s*\\?"([0-9A-Za-z]+)`)
 	jobID      = regexp.MustCompile(`log job:(job_[0-9A-Za-z_]+)`)
 	noteMark   = regexp.MustCompile(`N-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`)
-	linkMark   = regexp.MustCompile(`L-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`)
-	watchMark  = regexp.MustCompile(`W-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`)
 )
 
 // share is how long the i-th of several pieces of work takes, in ms. Each ends

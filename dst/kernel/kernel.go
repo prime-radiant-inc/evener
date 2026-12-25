@@ -174,9 +174,6 @@ var (
 	nextImage int32
 )
 
-// Current is the running kernel.
-func Current() *Kernel { return current }
-
 // New makes a kernel with one machine, whose files live under root, and makes
 // it current.
 func New(root string) *Kernel {

@@ -257,7 +257,6 @@ type generator struct {
 	marker   int
 	chats    int
 	open     []int // chat open in each client
-	asked    bool
 	helpers  int
 	staff    int // the helpers of helpers included
 	down     map[string]int64
