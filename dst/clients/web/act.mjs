@@ -12,6 +12,13 @@ export async function act(realm, action) {
   const page = new Page(realm);
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
+  // A dialog that an earlier action left open covers the page: a person closes it before doing anything else.
+  const { document: doc } = page;
+  const dialog = () => find(doc, "[role=dialog], [role=alertdialog]");
+  if (action.do !== "press" && dialog() !== null) {
+    await page.key(doc.activeElement ?? doc.body, "Escape");
+    if (!(await realm.until(() => dialog() === null, PATIENCE))) return refused("a dialog is open");
+  }
   if (IN_SESSION.has(action.do)) await uncover(page);
   return run(page, action);
 }
