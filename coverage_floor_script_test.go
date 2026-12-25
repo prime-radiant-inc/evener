@@ -37,7 +37,8 @@ func writeCoverageWorkspace(t *testing.T, add map[string]string) string {
 		"lib/go.mod":        "module example.test/lib\n\ngo 1.27.0\n",
 		"lib/v.go": "package lib\n\nfunc FromApp() int { return 1 }\n\nfunc FromLib() int { return 1 }\n\n" +
 			"func FromFuzz() int { return 1 }\n\nfunc Never() int { return 1 }\n",
-		"lib/v_test.go": "package lib\n\nimport \"testing\"\n\nfunc TestV(t *testing.T) { FromLib() }\n\n" +
+		"lib/v_test.go": "package lib\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+			"func TestV(t *testing.T) {\n\tFromLib()\n\tif os.Getenv(\"BREAK_LIB\") != \"\" {\n\t\tt.Fail()\n\t}\n}\n\n" +
 			"func FuzzV(f *testing.F) {\n\tf.Add(1)\n\tf.Fuzz(func(t *testing.T, _ int) { FromFuzz() })\n}\n",
 	}
 	maps.Copy(files, add)
@@ -55,8 +56,9 @@ func writeCoverageWorkspace(t *testing.T, add map[string]string) string {
 }
 
 // runCoverageScript runs the real coverage-floor.sh, and so the real go
-// toolchain, on the modules of a workspace from writeCoverageWorkspace.
-func runCoverageScript(t *testing.T, root string, modules []string, args ...string) (string, error) {
+// toolchain, on the modules of a workspace from writeCoverageWorkspace, with env
+// added to its environment.
+func runCoverageScript(t *testing.T, root string, modules, env []string, args ...string) (string, error) {
 	t.Helper()
 	repo, err := os.Getwd()
 	if err != nil {
@@ -79,7 +81,7 @@ func runCoverageScript(t *testing.T, root string, modules []string, args ...stri
 	// The fixture is its own workspace, so a GOWORK inherited from a gate must
 	// not replace it. The scratch a failed run keeps on purpose goes away with
 	// the test.
-	cmd.Env = append(os.Environ(), "GOWORK=", "TMPDIR="+t.TempDir())
+	cmd.Env = append(append(os.Environ(), "GOWORK=", "TMPDIR="+t.TempDir()), env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -131,7 +133,7 @@ func TestCoverageReportCountsAreasOverCompleteRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := writeCoverageWorkspace(t, tc.add)
-			report, err := runCoverageScript(t, root, []string{"app", "lib"}, "--timeout", cmp.Or(tc.timeout, "2m"))
+			report, err := runCoverageScript(t, root, []string{"app", "lib"}, nil, "--timeout", cmp.Or(tc.timeout, "2m"))
 			if complete := tc.app != "" && tc.lib != ""; complete != (err == nil) {
 				t.Errorf("exit %v, want success only for a complete run", err)
 			}
@@ -143,20 +145,30 @@ func TestCoverageReportCountsAreasOverCompleteRuns(t *testing.T) {
 
 // TestCoverageReportGathersMeasurementsFromOneDirectory measures each module on
 // its own, as separate CI jobs do, and reports the directory their results are
-// gathered in: first with lib's results still missing, then with all of them.
+// gathered in: first with lib's results still missing, then with all of them,
+// then with lib's replaced by a failed run and by a good one again.
 func TestCoverageReportGathersMeasurementsFromOneDirectory(t *testing.T) {
 	t.Parallel()
 	root := writeCoverageWorkspace(t, nil)
 	dir, statusLine := t.TempDir(), filepath.Join(t.TempDir(), "status")
 	both := []string{"app", "lib"}
-	for _, step := range []struct{ measure, lib, status string }{
-		{measure: "app", status: "app 50.0, lib n/a\n"},
-		{measure: "lib", lib: coverageLibRow, status: "app 50.0, lib 50.0\n"},
+	const libComplete, libMissing = "app 50.0, lib 50.0\n", "app 50.0, lib n/a\n"
+	for _, step := range []struct {
+		measure string
+		// env makes lib's test fail.
+		env         []string
+		lib, status string
+	}{
+		{measure: "app", status: libMissing},
+		{measure: "lib", lib: coverageLibRow, status: libComplete},
+		{measure: "lib", env: []string{"BREAK_LIB=1"}, status: libMissing},
+		{measure: "lib", lib: coverageLibRow, status: libComplete},
 	} {
-		if out, err := runCoverageScript(t, root, []string{step.measure}, "--measure", dir); err != nil {
-			t.Fatalf("measuring %s: %v\n%s", step.measure, err, out)
+		out, err := runCoverageScript(t, root, []string{step.measure}, step.env, "--measure", dir)
+		if (step.env == nil) != (err == nil) {
+			t.Fatalf("measuring %s with %q: %v\n%s", step.measure, step.env, err, out)
 		}
-		report, err := runCoverageScript(t, root, both, "--report", dir, "--status-line", statusLine)
+		report, err := runCoverageScript(t, root, both, nil, "--report", dir, "--status-line", statusLine)
 		if (step.lib != "") != (err == nil) {
 			t.Errorf("after measuring %s: exit %v", step.measure, err)
 		}

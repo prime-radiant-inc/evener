@@ -1113,6 +1113,19 @@ test("listRecovery scopes composite targets and discardRecovery requires the exa
 	await expect(storage.getRecovery(first.clientMutationId)).resolves.toBeUndefined();
 });
 
+test("orphanTarget leaves the person's Stop-held row and another method's accepted record", async () => {
+	const held = await storage.enqueueIntent(intent("held"));
+	await storage.enqueueInterruptAndCancel(interruptIntent(TARGET));
+	const note = await storage.enqueueIntent({ ...intent("note"), method: "notes/human/set" });
+	await storage.settleReceipt(note.clientMutationId, "pending");
+
+	const orphaned = await storage.orphanTarget(TARGET);
+
+	expect(orphaned).not.toContain(held.clientMutationId);
+	expect((await storage.listOutbox(TARGET)).map((row) => row.clientMutationId)).toEqual([held.clientMutationId]);
+	expect((await storage.listOptimistic(TARGET)).map((row) => row.clientMutationId)).toEqual([note.clientMutationId]);
+});
+
 test("discardUndelivered removes only that target's blocked or Stop-canceled row", async () => {
 	const blocked = await storage.enqueueIntent(intent("blocked"));
 	const waiting = await storage.enqueueIntent(intent("waiting"));

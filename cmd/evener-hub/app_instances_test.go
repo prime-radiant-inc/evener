@@ -3452,6 +3452,174 @@ func TestSanitizeEndpointURL(t *testing.T) {
 	}
 }
 
+// TestInstances_RefusedWritesLeaveCredentialsAlone: whatever stops a write
+// from landing, whether the config directory cannot take a new file, the
+// config path cannot be read, the file is one the registry cannot load, or
+// the registry's last reload failed, every mutation refuses and the instance
+// keeps its stored key and its OAuth record. The rename and the removal are
+// the two mutations that move or delete credentials, so they run against an
+// instance that holds both.
+func TestInstances_RefusedWritesLeaveCredentialsAlone(t *testing.T) {
+	const oldSchema = "default = \"openai\"\n[instances.openai]\ntype = \"openai\"\n"
+	for _, tc := range []struct {
+		name string
+		// damage puts the fixture into the failing state after the registry has
+		// loaded. wantErr is the error every mutation must carry, if typed.
+		damage  func(t *testing.T, f *instancesFixture, marker string)
+		wantErr error
+		// newFixture builds the pane; marker is a path the test creates to make
+		// a reload fail. Nil means a plain fixture.
+		newFixture func(t *testing.T, marker string) *instancesFixture
+		// wantFile is whether providers.toml must be byte-for-byte unchanged.
+		wantFile bool
+	}{
+		{
+			name: "config directory cannot take a new file",
+			damage: func(t *testing.T, f *instancesFixture, _ string) {
+				testperm.RequireUnwritableDirEnforced(t)
+				dir := filepath.Dir(f.tomlPath)
+				if err := os.Chmod(dir, 0o555); err != nil {
+					t.Fatalf("seal %s: %v", dir, err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			},
+			wantErr:  fs.ErrPermission,
+			wantFile: true,
+		},
+		{
+			name: "config path cannot be read",
+			damage: func(t *testing.T, f *instancesFixture, _ string) {
+				if err := os.Remove(f.tomlPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			// The file on disk reads fine, so only the registry's own refusal
+			// stands between the mutation and a write.
+			name: "registry failed its last reload",
+			newFixture: func(t *testing.T, marker string) *instancesFixture {
+				return newFlakyReloadFixture(t, "", func(int) bool {
+					_, err := os.Stat(marker)
+					return err == nil
+				})
+			},
+			damage: func(t *testing.T, f *instancesFixture, marker string) {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.ctl.reg.Reload(); err == nil {
+					t.Fatal("the reload was meant to fail")
+				}
+			},
+			wantFile: true,
+		},
+		{
+			name: "registry cannot load the config",
+			damage: func(t *testing.T, f *instancesFixture, _ string) {
+				if err := os.WriteFile(f.tomlPath, []byte(oldSchema), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.ctl.reg.Reload(); err == nil {
+					t.Fatal("the registry accepted an old-schema file")
+				}
+			},
+			wantErr:  registry.ErrOldSchema,
+			wantFile: true,
+		},
+	} {
+		for _, mutation := range []struct {
+			name string
+			call func(f *instancesFixture) error
+		}{
+			{"Create", func(f *instancesFixture) error {
+				_, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "third", Base: "openai-codex"})
+				return err
+			}},
+			{"Edit", func(f *instancesFixture) error {
+				_, err := f.ctl.Edit(appwire.InstanceEditParams{Name: "work", Protocol: "openai-responses"})
+				return err
+			}},
+			{"Rename", func(f *instancesFixture) error {
+				_, err := f.ctl.Edit(appwire.InstanceEditParams{Name: "work", NewName: "renamed"})
+				return err
+			}},
+			{"Remove", func(f *instancesFixture) error {
+				return f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
+			}},
+			{"SetDefault", func(f *instancesFixture) error {
+				return f.ctl.SetDefault(appwire.InstanceSetDefaultParams{Name: "other"})
+			}},
+		} {
+			t.Run(tc.name+"/"+mutation.name, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "reload-fails")
+				newFixture := tc.newFixture
+				if newFixture == nil {
+					newFixture = func(t *testing.T, _ string) *instancesFixture { return newInstancesFixture(t, nil) }
+				}
+				f := newFixture(t, marker)
+				for _, name := range []string{"work", "other"} {
+					if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: name, Base: "openai-codex"}); err != nil {
+						t.Fatalf("Create(%s): %v", name, err)
+					}
+				}
+				if err := f.store.Set("work", "stored-key-placeholder"); err != nil {
+					t.Fatalf("Set: %v", err)
+				}
+				record := makeOAuthRecord("work", "")
+				if err := authopenai.SaveAuth(f.stateDir, "work", record); err != nil {
+					t.Fatalf("SaveAuth: %v", err)
+				}
+				tc.damage(t, f, marker)
+				var before []byte
+				if tc.wantFile {
+					var err error
+					if before, err = os.ReadFile(f.tomlPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				err := mutation.call(f)
+
+				if err == nil {
+					t.Fatalf("%s = nil, want a refusal", mutation.name)
+				}
+				if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("%s = %v, want it to carry %v", mutation.name, err, tc.wantErr)
+				}
+				if v, ok := f.store.Get("work"); !ok || v != "stored-key-placeholder" {
+					t.Fatalf("stored key = %q, %v, want it untouched", v, ok)
+				}
+				if _, ok := f.store.Get("renamed"); ok {
+					t.Fatal("the refused rename left a stored key under the new name")
+				}
+				got, err := authopenai.LoadAuth(f.stateDir, "work")
+				if err != nil {
+					t.Fatalf("the OAuth record is gone after a refused %s: %v", mutation.name, err)
+				}
+				if got.AccessToken != record.AccessToken || got.RefreshToken != record.RefreshToken {
+					t.Fatal("the OAuth record changed under a refused write")
+				}
+				if _, err := authopenai.LoadAuth(f.stateDir, "renamed"); !errors.Is(err, authopenai.ErrAuthNotFound) {
+					t.Fatalf("LoadAuth(renamed) err = %v, want ErrAuthNotFound", err)
+				}
+				if tc.wantFile {
+					after, err := os.ReadFile(f.tomlPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(before, after) {
+						t.Fatalf("providers.toml changed under a refused write:\n%s", after)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestInstances_WritesRefusedBeforeTheFirstLoad: a holder that has not loaded
 // has no registry to consult, and the mutators dereference it. Refusing is the
 // same answer a broken file gets, and it is one condition rather than four
@@ -4123,6 +4291,19 @@ func TestInstances_EditClearsProtocolAndSurface(t *testing.T) {
 	}
 	if e.Surface != "openai" {
 		t.Fatalf("resolved surface = %q, want the base's", e.Surface)
+	}
+}
+
+func TestInstances_EditSetsProtocolAndSurface(t *testing.T) {
+	f := newInstancesFixture(t, map[string]string{"GROQ_API_KEY": "gk"})
+	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := f.ctl.Edit(appwire.InstanceEditParams{Name: "work", Protocol: "openai-responses", Surface: "generic"}); err != nil {
+		t.Fatalf("Edit: %v", err)
+	}
+	if p := authoredEntry(t, f.tomlPath, "work"); p.Protocol != "openai-responses" || p.Surface != "generic" {
+		t.Fatalf("authored = protocol %q surface %q, want the edit", p.Protocol, p.Surface)
 	}
 }
 

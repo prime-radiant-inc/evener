@@ -44,7 +44,7 @@ func (a *executionAdapter) script(steps ...func(ctx context.Context) (llm.Respon
 	a.steps.Append(steps...)
 }
 
-func newExecutionSession(t *testing.T) (*Session, *executionAdapter) {
+func newExecutionSession(t *testing.T, pluginDirs ...string) (*Session, *executionAdapter) {
 	t.Helper()
 	adapter := &executionAdapter{}
 	client := llm.NewClient()
@@ -54,6 +54,7 @@ func newExecutionSession(t *testing.T) (*Session, *executionAdapter) {
 		MaxSubagentDepth: 1,
 		LLMRetryPolicy:   &llm.RetryPolicy{MaxRetries: 2},
 		LLMSleep:         func(context.Context, time.Duration) error { return nil },
+		PluginDirs:       pluginDirs,
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	return s, adapter

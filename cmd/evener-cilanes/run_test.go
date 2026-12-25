@@ -52,7 +52,7 @@ func TestRunReportsBothSidesOfAMove(t *testing.T) {
 	want := map[string]string{
 		"skip":                       `["web-unit","web-browser","native","api-package","hub-integration"]`,
 		"exclude_tests_parts":        `[{"scope":"root-hub-1"},{"scope":"root-hub-2"},{"scope":"root-cli"},{"scope":"root-repo"},{"scope":"root-index"},{"scope":"root-internal"}]`,
-		"exclude_race_root_parts":    `[{"part":"hub-1"},{"part":"hub-2"},{"part":"hub-3"},{"part":"hub-4"},{"part":"cli"},{"part":"repo"},{"part":"index"},{"part":"internal"}]`,
+		"exclude_race_root_parts":    `[{"part":"hub-1"},{"part":"hub-2"},{"part":"hub-3"},{"part":"hub-4"},{"part":"hub-5"},{"part":"hub-6"},{"part":"hub-7"},{"part":"hub-8"},{"part":"cli"},{"part":"repo"},{"part":"index"},{"part":"internal"}]`,
 		"exclude_race_module_shards": `[{"scope":"nonagent"}]`,
 		"exclude_fuzz_parts":         `[]`,
 	}

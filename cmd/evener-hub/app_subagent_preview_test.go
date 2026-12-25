@@ -81,3 +81,34 @@ func TestSubagentPreviewClampLimit(t *testing.T) {
 		t.Fatalf("negative limit should default to 3, got %d", got)
 	}
 }
+
+func TestClampSubagentPreviewLimit(t *testing.T) {
+	for _, tc := range []struct{ in, want int }{
+		{-1, subagentPreviewDefaultLimit},
+		{0, subagentPreviewDefaultLimit},
+		{1, 1},
+		{2, 2},
+		{subagentPreviewMaxLimit, subagentPreviewMaxLimit},
+		{subagentPreviewMaxLimit + 1, subagentPreviewMaxLimit},
+	} {
+		if got := clampSubagentPreviewLimit(tc.in); got != tc.want {
+			t.Errorf("clampSubagentPreviewLimit(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestSubagentPreviewFallsBackToTheThreadRefAndReportsTruncation(t *testing.T) {
+	items := []appwire.ThreadItem{
+		{Type: "message", Text: "one"}, {Type: "message", Text: "two"},
+		{Type: "message", Text: "three"}, {Type: "message", Text: "four"},
+	}
+	got := subagentPreviewFromThread(appwire.Thread{Evener: appwire.EvenerThread{Ref: "fallback"}, Turns: []appwire.Turn{{Items: items}}}, "", 2)
+	if !got.Truncated || got.Ref != "fallback" || len(got.Items) != 2 || got.Items[0].Text != "three" || got.Items[1].Text != "four" {
+		t.Fatalf("preview of four items with limit 2 = %+v, want the latest two, truncated, with the thread ref", got)
+	}
+
+	got = subagentPreviewFromThread(appwire.Thread{Turns: []appwire.Turn{{Items: items[:1]}}}, "explicit", 5)
+	if got.Truncated || got.Ref != "explicit" || len(got.Items) != 1 {
+		t.Fatalf("preview of one item = %+v, want it untruncated under the explicit ref", got)
+	}
+}

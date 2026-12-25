@@ -23,6 +23,10 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
+- A repeated Clear gets the receipt of the first, also after its daemon
+  restarted, and never clears twice. The receipts are in
+  `thread-clear-journal.json`, which the daemons of a project share: each
+  changes only the records of the ref it serves, under a file lock.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
@@ -62,13 +66,24 @@ gets another history check after a minute. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
 
+A message that the browser reopens by itself after a history check keeps its
+place among the messages of its session. The messages behind it wait, however
+often the check repeats. A **Retry** that a person presses moves the message to
+the end.
+
 On connection or reconnect, the browser runs at most two offscreen history
 recovery reads at once. Open panes and independent watches read immediately.
 Opening a retained conversation starts its queued read or reuses the read
 already in flight. Once the pane reconciles with the current connection,
 its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
-still waits for the connection-wide check.
+still waits for the connection-wide check. An accepted copy's check that fails
+while the connection stays up is asked again on the next recovery scan or
+resync, at first at once and then up to a minute apart, also after the session
+has ended. A saved session's copy is only asked about, never sent again; a hub
+that cannot answer such a question leaves the check to be repeated. For a live
+session the first resync after each reconnect repeats an answered check, and
+later resyncs do not.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -90,7 +105,11 @@ identity and attempt evidence as the wire's one retained evidence row, so a
 late receipt or refusal still reconciles through it, whichever generation the
 authoritative feed names; repeated requeues bound retention to that one
 evidence row beside the live successor, and the wire's settlement or removal
-retires it with the rest.
+retires it with the rest. The live successor always owns the row and its
+controls, whether a press or an automatic history check requeued the message
+and wherever the evidence row sorts. When a daemon stops before it settles such
+a message, its saved session cannot prove the outcome: Retry stays disabled,
+and **Edit message** and **Remove from queue** let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
@@ -149,6 +168,28 @@ slash prose does not create or restore a selection.
 Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
+
+## A Clear among a client's messages
+
+The browser and the iPhone send a Clear from the same durable line as the
+messages, so the messages behind it wait for its outcome. The Android client asks
+for it directly, and nothing queues behind it.
+
+- A session that runs a turn, holds a queue or waits for an answer does not
+  offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
+  not to be retried. It leaves the line as a refused control and the messages
+  behind it go out, also the answer that the session waits for. The person
+  presses Clear again when it is offered.
+- While the session is still being resumed there is no refusal: the Clear is
+  offered until a daemon answers it. A session whose daemon is on its way out
+  refuses it to be retried automatically.
+- A hub that refuses with `actionUnavailable` and names neither the mutation nor
+  an outcome ends the Clear as well, because a hub checks the action before it
+  does anything. For another mutation such an answer settles nothing: a hub also
+  withholds a note save from a session that is closing.
+- A Clear offered again after its answer was lost finds another instance behind
+  the ref than the one it names. The hub then leaves the answer to the daemon's
+  journal, whatever the new conversation offers.
 
 ## Transactions and races
 
@@ -255,6 +296,26 @@ build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
 Open the same hub to inspect the messages and attachments, then return to the
 current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
 
+## While the session's machine is away
+
+A hub that has no channel to the session's machine refuses a message by name:
+not accepted, to be retried automatically. It answers the same when the channel
+goes while it is still preparing the request. Nothing went to the machine, so
+the client keeps no evidence of a delivery. The message stays an ordinary
+unsent one with its Edit and Remove, and the client offers it again, in order
+with the messages behind it, until the machine answers. If the session has
+stopped by then, the message resumes it like any other.
+
+A message is delivery-uncertain only once its request was on the way to that
+machine and no answer came back.
+
+The Android client also reads a session that no screen holds again while a
+message for it waits, after 1 second and then doubling to every 30 seconds. The
+message therefore goes out when the machine returns, not when someone opens the
+session. These timed looks take only the sessions it could not read, so one
+machine that is away never makes the client resume another session, whose resume
+was refused, again and again.
+
 ## Android development client
 
 The following SQLite and native screen contracts apply to the deferred Android
@@ -266,7 +327,16 @@ current work; Remove deletes only the selected durable identity. Local Edit
 waits for a loaded, saved, non-submitting draft and completed image encoding.
 Remove does not require an empty or ready composer. Queue-sheet Edit closes the
 sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery.
+count include local queue entries, not delivery-uncertain recovery. A message
+behind a delivery-uncertain one says that it waits for the person to check or
+discard that one, not that it is sending.
+
+When a read finds that the session is gone, because it was deleted or the hub
+knows neither a daemon nor saved history for it, no later read can send or
+settle what the phone still has for it. Every such message then waits with the
+refused ones, whether it was unsent, sent without an answer, or accepted and not
+yet recorded. The row says that the session is gone and offers Discard, and Edit
+for a message without attachments. A message a Stop held stays as it is.
 
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact

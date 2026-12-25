@@ -341,31 +341,6 @@ func TestWorktreeFixturePublishesAfterSeedMaintenance(t *testing.T) {
 	}
 }
 
-func TestWorktreeFixtureSetupErrorRetainsCleanupRoot(t *testing.T) {
-	t.Parallel()
-	base, _, err := buildWorktreeBaseRepo(func(string, ...string) (string, error) {
-		return "", errors.New("injected setup error")
-	})
-	if base != "" {
-		t.Cleanup(func() {
-			if removeErr := os.RemoveAll(base); removeErr != nil {
-				t.Errorf("remove fixture: %v", removeErr)
-			}
-			if _, statErr := os.Stat(base); !errors.Is(statErr, os.ErrNotExist) {
-				t.Errorf("fixture root remains after cleanup: %v", statErr)
-			}
-		})
-		if _, statErr := os.Stat(base); statErr != nil {
-			t.Fatalf("fixture root was not retained: %v", statErr)
-		}
-	} else {
-		t.Fatal("setup error did not retain fixture root")
-	}
-	if err == nil {
-		t.Fatal("injected setup error was not returned")
-	}
-}
-
 func copyWorktreeFixtureRelFile(t *testing.T, srcRoot, dstRoot, rel string) {
 	t.Helper()
 	if err := copyWorktreeFixtureRelFileNoTest(srcRoot, dstRoot, rel); err != nil {

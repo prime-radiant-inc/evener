@@ -156,7 +156,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	if locked {
 		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
 	}
-	collectible, evalErr := laneAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
+	collectible, evalErr := laneAutoCollectible(run, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
 	if evalErr != nil || !collectible {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
@@ -169,10 +169,8 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 			dirty = fmt.Sprintf("dirty=%t", !clean)
 		}
 		ahead := "ahead unknown"
-		if aheadOut, aheadErr := run("-C", lanePath, "rev-list", "--count", sc.BaseSHA+"..HEAD"); aheadErr == nil {
-			if count, convErr := strconv.Atoi(strings.TrimSpace(aheadOut)); convErr == nil {
-				ahead = fmt.Sprintf("%d ahead", count)
-			}
+		if count, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
+			ahead = fmt.Sprintf("%d ahead", count)
 		}
 		return fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.delegateID, lanePath, lane.branch, ahead, dirty), true
 	}
@@ -417,37 +415,51 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 	return lane.delegateID + " at " + lanePath
 }
 
-// laneAutoCollectible applies the D0-auto disposal predicate (spec §D0): a lane
+// laneAutoCollectible reports whether an automatic collector may remove a lane
+// and delete its branch: the checkout passes laneHeadAutoCollectible and the
+// branch, which HEAD need not reach, holds nothing unmerged either.
+func laneAutoCollectible(run worktree.GitRunner, lanePath, branch, baseSHA, mergeTarget string) (bool, error) {
+	head, ok, err := laneHeadAutoCollectible(run, lanePath, baseSHA, mergeTarget)
+	if err != nil || !ok {
+		return false, err
+	}
+	ok, _, err = judgeLaneBranch(run, branch, head, baseSHA, mergeTarget, judgeAutoCollectibleBranch)
+	return ok, err
+}
+
+// laneHeadAutoCollectible applies the D0-auto disposal predicate (spec §D0): a lane
 // is collectible when it is Unchanged (clean tree AND tip == recorded base) OR
 // clean and ancestry-merged into its LOCAL merge_target branch. It never runs
 // the cherry/patch-equivalence arm and never consults remote-tracking refs, so
 // automatic disposal (no human in the loop) never deletes commits that are not
 // reachable from a local branch. A dirty tree is never collectible. Any
 // predicate git failure is returned as err so the caller can fail safe to KEEP.
-func laneAutoCollectible(run worktree.GitRunner, lanePath, baseSHA, mergeTarget string) (bool, error) {
+// headSHA is the lane's HEAD when it is collectible.
+func laneHeadAutoCollectible(run worktree.GitRunner, lanePath, baseSHA, mergeTarget string) (headSHA string, collectible bool, err error) {
 	unchanged, err := worktree.Unchanged(run, lanePath, baseSHA)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if unchanged {
-		return true, nil
+		return baseSHA, true, nil
 	}
 	clean, _, err := worktree.CleanTree(run, lanePath)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if !clean {
-		return false, nil // a dirty lane is never auto-collectible
+		return "", false, nil // a dirty lane is never auto-collectible
 	}
 	tip, err := run("-C", lanePath, "rev-parse", "HEAD")
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	m, err := worktree.MergedAncestryLocal(run, strings.TrimSpace(tip), mergeTarget)
+	head := strings.TrimSpace(tip)
+	m, err := worktree.MergedAncestryLocal(run, head, mergeTarget)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return m.Merged, nil
+	return head, m.Merged, nil
 }
 
 // touchSidecar rewrites the lane's sidecar in place (identical content, fresh

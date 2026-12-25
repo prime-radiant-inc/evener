@@ -1468,7 +1468,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 		sub := warmStableSupervisionDelegate(t, root, fixture)
 		sub.sess.hookRunner = stableSupervisionStopHook(`{"decision":"block","reason":"address hook feedback"}`)
 		armStableSupervisionAttention(t, sub, "attention:blocked-hook", "run blocked hook")
-		waitForStableSupervisionRun(t, root, fixture.childID, fixture.adapter)
+		waitForStableSupervisionRun(t, root, fixture.childID)
 		assertSingleRecoveryNudge(t, fixture.adapter)
 	})
 
@@ -1485,7 +1485,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 		sub := warmStableSupervisionDelegate(t, root, fixture)
 		sub.sess.hookRunner = stableSupervisionStopHook(`{"hookSpecificOutput":{"additionalContext":"hook model context"}}`)
 		armStableSupervisionAttention(t, sub, "attention:hook-context", "run context hook")
-		waitForStableSupervisionRun(t, root, fixture.childID, fixture.adapter)
+		waitForStableSupervisionRun(t, root, fixture.childID)
 		assertSingleRecoveryNudge(t, fixture.adapter)
 		requests := fixture.adapter.Requests()
 		if !requestMessagesContainText(requests[len(requests)-1].Messages, "hook model context") {
@@ -1614,7 +1614,7 @@ func TestDelegateResourceSupervision_PostAcknowledgementAttentionBeforeRelease(t
 				c.mu.Unlock()
 				sub.mu.Lock()
 				childIdle := !sub.running && !sub.driving && !sub.finalizing
-				warmDoneOpen := sub.done != nil && !supervisionChannelClosed(sub.done)
+				warmDoneOpen := sub.done != nil && !channelClosed(sub.done)
 				sub.mu.Unlock()
 				if !retained || !closedRun || !childIdle || !warmDoneOpen {
 					t.Fatalf("post-ack fence = retained:%t closedRun:%t childIdle:%t warmDoneOpen:%t", retained, closedRun, childIdle, warmDoneOpen)
@@ -1634,7 +1634,7 @@ func TestDelegateResourceSupervision_PostAcknowledgementAttentionBeforeRelease(t
 				t.Fatalf("held generation attention rows = %#v, want the unheld trigger", rows)
 			}
 			unblock()
-			waitForStableSupervisionRun(t, root, fixture.childID, fixture.adapter)
+			waitForStableSupervisionRun(t, root, fixture.childID)
 			assertSingleRecoveryNudge(t, fixture.adapter)
 			finished := latestDelegateControllerRunFinished(t, c, fixture.delegateID)
 			if finished.Generation != 2 || finished.Disposition != delegatestore.DispositionReported || finished.DeliveryID == "" {
@@ -3918,22 +3918,12 @@ func serveSupervisionRootWakes(t *testing.T, root *Session) {
 // that stale channel returns while the awaited run is only starting, so a
 // caller that then reads the delegate event log sees the PRIOR generation's
 // run-finished record.
-func waitForStableSupervisionRun(t *testing.T, root *Session, childID string, adapters ...*fakeAdapter) {
+func waitForStableSupervisionRun(t *testing.T, root *Session, childID string) {
 	t.Helper()
 	sub := root.subagents.get(childID)
 	if sub == nil {
 		t.Fatalf("stable child %q was not tracked", childID)
 	}
-	quiesced := false
-	defer func() {
-		if !quiesced {
-			var adapter *fakeAdapter
-			if len(adapters) != 0 {
-				adapter = adapters[0]
-			}
-			t.Logf("failed supervision wait snapshot: %#v", stableSupervisionFailureSnapshot(root, sub, adapter))
-		}
-	}()
 	if refusal := stableSupervisionEntryRefusal(sub, childID); refusal != "" {
 		t.Fatalf("%s", refusal)
 	}
@@ -3953,7 +3943,6 @@ func waitForStableSupervisionRun(t *testing.T, root *Session, childID string, ad
 		why = stableSupervisionRefusal(sub)
 		return why == ""
 	})
-	quiesced = true
 }
 
 // stableSupervisionEntryRefusal is waitForStableSupervisionRun's entry
@@ -4169,10 +4158,9 @@ func stableSupervisionReservedAttentionIDLocked(c *delegateTreeController, runti
 // after the wait's bound has already fired, so it must print whatever it can
 // read without waiting: every source is taken with TryLock, a source that is
 // busy renders its "<source>_lock_busy" marker in place of the fields behind it,
-// and each source is taken once, released before the next. This is the same
-// best-effort discipline stableSupervisionFailureSnapshot uses. A report that
-// waits on the lock it reports on turns a did-not-quiesce failure into a hang,
-// which is the opposite of what it exists for.
+// and each source is taken once, released before the next. A report that waits
+// on the lock it reports on turns a did-not-quiesce failure into a hang, which
+// is the opposite of what it exists for.
 //
 // The trailing childGates{...} line cannot call the live gate accessors —
 // childStopGated, childFatalRunGated, childDrainAbandoned, childDrainGracePending
@@ -4184,7 +4172,7 @@ func stableSupervisionReservedAttentionIDLocked(c *delegateTreeController, runti
 func stableSupervisionState(root *Session, sub *subagent) string {
 	// sub.sess is assigned once, at subagent creation (delegate_restore_idle.go's cold
 	// restore and subagents.go's start), and never reassigned, so an unlocked read
-	// cannot race a writer; stableSupervisionFailureSnapshot reads it the same way.
+	// cannot race a writer.
 	sess := sub.sess
 	if sess == nil || sess.delegateController == nil {
 		return "child has no session or controller"

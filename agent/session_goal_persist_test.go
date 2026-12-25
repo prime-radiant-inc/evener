@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -216,5 +220,134 @@ func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 	}
 	if meta2.Goal == nil || meta2.Goal.Status != string(goal.StatusBlocked) || meta2.Goal.StopReason != "sentinel_persisted_stall_2" {
 		t.Fatalf("persisted restored block = %+v, want blocked with sentinel_persisted_stall_2", meta2.Goal)
+	}
+}
+
+// TestGoalPersist_ConfirmedChangeSurvivesCrash loads the session a second time
+// from what is on disk when the change returns, without closing the first one:
+// a killed daemon gets no later chance to save.
+func TestGoalPersist_ConfirmedChangeSurvivesCrash(t *testing.T) {
+	t.Parallel()
+	set := func(objective string) func(*testing.T, *Session) {
+		return func(t *testing.T, sess *Session) {
+			t.Helper()
+			if _, err := sess.SetGoal(context.Background(), objective); err != nil {
+				t.Fatalf("SetGoal: %v", err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		before string // the goal already on disk
+		change func(*testing.T, *Session)
+		want   string // "" means no goal
+	}{
+		{name: "set", change: set("ship it"), want: "ship it"},
+		{name: "replace", before: "old objective", change: set("ship it"), want: "ship it"},
+		{name: "clear", before: "old objective", change: func(t *testing.T, sess *Session) {
+			t.Helper()
+			if err := sess.ClearGoal(); err != nil {
+				t.Fatalf("ClearGoal: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess, stateDir, stop := newStateGoalSession(t)
+			defer stop()
+			if tc.before != "" {
+				sess.getOrCreateGoalStore().Set(tc.before, time.Now())
+			}
+			if err := sess.autoSaveMeta(); err != nil {
+				t.Fatalf("autoSaveMeta: %v", err)
+			}
+
+			tc.change(t, sess)
+
+			meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+			if err != nil {
+				t.Fatalf("LoadSessionMeta: %v", err)
+			}
+			c := llm.NewClient()
+			c.Register(&fakeAdapter{name: "openai"})
+			restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, t.TempDir())
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMeta: %v", err)
+			}
+			defer restored.Close()
+			snap, ok := restored.getOrCreateGoalStore().Snapshot()
+			if ok != (tc.want != "") || snap.Objective != tc.want {
+				t.Fatalf("restored goal = %+v (set=%v), want objective %q", snap, ok, tc.want)
+			}
+		})
+	}
+}
+
+// TestGoalPersist_SavedBeforeKick reads the disk from inside the kick: the goal
+// must be saved before the work it starts.
+func TestGoalPersist_SavedBeforeKick(t *testing.T) {
+	t.Parallel()
+	sess, stateDir, stop := newStateGoalSession(t)
+	defer stop()
+	if err := sess.autoSaveMeta(); err != nil {
+		t.Fatalf("autoSaveMeta: %v", err)
+	}
+	var atKick *schema.GoalSnapshot
+	sess.SetKickFunc(func(string) {
+		meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+		if err != nil {
+			t.Errorf("LoadSessionMeta: %v", err)
+		}
+		atKick = meta.Goal
+	})
+	started, err := sess.SetGoal(context.Background(), "ship it")
+	if err != nil || !started {
+		t.Fatalf("SetGoal = %v, %v; want started", started, err)
+	}
+	if atKick == nil || atKick.Objective != "ship it" {
+		t.Fatalf("goal on disk at the kick = %+v, want the new objective", atKick)
+	}
+}
+
+// TestGoalPersist_FailedSaveWarns covers a change that cannot be written: it
+// applies to the running session, and a warning goes out before it returns.
+func TestGoalPersist_FailedSaveWarns(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newSession(t, withConfig(SessionConfig{
+		StateDir: stateDir,
+		testOnly: testConfig{metaFS: afero.NewReadOnlyFs(afero.NewMemMapFs())},
+	}))
+	warned := func() bool {
+		for {
+			select {
+			case ev := <-sess.Events():
+				if _, ok := ev.Data.(events.WarningData); ok {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}
+	for warned() {
+	}
+	if _, err := sess.SetGoal(context.Background(), "ship it"); err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if _, ok := sess.getOrCreateGoalStore().Snapshot(); !ok {
+		t.Error("the goal must apply to the running session")
+	}
+	if !warned() {
+		t.Error("an unsaved goal must raise a warning")
+	}
+	if err := sess.ClearGoal(); err != nil {
+		t.Fatalf("ClearGoal: %v", err)
+	}
+	if _, ok := sess.getOrCreateGoalStore().Snapshot(); ok {
+		t.Error("the clear must apply to the running session")
+	}
+	if !warned() {
+		t.Error("an unsaved clear must raise a warning")
 	}
 }

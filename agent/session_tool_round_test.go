@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -478,5 +479,66 @@ func TestSession_RepetitionNudgeNamesConfiguredResultTool(t *testing.T) {
 		bytes.Contains(nudge, []byte(tool.DefaultResultToolName)) ||
 		bytes.Contains(nudge, []byte("your result tool")) {
 		t.Fatalf("second read_file nudge = %q, want configured tool name report_done without default/placeholder", nudge)
+	}
+}
+
+// A tool round whose results cannot be written to the transcript ends the turn
+// with the write error: the model is not asked again over results the session
+// failed to record.
+func TestToolRoundStopsWhenToolResultsCannotBePersisted(t *testing.T) {
+	t.Parallel()
+	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
+	writer, err := transcript.NewWriterWithFS(fs, "/session.jsonl", transcript.Header{SessionID: "persist-tools-failure"})
+	if err != nil {
+		t.Fatalf("NewWriterWithFS: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_1", Name: "display_html", Arguments: json.RawMessage(`{}`), Type: "function"})
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("asked again") },
+	)
+	sess := newSession(t, withAdapter(adapter))
+	sess.transcript = writer
+	// A display_html result that carries tool state is written durably, so its
+	// write failure ends the round instead of being tolerated.
+	sess.registerTool("display_html", "fails the transcript while running", map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+	}, func(context.Context, any) (any, error) {
+		fs.fail = true
+		return tool.StateResult{Output: "ran", State: map[string]any{"displayed": true}}, nil
+	})
+
+	_, err = sess.ProcessInput(tripwireCtx(t), "run the tool", nil)
+	if !errors.Is(err, errInjectedTranscriptWrite) {
+		t.Fatalf("ProcessInput error = %v, want the injected transcript write failure", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1: the round must end when its results are not recorded", got)
+	}
+}
+
+// A watch message that cannot be drained after a tool round ends the turn with
+// that error: the model is not asked again as if the message had been handled.
+func TestToolRoundStopsWhenWatchMessagesCannotBeDrained(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_1", Name: "task_list", Arguments: json.RawMessage(`{}`), Type: "function"})
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("asked again") },
+	)
+	sess := newSession(t, withAdapter(adapter))
+	drainErr := errors.New("watch drain failed")
+	ctx := context.WithValue(tripwireCtx(t), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: drainErr})
+
+	if _, err := sess.ProcessInput(ctx, "go", nil); !errors.Is(err, drainErr) {
+		t.Fatalf("ProcessInput error = %v, want the drain failure", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1", got)
 	}
 }

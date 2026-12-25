@@ -1,6 +1,7 @@
 package appwiretest_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -87,7 +88,7 @@ func TestScriptedTransport_DeliverError(t *testing.T) {
 
 // TestScriptedTransport_Close verifies that Close() unblocks Recv (causing
 // client.Notifications to be closed), that double-close is a no-op, and that
-// a subsequent Request returns an error. (ST-003)
+// a subsequent Send or Request returns an error. (ST-003)
 func TestScriptedTransport_Close(t *testing.T) {
 	t.Parallel()
 	transport := appwiretest.NewScriptedTransport()
@@ -114,9 +115,38 @@ func TestScriptedTransport_Close(t *testing.T) {
 		t.Fatal("Notifications() channel not closed after transport.Close()")
 	}
 
+	// Send must fail on the closed transport itself, not only through the
+	// client's own closed-state check.
+	if err := transport.Send(ctx, appwire.Message{}); err == nil {
+		t.Fatal("expected error from Send after Close, got nil")
+	}
+
 	// Any subsequent Request must fail because the transport is closed.
 	var out map[string]any
 	if err := client.Request(ctx, "test/noop", nil, &out); err == nil {
 		t.Fatal("expected error from Request after Close, got nil")
+	}
+}
+
+// TestScriptedTransport_RecvHonorsCanceledContext verifies that Recv returns
+// the context's error instead of blocking when nothing is queued.
+func TestScriptedTransport_RecvHonorsCanceledContext(t *testing.T) {
+	t.Parallel()
+	transport := appwiretest.NewScriptedTransport()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := transport.Recv(ctx)
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Recv error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Recv ignored a canceled context")
 	}
 }
