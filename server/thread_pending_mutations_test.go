@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -176,5 +177,5 @@ func samePendingInputs(t *testing.T, a, b []appwire.PendingMutation) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(left) == string(right)
+	return bytes.Equal(left, right)
 }
