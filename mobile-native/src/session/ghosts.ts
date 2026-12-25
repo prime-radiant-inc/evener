@@ -116,7 +116,8 @@ const CAPTIONS: Record<GhostState, string> = {
 
 /** What a stopped session accepted runs when a message resumes it. */
 const RUNS_ON_RESUME = "Queued · sends with the next turn";
-const STEERS_ON_RESUME = "Steering · sends with the next turn";
+/** A steer with no turn to join, as after a Stop parked it. */
+const STEERS_NEXT_TURN = "Steering · sends with the next turn";
 
 const STEER_REFUSED = "Couldn't steer with this";
 const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it was.";
@@ -126,6 +127,8 @@ const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it 
 const WAITING_TO_SEND = "Will send when you're back online";
 
 const STEERS = new Set(["steer", "drain", "promote"]);
+/** The states of an input the daemon has, whichever client sent it. */
+const HELD_BY_SESSION = new Set(["accepted", "claimed", "held"]);
 
 /** `session` is null until the session first loads: the phone's own
  * unconfirmed send and refused messages still show. `connected` is whether
@@ -141,9 +144,9 @@ export function ghosts(
 	local?: LocalQueuedMessages,
 	parkedDrafts?: readonly ParkedDraft[],
 ): Ghost[] {
-	// Another client's rows aren't yours to watch, unless the session stopped
-	// before running them: nothing else says that message still waits.
-	const own = (pending ?? []).filter((entry) => entry.fromThisClient || entry.state === "held");
+	// Every client shows the inputs the session holds, whoever sent them. What
+	// another client has not handed over yet is its own to show.
+	const waiting = (pending ?? []).filter((entry) => entry.fromThisClient || HELD_BY_SESSION.has(entry.state));
 	const localRecord = (entry: PendingTurnEntry) =>
 		local?.records.find(
 			(record) =>
@@ -154,22 +157,22 @@ export function ghosts(
 				(record.instanceId ?? record.threadId) === local.instanceId,
 		);
 	const confirmButtons: GhostAction[] = connected ? ["check", "discard"] : ["discard"];
-	const steering = (entry: PendingTurnEntry) =>
-		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed" || entry.state === "held");
+	const steering = (entry: PendingTurnEntry) => STEERS.has(entry.method) && HELD_BY_SESSION.has(entry.state);
+	// A steer joins the turn that runs; with none, the next one takes it.
 	const steeringCaption =
-		session !== null && hasForeignHarness(session)
-			? isTurnActive(session.status.type)
+		session !== null && !isTurnActive(session.status.type)
+			? STEERS_NEXT_TURN
+			: session !== null && hasForeignHarness(session)
 				? "Steering · sends when this turn ends"
-				: STEERS_ON_RESUME
-			: CAPTIONS.steering;
-	const out: Ghost[] = own
+				: CAPTIONS.steering;
+	const out: Ghost[] = waiting
 		.filter(steering)
-		.map((entry) => pendingGhost(entry, "steering", [], entry.state === "held" ? STEERS_ON_RESUME : steeringCaption));
+		.map((entry) => pendingGhost(entry, "steering", [], entry.state === "held" ? STEERS_NEXT_TURN : steeringCaption));
 	// A queued message this phone is steering with shows once, as its steer:
 	// a promote names its message, and a drain takes the queue at the revision
 	// it names (anything queued after that is still queued).
-	const promoted = new Set(own.flatMap((entry) => entry.queueEntryId ?? []));
-	const draining = own.some((entry) => drainsShownQueue(session, entry));
+	const promoted = new Set(waiting.flatMap((entry) => entry.queueEntryId ?? []));
+	const draining = waiting.some((entry) => drainsShownQueue(session, entry));
 	if (session && !draining)
 		out.push(
 			...queueGhosts(session).filter(
@@ -186,7 +189,7 @@ export function ghosts(
 	const sameSend =
 		unconfirmedDraft === null
 			? undefined
-			: own.findLast(
+			: waiting.findLast(
 					(entry) =>
 						(entry.method === "send" || entry.method === "queue") &&
 						// A message a Stop held never left the phone: it shows as its
@@ -199,7 +202,7 @@ export function ghosts(
 	// dismisses that capture, and the pending ghost's does not.
 	const locallyWaitingDraft =
 		sameRecord !== undefined && canRemoveQueuedMessage(sameRecord) && sameSend?.state !== "blockedUnknown";
-	for (const entry of own) {
+	for (const entry of waiting) {
 		if (steering(entry) || (entry === sameSend && !locallyWaitingDraft)) continue;
 		const record = localRecord(entry);
 		// An uncertain row carries its own Check/Discard pair; the queue's own
@@ -223,7 +226,9 @@ export function ghosts(
 		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], RUNS_ON_RESUME));
 		else {
 			const ghost = pendingGhost(entry, "sending", []);
-			out.push(connected ? ghost : { ...ghost, caption: WAITING_TO_SEND });
+			// The session has another client's input, whatever this phone's
+			// connection does.
+			out.push(connected || !entry.fromThisClient ? ghost : { ...ghost, caption: WAITING_TO_SEND });
 		}
 		if (removable) {
 			const ghost = out[first];
