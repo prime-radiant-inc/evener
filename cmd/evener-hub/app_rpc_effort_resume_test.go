@@ -284,7 +284,8 @@ func TestHubRPCThreadReasoningEffortSetResumesPastThread(t *testing.T) {
 	effortCalled := ""
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadReasoningEffortSet, func(_ context.Context, params appwire.ThreadReasoningEffortSetParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:"+sessionID {
-			t.Fatalf("effort ref=%q", params.Ref)
+			t.Errorf("effort ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		effortCalled = params.ReasoningEffort
 		return appwire.EmptyResponse{}, nil
@@ -297,7 +298,8 @@ func TestHubRPCThreadReasoningEffortSetResumesPastThread(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID || req.StateDir != stateDir || req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			resumeCalls++
 			entry := rendezvous.Entry{

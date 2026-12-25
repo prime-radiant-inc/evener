@@ -34,8 +34,8 @@ replayed under `-tags evenerfuzz`. The rapid family is env-gated and part of
 neither.
 
 Read both before concluding a package is under-tested. Several packages keep
-whole families of behavioural checks in `check*` functions that only a native
-*program* fuzz target calls, such as `FuzzLaunchConfigBehaviorProgram`. The
+whole families of behavioural checks in `fuzzScenario*` functions that only a
+native *program* fuzz target calls, such as `FuzzAppSourceProgram`. The
 gate's `-run '^(Test|Example)'` filter (`GATE_TEST_RUN` in
 `scripts/lib/gate-surface-lib.sh`, generated from `internal/devtool/gatesurface`)
 excludes every `FuzzXxx` name, so the `tests` column cannot see that work. The

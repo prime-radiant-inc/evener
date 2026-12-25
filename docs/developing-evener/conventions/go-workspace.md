@@ -255,9 +255,9 @@ Gate every cluster with build + vet + `-race` before moving on.
 
 ## Fuzz seeds are a registration list
 
-A `check*` or `fuzzScenario*` function that is never added to its seed
-table never runs. It compiles, it looks like coverage, and it tests
-nothing. `go vet` does not notice; `golangci-lint`'s `unused` does.
+A `fuzzScenario*` function that is never added to its seed table never
+runs. It compiles, it looks like coverage, and it tests nothing. `go vet`
+does not notice; `golangci-lint`'s `unused` does.
 
 When adding a scenario function, add it to the table in the same commit.
 
