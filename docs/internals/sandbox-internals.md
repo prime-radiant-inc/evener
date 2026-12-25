@@ -192,7 +192,7 @@ An individual filesystem call already in progress may still block until it retur
 | `off` (default) | anywhere | anywhere | anywhere | anywhere | unrestricted |
 | `read-only` | anywhere minus the denylist | denied (temp only) | anywhere minus the denylist | temp only | all outbound (permissive) |
 | `workspace-write` | anywhere minus the denylist | worktree + temp + contained caches | anywhere minus the denylist | worktree + temp + caches + git metadata (not config/hooks) | all outbound (permissive) |
-| `restricted` | worktree + Evener content (read-only) | worktree + temp | worktree + system read roots + developer toolchain + global git config files + hook/MCP paths + Evener content + temp | worktree + temp + git metadata (not config/hooks) | TCP/UDP + mDNSResponder socket, AF_UNIX only under granted read roots |
+| `restricted` | worktree + Evener content (read-only) | worktree + temp | worktree + system read roots + developer toolchain + Go toolchain + global git config files + hook/MCP paths + Evener content + temp | worktree + temp + git metadata (not config/hooks) | TCP/UDP + mDNSResponder socket, AF_UNIX only under granted read roots |
 
 - **`off`** applies no sandbox confinement.
 - **`read-only`** cannot commit or write project files; only the session temp is
@@ -204,8 +204,9 @@ An individual filesystem call already in progress may still block until it retur
   write inside the worktree, plus read Evener's own content (installed plugins and
   your skills directory, below). Spawned processes additionally get read-only access to
   the system roots a process needs to run: `/usr`, `/bin`, `/sbin`, `/lib`,
-  `/lib64`, `/etc`, `/opt`, `/nix/store`, and on macOS the developer-toolchain
-  directories below. They do not get
+  `/lib64`, `/etc`, `/opt`, `/nix/store`, on macOS the developer-toolchain
+  directories below, and the Go toolchain the `go` on `PATH` runs from. They do
+  not get
   `/proc`. The distinction is deliberate: the file tools expose what the *model*
   may browse; the kernel layer grants what a *process* needs to execute.
 
@@ -219,6 +220,18 @@ An individual filesystem call already in progress may still block until it retur
   contributes nothing; a session never fails to start over one. The grant reaches
   the spawned layer only (the model's file tools cannot browse the toolchain),
   it adds nothing to any write surface, and the denylist still wins over it.
+
+  The Go toolchain is part of that set too, **read-only**: the GOROOT of the
+  `go` on `PATH`, the directory a `go` invocation execs its compile and vet
+  tools out of. A toolchain under `/usr/local` or `/opt` already sits inside
+  the system roots. One installed under your home directory (`~/.local/go`,
+  `~/sdk/go1.x`, or a version manager's install) does not, and without the
+  grant `restricted` mode could not run `go test` there at all. The probe asks
+  that `go` binary for its root from a directory with no `go.mod`, because
+  inside a module the go command may report a newer toolchain it downloaded
+  for that module instead of the one it runs from. The root passes through the
+  same shared-tree guard as the developer-toolchain directories, the grant
+  reaches the spawned layer only, and it adds nothing to any write surface.
 
   The probed directories are treated as untrusted input, because `xcode-select -p`
   honours `$DEVELOPER_DIR`: each candidate passes through the **same shared-tree

@@ -188,6 +188,19 @@ type HostFacts struct {
 	GoModCache string
 	GoCache    string
 
+	// GoRoot is the GOROOT of the go command on PATH, the directory its compile,
+	// link and vet tools live in: a go invocation execs them out of it. A
+	// toolchain kept outside the system read roots (under the developer's home
+	// directory, where version managers install it) could not run `go test` in
+	// restricted mode at all.
+	//
+	// READ-ONLY, and only consulted by restricted mode (the other modes' spawned
+	// layer already reads everything but the denylist). It follows PATH, so it is
+	// treated as untrusted input like every other configured root. Empty when no
+	// go is on PATH or it does not answer with a toolchain directory; a session
+	// never fails to start over it.
+	GoRoot string
+
 	// XDGCacheHome is $XDG_CACHE_HOME, which moves ~/.cache and with it Go's
 	// default GOCACHE; empty when unset.
 	XDGCacheHome string
@@ -511,6 +524,7 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GoEnvFile = goEnvFile(system)
 	facts.GoModCache = goEnvValue(system, envvars.GoModCache.Name)
 	facts.GoCache = goEnvValue(system, envvars.GoCache.Name)
+	facts.GoRoot = probeGoRoot(system)
 	facts.XDGCacheHome = system.getenv(envvars.XDGCacheHome.Name)
 	facts.NpmConfigCache = envValueFold(system.environ(), npmConfigCacheEnv)
 	facts.CargoHome = system.getenv(envvars.CargoHome.Name)
@@ -1136,6 +1150,31 @@ func goEnvFile(system probeSystem) string {
 		file = filepath.Join(dir, "go", "env")
 	}
 	return file
+}
+
+// probeGoRoot returns the GOROOT of the go command on PATH, or "" when no go is
+// on PATH or it does not answer with a directory holding a go binary. The go
+// binary PATH resolved supplies the answer, so the shape check keeps a hostile
+// or broken go from naming an arbitrary directory.
+func probeGoRoot(system probeSystem) string {
+	goBin, err := system.lookPath("go")
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeCommandTimeout)
+	defer cancel()
+	// Ask from a directory with no go.mod. Inside a module whose go.mod wants a
+	// newer Go, the go command switches to the toolchain it downloaded into its
+	// module cache and reports that toolchain's root, not the one it runs from.
+	out, err := system.output(ctx, goBin, "env", "-C", "/", "GOROOT")
+	if err != nil {
+		return ""
+	}
+	root := CanonicalDir(strings.TrimSpace(string(out)))
+	if root == "" || !system.nonDirectoryFile(filepath.Join(root, "bin", "go")) {
+		return ""
+	}
+	return root
 }
 
 // goPathEntries returns the GOPATH entries the go command uses on this host: the

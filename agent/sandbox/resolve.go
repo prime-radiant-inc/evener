@@ -417,7 +417,8 @@ var defaultSystemReadRoots = []string{
 var sharedTempRoots = []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
 
 // guardedHostRoots filters host-derived grant candidates (the developer-toolchain
-// directories, the global git config files) through RootGuard, refusing any that
+// directories, the Go toolchain root, the global git config files) through
+// RootGuard, refusing any that
 // sits at or above the home directory, the worktree, or a temp root. The
 // candidates come from a host probe that honours configuration (`xcode-select -p`
 // follows $DEVELOPER_DIR, the global config location follows $XDG_CONFIG_HOME),
@@ -1085,7 +1086,10 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// Spawned procs additionally read the common git dir + system roots (to
 		// execute), the host's developer-toolchain directories (macOS ships git and
 		// friends as xcrun shims that exec the real binary out of the active
-		// developer directory — ruled 2026-08-06), the user's global git config
+		// developer directory — ruled 2026-08-06), the Go toolchain the go on PATH
+		// runs from (a go invocation execs its compile and vet tools out of its
+		// GOROOT, which an install under the home directory keeps outside the
+		// system read roots), the user's global git config
 		// FILES (git fatals on a present-but-unreadable ~/.gitconfig, so without
 		// them git was unusable in this mode on any host with a global config —
 		// read-only and file-exact, ruled 2026-08-07), the session's hook/MCP-server
@@ -1102,8 +1106,9 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// ReadRoots entry re-binds it (#6208). A masked root still stays masked in
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
+		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
 		gitConfig := guardedHostRoots(slices.Concat(host.GitGlobalConfigPaths, host.GitSystemConfigPaths), host.Home, worktree)
-		readSpawn := dedupeRoots(slices.Concat(readFile, layout.ReadGrantPaths, defaultSystemReadRoots, devRoots, gitConfig, policy.InfraReadRoots))
+		readSpawn := dedupeRoots(slices.Concat(readFile, layout.ReadGrantPaths, defaultSystemReadRoots, devRoots, goRoot, gitConfig, policy.InfraReadRoots))
 		writeSpawn := dedupeRoots(slices.Concat(writeFile, layout.WritablePaths))
 		fileTool = AccessScope{Read: ReadWorktreeOnly, ReadRoots: readFile, WriteRoots: writeFile}
 		spawned = AccessScope{Read: ReadWorktreeOnly, ReadRoots: readSpawn, WriteRoots: writeSpawn}
