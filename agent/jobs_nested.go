@@ -3,10 +3,12 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -624,9 +626,19 @@ func recordedEnd(rec *jobstore.JobRecord, now time.Time) jobstore.Event {
 	}
 }
 
+// unreadJobOwnersError names the job owners whose journals could not be read.
+// The work that needed them went on without what they record.
+type unreadJobOwnersError struct{ error }
+
+func (e unreadJobOwnersError) warning() events.WarningData {
+	return warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", e.error)
+}
+
 // endsRecordedByOwners returns the end of each copied job whose owner's journal
 // records one. The owners' session directories lie beside dir, the one the
 // copies are in. It only reads the journals: an owner at work has its own open.
+// One that cannot be read does not keep back the ends the others record: its
+// error is an unreadJobOwnersError.
 func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now time.Time) (map[string]jobstore.Event, error) {
 	owned := make(map[string]map[string]bool)
 	for jobID, rec := range copies {
@@ -636,16 +648,22 @@ func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now
 		owned[rec.OwnerSessionID][jobID] = true
 	}
 	ends := make(map[string]jobstore.Event)
-	for ownerID, jobIDs := range owned {
-		events, _, err := jobstore.ReadEventsWhere(filepath.Join(filepath.Dir(dir), ownerID, "jobs.jsonl"), func(event *jobstore.Event) bool { return jobIDs[event.JobID] })
+	var unread []error
+	for _, ownerID := range slices.Sorted(maps.Keys(owned)) {
+		jobIDs := owned[ownerID]
+		recorded, _, err := jobstore.ReadEventsWhere(filepath.Join(filepath.Dir(dir), ownerID, "jobs.jsonl"), func(event *jobstore.Event) bool { return jobIDs[event.JobID] })
 		if err != nil {
-			return nil, fmt.Errorf("read the journal of job owner %s: %w", ownerID, err)
+			unread = append(unread, err)
+			continue
 		}
-		for jobID, rec := range jobstore.Fold(events) {
+		for jobID, rec := range jobstore.Fold(recorded) {
 			if rec.Status.IsTerminal() && rec.TerminalGen != "" {
 				ends[jobID] = recordedEnd(rec, now)
 			}
 		}
+	}
+	if len(unread) != 0 {
+		return ends, unreadJobOwnersError{errors.Join(unread...)}
 	}
 	return ends, nil
 }

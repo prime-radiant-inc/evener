@@ -204,7 +204,9 @@ daemon still has is never `runtime_lost`.
 A restart settles the delegates that were at work when the daemon died, and with
 them their running jobs, at every depth. A job ends once, in the journal of the
 session that ran it; the copy in the parent's journal takes that end over, at the
-next restart if this one could not write it. A delegate that was at work is not
+next restart if this one could not write it. A journal that cannot be read holds
+up only the copies of its own jobs: the conversation warns once and works on, and
+the next restart tries again. A delegate that was at work is not
 woken for this. It learns what became of its jobs when somebody next writes to it
 or other news wakes it. See [a delegate's lost
 jobs](../../agent/delegate_lost_commands_test.go).

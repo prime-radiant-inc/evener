@@ -297,6 +297,16 @@ func (plan delegateShellRepairPlan) jobIDs() map[string]bool {
 	return ids
 }
 
+// repairShells carries out plan. Owners of copied commands that it could not
+// read are a warning: the repair is written without them.
+func (c *delegateTreeController) repairShells(plan delegateShellRepairPlan) ([]agentevent.WarningData, error) {
+	err := executeDelegateShellRepair(plan, c.now())
+	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
+		return []agentevent.WarningData{unread.warning()}, nil
+	}
+	return nil, err
+}
+
 func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
 	if plan.storePath == "" {
 		return errors.New("delegate shell repair store path is empty")
@@ -347,10 +357,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 			copies[jobID] = record
 		}
 	}
-	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
-	if err != nil {
-		return err
-	}
+	ownerEnds, unread := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
 	events := make([]jobstore.Event, 0, len(runningIDs)*3+len(plan.pendingNotification))
 	clearedJobs := make(map[string]struct{})
 	seenRunning := make(map[string]struct{})
@@ -471,7 +478,10 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 	for _, jobID := range clearedIDs {
 		events = append(events, recoveredTerminalSendWatchClearEvents(watches, jobID, now)...)
 	}
-	return store.AppendBatch(events)
+	if err := store.AppendBatch(events); err != nil {
+		return err
+	}
+	return unread
 }
 
 // recoveredTerminalSendWatchClearEvents clears the send watches for a job the

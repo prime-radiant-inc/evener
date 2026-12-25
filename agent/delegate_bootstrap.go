@@ -278,9 +278,11 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 		}
 		deliveries = append(deliveries, plans.deliveries...)
 		for _, plan := range plans.shellRepairs {
-			if err := executeDelegateShellRepair(plan, controller.now()); err != nil {
+			warnings, err := controller.repairShells(plan)
+			if err != nil {
 				return nil, err
 			}
+			controller.rootRuntime.publishDrainWarnings(context.Background(), false, warnings)
 		}
 		for _, plan := range plans.attention {
 			if err := controller.executeDelegateAttentionCleanup(plan); err != nil {

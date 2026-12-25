@@ -1564,8 +1564,13 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	}
 	// The owner forwards an end once, when it has one. A copy that missed it
 	// takes it from the owner's journal, whether or not the owner opens again.
+	// Where that cannot be read, the copy stays as it is for the next restore.
 	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
-	if err != nil {
+	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
+		if jm.emit != nil {
+			jm.emit(events.EventWarning, unread.warning(), nil)
+		}
+	} else if err != nil {
 		return err
 	}
 	for _, jobID := range slices.Sorted(maps.Keys(ends)) {

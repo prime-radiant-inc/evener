@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -83,29 +84,46 @@ func newLostCrew(t *testing.T) *lostCrew {
 		t.Fatalf("close inner transcript: %v", err)
 	}
 
-	journal := func(sessionID, delegateID string, parent *jobManager) *jobManager {
+	crew.startCommands(t, &crew.outer, &crew.inner)
+	return crew
+}
+
+// startCommands gives every delegate its commands, each copied to the parent.
+// Parents come before their own delegates.
+func (crew *lostCrew) startCommands(t *testing.T, delegates ...*lostDelegate) {
+	t.Helper()
+	at := time.Unix(1_700_000_300, 0).UTC()
+	journals := make(map[string]*jobManager)
+	open := func(sessionID, delegateID string) *jobManager {
 		jm, err := newJobManagerNoSync(crew.stateDir, sessionID, nil)
 		if err != nil {
 			t.Fatalf("open the journal of %s: %v", sessionID, err)
 		}
 		jm.now = func() time.Time { return at }
 		jm.parentDelegateID = delegateID
-		if parent != nil {
-			jm.forward = parent.forwardEvent
-		}
+		journals[sessionID] = jm
 		return jm
 	}
-	root := journal(crew.meta.ID, "", nil)
-	outer := journal(crew.outer.sessionID, crew.outer.delegateID, root)
-	inner := journal(crew.inner.sessionID, crew.inner.delegateID, outer)
-	crew.outer.startCommands(t, outer)
-	crew.inner.startCommands(t, inner)
-	for _, jm := range []*jobManager{inner, outer, root} {
+	open(crew.meta.ID, "")
+	for _, delegate := range delegates {
+		jm := open(delegate.sessionID, delegate.delegateID)
+		jm.forward = journals[delegate.parentSessionID].forwardEvent
+		delegate.startCommands(t, jm)
+	}
+	for _, jm := range journals {
 		if err := jm.closeStoreOnly(); err != nil {
 			t.Fatalf("close a journal: %v", err)
 		}
 	}
-	return crew
+}
+
+// damageJournal leaves of a session's record of its commands one line that is
+// no record.
+func (crew *lostCrew) damageJournal(t *testing.T, sessionID string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(jobsDir(crew.stateDir, sessionID), "jobs.jsonl"), []byte("damaged\n{}\n"), 0o600); err != nil {
+		t.Fatalf("damage the journal of %s: %v", sessionID, err)
+	}
 }
 
 func (d *lostDelegate) startCommands(t *testing.T, jm *jobManager) {
@@ -226,6 +244,58 @@ func (crew *lostCrew) settleRunsOnly(t *testing.T) {
 	}
 	if plans.retirementRelease != nil {
 		plans.retirementRelease()
+	}
+}
+
+// A session takes the ends its copies missed from every owner it can read. One
+// it cannot read keeps neither these back nor the session, which says so once at
+// each start.
+func TestSessionOpensBesideAnOwnerWhoseCommandsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	crew := &lostCrew{coldDelegateFixture: newColdDelegateFixture(t, "")}
+	for _, owner := range []*lostDelegate{&crew.outer, &crew.inner} {
+		*owner = lostDelegate{delegateID: identifier.MustNewDelegateID(), sessionID: identifier.MustNewSessionID(), parentSessionID: crew.meta.ID}
+	}
+	crew.startCommands(t, &crew.outer, &crew.inner)
+	crew.damageJournal(t, crew.outer.sessionID)
+	for range 2 {
+		root := restoreSupervisionRoot(t, crew.coldDelegateFixture, nil)
+		if rec, ends := crew.recorded(t, crew.meta.ID, crew.inner.ended); rec.Status != jobstore.StatusCompleted || ends != 1 {
+			t.Errorf("the copy with a readable owner is %s with %d ends, want %s with one", rec.Status, ends, jobstore.StatusCompleted)
+		}
+		if rec, ends := crew.recorded(t, crew.meta.ID, crew.outer.ended); rec.Status != jobstore.StatusRunning || ends != 0 {
+			t.Errorf("the copy with an unreadable owner is %s with %d ends, want it untouched", rec.Status, ends)
+		}
+		if warnings := drainSessionWarnings(root); len(warnings) != 1 {
+			t.Errorf("the session gave the warnings %+v, want one", warnings)
+		}
+		root.Close()
+	}
+}
+
+// The repair of a delegate's journal is written although a delegate of its own
+// left a journal that cannot be read; its copies then end as lost.
+func TestDelegateRepairGoesOnWithoutAnUnreadableOwner(t *testing.T) {
+	t.Parallel()
+	crew := newLostCrew(t)
+	crew.damageJournal(t, crew.inner.sessionID)
+	controller := &delegateTreeController{now: time.Now}
+	warnings, err := controller.repairShells(delegateShellRepairPlan{
+		delegateID:    crew.outer.delegateID,
+		storePath:     filepath.Join(jobsDir(crew.stateDir, crew.outer.sessionID), "jobs.jsonl"),
+		runningJobIDs: []string{crew.outer.running, crew.inner.running, crew.inner.ended},
+		ownerRests:    true,
+	})
+	if err != nil {
+		t.Errorf("repair the journal: %v", err)
+	}
+	if len(warnings) != 1 {
+		t.Errorf("the repair gave the warnings %+v, want one", warnings)
+	}
+	for _, jobID := range []string{crew.outer.running, crew.inner.running, crew.inner.ended} {
+		if rec, ends := crew.recorded(t, crew.outer.sessionID, jobID); rec.Status != jobstore.StatusStopped || ends != 1 {
+			t.Errorf("a command is %s with %d ends, want %s with one", rec.Status, ends, jobstore.StatusStopped)
+		}
 	}
 }
 
