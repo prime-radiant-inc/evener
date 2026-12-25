@@ -46,7 +46,7 @@ func NextBootGeneration(dir, id string, floor uint64) (uint64, error) {
 		return 0, err
 	}
 	sessDir := SessionsDir(dir)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+	if err := fsatomic.MkdirAll(sessDir, 0o755); err != nil {
 		return 0, fmt.Errorf("create sessions dir: %w", err)
 	}
 	path := BootGenerationPath(dir, id)

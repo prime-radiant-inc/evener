@@ -93,8 +93,8 @@ func (x *Index) AnswerContinuation(ctx context.Context, ancestor, candidate stri
 						return err
 					}
 					item := decodeItem(buf[i*itemRecordSize:])
-					if uint64(item.Turn) != slot {
-						continue
+					if uint64(item.Turn) != slot || item.Flags&itemUnpaired != 0 {
+						continue // an unpaired message's opener is a later turn's
 					}
 					entry, err := x.readEntry(item.Opener.Offset, item.Opener.Length)
 					if err != nil {

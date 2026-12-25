@@ -61,4 +61,54 @@ struct ClearOutboxTests {
         #expect(connection.calls(to: .threadClear).count == 2)
         #expect(runtime.store.outbox(clear.clientMutationId)?.state == .submitting)
     }
+
+    // MARK: Unanswered
+
+    /// The state a lost answer leaves: a Clear that went out on a connection
+    /// that then dropped, a message behind it, and a session that has stopped.
+    private func loseTheAnswer(_ runtime: MutationRuntime) async throws -> (clear: MutationRecord, message: MutationRecord) {
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.threadClear) { _ in throw HubConnectionError.connectionLost }
+        let clear = try runtime.clear(testTarget)
+        #expect(await settled { runtime.store.outbox(clear.clientMutationId)?.attempted == true })
+        let message = try send("next", on: runtime)
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        return (clear, message)
+    }
+
+    @Test func aClearWithNoAnswerFromAStoppedSessionWaitsForThePerson() async throws {
+        let runtime = makeRuntime()
+        let (clear, message) = try await loseTheAnswer(runtime)
+        connection.on(.evenerThreadHistoryRead) { _ in
+            historyRead(status: ThreadStatusValue.notLoaded, authoritative: false)
+        }
+        let asked = connection.calls(to: .threadClear).count
+        await runtime.connected(generation: 1)
+        #expect(await settled { runtime.store.accepted(message.clientMutationId) != nil })
+        let waiting = try #require(runtime.refused(for: testTarget.ref).first)
+        #expect(waiting.clientMutationId == clear.clientMutationId)
+        #expect(waiting.isUnansweredClear)
+        await scanPastBackoff(runtime)
+        #expect(connection.calls(to: .threadClear).count == asked)
+
+        connection.on(.threadClear) { ThreadClearResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        #expect(try runtime.releaseUnansweredClear(clear.clientMutationId, on: testTarget.ref))
+        #expect(await settled { connection.calls(to: .threadClear).count == asked + 1 })
+        #expect(Set(try connection.params(of: .threadClear).map(\.clientMutationId)) == [clear.clientMutationId])
+        #expect(await settled { runtime.refused(for: testTarget.ref).isEmpty && runtime.store.outbox(for: testTarget.ref).isEmpty })
+    }
+
+    @Test func aClearWithNoAnswerKeepsItsPlaceWhileOnlySavedHistoryAnswers() async throws {
+        let runtime = makeRuntime()
+        let (clear, message) = try await loseTheAnswer(runtime)
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var read = historyRead(status: ThreadStatusValue.notLoaded, authoritative: false)
+            read.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+            read.fallbackReason = "liveReadFailed"
+            return read
+        }
+        await runtime.connected(generation: 1)
+        #expect(runtime.store.outbox(clear.clientMutationId)?.state == .blockedUnknown)
+        #expect(runtime.store.outbox(message.clientMutationId)?.attempted == false)
+    }
 }
