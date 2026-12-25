@@ -59,6 +59,11 @@ type HeadlessRecovery struct {
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		// The next revision names the recovered queue, however much of it the
+		// recovery moved, as after a native restore. It is the revision a reader
+		// of the stopped session was shown this queue under, and no other queue
+		// may carry it.
+		recovered := snapshot.QueueRevision + 1
 		recovery.Outcomes = append(recovery.Outcomes, snapshot.RecoveryOutcomes...)
 		recordedSteering := func(id string) string {
 			turn, ok := index.Turns[id]
@@ -178,7 +183,6 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					}
 					record.ExecutionState = "accepted"
 					snapshot.Journal[id] = record
-					snapshot.QueueRevision++
 				} else {
 					text := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text
 					record.OperationState = clientMutationOperationTerminal
@@ -278,6 +282,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				snapshot.ActiveTurnID = ""
 			}
 		}
+		snapshot.QueueRevision = recovered
 		return nil
 	})
 	if err != nil {

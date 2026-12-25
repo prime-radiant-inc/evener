@@ -405,3 +405,37 @@ func TestHeadlessRecoveryLeavesAnUnclaimedStartWaiting(t *testing.T) {
 		})
 	}
 }
+
+// One revision names one queue. The queue a recovery leaves is the next owner's,
+// so its revision is one more than the last owner's, whatever was moved.
+func TestHeadlessRecoveryRaisesTheQueueRevisionOnce(t *testing.T) {
+	t.Parallel()
+	for name, claimed := range map[string]bool{"a message that still waits": false, "a message that its owner had claimed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+				ClientMutationID: "queued", ExpectedInstanceID: headlessSessionID, Input: headlessTextInput("queued"),
+			}, schema.SessionActor{Kind: "human"}); err != nil {
+				t.Fatal(err)
+			}
+			if claimed {
+				if claim, ok, err := store.ClaimNextTurn(false); err != nil || !ok {
+					t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+				}
+			}
+			left, _ := store.QueueProjection()
+
+			reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reopened.RecoverTranscribed(HeadlessTranscriptIndex{}); err != nil {
+				t.Fatal(err)
+			}
+			if queue, _ := reopened.QueueProjection(); queue.Depth != 1 || queue.Revision != left.Revision+1 {
+				t.Fatalf("queue after recovery = %+v, want the message in revision %d", queue, left.Revision+1)
+			}
+		})
+	}
+}
