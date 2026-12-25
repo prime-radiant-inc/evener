@@ -524,6 +524,13 @@ func TestMain(m *testing.M) {
 	root := os.Getenv(sandboxtest.RootVar)
 	if hostCleanupRootMustBeRetained(root) {
 		fmt.Fprintf(os.Stderr, "evener-hub TestMain: retaining HostTemp root after unproved SSH hub cleanup: %s\n", root)
+		// An unproved cleanup fails the test it belongs to. With none failed,
+		// the marker is a test's own child's, and the root stays behind after
+		// every run.
+		if code == 0 {
+			fmt.Fprintln(os.Stderr, "evener-hub TestMain: no test failed, so a child process that inherited "+sandboxtest.RootVar+" marked the root")
+			code = 1
+		}
 	} else {
 		if _, err := os.Stat(filepath.Join(root, retainHostCleanupRootMarker)); !os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "evener-hub TestMain: checking SSH cleanup retention marker: %v\n", err)
