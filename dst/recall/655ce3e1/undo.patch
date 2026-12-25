@@ -1,0 +1,13 @@
+diff --git a/agent/delegate_tree_restore.go b/agent/delegate_tree_restore.go
+index 7395f8ff2c..19fb3e554c 100644
+--- a/agent/delegate_tree_restore.go
++++ b/agent/delegate_tree_restore.go
+@@ -319,7 +319,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
+ 		if live := c.live[id]; !covered && live != nil && live.runtime != nil {
+ 			continue
+ 		}
+-		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
++		shell, known := evidence.shells[id], true
+ 		if !known {
+ 			continue
+ 		}

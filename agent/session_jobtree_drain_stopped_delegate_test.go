@@ -341,7 +341,7 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 	// Completing the first window only arms the second continuous-stall
 	// window. It is not yet permission to abandon.
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "first-window completion must arm, not abandon")
 	if f.root.childDrainAbandoned(f.child.ID()) {
@@ -351,21 +351,21 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 	// Just before the second boundary the complete second window has still
 	// not elapsed.
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the drain returned before the second full window elapsed")
 
 	// At the exact second boundary the full interval has completed but the
 	// policy abandons only after the boundary, never by an inclusive shortcut.
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the exact second boundary is not after the grace period")
 
 	// Cross the second boundary on the fake clock. No elapsed wall time is a
 	// behavior oracle: the drain's own completion signal is the positive edge.
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 
 	select {
@@ -418,12 +418,12 @@ func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 	d.assertParked(t, "a fresh one-shot drain must wait for its first grace window")
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "a never-stopped delegate was abandoned just before window one completed")
 
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "window-one completion must not abandon a never-stopped delegate")
 	if f.root.childDrainAbandoned(f.child.ID()) {
@@ -431,17 +431,17 @@ func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "a never-stopped delegate was abandoned before window two completed")
 
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the exact second boundary must not bypass structured abandonment")
 
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	if d.err != nil {
@@ -470,11 +470,11 @@ func TestDrainOldStopRequestStillGetsAFullSecondWindow(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the exact end of the post-drain window abandoned early")
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	if !f.root.childDrainAbandoned(f.child.ID()) {
@@ -526,7 +526,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	d.assertParked(t, "fresh drain did not park")
 
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "first window did not park in the second phase")
 	if !f.root.childDrainGracePending(f.child.ID()) {
@@ -543,14 +543,14 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	d.assertParked(t, "drain progress did not leave the second phase waiting")
 
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "exact restarted boundary abandoned early")
 	if f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("drain progress did not restart the second continuous window")
 	}
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	if !f.root.childDrainAbandoned(f.child.ID()) {
@@ -629,7 +629,7 @@ func TestDrainKeepsWaitingOnADelegateWhoseStopCompletes(t *testing.T) {
 	// Well past the bound in absolute time; the stop is settled, so there is
 	// nothing left to abandon.
 	f.clk.Advance(DrainStallTimeout * 4)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 
 	if f.root.childDrainAbandoned(f.child.ID()) {

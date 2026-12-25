@@ -385,9 +385,15 @@ export function mergeHistory(
       edit.slots = slots;
     }
     const identity = itemIdentity(incoming);
-    const index = edit.slots
-      ? (edit.slots.get(identity) ?? -1)
-      : turn.items.findIndex((item) => itemIdentity(item) === identity);
+    const slots = edit.slots;
+    const slotOf = (key: string): number =>
+      slots ? (slots.get(key) ?? -1) : turn.items.findIndex((item) => itemIdentity(item) === key);
+    let index = slotOf(identity);
+    // A row held without a transcript key is the row an update names by its key.
+    if (index === -1 && incoming.transcriptKey !== undefined) {
+      const bare = slotOf(incoming.id);
+      if (bare !== -1 && turn.items[bare]?.transcriptKey === undefined) index = bare;
+    }
     const heldItem = turn.items[index];
     // One decision, not two. The same function the entry-cache merge uses
     // resolves version precedence, an identity upgrade and the same-version
@@ -422,7 +428,10 @@ export function mergeHistory(
       edit.order?.splice(at, 0, slot);
       edit.slots.set(identity, slot);
       items.push(incoming);
-    } else items[index] = merged;
+    } else {
+      items[index] = merged;
+      edit.slots?.set(identity, index);
+    }
   }
   if (!changed) return turns;
   for (const { writable, order } of itemMerges.values()) {

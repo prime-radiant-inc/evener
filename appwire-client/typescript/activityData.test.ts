@@ -1450,8 +1450,7 @@ describe("parseSession diagnostics", () => {
     };
     const tree = parseActivityTree(treeFixture([{ kind: "delegate", delegate: delegateFixture({ child }) }]));
     const entry = tree?.root.entries[0];
-    expect(entry?.kind).toBe("delegate");
-    if (entry?.kind !== "delegate") return;
+    if (entry?.kind !== "delegate") throw new Error("expected a delegate entry");
     expect(entry.delegate.child).toBeUndefined();
     expect(entry.delegate.branch.error).toBe("incomplete");
   });
@@ -1508,29 +1507,30 @@ describe("activityNodeID", () => {
 
 describe("reconcileActivityState with previous tree", () => {
   it("finds nearest surviving owner when selectedID is removed from tree", () => {
-    const prevTree = parseActivityTree(
-      treeFixture([
-        {
-          kind: "delegate",
-          delegate: delegateFixture({
-            delegateId: "dlg_old",
-            childSessionId: "sess_child",
-            childRef: "ref_child",
-            child: {
-              sessionId: "sess_child",
-              ref: "ref_child",
-              label: "Child",
-              aggregate: "working",
-              counts: { active: 0, failed: 0, completed: 0, complete: true },
-              entries: [],
-              branch: {},
-            },
-          }),
-        },
-      ]),
+    const prevTree = assertDefined(
+      parseActivityTree(
+        treeFixture([
+          {
+            kind: "delegate",
+            delegate: delegateFixture({
+              delegateId: "dlg_old",
+              childSessionId: "sess_child",
+              childRef: "ref_child",
+              child: {
+                sessionId: "sess_child",
+                ref: "ref_child",
+                label: "Child",
+                aggregate: "working",
+                counts: { active: 0, failed: 0, completed: 0, complete: true },
+                entries: [],
+                branch: {},
+              },
+            }),
+          },
+        ]),
+      ),
+      "expected a parsed tree",
     );
-    expect(prevTree).toBeTruthy();
-    if (!prevTree) return;
 
     const prevState: ActivityDisclosureState = {
       expandedIDs: [
@@ -1543,16 +1543,17 @@ describe("reconcileActivityState with previous tree", () => {
     };
 
     // New tree without the child session — selectedID is pruned
-    const nextTree = parseActivityTree(
-      treeFixture([
-        {
-          kind: "delegate",
-          delegate: delegateFixture({ delegateId: "dlg_old" }),
-        },
-      ]),
+    const nextTree = assertDefined(
+      parseActivityTree(
+        treeFixture([
+          {
+            kind: "delegate",
+            delegate: delegateFixture({ delegateId: "dlg_old" }),
+          },
+        ]),
+      ),
+      "expected a parsed tree",
     );
-    expect(nextTree).toBeTruthy();
-    if (!nextTree) return;
 
     const result = reconcileActivityState(prevState, nextTree);
     // The selectedID (session:ref_child) is gone; the nearest surviving
@@ -1562,9 +1563,7 @@ describe("reconcileActivityState with previous tree", () => {
   });
 
   it("returns root as fallback when neither selectedID nor ancestors survive", () => {
-    const prevTree = parseActivityTree(treeFixture([]));
-    expect(prevTree).toBeTruthy();
-    if (!prevTree) return;
+    const prevTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const prevState: ActivityDisclosureState = {
       expandedIDs: [],
@@ -1573,9 +1572,7 @@ describe("reconcileActivityState with previous tree", () => {
       tree: prevTree,
     };
 
-    const nextTree = parseActivityTree(treeFixture([]));
-    expect(nextTree).toBeTruthy();
-    if (!nextTree) return;
+    const nextTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const result = reconcileActivityState(prevState, nextTree);
     expect(result.selectedID).toBe("session:ref_root");
@@ -1583,9 +1580,7 @@ describe("reconcileActivityState with previous tree", () => {
   });
 
   it("preserves selectedID when it survives in the next tree", () => {
-    const prevTree = parseActivityTree(treeFixture([]));
-    expect(prevTree).toBeTruthy();
-    if (!prevTree) return;
+    const prevTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const prevState: ActivityDisclosureState = {
       expandedIDs: ["session:ref_root"],
@@ -1594,9 +1589,7 @@ describe("reconcileActivityState with previous tree", () => {
       tree: prevTree,
     };
 
-    const nextTree = parseActivityTree(treeFixture([]));
-    expect(nextTree).toBeTruthy();
-    if (!nextTree) return;
+    const nextTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const result = reconcileActivityState(prevState, nextTree);
     expect(result.selectedID).toBe("session:ref_root");
@@ -1604,9 +1597,7 @@ describe("reconcileActivityState with previous tree", () => {
   });
 
   it("handles undefined selectedID", () => {
-    const prevTree = parseActivityTree(treeFixture([]));
-    expect(prevTree).toBeTruthy();
-    if (!prevTree) return;
+    const prevTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const prevState: ActivityDisclosureState = {
       expandedIDs: [],
@@ -1615,9 +1606,7 @@ describe("reconcileActivityState with previous tree", () => {
       tree: prevTree,
     };
 
-    const nextTree = parseActivityTree(treeFixture([]));
-    expect(nextTree).toBeTruthy();
-    if (!nextTree) return;
+    const nextTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const result = reconcileActivityState(prevState, nextTree);
     expect(result.selectedID).toBeUndefined();
@@ -1625,9 +1614,7 @@ describe("reconcileActivityState with previous tree", () => {
   });
 
   it("handles no previous tree", () => {
-    const nextTree = parseActivityTree(treeFixture([]));
-    expect(nextTree).toBeTruthy();
-    if (!nextTree) return;
+    const nextTree = assertDefined(parseActivityTree(treeFixture([])), "expected a parsed tree");
 
     const prevState: ActivityDisclosureState = {
       expandedIDs: [],

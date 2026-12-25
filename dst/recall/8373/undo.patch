@@ -1,0 +1,27 @@
+diff --git a/appwire-client/typescript/transcriptCachePlanners.ts b/appwire-client/typescript/transcriptCachePlanners.ts
+index 30563e5429..f84cb0b7cf 100644
+--- a/appwire-client/typescript/transcriptCachePlanners.ts
++++ b/appwire-client/typescript/transcriptCachePlanners.ts
+@@ -152,7 +152,6 @@ function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: Transcri
+   }
+   if (row.version !== existing.version || row.transcriptKey !== existing.transcriptKey) return;
+   if (
+-    (existing.identityOnly === true && row.identityOnly !== true) ||
+     (isCompleteChat(row) && !isCompleteChat(existing))
+   ) {
+     rows.set(key, row);
+diff --git a/appwire-client/typescript/transcriptHistory.ts b/appwire-client/typescript/transcriptHistory.ts
+index d3a42a0cdd..4cea6fd744 100644
+--- a/appwire-client/typescript/transcriptHistory.ts
++++ b/appwire-client/typescript/transcriptHistory.ts
+@@ -207,7 +207,9 @@ export function mergeTranscriptItemVersioned(
+     held !== undefined &&
+     heldVersion === incomingVersion &&
+     !itemIsIdentityOnly(incoming) &&
+-    (itemIsIdentityOnly(held) || (fullBodyView && incoming.bodyOmitted !== true && held.bodyOmitted === true));
++    fullBodyView &&
++    incoming.bodyOmitted !== true &&
++    (itemIsIdentityOnly(held) || held.bodyOmitted === true);
+   if (held !== undefined && !supersedes(heldVersion, incomingVersion) && !incomingFillsHeld) {
+     return heldVersion === incomingVersion ? withAskEvidence(held, incoming) : held;
+   }

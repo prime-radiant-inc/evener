@@ -14,9 +14,9 @@ func testPendingQuestion() *appwire.PendingQuestion {
 	return &appwire.PendingQuestion{Question: "Keep or drop the implied options?", Options: []string{"Drop them", "Keep them"}, Count: 2}
 }
 
-// fuzzScenarioStatusProber_KeepsThePendingQuestion: the probe keeps the listed
+// TestStatusProber_KeepsThePendingQuestion: the probe keeps the listed
 // root's first pending question beside its ask flag (S1b).
-func fuzzScenarioStatusProber_KeepsThePendingQuestion(t *testing.T) {
+func TestStatusProber_KeepsThePendingQuestion(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "th_question",
 		state:     appwire.ThreadStatusAwaiting,
@@ -28,10 +28,10 @@ func fuzzScenarioStatusProber_KeepsThePendingQuestion(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_FingerprintMovesWhenOnlyTheQuestionMoves: a question
+// TestRoster_FingerprintMovesWhenOnlyTheQuestionMoves: a question
 // answered and another asked between two probes leaves Status awaiting and
 // PendingAsk set on both, and moves only the question the row names (S1b).
-func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheQuestionMoves(t *testing.T) {
+func TestRoster_FingerprintMovesWhenOnlyTheQuestionMoves(t *testing.T) {
 	entry := func(question *appwire.PendingQuestion) map[string]LiveEntry {
 		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true, PendingQuestion: question}}
 	}
@@ -47,9 +47,9 @@ func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheQuestionMoves(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_EntriesOwnTheirPendingQuestion: an entry never aliases the
+// TestRoster_EntriesOwnTheirPendingQuestion: an entry never aliases the
 // probe's question, and a clone never aliases the entry's.
-func fuzzScenarioRoster_EntriesOwnTheirPendingQuestion(t *testing.T) {
+func TestRoster_EntriesOwnTheirPendingQuestion(t *testing.T) {
 	question := testPendingQuestion()
 	fromProbe := liveEntryFromProbe(rendezvous.Entry{PID: 1, SessionID: "01A"}, ProbeResult{SessionID: "01A", OK: true, PendingAsk: true, PendingQuestion: question})
 	question.Options[0] = "changed by the probe"
@@ -63,12 +63,12 @@ func fuzzScenarioRoster_EntriesOwnTheirPendingQuestion(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_EveryRowNamesThePendingQuestion: an asking session's
+// TestBuildTree_EveryRowNamesThePendingQuestion: an asking session's
 // NeedsYou, Live and project rows and a meta-less live leaf name its first
 // pending question from one closure, each row with its own copy; an entry that
 // carries a question while its ask flag is clear names none on any row, as the
 // approval detail does (S1b).
-func fuzzScenarioBuildTree_EveryRowNamesThePendingQuestion(t *testing.T) {
+func TestBuildTree_EveryRowNamesThePendingQuestion(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01ASKING", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},

@@ -571,8 +571,8 @@ func wppOutline(t *testing.T, token string) {
 	if got := turnPlainText(schema.Turn{Message: llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "a"}, {Kind: llm.ContentText}, {Kind: llm.ContentThinking}, {Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "b"}}}}}); got != "a b" {
 		t.Fatalf("turn plain text = %q", got)
 	}
-	if got := strings.Join(joinNonEmpty([]string{"", "a", "", "b"}), ","); got != "a,b" {
-		t.Fatalf("join nonempty = %q", got)
+	if got := strings.Join(lineSegments([]string{"", "a", "", "b\nc"}), ","); got != "a,b c" {
+		t.Fatalf("line segments = %q", got)
 	}
 	for kind, want := range map[schema.TurnKind]string{
 		schema.TurnUserInput: "User", schema.TurnAssistant: "Assistant", schema.TurnSteering: "Steering",
