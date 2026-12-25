@@ -33,7 +33,7 @@ function alerts(tree: ReactTestRenderer): string[] {
 		.filter((text) => text !== "");
 }
 
-it("says a Stop was not kept until the outbox opens, and no longer", async () => {
+it("says a Stop was not kept until the outbox opens, then takes the next press", async () => {
 	const { tree, hub } = await mount(thread("ref-outbox-unopened", "active"));
 	await press(tree, "Stop");
 	await advanceFakeTimers(100_000);
@@ -43,5 +43,10 @@ it("says a Stop was not kept until the outbox opens, and no longer", async () =>
 
 	nativePlatform.sqlitePorts.delete(OUTBOX);
 	await advanceFakeTimers(LONGEST_PAUSE);
+	expect(alerts(tree)).toEqual([]);
+
+	await press(tree, "Stop");
+	await advanceFakeTimers(0);
+	expect(hub.mutations()).toEqual(["turn/interrupt"]);
 	expect(alerts(tree)).toEqual([]);
 });

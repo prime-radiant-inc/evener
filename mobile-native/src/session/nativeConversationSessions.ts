@@ -159,7 +159,7 @@ class SessionEntry implements NativeConversationSession {
 		this.#levels = options.levels;
 		this.#hubConfig = options.hubDisplayConfig;
 		this.#displayConfig = displayForLevel(this.#levels.get(this.ref), this.#hubConfig).config;
-		this.mutationSubmitter = createDurableSubmitter(() => this.#liveHost);
+		this.mutationSubmitter = createDurableSubmitter(() => this.#liveHost ?? this.#hostForRequest());
 		this.store = createConversationStore({
 			mutationHubId: this.hubId,
 			mutationSubmitter: this.mutationSubmitter,
@@ -383,7 +383,8 @@ class SessionEntry implements NativeConversationSession {
 			this.#pendingPort = createConversationMutationPendingPort(runtime, this.key);
 		} catch {
 			// History is independent of local durable storage. Leave pending rows
-			// unverified and retry only on a later authoritative-read demand.
+			// unverified and retry only on a later authoritative-read demand or a
+			// request to send.
 			// A disconnected healthy seam normally survives for offline sends;
 			// it cannot certify readiness for this failed runtime acquisition.
 			this.#unbindPending?.();
@@ -393,6 +394,16 @@ class SessionEntry implements NativeConversationSession {
 		this.#liveHost = host;
 		void host.start().catch(() => undefined);
 		this.#bindPending();
+		return host;
+	}
+
+	/** The outbox could not be opened when the session was read, so a request
+	 * tries it again. A host sends only after a read made with it, which this
+	 * asks for. */
+	#hostForRequest(): NativeMutationHost | null {
+		if (this.#bindingClient === null) return null;
+		const host = this.#acquireHost(this.#bindingClient, this.#bindingGeneration);
+		if (host !== null) void this.store.getState().ensureLatest();
 		return host;
 	}
 
