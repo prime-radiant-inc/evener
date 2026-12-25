@@ -10,7 +10,8 @@
 //
 //   1. restartRequired                        -> none("restart-required")
 //   2. recovery blocked                       -> none("recovery-fenced")
-//   3. recovery send-resumes                  -> send("recovery-send")
+//   3. recovery send-resumes                  -> message waiting and the table can queue
+//                                                ? queue("queue") : send("recovery-send")
 //   4. recovery folded-resume                 -> send in flight ? none("pending-send-in-flight")
 //                                                : send("resume-folded")
 //   5. recovery explicit-resume               -> send in flight ? table(hasPendingSend: true),
@@ -152,8 +153,13 @@ export function sendQueueGate(input: SendQueueGateInput): SendQueueDecision {
   // 2. A fenced client has already refused both actions.
   if (recovery.kind === "blocked") return { action: "none", reason: "recovery-fenced" };
 
-  // 3. Send drives this client's own resume, even with a send already parked.
-  if (recovery.kind === "send-resumes") return { action: "send", reason: "recovery-send" };
+  // 3. Send drives this client's own resume. A message behind a waiting one
+  // queues and drives it as well; where the harness has no queue it stays a Send.
+  if (recovery.kind === "send-resumes") {
+    return pendingSend === "sending" && tableAvailability(statusType, capabilities, true).canQueue
+      ? { action: "queue", reason: "queue" }
+      : { action: "send", reason: "recovery-send" };
+  }
 
   // 4. A hub-admitted folded resume offers Send only with no pending send.
   if (recovery.kind === "folded-resume") {

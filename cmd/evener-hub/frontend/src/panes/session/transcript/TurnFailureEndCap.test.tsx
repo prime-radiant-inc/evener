@@ -285,6 +285,18 @@ test("activation rechecks the outbox owner and a pending row submits nothing", a
   expect((await storage.listOutbox("ref_a")).map((record) => record.clientMutationId)).toEqual([row.clientMutationId]);
 });
 
+test("a Retry pressed while the hub is away is refused and stores nothing", async () => {
+  const { fake, storage } = await connectedThread();
+  act(() => seedModel([failedTurn()]));
+  render(<TurnFailureEndCap error={{ message: "boom" }} turnId="turn_1" sessionRef="ref_a" />);
+  await flushPendingTurnsProjectionForTests();
+  act(() => fake.emitStateChange("reconnecting"));
+  await flushPendingTurnsProjectionForTests();
+  expect(retryButton()?.disabled).toBe(false);
+  await expect(threadsStore.getState().continueTurn("ref_a", "turn_1")).rejects.toBeInstanceOf(Error);
+  expect(await storage.listOutbox("ref_a")).toHaveLength(0);
+});
+
 // Holds the next durable pending read so a test can observe the window the
 // spec calls unknown: the projection exists, but this ref's read has not
 // answered.
