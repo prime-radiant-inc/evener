@@ -1492,7 +1492,7 @@ func removeQueuedMutationSource(snapshot *clientMutationSnapshot, entry clientMu
 
 func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID string) bool {
 	for _, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight {
+		if record.OperationState != clientMutationOperationInFlight || record.reservationReleased {
 			continue
 		}
 		if slices.Contains(record.StableQueueEntryIDs, entryID) {
@@ -1500,6 +1500,51 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 		}
 	}
 	return false
+}
+
+// settleDeadQueueReservations decides the queue entries that in-flight records
+// hold in a snapshot just loaded: the process that reserved them is gone, and no
+// retry has to come. A cancel is carried out, because the person removed its
+// message; a retry that does come is a replay. Every other record lets go of its
+// entries but keeps their ids, so a retry acts on the same messages or is
+// refused. An in-flight turn/queue names only the entry it has yet to add, so it
+// holds none.
+func settleDeadQueueReservations(snapshot *clientMutationSnapshot, sessionID string) error {
+	for id, record := range snapshot.Journal {
+		if record.OperationState != clientMutationOperationInFlight ||
+			record.Method == clientMutationMethodQueue ||
+			len(record.StableQueueEntryIDs) == 0 {
+			continue
+		}
+		if record.Method == clientMutationMethodCancel {
+			var response appwire.TurnCancelQueuedResponse
+			if err := applyCancelQueuedInput(sessionID, snapshot, &record, &response, nil); err != nil {
+				return fmt.Errorf("carry out queue cancellation %q: %w", id, err)
+			}
+		} else {
+			record.reservationReleased = true
+		}
+		snapshot.Journal[id] = record
+	}
+	return nil
+}
+
+// retakeQueueReservation gives a retried record its queue entries back. A drain
+// goes on without the ones another mutation reserved in the meantime; a record
+// left with none is rejected. Entries that already left the queue are the
+// effect's to settle.
+func retakeQueueReservation(snapshot *clientMutationSnapshot, record *clientMutationRecord) {
+	record.reservationReleased = false
+	free := slices.DeleteFunc(slices.Clone(record.StableQueueEntryIDs), func(entryID string) bool {
+		return clientMutationQueueEntryReserved(snapshot, entryID)
+	})
+	switch {
+	case len(free) == len(record.StableQueueEntryIDs):
+	case len(free) > 0 && record.Method == clientMutationMethodDrain:
+		record.StableQueueEntryIDs = free
+	default:
+		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
+	}
 }
 
 func clientMutationQueueEntryIndex(entries []clientMutationQueueEntry, id string) int {
