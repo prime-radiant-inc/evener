@@ -153,7 +153,7 @@ func TestHubRPCAgentsDocSetReplacesThePreviousContent(t *testing.T) {
 // it. Every subscriber sees one notification, and no second one trails it.
 func TestHubRPCAgentsDocSetBroadcastsExactlyOnce(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener")
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	clientA := dialHubRPC(t, hub)
 	defer clientA.Close()
@@ -173,17 +173,8 @@ func TestHubRPCAgentsDocSetBroadcastsExactlyOnce(t *testing.T) {
 		if got := receiveAgentsDocChanged(t, client); got != want {
 			t.Fatalf("notification = %+v, want %+v", got, want)
 		}
-		assertNoAgentsDocNotification(t, client)
 	}
-}
-
-func assertNoAgentsDocNotification(t *testing.T, client *appwire.Client) {
-	t.Helper()
-	select {
-	case notification := <-client.Notifications():
-		t.Fatalf("unexpected second notification %q", notification.Method)
-	default:
-	}
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
 // TestAgentsDocStoreSerializesSaveThroughItsCommit pins the lock boundary that
@@ -225,10 +216,11 @@ func TestAgentsDocStoreSerializesSaveThroughItsCommit(t *testing.T) {
 		resp, err := store.Set("second")
 		secondDone <- saveResult{resp: resp, err: err}
 	}()
-	select {
-	case second := <-secondDone:
-		t.Fatalf("second save completed while the first commit was still running: %+v", second)
-	case <-time.After(100 * time.Millisecond):
+	// The first commit callback is still running, so the lock every save takes
+	// must still be held.
+	if store.mu.TryLock() {
+		store.mu.Unlock()
+		t.Fatal("the store released its lock while the first commit was still running")
 	}
 	release()
 	first := <-firstDone
@@ -254,7 +246,7 @@ func TestAgentsDocStoreSerializesSaveThroughItsCommit(t *testing.T) {
 // content the file holds.
 func TestHubRPCAgentsDocConcurrentSavesLeaveTheFinalNotificationMatchingTheFile(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener")
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	observer := dialHubRPC(t, hub)
 	defer observer.Close()
@@ -300,7 +292,7 @@ func TestHubRPCAgentsDocConcurrentSavesLeaveTheFinalNotificationMatchingTheFile(
 	for range saves {
 		last = receiveAgentsDocChanged(t, observer)
 	}
-	assertNoAgentsDocNotification(t, observer)
+	requireNothingDelivered(t, web.appRPC, observer)
 	if last.Content != string(onDisk) {
 		t.Fatalf("final notification = %q, file = %q, want the last notification to name the file's content", last.Content, onDisk)
 	}
