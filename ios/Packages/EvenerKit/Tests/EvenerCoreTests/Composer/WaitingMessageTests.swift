@@ -128,20 +128,19 @@ struct WaitingMessageTests {
         #expect(composer.actions(for: row).isEmpty)
     }
 
-    @Test func thisPhonesOwnMessageOffersOnlyRemovalAndOnlyWhenItsDeliveryIsUnknown() throws {
-        let (composer, _) = try makeComposer()
-        let sending = PendingRows(
-            queue: nil, statusType: "", pending: [PendingInput(id: "m1", text: "x", attachmentCount: 0, delivery: .sending)]
-        ).shown[0]
-        let uncertain = PendingRows(
-            queue: nil, statusType: "",
-            pending: [PendingInput(id: "m2", text: "x", attachmentCount: 0, delivery: .uncertain)]
-        ).shown[0]
-        #expect(composer.actions(for: sending).isEmpty)
-        #expect(composer.actions(for: uncertain) == [.remove])
+    /// The row is drawn once, and the store decides what it still offers.
+    @Test func thisPhonesOwnMessageOffersOnlyRemovalAndNotWhileItIsOut() throws {
+        let (composer, runtime) = try makeComposer()
         // Dropping it is this phone's own business, so it needs no hub.
         connection.isConnected = false
-        #expect(composer.actions(for: uncertain) == [.remove])
+        let record = try runtime.submit(
+            .send, to: testTarget, input: ComposerInput.build(text: "hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        let row = try #require(PendingRows(queue: nil, statusType: "", pending: composer.pendingInputs).shown.first)
+        #expect(composer.actions(for: row) == [.remove])
+        try runtime.store.markAttempted(record.clientMutationId)
+        #expect(composer.actions(for: row).isEmpty)
+        try runtime.store.markUnknown(record.clientMutationId)
+        #expect(composer.actions(for: row) == [.remove])
     }
 
     // MARK: Steer now
@@ -290,6 +289,25 @@ struct WaitingMessageTests {
         let row = try #require(
             PendingRows(queue: nil, statusType: "", pending: composer.pendingInputs).shown.first)
         #expect(row.state == .uncertain)
+        try await composer.remove(row)
+        #expect(composer.pendingInputs.isEmpty)
+        #expect(runtime.store.outbox(record.clientMutationId) == nil)
+    }
+
+    /// A session that cannot start has the hub refuse its message again and
+    /// again, so the person must be able to take the message back.
+    @Test func removingAMessageTheHubKeepsRefusingDropsItBetweenAttempts() async throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle)
+        let (composer, runtime) = try makeComposer()
+        try composer.setText("the folder is gone")
+        let record = try composer.send()
+        let row = try #require(
+            PendingRows(queue: nil, statusType: "", pending: composer.pendingInputs).shown.first)
+        #expect(try runtime.store.markAttempted(record.clientMutationId))
+        #expect(composer.actions(for: row).isEmpty)
+
+        #expect(try runtime.store.unmarkAttempted(record.clientMutationId))
+        #expect(composer.actions(for: row) == [.remove])
         try await composer.remove(row)
         #expect(composer.pendingInputs.isEmpty)
         #expect(runtime.store.outbox(record.clientMutationId) == nil)

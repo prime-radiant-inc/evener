@@ -946,6 +946,13 @@ func hubThreadAutoResumeWithModel(ctx context.Context, cfg hubcore.WebConfig, so
 
 func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, reason resumeReason, modelOverride string) (response appwire.ThreadResumeResponse, resumeErr error) {
 	automatic := reason == automaticResume
+	defer func() {
+		if resumeErr == nil {
+			if reason == explicitResume {
+				cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
+			}
+		}
+	}()
 	callerCtx := ctx
 	var cleanupErr error
 	var activeResume *hubcore.ActiveResume
@@ -985,7 +992,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 		}
 		target, aliases, err := resumeOwnership(cfg, requestedID, requestedRefID)
 		if err != nil {
-			return appwire.ThreadResumeResponse{}, appwire.Unavailable(err.Error())
+			return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, err)
 		}
 		ownershipAliases = aliases
 		if err := cfg.ResumeLocks.ResumeCleanupError(aliases); err != nil {
@@ -1040,7 +1047,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 		}
 		currentTarget, currentAliases, err := resumeOwnership(cfg, requestedID, requestedRefID)
 		if err != nil {
-			return appwire.ThreadResumeResponse{}, appwire.Unavailable(err.Error())
+			return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, err)
 		}
 		if currentTarget != target || !slices.Equal(currentAliases, aliases) {
 			return appwire.ThreadResumeResponse{}, appwire.Unavailable("session ownership changed; refresh before resuming")
@@ -1142,7 +1149,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			return appwire.ThreadResumeResponse{}, archiveResumeRefusal(archiveErr, appwire.Unavailable)
 		}
 		if resumeReq.ACPHarness != "" {
-			return appwire.ThreadResumeResponse{}, appwire.Unavailable("ACP owner disconnected; resume the thread explicitly")
+			return appwire.ThreadResumeResponse{}, sessionRecoveryAdmissionError{appwire.Unavailable("ACP owner disconnected; resume the thread explicitly")}
 		}
 	}
 	// Join a launch already restoring this session before discovery or any
@@ -1530,7 +1537,7 @@ func resumeOwnership(cfg hubcore.WebConfig, requestedID, requestedRefID string) 
 	current := requestedID
 	for {
 		if cfg.ResumeLocks.HasSeparatePendingRecovery(requestedID, current) {
-			return "", nil, errors.New("resume target has a newer pending recovery; resume the current owning session")
+			return "", nil, sessionRecoveryAdmissionError{appwire.Unavailable("resume target has a newer pending recovery; resume the current owning session")}
 		}
 		if visited[current] {
 			return "", nil, errors.New("completed session aliases contain a cycle; refresh session ownership before resuming")
@@ -1615,7 +1622,7 @@ func resumeOwnershipStep(cfg hubcore.WebConfig, requestedID string) (string, []s
 	// An older partially overlapping group cannot revive a transcript redirected
 	// by a newer stop. Its obligation remains until its own recovery is resolved.
 	if state := cfg.ResumeLocks.RecoveryState(target); state.ResumeRequired && state.ResumeSessionID != "" && state.ResumeSessionID != target {
-		return "", nil, errors.New("resume target belongs to a newer recovery; resume the current owning session")
+		return "", nil, sessionRecoveryAdmissionError{appwire.Unavailable("resume target belongs to a newer recovery; resume the current owning session")}
 	}
 	aliases = append(aliases, requestedID, target)
 	return target, aliases, nil
