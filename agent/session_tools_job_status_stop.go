@@ -479,8 +479,7 @@ func formatJobStop(out jobStopResult) string {
 		fmt.Fprintf(&b, "\nscratch: %s", out.ScratchPath)
 	}
 	if out.Worktree != nil {
-		fmt.Fprintf(&b, "\nworktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t, unchanged=%t",
-			out.Worktree.Path, out.Worktree.Branch, out.Worktree.HeadSHA, out.Worktree.Ahead, out.Worktree.Dirty, out.Worktree.Unchanged)
+		b.WriteString("\n" + out.Worktree.line())
 	}
 	if n := len(out.LiveWatches); n > 0 {
 		fmt.Fprintf(&b, "\nlive watches: %d still armed and delivering to this delegate", n)

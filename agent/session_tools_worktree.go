@@ -285,7 +285,7 @@ type worktreeGuard struct {
 	// isolation worktree lane by id. force overrides an unmerged-commits refusal;
 	// forceDirty separately overrides an uncommitted-changes refusal (orthogonal,
 	// like remove).
-	disposeOp func(ctx context.Context, id string, force, forceDirty, keepBranch bool) (WorktreeDisposeResult, error)
+	disposeOp func(ctx context.Context, id string, opts disposeOptions) (WorktreeDisposeResult, error)
 	// unlockOp runs the unlock operation (issue #481): release a direct
 	// worktree-isolated delegate's evener:dlg: lane lock without retiring the
 	// delegate or touching its resumability, worktree, branch or work.
@@ -639,7 +639,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				force, _ := args["force"].(bool)
 				forceDirty, _ := args["force_dirty"].(bool)
 				keepBranch, _ := args["keep_branch"].(bool)
-				res, err := deps.worktreeGuard.disposeOp(ctx, id, force, forceDirty, keepBranch)
+				res, err := deps.worktreeGuard.disposeOp(ctx, id, disposeOptions{force: force, forceDirty: forceDirty, keepBranch: keepBranch})
 				if err != nil {
 					return nil, err
 				}

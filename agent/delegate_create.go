@@ -257,7 +257,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		if artifactsCleanupWarning != "" {
 			result.Warnings = append(result.Warnings, artifactsCleanupWarning)
 		}
-		result.Worktree = s.startedDelegateWorktreeReport(started.descriptor)
+		result.Worktree = s.descriptorWorktreeReport(started.descriptor, true)
 		// Advertise the artifacts directory only when it still exists: a failure
 		// path that disposed the child removed it, and the result must not name a
 		// path that is gone. A retained candidate keeps its directory and so keeps

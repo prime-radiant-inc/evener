@@ -174,9 +174,7 @@ func formatDelegateSend(out delegateSendResult) string {
 	b.WriteString(strings.Join(foot, " · "))
 	b.WriteString("]")
 	if out.Worktree != nil {
-		fmt.Fprintf(&b, "\nworktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t, unchanged=%t",
-			out.Worktree.Path, out.Worktree.Branch, out.Worktree.HeadSHA,
-			out.Worktree.Ahead, out.Worktree.Dirty, out.Worktree.Unchanged)
+		b.WriteString("\n" + out.Worktree.line())
 	}
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(&b, "\nwarning: %s", warning)

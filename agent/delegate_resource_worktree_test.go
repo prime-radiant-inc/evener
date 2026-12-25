@@ -78,7 +78,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	r.s.jobManager.watches[key] = cfg
 	r.s.jobManager.mu.Unlock()
 
-	_, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	_, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err == nil {
 		t.Fatal("expected dispose to be refused while a receiver-routed watch targets the delegate, got success")
 	}
@@ -96,7 +96,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	r.s.jobManager.mu.Lock()
 	delete(r.s.jobManager.watches, key)
 	r.s.jobManager.mu.Unlock()
-	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
 		t.Fatalf("dispose after clearing the watch = %v, want success", err)
 	}
 }
@@ -109,7 +109,7 @@ func TestDelegateWorktree_ExplicitDisposalPreservesDirtyAndD0Checks(t *testing.T
 			t.Fatal(err)
 		}
 
-		if _, err := r.s.worktreeDispose(context.Background(), id, false, false, false); err == nil {
+		if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err == nil {
 			t.Fatal("dirty stable disposal succeeded, want dirty refusal")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, true)
@@ -132,7 +132,7 @@ func TestDelegateWorktree_ExplicitDisposalPreservesDirtyAndD0Checks(t *testing.T
 		commitStableLaneChange(t, lanePath)
 
 		tipBefore := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
-		if _, err := r.s.worktreeDispose(context.Background(), id, false, false, false); err == nil {
+		if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err == nil {
 			t.Fatal("unmerged stable disposal succeeded, want D0 refusal")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, true)
@@ -154,7 +154,7 @@ func TestDelegateWorktree_ForcePreservesLockProvenanceAndEvidence(t *testing.T) 
 		wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
 		wtGit(t, r.mainRoot, "worktree", "lock", "--reason", "foreign-owner", lanePath)
 
-		if _, err := r.s.worktreeDispose(context.Background(), id, true, true, false); err == nil {
+		if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{force: true, forceDirty: true}); err == nil {
 			t.Fatal("forced foreign-lock disposal succeeded, want provenance refusal")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, true)
@@ -177,7 +177,7 @@ func TestDelegateWorktree_ForcePreservesLockProvenanceAndEvidence(t *testing.T) 
 		id, lanePath, _ := r.seedStableIsolationLane(t)
 		commitStableLaneChange(t, lanePath)
 
-		result, err := r.s.worktreeDispose(context.Background(), id, true, false, false)
+		result, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{force: true})
 		if err != nil {
 			t.Fatalf("forced stable disposal: %v", err)
 		}
@@ -207,7 +207,7 @@ func TestDelegateWorktree_ResumabilityClosureFsyncPrecedesDestruction(t *testing
 		}
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
 		t.Fatalf("stable disposal: %v", err)
 	}
 	if !closureVisible {
@@ -226,7 +226,7 @@ func TestDelegateWorktree_ClosureAppendFailureDestroysNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, false); !errors.Is(err, delegatestore.ErrStoreClosed) {
+	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); !errors.Is(err, delegatestore.ErrStoreClosed) {
 		t.Fatalf("closure append failure = %v, want durable-store error", err)
 	}
 	if after := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"); after != before {
@@ -274,7 +274,7 @@ func TestDelegateWorktree_DisposeAlreadyClosedLanePreservesReason(t *testing.T) 
 	const originalReason = "turn_budget_exhausted"
 	closeStableWorktreeForTest(t, r.s, id, originalReason)
 
-	result, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	result, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose already-closed stable lane: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestDelegateWorktree_AlreadyClosedHalfRemovedCleanupRejectsDurableRunningDe
 	delete(r.s.delegateController.live, childID)
 	r.s.delegateController.mu.Unlock()
 
-	result, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false)
+	result, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{})
 	if err == nil {
 		t.Errorf("already-closed half-removed cleanup with durable running descendant = %#v, want refusal", result)
 	}
@@ -350,7 +350,7 @@ func TestDelegateWorktree_AlreadyClosedLaneRevalidatesLateDurableRunningDescenda
 		return "", nil, false
 	})
 
-	result, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false)
+	result, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{})
 	if !injected {
 		t.Fatal("late descendant fixture did not reach the post-snapshot validation boundary")
 	}
@@ -374,7 +374,7 @@ func TestDelegateWorktree_CleanupFailureReportsRetainedResidueWithoutReopen(t *t
 		}
 	}
 
-	result, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	result, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("late cleanup failure: %v", err)
 	}
@@ -391,7 +391,7 @@ func TestDelegateWorktree_CleanupFailureReportsRetainedResidueWithoutReopen(t *t
 	if err := worktree.DeleteSidecar(metaDirForLane(lanePath), id); err != nil {
 		t.Fatalf("remove retained sidecar: %v", err)
 	}
-	retry, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	retry, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("retry after sidecar loss: %v", err)
 	}
@@ -407,10 +407,10 @@ func TestDelegateWorktree_DisposalAndRestartAreIdempotent(t *testing.T) {
 	r := newWorktreeRepo(t)
 	id, _, _ := r.seedStableIsolationLane(t)
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
 		t.Fatalf("first disposal: %v", err)
 	}
-	second, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	second, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil || !second.AlreadyDisposed {
 		t.Fatalf("same-process repeat = (%#v, %v), want already disposed", second, err)
 	}
@@ -421,7 +421,7 @@ func TestDelegateWorktree_DisposalAndRestartAreIdempotent(t *testing.T) {
 	}
 	restarted := reopenStableWorktreeController(t, r.s, events)
 	r.s.delegateController = restarted
-	third, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	third, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil || !third.AlreadyDisposed {
 		t.Fatalf("restart repeat = (%#v, %v), want already disposed", third, err)
 	}

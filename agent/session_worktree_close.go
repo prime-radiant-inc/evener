@@ -171,7 +171,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 			dirty = fmt.Sprintf("dirty=%t", !clean)
 		}
 		ahead := "ahead unknown"
-		if count, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
+		if count, _, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
 			ahead = fmt.Sprintf("%d ahead", count)
 		}
 		return fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.delegateID, lanePath, lane.branch, ahead, dirty), true

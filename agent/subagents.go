@@ -3423,7 +3423,7 @@ func (a *subagent) delegateTerminalRunInputs(result string, runErr error) delega
 		}
 		controller.mu.Unlock()
 	}
-	inputs.worktree = reporter.descriptorWorktreeReport(descriptor)
+	inputs.worktree = reporter.descriptorWorktreeReport(descriptor, false)
 	// SessionScratchDir is a reporting-only accessor (never provisions), so this
 	// is safe to read even on an externally cancelled run — it costs nothing and
 	// carries no side effect, matching the worktree report above.

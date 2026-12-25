@@ -82,7 +82,7 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 
 	disposeDone := make(chan error, 1)
 	go func() {
-		_, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false)
+		_, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{})
 		disposeDone <- err
 	}()
 	waitForTestSignal(t, seamArrived, "the dispose lane-evaluation seam")
@@ -135,7 +135,7 @@ func TestDelegateLaneHandoffReleasedAfterAbortedHandoff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(lanePath, "uncommitted"), []byte("keep me"), 0o600); err != nil {
 		t.Fatalf("make lane dirty: %v", err)
 	}
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false); err == nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err == nil {
 		t.Fatal("dirty lane dispose succeeded, want the refusal that aborts the handoff")
 	}
 	if !laneWorktreePresent(lanePath) {
@@ -330,7 +330,7 @@ func TestDelegateLaneHandoffRefusesWhileColdRestoreInFlight(t *testing.T) {
 	}()
 	waitForTestSignal(t, afterCommit, "the cold restore commit seam")
 
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false); err == nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err == nil {
 		release()
 		t.Fatal("dispose ran while a descendant cold restore was in flight")
 	}
@@ -341,7 +341,7 @@ func TestDelegateLaneHandoffRefusesWhileColdRestoreInFlight(t *testing.T) {
 
 	release()
 	waitForTestSignal(t, restoreDone, "the cold restore after its window released")
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err != nil {
 		t.Fatalf("dispose retry after the restore window closed: %v", err)
 	}
 	if laneWorktreePresent(lanePath) {
@@ -612,7 +612,7 @@ func TestDelegateLaneHandoffDisposesNestedLaneUnderParentFence(t *testing.T) {
 		t.Fatal("nested lane fixture was not created")
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err != nil {
 		t.Fatalf("dispose parent with nested lane: %v", err)
 	}
 	if laneWorktreePresent(nestedPath) {

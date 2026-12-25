@@ -423,7 +423,7 @@ func TestDisposalHint_TerminalMetadataAndInlineResultPreserveHint(t *testing.T) 
 func TestDisposalHint_NonIsolatedDelegateHasNoReport(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	if report := s.descriptorWorktreeReport(delegatestore.Descriptor{OwnerSessionID: s.id}); report != nil {
+	if report := s.descriptorWorktreeReport(delegatestore.Descriptor{OwnerSessionID: s.id}, false); report != nil {
 		t.Fatalf("non-isolated delegate report = %+v", report)
 	}
 }

@@ -49,7 +49,7 @@ func TestDelegateLaneBranchCanary_DisposeFullLane(t *testing.T) {
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestDelegateLaneBranchCanary_LegacySidecarFallsBackToName(t *testing.T) {
 		t.Fatalf("strip the sidecar's branch: %v", err)
 	}
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose a legacy-branch-less lane: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestDelegateLaneBranchCanary_DisposeHalfRemovedLane(t *testing.T) {
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 	halfRemoveLane(t, r, lanePath)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("dispose half-removed lane: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestDelegateLaneBranchCanary_DisposeAlreadyDisposedRemnants(t *testing.T) {
 	closeStableWorktreeForTest(t, r.s, id, stableWorktreeDisposalReason)
 	halfRemoveLane(t, r, lanePath)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("re-dispose of an already-disposed half-removed lane: %v", err)
 	}
@@ -338,7 +338,7 @@ func TestDelegateLaneBranchCanary_HalfRemovedUnresolvedBranchRefuses(t *testing.
 
 	// lanePresent=false selects the half-removed arm; that arm never touches
 	// the worktree, so the lane's physical presence does not matter to it.
-	_, err := r.s.disposeStableExecute(context.Background(), run, delegateWorktreeSnapshot{delegateID: id}, lanePath, metaDir, "", nil, false, worktree.Unlocked, false, false, false)
+	_, err := r.s.disposeStableExecute(context.Background(), run, delegateWorktreeSnapshot{delegateID: id}, lanePath, metaDir, "", nil, false, worktree.Unlocked, disposeOptions{}, false)
 	if err == nil || !strings.Contains(err.Error(), "branch was never resolved") {
 		t.Fatalf("half-removed disposal with an unresolved branch: err = %v, want the unresolved-branch refusal", err)
 	}

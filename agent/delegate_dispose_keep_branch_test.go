@@ -26,7 +26,7 @@ func TestDisposeKeepBranch_UnmergedLaneKeepsItsCommits(t *testing.T) {
 	commitStableLaneChange(t, lanePath)
 	tip := laneTip(t, r, canaryLaneBranch)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, true)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true})
 	if err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestDisposeKeepBranch_UnmergedLaneKeepsItsCommits(t *testing.T) {
 
 	// Disposing again, after the branch has merged, leaves the kept branch alone.
 	wtGit(t, r.mainRoot, "merge", "--ff-only", canaryLaneBranch)
-	again, err := r.s.worktreeDispose(context.Background(), id, false, false, false)
+	again, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{})
 	if err != nil {
 		t.Fatalf("second dispose: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestDisposeKeepBranch_UncommittedChangesNeedForceDirty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, true, false, true); err == nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{force: true, keepBranch: true}); err == nil {
 		t.Fatal("dirty lane disposed without force_dirty")
 	}
 	if _, err := os.Stat(filepath.Join(lanePath, "dirty")); err != nil {
@@ -68,7 +68,7 @@ func TestDisposeKeepBranch_UncommittedChangesNeedForceDirty(t *testing.T) {
 	}
 	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, true, true)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{forceDirty: true, keepBranch: true})
 	if err != nil {
 		t.Fatalf("force_dirty: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestDisposeKeepBranch_RefusesCommitsTheBranchDoesNotHold(t *testing.T) {
 
 	// force_dirty discards uncommitted files, never commits.
 	for _, forceDirty := range []bool{false, true} {
-		if _, err := r.s.worktreeDispose(context.Background(), id, false, forceDirty, true); err == nil {
+		if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{forceDirty: forceDirty, keepBranch: true}); err == nil {
 			t.Fatalf("force_dirty=%t disposed a lane whose HEAD commits are not on its branch", forceDirty)
 		}
 	}
@@ -108,7 +108,7 @@ func TestDisposeKeepBranch_BranchCommitsWithHeadAtBase(t *testing.T) {
 	tip := laneTip(t, r, canaryLaneBranch)
 	wtGit(t, lanePath, "checkout", "--detach", baseSHA)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, true)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true})
 	if err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestDisposeKeepBranch_CommitsAnotherRefHolds(t *testing.T) {
 			commitStableLaneChange(t, lanePath)
 			wtGit(t, lanePath, ref, "holds-head")
 
-			if _, err := r.s.worktreeDispose(context.Background(), id, false, false, true); err != nil {
+			if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true}); err != nil {
 				t.Fatalf("dispose keep_branch: %v", err)
 			}
 			if laneWorktreePresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
@@ -181,12 +181,12 @@ func TestDisposeKeepBranch_DeletedFolderWithDetachedCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, true); err == nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true}); err == nil {
 		t.Fatal("disposed a lane whose record alone holds commits")
 	}
 	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, true, false, true)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{force: true, keepBranch: true})
 	if err != nil {
 		t.Fatalf("dispose force: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestDisposeKeepBranch_HalfRemovedUnmergedLane(t *testing.T) {
 	tip := laneTip(t, r, canaryLaneBranch)
 	halfRemoveLane(t, r, lanePath)
 
-	res, err := r.s.worktreeDispose(context.Background(), id, false, false, true)
+	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true})
 	if err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}

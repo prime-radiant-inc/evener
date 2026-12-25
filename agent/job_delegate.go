@@ -229,21 +229,18 @@ func sendMessageFailed(target string, err error) sendMessageResult {
 	}
 }
 
-// startedDelegateWorktreeReport describes the lane of a delegate that is just
-// starting. A fresh lane has no changes yet, which is no reason to dispose it,
-// so the report makes no unchanged claim.
-func (s *Session) startedDelegateWorktreeReport(desc delegatestore.Descriptor) *delegateWorktreeReport {
-	report := s.descriptorWorktreeReport(desc)
-	if report != nil {
-		report.Unchanged = false
-		report.DisposalHint = s.delegateDisposalHint(desc, filepath.Base(report.Path), report.Dirty, false)
-	}
-	return report
+// line is the report as a tool result prints it.
+func (r *delegateWorktreeReport) line() string {
+	return fmt.Sprintf("worktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t, unchanged=%t",
+		r.Path, r.Branch, r.HeadSHA, r.Ahead, r.Dirty, r.Unchanged)
 }
 
-func (s *Session) descriptorWorktreeReport(desc delegatestore.Descriptor) *delegateWorktreeReport {
+// descriptorWorktreeReport describes a delegate's lane. A running delegate can
+// still write to it, so only a finished run's lane is reported unchanged.
+func (s *Session) descriptorWorktreeReport(desc delegatestore.Descriptor, running bool) *delegateWorktreeReport {
 	report := s.delegateWorktreeReport(desc.Isolation, desc.WorkingDir)
 	if report != nil {
+		report.Unchanged = report.Unchanged && !running
 		report.DisposalHint = s.delegateDisposalHint(desc, filepath.Base(report.Path), report.Dirty, report.Unchanged)
 	}
 	return report
@@ -290,16 +287,12 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if err != nil {
 		return nil
 	}
-	ahead, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
+	ahead, branchCounted, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
 	if !ok {
 		return nil
 	}
-	// HEAD may sit at the base while the lane's branch holds commits, so both
-	// count.
-	pastBase, err := run("-C", lanePath, "rev-list", "--count", "HEAD", "refs/heads/"+sidecar.BranchOrName(), "^"+sidecar.BaseSHA)
-	unchanged := clean && err == nil && strings.TrimSpace(pastBase) == "0"
 	return &delegateWorktreeReport{
-		Path: lanePath, Branch: sidecar.Branch, HeadSHA: headSHA, Ahead: ahead, Dirty: !clean, Unchanged: unchanged,
+		Path: lanePath, Branch: sidecar.Branch, HeadSHA: headSHA, Ahead: ahead, Dirty: !clean, Unchanged: clean && branchCounted && ahead == 0,
 	}
 }
 
