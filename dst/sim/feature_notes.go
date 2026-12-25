@@ -145,8 +145,12 @@ func (r *Runner) checkNotes() {
 		}) {
 			continue
 		}
-		known := lastNote(r.notes[:i], func(n *note) bool { return n.chat == wrote.chat && n.client == wrote.client && n.kind == held })
-		if known < 0 || r.notes[known].text != wrote.text {
+		// The same words again need no saving, and a page learns them from a read as well.
+		said := func(is func(n *note) bool) bool {
+			known := lastNote(r.notes[:i], func(n *note) bool { return n.chat == wrote.chat && n.kind == held && is(n) })
+			return known >= 0 && r.notes[known].text == wrote.text
+		}
+		if !said(func(n *note) bool { return n.client == wrote.client }) && !said(func(*note) bool { return true }) {
 			r.W.fault("lost", fmt.Sprintf("%s never saved the note %q that was written in it for chat %d at %.3f s", wrote.client.ID, wrote.text, wrote.chat, wrote.at.Seconds()))
 		}
 	}
@@ -160,7 +164,9 @@ func (r *Runner) checkNotes() {
 		if wrote < 0 {
 			continue
 		}
-		had := slices.IndexFunc(mine[wrote:], func(n *note) bool { return n.kind == held && n.text == again.text })
+		had := slices.IndexFunc(mine[wrote:], func(n *note) bool {
+			return n.kind == held && n.text == again.text && r.savedBy(again.client.Profile, mine[wrote], n)
+		})
 		now := lastNote(mine, func(n *note) bool { return n.kind == held })
 		if had >= 0 && wrote+had < now && mine[now].text != again.text {
 			r.W.faultAt(again.at, "repeated", fmt.Sprintf("%s saved the note %q of chat %d again, which it had known to be saved since %.3f s, over %q",
@@ -176,4 +182,12 @@ func lastNote(notes []*note, is func(n *note) bool) int {
 		}
 	}
 	return -1
+}
+
+// savedBy reports whether a client with that storage saved what was written
+// before the note was held: somebody else may have written the same words.
+func (r *Runner) savedBy(profile string, wrote, had *note) bool {
+	return slices.ContainsFunc(r.notes, func(n *note) bool {
+		return n.kind == sent && n.chat == wrote.chat && n.text == wrote.text && n.client.Profile == profile && n.at >= wrote.at && n.at <= had.at
+	})
 }

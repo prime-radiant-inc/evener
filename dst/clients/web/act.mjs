@@ -250,6 +250,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
     const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
   }
+  if (card() === null) return refused("the new-session form went away");
   if (images.length > 0) {
     const input = doc.querySelector("[data-pane-scaffold=spawn] input[type=file]");
     if (input === null) return refused("no attachment control");
