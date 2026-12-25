@@ -120,6 +120,7 @@ func readyFar(r *Runner) {
 	if w := r.W; !w.stopped() && !r.versions.farOlder() && !w.Run(time.Minute, w.Far.attached) {
 		w.fault("unreachable", "the hub did not attach to the other machine within a minute of its start")
 	}
+	r.W.Run(time.Duration(4*r.Plan.Slow)*time.Millisecond, func() bool { return false }) // until the clients have heard of it too
 	watchLink(r)
 }
 
