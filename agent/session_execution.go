@@ -450,9 +450,20 @@ type lastExecution struct {
 	// whether a notice or a client's steer stands before any of these, and steered
 	// whether the first such entry is a steer.
 	begun, woken, steered bool
+	// round is its last one.
+	round *recordedRound
+	// reruns is how many times in a row it ran again without finishing a round of
+	// calls.
+	reruns int
 	// steers are the clients' steers it holds, by mutation ID.
 	steers []string
 }
+
+// maxWakeTurnReruns is how many times in a row a turn of notices alone runs again
+// without getting on. It runs ahead of every accepted message, so one that ends its
+// daemon each time would keep them waiting for ever. A turn with a client's steer
+// has the hub's bound, as a message has.
+const maxWakeTurnReruns = 3
 
 func (l *lastExecution) note(turn schema.Turn) {
 	if turn.Format == 0 || turn.OriginalOrdinal != nil {
@@ -464,13 +475,19 @@ func (l *lastExecution) note(turn schema.Turn) {
 	if l.id == "" || turn.TurnID != l.id {
 		return
 	}
+	l.round = l.round.with(turn, turn.Timestamp)
 	switch turn.Kind {
 	case schema.TurnCompletion:
 		l.open = false
 	case schema.TurnReopen:
 		l.open = true
+		l.reruns++
 	case schema.TurnUserInput, schema.TurnAssistant:
 		l.begun = true
+	case schema.TurnToolResults:
+		if l.round != nil && !l.round.over {
+			l.reruns = 0
+		}
 	case schema.TurnSteering:
 		steer := turn.ClientMutationID != ""
 		if !l.begun && !l.woken {
@@ -489,6 +506,9 @@ func (l *lastExecution) note(turn schema.Turn) {
 // restart the goal waits for the person.
 func (l *lastExecution) cutWakeTurn() string {
 	if _, named := clientMutationStartSequence(l.id); !named || !l.open || !l.woken {
+		return ""
+	}
+	if len(l.steers) == 0 && l.reruns >= maxWakeTurnReruns {
 		return ""
 	}
 	return l.id

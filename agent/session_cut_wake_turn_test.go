@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -496,6 +497,66 @@ func TestAPlainReplyAnswersASteerWhoseTurnWaited(t *testing.T) {
 			}
 			if completed := completedTurns(turns); len(completed) != 1 {
 				t.Errorf("completed turns = %v, want one", completed)
+			}
+		})
+	}
+}
+
+// A notice's turn runs ahead of every message, so one that ends its daemon each
+// time is given up: its news stays in history and the message that waits runs. A
+// turn that gets on in between is not.
+func TestANoticesTurnThatEndsEveryDaemonLetsTheNextMessageRun(t *testing.T) {
+	for name, getsOn := range map[string]bool{"at the same place": false, "each a round further": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiskRun(t)
+			images := t.TempDir()
+			image := func(n int) string { return filepath.Join(images, strconv.Itoa(n)) }
+			die := func(s *Session, adapter *executionAdapter, n int) {
+				if getsOn {
+					_, call := (&diskRun{Session: s}).effectTool(effectDone)
+					adapter.script(toolRound(call("c" + strconv.Itoa(n))))
+				}
+				adapter.script(func(context.Context) (llm.Response, error) {
+					copyCrashImage(t, s.stateDir, image(n))
+					return agenttest.CommunicateResponse(true, "the answer"), nil
+				})
+			}
+			die(r.Session, r.adapter, 0)
+			wakes["a finished job"](t, r.Session)
+			if err := serveWakesOf(r.Session).run(t); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			const reruns = 3
+			for n := range reruns {
+				adapter := &executionAdapter{}
+				s := restoreExecutionSessionWith(t, image(n), r.ID(), adapter)
+				die(s, adapter, n+1)
+				if err := serveWakesOf(s).run(t); err != nil {
+					t.Fatalf("after crash %d the turn did not go on: %v", n+1, err)
+				}
+			}
+
+			asked := 0
+			w := serveWakesOf(restoreExecutionSessionWith(t, image(reruns), r.ID(), countingAdapter(&asked)))
+			acceptStart(t, w.Session, "waiting")
+			if err := w.run(t); err != nil {
+				t.Fatal(err)
+			}
+			requireNothingOwed(t, w.Session)
+			if ran := messageTurns(t, w.Session, "waiting"); len(ran) != 1 {
+				t.Errorf("the waiting message ran as %v, want once", ran)
+			}
+			turns := transcriptTurnsOf(t, w.Session)
+			want, asks := schema.TurnInterrupted, 1
+			if getsOn {
+				want, asks = schema.TurnCompleted, 2
+			}
+			notice := slices.IndexFunc(turns, recordedKind(schema.TurnSteering))
+			if got := completionsOf(turns, turns[notice].TurnID); !slices.Equal(got, []schema.TurnCompletionStatus{want}) {
+				t.Errorf("completions of the notice's turn = %v, want one %s", got, want)
+			}
+			if asked != asks {
+				t.Errorf("%d model calls in the last daemon, want %d", asked, asks)
 			}
 		})
 	}

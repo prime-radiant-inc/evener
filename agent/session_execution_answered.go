@@ -52,35 +52,44 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[
 		if turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnCompletion {
 			ended[turn.TurnID] = turn.Kind == schema.TurnCompletion
 		}
-		round := rounds[turn.TurnID]
-		switch {
-		case turn.Kind == schema.TurnAssistant:
-			next := &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: assistantToolCalls(turn.Message)}
-			if round != nil {
-				next.spent = round.spent
-			}
-			if len(next.unresolved) > 0 {
-				next.spent++
-			}
-			rounds[turn.TurnID] = next
-		case round == nil:
-		case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
-			round.over = true
-		case turn.Kind == schema.TurnCommunicate && turn.Communicate != nil:
-			round.messages = append(round.messages, turn)
-		case turn.Kind == schema.TurnToolResults:
-			for _, part := range turn.Message.Content {
-				if part.ToolResult == nil {
-					continue
-				}
-				round.unresolved = slices.DeleteFunc(round.unresolved, func(call llm.ToolCallData) bool { return call.ID == part.ToolResult.ToolCallID })
-				if state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState); ok && state.BoundaryPending {
-					round.draft = true
-				}
-			}
+		if round := rounds[turn.TurnID].with(turn, started[turn.TurnID]); round != nil {
+			rounds[turn.TurnID] = round
 		}
 	}
 	return rounds, ended
+}
+
+// with is the last round of an execution once turn, its next entry, is read: r,
+// or a new one that a reply opens; nil before the first. started is when the
+// execution, or its latest run, began.
+func (r *recordedRound) with(turn schema.Turn, started time.Time) *recordedRound {
+	switch {
+	case turn.Kind == schema.TurnAssistant:
+		next := &recordedRound{started: started, assistant: turn, unresolved: assistantToolCalls(turn.Message)}
+		if r != nil {
+			next.spent = r.spent
+		}
+		if len(next.unresolved) > 0 {
+			next.spent++
+		}
+		return next
+	case r == nil:
+	case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
+		r.over = true
+	case turn.Kind == schema.TurnCommunicate && turn.Communicate != nil:
+		r.messages = append(r.messages, turn)
+	case turn.Kind == schema.TurnToolResults:
+		for _, part := range turn.Message.Content {
+			if part.ToolResult == nil {
+				continue
+			}
+			r.unresolved = slices.DeleteFunc(r.unresolved, func(call llm.ToolCallData) bool { return call.ID == part.ToolResult.ToolCallID })
+			if state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState); ok && state.BoundaryPending {
+				r.draft = true
+			}
+		}
+	}
+	return r
 }
 
 // answer is the entry that gave the round's final answer, or nil when the turn
