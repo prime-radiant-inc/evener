@@ -318,11 +318,12 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 		case "ASSISTANT":
 			// What the model says counts as said once it is marked as given
 			// to the person or the call that says it has its result. An older
-			// version left no such mark, so both are right then.
+			// version left no such mark, and a copy may have been taken right
+			// between the words and the mark, so both are right then.
 			marks := answerMark.FindAllString(e.Text, -1)
 			if !slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] }) {
 				saved = append(saved, marks...)
-			} else if e.Turn == "" || slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return canceled[x.ID] }) {
+			} else if e.Turn == "" || e.Old || slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return canceled[x.ID] }) {
 				for _, m := range marks {
 					loose[m] = true
 				}

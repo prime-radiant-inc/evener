@@ -397,6 +397,10 @@ func (r *Runner) checkLogs() {
 		return
 	}
 	for _, line := range r.W.logged() {
+		if strings.Contains(line, "summary_failure=") && strings.Contains(line, "cancelled") {
+			r.W.known("compaction ends with its client", line)
+			continue
+		}
 		if complaint.MatchString(line) && !expected.MatchString(line) {
 			r.W.fault("complaint", line)
 		}
