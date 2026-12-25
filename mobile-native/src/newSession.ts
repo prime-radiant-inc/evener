@@ -33,6 +33,7 @@ import {
 	setupOf,
 	withOwnedOverrides,
 } from "./newSession/launchSetup";
+import { reconnectDelay } from "./hubConnection";
 import { nativeRandomSource } from "./mutationOutboxStorage";
 
 /** Why Start holds a draft whose start may exist. Every message that leaves
@@ -217,6 +218,12 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			return EARLIER_START_UNCONFIRMED;
 		return undefined;
 	}
+	/** The draft takes no choice while a start is on its way, nor before it was
+	 * read: what is saved would replace the choice. */
+	function fixed(): boolean {
+		const { storageLoaded, submitting } = store.getState();
+		return !storageLoaded || submitting;
+	}
 	/** Runs `fn` with the draft's autosave off, for changes the store saves
 	 * itself or must not save at all. */
 	function withoutSaving<T>(fn: () => T): T {
@@ -361,10 +368,10 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		launchOverrides: {},
 		manager: false,
 		setLaunchOverrides(value) {
-			if (!get().submitting) set({ launchOverrides: JSON.parse(JSON.stringify(value)) });
+			if (!fixed()) set({ launchOverrides: JSON.parse(JSON.stringify(value)) });
 		},
 		setManager(value) {
-			if (!get().submitting) set({ manager: value });
+			if (!fixed()) set({ manager: value });
 		},
 		projects: [],
 		models: [],
@@ -406,7 +413,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			});
 		},
 		async setCwd(cwd, refresh = true) {
-			if (get().submitting) return;
+			if (fixed()) return;
 			// A project chosen here answers the host-change line (ruling 17).
 			if (cwd.trim() === get().cwd.trim()) {
 				set({ cwd, hostNote: null });
@@ -433,7 +440,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			set({ prompt });
 		},
 		selectModel(value) {
-			if (get().submitting) return;
+			if (fixed()) return;
 			const model = get().models.find((m) => m.provider === value?.provider && m.model === value.model) ?? null;
 			const reasoning = get().launchOverrides.reasoningEffort || get().reasoning;
 			const launchOverrides = withoutModelChoice(get().launchOverrides);
@@ -715,7 +722,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		},
 		async changeHost(host, hostLabel) {
 			const state = get();
-			if (state.submitting || host === state.source) return;
+			if (fixed() || host === state.source) return;
 			const current = service;
 			const mine = movePlacement();
 			const move = hostMoves;
@@ -932,6 +939,24 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 		});
 	}
+	// The same retry as DraftDocument.followStorage. A save, a read or the hub's
+	// removal ends it.
+	let refusals = 0;
+	let nextTry: ReturnType<typeof setTimeout> | undefined;
+	store.subscribe(({ storageError, retired }) => {
+		if (storageError === null || retired) {
+			clearTimeout(nextTry);
+			nextTry = undefined;
+			refusals = 0;
+			return;
+		}
+		if (nextTry !== undefined) return;
+		refusals += 1;
+		nextTry = setTimeout(() => {
+			nextTry = undefined;
+			store.getState().retryStorage();
+		}, reconnectDelay(refusals));
+	});
 	if (storage) restoreDraft();
 	store.subscribe(() => {
 		if (saving) return;
