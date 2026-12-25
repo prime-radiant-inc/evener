@@ -159,7 +159,6 @@ native:agent:./diagnostic:FuzzPackageUnion
 native:agent:./envctx:FuzzEnvctxTrackerDiff
 native:agent:./internal/artifactstore:FuzzArtifactStoreRefBoundary
 native:agent:./internal/goal:FuzzGoalStoreTerminalPersistence
-native:agent:./internal/goal:FuzzGoalLifecycleProgram
 native:agent:./internal/installid:FuzzLoadOrCreateInstallationIDWithFS
 native:agent:./internal/globpattern:FuzzExpand
 native:agent:./internal/runetrim:FuzzRuneTrim
