@@ -149,18 +149,20 @@ func fuzzInstallHelpers(t *testing.T) {
 	}
 
 	ref := MarketplaceRef{Source: Source{Kind: SourceDirectory}, InstallLocation: "/market"}
-	if dir, _, staged, _ := m.stagePlugin(context.Background(), "market", "plugin", ref, CatalogPlugin{Source: Source{Rel: true, Path: "rel"}}); dir != filepath.Join("/market", "rel") || staged {
+	if dir, _, _, staged, _ := m.stagePlugin(context.Background(), "market", "plugin", ref, CatalogPlugin{Source: Source{Rel: true, Path: "rel"}}); dir != filepath.Join("/market", "rel") || staged {
 		t.Fatal("relative stage")
 	}
-	if dir, _, staged, _ := m.stagePlugin(context.Background(), "market", "plugin", ref, CatalogPlugin{Source: Source{Kind: SourceDirectory, Path: "/plugin"}}); dir != "/plugin" || staged {
+	if dir, _, _, staged, _ := m.stagePlugin(context.Background(), "market", "plugin", ref, CatalogPlugin{Source: Source{Kind: SourceDirectory, Path: "/plugin"}}); dir != "/plugin" || staged {
 		t.Fatal("directory stage")
 	}
 	installFetchSource = func(context.Context, Source, string, string) (string, error) { return "", errInstallCoverage }
-	if _, _, _, err := m.stagePlugin(context.Background(), "market", "plugin", MarketplaceRef{}, CatalogPlugin{}); err == nil {
+	if _, _, _, _, err := m.stagePlugin(context.Background(), "market", "plugin", MarketplaceRef{}, CatalogPlugin{}); err == nil {
 		t.Fatal("fetch error ignored")
 	}
-	installFetchSource = func(context.Context, Source, string, string) (string, error) { return "sha", nil }
-	if _, sha, staged, err := m.stagePlugin(context.Background(), "market", "plugin", MarketplaceRef{}, CatalogPlugin{}); err != nil || sha != "sha" || !staged {
+	installFetchSource = func(_ context.Context, _ Source, _ string, dst string) (string, error) {
+		return "sha", os.MkdirAll(dst, 0o755)
+	}
+	if _, sha, _, staged, err := m.stagePlugin(context.Background(), "market", "plugin", MarketplaceRef{}, CatalogPlugin{}); err != nil || sha != "sha" || !staged {
 		t.Fatal("stage success")
 	}
 

@@ -16,17 +16,18 @@
 # PROFILE is a `go test -coverprofile` file. Generate one with, e.g.
 #   prof="$(mktemp "${TMPDIR:-/tmp}/evener-cov.XXXXXX")"
 #   go test -count=1 -short -coverpkg="$(go list ./... | paste -sd, -)" \
-#     -coverprofile="$prof" -run "$GATE_TEST_RUN" -skip "$GATE_FUZZ_TEST_SKIP" ./...
+#     -coverprofile="$prof" -run "$GATE_TEST_RUN" \
+#     -skip "$(gate_shard_skip "$GATE_FUZZ_TEST_SKIP" "$GATE_HUB_INTEGRATION_RUN")" ./...
 #   scripts/coverage/coverage-gaps.sh "$prof"
-# (the same selection and module scoping `evener dev coverage-floor` measures;
+# (the same selection and module scoping coverage-floor.sh measures;
 # see scripts/lib/gate-surface-lib.sh).
 #
 # Duplicate blocks from -coverpkg are deduped by position, a block counting as
 # covered if ANY test hit it — the same accounting `coverage-floor.sh` uses.
-# Both scripts count through the Go covstmt primitive (`evener dev covstmt`),
+# Both scripts count through the Go covstmt primitive (`evener-dev dev covstmt`),
 # so the totals here reconcile with the floors and a block's coverage is decided
 # in exactly one place. This script keeps the flags, usage, and validation; the
-# ranking report itself is `evener dev covstmt --gaps`.
+# ranking report itself is `evener-dev dev covstmt --gaps`.
 set -uo pipefail
 
 profile=""

@@ -325,6 +325,11 @@ extension WireMethod where Params == DaemonIdleTimeoutSetParams, Result == Daemo
     public static var evenerDaemonIdleTimeoutSet: WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse> { WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse>("evener/daemon/idle-timeout/set") }
 }
 
+extension WireMethod where Params == SessionMessageDeliverParams, Result == SessionMessageResponse {
+    /// Delivers a message from another session on the hub. The hub proves the sender over its live runtime binding, and the daemon journals the message once before answering.
+    public static var evenerSessionMessage: WireMethod<SessionMessageDeliverParams, SessionMessageResponse> { WireMethod<SessionMessageDeliverParams, SessionMessageResponse>("evener/session/message") }
+}
+
 extension WireMethod where Params == ThreadTranscriptListParams, Result == ThreadTranscriptListResponse {
     /// Lists transcript targets (subagents/related threads) for a ref.
     public static var evenerThreadTranscriptsList: WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse> { WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse>("evener/thread/transcripts/list") }
@@ -1071,7 +1076,7 @@ extension WireNotification where Params == ThreadVisionModelChangedParams {
 }
 
 extension WireNotification where Params == WarningParams {
-    /// Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures.
+    /// Non-fatal diagnostic. Also used for cancelled turns.
     public static var warning: WireNotification<WarningParams> { WireNotification<WarningParams>("warning") }
 }
 

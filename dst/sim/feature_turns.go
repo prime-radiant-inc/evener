@@ -25,7 +25,7 @@ var _ = Register(&Feature{
 				}
 				return c
 			}
-			say(c, "", r.pick("[say]", "[run %d] [say]", "[wait %d]", "[say 4 %d]", "[ask] [say]", "[job %d] [say]", "[limit 1] [run %d] [say]"))
+			say(c, "", r.pick("[say]", "[run %d] [say]", "[wait %d]", "[say 4 %d]", "[ask] [say]", "[job %d] [say]", "[limit 1] [run %d] [say]", "[fail %d]"))
 			first := &g.p.Steps[len(g.p.Steps)-1]
 			if strings.Contains(first.Text, "%d") {
 				first.Text = fmt.Sprintf(first.Text, r.in(5, 700))
@@ -37,7 +37,11 @@ var _ = Register(&Feature{
 			}
 			act := func(w *When) {
 				d := by()
-				if do := r.pick("stop", "stop", "stop", "steer", "steer", "queue", "send", "answer", "remove"); do == "stop" || do == "answer" || do == "remove" {
+				do := r.pick("stop", "stop", "stop", "steer", "steer", "queue", "send", "answer", "remove")
+				if w != nil && w.Op == 0 { // the screen still shows the turn that is over
+					do = r.pick("queue", "queue", "send", "steer", "stop")
+				}
+				if do == "stop" || do == "answer" || do == "remove" {
 					g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: do, On: g.p.Clients[d].ID, Chat: chat, When: w})
 				} else {
 					say(d, strings.TrimSuffix(do, "send"), "[say]")
@@ -46,7 +50,10 @@ var _ = Register(&Feature{
 			}
 			w := &When{On: "daemon", Op: r.in(1, 60), After: r.one(50), For: int64(r.in(5, 1500)), Limit: 5000}
 			if r.one(60) { // one save is up to four calls
-				w.File, w.Op = r.pick("mutations/", "mutations/", "transcript.jsonl"), r.in(1, 40)
+				w.File, w.Op = r.pick("mutations/", "mutations/", "transcript.jsonl$"), r.in(1, 40)
+			}
+			if r.one(50) { // where one turn ends and the next may begin
+				w = g.brink("said")
 			}
 			act(w)
 			for range r.weighted([]int{55, 35, 10}) { // and again before that is through

@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -146,9 +149,16 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 		case schema.TurnSteering:
 			// Steering the human partner sent during a turn is their message
 			// too, and so is a parent agent's steer into its delegate, which
-			// carries its own attribution; daemon nudges are not.
-			if text := t.Message.Text(); (isPartnerSteering(t) || isParentSteering(t)) && text != "" {
+			// carries its own attribution. Another session's message is an
+			// agent's words with no claim to be kept verbatim; daemon nudges
+			// are not conversation.
+			text := t.Message.Text()
+			switch {
+			case text == "":
+			case isPartnerSteering(t), isParentSteering(t):
 				data.conversation = append(data.conversation, checkpointConversationEntry{Role: "user", Text: text, AgentAuthored: isParentSteering(t)})
+			case isPeerSteering(t):
+				data.conversation = append(data.conversation, checkpointConversationEntry{Role: "agent", Text: text, AgentAuthored: true})
 			}
 
 		case schema.TurnUserInput:
@@ -234,17 +244,7 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 					if cmd, ok := args["command"]; ok {
 						cmdStr := fmt.Sprint(cmd)
 						cmdStr = truncate(cmdStr, 60)
-						exitCode := "?"
-						for j := i + 1; j < cutoff; j++ {
-							if history[j].Kind != schema.TurnTool && history[j].Kind != schema.TurnToolResults {
-								continue
-							}
-							content := findToolResultByCallID(history[j], p.ToolCall.ID)
-							if content != "" {
-								exitCode = parseExitCode(content)
-								break
-							}
-						}
+						exitCode := shellExitCode(findToolResultData(history, i+1, cutoff, p.ToolCall.ID))
 						data.lastShellResults = append(data.lastShellResults, fmt.Sprintf("  %q → exit %s", cmdStr, exitCode))
 					}
 				case "use_skill":
@@ -282,11 +282,11 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 	for f, status := range data.fileWrites {
 		switch status {
 		case writeConfirmed:
-			modified = append(modified, f)
+			modified = append(modified, checkpointMetadataValue(f))
 		case writeFailed:
-			attempted = append(attempted, f+" (failed)")
+			attempted = append(attempted, checkpointMetadataValue(f)+" (failed)")
 		default:
-			attempted = append(attempted, f+" (no result)")
+			attempted = append(attempted, checkpointMetadataValue(f)+" (no result)")
 		}
 	}
 	slices.Sort(modified)
@@ -310,7 +310,7 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 			if i > 0 {
 				fixed.WriteString(", ")
 			}
-			fmt.Fprintf(&fixed, "%d %s", data.toolCounts[name], name)
+			fmt.Fprintf(&fixed, "%d %s", data.toolCounts[name], checkpointMetadataValue(name))
 		}
 		fixed.WriteString(")\n")
 	}
@@ -332,7 +332,7 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 	if len(data.activatedSkills) > 0 {
 		skillNames := make([]string, 0, len(data.activatedSkills))
 		for s := range data.activatedSkills {
-			skillNames = append(skillNames, s)
+			skillNames = append(skillNames, checkpointMetadataValue(s))
 		}
 		slices.Sort(skillNames)
 		fmt.Fprintf(&fixed, "Activated skills: %s\n", strings.Join(skillNames, ", "))
@@ -340,13 +340,14 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 
 	// Active code workspace generation and compact L2 variable manifest.
 	if meta != nil && (meta.CodeWorkspaceGenID != "" || meta.CodeWorkspaceManifest != "") {
+		genID, manifest := checkpointMetadataValue(meta.CodeWorkspaceGenID), checkpointMetadataValue(meta.CodeWorkspaceManifest)
 		switch {
-		case meta.CodeWorkspaceGenID != "" && meta.CodeWorkspaceManifest != "":
-			fmt.Fprintf(&fixed, "Code workspace: generation=%s; bindings: %s\n", meta.CodeWorkspaceGenID, meta.CodeWorkspaceManifest)
-		case meta.CodeWorkspaceGenID != "":
-			fmt.Fprintf(&fixed, "Code workspace: generation=%s\n", meta.CodeWorkspaceGenID)
+		case genID != "" && manifest != "":
+			fmt.Fprintf(&fixed, "Code workspace: generation=%s; bindings: %s\n", genID, manifest)
+		case genID != "":
+			fmt.Fprintf(&fixed, "Code workspace: generation=%s\n", genID)
 		default:
-			fmt.Fprintf(&fixed, "Code workspace: bindings: %s\n", meta.CodeWorkspaceManifest)
+			fmt.Fprintf(&fixed, "Code workspace: bindings: %s\n", manifest)
 		}
 	}
 
@@ -494,17 +495,32 @@ func truncateRendered(text string, available int, render func(string) int) strin
 	return truncate(text, lo)
 }
 
-// findToolResultByCallID finds a tool result in a TurnTool by its ToolCallID
-// and returns the string content, or "" if not found.
-func findToolResultByCallID(t schema.Turn, toolCallID string) string {
-	for _, p := range t.Message.Content {
-		if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == toolCallID {
-			if s, ok := p.ToolResult.Content.(string); ok {
-				return s
-			}
-		}
+// checkpointMetadataValue renders a value a metadata line carries (a path, a
+// tool or skill name, the code workspace manifest) on that one line. The
+// values are model-chosen, and the checkpoint's sections are re-read from its
+// text on every replay and fold, so a value holding a line break or another
+// control character is quoted rather than allowed to open a section. Ordinary
+// values render as they are.
+func checkpointMetadataValue(v string) string {
+	if strings.ContainsFunc(v, unicode.IsControl) {
+		return strconv.Quote(v)
 	}
-	return ""
+	return v
+}
+
+// shellExitCode is the exit code the shell tool recorded structurally for a
+// call's result, or "?" when no result or no exit code was recorded. The
+// result's text is the command's own output, which can print anything, so it
+// is never read for the code.
+func shellExitCode(result *llm.ToolResultData) string {
+	if result == nil {
+		return "?"
+	}
+	code := transcript.ExitCodeFromToolState(result.ToolState)
+	if code == nil {
+		return "?"
+	}
+	return strconv.FormatInt(*code, 10)
 }
 
 // writeOutcome classifies the write tool call at history[callIndex] by its

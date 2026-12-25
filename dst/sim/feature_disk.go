@@ -12,7 +12,7 @@ import (
 // daemonFiles and hubFiles are parts of the paths of what these save.
 var (
 	daemonFiles = []string{
-		"transcript.jsonl", "mutations/", ".meta.json", "jobs.jsonl", "delegates.jsonl", ".log.jsonl", "tasks/",
+		"transcript.jsonl$", "mutations/", ".meta.json", "jobs.jsonl", "delegates.jsonl", ".log.jsonl", "tasks/",
 		".jsonl.index-", ".boot-generation", ".attention",
 	}
 	hubFiles   = []string{"creations/", ".meta.json", ".jsonl.index-", "index.db", "/run/", "hostops/"}
@@ -37,7 +37,12 @@ var _ = Register(&Feature{
 				Mode: g.r.pick("before", "during", "during", "after"), For: g.hold()}, true
 		}},
 		{40, func(g *generator, _ int) (Step, bool) {
-			return Step{Do: "badfile", Text: savedFiles[g.r.n(len(savedFiles))], Mode: g.r.pick("read", "write", "sync", "replace"), For: g.hold()}, true
+			s := Step{Do: "badfile", Text: savedFiles[g.r.n(len(savedFiles))], Mode: g.r.pick("read", "write", "sync", "replace"), For: g.hold()}
+			if g.r.one(40) { // from the next save on
+				s.Chat, s.Text, s.When = g.target(), daemonFiles[g.r.n(len(daemonFiles))], g.brink(g.r.pick("said", "said", "called", "helper", "exit"))
+				s.When.For = int64(g.r.in(0, 5))
+			}
+			return s, true
 		}},
 		{15, func(g *generator, _ int) (Step, bool) {
 			return Step{Do: "outage", On: "provider", For: g.hold()}, true

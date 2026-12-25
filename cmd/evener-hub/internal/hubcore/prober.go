@@ -399,12 +399,14 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		CompletedJobs:     completedJobs,
 		Watches:           diagnosticsWatches(root.Evener.Diagnostics),
 		Tasks:             root.Evener.Tasks,
+		AgentNote:         root.Evener.AgentNote,
 		Activity:          root.Evener.Activity,
 		Subagents:         subagents,
 		LastTurnEndedAt:   UnixMilliTime(root.Evener.LastTurnEndedAt),
 		Profile:           root.Evener.Profile,
 		LastMessage:       root.Evener.LastMessage,
 		CurrentModel:      root.ModelProvider,
+		CurrentWorkingDir: root.CWD,
 	}
 }
 
@@ -430,12 +432,14 @@ func LiveEntryThreadFacts(in LiveEntry, r ProbeResult) LiveEntry {
 	in.CompletedJobs = r.CompletedJobs
 	in.Watches = r.Watches
 	in.Tasks = r.Tasks
+	in.AgentNote = r.AgentNote
 	in.Activity = r.Activity
 	in.Subagents = r.Subagents
 	in.LastTurnEndedAt = r.LastTurnEndedAt
 	in.Profile = r.Profile
 	in.LastMessage = r.LastMessage
 	in.CurrentModel = r.CurrentModel
+	in.CurrentWorkingDir = r.CurrentWorkingDir
 	return CloneLiveEntry(in)
 }
 

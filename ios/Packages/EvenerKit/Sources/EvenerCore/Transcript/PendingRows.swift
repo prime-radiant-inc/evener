@@ -18,7 +18,8 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
         /// On its way to the agent: to the hub, or into the turn that runs.
         case sending
         /// The session has it and no turn runs that it could join, as after
-        /// a Stop parked it: it goes with the next turn.
+        /// a Stop parked it or the session shut down: it goes with the next
+        /// turn.
         case nextTurn
         /// It went out and no answer came back.
         case uncertain
@@ -171,10 +172,11 @@ public struct PendingRows: Hashable, Sendable {
 
     /// The session's queue in order, then this client's inputs and those the
     /// session says it holds (`projected`), each once. `statusType` is the
-    /// thread status's type, which decides whether the queue is held and
+    /// thread status's type, which decides what the queue waits for and
     /// whether a steer has a turn to join.
     public init(queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = []) {
         var rows: [PendingRow] = []
+        var queuedRows = Set<String>()
         var queuedInputs = Set<String>()
         let localIds = Set(pending.map(\.id))
         let locallyPromotedEntries = Set(pending.compactMap(\.promotedEntryId))
@@ -191,7 +193,10 @@ public struct PendingRows: Hashable, Sendable {
         let inputs = pending + waitingInputs
         let content = QueuedMessageInputs(projected, local: pending)
         let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
-        let held = (statusType == "idle" || statusType == "systemError") && depth > 0
+        let queueState: PendingRow.State =
+            if shutDownStatuses.contains(statusType) { .nextTurn }
+            else if SessionControls.isQueueParked(statusType: statusType, queueDepth: depth) { .held }
+            else { .queued }
         // An entry past the queue's id, mutation and text lists has nothing of
         // its own to match or show. Rows are built for at most
         // `shownQueuedLimit` such entries, and the rest of the depth is only
@@ -208,10 +213,12 @@ public struct PendingRows: Hashable, Sendable {
             let items = content.attachments(entry: entryId, mutation: mutationId)
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
             let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
+            let id = "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)"
+            queuedRows.insert(id)
             rows.append(
                 PendingRow(
-                    id: "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)",
-                    state: held ? .held : .queued,
+                    id: id,
+                    state: queueState,
                     text: text,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
@@ -222,20 +229,22 @@ public struct PendingRows: Hashable, Sendable {
             let state: PendingRow.State =
                 switch input.delivery {
                 case .sending: .sending
-                case .queued: held ? .held : .queued
+                case .queued: queueState
                 case .accepted: input.hasTurn(statusType: statusType) ? .sending : .nextTurn
                 case .uncertain: .uncertain
                 }
+            let id = "pending:\(input.id)"
+            if input.delivery == .queued { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
-                    id: "pending:\(input.id)", state: state, text: input.text, attachmentCount: input.attachmentCount,
+                    id: id, state: state, text: input.text, attachmentCount: input.attachmentCount,
                     attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id),
                     clientMutationId: input.id, sentHere: localIds.contains(input.id)))
         }
         var queued = 0
         var shown: [PendingRow] = []
         for row in rows {
-            if row.state == .queued || row.state == .held {
+            if queuedRows.contains(row.id) {
                 queued += 1
                 if queued > shownQueuedLimit { continue }
             }
@@ -251,13 +260,17 @@ public struct PendingRows: Hashable, Sendable {
     /// the next turn.
     public var inDock: [PendingRow] { shown.filter(\.hasDecision) }
 
+    /// How many of `moreQueued` the dock counts: those behind queue rows it
+    /// has cards for.
+    public var moreInDock: Int { inDock.contains { $0.state == .queued || $0.state == .held } ? moreQueued : 0 }
+
     /// What the transcript draws: what the dock is not showing, so each
     /// message is in one place or the other.
     public func inTranscript(dockShowsWaiting: Bool) -> PendingRows {
         guard dockShowsWaiting else { return self }
         var rows = self
         rows.shown = shown.filter { !$0.hasDecision }
-        rows.moreQueued = 0
+        rows.moreQueued -= moreInDock
         return rows
     }
 }

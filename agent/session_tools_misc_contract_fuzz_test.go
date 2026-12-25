@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -575,7 +576,7 @@ func stmToolResultsTurn(parts ...llm.ContentPart) schema.Turn {
 
 func stmNewSession(t *testing.T, program []byte) (*Session, *agenttest.DenyEnv, *agenttest.ScriptedAdapter) {
 	t.Helper()
-	root := t.TempDir()
+	root := testfs.CanonicalTempDir(t)
 	env := &agenttest.DenyEnv{WorkDir: root, Seed: stmSeed(program)}
 	adapter := &agenttest.ScriptedAdapter{
 		Provider: "openai",

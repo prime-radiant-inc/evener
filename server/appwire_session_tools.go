@@ -43,15 +43,18 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 				registry.mu.Lock()
 				defer registry.mu.Unlock()
 				caller, err := appwire.ParseRef(proof.CallerRef)
-				if err != nil || caller.String() != proof.CallerRef || proof.BindingID == "" || proof.Actor.Kind != "manager" || proof.Actor.ManagerRef != "" {
-					return schema.SessionActor{}, appwire.InvalidRequest("Manager actor is not authenticated by the live binding")
+				if err != nil || caller.String() != proof.CallerRef || proof.BindingID == "" || (proof.Actor.Kind != "manager" && proof.Actor.Kind != "peer") || proof.Actor.ManagerRef != "" {
+					return schema.SessionActor{}, appwire.InvalidRequest("actor is not authenticated by the live binding")
 				}
 				for _, client := range registry.clients {
 					if client.binding.BindingID == proof.BindingID && client.valid() == nil && client.binding.Ref != proof.CallerRef {
+						if proof.Actor.Kind == "peer" {
+							return schema.SessionActor{Kind: "peer"}, nil
+						}
 						return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef}, nil
 					}
 				}
-				return schema.SessionActor{}, appwire.InvalidRequest("Manager actor is not authenticated by the live binding")
+				return schema.SessionActor{}, appwire.InvalidRequest("actor is not authenticated by the live binding")
 			}
 			s.mu.Unlock()
 		}
@@ -191,13 +194,7 @@ func withSessionActor(ctx context.Context, actor schema.SessionActor) context.Co
 
 func (s *Server) inputActor(ctx context.Context, proof *appwire.SessionActorProof) (schema.SessionActor, bool, error) {
 	if proof != nil {
-		s.mu.RLock()
-		resolve := s.resolveManagerActor
-		s.mu.RUnlock()
-		if resolve == nil {
-			return schema.SessionActor{}, false, appwire.InvalidRequest("Manager input has no live binding")
-		}
-		actor, err := resolve(*proof)
+		actor, err := s.provenActor(*proof, "manager")
 		return actor, err == nil, err
 	}
 	if actor, ok := ctx.Value(sessionActorContextKey{}).(schema.SessionActor); ok {
@@ -207,6 +204,51 @@ func (s *Server) inputActor(ctx context.Context, proof *appwire.SessionActorProo
 		return actor, true, nil
 	}
 	return schema.SessionActor{Kind: "human"}, false, nil
+}
+
+// provenActor resolves a hub's proof over its live binding, refusing a proof of
+// any other kind: a peer may leave a message but never give Manager input.
+func (s *Server) provenActor(proof appwire.SessionActorProof, kind string) (schema.SessionActor, error) {
+	s.mu.RLock()
+	resolve := s.resolveManagerActor
+	s.mu.RUnlock()
+	if resolve == nil {
+		return schema.SessionActor{}, appwire.InvalidRequest("session input has no live binding")
+	}
+	if proof.Actor.Kind != kind {
+		return schema.SessionActor{}, appwire.InvalidRequest("actor may not give this input")
+	}
+	return resolve(proof)
+}
+
+// handleAppSessionMessage accepts a message the hub delivers for another
+// session.
+func (s *Server) handleAppSessionMessage(_ context.Context, params appwire.SessionMessageDeliverParams) (appwire.SessionMessageResponse, error) {
+	if params.Proof == nil {
+		return appwire.SessionMessageResponse{}, appwire.InvalidRequest("a session message needs a proven sender")
+	}
+	if _, err := s.provenActor(*params.Proof, "peer"); err != nil {
+		return appwire.SessionMessageResponse{}, err
+	}
+	unlock, err := s.admitRetrySafeMutation(params.Ref, "", &params.ExpectedInstanceID, &params.ClientMutationID)
+	if err != nil {
+		return appwire.SessionMessageResponse{}, err
+	}
+	defer unlock()
+	s.mu.RLock()
+	fn := s.sessionMessageFunc
+	s.mu.RUnlock()
+	if fn == nil {
+		return appwire.SessionMessageResponse{}, appwire.Unavailable("session messages not available")
+	}
+	delivery, err := fn(agent.PeerMessage{
+		ID: params.ClientMutationID, FromRef: params.Proof.CallerRef, FromName: params.FromName,
+		FromProject: params.FromProject, Text: params.Text, Provenance: params.Provenance,
+	})
+	if err != nil {
+		return appwire.SessionMessageResponse{}, agent.NormalizeClientMutationError(params.ClientMutationID, err)
+	}
+	return appwire.SessionMessageResponse{Delivery: delivery, MessageID: params.ClientMutationID}, nil
 }
 
 func (c *runtimeHubClient) valid() error {

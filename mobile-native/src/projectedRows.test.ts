@@ -503,6 +503,13 @@ describe("projectedRow — item entries", () => {
 		expect(row).toMatchObject({ kind: "activity", family: "tool", state: "completed" });
 	});
 
+	it("keeps another session's message as conversation, on its notification card", () => {
+		const text = '<session-notification from="local:sender" name="Reader rows">\nTouching it?\n</session-notification>';
+		expect(
+			projectedRow(itemEntry(item({ type: "steering", text, source: "peer", steeringKind: "session-message" }))),
+		).toMatchObject({ kind: "notice", fromAgent: true, notifications: [{ kind: "notification" }] });
+	});
+
 	it("maps a daemon steering item to an informational notice labelled by its kind", () => {
 		const row = projectedRow(
 			itemEntry(
@@ -1545,7 +1552,9 @@ describe("rowsForProjectedTurn's per-turn cache", () => {
 			["call_unrelated", askRefs("call_unrelated")],
 		]);
 		const secondPass = projectTimeline({ turns: [sharedTurn] } as unknown as ThreadModel, asksB);
+		expect(firstPass).toHaveLength(1);
 		expect(secondPass).toEqual(firstPass);
+		expect(secondPass[0]).toBe(firstPass[0]);
 	});
 
 	// The cache keys on the config's VALUE, not its object identity: the seam

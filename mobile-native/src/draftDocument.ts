@@ -21,6 +21,7 @@ import type {
 	DraftRecord,
 	DraftRepository,
 } from "./draftRepository";
+import { reconnectDelay } from "./hubConnection";
 import type { RecoveryResendCommit } from "./mutationOutboxStorage";
 
 function sameSources(owned: readonly string[] | undefined, supplied: readonly string[]): boolean {
@@ -157,6 +158,9 @@ export class DraftDocument {
 	// submission already in flight outlives its screen, and its completion must
 	// clear the capture at the destination that now owns the record.
 	private successor: DraftDocument | undefined;
+	/** Tries in a row that storage refused, and the next one. */
+	private refusals = 0;
+	private nextTry: ReturnType<typeof setTimeout> | undefined;
 
 	imagePreviews(images: DraftImage[] = this.snapshot.record.images ?? []): InputAttachment[] {
 		return images.map((image) => {
@@ -195,7 +199,26 @@ export class DraftDocument {
 	};
 	private update(update: Partial<DraftSnapshot>) {
 		this.snapshot = { ...this.snapshot, ...update };
+		this.followStorage();
 		for (const listener of this.listeners) listener();
+	}
+	/** While storage refuses the draft, tries again after the Board's backoff
+	 * (reconnectDelay: 1, 2, 4, 8 and 16 seconds, then every 30). Storage never
+	 * says that it works again, and the person may have stopped typing. A save,
+	 * a read or the end of this document ends it. */
+	private followStorage() {
+		if (this.snapshot.error === null || this.forgotten || this.retired) {
+			clearTimeout(this.nextTry);
+			this.nextTry = undefined;
+			this.refusals = 0;
+			return;
+		}
+		if (this.nextTry !== undefined) return;
+		this.refusals += 1;
+		this.nextTry = setTimeout(() => {
+			this.nextTry = undefined;
+			this.retry();
+		}, reconnectDelay(this.refusals));
 	}
 	private persist(record: DraftRecord, retainOnFailure: boolean) {
 		if (this.forgotten || this.retired) return;
@@ -286,6 +309,7 @@ export class DraftDocument {
 		this.successor = successor;
 		this.retired = true;
 		this.unsavedImages.clear();
+		this.followStorage();
 	}
 
 	/** Keep recovered sources out of automatic restore while leaving them

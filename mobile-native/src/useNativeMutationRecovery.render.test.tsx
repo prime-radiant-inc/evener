@@ -18,7 +18,7 @@
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { act } from "react-test-renderer";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
 	NativeMutationRuntime,
 	type NativeMutationStorageListener,
@@ -274,6 +274,14 @@ async function seedRecoveryRow(runtime: NativeMutationRuntime, targetKey: string
 	return recovery;
 }
 
+beforeEach(() => {
+	recordedCalls.length = 0;
+	recorder.opens.length = 0;
+	recorder.identityReads.length = 0;
+	subscriptionLifetime.added = 0;
+	subscriptionLifetime.removed = 0;
+});
+
 it("renders the real ConversationScreen without constructing a runtime or registering a target during the render pass", async () => {
 	const opened = openSqliteSyncDouble();
 	let next = 0;
@@ -422,7 +430,6 @@ it("classifies a deliberate render-time runtime call as render-pass, proving the
 		}),
 	);
 	const key = nativeMutationTargetKey("hub-1", "armed");
-	recordedCalls.length = 0;
 	// The exact violation the render fence forbids: a runtime read issued
 	// from a component's render body. If the phase detector can catch this,
 	// the main test's empty render-phase filter means something.
@@ -450,7 +457,6 @@ it("classifies a forbidden runtime call during a state-triggered rerender as ren
 		}),
 	);
 	const key = nativeMutationTargetKey("hub-1", "rerender");
-	recordedCalls.length = 0;
 	// The state owner arms the detector for its own state-triggered
 	// re-render exactly as RecoveryProbe does: the re-render below the
 	// state owner must not slip past the render-pass classification just

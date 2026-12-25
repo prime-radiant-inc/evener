@@ -1,5 +1,5 @@
 import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
-import { isValidTranscriptRef } from "@evener/appwire-client";
+import { isValidTranscriptRef, qualifySessionRef } from "@evener/appwire-client";
 import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
 import { ownPendingTurnInput } from "@evener/appwire-client/state/mutation";
@@ -1573,6 +1573,15 @@ function ConversationScreenView({
 			});
 		},
 		[navigation, route.params.hubId, coordinator, subagentOf, coordinatorThread],
+	);
+	const openSession = useCallback(
+		(ref: string, title: string) =>
+			navigation.push("Conversation", {
+				hubId: route.params.hubId,
+				ref: qualifySessionRef(ref, route.params.ref),
+				title,
+			}),
+		[navigation, route.params.hubId, route.params.ref],
 	);
 	const answerFor = useCallback((itemId: string) => answerTo(conversation, itemId), [conversation]);
 	// Stable across renders, so a settled agent message keeps its memoized
@@ -3357,7 +3366,9 @@ function ConversationScreenView({
 		threadId: string,
 		instanceId: string,
 		texts: readonly string[],
-		request: { kind: "promote"; queueEntry: QueueEntryRef } | { kind: "steer"; expectedQueueRevision: number },
+		request:
+			| { kind: "promote"; queueEntry: QueueEntryRef; sourceMutationId?: string }
+			| { kind: "steer"; expectedQueueRevision: number },
 	): Promise<boolean> {
 		try {
 			await mutationSubmitter.submit({
@@ -3394,6 +3405,9 @@ function ConversationScreenView({
 			const promoted = await steerWithQueued(live.threadId, instanceId, [queuedMessageText(live.queue, target.index)], {
 				kind: "promote",
 				queueEntry: target,
+				// The queue leaves it empty for a message whose submission it
+				// does not know.
+				sourceMutationId: live.queue?.clientMutationIds?.[target.index] || undefined,
 			});
 			return promoted ? null : STEER_FAILED;
 		}
@@ -3623,6 +3637,7 @@ function ConversationScreenView({
 							delegates={conversation?.delegates}
 							subagentTree={subagentTree}
 							openSubagent={openSubagent}
+							openSession={openSession}
 							answerFor={answerFor}
 							errorActionFor={(row) => {
 								if (!conversation) return null;
@@ -3673,6 +3688,7 @@ function ConversationScreenView({
 			documentBusy,
 			subagentTree,
 			openSubagent,
+			openSession,
 			answerFor,
 			retryCanSend,
 			runErrorAction,

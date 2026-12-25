@@ -9,8 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,632 +18,6 @@ import (
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/internal/testwait"
 )
-
-// fixtureExecDir returns a private directory this test can execute a program
-// from, under a base whose whole ancestry another local user cannot replace.
-//
-// The fixtures here launch shell scripts, and `t.TempDir()` descends from the
-// ambient TMPDIR, so that made two things assumptions. The first is
-// executability: on a host whose TMPDIR is mounted noexec -- a hardened CI
-// image, a container with a locked-down /tmp -- the script cannot run, the
-// fixture never publishes the PID the case waits for, and the case times out on
-// a failure that says nothing about the client. An executable GOTMPDIR does not
-// help: that is the go command's work directory, not where these fixtures write.
-//
-// The second is trust. A directory's own mode bounds who can write inside it,
-// not who can replace it: another user who can replace an *ancestor* can swap
-// this whole directory for one of their own, and the case then executes their
-// script with this user's privileges. The fixture executes a program out of this
-// directory, so it has to know the path it executes through. That check is the
-// fixture's own (fixtureChainTrusted) and not the launcher's.
-//
-// Both are established before anything is created, written or run, and both are
-// asked of the chain rather than of the leaf. A check that comes after the first
-// mkdir, chmod, write or exec is too late to be a check.
-//
-// Candidate bases are tried cheapest-first -- the ambient temp dir, then the
-// per-session runtime dir, then /tmp, then a directory under $HOME -- so a noexec
-// or replaceable TMPDIR is passed over rather than failing the case. Every
-// directory created here is removed with the test, so a fallback leaves nothing
-// behind.
-func fixtureExecDir(t *testing.T) string {
-	t.Helper()
-	var refusals []string
-	for _, base := range fixtureBaseCandidates() {
-		dir, reason := execDirUnder(t, base)
-		if reason == "" {
-			return dir
-		}
-		refusals = append(refusals, base+": "+reason)
-	}
-	t.Fatalf("no base on this machine can host these fixtures, so a case below would time out waiting for a script that never ran:\n\t%s\nset TMPDIR to an exec-capable directory whose ancestry this user controls, rather than reading the timeout as a client bug", strings.Join(refusals, "\n\t"))
-	return ""
-}
-
-// fixtureBaseCandidates is the bases to try: the environment's own roots first,
-// then the root every Unix has.
-//
-// /tmp is last and named explicitly because the other candidates all descend
-// from the runner's environment, and that environment can offer nothing. Under
-// umask 0002 the module runner makes group-writable components in TMPDIR, which
-// the ancestor rule refuses; a headless run has no XDG_RUNTIME_DIR; and the
-// module gate hands the test a private HOME whose cache lives in a separate
-// XDG_CACHE_HOME, so $HOME/.cache does not exist. Without /tmp those runs failed
-// to start a fixture on a machine with an executable, root-owned, sticky /tmp the
-// whole time. It goes after the environment's own roots so a host that offers a
-// usable one still uses it; the exec probe in execDirUnder decides usability.
-func fixtureBaseCandidates() []string {
-	candidates := []string{os.TempDir()}
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		candidates = append(candidates, dir)
-	}
-	candidates = append(candidates, "/tmp")
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, filepath.Join(home, ".cache"))
-	}
-	return candidates
-}
-
-// fixtureChainTrusted reports whether every component of path, from / down, is
-// a directory another local user cannot replace, and whether path itself is
-// absolute.
-//
-// This is a property of the fixture, not a restatement of the launcher's rule,
-// and the distinction is the point. The fixtures here write shell scripts and
-// execute them, so a base whose ancestry another user can swap would execute
-// that user's script with this user's privileges. That hazard exists whatever
-// the launcher does with its own scratch roots, and it is why this check lives
-// beside the code it protects.
-//
-// It used to ask the launcher instead, by sed-ing its predicate out of
-// scripts/ops/merge-enqueue.sh and eval-ing it. That coupled a Go test to a
-// shell function's source text: the port moved the decisions out of that script
-// and the tail of the file the predicate lived in was no longer this PR's, so
-// the probe died with `scratch_path_is_trusted: command not found` (exit 127)
-// and every fixture below failed at setup. A fixture that asks the code under
-// test to build its own sandbox is testing the fixture; this one establishes its
-// own chain.
-//
-// The rule is the one the hazard needs and no more:
-//
-//   - A component this user or root owns and that is neither group- nor
-//     other-writable is trusted. /tmp's sticky bit is not special-cased: a
-//     sticky directory still lets another user add entries, and this walk is
-//     about replacing the components of a path this test has already resolved,
-//     which sticky does prevent. Sticky therefore settles an other-writable
-//     component, which is exactly /tmp.
-//   - `other` is read from the mode and is independent of any ACL: no ACL can
-//     widen it, and an ACL that shows a read-only owning group says nothing about
-//     it. A world-writable directory with no sticky bit is replaceable however
-//     tidy its ACL looks.
-//   - An extended ACL is read with getfacl when one is present, because on Linux
-//     the mode's group bits are the ACL MASK rather than the owning group's
-//     permission. Reading the mode there refuses a directory the ACL shows nobody
-//     can write, and on a runner where that directory is the only executable
-//     candidate every fixture then fails at setup. The owning group's own
-//     permission is the `group::` line, capped by the mask, and a named user or
-//     named group entry counts too: its effective permission is its own bits AND
-//     the mask, so a named rwx under a writable mask is a grant even though the
-//     mode's group position is the only place the mask is visible. That reading
-//     is POSIX-only. A Darwin native ACL has no mask, so the mode's group bits
-//     stay the owning group's own permission and are checked whether or not an
-//     ACL is present: a read-only native ACL does not close a 0770 group door.
-//   - Anything that cannot be read is untrusted. "The check failed" and "the
-//     answer is no" are different facts and only one is safe to act on.
-//   - Every component is inspected with Lstat, never Stat. The walk runs over
-//     the path EvalSymlinks already resolved, so a component that is a symlink
-//     now is one that appeared AFTER that resolution: another user replaced it
-//     in the window between the resolve and this check. Following it would
-//     inspect the owner and mode of the target -- which can be this user's own
-//     private directory -- while the path still holds an entry that user can
-//     swap again, and the fixture would then write and execute scripts through
-//     it. A component that resolves to a symlink is refused for that reason and
-//     not because symlinks are unwanted in general: macOS's /var ->
-//     /private/var is resolved away before this walk, which is why EvalSymlinks
-//     happens first and only the resolved path is checked.
-func fixtureChainTrusted(t *testing.T, path string) (reason string) {
-	t.Helper()
-	if !filepath.IsAbs(path) {
-		return path + " is not an absolute path"
-	}
-	for _, component := range pathComponents(filepath.Clean(path)) {
-		if reason := fixtureComponentReplaceable(t, component); reason != "" {
-			return reason
-		}
-	}
-	return ""
-}
-
-// fixtureComponentReplaceable names why component can be replaced by another
-// local user, or "" when it cannot.
-func fixtureComponentReplaceable(t *testing.T, component string) string {
-	t.Helper()
-	// Lstat, not Stat: this walks a path EvalSymlinks already resolved, so a
-	// symlink here is a component that changed after that resolution. Stat would
-	// follow it and describe the target -- a directory this user owns at 0700,
-	// say -- while the name along the way is still one another user can retarget.
-	info, err := os.Lstat(component)
-	if err != nil {
-		return fmt.Sprintf("cannot inspect %s (%v)", component, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, _ := os.Readlink(component)
-		return fmt.Sprintf("%s is a symlink to %q, which appeared after the path was resolved, so the entry another user can retarget is what the fixture would write through rather than the directory it points at", component, target)
-	}
-	if !info.IsDir() {
-		return component + " is not a directory"
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return component + ": cannot read its owner"
-	}
-	if uid := int(stat.Uid); uid != os.Getuid() && uid != 0 {
-		return fmt.Sprintf("%s is owned by uid %d, not by this user or root", component, uid)
-	}
-	if info.Mode()&os.ModeSticky != 0 {
-		// Another user may add entries here but cannot rename or delete one this
-		// user created, so a component already resolved under it is safe.
-		return ""
-	}
-	// `other` first, and from the mode only: no ACL can widen it, and an ACL whose
-	// group question reads clean says nothing about it. Asking the ACL first and
-	// returning on its answer skipped this check entirely, which accepted a
-	// world-writable directory carrying a restrictive ACL.
-	perm := info.Mode().Perm()
-	if perm&0o002 != 0 {
-		return component + " is writable by other users and has no sticky bit, so another user can replace entries in it"
-	}
-	acl, present, evaluable := fixtureReadACL(t, component)
-	if !present {
-		// No extended ACL on this component, so the mode bits above are the whole
-		// answer. This is the ordinary case and it stays cheap: one listing.
-	} else if !evaluable {
-		// An ACL exists and this fixture could not read it. Nothing about it can be
-		// shown harmless, so the component is refused and the fixture relocates.
-		// Passing here is the finding: on macOS a 0700 ancestor carrying a native
-		// grant to another local account was accepted as long as the mode looked
-		// private.
-		return component + " has an access ACL this fixture could not evaluate, so no entry in it can be shown to be harmless"
-	} else {
-		grant, readable := aclForeignGrant(acl)
-		switch {
-		case !readable:
-			return component + " has an access ACL whose entries this fixture could not parse, so no entry in it can be shown to be harmless"
-		case grant.entry != "":
-			return component + " has an access ACL entry that may write: " + grant.entry + ", so another local user can replace entries in it"
-		case grant.syntax == aclSyntaxPOSIX:
-			// A POSIX ACL's mask is what the mode's group position holds once the ACL
-			// is present, so a clean group question there is the whole answer: the
-			// owning group's own permission was read from `group::` and capped by the
-			// mask above.
-			return ""
-		}
-		// A Darwin native ACL has no mask, so the mode's group position is still the
-		// owning group's own permission and remains independently effective. A
-		// nonsticky 0770 directory is writable by every member of that group however
-		// tidy its ACL entries are, so the check below still has to run.
-	}
-	if perm&0o020 != 0 {
-		return fmt.Sprintf("%s is writable by group %d with no sticky bit, so another member of that group can replace entries in it", component, stat.Gid)
-	}
-	return ""
-}
-
-// fixtureACLTools is how the fixture asks the platform about extended ACLs. It
-// is a variable so a test can stand in the platform a finding is about: macOS,
-// where getfacl does not exist and the native ACL is only visible through `ls`.
-var fixtureACLTools = localACLTools()
-
-// aclTools is one platform's way of reading an extended ACL.
-type aclTools struct {
-	// listing runs `ls -ldn` on a component. Its mode field carries `+` when an
-	// extended ACL is present.
-	listing func(component string) (string, error)
-	// listingWithACL runs the listing with ACL entries expanded (`ls -ldne` on
-	// Darwin), or fails when the platform's ls cannot do that.
-	listingWithACL func(component string) (string, error)
-	// getfacl returns getfacl's numeric output, or fails when the platform has no
-	// getfacl.
-	getfacl func(component string) (string, error)
-}
-
-// localACLTools binds the probe to this machine's tools, resolved once.
-func localACLTools() aclTools {
-	have := func(name string) bool {
-		_, err := exec.LookPath(name)
-		return err == nil
-	}
-	ls := have("ls")
-	probe := aclTools{
-		listing: func(string) (string, error) {
-			return "", errors.New("ls is not installed")
-		},
-		listingWithACL: func(string) (string, error) {
-			return "", errors.New("ls cannot expand ACLs here")
-		},
-		getfacl: func(string) (string, error) {
-			return "", errors.New("getfacl is not installed")
-		},
-	}
-	if ls {
-		probe.listing = func(component string) (string, error) {
-			out, err := exec.Command("ls", "-ldn", component).Output()
-			return string(out), err
-		}
-		if runtime.GOOS == "darwin" {
-			// -e is what makes ls print the ACL entries themselves; without it the
-			// listing only says an ACL exists.
-			probe.listingWithACL = func(component string) (string, error) {
-				out, err := exec.Command("ls", "-ldne", component).Output()
-				return string(out), err
-			}
-		}
-	}
-	if have("getfacl") {
-		probe.getfacl = func(component string) (string, error) {
-			out, err := exec.Command("getfacl", "-n", "-p", "-c", component).Output()
-			return string(out), err
-		}
-	}
-	return probe
-}
-
-// fixtureReadACL reads component's access ACL and reports what it learned.
-//
-// Three outcomes, and the middle one is the finding this exists for:
-//
-//   - present=false, evaluable=true: there is no extended ACL. `ls` marks such a
-//     directory without `+`, and then the mode bits ARE the whole story no matter
-//     which platform this is.
-//   - present=true, evaluable=true: an ACL exists and its text came back.
-//   - evaluable=false: an ACL exists and this fixture could not read it.
-//
-// The third case used to be reported as "no ACL", which made the mode answer
-// stand for a directory whose ACL nobody had looked at. On macOS there is no
-// getfacl at all, so every TMPDIR ancestor took that path: a directory at 0700
-// whose native ACL granted another local account write and search was accepted,
-// and the fixture writes and executes scripts through a path that account can
-// replace. A reader that cannot see the grant that matters must not answer "no
-// grant" -- it has to say it does not know, and the caller relocates.
-func fixtureReadACL(t *testing.T, component string) (text string, present, evaluable bool) {
-	t.Helper()
-	listed, err := fixtureACLTools.listing(component)
-	if err != nil {
-		// The ACL marker itself could not be read, so whether an ACL exists is
-		// unknown.
-		return "", false, false
-	}
-	if !fixtureListingHasACL(listed) {
-		return "", false, true
-	}
-	if acl, err := fixtureACLTools.getfacl(component); err == nil {
-		return acl, true, true
-	}
-	if expanded, err := fixtureACLTools.listingWithACL(component); err == nil {
-		if _, ok := darwinACLEntries(expanded); ok {
-			return expanded, true, true
-		}
-	}
-	return "", true, false
-}
-
-// fixtureListingHasACL reports whether an `ls -ldn` line marks an extended ACL.
-//
-// The marker is the `+` suffix of the mode field, read from the first field of
-// the first line rather than from anywhere in the output: a `+` in a timestamp
-// or a file name is not an ACL marker.
-func fixtureListingHasACL(listed string) bool {
-	line, _, _ := strings.Cut(listed, "\n")
-	mode, _, _ := strings.Cut(line, " ")
-	return strings.HasSuffix(mode, "+")
-}
-
-// aclForeignWrite reads numeric getfacl output and names the first entry that
-// lets some user other than this one or root replace an entry in the directory,
-// plus whether the ACL could be read at all.
-//
-// An entry may replace an entry in the directory when it holds BOTH write and
-// search: write alone cannot see or remove a name, and search alone cannot create
-// one. The effective permission is the entry's bits AND the mask, because the mask
-// caps every named entry and the owning group; a named `rwx` under a read-only
-// mask cannot write at all, and refusing that would refuse a directory nobody can
-// tamper with.
-//
-// `user::`, `group::` and `other::` are not consulted: those are the owner,
-// alongside the named ones. `other::` is deliberately absent because it lives in
-// the mode and the caller checks it first: no ACL can widen it.
-//
-// A missing mask is not a pass. Without a mask the named entries cannot be shown
-// to be limited, and the convention here is that an answer that cannot be shown
-// is unsafe.
-func aclForeignWrite(acl string) (entry string, readable bool) {
-	var mask string
-	var seenMask bool
-	type aclEntry struct {
-		kind string
-		name string
-		perm string
-	}
-	var entries []aclEntry
-	for line := range strings.SplitSeq(acl, "\n") {
-		fields := strings.Split(line, ":")
-		if len(fields) < 3 {
-			continue
-		}
-		switch fields[0] {
-		case "mask":
-			seenMask = true
-			mask = fields[2]
-		case "user", "group":
-			entries = append(entries, aclEntry{kind: fields[0], name: fields[1], perm: fields[2]})
-		}
-	}
-	if len(entries) == 0 {
-		return "", false
-	}
-	mayReplace := func(perm string) bool {
-		return strings.Contains(perm, "w") && strings.Contains(perm, "x")
-	}
-	for _, e := range entries {
-		if e.name == "" {
-			// `user::` is the owner, whose grant is this user's own and cannot be
-			// used against them. `group::` is the owning group, whose own permission
-			// the mode's group position does NOT report once an ACL is present: that
-			// position is the mask. It is the one base entry that has to be checked
-			// here rather than from the mode.
-			if e.kind == "user" {
-				continue
-			}
-			if !mayReplace(e.perm) {
-				continue
-			}
-			if seenMask && !mayReplace(mask) {
-				continue
-			}
-			return "group::" + e.perm, true
-		}
-		// A named entry. One naming this user or root is this user's own grant, and
-		// cannot be used to replace an entry out from under the fixture. It is
-		// skipped rather than counted, because refusing it would fail every fixture
-		// on a host that grants the operator access to their own TMPDIR.
-		if e.kind == "user" && (e.name == strconv.Itoa(os.Getuid()) || e.name == "0") {
-			continue
-		}
-		if _, err := strconv.ParseUint(e.name, 10, 32); err != nil {
-			// getfacl -n prints numeric ids; anything else is not an entry this
-			// function can reason about, so it is not counted as a grant.
-			continue
-		}
-		if !mayReplace(e.perm) {
-			continue
-		}
-		if seenMask && !mayReplace(mask) {
-			continue
-		}
-		return e.kind + ":" + e.name + ":" + e.perm, true
-	}
-	return "", true
-}
-
-// darwinACLEntries parses the ACL entries that `ls -le` appends to its listing,
-// and reports whether the text was parseable as a Darwin ACL at all.
-//
-// Darwin prints one entry per line after the listing, indented, in the form
-//
-//	0: user:501 allow read,write,execute
-//	1: group:staff deny write
-//
-// The index prefix is what distinguishes an entry from the listing line above it.
-// A directory with no ACL entries at all is not a parse failure: `ls -e` prints
-// no entry lines, and that is the ordinary case this must keep accepting.
-func darwinACLEntries(listing string) (entries []string, ok bool) {
-	for line := range strings.SplitSeq(listing, "\n") {
-		trimmed := strings.TrimSpace(line)
-		idx, rest, found := strings.Cut(trimmed, ": ")
-		if !found {
-			continue
-		}
-		if _, err := strconv.Atoi(idx); err != nil {
-			// Not an indexed entry line: the listing itself, or a continuation.
-			continue
-		}
-		entries = append(entries, strings.TrimSpace(rest))
-	}
-	// Parseable means the tool ran and its output had the shape of a listing.
-	// No entries is a valid, harmless answer; garbage is not, because the caller
-	// would then accept a path whose ACL it never understood.
-	return entries, strings.Contains(listing, "total ") || len(entries) > 0 || strings.Contains(listing, "\n")
-}
-
-// aclSyntax says which of the two ACL syntaxes a reader returned, because they
-// answer the mode's group position differently. The zero value is neither, and
-// the caller keeps the mode's group question for it: an ACL whose syntax nobody
-// classified cannot be the reason to stop asking.
-type aclSyntax int8
-
-const (
-	// aclSyntaxPOSIX is getfacl output, where the mode's group position is the
-	// ACL mask and `group::` is the owning group's own permission.
-	aclSyntaxPOSIX aclSyntax = iota + 1
-	// aclSyntaxDarwin is a Darwin native ACL from `ls -ldne`. It has no mask, so
-	// the mode's group position stays the owning group's permission.
-	aclSyntaxDarwin
-)
-
-// aclGrant is what a reader found in an ACL: the first entry that lets some
-// account other than this user or root replace an entry in the directory (empty
-// when there is none), which syntax the text was, and whether it could be read
-// at all.
-type aclGrant struct {
-	entry  string
-	syntax aclSyntax
-}
-
-// aclForeignGrant reads either ACL syntax and reports what could replace an
-// entry in the directory, plus whether the text could be read at all.
-//
-// The two syntaxes differ in exactly the way that made the Darwin path unsafe to
-// skip: getfacl caps a named entry with a mask on Linux, and Darwin has no mask
-// because its ACLs are NFSv4-style and apply as written. The syntax is part of
-// the answer rather than inferred again by the caller, so the group question is
-// answered from the ACL that was actually read.
-func aclForeignGrant(text string) (grant aclGrant, readable bool) {
-	if strings.Contains(text, ": ") && !strings.Contains(text, "::") {
-		entry, readable := darwinACLForeignGrant(text)
-		return aclGrant{entry: entry, syntax: aclSyntaxDarwin}, readable
-	}
-	entry, readable := aclForeignWrite(text)
-	return aclGrant{entry: entry, syntax: aclSyntaxPOSIX}, readable
-}
-
-// darwinACLForeignGrant names the first Darwin ACL entry that grants a foreign
-// account write AND search on the directory.
-//
-// Darwin resolves `allow`/`deny` per entry and per permission, so the question
-// is whether some allowed entry names an account that is not this user or root
-// and carries both write (add or remove a name) and execute (traverse to it).
-// A deny entry grants nothing; a `user:` entry with no name is the owner, whose
-// grant cannot be used against this user.
-func darwinACLForeignGrant(listing string) (entry string, readable bool) {
-	entries, ok := darwinACLEntries(listing)
-	if !ok {
-		return "", false
-	}
-	for _, e := range entries {
-		// "user:501 allow read,write,execute" -- the verdict comes BEFORE the
-		// permission list, which is the opposite of getfacl's layout.
-		subject, rest, found := strings.Cut(e, " ")
-		if !found {
-			continue
-		}
-		verdict, perms, found := strings.Cut(strings.TrimSpace(rest), " ")
-		if !found || verdict != "allow" {
-			continue
-		}
-		perms = strings.TrimSpace(perms)
-		if !strings.Contains(perms, "write") || !strings.Contains(perms, "execute") {
-			continue
-		}
-		kind, name, found := strings.Cut(subject, ":")
-		if !found {
-			continue
-		}
-		if kind != "user" && kind != "group" {
-			continue
-		}
-		if name == "" && kind == "user" {
-			// The owner, whose grant is this user's own.
-			continue
-		}
-		if kind == "user" && (name == strconv.Itoa(os.Getuid()) || name == "0") {
-			continue
-		}
-		if kind == "group" && name == strconv.Itoa(os.Getgid()) {
-			// The owning group's grant is already the mode's group question, and
-			// counting it here would refuse every group-writable TMPDIR twice.
-			continue
-		}
-		return kind + ":" + name + " allow " + perms, true
-	}
-	return "", true
-}
-
-// execDirUnder returns a private, exec-capable directory under base, or "" and
-// the reason base cannot host one.
-//
-// The order is the point. base is resolved, every component from the root down
-// is checked, and only a base that passes gets a mkdir, a write or an exec
-// beneath it.
-func execDirUnder(t *testing.T, base string) (dir, reason string) {
-	t.Helper()
-	resolved, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		return "", fmt.Sprintf("cannot resolve it (%v)", err)
-	}
-	if reason := replaceableAncestor(t, resolved); reason != "" {
-		return "", reason
-	}
-	// MkdirTemp is 0700 whatever the runner's umask is, which keeps the fixture's
-	// own entry private once the chain above it is trusted.
-	//
-	// The created path is held in its own variable, not in the named result. A
-	// `return "", reason` below clears the result, and a cleanup closing over that
-	// result would then RemoveAll("") and leave the directory and its probe behind
-	// on every rejected candidate -- a leak in the code that exists to refuse
-	// candidates, which is the one place it is least likely to be noticed.
-	created, err := os.MkdirTemp(resolved, "mergeq-fixture.")
-	if err != nil {
-		return "", fmt.Sprintf("cannot create a directory in it (%v)", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(created) })
-	probe := filepath.Join(created, "exec-probe.sh")
-	writeExecutable(t, probe, "#!/usr/bin/env bash\nexit 0\n")
-	if err := exec.Command(probe).Run(); err != nil {
-		return "", fmt.Sprintf("the filesystem cannot execute a program there (%v)", err)
-	}
-	return created, ""
-}
-
-// replaceableAncestor names the first component of path that another local user
-// can replace, or "" when the chain is this user's to control.
-//
-// This is the fixture's own rule, applied to the path the fixture is about to
-// create and execute under. It is deliberately not delegated to
-// scripts/ops/merge-enqueue.sh: that script's copy of this predicate travels
-// with the launcher, and a test does not get its environment by asking the code
-// under test to describe one. See fixtureChainTrusted.
-func replaceableAncestor(t *testing.T, path string) string {
-	t.Helper()
-	return fixtureChainTrusted(t, path)
-}
-
-// widenedFixtureDir creates a directory under the trusted fixture base and
-// returns it, for a case that is about to WIDEN it to a mode another user could
-// write through.
-//
-// The widening is the hazard, so the entry that gets widened has to be one this
-// test already owns. `t.TempDir()` descends from the ambient TMPDIR, and on a
-// TMPDIR whose ancestor another local user can replace, that user can swap the
-// entry between the mkdir and the chmod: the chmod then lands on their target,
-// and a test run changes the permissions of a directory the operator owns. The
-// fixture would be performing the hazard it exists to describe.
-//
-// The base is the same one every other fixture here uses, so it is established
-// rather than inherited: a private directory under a chain this fixture's own
-// rule accepts, on a filesystem that can execute. The ancestry is asked about
-// again after the create, because a base is only as good as what it resolved to.
-func widenedFixtureDir(t *testing.T, name string) string {
-	t.Helper()
-	base := fixtureExecDir(t)
-	dir := filepath.Join(base, name)
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatalf("create %s: %v", dir, err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	created, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatalf("resolve %s: %v", dir, err)
-	}
-	if reason := replaceableAncestor(t, created); reason != "" {
-		t.Fatalf("%s was created under %s, which this fixture's own chain rule does not trust: this case is about to widen that directory, so the widening has to land on an entry this test owns (%s)", created, base, reason)
-	}
-	return dir
-}
-
-// pathComponents lists path's components from the root down.
-func pathComponents(path string) []string {
-	var components []string
-	for probe := filepath.Clean(path); ; probe = filepath.Dir(probe) {
-		components = append(components, probe)
-		if probe == filepath.Dir(probe) {
-			break
-		}
-	}
-	for i, j := 0, len(components)-1; i < j; i, j = i+1, j-1 {
-		components[i], components[j] = components[j], components[i]
-	}
-	return components
-}
 
 // writeExecutable writes an executable script, holding syscall.ForkLock so a
 // concurrent fork in this test binary cannot inherit the write descriptor and
@@ -683,7 +55,7 @@ func pidGone(pid int) bool {
 // must be gone. A pipe bound alone cannot pass this: closing the pipe returns
 // from Run, it does not stop the child.
 func TestGHCancellationKillsTheRealCLIAChildWrapperLeaves(t *testing.T) {
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	// The child ignores TERM, so only a group KILL reaches it, and it holds no
 	// pipe: this case must fail on the child's survival alone.
@@ -709,7 +81,7 @@ exit 0
 	// An explicit handle. Empty reads EVENER_MERGEQ_GH_GROUP_FILE, and an
 	// inherited value would make this fixture publish over, and then clear, a
 	// live launcher's handle for the helper it is stopping.
-	groupFile := filepath.Join(fixtureExecDir(t), "gh-group")
+	groupFile := filepath.Join(t.TempDir(), "gh-group")
 	done := make(chan error, 1)
 	go func() {
 		_, err := (GHClient{GH: wrapper, GroupFile: groupFile}).run(ctx, "api", "graphql")
@@ -763,7 +135,7 @@ exit 0
 // when the deadline kills the group -- after writing the diagnostic.
 func TestGHKilledWhileWaitingForItsReplyIsNotARefusal(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	killed := filepath.Join(dir, "gh-killed")
 	// A token this test chose, so the check below pins that the reader is handed
 	// whatever gh wrote to stderr rather than that any wording survived.
@@ -863,7 +235,7 @@ exit 1
 // fail and the deferred cleanup then removed the directory itself.
 func TestGHPublishDoesNotRemoveAHandleItNeverWrote(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	// A directory at the handle name: the rename onto it fails, which is the
 	// publication failure this case needs. It is also the thing a careless cleanup
 	// deletes, because os.Remove removes an empty directory.
@@ -917,12 +289,12 @@ func TestGHDrainWithoutAReplyIsNotSuccess(t *testing.T) {
 	// writes nothing before it goes; the second writes a whole reply first and
 	// then leaves the same kind of descendant behind. Only the first is a
 	// missing answer, and the drain bound must tell them apart.
-	silent := filepath.Join(fixtureExecDir(t), "gh-silent")
+	silent := filepath.Join(t.TempDir(), "gh-silent")
 	writeExecutable(t, silent, "#!/usr/bin/env bash\n( sleep 30 ) &\nexit 0\n")
-	answered := filepath.Join(fixtureExecDir(t), "gh-answered")
+	answered := filepath.Join(t.TempDir(), "gh-answered")
 	writeExecutable(t, answered, "#!/usr/bin/env bash\nprintf '{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR_1\",\"state\":\"OPEN\"}}}}'\n( sleep 30 ) &\nexit 0\n")
 
-	c := GHClient{GH: silent, GroupFile: filepath.Join(fixtureExecDir(t), "group")}
+	c := GHClient{GH: silent, GroupFile: filepath.Join(t.TempDir(), "group")}
 	out, err := c.run(context.Background(), "api", "graphql")
 	if err == nil {
 		t.Fatalf("a wrapper that exited before answering was read as a successful call (out %q): an enqueue would be reported as landed on a reply nobody received", string(out))
@@ -933,7 +305,7 @@ func TestGHDrainWithoutAReplyIsNotSuccess(t *testing.T) {
 
 	// And the case the drain bound exists for still succeeds: a complete reply,
 	// with a descendant merely holding the pipe open.
-	c = GHClient{GH: answered, GroupFile: filepath.Join(fixtureExecDir(t), "group")}
+	c = GHClient{GH: answered, GroupFile: filepath.Join(t.TempDir(), "group")}
 	out, err = c.run(context.Background(), "api", "graphql")
 	if err != nil {
 		t.Fatalf("a complete reply with a descendant holding the pipe was refused: %v", err)
@@ -1028,7 +400,7 @@ func TestGraphqlRefusalWantsRejectionEvidenceNotAMessage(t *testing.T) {
 // reach the read-back and let it decide.
 func TestGHGatewayBodyIsNotAnAnswerToTheMutation(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	// A token this test chose, so the detail check below pins that gh's stderr
 	// survives the classification rather than that production wording does. The
 	// literal cannot appear in production copy, so it cannot stand in for one.
@@ -1093,7 +465,7 @@ fi
 
 func TestGHPublishRefusesAPlantedSymlink(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	const original = "keep these bytes\n"
 	if err := os.WriteFile(victim, []byte(original), 0o600); err != nil {
@@ -1142,7 +514,7 @@ func TestGHPublishRefusesAPlantedSymlink(t *testing.T) {
 // binary that has already exited -- a leak that hides the next regression.
 func TestGHPublishesItsLiveProcessGroup(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	groupFile := filepath.Join(dir, "gh-group")
 	release := filepath.Join(dir, "release")
 	gh := filepath.Join(dir, "gh")
@@ -1427,519 +799,6 @@ func TestRunRefRendersTheResolvedRunOrThePrefix(t *testing.T) {
 	}
 }
 
-// TestMergEQFixtureBaseIsTrustedAndExecutable pins the two properties the
-// executable fixtures need from their base, and pins them where they are
-// decided rather than through a case that would time out without them.
-//
-// The base these fixtures run from is not only storage: a script written there
-// is executed, so a base another local user can replace is a way to run their
-// program with this user's privileges. Checking the leaf's mode does not answer
-// that -- the leaf is private and the ancestor is the way in. The same base also
-// has to be able to execute a program, or every case under it waits out a
-// deadline for a fixture that never ran.
-//
-// Both are asked directly, because a case that only fails by timing out says
-// "something is wrong" and not which of the two it was.
-func TestMergEQFixtureBaseIsTrustedAndExecutable(t *testing.T) {
-	// Not parallel itself: the last subtest sets TMPDIR for the process.
-	t.Run("a replaceable ancestor is refused", func(t *testing.T) {
-		t.Parallel()
-		// The directory has to be replaceable for the case to mean anything, and
-		// it has to be created somewhere this test owns before it is made so. It
-		// is therefore a child of the trusted fixture base, not of t.TempDir():
-		// t.TempDir() descends from the ambient TMPDIR, and on a TMPDIR whose
-		// ancestor another user can replace, the entry this call creates can be
-		// swapped between the mkdir and the chmod. The chmod would then land on
-		// that user's target, which is an operator-owned directory made writable
-		// by a test run -- the hazard this case exists to describe, performed by
-		// the case itself.
-		dir := widenedFixtureDir(t, "replaceable")
-		if err := os.Chmod(dir, 0o777); err != nil {
-			t.Fatalf("make %s replaceable: %v", dir, err)
-		}
-		// A 0777 directory is only replaceable if no sticky bit protects it. If the
-		// runner's umask or mount options left one on, this case cannot state its
-		// premise and says so instead of passing for the wrong reason.
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatalf("stat %s: %v", dir, err)
-		}
-		if info.Mode()&os.ModeSticky != 0 {
-			t.Skipf("%s came back sticky, so it is not the replaceable base this case needs", dir)
-		}
-		if reason := replaceableAncestor(t, dir); reason == "" {
-			t.Fatalf("%s is writable by other users with no sticky bit, and the ancestor rule accepted it: another user can replace entries in it, so a script this test executes from there may not be the script it wrote", dir)
-		}
-		// And the refusal reaches the function the fixtures actually call, not only
-		// the predicate: handing it this base must not return a directory.
-		if got, reason := execDirUnder(t, dir); reason == "" {
-			t.Fatalf("execDirUnder(%s) returned %s under a replaceable ancestor: the fixture would execute a program from a path another user can swap", dir, got)
-		}
-	})
-	t.Run("a writable ACL mask over a read-only group is accepted", func(t *testing.T) {
-		t.Parallel()
-		// The opposite error, and the one that broke fixture setup rather than
-		// weakening a check: on Linux the mode's group position is the ACL MASK
-		// when an access ACL is present, so a directory whose mask is rwx while
-		// `group::` is r-x and no named entry holds write is NOT group-writable.
-		// A rule that reads the mode alone refuses it.
-		//
-		// On a runner where such a directory is the only executable candidate -- a
-		// noexec /tmp, for instance -- every fixture then fails while setting itself
-		// up, on a host where nothing can actually tamper with it. That is why the
-		// ACL's `group::` line decides when one is present.
-		dir := widenedFixtureDir(t, "acl-mask-readonly-group")
-		if _, err := exec.LookPath("setfacl"); err != nil {
-			t.Skipf("setfacl is not installed, so a POSIX access ACL cannot be manufactured here: %v", err)
-		}
-		if _, err := exec.LookPath("getfacl"); err != nil {
-			t.Skipf("getfacl is not installed, so the ACL could not be read either and this premise has no meaning: %v", err)
-		}
-		if err := exec.Command("setfacl", "-m", "g::r-x", "-m", "m::rwx", dir).Run(); err != nil {
-			t.Skipf("could not set the ACL on %s (%v): the filesystem may not support POSIX ACLs", dir, err)
-		}
-		t.Cleanup(func() { _ = exec.Command("setfacl", "-b", dir).Run() })
-		// The premise, checked rather than assumed: the mask carries write, the
-		// owning group does not, and no named entry does.
-		acl, err := exec.Command("getfacl", "-p", "-c", dir).Output()
-		if err != nil {
-			t.Fatalf("read the ACL of %s: %v", dir, err)
-		}
-		text := string(acl)
-		if !strings.Contains(text, "mask::rwx") || !strings.Contains(text, "group::r-x") {
-			t.Skipf("the ACL came back as %q, which is not the writable-mask/read-only-group shape this case needs", strings.TrimSpace(text))
-		}
-		if reason := replaceableAncestor(t, dir); reason != "" {
-			t.Fatalf("the fixture selector refused %s, whose ACL grants the owning group no write: the mode bits are the ACL mask here, not the owning group's permission, so a selector that decides on them fails on a host where the directory is safe (%s)", dir, reason)
-		}
-		if got, reason := execDirUnder(t, dir); reason != "" {
-			t.Fatalf("execDirUnder(%s) refused a directory whose ACL grants no foreign write (%s): on a runner where this is the only executable candidate, every fixture would fail during setup", dir, reason)
-		} else if !strings.HasPrefix(got, dir+string(os.PathSeparator)) {
-			t.Fatalf("execDirUnder(%s) returned %s, want a directory under it", dir, got)
-		}
-	})
-	t.Run("a group-writable ancestor is refused even for a member", func(t *testing.T) {
-		t.Parallel()
-		// 0770 is writable by the owning group but not by others, so an
-		// other-writable check does not see it. Being in the group is not the
-		// question: another member is another user, and can rename or delete the
-		// fixture's entry and put their own script where the test will execute it.
-		// Under the trusted fixture base for the same reason as the case above:
-		// the directory is deliberately widened, so the entry that is widened has
-		// to be an entry this test already owns.
-		dir := widenedFixtureDir(t, "group-writable")
-		if err := os.Chmod(dir, 0o770); err != nil {
-			t.Fatalf("make %s group-writable: %v", dir, err)
-		}
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatalf("stat %s: %v", dir, err)
-		}
-		if info.Mode()&os.ModeSticky != 0 {
-			t.Skipf("%s came back sticky, so it is not the group-writable base this case needs", dir)
-		}
-		if info.Mode().Perm()&0o002 != 0 {
-			t.Skipf("%s came back other-writable, so it does not isolate the group bit", dir)
-		}
-		// The premise: this process IS in the owning group, which is what made the
-		// old predicate accept it.
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			t.Skip("cannot read the owning group on this platform")
-		}
-		inGroup := int(stat.Gid) == os.Getgid()
-		if !inGroup {
-			if gids, err := os.Getgroups(); err == nil {
-				inGroup = slices.Contains(gids, int(stat.Gid))
-			}
-		}
-		if !inGroup {
-			t.Skipf("%s is owned by group %d, which this process is not in, so the pre-fix acceptance cannot be reproduced here", dir, stat.Gid)
-		}
-		if reason := replaceableAncestor(t, dir); reason == "" {
-			t.Fatalf("%s is writable by group %d and this test was expected to refuse it: another member of that group can replace entries in it", dir, stat.Gid)
-		}
-		if got, reason := execDirUnder(t, dir); reason == "" {
-			t.Fatalf("execDirUnder(%s) returned %s under a group-writable ancestor: the fixture would execute a program from a path another member of the group can swap", dir, got)
-		}
-	})
-	t.Run("a named grant on a private directory is refused", func(t *testing.T) {
-		t.Parallel()
-		// The mode says 0700, so a rule that reads the mode alone calls this
-		// directory private. The ACL says otherwise: one named user holds rwx, and
-		// the mask carries write so the grant is effective. That user can replace
-		// entries in this directory, and the fixture executes scripts through it --
-		// the mode's other and group bits never see a named entry at all.
-		if _, err := exec.LookPath("setfacl"); err != nil {
-			t.Skipf("setfacl is not installed, so a POSIX access ACL cannot be manufactured here: %v", err)
-		}
-		if _, err := exec.LookPath("getfacl"); err != nil {
-			t.Skipf("getfacl is not installed, so the ACL could not be read either: %v", err)
-		}
-		dir := widenedFixtureDir(t, "named-grant")
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Fatalf("make %s private: %v", dir, err)
-		}
-		// nobody, so the grantee is a real uid that is neither this user nor root.
-		if err := exec.Command("setfacl", "-m", "u:65534:rwx", dir).Run(); err != nil {
-			t.Skipf("could not grant a named user rwx on %s (%v): the filesystem may not support POSIX ACLs", dir, err)
-		}
-		t.Cleanup(func() { _ = exec.Command("setfacl", "-b", dir).Run() })
-		// The premise, checked rather than assumed: no base entry other than the
-		// named user grants write, and the mask lets the named grant through.
-		//
-		// The `other` field is read from the mode, which is the only place it lives.
-		// The owning group's own permission is NOT: `setfacl` writes the mask into
-		// the mode's group position, so the mode here reads 0770 because `mask::rwx`,
-		// not because `group::` can write. That is the same interaction the
-		// ACL-mask case above is about, and reading the mode for the group answer
-		// here would skip this case on the very hosts it applies to.
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatalf("stat %s: %v", dir, err)
-		}
-		if perm := info.Mode().Perm(); perm&0o007 != 0 {
-			t.Skipf("%s came back %04o, so another user may write through its mode and this case would not isolate the named grant", dir, perm)
-		}
-		acl, err := exec.Command("getfacl", "-n", "-p", "-c", dir).Output()
-		if err != nil {
-			t.Fatalf("read the ACL of %s: %v", dir, err)
-		}
-		text := string(acl)
-		if !strings.Contains(text, "user:65534:rwx") ||
-			!strings.Contains(text, "mask::rwx") ||
-			!strings.Contains(text, "group::---") {
-			t.Skipf("the ACL came back as %q, which is not the effective named grant this case needs", strings.TrimSpace(text))
-		}
-		if reason := replaceableAncestor(t, dir); reason == "" {
-			t.Fatalf("%s is 0700 but its ACL grants uid 65534 rwx through a writable mask, and the fixture rule accepted it: that user can replace an entry, and the suite executes scripts from this path", dir)
-		}
-		if got, reason := execDirUnder(t, dir); reason == "" {
-			t.Fatalf("execDirUnder(%s) returned %s under a named rwx grant: the fixture would execute a program from a path another local user can swap", dir, got)
-		}
-	})
-	t.Run("a world-writable directory is refused even behind a restrictive ACL", func(t *testing.T) {
-		t.Parallel()
-		// The other direction, and the one that skips a check rather than missing a
-		// grant: a directory whose owning group and mask are read-only still has
-		// `other::rwx`, so any local user can replace entries in it. Reading the ACL
-		// first and returning on the group question never asks about `other` at all.
-		//
-		// No ACL can widen `other`; it is the mode's own field, which is why the
-		// world check is independent of the ACL group question.
-		if _, err := exec.LookPath("setfacl"); err != nil {
-			t.Skipf("setfacl is not installed, so a POSIX access ACL cannot be manufactured here: %v", err)
-		}
-		dir := widenedFixtureDir(t, "world-writable-restrictive-acl")
-		if err := os.Chmod(dir, 0o777); err != nil {
-			t.Fatalf("make %s world-writable: %v", dir, err)
-		}
-		if err := exec.Command("setfacl", "-m", "g::r-x", "-m", "m::r-x", dir).Run(); err != nil {
-			t.Skipf("could not set the ACL on %s (%v): the filesystem may not support POSIX ACLs", dir, err)
-		}
-		t.Cleanup(func() { _ = exec.Command("setfacl", "-b", dir).Run() })
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatalf("stat %s: %v", dir, err)
-		}
-		if info.Mode()&os.ModeSticky != 0 {
-			t.Skipf("%s came back sticky, so it is not the replaceable base this case needs", dir)
-		}
-		if perm := info.Mode().Perm(); perm&0o002 == 0 {
-			t.Skipf("%s came back %04o, so it is not world-writable and this case has no premise", dir, perm)
-		}
-		if reason := replaceableAncestor(t, dir); reason == "" {
-			t.Fatalf("%s is world-writable with no sticky bit, and the fixture rule accepted it because the ACL's group question came back clean: another user can replace entries in it", dir)
-		}
-	})
-	t.Run("a component that changed to a symlink is refused", func(t *testing.T) {
-		t.Parallel()
-		// The race the check is for, in miniature. The fixture resolves its base
-		// with EvalSymlinks and then walks the components. A component under a
-		// sticky directory belonging to another user can be renamed away and
-		// replaced with a symlink in that window: the walk would then describe the
-		// TARGET (this user's own 0700 directory, say) while the name along the
-		// path is one that user can retarget again at will.
-		//
-		// Stat follows the link and reports the target, so it accepts the swap. The
-		// step that changes and then the check that reads it are separated here by
-		// construction rather than by timing: the link is planted before the walk
-		// runs, which is exactly the state the race produces.
-		base := fixtureExecDir(t)
-		resolvedTarget := filepath.Join(base, "resolved-target")
-		if err := os.Mkdir(resolvedTarget, 0o700); err != nil {
-			t.Fatalf("make the trusted target: %v", err)
-		}
-		// The parent the fixture walks through: this user owns it, so the only
-		// reason to refuse is the link below.
-		parent := filepath.Join(base, "swapped-parent")
-		if err := os.Mkdir(parent, 0o700); err != nil {
-			t.Fatalf("make the walked parent: %v", err)
-		}
-		link := filepath.Join(parent, "component")
-		if err := os.Symlink(resolvedTarget, link); err != nil {
-			t.Fatalf("plant the swapped component: %v", err)
-		}
-		// The premise: Stat, and therefore the pre-fix check, sees the target and
-		// would have called this component a trusted 0700 directory.
-		if info, err := os.Stat(link); err != nil {
-			t.Fatalf("stat the link: %v", err)
-		} else if !info.IsDir() || info.Mode().Perm() != 0o700 {
-			t.Fatalf("the target reads as %v, so this case does not isolate the symlink: the whole point is that following the link looks safe", info.Mode())
-		}
-		if reason := replaceableAncestor(t, link); reason == "" {
-			t.Fatalf("%s is a symlink that appeared after the path was resolved, and the fixture rule accepted it by following it to a private 0700 directory: another user can retarget that name between the resolve and the check, so the fixture would write and execute scripts through a path they control", link)
-		}
-		// And the same path with the link replaced by the real directory is
-		// accepted, so the rule refuses the symlink rather than the location.
-		if err := os.Remove(link); err != nil {
-			t.Fatalf("remove the link: %v", err)
-		}
-		if err := os.Mkdir(link, 0o700); err != nil {
-			t.Fatalf("make the component a real directory: %v", err)
-		}
-		if reason := replaceableAncestor(t, link); reason != "" {
-			t.Fatalf("a real 0700 directory under a trusted parent was refused (%s): the rule must refuse the swap, not the path", reason)
-		}
-	})
-	t.Run("a Darwin ACL granting a foreign account is refused", func(t *testing.T) {
-		// Not parallel: it swaps the platform seam the ACL reader uses, and a
-		// parallel case reading a real ACL would see the stand-in.
-		//
-		// macOS has no getfacl -- the reason fixtureReadACL used to answer "no ACL"
-		// there -- so an ancestor at 0700 whose NATIVE ACL grants another local
-		// account read,write,execute was accepted on the mode alone, and the
-		// fixture writes and executes scripts through that path. The seam stands
-		// in that platform: ls says `+`, getfacl does not exist, and ls -e is the
-		// only place the grant is visible.
-		dir := widenedFixtureDir(t, "darwin-acl")
-		// A Darwin ACL as `ls -le` prints it, granting uid 424242 write and execute.
-		const foreignACL = `total 0
-drwx------  2 501  staff  64 Nov 18 12:00 darwin-acl
- 0: user:424242 allow read,write,execute
- 1: group:staff deny write
-`
-		defer func(tools aclTools) { fixtureACLTools = tools }(fixtureACLTools)
-		fixtureACLTools = aclTools{
-			listing: func(string) (string, error) {
-				// The mode field carries `+`, which is how both platforms say an
-				// extended ACL is present.
-				return "drwx------+ 2 501 staff 64 Nov 18 12:00 darwin-acl\n", nil
-			},
-			listingWithACL: func(string) (string, error) { return foreignACL, nil },
-			getfacl: func(string) (string, error) {
-				return "", errors.New("exec: \"getfacl\": executable file not found in $PATH")
-			},
-		}
-		if reason := fixtureComponentReplaceable(t, dir); reason == "" {
-			t.Fatalf("%s was accepted although its native ACL grants uid 424242 write and execute: the fixture would execute a script from a path that account can replace", dir)
-		}
-
-		// And the ordinary developer path must not refuse. A directory with no
-		// extended ACL has no `+` in its mode, so the mode answer stands on every
-		// platform -- getfacl present or not.
-		fixtureACLTools = aclTools{
-			listing: func(string) (string, error) {
-				return "drwx------ 2 501 staff 64 Nov 18 12:00 darwin-acl\n", nil
-			},
-			listingWithACL: func(string) (string, error) {
-				t.Fatal("ls -e was asked about a directory with no ACL marker: the mode answer stands and no ACL read was needed")
-				return "", nil
-			},
-			getfacl: func(string) (string, error) {
-				t.Fatal("getfacl was asked about a directory with no ACL marker")
-				return "", nil
-			},
-		}
-		if reason := fixtureComponentReplaceable(t, dir); reason != "" {
-			t.Fatalf("%s was refused although it has no extended ACL: refusing the ordinary case would break every fixture on a platform without getfacl (%s)", dir, reason)
-		}
-
-		// A harmless Darwin ACL stays usable: read-only entries cannot replace
-		// anything, so the directory is accepted rather than refused into a
-		// relocation on every developer's machine.
-		fixtureACLTools = aclTools{
-			listing: func(string) (string, error) {
-				return "drwx------+ 2 501 staff 64 Nov 18 12:00 darwin-acl\n", nil
-			},
-			listingWithACL: func(string) (string, error) {
-				return `total 0
-drwx------+ 2 501 staff 64 Nov 18 12:00 darwin-acl
- 0: user:424242 allow read
- 1: user:424243 deny read,write,execute
-`, nil
-			},
-			getfacl: func(string) (string, error) {
-				return "", errors.New("getfacl is not installed")
-			},
-		}
-		if reason := fixtureComponentReplaceable(t, dir); reason != "" {
-			t.Fatalf("%s was refused although its ACL grants nobody write and execute: a harmless ACL must stay usable (%s)", dir, reason)
-		}
-
-		// A read-only native ACL does not make the mode's group bits harmless.
-		// Darwin has no ACL mask, so the mode's group position is still the owning
-		// group's own permission and stays independently effective: a nonsticky
-		// 0770 directory is writable by every member of that group however tidy
-		// its ACL entries are, and another member can replace the entry the
-		// fixture executes a script from. Only a POSIX ACL replaces the group
-		// question with its mask.
-		groupWritable := widenedFixtureDir(t, "darwin-acl-group-writable")
-		if err := os.Chmod(groupWritable, 0o770); err != nil {
-			t.Fatalf("make %s group-writable: %v", groupWritable, err)
-		}
-		info, err := os.Stat(groupWritable)
-		if err != nil {
-			t.Fatalf("stat %s: %v", groupWritable, err)
-		}
-		if perm := info.Mode().Perm(); perm&0o020 == 0 || perm&0o002 != 0 || info.Mode()&os.ModeSticky != 0 {
-			t.Skipf("%s came back %04o, which is not the nonsticky group-writable-only directory this case needs", groupWritable, perm)
-		}
-		groupStat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			t.Skip("cannot read the owning group on this platform")
-		}
-		fixtureACLTools = aclTools{
-			listing: func(string) (string, error) {
-				return "drwxrwx---+ 2 501 staff 64 Nov 18 12:00 darwin-acl-group-writable\n", nil
-			},
-			listingWithACL: func(string) (string, error) {
-				return `total 0
-drwxrwx---+ 2 501 staff 64 Nov 18 12:00 darwin-acl-group-writable
- 0: user:424242 allow read
- 1: group:staff deny write
-`, nil
-			},
-			getfacl: func(string) (string, error) {
-				return "", errors.New("getfacl is not installed")
-			},
-		}
-		if reason := fixtureComponentReplaceable(t, groupWritable); reason == "" {
-			t.Fatalf("%s is group-writable with no sticky bit and its native ACL merely declines to add a grant: Darwin's native ACL does not turn the mode's group bits into a mask, so a member of group %d can replace an entry there and the fixture would execute their script", groupWritable, groupStat.Gid)
-		}
-
-		// And an ACL that exists but cannot be read at all relocates rather than
-		// passing: what cannot be shown harmless is not harmless.
-		fixtureACLTools = aclTools{
-			listing: func(string) (string, error) {
-				return "drwx------+ 2 501 staff 64 Nov 18 12:00 darwin-acl\n", nil
-			},
-			listingWithACL: func(string) (string, error) {
-				return "", errors.New("ls does not take -e here")
-			},
-			getfacl: func(string) (string, error) {
-				return "", errors.New("getfacl is not installed")
-			},
-		}
-		if reason := fixtureComponentReplaceable(t, dir); reason == "" {
-			t.Fatalf("%s was accepted although an extended ACL is present and neither reader could evaluate it", dir)
-		}
-	})
-	t.Run("an exec-capable base is accepted", func(t *testing.T) {
-		t.Parallel()
-		base := fixtureExecDir(t)
-		if reason := replaceableAncestor(t, base); reason != "" {
-			t.Fatalf("the base the fixtures use is replaceable: %s", reason)
-		}
-		if err := exec.Command(filepath.Join(base, "exec-probe.sh")).Run(); err != nil {
-			t.Fatalf("%s cannot execute a program (%v), and the fixtures there launch scripts", base, err)
-		}
-	})
-	t.Run("a replaceable TMPDIR falls back rather than failing the case", func(t *testing.T) {
-		// Not parallel: it changes the process environment the candidate list
-		// reads, and t.Setenv panics in a parallel test.
-		//
-		// The fallback is established BEFORE TMPDIR is invalidated, and it is the
-		// runtime directory rather than only a validated base. Overriding TMPDIR
-		// otherwise leaves the case depending on whatever XDG_RUNTIME_DIR and HOME
-		// the runner supplies, and the module gate supplies neither a runtime dir
-		// nor a HOME with a .cache -- its cache lives in XDG_CACHE_HOME -- so
-		// fixtureExecDir would fail before reaching the assertion. That is the
-		// vacuous shape: a test that cannot reach its own check proves nothing.
-		// Owning the runtime dir puts a usable candidate immediately after the
-		// replaceable TMPDIR, so the assertion below is about the fallback and not
-		// about which roots this host happens to have.
-		fallback, reason := execDirUnder(t, fixtureExecDir(t))
-		if reason != "" {
-			t.Fatalf("could not establish the fallback this case needs: %s", reason)
-		}
-		t.Setenv("XDG_RUNTIME_DIR", fallback)
-		// Under the trusted fixture base, not t.TempDir(): this directory is
-		// widened to 0777, so the entry that gets widened must be one this test
-		// already owns. Under an ambient TMPDIR another user could replace the
-		// entry between the mkdir and the chmod and the chmod would land on a
-		// directory of theirs.
-		dir := widenedFixtureDir(t, "replaceable-tmp")
-		if err := os.Chmod(dir, 0o777); err != nil {
-			t.Fatalf("make %s replaceable: %v", dir, err)
-		}
-		if info, err := os.Stat(dir); err != nil {
-			t.Fatalf("stat %s: %v", dir, err)
-		} else if info.Mode()&os.ModeSticky != 0 {
-			t.Skipf("%s came back sticky, so it is not the replaceable base this case needs", dir)
-		}
-		t.Setenv("TMPDIR", dir)
-		got := fixtureExecDir(t)
-		if strings.HasPrefix(got, dir+string(os.PathSeparator)) {
-			t.Fatalf("fixtureExecDir returned %s under a replaceable TMPDIR: the fixtures would execute a program from a path another user can swap", got)
-		}
-		if !strings.HasPrefix(got, fallback+string(os.PathSeparator)) {
-			t.Fatalf("fixtureExecDir returned %s, want a directory under the fixture-owned runtime dir %s: that candidate is named before every other and is valid, so a pass over it means the candidate order or its validation is wrong", got, fallback)
-		}
-		if reason := replaceableAncestor(t, got); reason != "" {
-			t.Fatalf("fixtureExecDir fell back to %s, which the fixture's own chain rule does not trust (%s): passing over the replaceable TMPDIR is only a fix if what replaces it is trusted", got, reason)
-		}
-	})
-	t.Run("a widened fixture is created where this user owns the entry", func(t *testing.T) {
-		// The high: a case that widens a directory to 0777 must widen an entry it
-		// already owns. `t.TempDir()` descends from the ambient TMPDIR, so on a
-		// TMPDIR whose ancestor another local user can replace, that user can swap
-		// the entry between the mkdir and the chmod -- and the chmod lands on their
-		// target, which can be a directory the operator owns, made world-writable by
-		// a test run. The case would be performing the hazard it describes.
-		//
-		// The premise is manufactured rather than assumed, because on a host whose
-		// TMPDIR is already trusted (1777 root-owned /tmp is the ordinary case) the
-		// pre-fix shape lands somewhere safe by accident and the case would pass
-		// against it. TMPDIR is pointed at a directory this user owns with 0777, so
-		// t.TempDir() below it is under a replaceable ancestor for real, and the
-		// fixture's own base is not.
-		//
-		// Not parallel: it sets TMPDIR for the process, and t.Setenv panics in a
-		// parallel test.
-		replaceable := widenedFixtureDir(t, "replaceable-tmpdir-for-widening")
-		if err := os.Chmod(replaceable, 0o777); err != nil {
-			t.Fatalf("make %s replaceable: %v", replaceable, err)
-		}
-		if info, err := os.Stat(replaceable); err != nil {
-			t.Fatalf("stat %s: %v", replaceable, err)
-		} else if info.Mode()&os.ModeSticky != 0 {
-			t.Skipf("%s came back sticky, so it is not the replaceable TMPDIR this case needs", replaceable)
-		}
-		if reason := replaceableAncestor(t, replaceable); reason == "" {
-			t.Skipf("%s still reads as trusted on this host, so a directory beneath it is not replaceable and the case has no premise (%s is the base it descends from)", replaceable, fixtureExecDir(t))
-		}
-		t.Setenv("TMPDIR", replaceable)
-		// What the fixture does when it widens a directory under a replaceable
-		// TMPDIR. The pre-fix shape reached for t.TempDir() here, and the helper
-		// asks the question the finding is about: is the entry this test is about
-		// to widen one it already owns?
-		dir := widenedFixtureDir(t, "widened-under-a-replaceable-tmpdir")
-		// The assertion is the ancestry, not a path prefix: t.TempDir() gives a
-		// numbered sibling under the test's own space rather than a child of the
-		// TMPDIR the test just set, so "is it under the replaceable directory" is
-		// the wrong question and answers no on both the fixed and the broken shape.
-		// What the finding is about is whether another user can replace the entry
-		// this call is about to widen, which is exactly what the chain is asked for.
-		if reason := replaceableAncestor(t, dir); reason != "" {
-			t.Fatalf("widenedFixtureDir returned %s, whose ancestry another user can replace, with TMPDIR set to %s: the entry this case is about to widen is not one it owns, so the chmod lands wherever that user pointed (%s)", dir, replaceable, reason)
-		}
-		if err := os.Chmod(dir, 0o777); err != nil {
-			t.Fatalf("widen %s: %v", dir, err)
-		}
-	})
-}
-
 // TestGraphqlRefusalWantsRejectionTypesNotJustAType pins the low: a typed,
 // pathless error is not by itself a definitive refusal.
 //
@@ -2198,7 +1057,7 @@ func TestGHDeadlineTerminatedReadKeepsACompleteReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureExecDir(t)
+			dir := t.TempDir()
 			c, marker := writeHangingReply(t, dir, tc.body)
 			tc.verify(t, c, marker)
 		})
@@ -2225,7 +1084,7 @@ func TestGHDeadlineTerminatedReadKeepsNoUnusableReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureExecDir(t)
+			dir := t.TempDir()
 			c, marker := writeHangingReply(t, dir, tc.body)
 			st, err := statusUntilTheWrapperHasWritten(t, c, marker)
 			if err == nil {
@@ -2296,7 +1155,7 @@ func TestGHDeadlineTerminatedReplyMustBeShapedLikeTheQuerysAnswer(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureExecDir(t)
+			dir := t.TempDir()
 			c, marker := writeHangingReply(t, dir, tc.body)
 			tc.verify(t, c, marker)
 		})
@@ -2338,7 +1197,7 @@ func statusUntilTheWrapperHasWritten(t *testing.T, c GHClient, marker string) (S
 // reported from it tells them a wait they stopped reached its own conclusion.
 func TestGHDeadlineTerminatedReadStillHonoursCancellation(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	c, marker := writeHangingReply(t, dir, `{"state":"MERGED","mergeCommit":{"oid":"cafe"}}`)
 	err := runUntilTheWrapperHasWritten(t, marker, context.Canceled, func(ctx context.Context) error {
 		_, _, err := c.MergedCommit(ctx, "prime-radiant-inc/evener", "6499")
@@ -2359,7 +1218,7 @@ func TestGHDeadlineTerminatedReadStillHonoursCancellation(t *testing.T) {
 // an observation about the queue.
 func TestGHNonzeroExitWithALiveContextKeepsItsError(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	gh := filepath.Join(dir, "gh")
 	writeExecutable(t, gh, `#!/usr/bin/env bash
 printf '%s' '{"state":"MERGED","mergeCommit":{"oid":"cafe"}}'
@@ -2392,7 +1251,7 @@ exit 1
 // exit, and the run reports the drop instead of a failed enqueue.
 func TestGHNonzeroExitKeepsTheEntryTheMutationReported(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	gh := filepath.Join(dir, "gh")
 	// The mutation performs the write and reports a field-resolution error in the
 	// same reply, then exits non-zero. A field-resolution error carries a path and
@@ -2555,7 +1414,7 @@ func assertPidIsItsOwnGroup(t *testing.T, pid int) {
 // opened.
 func TestGHPublishesTheProcessGroupOnTheChannel(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	channel := channelFile(t, dir)
 	release := filepath.Join(dir, "release")
 	gh := filepath.Join(dir, "gh")
@@ -2640,7 +1499,7 @@ printf '{"data":{}}'
 // start the fake at once.
 func TestGHGateKeepsTheCallFromRunningUntilItIsReleased(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	channel := channelFile(t, dir)
 	ran := filepath.Join(dir, "gh-ran")
 	gh := filepath.Join(dir, "gh")
@@ -2689,7 +1548,7 @@ printf '{"data":{}}'
 // request no launcher can stop.
 func TestGHGateRefusesTheCallWhenTheHelperDiesBeforePublishing(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	channel := channelFile(t, dir)
 	ran := filepath.Join(dir, "gh-ran")
 	gh := filepath.Join(dir, "gh")
@@ -2730,7 +1589,7 @@ printf '{"data":{}}'
 // executable named by an absolute path runs: a lookup that simply failed would
 // satisfy the first half while breaking every configured helper.
 func TestGHGateResolvesTheExecutableBeforeTheShell(t *testing.T) {
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	ran := filepath.Join(dir, "gh-ran")
 	gh := filepath.Join(dir, "gh")
 	writeExecutable(t, gh, `#!/usr/bin/env bash
@@ -2801,7 +1660,7 @@ printf '{"data":{}}'
 // bookkeeping instead of on the rule.
 func TestGHGateFailsClosedWhenTheGroupCannotBePublished(t *testing.T) {
 	t.Parallel()
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	ran := filepath.Join(dir, "gh-ran")
 	gh := filepath.Join(dir, "gh")
 	writeExecutable(t, gh, `#!/usr/bin/env bash
@@ -2874,7 +1733,7 @@ func TestGHRefusesAClosedChannelBeforeTheGateOpens(t *testing.T) {
 // runClosedChannelProbe is the subprocess half: it arranges the descriptor table,
 // measures it, and then asks the client for a call on the closed channel.
 func runClosedChannelProbe(t *testing.T) {
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	ran := filepath.Join(dir, "gh-ran")
 	gh := filepath.Join(dir, "gh")
 	writeExecutable(t, gh, `#!/usr/bin/env bash
@@ -2989,7 +1848,7 @@ func TestGHCallDoesNotInheritTheLaunchersChannel(t *testing.T) {
 		runChannelInheritanceProbe(t)
 		return
 	}
-	dir := fixtureExecDir(t)
+	dir := t.TempDir()
 	channel := channelRegularFile(t, dir)
 	// ExtraFiles is positionally FD 3 in the child, and it is the same open file
 	// description, so the child's publication lands in this file.

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/dst/kernel"
 	"primeradiant.com/evener/dst/tally"
 )
@@ -44,6 +45,9 @@ func Main(evener func()) {
 	kernel.InitImage = func(p *kernel.Proc) {
 		simglobals.InitAll()
 		os.Args = p.Argv
+		if p.On.Build != "" {
+			buildinfo.GitSHA = p.On.Build
+		}
 	}
 	kernel.DropImage = func(image int32) { simglobals.Drop(int(image)) }
 	programs = map[string]kernel.Program{
@@ -140,7 +144,8 @@ func Main(evener func()) {
 		}
 		defer log.Close()
 	}
-	next, ran, bad := 0, 0, 0
+	next, ran := 0, 0
+	bad, mute := 0, 0
 	began := simrt.RealNow()
 	var failed []*Result
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
@@ -191,6 +196,7 @@ func Main(evener func()) {
 				failed = append(failed, r)
 			}
 		}
+		mute += btoi(r.Died == "" && r.Answered == 0)
 		if !*quiet || len(r.Problems) > 0 || r.Died != "" {
 			r.print()
 		}
@@ -210,7 +216,7 @@ func Main(evener func()) {
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("%d runs, %d with problems\n", ran, bad)
+	fmt.Printf("%d runs, %d with problems, %d without an answer\n", ran, bad, mute)
 	if sum != nil {
 		sum.t.Print(os.Stdout)
 	}
@@ -287,6 +293,7 @@ type Result struct {
 	Logged    []string       `json:"logged,omitempty"`
 	Asked     map[string]int `json:"asked,omitempty"`
 	Did       map[string]int `json:"did,omitempty"` // how often the plan did what, to which kind of client or process
+	Answered  int            `json:"answered"`      // answers that the model gave to the end; none means that the plan tried nothing
 }
 
 // bad reports whether the run failed: a plan that guards against something
@@ -368,6 +375,9 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
 		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Did: r.Did, Phases: r.Phases, Full: w.full}
+	for _, c := range w.Provider.Calls {
+		out.Answered += btoi(c.Done && !c.Side)
+	}
 	if r.Film != nil {
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()

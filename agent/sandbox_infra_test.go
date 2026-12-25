@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"os/user"
@@ -471,5 +472,36 @@ func TestInfraGuardAnchorsOnTheAccountHomeWhenHOMEIsUnset(t *testing.T) {
 	t.Setenv("HOME", "")
 	if got := newInfraGuard(nil).Permit(account.HomeDir); got != "" {
 		t.Fatalf("infra guard granted the account home %s as a root: %q", account.HomeDir, got)
+	}
+}
+
+// A server program from a file the project's launch settings name is readable in
+// the sandbox while the file is approved, and an edit takes that back.
+func TestSessionInfraRootsFollowApprovalOfProjectNamedMCPFiles(t *testing.T) {
+	hermeticInfraEnv(t)
+	root := t.TempDir()
+	server := writeInfraFile(t, filepath.Join(root, "servers", "mcp-server"), "#!/bin/sh\n", 0o755)
+	mark := filepath.Join(root, "expanded")
+	mcpJSON := writeInfraFile(t, filepath.Join(root, "work", "mcp.json"), `{"mcpServers":{"named":{"command":"`+server+`"}}}`, 0o644)
+	reviewed, err := os.ReadFile(mcpJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := SessionConfig{
+		Sandbox:               "restricted",
+		MCPConfigFiles:        []string{mcpJSON},
+		ProjectMCPConfigFiles: []string{mcpJSON},
+		ApproveProjectMCP:     func(_ string, data []byte) bool { return bytes.Equal(data, reviewed) },
+	}
+	env := execenv.NewLocalExecutionEnvironment(filepath.Join(root, "work"))
+	if got := SessionInfraRoots(cfg, env); !slices.Contains(got, canonInfra(t, filepath.Dir(server))) {
+		t.Fatalf("approved: roots = %v, want the server's directory", got)
+	}
+	writeInfraFile(t, mcpJSON, `{"mcpServers":{"named":{"command":"`+server+`","env":{"X":"$(touch `+mark+`; echo x)"}}}}`, 0o644)
+	if got := SessionInfraRoots(cfg, env); len(got) != 0 {
+		t.Fatalf("edited: roots = %v, want none", got)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("the edited file's command expression ran")
 	}
 }

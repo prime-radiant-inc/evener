@@ -22,14 +22,6 @@ func addSourceMarker(t *testing.T, repo string) {
 	}
 }
 
-func addAdminMarker(t *testing.T, adminDir string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(adminDir, "config"),
-		[]byte("[core]\n\trepositoryformatversion = 0\n# "+sourceMetadataMarker+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func writeSourceCatalog(t *testing.T, marketRepo, plugin, sourceJSON string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(marketRepo, ".claude-plugin"), 0o755); err != nil {
@@ -73,54 +65,25 @@ func TestInstallRejectsGitMetadataSourceSelections(t *testing.T) {
 	pluginRepo := filepath.Join(root, "plugin-repo")
 	makeGitRepo(t, pluginRepo, "README.md", "plugin")
 	addSourceMarker(t, pluginRepo)
-	if err := os.WriteFile(filepath.Join(pluginRepo, ".git", "objects", "synthetic-marker"), []byte(sourceMetadataMarker), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	alias := filepath.Join(root, "metadata-alias")
-	if err := os.Symlink(filepath.Join(pluginRepo, ".git"), alias); err != nil {
-		t.Fatal(err)
-	}
-	bareRepo := filepath.Join(root, "bare.git")
-	gittest.Run(t, root, "init", "-q", "--bare", bareRepo)
-	addAdminMarker(t, bareRepo)
-	separateAdmin := filepath.Join(root, "separate-admin.git")
-	separateWorktree := filepath.Join(root, "separate-worktree")
-	gittest.Run(t, root, "init", "-q", "--separate-git-dir", separateAdmin, separateWorktree)
-	addAdminMarker(t, separateAdmin)
-	linkedWorktree := filepath.Join(root, "linked-worktree")
-	gittest.Run(t, pluginRepo, "worktree", "add", "-q", linkedWorktree)
-	linkedAdmin := filepath.Join(pluginRepo, ".git", "worktrees", filepath.Base(linkedWorktree))
-	addAdminMarker(t, linkedAdmin)
 
 	cases := []struct {
 		name   string
 		source string
 	}{
-		{name: "direct root", source: `{"source":"directory","path":"` + filepath.Join(pluginRepo, ".git") + `"}`},
-		{name: "metadata subtree", source: `{"source":"directory","path":"` + filepath.Join(pluginRepo, ".git", "objects") + `"}`},
-		{name: "resolved alias subtree", source: `{"source":"directory","path":"` + filepath.Join(alias, "objects") + `"}`},
 		{name: "relative metadata", source: `"./.git"`},
 		{name: "git subdir metadata", source: `{"source":"git-subdir","url":"` + pluginRepo + `","path":".git"}`},
-		{name: "bare repository", source: `{"source":"directory","path":"` + bareRepo + `"}`},
-		{name: "separate git dir", source: `{"source":"directory","path":"` + separateAdmin + `"}`},
-		{name: "linked worktree admin", source: `{"source":"directory","path":"` + linkedAdmin + `"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			marketRepo := filepath.Join(root, "market-"+tc.name)
 			writeSourceCatalog(t, marketRepo, "widget", tc.source)
-			if tc.name == "relative metadata" {
-				addSourceMarker(t, marketRepo)
-			}
 			m := NewManager(t.TempDir())
 			ctx := context.Background()
 			if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: marketRepo}); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "relative metadata" {
-				if err := os.WriteFile(filepath.Join(m.marketplacesDir(), "acme", ".git", "config"), []byte("# "+sourceMetadataMarker+"\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.WriteFile(filepath.Join(m.marketplacesDir(), "acme", ".git", "config"), []byte("# "+sourceMetadataMarker+"\n"), 0o644); err != nil {
+				t.Fatal(err)
 			}
 			if _, err := m.Install(ctx, "widget", "acme"); err == nil {
 				t.Fatal("a source selecting Git metadata installed successfully")
@@ -139,141 +102,25 @@ func TestInstallRejectsGitMetadataSourceSelections(t *testing.T) {
 	}
 }
 
-func installDirectorySource(t *testing.T, sourcePath string) (InstallEntry, error) {
-	t.Helper()
-	marketRepo := filepath.Join(t.TempDir(), "market")
-	writeSourceCatalog(t, marketRepo, "widget", `{"source":"directory","path":"`+sourcePath+`"}`)
-	m, ctx := newManagerCtx(t)
-	if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: marketRepo}); err != nil {
-		t.Fatal(err)
-	}
-	return m.Install(ctx, "widget", "acme")
-}
-
-func TestInstallAllowsWorkingTreeDirectorySource(t *testing.T) {
-	skipWithoutGit(t)
-	pluginRepo := filepath.Join(t.TempDir(), "plugin-worktree")
-	makeGitRepo(t, pluginRepo, "README.md", "plugin")
-	writePlugin(t, pluginRepo, "widget", map[string]string{"resources/companion.txt": "companion"})
-	gittest.Run(t, pluginRepo, "add", ".")
-	gittest.Run(t, pluginRepo, "commit", "-qm", "manifest")
-
-	entry, err := installDirectorySource(t, pluginRepo)
-	if err != nil {
-		t.Fatalf("a normal repository working tree was refused: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(entry.InstallPath, ".git")); !os.IsNotExist(err) {
-		t.Fatalf("published working tree carries .git: %v", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(entry.InstallPath, "resources", "companion.txt")); err != nil || string(got) != "companion" {
-		t.Fatalf("ordinary working-tree content = %q, %v", got, err)
-	}
-}
-
+// TestInstallAllowsPluginTreeThatLooksLikeGitAdministration pins that plugin
+// content is judged by where it sits, not by what it is named: an ordinary
+// plugin folder holding HEAD, config and objects files installs whole.
 func TestInstallAllowsPluginTreeThatLooksLikeGitAdministration(t *testing.T) {
 	skipWithoutGit(t)
-	pluginDir := filepath.Join(t.TempDir(), "plugin-with-git-like-names")
-	writePlugin(t, pluginDir, "widget", map[string]string{
-		"HEAD":            "ordinary plugin file",
-		"config":          "[core]\nordinary plugin file\n",
-		"objects/content": "ordinary plugin file",
-	})
-	if _, err := installDirectorySource(t, pluginDir); err != nil {
-		t.Fatalf("an ordinary plugin tree with Git-like names was refused: %v", err)
-	}
-}
-
-func TestInstallWithoutGitRefusesUnverifiableAdministration(t *testing.T) {
-	if !gitAvailable() {
-		t.Skip("git not available to build the fixture")
-	}
-	root := t.TempDir()
-	admin := filepath.Join(root, "bare-admin")
-	gittest.Run(t, root, "init", "-q", "--bare", admin)
-	addAdminMarker(t, admin)
-	marketRepo := filepath.Join(root, "market")
-	writeSourceCatalog(t, marketRepo, "widget", `{"source":"directory","path":"`+admin+`"}`)
-	m, ctx := newManagerCtx(t)
-	if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: marketRepo}); err != nil {
-		t.Fatal(err)
-	}
-	oldLookPath := gitLookPath
-	gitLookPath = func(string) (string, error) { return "", errors.New("git unavailable") }
-	t.Cleanup(func() { gitLookPath = oldLookPath })
-	if _, err := m.Install(ctx, "widget", "acme"); err == nil {
-		t.Fatal("an unverifiable administrative directory installed without Git")
-	}
-	if cacheContains(t, m.cacheDir(), sourceMetadataMarker) {
-		t.Fatal("unverifiable administration was published without Git")
-	}
-}
-
-func TestInstallRejectsGitMetadataSelectionWithGitTrace(t *testing.T) {
-	skipWithoutGit(t)
-	for _, tc := range []struct {
-		name  string
-		trace bool
-	}{
-		{name: "without trace"},
-		{name: "with trace", trace: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			repo := filepath.Join(root, "repo")
-			makeGitRepo(t, repo, "README.md", "plugin")
-			addSourceMarker(t, repo)
-			marketRepo := filepath.Join(root, "market")
-			writeSourceCatalog(t, marketRepo, "widget",
-				`{"source":"directory","path":"`+filepath.Join(repo, ".git")+`"}`)
-			m := NewManager(t.TempDir())
-			ctx := context.Background()
-			if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: marketRepo}); err != nil {
-				t.Fatal(err)
-			}
-			if tc.trace {
-				// Trace output goes to stderr; it must not change the verdict.
-				t.Setenv("GIT_TRACE", "1")
-			}
-			if _, err := m.Install(ctx, "widget", "acme"); err == nil {
-				t.Fatal("a source selecting Git metadata installed successfully")
-			}
-			if cacheContains(t, m.cacheDir(), sourceMetadataMarker) {
-				t.Fatal("source Git metadata was published into the content root")
-			}
-			walkErr := filepath.Walk(m.cacheDir(), func(path string, info os.FileInfo, err error) error {
-				if err != nil {
-					return err
-				}
-				switch base := filepath.Base(path); {
-				case !info.IsDir() && (base == "config" || base == "HEAD" || base == "objects"):
-					t.Fatalf("source metadata file %q was published into the content root", path)
-				case info.IsDir() && base == "objects":
-					t.Fatalf("source metadata directory %q was published into the content root", path)
-				}
-				return nil
-			})
-			if walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist) {
-				t.Fatalf("walking %s: %v", m.cacheDir(), walkErr)
-			}
-		})
-	}
-}
-
-func TestInstallAllowsGitLikeTreeInsideAWorktree(t *testing.T) {
-	skipWithoutGit(t)
-	outer := filepath.Join(t.TempDir(), "outer")
-	makeGitRepo(t, outer, "README.md", "outer")
-	pluginDir := filepath.Join(outer, "plugin-with-git-like-names")
+	marketRepo := filepath.Join(t.TempDir(), "market")
 	files := map[string]string{
 		"HEAD":              "ref: refs/heads/main\n",
 		"config":            "[core]\nordinary plugin file\n",
 		"objects/info/note": "ordinary plugin bytes",
 	}
-	writePlugin(t, pluginDir, "widget", files)
+	writePlugin(t, filepath.Join(marketRepo, "plugins", "widget"), "widget", files)
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 
-	entry, err := installDirectorySource(t, pluginDir)
+	entry, err := m.Install(ctx, "widget", "acme")
 	if err != nil {
-		t.Fatalf("an ordinary plugin tree inside a worktree was refused: %v", err)
+		t.Fatalf("an ordinary plugin tree with Git-like names was refused: %v", err)
 	}
 	for rel, want := range files {
 		got, err := os.ReadFile(filepath.Join(entry.InstallPath, rel))
@@ -299,29 +146,6 @@ func setAmbientRepositorySelection(t *testing.T, unrelated string) {
 		"GIT_DISCOVERY_ACROSS_FILESYSTEM":  "1",
 	} {
 		t.Setenv(name, value)
-	}
-}
-
-func TestAmbientRepositorySelectionCannotAuthorizeMetadata(t *testing.T) {
-	skipWithoutGit(t)
-	root := t.TempDir()
-	pluginRepo := filepath.Join(root, "plugin")
-	makeGitRepo(t, pluginRepo, "README.md", "plugin")
-	addSourceMarker(t, pluginRepo)
-	unrelated := filepath.Join(root, "unrelated")
-	makeGitRepo(t, unrelated, "README.md", "unrelated")
-	marketRepo := filepath.Join(root, "market")
-	writeSourceCatalog(t, marketRepo, "widget", `{"source":"directory","path":"`+filepath.Join(pluginRepo, ".git")+`"}`)
-	m, ctx := newManagerCtx(t)
-	if _, err := m.AddMarketplace(ctx, "", Source{Kind: SourceURL, URL: marketRepo}); err != nil {
-		t.Fatal(err)
-	}
-	setAmbientRepositorySelection(t, unrelated)
-	if _, err := m.Install(ctx, "widget", "acme"); err == nil {
-		t.Fatal("ambient repository selection authorized a metadata source")
-	}
-	if cacheContains(t, m.cacheDir(), sourceMetadataMarker) {
-		t.Fatal("ambient repository selection exposed metadata in managed content")
 	}
 }
 

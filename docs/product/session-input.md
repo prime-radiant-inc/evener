@@ -6,7 +6,8 @@ recovery. Text remains byte-identical; evidence is never concatenated into it.
 After a daemon died, recovery runs an accepted message again unless the
 transcript already holds its final answer: that message is settled and its
 [turn finished](lifecycles.md#turn) instead of answered a second time. Input
-accepted after the answer keeps its own turn.
+accepted after the answer keeps its own turn. A disk that refuses to save the
+settlement of a turn that ended does not reopen it either.
 
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
@@ -55,6 +56,29 @@ so the ref's own thread ID is the session the replacement superseded. A query
 with no `threadId` reads the journal the ref names. Unknown status ids are
 omitted, so a client resends only what the target does not already know.
 
+The journal keeps every record that live work still names (a pending
+execution, a queue entry, pending steering, the Stop fence). It also keeps the
+newest 1,000 settled records and every record settled within the last 30 days,
+so a client that was away for weeks can retry an unconfirmed send without
+running it twice. A record is dropped only when it is past both limits, and a
+retry of a dropped id runs as a new mutation. A settled record keeps its
+answer, payload hash and `settled_at` time but not the request payload or
+prepared command output; 10,000 settled `turn/start` records take about 8 MB.
+The answer to `turn/cancelQueued` is the exception to that size: it carries the
+full text of the removed message, so a client that lost the first reply can
+still recover the user's words from a retry. Its record is as large as that
+message. A settled record with no `settled_at` counts as settled when the
+daemon next writes the journal. Mutation ids are 1 to 128 bytes everywhere the
+daemon journals them.
+
+The journal decodes strictly. An Evener version that does not know a field in
+it, such as `settled_at`, refuses to open that session and leaves the file
+unchanged; a version that knows the field opens it normally. A hub that does
+not know the field also cannot read that journal from disk once the session has
+exited, so `evener/mutation/status` returns an error instead of receipts. The
+client's unconfirmed sends stay unresolved until the hub restarts on a version
+that knows the field.
+
 ## Queue, steering and Stop holds
 
 Native sessions and ACP roots share one durable input journal for `turn/start`,
@@ -73,6 +97,13 @@ ends or is being recovered waits for that turn, runs after the messages queued
 before it and ahead of those queued after it, and no goal continuation or
 notification turn goes in between. A Stop's hold is the one exception: the start
 that releases it runs first, and the parked messages follow in their own order.
+
+A message sent to a stopped session wakes it. The daemon the hub starts for it
+may first take what the last one left: a waiting message, or the turn it was
+running. The message then waits for that work and runs after it, exactly once.
+The hub names the message when it starts the daemon, so this also holds when the
+connection drops during the start and the client sends the message again. Any
+other start that meets a running turn gets the daemon's ordinary answer.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
@@ -97,6 +128,35 @@ it is never missing from both. An ordinary send or steer costs two such frames:
 one when the daemon accepts it and one when a turn takes it. An accepted steer
 with no turn to join, a parked one included, reads on every client as delivering
 with the next turn, not as still being sent.
+
+## Messages from other sessions
+
+A top-level session can write to another on the same hub with `delegate_send`
+and a session ref. The hub identifies the sender from its live binding, resumes
+an exited receiver, and delivers over `evener/session/message`. The receiver
+journals the message once before answering, so a retry with the same ID cannot
+deliver it twice and a restart cannot lose it.
+
+The message is steering with source `peer` and kind `session-message`. The model
+reads it in a `<session-notification>` frame built by the receiver, which names
+the sender and says the text carries no authorization from the user. It is never
+the user's reply: it settles no question or approval and runs no command.
+
+| Receiver | When the message is read |
+| --- | --- |
+| Working | At the next steering point; a harness session reads it with its next input |
+| Idle or exited | At once, in a turn of its own |
+| Waiting on a question | In the turn that carries the user's answer |
+| Stopped by the user | After the user's next message, steer or queue action |
+| Archived, crashed or stopping | Refused, and the sender is told why |
+
+Unread messages are left out of `pendingMutations`, which clients show as the
+user's own unsent input. Clear is refused while one is unread, because its
+sender has been told it was delivered.
+
+The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
+and the next message of an exchange that has passed ten without a turn from a
+user. A receiver holds at most 20 unread. Each refusal names its limit.
 
 ## Inline images
 
@@ -160,6 +220,16 @@ the next attach, which is a restart away. The probe asks the same questions the
 wake's claim asks — a claimable queue head, or user steering that is neither
 parked nor held and has a carrier turn to claim — so a Stop's parking still
 holds, and an idle iteration that finds nothing runs no turn.
+
+A disk that refuses a claimed message does not lose it, whether the transcript
+refuses its entry or the journal its claim. The message goes back where it was
+claimed from and stays visible there. It is tried once more at once, and after
+that the probe and the wakes leave accepted messages alone until the session's
+[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+from a quarter of a second to five seconds until the transcript takes an entry.
+The message then runs once, ahead of those accepted after it, without a client
+or a restart. A steer the disk refused is parked instead and waits for the next
+wake.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

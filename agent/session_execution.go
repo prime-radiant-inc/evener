@@ -322,17 +322,19 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 // that had given its final answer is finished, completed, and the rest record
 // an interrupted completion, except the turns pending client work will run
 // again: recovery reclaims those, they reopen, and the results their last round
-// misses are recorded then. It runs once at restore, after the writer is
+// misses are recorded then. It also settles the client message of an execution
+// that had ended. It runs once at restore, after the writer is
 // attached, and reports whether it recorded anything.
 func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry]) bool {
 	executions := transcript.ExecutionTurns(entries)
-	recoverable := s.turnsPendingWork()
+	unsettled := s.turnsPendingWork()
 	for turnID, open := range executions {
 		if open {
-			recoverable[turnID] = true
+			unsettled[turnID] = true
 		}
 	}
-	rounds := lastRecordedRounds(entries, recoverable)
+	rounds, ended := lastRecordedRounds(entries, unsettled)
+	s.settleEndedInputs(ended)
 	recorded := s.finishAnsweredExecutions(rounds, executions)
 	pending := s.turnsPendingWork()
 	s.mu.Lock()
@@ -449,7 +451,7 @@ func (s *Session) turnsPendingWork() map[string]bool {
 	if s.clientMutations == nil {
 		return pending
 	}
-	for _, execution := range s.clientMutations.snapshot().PendingExecutions {
+	for _, execution := range s.clientMutations.committed().PendingExecutions {
 		if execution.TurnID != "" {
 			pending[execution.TurnID] = true
 		}

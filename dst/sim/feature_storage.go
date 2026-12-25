@@ -31,7 +31,8 @@ var _ = Register(&Feature{
 			if c == nil || !c.Running() || r.pressAgain(c, false, "") != "" {
 				return
 			}
-			r.act(c, map[string]any{"do": "draft", "text": s.Text})
+			text, _ := attachments(s.Text)
+			r.act(c, map[string]any{"do": "draft", "text": text})
 		},
 		"storage": func(r *Runner, c *Client, s Step) {
 			if c == nil {

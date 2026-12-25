@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/runtime/atomic"
+	"internal/runtime/maps"
 	"internal/runtime/syscall/linux"
 	"math/bits"
 	"unsafe"
@@ -71,6 +72,7 @@ type simID struct{ addr, id uint64 }
 
 func simOnHeap(x uint64) bool { return x>>36 == 0xc000000000>>36 }
 
+//go:linkname simHashKey internal/runtime/maps.simHashKey
 //go:nosplit
 func simHashKey(x uint64) uint64 {
 	if !simOnHeap(x) || sim.ids == nil {
@@ -94,9 +96,30 @@ func simHashKey(x uint64) uint64 {
 	}
 }
 
-//go:linkname maps_simHashKey internal/runtime/maps.simHashKey
+// simMemHash hashes a key of any size with its addresses translated. For 4
+// and 8 bytes it gives what memhash32 and memhash64 give.
+//
 //go:nosplit
-func maps_simHashKey(x uint64) uint64 { return simHashKey(x) }
+func simMemHash(p unsafe.Pointer, h, s uintptr) uintptr {
+	if s == 8 {
+		return maps.MemHash64(simHashKey(readUnaligned64(p)), h)
+	}
+	var b [8]uint64
+	for {
+		n := min(s, unsafe.Sizeof(b))
+		for i := uintptr(0); i < n/8; i++ {
+			b[i] = simHashKey(readUnaligned64(add(p, i*8)))
+		}
+		for i := n &^ 7; i < n; i++ {
+			*(*byte)(add(noescape(unsafe.Pointer(&b)), i)) = *(*byte)(add(p, i))
+		}
+		h = maps.MemHash(noescape(unsafe.Pointer(&b)), h, n)
+		if s -= n; s == 0 {
+			return h
+		}
+		p = add(p, n)
+	}
+}
 
 func simInit() {
 	sim.ids = (*[simIDs]simID)(persistentalloc(unsafe.Sizeof([simIDs]simID{}), 8, &memstats.other_sys))

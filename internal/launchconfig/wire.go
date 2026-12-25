@@ -119,6 +119,9 @@ func ResolvedToWire(r Resolved) appwire.LaunchConfigResolved {
 	out.Repo = repoStatusToWire(r.Repo)
 	out.Local = repoStatusToWire(r.Local)
 	out.MCP = repoStatusToWire(r.MCP)
+	for _, status := range r.NamedMCP {
+		out.NamedMCP = append(out.NamedMCP, *repoStatusToWire(status))
+	}
 	for _, d := range r.Diagnostics {
 		out.Diagnostics = append(out.Diagnostics, appwire.LaunchConfigDiagnostic{
 			Layer: string(d.Layer), Field: d.Field, Message: d.Message,

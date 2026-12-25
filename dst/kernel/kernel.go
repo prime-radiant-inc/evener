@@ -52,6 +52,7 @@ type Proc struct {
 
 	fds     map[int]*file
 	stdio   [3]int
+	passed  []int // what the parent passed on beyond stdio, as numbers from 3
 	conns   map[*Conn]bool
 	lists   map[*Listener]bool
 	umask   int
@@ -128,6 +129,10 @@ type Disk struct {
 	Written   int64
 }
 
+// within reports whether a path contains part. A part that ends in $ is the end
+// of the path, which tells a record from the index beside it.
+func within(path, part string) bool { return strings.Contains(path+"$", part) }
+
 // BadFiles makes some files fail, as a bad sector, a lost network disk or a
 // denied permission does.
 type BadFiles struct {
@@ -138,7 +143,7 @@ type BadFiles struct {
 
 func (d *Disk) bad(op, path string) (syscall.Errno, bool) {
 	for _, b := range d.Bad {
-		if b.Op == op && strings.Contains(path, b.Match) {
+		if b.Op == op && within(path, b.Match) {
 			return b.Errno, true
 		}
 	}
@@ -427,7 +432,7 @@ func (p *Proc) HoldAt(h *Hold) { p.hold = h }
 func (k *Kernel) holdDue(p *Proc, nr uintptr, a [6]uintptr) *Hold {
 	h, last := p.hold, p.lastOp
 	p.lastOp = time.Now()
-	if h == nil || h.File != "" && !strings.Contains(k.short(k.target(p, nr, a)), h.File) {
+	if h == nil || h.File != "" && !within(k.short(k.target(p, nr, a)), h.File) {
 		return nil
 	}
 	if h.Quiet > 0 {
@@ -454,7 +459,7 @@ func (k *Kernel) crashDue(p *Proc, nr uintptr, a [6]uintptr) bool {
 	if p.crashIn == "" {
 		return p.Ops >= p.crashAt
 	}
-	if !strings.Contains(k.short(k.target(p, nr, a)), p.crashIn) {
+	if !within(k.short(k.target(p, nr, a)), p.crashIn) {
 		return false
 	}
 	p.crashAt--
@@ -585,6 +590,7 @@ func (k *Kernel) Signal(p *Proc, sig syscall.Signal) {
 		case syscall.SIGCHLD, syscall.SIGURG, syscall.SIGWINCH, syscall.SIGCONT, syscall.SIGPIPE:
 			return
 		}
+		simrt.SetNode(0) // the end of p stops every goroutine of p, and this one brings it about
 		k.end(p, uint32(sig), "unhandled signal")
 	})
 }
@@ -615,24 +621,33 @@ func (k *Kernel) forkExec(argv0 string, argv []string, attr *syscall.ProcAttr) (
 		return 0, syscall.ENOENT
 	}
 	stdio := [3]int{-1, -1, -1}
+	passed := make([]int, max(len(attr.Files)-3, 0))
 	for i, fd := range attr.Files {
-		if i >= 3 {
-			break
-		}
 		real := parent.realFD(int(fd))
 		n, err := unix.FcntlInt(uintptr(real), unix.F_DUPFD_CLOEXEC, 3)
-		if err == nil {
+		if err != nil {
+			n = -1
+		}
+		if i < 3 {
 			stdio[i] = n
+		} else {
+			passed[i-3] = n
 		}
 	}
 	p, err := k.spawn(Spec{Exe: exe, Argv: argv, Env: env, Cwd: cwd, Parent: parent}, stdio)
 	if err != nil {
-		for _, fd := range stdio {
+		for _, fd := range append(stdio[:], passed...) {
 			if fd >= 0 {
 				unix.Close(fd)
 			}
 		}
 		return 0, err
+	}
+	p.passed = passed
+	for _, fd := range passed {
+		if fd >= 0 {
+			k.track(p, fd, "", 0, false)
+		}
 	}
 	if attr.Sys != nil {
 		if attr.Sys.Setsid {
@@ -694,6 +709,14 @@ func (k *Kernel) Stop() {
 }
 
 func (k *Kernel) host(path string) string { return path }
+
+// Passed opens a descriptor beyond stdio that the parent passed on.
+func (p *Proc) Passed(fd int) *os.File {
+	if fd < 3 || fd-3 >= len(p.passed) || p.passed[fd-3] < 0 {
+		return nil
+	}
+	return os.NewFile(uintptr(p.passed[fd-3]), "passed")
+}
 
 func (p *Proc) realFD(fd int) int {
 	if fd >= 0 && fd < 3 {

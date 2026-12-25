@@ -1,0 +1,13 @@
+diff --git a/cmd/evener-hub/frontend/src/stores/threads.ts b/cmd/evener-hub/frontend/src/stores/threads.ts
+index ee8f08960a..47c0e240dd 100644
+--- a/cmd/evener-hub/frontend/src/stores/threads.ts
++++ b/cmd/evener-hub/frontend/src/stores/threads.ts
+@@ -5507,7 +5507,7 @@ async function enqueueMutationIntent(
+         mutationReconciliationStorageBlocked: new Set(state.mutationReconciliationStorageBlocked).add(ref),
+       }));
+     }
+-    const dispatchClient = admitDirectSend(ref, intent, { storageBlockedAdmissible: true });
++    const dispatchClient = null as AppwireClientLike | null;
+     if (dispatchClient === null) {
+       disarmQuiescedMutationArm(ref);
+       throw error;

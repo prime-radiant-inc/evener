@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -330,4 +332,109 @@ func TestRewriteRegionUnterminatedRegionIsAnError(t *testing.T) {
 	if _, err := RewriteRegion(doc, "building", "body"); err == nil {
 		t.Fatal("expected an error: no END GENERATED marker before EOF")
 	}
+}
+
+// TestRewriteRegionRejectionReasons pins which sentinel each malformed doc is
+// rejected with, so callers can tell the rejections apart with errors.Is.
+func TestRewriteRegionRejectionReasons(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  string
+		want error
+	}{
+		{"no marker at all", "# Prose only.\n", errNoMarkedRegion},
+		{"region belongs to another family", beginMarker("linting") + endMarker + "\n", errRegionForOtherFamily},
+		{"two regions", beginMarker("building") + endMarker + "\n" + beginMarker("ghost") + endMarker + "\n", errRegionCount},
+		{"begin without end", beginMarker("building") + "body\n", errEndMarkerCount},
+		{"begin at end of file without a line ending", strings.TrimSuffix(beginMarker("building"), "\n"), errEndMarkerCount},
+		{"stray end after a complete region", beginMarker("building") + endMarker + "\n" + endMarker + "\n", errEndBeforeBegin},
+		{"end before begin", endMarker + "\n" + beginMarker("building") + endMarker + "\n", errEndBeforeBegin},
+		{"begin marker without a family", beginMarkerPrefix + beginMarkerSuffix + "\n" + endMarker + "\n", errMalformedBeginMarker},
+		{"begin marker without its suffix", beginMarkerPrefix + "building\n" + endMarker + "\n", errMalformedBeginMarker},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := RewriteRegion([]byte(tt.doc), "building", "body")
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("RewriteRegion error = %v, want one wrapping %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestRewriteRegionLayouts covers region layouts the template-based tests do
+// not: an empty body clears the region without leaving a blank line, and the
+// END marker may be the last line of a doc that has no trailing newline.
+func TestRewriteRegionLayouts(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  string
+		body string
+		want string
+	}{
+		{
+			name: "empty body clears the old body",
+			doc:  "# Prose\n" + beginMarker("building") + "old\n" + endMarker + "\nmore\n",
+			body: "",
+			want: "# Prose\n" + beginMarker("building") + endMarker + "\nmore\n",
+		},
+		{
+			name: "END marker is the last line without a newline",
+			doc:  beginMarker("building") + "old\n" + endMarker,
+			body: "new",
+			want: beginMarker("building") + "new\n" + endMarker,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := RewriteRegion([]byte(tt.doc), "building", tt.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Fatalf("got:\n%q\nwant:\n%q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWalkSourceLines: every line is reported without its terminator, the
+// terminator is reported separately so a rewrite can preserve it, and a visit
+// returning false ends the walk.
+func TestWalkSourceLines(t *testing.T) {
+	type seen struct{ text, ending string }
+	tests := []struct {
+		name string
+		src  string
+		want []seen
+	}{
+		{"empty input", "", nil},
+		{"LF lines", "a\nb\n", []seen{{"a", "\n"}, {"b", "\n"}}},
+		{"CRLF lines", "a\r\nb\r\n", []seen{{"a", "\r\n"}, {"b", "\r\n"}}},
+		{"last line without a newline", "a\nb", []seen{{"a", "\n"}, {"b", ""}}},
+		{"blank line", "\n", []seen{{"", "\n"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []seen
+			walkSourceLines([]byte(tt.src), func(line sourceLine) bool {
+				got = append(got, seen{string(line.text), line.ending})
+				return true
+			})
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("lines = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("a visit returning false stops the walk", func(t *testing.T) {
+		visits := 0
+		walkSourceLines([]byte("a\nb\nc\n"), func(sourceLine) bool {
+			visits++
+			return false
+		})
+		if visits != 1 {
+			t.Fatalf("visited %d lines, want 1", visits)
+		}
+	})
 }

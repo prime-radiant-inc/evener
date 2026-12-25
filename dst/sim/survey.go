@@ -73,12 +73,19 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 
 // contextUse is a reading that an open client takes only when it reads the
 // whole session, so it lags behind.
-var contextUse = regexp.MustCompile(`(Context: )\d+( of \d+K? tokens used, )\d+( percent)`)
+var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens used, )\d+( percent)|\d+%( [\d.]+K?)( / [\d.]+K)`)
+
+// ownRow begins the messages that a browser holds back or could not deliver.
+// Nobody else knows of them, and they stand below everything that was said.
+var ownRow = regexp.MustCompile(`^li\[kind=(blocked|canceled|control-failure|orphaned|recovery|refused|refused-stop)\]`)
 
 func readable(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}"))
+		if ownRow.MatchString(l) {
+			break
+		}
+		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}"))
 	}
 	return out
 }

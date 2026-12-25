@@ -32,7 +32,7 @@ func TestACPWorkerStartReplaysAKnownMutationDuringShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admit the recorded turn: %v", err)
 	}
-	claim, ok, err := input.ClaimNextTurn()
+	claim, ok, err := input.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim the recorded turn: ok=%t err=%v", ok, err)
 	}

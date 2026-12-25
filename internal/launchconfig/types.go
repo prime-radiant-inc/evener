@@ -86,10 +86,15 @@ type Resolved struct {
 	// Local is the trust outcome of <cwd>/.evener/launch.local.toml. Nil when the
 	// resolution loads no project directory.
 	Local *RepoStatus
-	// MCP is the trust outcome of the project's .evener/mcp.json. Resolve leaves
-	// it nil: sessions check that file themselves, and only a reviewer needs it here.
-	MCP         *RepoStatus
-	Diagnostics []Diagnostic
+	// MCP is the trust outcome of the project's .evener/mcp.json, and NamedMCP of
+	// the ProjectMCPConfigs that exist. Resolve leaves them nil: sessions check
+	// those files themselves, and only a reviewer needs them here.
+	MCP      *RepoStatus
+	NamedMCP []*RepoStatus
+	// ProjectMCPConfigs are the Effective.MCPConfigs that the project's launch
+	// files name inside the project. A session uses one only once it is approved.
+	ProjectMCPConfigs []string
+	Diagnostics       []Diagnostic
 	// DaemonIdleTimeout is a runtime-only launch parameter (the Hub's
 	// configured idle-retirement deadline), not a config layer: it is never
 	// read from or written to launch.toml. The Hub assigns it after layer
@@ -107,6 +112,10 @@ type Resolved struct {
 	// It is never read from or written to launch.toml; the Hub assigns it on
 	// both spawn and resume, and its launcher applies it to the child process.
 	DaemonNice int
+	// PeerMessaging is a runtime-only launch parameter like DaemonIdleTimeout:
+	// the Hub's switch for sessions listing and messaging each other, assigned
+	// from its current config on both spawn and resume.
+	PeerMessaging bool
 }
 
 // TrustState describes the trust outcome of a configuration file kept in a

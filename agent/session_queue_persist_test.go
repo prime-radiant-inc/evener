@@ -426,7 +426,7 @@ func TestQueuePersist_DrainSteering_CrashLosesAtMostInFlightItem(t *testing.T) {
 	// hand-rolled imitation. peekSteeringForTurn folds the whole batch's
 	// provenance upfront without removing anything; then each iteration pops the
 	// head (persisting the shrunk queue) and durably records it.
-	peeked := sess.peekSteeringForTurn()
+	peeked, _ := sess.peekSteeringForTurn()
 	if len(peeked) != 3 {
 		t.Fatalf("peeked = %d entries, want 3", len(peeked))
 	}

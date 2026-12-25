@@ -87,7 +87,7 @@ func registerLaunchFlags(fs *flag.FlagSet) *launchFlags {
 	fs.Var(&flags.skillsDirs, "skills-dir", "extra skill `directory` (repeatable)")
 	fs.Var(&flags.mcpServers, "mcp", "MCP server `spec` (repeatable, format: name:command args...)")
 	fs.Var(&flags.mcpConfigs, "mcp-config", "path to .mcp.json `file` (repeatable)")
-	flags.trustProjectMCP = fs.Bool("trust-project-mcp", false, "start the servers in this project's .evener/mcp.json without approving the file; for this run only")
+	flags.trustProjectMCP = fs.Bool("trust-project-mcp", false, "start the servers in this project's own MCP config files without approving them; for this run only")
 	fs.Var(&flags.pluginDirs, "plugin-dir", "plugin `directory` (repeatable)")
 	fs.Var(&flags.enabledPlugins, "enabled-plugins", "comma-separated plugin names to enable (empty selects none)")
 	flags.systemPromptAsUser = fs.Bool("system-prompt-as-user", false, "deliver system prompt as first user message instead of system instructions")

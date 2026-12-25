@@ -1,0 +1,45 @@
+diff --git a/appwire-client/typescript/historyPaging.ts b/appwire-client/typescript/historyPaging.ts
+index e39151a5df..ef9468c7d6 100644
+--- a/appwire-client/typescript/historyPaging.ts
++++ b/appwire-client/typescript/historyPaging.ts
+@@ -99,18 +99,17 @@ export class HistoryPaging {
+     let failure: { error: unknown } | undefined;
+     try {
+       const page = this.pageKey();
+-      if (page !== undefined && page !== null) await this.loadPage();
++      if (page === undefined) throw new Error("Waiting for session history.");
++      if (page !== null) await this.loadPage();
+       const nextPage = this.pageKey();
+-      if (page === undefined || nextPage === undefined || (page !== null && nextPage === page)) {
+-        // An unavailable or non-advancing page leaves demand unresolved, but
+-        // only an actual rejected read belongs in the user-facing error state.
+-        this.failures += 1;
+-        settled = { loading: false, pending: this.consumers.size > 0, error: null, permanent: false };
+-      } else {
+-        this.failures = 0;
+-        this.consumers.clear();
+-        settled = { loading: false, pending: false, error: null, permanent: false };
++      if (nextPage === undefined || (page !== null && nextPage === page)) {
++        // A fulfilled request that did not advance history has not satisfied
++        // demand. Pace it like an unresolved read rather than spin.
++        throw new Error("Older history is not available yet.");
+       }
++      this.failures = 0;
++      this.consumers.clear();
++      settled = { loading: false, pending: false, error: null, permanent: false };
+     } catch (error) {
+       this.failures += 1;
+       const demanded = this.consumers.size > 0;
+diff --git a/cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts b/cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts
+index b55423ad5a..b7bf783af0 100644
+--- a/cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts
++++ b/cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts
+@@ -680,7 +680,7 @@ function useTranscriptInternal(
+     readerActive,
+     loadOlder,
+     cancelOlder,
+-    loadingOlder: localKey ? reading : state.loading || (state.pending && state.error === null),
++    loadingOlder: localKey ? reading : state.loading,
+     olderReadInFlight: localKey ? reading : state.loading,
+     loadOlderReportingError: (reason) => {
+       if (reader === null || view?.alive === false || typedReader?.alive === false) return;

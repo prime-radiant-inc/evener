@@ -10,13 +10,15 @@ import (
 
 // checkStops finds messages that the model was asked although somebody had
 // pressed Stop and nobody has done anything since: what waits then goes on
-// waiting until the person writes again (docs/product/session-input.md).
+// waiting until the person writes again (docs/product/session-input.md). A turn
+// that begins before the daemon has heard of the Stop is what the Stop ends.
 func (r *Runner) checkStops() {
 	for _, e := range r.Ends {
 		if e.Why != "stopped" {
 			continue
 		}
 		stop, next := time.Duration(e.At)*time.Microsecond, lasting
+		done := time.Duration(min(r.heededAt(e), int64(lasting)/1000)) * time.Microsecond
 		for _, c := range r.W.Clients {
 			for _, at := range c.wrote {
 				if at >= stop {
@@ -26,7 +28,7 @@ func (r *Runner) checkStops() {
 		}
 		for _, p := range r.W.Provider.Calls {
 			at := time.Duration(p.At) * time.Microsecond
-			if p.Session != e.Session || p.Side || !p.Done || p.Round > 0 || at < stop+50*time.Millisecond || at >= next {
+			if p.Session != e.Session || p.Side || !p.Done || p.Round > 0 || at < done || at >= next {
 				continue
 			}
 			waited := slices.ContainsFunc(r.Sent, func(s *Submission) bool {

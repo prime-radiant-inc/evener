@@ -786,11 +786,19 @@ type Session struct {
 	// is never reused, so the field needs no clearing: once the inherited turn
 	// ends, no later active turn can equal it again.
 	recoveredTurnID string
+	// resumedForMutation is the turn/start this process was launched for, "" when
+	// none was named. Its sender saw a session at rest, and the turns this
+	// process takes first are the ones the last process left, so
+	// AcceptClientMutationStart admits it behind them, whatever they are and
+	// whenever it arrives. Set once at restore.
+	resumedForMutation string
 	// execution is the running execution's bookkeeping (session_execution.go).
 	execution executionState
 	// failedClosed is set when a served session fails closed
 	// (session_fail_closed.go).
 	failedClosed failClosedState
+	// disk is the wait for a disk that refused a write (session_disk_wait.go).
+	disk diskWait
 	// transcriptCreateErr is why the session's transcript could not be
 	// created, nil when it was (or none was wanted). Set once at construction.
 	transcriptCreateErr error
@@ -4142,6 +4150,9 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 		// The writer refuses everything from here: a served session stops.
 		_ = s.failClosed(errTranscriptRefusesRecords())
 	}
+	if door == transcript.DoorSynced && rec.Recorded && err == nil {
+		s.diskTookEntry()
+	}
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
 	s.mu.Unlock()
@@ -4279,6 +4290,9 @@ func (s *Session) closeAttachedTranscript() error {
 	// The last chance to record how a stopped turn ended: resume would call a
 	// turn left open interrupted.
 	_ = s.recordOwedCompletionLocked()
+	if s.clientMutations != nil {
+		_ = s.clientMutations.saveUnsaved()
+	}
 	return s.attachedTranscript().Close()
 }
 
@@ -4344,6 +4358,12 @@ func (s *Session) sclock() clock.Clock {
 		return clock.Real()
 	}
 	return s.clock
+}
+
+// since reports how far the session's clock has moved past start, an earlier
+// sclock reading: both ends of an interval come from one clock.
+func (s *Session) since(start time.Time) time.Duration {
+	return s.sclock().Now().Sub(start)
 }
 
 // assistantHistoryMessage makes malformed tool arguments replayable in semantic

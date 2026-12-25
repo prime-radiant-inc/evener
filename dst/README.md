@@ -39,6 +39,10 @@ The web and Expo clients are bundled on first use. After a change to their code,
 change to the iPhone code, run `build.sh` again: a host that was built from other
 sources refuses to start.
 
+The last line counts the runs, those with problems, and those in which the model never
+finished an answer. Such a run has tried next to nothing: many of them mean that plans
+do not get as far as they should.
+
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
 difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
 features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
@@ -82,7 +86,11 @@ time to get up to speed. `-results` still writes every run, about 5 KB each.
 
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
-many the simulator notices.
+many the simulator notices. `dst/recall` holds forty of them, each as the patch that
+takes the fix out of the present code. The patch is all a case has: what the fix was
+for, and how to provoke it, stays out, because the simulator must find it by itself. A
+change to the code around such a fix changes the patch with it; one that no longer
+applies is reported as not built.
 
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
@@ -132,7 +140,9 @@ name and hub. The first machine's hub reaches it through the simulated `ssh`
 there; every other step finds it by its number. The link is called `ssh` in
 `cut`, `stall` and `vanish`; `far-hub` ends the other hub in some way, `reboot`
 takes the power from the machine, and `"when":{"on":"far",...}` waits for a write
-of its hub.
+of its hub. With the feature `mixed`, a step `version` on `hub`, `far-hub` or
+`daemon` (the daemons of both machines) makes those programs older: they lack what
+`text` names. The rest of their code is the same.
 
 ## Rules for checks
 

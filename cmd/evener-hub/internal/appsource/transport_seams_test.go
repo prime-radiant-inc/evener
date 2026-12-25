@@ -297,7 +297,16 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 			return map[string]any{}, nil
 		})
 		s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
-		s.dial = dialTransport(transport)
+		// The daemon is gone once its connection closes: a session that redials
+		// it must not get the dead connection back, or it could recover over it.
+		s.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+			select {
+			case <-transport.closed:
+				return nil, errors.New("connection refused")
+			default:
+				return transport, nil
+			}
+		}
 		out, err := s.SubscribeThread(callCtx, appwire.ThreadReadParams{Ref: "local:thread"})
 		if err != nil {
 			t.Fatal(err)

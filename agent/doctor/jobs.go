@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -231,11 +232,12 @@ func resolveDelegateRoot(paths Paths) string {
 }
 
 // delegateRootFromMeta is the single encoding of "who owns this session's
-// delegates journal": the meta's JobTreeRootSessionID when set, else the
-// session itself. resolveDelegateRoot (disk read) and sessionRow (meta in
-// hand) both go through it so the two paths cannot diverge.
+// delegates journal": the meta's JobTreeRootSessionID when it names a session
+// directory of the same bucket, else the session itself. resolveDelegateRoot
+// (disk read) and sessionRow (meta in hand) both go through it so the two paths
+// cannot diverge.
 func delegateRootFromMeta(meta schema.SessionMeta, self string) string {
-	if root := strings.TrimSpace(meta.JobTreeRootSessionID); root != "" {
+	if root := strings.TrimSpace(meta.JobTreeRootSessionID); root == filepath.Base(root) && filepath.IsLocal(root) {
 		return root
 	}
 	return self

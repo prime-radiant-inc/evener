@@ -241,9 +241,9 @@ var HomeRootFiles = []HomeRootFile{
 	{Name: "credentials.toml", Kind: "credentials"},
 	{Name: "hub.toml", Kind: "hub config"},
 	{Name: "launch.toml", Kind: "launch config"},
-	{Name: "auth-token", State: true, Kind: "hub auth token"},
+	{Name: HubTokenFileName, State: true, Kind: "hub auth token"},
 	{Name: "index.db", State: true, Kind: "past-session index"},
 	{Name: "hub.lock", State: true, Kind: "hub lock"},
-	{Name: "run", State: true, Kind: "daemon rendezvous/log directory"},
+	{Name: RendezvousDirName, State: true, Kind: "daemon rendezvous/log directory"},
 	{Name: "deletions", State: true, Kind: "deletion-fence state"},
 }

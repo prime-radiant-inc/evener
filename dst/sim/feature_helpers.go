@@ -155,7 +155,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				if !call.Result {
 					continue
 				}
-				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) {
+				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) {
 					r.W.fault("lost", fmt.Sprintf("chat %d never heard that background job %s ended", c.Slot, m[1]))
 				}
 				d, child := delegateID.FindStringSubmatch(call.Text), childID.FindStringSubmatch(call.Text)
@@ -169,6 +169,19 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 			}
 		}
 	}
+}
+
+// sawEnd reports whether the model asked about a job and was told that it had
+// ended. Nobody tells it a second time.
+func sawEnd(text, job string) bool {
+	text = strings.ReplaceAll(text, `\"`, `"`)
+	for _, status := range strings.Split(text, `"job_id":"`+job+`"`)[1:] {
+		status, _, _ = strings.Cut(status, `"job_id":`)
+		if strings.Contains(status, `"ended_at":`) {
+			return true
+		}
+	}
+	return false
 }
 
 // brokeOff reports whether a conversation was told that a helper's work ended

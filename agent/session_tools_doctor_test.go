@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -251,6 +252,137 @@ func TestDoctorEvener_StateDirOverride(t *testing.T) {
 	}
 }
 
+// An explicit state_dir reads only where the session's file tools may, judged at
+// the location its symlinks lead to. The session's own root stays available.
+func TestDoctorEvener_StateDirHonoursTheReadPolicy(t *testing.T) {
+	work := canonicalOrClean(t.TempDir())
+	outside := newStateHome(t)
+	sid := writeDoctorFixtureSession(t, newBucketUnder(t, outside))
+	inside := filepath.Join(work, "state")
+	insideSID := writeDoctorFixtureSession(t, newBucketUnder(t, inside))
+	link := filepath.Join(work, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	facts := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
+	masking, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly, DenylistAdd: []string{outside}}, facts, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restricted, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, facts, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		policy sandbox.ResolvedPolicy
+		kind   sandbox.DenialReason
+	}{
+		{"masked", masking, sandbox.DenialMasked},
+		{"outside the readable roots", restricted, sandbox.DenialOutsideReadRoots},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := execenv.NewLocalExecutionEnvironment(work)
+			env.Sandbox = &tc.policy
+			locate := func(tool tool.RegisteredTool, sid, dir string) error {
+				_, err := tool.Exec(context.Background(), env, map[string]any{"command": "locate", "selector": sid, "state_dir": dir})
+				return err
+			}
+			elsewhere := doctorToolForTest(t, newStateHome(t))
+			for _, dir := range []string{outside, link} {
+				denied, ok := sandbox.AsDenied(locate(elsewhere, sid, dir))
+				if !ok || denied.ReasonKind != tc.kind {
+					t.Errorf("state_dir %q: denial = %+v, want kind %v", dir, denied, tc.kind)
+				}
+			}
+			if err := locate(elsewhere, insideSID, inside); err != nil {
+				t.Errorf("a readable state_dir must resolve: %v", err)
+			}
+			if err := locate(doctorToolForTest(t, outside), sid, outside); err != nil {
+				t.Errorf("naming the session's own state root must resolve: %v", err)
+			}
+		})
+	}
+}
+
+// The read policy covers everything a command would open beneath an explicit
+// state_dir, at whatever level a symlink leads out of it.
+func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
+	work := canonicalOrClean(t.TempDir())
+	outside := newStateHome(t)
+	bucket := newBucketUnder(t, outside)
+	sid := writeDoctorFixtureSession(t, bucket)
+	facts := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
+	masking, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{outside}}, facts, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(work)
+	env.Sandbox = &masking
+	elsewhere := doctorToolForTest(t, newStateHome(t))
+	transcriptOf := func(stateDir, sid string) error {
+		_, err := elsewhere.Exec(context.Background(), env, map[string]any{"command": "transcript", "selector": sid, "state_dir": stateDir})
+		return err
+	}
+
+	linkedBucket := filepath.Join("evener", "projects", "p")
+	sessionFile := func(suffix string) string { return filepath.Join("sessions", sid+suffix) }
+	for _, tc := range []struct {
+		name string
+		// link is the symlink's place under the state_dir, target what it names.
+		link, target string
+	}{
+		{"projects directory", "evener/projects", filepath.Join(outside, "evener", "projects")},
+		{"bucket", "evener/projects/p", bucket},
+		{"sessions directory", "evener/projects/p/sessions", filepath.Join(bucket, "sessions")},
+		{"transcript", filepath.Join(linkedBucket, sessionFile(".transcript.jsonl")), filepath.Join(bucket, sessionFile(".transcript.jsonl"))},
+		{"session directory", filepath.Join(linkedBucket, sessionFile("")), filepath.Join(bucket, sessionFile(""))},
+		{"job journal", filepath.Join(linkedBucket, sessionFile(""), "jobs.jsonl"), filepath.Join(bucket, sessionFile(""), "jobs.jsonl")},
+		{"mutation store", filepath.Join(linkedBucket, "mutations", sid+".json"), filepath.Join(bucket, sessionFile(".meta.json"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir, err := os.MkdirTemp(work, "state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(stateDir, tc.link)
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+			if denied, ok := sandbox.AsDenied(transcriptOf(stateDir, sid)); !ok || denied.ReasonKind != sandbox.DenialMasked {
+				t.Errorf("denial = %+v, want a masked denial", denied)
+			}
+		})
+	}
+
+	t.Run("a bucket whose siblings lead out", func(t *testing.T) {
+		stateDir := filepath.Join(work, "siblings")
+		own := newBucketUnder(t, stateDir)
+		if err := os.Symlink(bucket, filepath.Join(filepath.Dir(own), "p")); err != nil {
+			t.Fatal(err)
+		}
+		if denied, ok := sandbox.AsDenied(transcriptOf(own, sid)); !ok || denied.ReasonKind != sandbox.DenialMasked {
+			t.Errorf("denial = %+v, want a masked denial", denied)
+		}
+	})
+	t.Run("links that stay readable", func(t *testing.T) {
+		stateDir, target := filepath.Join(work, "linked"), filepath.Join(work, "real")
+		insideSID := writeDoctorFixtureSession(t, newBucketUnder(t, target))
+		if err := os.MkdirAll(filepath.Join(stateDir, "evener"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(target, "evener", "projects"), filepath.Join(stateDir, "evener", "projects")); err != nil {
+			t.Fatal(err)
+		}
+		if err := transcriptOf(stateDir, insideSID); err != nil {
+			t.Errorf("a readable linked layout must resolve: %v", err)
+		}
+	})
+}
+
 // TestDoctorEvener_RejectsUnknownCommand proves bad commands are surfaced as
 // errors, not silent defaults.
 func TestDoctorEvener_RejectsUnknownCommand(t *testing.T) {
@@ -272,6 +404,17 @@ func TestDoctorEvener_TranscriptCount(t *testing.T) {
 	stateHome := newStateHome(t)
 	bucket := newBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
+	path := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
+	recorded, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, string(recorded)+
+		`{"kind":"entry","seq":2,"turn":{"kind":"ASSISTANT","message":{"role":"assistant","content":[`+
+		`{"kind":"tool_call","tool_call":{"id":"c1","name":"delegate_send","arguments":{}}},`+
+		`{"kind":"tool_call","tool_call":{"id":"c2","name":"read_file","arguments":{}}},`+
+		`{"kind":"tool_call","tool_call":{"id":"c3","name":"delegate_send","arguments":{}}}`+
+		`]},"timestamp":"2026-08-29T19:00:02Z"}}`+"\n")
 
 	rt := doctorToolForTest(t, stateHome)
 	out, err := rt.Exec(context.Background(), nil, map[string]any{
@@ -285,8 +428,8 @@ func TestDoctorEvener_TranscriptCount(t *testing.T) {
 	if !ok {
 		t.Fatalf("count result = %T, want doctor.CountResult", out)
 	}
-	if count.Calls != 0 {
-		t.Errorf("calls = %d, want 0 (fixture has no delegate_send calls)", count.Calls)
+	if count.Calls != 2 {
+		t.Errorf("calls = %d, want the fixture's 2 delegate_send calls", count.Calls)
 	}
 }
 
@@ -347,19 +490,28 @@ func TestDoctorEvener_ReadOnlyEnforced(t *testing.T) {
 // separators through the tool layer.
 func TestDoctorEvener_RunbookSeamSubstitutable(t *testing.T) {
 	stateHome := newStateHome(t)
+	sid := writeDoctorFixtureSession(t, newBucketUnder(t, stateHome))
 	rt := doctorToolForTest(t, stateHome)
 
+	runbook, err := fs.ReadFile(doctorBundledSkills(), "doctoring-evener/runbooks/error-loop.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	old := doctorBundledSkills
 	doctorBundledSkills = func() fs.FS {
-		return fstest.MapFS{"doctoring-evener/runbooks/fake.md": &fstest.MapFile{Data: []byte("")}}
+		return fstest.MapFS{"doctoring-evener/runbooks/fake.md": &fstest.MapFile{Data: runbook}}
 	}
 	t.Cleanup(func() { doctorBundledSkills = old })
 
-	// substitution takes effect: a runbook only the fake FS has
-	if _, err := rt.Exec(context.Background(), nil, map[string]any{
-		"command": "audit", "runbook": "fake", "sessions": "034ANYSESSION0000000000",
-	}); err == nil {
-		t.Error("substituted-FS runbook resolved via real bundled skills; seam not honored")
+	// substitution takes effect: only the fake FS has this runbook
+	out, err := rt.Exec(context.Background(), nil, map[string]any{
+		"command": "audit", "runbook": "fake", "sessions": sid,
+	})
+	if err != nil {
+		t.Fatalf("audit with the substituted runbook: %v", err)
+	}
+	if res, ok := out.(doctor.AuditResult); !ok || res.Runbook != "fake" || res.SessionsChecked != 1 {
+		t.Errorf("audit result = %+v, want the substituted runbook run over one session", out)
 	}
 
 	// traversal rejection through the tool layer
@@ -434,22 +586,29 @@ func TestDoctorEvener_HandlerDoesNotMutateState(t *testing.T) {
 	stateHome := newStateHome(t)
 	bucket := newBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
+	if err := os.WriteFile(filepath.Join(bucket, "sessions", sid+".api.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// Snapshot every file under the bucket's sessions dir.
 	snap := func() map[string]string {
+		t.Helper()
 		out := map[string]string{}
 		root := filepath.Join(bucket, "sessions")
-		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if d.IsDir() {
 				return nil
 			}
-			data, _ := os.ReadFile(p)
+			data, err := os.ReadFile(p)
 			out[p] = string(data)
-			return nil
+			return err
 		})
+		if err != nil {
+			t.Fatalf("snapshot session state: %v", err)
+		}
 		return out
 	}
 	before := snap()
@@ -472,9 +631,7 @@ func TestDoctorEvener_HandlerDoesNotMutateState(t *testing.T) {
 	}
 	for _, args := range commands {
 		if _, err := rt.Exec(context.Background(), nil, args); err != nil {
-			// A command failing on this fixture is fine for the mutation
-			// check as long as it fails read-only; record and continue.
-			t.Logf("%v: %v (acceptable for mutation check)", args["command"], err)
+			t.Errorf("%v: %v", args, err)
 		}
 	}
 
@@ -767,10 +924,10 @@ func TestDoctorEvener_NoStateHomeOnlyBlocksStateScopedCommands(t *testing.T) {
 	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	if _, err := execDoctorEvener(context.Background(), nil, map[string]any{"command": "sessions"}); !errors.Is(err, userdirs.ErrNoStateHome) {
+	if _, err := execDoctorEvener(context.Background(), nil, nil, map[string]any{"command": "sessions"}); !errors.Is(err, userdirs.ErrNoStateHome) {
 		t.Fatalf("sessions error = %v, want ErrNoStateHome", err)
 	}
-	if _, err := execDoctorEvener(context.Background(), nil, map[string]any{"command": "plugins"}); errors.Is(err, userdirs.ErrNoStateHome) {
+	if _, err := execDoctorEvener(context.Background(), nil, nil, map[string]any{"command": "plugins"}); errors.Is(err, userdirs.ErrNoStateHome) {
 		t.Fatalf("plugins must not need a state home: %v", err)
 	}
 }

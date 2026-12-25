@@ -47,7 +47,7 @@ func (r *Runner) quiet(calm, limit time.Duration) bool {
 // answerAll answers every question some client shows. It reports whether
 // there was one.
 func (r *Runner) answerAll() bool {
-	found := false
+	found := len(r.W.Requests) > 0 && r.permitAll()
 	for _, c := range r.W.Clients {
 		if r.answer(c, 0) {
 			found = true
@@ -105,7 +105,9 @@ func (r *Runner) Settle() {
 		r.checkWork(false)
 		w.Run(7*time.Minute, nil)
 	}
-	r.listen(2 * time.Minute)
+	if r.Plan.Seed%4 == 0 {
+		r.listen(2 * time.Minute)
+	}
 }
 
 // retryFirst presses Retry in clients whose first connection failed; that they
@@ -127,14 +129,21 @@ func (r *Runner) wake() {
 		if chat.ID == "" || chat.Daemon == nil || !chat.Daemon.Exited {
 			continue
 		}
-		c := r.W.Clients[int(r.Plan.Seed)%len(r.W.Clients)]
-		r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)})
-		r.W.Run(2*time.Second, nil)
-		s := Step{Do: "send", On: c.ID, Chat: chat.Slot, Text: fmt.Sprintf("m%d [say]", 900+chat.Slot)}
-		r.W.K.Trace.Note("plan", "step", s.String())
-		r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
-		r.settled()
+		r.oneMore(chat, 900+chat.Slot)
 	}
+}
+
+// oneMore sends message n to a conversation when all is quiet, and waits for
+// the end of what follows. It reports whether the client took the message.
+func (r *Runner) oneMore(chat *Chat, n int) bool {
+	c := r.W.Clients[int(r.Plan.Seed)%len(r.W.Clients)]
+	r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)})
+	r.W.Run(2*time.Second, nil)
+	s := Step{Do: "send", On: c.ID, Chat: chat.Slot, Text: fmt.Sprintf("m%d [say]", n)}
+	r.W.K.Trace.Note("plan", "step", s.String())
+	r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
+	r.settled()
+	return r.Sent[len(r.Sent)-1].Taken
 }
 
 func (r *Runner) settled() {

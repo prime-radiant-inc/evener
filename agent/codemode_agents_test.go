@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/devtool/shardrun"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,13 +35,18 @@ var realCodeWorkerBinFixture struct {
 	err  error
 }
 
-// realCodeModeEvenerBinary compiles ../cmd/evener once per test binary into
-// sharedAgentTempRoot (cleaned up by agent's TestMain) with CGO_ENABLED=0 so
-// Linux bwrap runs a static zero-lib binary. Outside the mono-repo checkout
-// (e.g. go-module-consumer-check), it skips gracefully.
+// realCodeModeEvenerBinary is ../cmd/evener built with CGO_ENABLED=0, so Linux
+// bwrap runs a static zero-lib binary: the shard runner's, or one compiled once
+// per test binary into sharedAgentTempRoot (cleaned up by agent's TestMain).
+// Outside the mono-repo checkout (e.g. go-module-consumer-check), it skips
+// gracefully.
 func realCodeModeEvenerBinary(t *testing.T) string {
 	t.Helper()
 	realCodeWorkerBinFixture.once.Do(func() {
+		if bin := os.Getenv(shardrun.StaticBinEnv); bin != "" {
+			realCodeWorkerBinFixture.path = bin
+			return
+		}
 		repoRoot, err := filepath.Abs("..")
 		if err != nil {
 			realCodeWorkerBinFixture.err = fmt.Errorf("resolve repo root: %w", err)

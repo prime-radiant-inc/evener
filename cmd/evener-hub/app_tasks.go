@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -93,8 +94,8 @@ func pastTasksListResponse(cfg hubcore.WebConfig, params appwire.TaskListParams)
 
 // loadPersistedTasks reads a session's task list from
 // <stateDir>/tasks/<sessionID>.json through agent/task's own TaskStore
-// (Load+View) — the same reader a resumed daemon's getOrCreateTaskStore uses
-// (agent/session_tools.go) — instead of a hand-rolled parser, so this path
+// (LoadOrRebuildTasks+View) — the same reader a resumed daemon's
+// getOrCreateTaskStore uses (agent/session_tools_task.go) — instead of a hand-rolled parser, so this path
 // inherits TaskStore.Load's not-exist-is-empty semantics and decode-error
 // handling directly, and so the restart-parity fuzz coverage
 // (FuzzTaskStoreLoad, FuzzTaskStorePersistence's requireSameReload) applies
@@ -104,7 +105,7 @@ func pastTasksListResponse(cfg hubcore.WebConfig, params appwire.TaskListParams)
 // list shape. Any other read or decode error propagates as a real error.
 func loadPersistedTasks(stateDir, sessionID string) ([]task.Task, error) {
 	store := task.NewTaskStore(stateDir, sessionID)
-	if err := store.Load(); err != nil {
+	if err := agent.LoadOrRebuildTasks(store, stateDir, sessionID); err != nil {
 		return nil, err
 	}
 	return store.View(), nil

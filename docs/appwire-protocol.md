@@ -252,6 +252,7 @@ no router (reserved).
 | `evener/daemon/retire` | both | [DaemonRetireParams](#daemonretireparams) | [DaemonRetireResponse](#daemonretireresponse) | Requests safe daemon retirement against exact ownership identity; reports whether the claim was accepted with the current lifecycle. |
 | `evener/daemon/status` | daemon | [DaemonStatusParams](#daemonstatusparams) | [DaemonStatusResponse](#daemonstatusresponse) | Reports the daemon retirement lifecycle snapshot, including why the last automatic retirement attempt did not retire the process; a detached control read that never resets eligibility. |
 | `evener/daemon/idle-timeout/set` | daemon | [DaemonIdleTimeoutSetParams](#daemonidletimeoutsetparams) | [DaemonIdleTimeoutSetResponse](#daemonidletimeoutsetresponse) | Retargets the automatic idle-retirement deadline (0 disables it) against exact ownership identity and answers with the current lifecycle; the Hub sets this from session archive decisions. |
+| `evener/session/message` | daemon | [SessionMessageDeliverParams](#sessionmessagedeliverparams) | [SessionMessageResponse](#sessionmessageresponse) | Delivers a message from another session on the hub. The hub proves the sender over its live runtime binding, and the daemon journals the message once before answering. |
 | `evener/thread/transcripts/list` | hub | [ThreadTranscriptListParams](#threadtranscriptlistparams) | [ThreadTranscriptListResponse](#threadtranscriptlistresponse) | Lists transcript targets (subagents/related threads) for a ref. |
 | `evener/thread/metadata/read` | hub | [ThreadMetadataReadParams](#threadmetadatareadparams) | [ThreadReadResponse](#threadreadresponse) | Reads one thread's metadata snapshot without turns, diagnostics, or establishing a live subscription. |
 | `evener/thread/activity/read` | both | [SessionActivityReadParams](#sessionactivityreadparams) | [SessionActivitySummary](#sessionactivitysummary) | Reads cheap activity counts and context for an explicit session ref and ownership scope; unknown counts are explicit. |
@@ -408,7 +409,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |
 | `thread/vision-model/changed` | [ThreadVisionModelChangedParams](#threadvisionmodelchangedparams) | The session's vision side-channel routing changed mid-session (thread/vision-model/set). |
-| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures. |
+| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns. |
 | `evener/thread/modelRetry` | [ThreadModelRetryParams](#threadmodelretryparams) | A model call failed with a retryable error and will be retried after a wait. Ephemeral liveness state, not a thread item. |
 | `evener/job/started` | [EvenerJobParams](#evenerjobparams) | A background job started. |
 | `evener/job/finished` | [EvenerJobParams](#evenerjobparams) | A background job finished; the job carries status/reason/exitCode/output. |
@@ -3193,6 +3194,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `repo` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `local` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `mcp` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
+| `namedMcp` | [][appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `diagnostics` | [][appwire.LaunchConfigDiagnostic](#launchconfigdiagnostic) | yes |  |
 
 
@@ -5107,6 +5109,43 @@ Underlying Go kind: `string` (no struct fields).
 | `jobs` | [][appwire.JobActivityJob](#jobactivityjob) |  |  |
 
 
+### `SessionMessageDeliverParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `expectedInstanceId` | string |  |  |
+| `clientMutationId` | string |  |  |
+| `proof` | \*[appwire.SessionActorProof](#sessionactorproof) |  |  |
+| `fromName` | string |  |  |
+| `fromProject` | string | yes |  |
+| `text` | string |  |  |
+| `provenance` | \*provenance.Causal | yes |  |
+
+
+### `SessionMessageDelivery`
+
+Underlying Go kind: `string` (no struct fields).
+
+
+### `SessionMessageRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `clientMutationId` | string |  |  |
+| `text` | string |  |  |
+| `provenance` | \*provenance.Causal | yes |  |
+
+
+### `SessionMessageResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `delivery` | [appwire.SessionMessageDelivery](#sessionmessagedelivery) |  |  |
+| `messageId` | string |  |  |
+
+
 ### `SessionObservationMetadata`
 
 | Field | Go type | Omitempty | Embedded |
@@ -5146,6 +5185,8 @@ Underlying Go kind: `string` (no struct fields).
 | `control` | \*[appwire.SessionControlRequest](#sessioncontrolrequest) | yes |  |
 | `stop` | \*[appwire.SessionStopRequest](#sessionstoprequest) | yes |  |
 | `schedule` | \*[appwire.ScheduleRequest](#schedulerequest) | yes |  |
+| `peers` | \*[appwire.SessionPeersRequest](#sessionpeersrequest) | yes |  |
+| `message` | \*[appwire.SessionMessageRequest](#sessionmessagerequest) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5169,6 +5210,8 @@ Underlying Go kind: `string` (no struct fields).
 | `control` | \*[appwire.SessionControlResponse](#sessioncontrolresponse) | yes |  |
 | `stop` | \*[appwire.SessionStopResponse](#sessionstopresponse) | yes |  |
 | `schedule` | \*[appwire.ScheduleResponse](#scheduleresponse) | yes |  |
+| `peers` | \*[appwire.SessionPeersResponse](#sessionpeersresponse) | yes |  |
+| `message` | \*[appwire.SessionMessageResponse](#sessionmessageresponse) | yes |  |
 | `followUps` | [][appwire.SessionStatusFollowUp](#sessionstatusfollowup) | yes |  |
 
 
@@ -5179,6 +5222,45 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `delegateId` | string |  |  |
 | `maxWaitMs` | int | yes |  |
+
+
+### `SessionPeer`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `name` | string |  |  |
+| `project` | string | yes |  |
+| `cwd` | string | yes |  |
+| `branch` | string | yes |  |
+| `status` | string |  |  |
+| `tasks` | \*[appwire.SessionPeerTasks](#sessionpeertasks) | yes |  |
+| `whiteboard` | string | yes |  |
+
+
+### `SessionPeerTasks`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `done` | int |  |  |
+| `total` | int |  |  |
+| `current` | string | yes |  |
+
+
+### `SessionPeersRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `search` | string | yes |  |
+| `cursor` | string | yes |  |
+
+
+### `SessionPeersResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
+| `nextCursor` | string | yes |  |
 
 
 ### `SessionPinAssignParams`

@@ -81,8 +81,9 @@ public struct ToolPayload: Equatable, Sendable {
                     return .attachment(kind: type, mimeType: mime, uri: uri, name: name ?? path)
                 }
             }
-            // Manager input returns an admission receipt, never a reply from the recipient.
-            if !isError, input?["input_mode"] != nil {
+            // Manager input and a message to another session return a receipt,
+            // never a reply from the recipient.
+            if !isError, input?["input_mode"] != nil || messagedSession(input?.objectMembers ?? [:]) != nil {
                 if let receipt = item.raw?.objectMembers ?? output.flatMap({ Self.boundary($0).objectMembers }) {
                     metadata = receipt
                 } else if let output { metadata["receipt"] = .string(output) }

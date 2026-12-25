@@ -728,13 +728,13 @@ func (b *voiceBridge) closeAbortedProvider() error {
 }
 
 func (b *voiceBridge) openProvider(ctx context.Context) (*VoiceRealtime, error) {
-	endpoint, headers, err := b.service.web.voiceProvider(ctx, b.binding.Provider)
+	endpoint, headers, client, err := b.service.web.voiceProvider(ctx, b.binding.Provider)
 	if err != nil {
 		return nil, err
 	}
 	endpoint = strings.Replace(endpoint, "https://", "wss://", 1)
 	endpoint = strings.Replace(endpoint, "http://", "ws://", 1)
-	return OpenVoiceRealtime(ctx, b.ctx, VoiceRealtimeConfig{Endpoint: endpoint, Header: headers, Model: b.binding.Model, Voice: b.binding.Voice})
+	return OpenVoiceRealtime(ctx, b.ctx, VoiceRealtimeConfig{Endpoint: endpoint, Header: headers, HTTPClient: client, Model: b.binding.Model, Voice: b.binding.Voice})
 }
 
 func (b *voiceBridge) finishInput(ctx context.Context, turn hubcore.VoiceTurn, provider *VoiceRealtime) (hubcore.VoiceIntent, error) {

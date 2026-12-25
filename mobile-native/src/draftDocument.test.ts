@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MutationNotSentError } from "./conversation/state/conversationMutation";
 import { DraftDocument } from "./draftDocument";
 import { DraftRepository } from "./draftRepository";
@@ -312,6 +312,88 @@ describe("durable draft lifecycle", () => {
 		db.exec("ALTER TABLE unavailable_drafts RENAME TO drafts");
 		document.retry();
 		expect(document.getSnapshot().record.draft).toBe("saved");
+	});
+});
+
+// Storage never says that it works again, and the person may have stopped
+// typing, so the document looks for itself.
+describe("a draft storage refused", () => {
+	beforeEach(() => void vi.useFakeTimers());
+	afterEach(() => void vi.useRealTimers());
+
+	it("is saved once storage works again, with nothing more typed", () => {
+		const { db, document, repository, destination } = setup();
+		document.edit("before");
+		db.exec("PRAGMA query_only = ON");
+		document.edit("typed while it failed");
+		vi.advanceTimersByTime(3_000);
+		expect(document.getSnapshot().error).not.toBeNull();
+		expect(document.getSnapshot().record.draft).toBe("typed while it failed");
+		db.exec("PRAGMA query_only = OFF");
+		vi.advanceTimersByTime(30_000);
+		expect(document.getSnapshot().error).toBeNull();
+		expect(repository.read(destination).draft).toBe("typed while it failed");
+	});
+
+	it("is read once storage works again, and shows what was saved", () => {
+		const { db, repository, destination } = setup();
+		repository.write(destination, { draft: "saved", unconfirmed: null });
+		db.exec("ALTER TABLE drafts RENAME TO unavailable_drafts");
+		const document = new DraftDocument(() => repository, destination);
+		vi.advanceTimersByTime(3_000);
+		expect(document.getSnapshot().loaded).toBe(false);
+		db.exec("ALTER TABLE unavailable_drafts RENAME TO drafts");
+		vi.advanceTimersByTime(30_000);
+		expect(document.getSnapshot()).toMatchObject({ loaded: true, error: null, record: { draft: "saved" } });
+	});
+
+	it("can be sent once storage works again, after the save before a send failed", async () => {
+		const { db, document } = setup();
+		document.edit("send me");
+		db.exec("PRAGMA query_only = ON");
+		const sent: string[] = [];
+		const send = () =>
+			document.submit(async (text) => {
+				sent.push(text);
+				return true;
+			});
+		await expect(send()).rejects.toThrow();
+		db.exec("PRAGMA query_only = OFF");
+		vi.advanceTimersByTime(30_000);
+		await send();
+		expect(sent).toEqual(["send me"]);
+	});
+
+	it("is tried soon at first, then ever less often", () => {
+		const failing = vi.fn(() => {
+			throw new Error("storage unavailable");
+		});
+		const document = new DraftDocument(
+			() => ({ read: () => ({ draft: "", unconfirmed: null }), write: failing, imageInputs: () => [] }),
+			{
+				hubId: "studio",
+				sessionRef: "local/session-42",
+			},
+		);
+		document.edit("typed");
+		failing.mockClear();
+		vi.advanceTimersByTime(2_000);
+		expect(failing).toHaveBeenCalled();
+		vi.advanceTimersByTime(10 * 60_000);
+		expect(failing.mock.calls.length).toBeLessThan(30);
+	});
+
+	it.each([
+		["was saved by the next edit", (document: DraftDocument) => document.edit("newer")],
+		["was forgotten with its hub", (document: DraftDocument) => document.forget()],
+		["moved to another session", (document: DraftDocument) => document.retireInto(setup().document)],
+	])("is not tried again after it %s", (_end, end) => {
+		const { db, document } = setup();
+		db.exec("PRAGMA query_only = ON");
+		document.edit("typed");
+		db.exec("PRAGMA query_only = OFF");
+		end(document);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 

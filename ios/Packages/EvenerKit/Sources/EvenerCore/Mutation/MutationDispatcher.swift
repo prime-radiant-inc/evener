@@ -43,6 +43,8 @@ final class MutationDispatcher {
     /// Called when an outcome nobody can vouch for parks a record: the target
     /// stays closed until an authoritative read settles it.
     private let onBlocked: (_ targetRef: String) -> Void
+    /// Called when the hub refused to steer a queued message for good.
+    private let onRefusedPromotion: (_ targetRef: String) -> Void
 
     private var running: [String: Task<Void, Never>] = [:]
     private var requestedRuns: [String: Int] = [:]
@@ -54,12 +56,14 @@ final class MutationDispatcher {
         store: MutationOutboxStore,
         transport: @escaping (_ targetRef: String) -> (any MutationTransport)?,
         cleared: @escaping (String) -> Void,
-        onBlocked: @escaping (_ targetRef: String) -> Void
+        onBlocked: @escaping (_ targetRef: String) -> Void,
+        onRefusedPromotion: @escaping (_ targetRef: String) -> Void
     ) {
         self.store = store
         self.cleared = cleared
         self.transport = transport
         self.onBlocked = onBlocked
+        self.onRefusedPromotion = onRefusedPromotion
     }
 
     /// Dispatches each target's waiting rows; returns when every target's
@@ -159,6 +163,7 @@ final class MutationDispatcher {
             )) != nil else {
                 return .stop
             }
+            if case .promote = record.payload { onRefusedPromotion(record.targetRef) }
             return .advance
         case .transientRefusal:
             _ = try? store.unmarkAttempted(record.clientMutationId)

@@ -1,0 +1,55 @@
+# Which area of the coverage report each Go package counts in: "<area> <import
+# path prefix>  # reason". The longest matching prefix wins, so a new package
+# counts in its parent's area until a row here says otherwise. The area "-"
+# leaves code out of the report: dev tools, code generators and test helpers
+# are not what the numbers are about, and would move them for reasons that say
+# nothing about the product's tests.
+cli-server primeradiant.com/evener  # evener CLI and daemon, AppWire, server and their packages
+hub primeradiant.com/evener/cmd/evener-hub
+agent primeradiant.com/evener/agent
+llm primeradiant.com/evener/llm
+small-modules primeradiant.com/evener/auth
+small-modules primeradiant.com/evener/envvars
+small-modules primeradiant.com/evener/execsupport
+small-modules primeradiant.com/evener/identifier
+small-modules primeradiant.com/evener/invariant
+
+- primeradiant.com/evener/cmd/evener-cilanes  # CI lane selection
+- primeradiant.com/evener/cmd/evener-dev  # dev tooling
+- primeradiant.com/evener/cmd/evener-fuzz-harvest  # fuzz tooling
+- primeradiant.com/evener/cmd/evener-fuzzcov  # fuzz tooling
+- primeradiant.com/evener/cmd/evener-fuzzregistry  # fuzz tooling
+- primeradiant.com/evener/cmd/evener-go-deps  # dependency review tool
+- primeradiant.com/evener/cmd/evener-internalcheck  # lint tool
+- primeradiant.com/evener/cmd/evener-tomlcheck  # lint tool
+- primeradiant.com/evener/docs/examples  # documentation examples
+- primeradiant.com/evener/fuzz  # fuzzing toolkit
+- primeradiant.com/evener/internal/appwiredoc  # code generator
+- primeradiant.com/evener/internal/appwiregen  # code generator
+- primeradiant.com/evener/internal/appwireswift  # code generator
+- primeradiant.com/evener/internal/appwirets  # code generator
+- primeradiant.com/evener/internal/devtool  # dev tooling
+- primeradiant.com/evener/internal/effortts  # code generator
+- primeradiant.com/evener/internal/fuzzroutes  # route list only the fuzz tooling reads
+- primeradiant.com/evener/internal/knobtable  # documentation generator
+- primeradiant.com/evener/internal/maketargetsdoc  # documentation generator
+- primeradiant.com/evener/tools  # experiments and evaluation tools
+
+- primeradiant.com/evener/agent/internal/agenttest  # test helper
+- primeradiant.com/evener/agent/sandbox/sandboxtest  # test helper
+- primeradiant.com/evener/agent/schema/schematest  # test helper
+- primeradiant.com/evener/appwire/appwiretest  # test helper
+- primeradiant.com/evener/auth/openai/oaitest  # test helper
+- primeradiant.com/evener/cmd/evener-hub/internal/hubtest  # test helper
+- primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv  # test helper
+- primeradiant.com/evener/cmd/evener-hub/internal/testperm  # test helper
+- primeradiant.com/evener/execsupport/orphanpipe/orphanpipetest  # test helper
+- primeradiant.com/evener/gittest  # test helper
+- primeradiant.com/evener/internal/acpdiag/diagfixture  # test helper
+- primeradiant.com/evener/internal/e2ecap  # test helper
+- primeradiant.com/evener/internal/testfs  # test helper
+- primeradiant.com/evener/internal/testwait  # test helper
+- primeradiant.com/evener/llm/internal/transporttest  # test helper
+- primeradiant.com/evener/llm/providers/difftest  # test helper
+- primeradiant.com/evener/llm/providers/internal/providertest  # test helper
+- primeradiant.com/evener/test  # end-to-end harnesses and their fakes

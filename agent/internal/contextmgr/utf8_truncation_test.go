@@ -48,10 +48,10 @@ func TestCheckpointShellCommandKeepsRunesWhole(t *testing.T) {
 
 func TestRenderHistoryForElicitTailKeepsRunesWhole(t *testing.T) {
 	history := []schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User(multibyteRun("", 50))}}
-	full := renderTurnForElicit(history[0])
-	// The kept tail starts 7 bytes in: inside the second rune after the
-	// ASCII label.
-	got := renderHistoryForElicit(history, len(full)-7)
+	_, body := elicitEntry(history[0])
+	// The oldest entry is cut from its body's head, so this budget starts the
+	// kept tail 7 bytes into the body: inside its third rune.
+	got := renderHistoryForElicit(history, len(body)-7)
 	if !utf8.ValidString(got) {
 		t.Fatalf("elicit history split a rune: %q", got)
 	}

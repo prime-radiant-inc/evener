@@ -61,7 +61,7 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 	// that acceptance before reporting uncertainty, so live reads do not wait
 	// for a client retry to discover durable state.
 	if err != nil && changed {
-		lookup.Record = s.clientMutations.snapshot().Journal[clientMutationID]
+		lookup.Record = s.clientMutations.committed().Journal[clientMutationID]
 	}
 	if lookup.Record.OperationState == clientMutationOperationApplied || lookup.Record.OperationState == clientMutationOperationTerminal {
 		// The commit landed (a post-rename error still reports it through the

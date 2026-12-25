@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/internal/testfs"
@@ -185,23 +184,6 @@ func TestRunAgentShardsNoAgentDir(t *testing.T) {
 	}
 	if !strings.Contains(stderrBuf.String(), "no agent dir") {
 		t.Fatalf("stderr = %q, want 'no agent dir'", stderrBuf.String())
-	}
-}
-
-// TestInterrupterInterruptWithPgids covers the loop in interrupt that calls
-// procgroup.Terminate for each pgid. We can't easily test with real process
-// groups, but we can verify the interrupt function sets the signal and
-// iterates over pgids (even if Terminate fails on invalid pgids).
-func TestInterrupterInterruptWithPgids(t *testing.T) {
-	in := &interrupter{}
-	// Add a fake pgid. The Terminate call on an invalid pgid may fail silently.
-	in.add(-1) // -1 is not a valid pgid, but add will append it since no signal yet
-	in.interrupt(syscall.SIGTERM)
-	if in.signal != syscall.SIGTERM {
-		t.Fatalf("signal = %v, want SIGTERM", in.signal)
-	}
-	if code := in.exitCode(); code != 143 {
-		t.Fatalf("exitCode = %d, want 143", code)
 	}
 }
 

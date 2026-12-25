@@ -3,7 +3,8 @@
 // saying who and what happened, in red when it failed, with at most two lines
 // beneath. It looks nothing like the subagent's own row, so a subagent that
 // reported never reads as two subagents. Tapping opens the subagent, or shows
-// a job's output in place the way a step's evidence opens.
+// a job's output in place the way a step's evidence opens. A message from
+// another session shows whole and opens that session.
 import {
 	type EvenerDelegateInfo,
 	isNotificationRemnant,
@@ -21,11 +22,13 @@ export function NotificationCards({
 	fragments,
 	delegates,
 	openSubagent,
+	openSession,
 	disclosureId,
 }: {
 	fragments: readonly SteeringFragment[];
 	delegates?: readonly EvenerDelegateInfo[];
 	openSubagent?: (ref: string, title: string, runStartedAt?: string) => void;
+	openSession?: (ref: string, title: string) => void;
 	/** Scopes each card's open state: the row's own disclosure id. */
 	disclosureId: string;
 }) {
@@ -41,6 +44,7 @@ export function NotificationCards({
 						key={key}
 						line={notificationLine(fragment.notification, delegates)}
 						openSubagent={openSubagent}
+						openSession={openSession}
 						disclosureId={key}
 					/>
 				) : (
@@ -64,18 +68,24 @@ function useQuietText() {
 function NotificationCard({
 	line,
 	openSubagent,
+	openSession,
 	disclosureId,
 }: {
 	line: NotificationLine;
 	openSubagent?: (ref: string, title: string, runStartedAt?: string) => void;
+	openSession?: (ref: string, title: string) => void;
 	disclosureId: string;
 }) {
 	const { palette } = useColors();
 	const quiet = useQuietText();
 	const expanded = useDisclosureOpen(disclosureId, false);
-	const { subagent, output } = line;
+	const { subagent, session, output } = line;
 	const open =
-		subagent && openSubagent ? () => openSubagent(subagent.ref, subagent.title, subagent.runStartedAt) : undefined;
+		subagent && openSubagent
+			? () => openSubagent(subagent.ref, subagent.title, subagent.runStartedAt)
+			: session && openSession
+				? () => openSession(session.ref, session.title)
+				: undefined;
 	const onPress = open ?? (output ? () => toggleDisclosure(disclosureId, false) : undefined);
 	const label = line.detail ? `${line.headline}, ${line.detail}` : line.headline;
 	const body = (
@@ -94,7 +104,8 @@ function NotificationCard({
 				<Text
 					allowFontScaling={allowFontScaling}
 					testID="notification-detail"
-					numberOfLines={2}
+					// Another session's message is conversation, so it shows whole.
+					numberOfLines={line.kind === "message" ? undefined : 2}
 					style={{ ...quiet, paddingLeft: 16 }}
 				>
 					{line.detail}
@@ -108,7 +119,7 @@ function NotificationCard({
 				<Pressable
 					accessibilityRole="button"
 					accessibilityLabel={label}
-					accessibilityHint={open ? "Opens the subagent" : "Shows the output"}
+					accessibilityHint={open ? (session ? "Opens the session" : "Opens the subagent") : "Shows the output"}
 					accessibilityState={open ? undefined : { expanded }}
 					onPress={onPress}
 					style={{ minHeight: 44, justifyContent: "center" }}

@@ -35,6 +35,8 @@ type Entry struct {
 	Broken string
 	// Said names the call whose words the entry marks as given to the person.
 	Said string
+	// Old marks what a copy has from its source.
+	Old bool
 }
 
 // SavedCall is a tool call or its result inside an entry.

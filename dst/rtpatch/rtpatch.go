@@ -32,21 +32,19 @@ var edits = []edit{
 	{"runtime/proc.go", "\t\tprocs = defaultGOMAXPROCS(numCPUStartup)\n", "\t\tprocs = 1\n", 0},
 	{"runtime/runtime1.go", "\tdebug.invalidptr = 1\n", "\tdebug.invalidptr = 0\n\tdebug.asyncpreemptoff = 1\n", 0},
 
+	// The heap begins where simHashKey expects it.
+	{"runtime/malloc.go", "\trandomizeHeapBase = goexperiment", "\trandomizeHeapBase = false && goexperiment", 0},
+
 	// The collector is off from the first instruction: when it ran would show
 	// in heap addresses.
 	{"runtime/mgcpacer.go", "func readGOGC() int32 {\n", "func readGOGC() int32 {\n\tif true {\n\t\treturn -1\n\t}\n", 0},
-	{"runtime/alg.go", "\treturn maps.MemHash(p, h, s)\n", "\tif s == 8 {\n\t\treturn maps.MemHash64(simHashKey(readUnaligned64(p)), h)\n\t}\n\tif s%8 == 0 && s <= 64 {\n\t\tvar b [8]uint64\n\t\tfor i := uintptr(0); i < s/8; i++ {\n\t\t\tb[i] = simHashKey(readUnaligned64(add(p, i*8)))\n\t\t}\n\t\treturn maps.MemHash(noescape(unsafe.Pointer(&b)), h, s)\n\t}\n\treturn maps.MemHash(p, h, s)\n", 0},
+	{"runtime/alg.go", "\treturn maps.MemHash(p, h, s)\n", "\treturn simMemHash(p, h, s)\n", 0},
 	{"runtime/alg.go", "\treturn maps.MemHash64(readUnaligned64(p), seed)\n", "\treturn maps.MemHash64(simHashKey(readUnaligned64(p)), seed)\n", 0},
-	// Maps with 8-byte keys hash in place; that has to agree with memhash64.
-	{"internal/runtime/maps/runtime_fast64.go", "hash = memHash64AES(key, m.seed)", "hash = memHash64AES(simHashKey(key), m.seed)", 2},
-	{"internal/runtime/maps/runtime_fast64.go", "hash = memHash64AES(uint64((uintptr)(key)), m.seed)", "hash = memHash64AES(simHashKey(uint64((uintptr)(key))), m.seed)", 0},
-	{"internal/runtime/maps/runtime_fast64.go", "hash = memHash64Fallback(key, m.seed)", "hash = memHash64Fallback(simHashKey(key), m.seed)", 2},
-	{"internal/runtime/maps/runtime_fast64.go", "hash = memHash64Fallback(uint64((uintptr)(key)), m.seed)", "hash = memHash64Fallback(simHashKey(uint64((uintptr)(key))), m.seed)", 0},
-	{"internal/runtime/maps/runtime_fast64.go", "//go:linkname runtime_mapaccess1_fast64 ", "func simHashKey(x uint64) uint64\n\n//go:linkname runtime_mapaccess1_fast64 ", 0},
+	// Maps with 64-bit keys hash them in place, past runtime.memhash64.
+	{"internal/runtime/maps/runtime_fast64.go", "//go:linkname runtime_mapaccess1_fast64 ", "// simHashKey is in runtime/sim.go.\nfunc simHashKey(x uint64) uint64\n\n//go:linkname runtime_mapaccess1_fast64 ", 0},
+	{"internal/runtime/maps/runtime_fast64.go", "\t\thash = memHash64AES(key, m.seed)\n\t} else {\n\t\thash = memHash64Fallback(key, m.seed)\n", "\t\thash = memHash64AES(simHashKey(key), m.seed)\n\t} else {\n\t\thash = memHash64Fallback(simHashKey(key), m.seed)\n", 2},
+	{"internal/runtime/maps/runtime_fast64.go", "\t\thash = memHash64AES(uint64((uintptr)(key)), m.seed)\n\t} else {\n\t\thash = memHash64Fallback(uint64((uintptr)(key)), m.seed)\n", "\t\thash = memHash64AES(simHashKey(uint64((uintptr)(key))), m.seed)\n\t} else {\n\t\thash = memHash64Fallback(simHashKey(uint64((uintptr)(key))), m.seed)\n", 0},
 	{"runtime/proc.go", "\n\tmallocinit()\n", "\n\tmallocinit()\n\tsimInit()\n", 0},
-
-	// simHashKey knows a heap address by the range that the heap starts in.
-	{"runtime/malloc.go", "\trandomizeHeapBase = goexperiment.RandomizedHeapBase64 && ", "\trandomizeHeapBase = false && goexperiment.RandomizedHeapBase64 && ", 0},
 
 	// Memory remembers whether a run or the simulator allocated it.
 	{"runtime/mheap.go", "\tstartAddr uintptr // address of first byte of span aka s.base()\n", "\tstartAddr uintptr // address of first byte of span aka s.base()\n\tsimnew bool\n", 0},

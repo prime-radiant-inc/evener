@@ -32,13 +32,19 @@ interface OtherFile {
 function otherFiles(resolved: LaunchConfigResolved): OtherFile[] {
   const files = [
     { file: "launch.local.toml" as const, purpose: "Settings for this copy of the project.", status: resolved.local },
-    {
+    ...[resolved.mcp, ...(resolved.namedMcp ?? [])].map((status) => ({
       file: "mcp.json" as const,
       purpose: "MCP servers. Each one is a command or web address that sessions here connect to.",
-      status: resolved.mcp,
-    },
+      status,
+    })),
   ];
   return files.flatMap(({ status, ...rest }) => (status && status.trust !== "absent" ? [{ ...rest, status }] : []));
+}
+
+/** A file's path relative to the project directory, or whole when it lies outside. */
+function pathInProject(path: string, cwd: string): string {
+  const prefix = `${cwd.trim().replace(/\/+$/, "")}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
 const TRUST_NOTE: Record<string, string> = {
@@ -136,9 +142,9 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
         {status.phase === "resolved" && <ResolvedStatus repo={status.repo} trusting={trusting} onTrust={handleTrust} />}
         {status.phase === "resolved" &&
           status.others.map(({ file, purpose, status: other }) => (
-            <section key={file} className={CLASS.status} data-file={file} data-state={other.trust}>
+            <section key={other.path} className={CLASS.status} data-file={file} data-state={other.trust}>
               <p className={CLASS.help}>
-                <code>.evener/{file}</code>: {purpose}
+                <code>{pathInProject(other.path, cwd)}</code>: {purpose}
               </p>
               <ResolvedStatus repo={other} trusting={trusting} onTrust={(hash) => handleTrust(hash, file)} />
             </section>

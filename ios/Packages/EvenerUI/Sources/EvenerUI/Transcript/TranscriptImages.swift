@@ -56,8 +56,8 @@ final class TranscriptImageLoad {
         }
     }
 
-    /// A hub out of reach is tried again, a little later each time; nothing
-    /// asks the person to.
+    /// A hub out of reach, or one that cannot reach the session's machine, is
+    /// tried again, a little later each time; nothing asks the person to.
     private func load(reading read: (ItemImage) async throws -> Data) async {
         var failures = 0
         while !Task.isCancelled {

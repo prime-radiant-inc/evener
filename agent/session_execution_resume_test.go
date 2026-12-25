@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -503,15 +505,35 @@ func crashImageAt(t *testing.T, s *Session, cut func(schema.Turn) bool) string {
 	s.SetTranscriptRecordedFunc(func(rec transcript.Record) {
 		if !taken && cut(rec.Turn) {
 			taken = true
-			copyCrashImage(t, s, image)
+			copyCrashImage(t, s.stateDir, image)
 		}
 	})
 	return image
 }
 
-func copyCrashImage(t *testing.T, s *Session, image string) {
+// copyCrashImage copies a running session's state directory as it stands. A
+// file that is gone before it is read was a temporary one.
+func copyCrashImage(t *testing.T, stateDir, image string) {
 	t.Helper()
-	if err := os.CopyFS(image, os.DirFS(s.stateDir)); err != nil {
+	if err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stateDir, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(image, rel), 0o700)
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(image, rel), data, 0o600)
+	}); err != nil {
 		t.Errorf("copy the crash image: %v", err)
 	}
 }
@@ -602,6 +624,20 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
 			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
 		},
+		"after the completion, its message never settled": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
+			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			send: func(t *testing.T, s *Session) {
+				acceptStart(t, s, "cm-answered")
+				store := s.clientMutations
+				store.faults.BeforeEffectSnapshotRename = func() error {
+					if store.state.PendingExecutions["cm-answered"].ExecutionState == "incorporated" {
+						return syscall.ENOSPC
+					}
+					return nil
+				}
+			},
+		},
 		"the answer to a queued message": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
 			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
@@ -653,7 +689,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			} else {
 				acceptStart(t, s, "cm-answered")
 			}
-			if err := runAcceptedInput(s); err != nil {
+			if err := runAcceptedInput(s); err != nil && !errors.Is(err, syscall.ENOSPC) {
 				t.Fatal(err)
 			}
 			id := s.ID()
@@ -771,7 +807,7 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 			s.registerTool("crash_point", "", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
 				tc.accept(t, s, cancel, ended)
 				if tc.cut == nil {
-					copyCrashImage(t, s, image)
+					copyCrashImage(t, s.stateDir, image)
 				}
 				return "ok", nil
 			})

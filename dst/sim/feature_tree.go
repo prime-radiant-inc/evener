@@ -40,6 +40,7 @@ var works = []string{
 	"[broken 1][run %[2]d][say 3 20]",
 	"[jobs 1 %[2]d][look][stopwork][say]",
 	"[x12 run 0][say]",
+	"[crew %[1]d1 2 0 %[2]d][follow 0 0 50][meddle 1 1][say]",
 }
 
 // brief writes the task of a helper.
@@ -70,6 +71,22 @@ var _ = Register(&Feature{
 			return fmt.Sprintf("follow %d %d %d", g.r.n(4), g.r.n(len(works)), g.r.in(20, 3000))
 		}
 		return treeWork(g)
+	},
+	User: []Move{
+		{40, func(g *generator, c int) (Step, bool) { // one part of what the model does with a helper stands still
+			chat, r := g.open[c], g.r
+			g.marker++
+			g.last, g.lastBy = chat, c
+			g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "send", On: g.p.Clients[c].ID, Chat: chat,
+				Text: fmt.Sprintf("m%d [%s] [meddle %d %d] [look] [say]", g.marker, treeWork(g), r.n(4), r.n(6))})
+			s := Step{Do: r.pick("hold", "stop", "send", "send"), On: g.p.Clients[c].ID, Chat: chat, When: g.brink(r.pick("called", "helper"))}
+			if s.Do == "send" { // or the person has it do something else with that helper just then, not after it
+				g.marker++
+				s.Mode = "steer"
+				s.Text = fmt.Sprintf("m%d [%s] [say]", g.marker, r.pick("stopwork", "stopwork", fmt.Sprintf("meddle %d %d", r.n(4), r.n(6)), fmt.Sprintf("follow %d 0 50", r.n(4))))
+			}
+			return s, true
+		}},
 	},
 	Model: map[string]func(t *Round, d directive){
 		"crew": func(t *Round, d directive) { // n helpers from number first on, of one kind

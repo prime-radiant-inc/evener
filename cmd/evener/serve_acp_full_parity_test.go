@@ -47,6 +47,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		fs.Int("app-replay-size", 0, "")
 		fs.Bool("non-interactive", false, "")
 		fs.Bool("manager", false, "")
+		fs.Bool("peer-messaging", false, "")
 		fs.String("plugin-root", "", "")
 		fs.String("agents-doc", "", "")
 		fs.Func("model-fallback", "", func(string) error { return nil })
@@ -101,13 +102,9 @@ func TestPiFullAdapterRejectsUnsupportedVersion(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	oldPi := filepath.Join(dir, "pi-old")
-	if err := os.WriteFile(oldPi, []byte("#!/bin/sh\necho 'pi 0.9.8'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, oldPi, "#!/bin/sh\necho 'pi 0.9.8'\n")
 	newPi := filepath.Join(dir, "pi-new")
-	if err := os.WriteFile(newPi, []byte("#!/bin/sh\necho 'pi 1.10.0'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, newPi, "#!/bin/sh\necho 'pi 1.10.0'\n")
 
 	adapter := piFullAdapter{}
 	cmdOld := exec.Command("/bin/true")
@@ -474,6 +471,9 @@ func (c *stubManagerHubClient) State(context.Context) (appwire.ManagerView, erro
 
 func (c *stubManagerHubClient) Invoke(_ context.Context, req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 	c.lastReq = req
+	if req.Message != nil {
+		return appwire.SessionOperationResponse{Message: &appwire.SessionMessageResponse{Delivery: appwire.SessionMessageWoken, MessageID: req.Message.ClientMutationID}}, nil
+	}
 	return appwire.SessionOperationResponse{
 		Queue: &appwire.TurnQueueResponse{
 			Receipt: appwire.MutationReceipt{ClientMutationID: "m1"},
@@ -487,8 +487,39 @@ func (c *stubManagerHubClient) Watch(context.Context, appwire.SessionWatchReques
 	return ch, nil
 }
 
-func TestServeACPFullManagerDelegateSendRouting(t *testing.T) {
+// A harness session reaches the hub's sessions through delegate_send, as a
+// Manager or as a peer, whether or not it may also delegate to ACP children.
+func TestServeACPFullHubDelegateSendRouting(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct {
+		launch    acpFullLaunchConfig
+		arguments string
+		reached   func(appwire.SessionOperationRequest) bool
+	}{
+		"manager": {
+			launch:    acpFullLaunchConfig{manager: true},
+			arguments: `{"to":"local:target-session","input_mode":"queue","client_mutation_id":"cm-mgr-1","expected_instance_id":"inst-1","content":"HUB_MSG_88"}`,
+			reached: func(r appwire.SessionOperationRequest) bool {
+				return r.Queue != nil && r.Queue.Ref == "local:target-session" && len(r.Queue.Input) == 1 && r.Queue.Input[0].Text == "HUB_MSG_88"
+			},
+		},
+		"peer": {
+			launch:    acpFullLaunchConfig{peerMessaging: true},
+			arguments: `{"to":"local:target-session","content":"HUB_MSG_88"}`,
+			reached: func(r appwire.SessionOperationRequest) bool {
+				return r.Message != nil && r.Message.Ref == "local:target-session" && r.Message.Text == "HUB_MSG_88"
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testACPHubDelegateSendRouting(t, tc.launch, tc.arguments, tc.reached)
+		})
+	}
+}
+
+func testACPHubDelegateSendRouting(t *testing.T, launch acpFullLaunchConfig, arguments string, reached func(appwire.SessionOperationRequest) bool) {
+	t.Helper()
 	workDir := t.TempDir()
 	stateDir := t.TempDir()
 	sessionID := identifier.MustNewSessionID()
@@ -501,19 +532,16 @@ func TestServeACPFullManagerDelegateSendRouting(t *testing.T) {
 		stateDir:  stateDir,
 		sessionID: sessionID,
 		tasks:     tasks,
-		launch: acpFullLaunchConfig{
-			manager: true,
-		},
+		launch:    launch,
 	})
 	if err != nil {
-		t.Fatalf("openACPFullHost(manager): %v", err)
+		t.Fatalf("openACPFullHost: %v", err)
 	}
 	defer fullHost.Close()
 
 	hubClient := &stubManagerHubClient{}
 	fullHost.session.SetHubClient(hubClient)
 
-	// Test both manager-only (delegationEver=false) and manager+delegation (delegationEver=true).
 	for _, delegationEver := range []bool{false, true} {
 		hubClient.lastReq = appwire.SessionOperationRequest{}
 		svc := &acpMCPService{
@@ -547,10 +575,10 @@ func TestServeACPFullManagerDelegateSendRouting(t *testing.T) {
 			t.Fatalf("delegationEver=%v: delegate_send advertised %d times, want 1", delegationEver, count)
 		}
 
-		// Call delegate_send with Manager args through answerCall.
+		// Call delegate_send through answerCall.
 		body, err := json.Marshal(reviewmcp.CallRequest{
 			Tool:      "delegate_send",
-			Arguments: json.RawMessage(`{"to":"local:target-session","input_mode":"queue","client_mutation_id":"cm-mgr-1","expected_instance_id":"inst-1","content":"MANAGER_MSG_88"}`),
+			Arguments: json.RawMessage(arguments),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -562,8 +590,8 @@ func TestServeACPFullManagerDelegateSendRouting(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("delegationEver=%v: HTTP status = %d, want 200", delegationEver, rec.Code)
 		}
-		if hubClient.lastReq.Queue == nil || hubClient.lastReq.Queue.Ref != "local:target-session" || len(hubClient.lastReq.Queue.Input) == 0 || hubClient.lastReq.Queue.Input[0].Text != "MANAGER_MSG_88" {
-			t.Fatalf("delegationEver=%v: hub client did not receive manager delegate_send: %+v (body=%s)", delegationEver, hubClient.lastReq.Queue, rec.Body.String())
+		if !reached(hubClient.lastReq) {
+			t.Fatalf("delegationEver=%v: hub client did not receive delegate_send: %+v (body=%s)", delegationEver, hubClient.lastReq, rec.Body.String())
 		}
 	}
 }

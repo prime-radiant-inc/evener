@@ -141,7 +141,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		dir = workingDir
 	}
 	var (
-		configFiles    []string
+		configFiles    []mcpconfig.ConfigFile
 		inlineSpecs    []string
 		launchEnv      map[string]string
 		pluginDirs     []string
@@ -169,7 +169,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		if err != nil {
 			return mcpresolve.Result{}, fmt.Errorf("launch config: %w", err)
 		}
-		configFiles = append(configFiles, resolved.Effective.MCPConfigs...)
+		configFiles = mcpconfig.ConfigFiles(resolved.Effective.MCPConfigs, resolved.ProjectMCPConfigs, dir)
 		for _, server := range resolved.Effective.MCPs {
 			inlineSpecs = append(inlineSpecs, launchconfig.MCPSpecArg(server))
 		}

@@ -103,6 +103,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		LifetimeContext:         s.cfg.LifetimeContext,
 		StateDir:                s.stateDir,
 		MCPOAuthStoreRoot:       s.cfg.MCPOAuthStoreRoot,
+		RendezvousDir:           s.cfg.RendezvousDir,
 		Project:                 s.cfg.Project,
 		ResolveProfile:          s.resolveProfile,
 		AcquireSessionOwnership: s.cfg.AcquireSessionOwnership,
@@ -192,6 +193,13 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	}
 	if len(descriptor.TaskTemplates) != 0 {
 		childStore := child.getOrCreateTaskStore()
+		if errors.Is(childStore.LoadError(), task.ErrTaskListDamaged) && descriptor.SharedTaskStoreOwnerSessionID == "" {
+			// The plan was never shown, so the one below is all it held.
+			if err := childStore.ReplaceDamaged(nil); err != nil {
+				child.discardRestoredCandidate()
+				return nil, false, fmt.Errorf("restore committed delegate tasks: %w", err)
+			}
+		}
 		// seeded records that THIS restore populated the store. A spawned
 		// delegate always writes its own task file, so a normal restore finds
 		// the tasks already there and the persisted queue redelivers the plan.

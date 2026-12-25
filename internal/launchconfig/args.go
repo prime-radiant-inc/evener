@@ -114,6 +114,9 @@ func ToArgs(r Resolved) []string {
 	for _, d := range e.MCPConfigs {
 		add("--mcp-config", d)
 	}
+	for _, d := range r.ProjectMCPConfigs {
+		add("--project-mcp-config", d)
+	}
 	for _, d := range e.SystemPromptAppend {
 		add("--system-prompt-append", d)
 	}
@@ -139,6 +142,9 @@ func ToArgs(r Resolved) []string {
 	// "explicitly off" distinction worth carrying to every ordinary launch.
 	if r.Manager {
 		out = append(out, "--manager")
+	}
+	if r.PeerMessaging {
+		out = append(out, "--peer-messaging")
 	}
 	return out
 }

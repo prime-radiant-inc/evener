@@ -1308,6 +1308,26 @@ func (s *LocalDaemonSource) ResolveSandboxEscalation(ctx context.Context, params
 	})
 }
 
+// DeliverSessionMessage hands one session's message to the daemon of another. The
+// receiver's binding comes from the daemon the call reaches. pin is given that
+// daemon's session instance and names the one the message is meant for.
+func (s *LocalDaemonSource) DeliverSessionMessage(ctx context.Context, params appwire.SessionMessageDeliverParams, pin func(instance string) string) (appwire.SessionMessageResponse, error) {
+	var out appwire.SessionMessageResponse
+	entry, err := s.entryForRef(params.Ref, "")
+	if err != nil {
+		return out, localDaemonMutationEntryError(params.ClientMutationID, err)
+	}
+	err = s.withMutationClient(ctx, entry, params.ClientMutationID, func(ctx context.Context, client *appwire.Client) error {
+		proof, err := s.targetManagerProof(ctx, entry, params.Proof)
+		if err != nil {
+			return err
+		}
+		params.Proof, params.ExpectedInstanceID = proof, pin(entry.SessionID)
+		return client.Request(ctx, appwire.MethodEvenerSessionMessage, params, &out)
+	})
+	return out, err
+}
+
 // targetManagerProof binds a hub-authorized caller label to the live target
 // runtime. A missing binding must fail closed, never turn Manager input human.
 func (s *LocalDaemonSource) targetManagerProof(ctx context.Context, entry rendezvous.Entry, proof *appwire.SessionActorProof) (*appwire.SessionActorProof, error) {
@@ -1322,7 +1342,7 @@ func (s *LocalDaemonSource) targetManagerProof(ctx context.Context, entry rendez
 	connection, ok := s.sessionToolsConnections[ref]
 	s.sessionToolsMu.Unlock()
 	if !ok || connection.binding.BindingID == "" || connection.binding.InstanceID != entry.SessionID {
-		return nil, appwire.InvalidRequest("Manager target has no live binding")
+		return nil, appwire.InvalidRequest("target session has no live binding")
 	}
 	bound := *proof
 	bound.BindingID = connection.binding.BindingID
