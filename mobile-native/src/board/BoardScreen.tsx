@@ -1391,13 +1391,17 @@ function pinnedCategoryMenu(organization: BoardOrganization, catalog: () => read
 type PinTarget = { sectionId: string } | { sectionName: string };
 
 /** A row's Pin (ruling 18): the pin catalog's categories, then a new one, as
- * an action sheet. A new category's name must fit the journal's own
- * bound. */
+ * an action sheet, or an alert off iOS. A new category's name must fit the
+ * journal's own bound. */
 function chooseCategory(
 	categories: readonly NavigationPinSectionDescriptor[],
 	toast: Pick<ToastController, "show">,
 	pin: (section: PinTarget, name: string) => void,
 ) {
+	if (Platform.OS !== "ios") {
+		offerCategories(categories, pin);
+		return;
+	}
 	const createCategory = () =>
 		Alert.prompt(
 			"New category",
@@ -1430,6 +1434,29 @@ function chooseCategory(
 			if (category) pin({ sectionId: category.id }, category.name);
 			else if (index === categories.length) createCategory();
 		},
+	);
+}
+
+/** The categories as an alert. Android's holds at most three buttons, so a
+ * longer list goes on from its last one, and a tap outside dismisses it. A new
+ * category's name needs Alert.prompt, which only iOS has; the pin screen takes
+ * it once the change can go at once. */
+function offerCategories(
+	categories: readonly NavigationPinSectionDescriptor[],
+	pin: (section: PinTarget, name: string) => void,
+) {
+	const shown = categories.length > 3 ? categories.slice(0, 2) : categories;
+	const rest = categories.slice(shown.length);
+	const buttons = shown.map((category) => ({
+		text: category.name,
+		onPress: () => pin({ sectionId: category.id }, category.name),
+	}));
+	if (rest.length > 0) buttons.push({ text: "More…", onPress: () => offerCategories(rest, pin) });
+	Alert.alert(
+		"Pin to category",
+		"To create a new category, try again once the hub takes changes.",
+		buttons.length > 0 ? buttons : [{ text: "OK" }],
+		{ cancelable: true },
 	);
 }
 

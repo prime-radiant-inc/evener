@@ -353,6 +353,52 @@ describe("Board actions held offline (phase 6 ruling 18)", () => {
 		expect(waitingTitles(tree)).toEqual(["Refactor parser"]);
 	});
 
+	it("asks for the category in alerts on Android, whose alert holds three buttons", async () => {
+		const { Platform } = (await import("react-native")) as unknown as { Platform: { OS: string } };
+		const names = ["Release", "Research", "Reviews", "Later"];
+		const pins = names.map((name) => ({ id: name.toLowerCase(), name, count: 0 }));
+		const fake = hub({
+			...swipeFleet(),
+			pins,
+			pinned: Object.fromEntries(pins.map(({ id }) => [id, []])),
+			manifest: manifest({
+				sources: [laptopSource, { ...parkSource, online: true }],
+				sections: { live: { count: 3 }, needs_you: { count: 0 }, pin_sections: { count: names.length } },
+				catalogs: catalogCounts(0, 0, 0),
+			}),
+		});
+		const { id, tree, nav } = await mountSwipeFleet(fake);
+		connect(id, fake.client, "reconnecting");
+		rerender(tree, nav);
+		alertRequests.length = 0;
+		harness.actionSheet.mockClear();
+		Platform.OS = "android";
+		try {
+			act(() => menuHost(id).act(menuItem(menuHost(id), `local:${SESSION_ID}`), "pin"));
+			const offered: (string | undefined)[] = [];
+			for (let alert = 0; alert < alertRequests.length; alert++) {
+				const buttons = alertRequests[alert]?.buttons ?? [];
+				expect(buttons.length).toBeLessThanOrEqual(3);
+				const last = alert === 0 ? buttons.slice(0, -1) : buttons;
+				offered.push(...last.map((button) => button.text));
+				if (alert === 0) act(() => buttons.at(-1)?.onPress?.());
+			}
+			expect(offered).toEqual(names);
+			act(() => alertRequests.at(-1)?.buttons?.at(-1)?.onPress?.());
+		} finally {
+			Platform.OS = "ios";
+		}
+		await settleMicrotasks();
+		expect(harness.actionSheet).not.toHaveBeenCalled();
+		expect(waitingTitles(tree)).toEqual(["Refactor parser"]);
+		await reconnect(id, fake, tree, nav);
+		await until(() =>
+			expect(fake.mutations.map((mutation) => mutation.params)).toEqual([
+				expect.objectContaining({ sectionId: "later" }),
+			]),
+		);
+	});
+
 	it("holds an archive taken offline, says so on the row, and sends it once back online", async () => {
 		const fake = hub(swipeFleet());
 		const { id, tree, nav } = await mountSwipeFleet(fake);
