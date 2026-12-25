@@ -16,10 +16,12 @@ import (
 )
 
 // ownTimerAdapter answers every delegate turn. A queued job_watch create is
-// asked for first; every other request ends the turn.
+// asked for first; every other request ends the turn, or fails with fail while
+// that is set.
 type ownTimerAdapter struct {
 	mu       sync.Mutex
 	watch    string
+	fail     error
 	gate     chan struct{}
 	requests int
 }
@@ -29,14 +31,19 @@ func (a *ownTimerAdapter) Name() string { return "openai" }
 func (a *ownTimerAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
 	a.mu.Lock()
 	a.requests++
-	watch, gate := a.watch, a.gate
+	watch, fail, gate := a.watch, a.fail, a.gate
 	a.watch = ""
 	a.mu.Unlock()
 	response := agenttest.FinalResponse("done")
 	if watch != "" {
 		response = agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_watch", Name: "job_watch", Arguments: json.RawMessage(watch)})
-	} else if gate != nil {
-		<-gate
+	} else {
+		if gate != nil {
+			<-gate
+		}
+		if fail != nil {
+			return llm.Response{}, fail
+		}
 	}
 	response.Provider, response.Model = a.Name(), req.Model
 	return response, nil
@@ -44,6 +51,13 @@ func (a *ownTimerAdapter) Complete(_ context.Context, req llm.Request) (llm.Resp
 
 func (a *ownTimerAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
 	return nil, llm.ErrStreamUnsupported
+}
+
+// failTurns makes every turn fail with err; nil lets turns end again.
+func (a *ownTimerAdapter) failTurns(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.fail = err
 }
 
 func (a *ownTimerAdapter) requestCount() int {
@@ -430,6 +444,79 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 			requireEnded(t, f, d)
 		})
 	}
+}
+
+// No automatic turn follows a run that failed for good, so a timer of the
+// delegate could never wake it and must not keep its runtime.
+func TestDelegateOwnTimer_FatalRunEndsIt(t *testing.T) {
+	t.Parallel()
+	const repeat = `{"operation":"create","repeat_seconds":60}`
+	fatal := llm.ErrorFromHTTPStatus("openai", 403, "refused", nil, nil)
+	for _, tt := range []struct {
+		name string
+		fail func(*testing.T, *ownTimerFixture) delegateResult
+	}{
+		{name: "run", fail: func(t *testing.T, f *ownTimerFixture) delegateResult {
+			f.adapter.failTurns(fatal)
+			return f.rest(t, repeat)
+		}},
+		{name: "notification turn", fail: func(t *testing.T, f *ownTimerFixture) delegateResult {
+			d := f.rest(t, repeat)
+			f.adapter.failTurns(fatal)
+			sub := f.root.subagents.get(d.ChildSessionID)
+			enqueueCompletedJobNotification(t, sub.sess, "job_before_failure")
+			if !f.root.driveSubagentNotificationTurn(sub) {
+				t.Fatal("the notification turn did not start")
+			}
+			testwait.Until(t, "the notification turn to end", func() bool { return !driving(sub) })
+			return d
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := tt.fail(t, f)
+			runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID)
+			if !f.root.subagents.get(d.ChildSessionID).fatalRunGatedSnapshot() {
+				t.Fatal("the failure did not gate the delegate")
+			}
+			if watches := runtime.jobManager.watchListToolResult().Watches; len(watches) != 0 || runtime.holdsRuntimeForOwnTimer() {
+				t.Fatalf("the failed delegate has %d armed watches", len(watches))
+			}
+
+			f.passGrace()
+			f.awaitReleased(t, d)
+
+			f.adapter.failTurns(nil)
+			settled := f.adapter.requestCount()
+			if outcome := (delegateRuntime{owner: f.root}).send(t.Context(), d.DelegateID, "go on", 0); outcome.result.Err != nil {
+				t.Fatal(outcome.result.Err)
+			}
+			f.awaitRest(t, d)
+			if f.adapter.requestCount() == settled {
+				t.Fatal("the message started no turn")
+			}
+		})
+	}
+}
+
+func TestDelegateOwnTimer_OutlivesAnExhaustedBudget(t *testing.T) {
+	t.Parallel()
+	f := newOwnTimerFixture(t)
+	f.root.cfg.MaxToolRoundsPerInput = 1
+	d := f.rest(t, `{"operation":"create","after_seconds":60}`)
+	sub := f.root.subagents.get(d.ChildSessionID)
+	sub.mu.Lock()
+	status := sub.status
+	sub.mu.Unlock()
+	if status != SubagentExhausted {
+		t.Fatalf("run status = %s, want it out of budget", status)
+	}
+	settled := f.adapter.requestCount()
+
+	f.clock.Advance(time.Minute)
+
+	testwait.Until(t, "the timer to wake the delegate", func() bool { return f.adapter.requestCount() > settled })
 }
 
 func TestDelegateOwnTimer_ParentCloseEndsIt(t *testing.T) {
