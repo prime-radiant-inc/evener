@@ -819,8 +819,8 @@ func TestWorktreePrune_Sweep1_MergeCheckFails(t *testing.T) {
 
 // TestWorktreePrune_Sweep1_BranchDeleteFailsDuringCollect covers sweep 1's
 // own `git branch -D` failure during collection: the worktree itself
-// removes cleanly (a hard error would have aborted before this point), but
-// deleting its now-orphaned branch fails.
+// removes cleanly, but deleting its now-orphaned branch fails. The lane is
+// reported and its record stays, so a later prune finishes it.
 func TestWorktreePrune_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -828,17 +828,22 @@ func TestWorktreePrune_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
 
 	gitFailOnArgsRepoShim(t, r.mainRoot, "branch", "-D", "lane")
 
-	_, err := r.pruneOp(t)
-	if err == nil || !strings.Contains(err.Error(), "deleting branch") {
-		t.Fatalf("prune with the branch -D failing: err = %v, want the deleting-branch error", err)
+	out, err := r.pruneOp(t)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "lane") == nil {
+		t.Errorf("prune did not report the lane whose branch it could not delete as skipped: %+v", out)
+	}
+	if _, err := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), "lane"); err != nil {
+		t.Errorf("the record of a branch that is still there: %v", err)
 	}
 }
 
 // TestWorktreePrune_Sweep1_GoneBranchLaneCollected: a managed lane whose
 // recorded branch was already deleted must still be collected. Deleting an
 // already-absent branch is that deletion's success state, not a mutation
-// failure; before the fix collectLane returned the deleting-branch error and,
-// under prune's abort-on-error policy, aborted the whole pass.
+// failure.
 func TestWorktreePrune_Sweep1_GoneBranchLaneCollected(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -898,22 +903,24 @@ func TestWorktreePrune_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes(t *testing.T)
 	}
 }
 
-// TestWorktreePrune_Sweep1_BranchDeleteRealFailureStillAborts is the negative
-// guard for the gone-branch tolerance: a branch that still exists and whose
-// deletion is genuinely refused must still abort the pass with the
-// deleting-branch error, leaving the sidecar in place. The sidecar names "main"
-// (checked out at the main root), so `git branch -D main` is really refused
-// while the branch exists.
-func TestWorktreePrune_Sweep1_BranchDeleteRealFailureStillAborts(t *testing.T) {
+// TestWorktreePrune_Sweep1_BranchDeleteRealFailureKeepsTheRecord is the negative
+// guard for the gone-branch tolerance: a lane whose branch still exists, and whose
+// branch deletion is genuinely refused, is reported skipped and keeps its sidecar.
+// The sidecar names "main" (checked out at the main root), so `git branch -D main`
+// is really refused while the branch exists.
+func TestWorktreePrune_Sweep1_BranchDeleteRealFailureKeepsTheRecord(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
 	metaDir := r.metaDir(t, canonicalMain)
 	r.addOrphanedBranchLaneFixture(t, "blocked-lane", "main")
 
-	_, err := r.pruneOp(t)
-	if err == nil || !strings.Contains(err.Error(), "deleting branch") {
-		t.Fatalf("prune with a real branch-delete refusal: err = %v, want the deleting-branch error", err)
+	out, err := r.pruneOp(t)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "blocked-lane") == nil {
+		t.Errorf("prune did not report the lane whose branch it could not delete as skipped: %+v", out)
 	}
 	if !branchExistsInRepo(t, r.mainRoot, "main") {
 		t.Error("main branch was deleted by the failure path")
@@ -927,8 +934,8 @@ func TestWorktreePrune_Sweep1_BranchDeleteRealFailureStillAborts(t *testing.T) {
 // for-each-ref matches a literal pattern as a prefix up to a slash, so
 // refs/heads/foo also matches refs/heads/foo/bar. A lane whose branch foo is
 // already gone must still be collected when a sibling branch foo/bar exists;
-// reading the descendant match as "foo present" would re-abort the very pass
-// this fix exists to unblock.
+// reading the descendant match as "foo present" would keep the lane's record
+// for good.
 func TestWorktreePrune_Sweep1_GoneBranchPrefixCollisionCollected(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -971,15 +978,15 @@ func TestP3CollectLane_GoneBranchStillDeletesSidecar(t *testing.T) {
 	t.Parallel()
 	r := newScriptedLaneRepo(t)
 	id, path := r.seedForeignUnlockedLane(t)
-	metaDir := metaDirForLane(path)
+	metaDir := laneMetaDir(t, r.s, id, path)
 	delete(r.git.branches, id) // the lane's branch is already gone
 
-	run, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
 	defer done()
-	if err := r.s.collectLane(run, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
+	if _, err := r.s.collectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
 		t.Fatalf("collectLane on an already-gone branch: %v", err)
 	}
 	if r.lanePresent(path) {
@@ -1002,7 +1009,7 @@ func TestP3CollectLane_BranchProbeFailureIsNotAbsence(t *testing.T) {
 	t.Parallel()
 	r := newScriptedLaneRepo(t)
 	id, path := r.seedForeignUnlockedLane(t)
-	metaDir := metaDirForLane(path)
+	metaDir := laneMetaDir(t, r.s, id, path)
 	r.wrapRunner(func(next worktree.GitRunner, args []string) (string, error) {
 		fail := (len(args) == 3 && args[0] == "branch" && args[1] == "-D" && args[2] == id) ||
 			(len(args) == 4 && args[0] == "show-ref" && args[3] == "refs/heads/"+id) ||
@@ -1013,12 +1020,12 @@ func TestP3CollectLane_BranchProbeFailureIsNotAbsence(t *testing.T) {
 		return next(args...)
 	})
 
-	run, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
 	defer done()
-	if err := r.s.collectLane(run, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err == nil {
+	if _, err := r.s.collectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err == nil {
 		t.Fatal("collectLane returned nil after a failed branch probe; want the deleting-branch error")
 	}
 	if _, scErr := worktree.ReadSidecar(metaDir, id); scErr != nil {

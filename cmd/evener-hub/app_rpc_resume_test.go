@@ -1351,3 +1351,25 @@ func TestHubRPCTurnStartDoesNotResumeUnknownNonLocalRef(t *testing.T) {
 		t.Fatalf("ResumeThread calls=%d, want 0 (gate must reject unknown non-local ref)", resumes)
 	}
 }
+
+// A resume keeps the worktree_dir saved with the session: the launch.toml in
+// force now is not passed to the daemon.
+func TestResumeArgsKeepSavedWorktreeDir(t *testing.T) {
+	root := t.TempDir()
+	sessionID := hubtest.SessionID(t)
+	_, past := makeResumeSession(t, root, sessionID, "openai", "gpt-4o")
+	launchRoot := filepath.Join(root, "launchroot")
+	if err := os.MkdirAll(launchRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("worktree_dir = \".elsewhere\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past, LaunchConfigRoot: launchRoot}, sessionID)
+	if err != nil {
+		t.Fatalf("resumeRequestForConfig: %v", err)
+	}
+	if args := buildResumeArgs(req); slices.Contains(args, "--worktree-dir") {
+		t.Fatalf("resume args override the saved worktree_dir: %v", args)
+	}
+}

@@ -46,7 +46,7 @@ import (
 //     failure writing its "locked" marker file
 
 // managedPath returns the path a managed worktree named name would live at
-// for canonicalMain, matching worktreeRootFor's derivation (stateDir set).
+// for canonicalMain, matching worktreeRecordsRootForProject's derivation (stateDir set).
 func (r *wtRepo) managedPath(t *testing.T, canonicalMain, name string) string {
 	return filepath.Join(r.stateDir, "worktrees", resolvedProjectID(t, r.s.currentEnv(), canonicalMain), name)
 }
@@ -505,7 +505,7 @@ func TestWorktreeControlRun_NonLocalEnvErrors(t *testing.T) {
 	r.s.env = &timeoutEnv{wd: r.mainRoot}
 	r.s.mu.Unlock()
 
-	_, _, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	_, _, _, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
 	if err == nil || !strings.Contains(err.Error(), "local execution environment") {
 		t.Fatalf("worktreeControlRun with a non-local env: err = %v, want the local-execution-environment error", err)
 	}
@@ -942,13 +942,7 @@ func TestWorktreeExit_RestoringIntoManagedLaunchRootIdempotentRelockForeignWarns
 // foreign-warn test.
 func wtLaunchSession(t *testing.T, r *wtRepo) (s2 *Session, r2 *wtRepo, launchPath, workPath string) {
 	t.Helper()
-	canonicalMain := r.canonicalMain(t)
-	launchPath = r.managedPath(t, canonicalMain, "launch")
-
-	if err := os.MkdirAll(filepath.Dir(launchPath), 0o755); err != nil {
-		t.Fatalf("mkdir launch parent: %v", err)
-	}
-	wtGit(t, r.mainRoot, "worktree", "add", "-b", "launch", launchPath, r.head)
+	launchPath = r.addManagedWorktreeFixture(t, "launch")
 
 	s2 = newSession(t, withDir(launchPath), withConfig(worktreeTestSessionConfig()))
 	s2.stateDir = r.stateDir

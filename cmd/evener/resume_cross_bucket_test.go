@@ -832,6 +832,14 @@ func seedWorktreeSessionForGoneHome(t *testing.T, home crossBucketHome) string {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add %s: %v\n%s", worktree, err, out)
 	}
+	// A record with no path names the worktree beside it.
+	record := filepath.Join(laneDir, ".meta", "wt-lane.json")
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		t.Fatalf("create record dir: %v", err)
+	}
+	if err := os.WriteFile(record, []byte(`{"name":"wt-lane","branch":"lane"}`), 0o644); err != nil {
+		t.Fatalf("write record: %v", err)
+	}
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
 		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: goneHome}
 		m.WorktreePath = worktree

@@ -17,10 +17,96 @@ might throw away, a branch you want to build in without disturbing the session's
 current checkout. They are not a replacement for ordinary `git checkout`/`git branch`;
 plain git commands are the right tool for routine branch switching.
 
-Managed worktrees live outside the project tree, under the session's runtime state
-directory, keyed by the repository's identity. That placement means they never show
-up in `git status` in the main checkout, need no `.gitignore` entries, and survive a
-`git clean -dxf` run there.
+## Where worktrees live
+
+By default a managed worktree is created at
+`<state root>/worktrees/<project id>/<name>` (`~/.local/state/evener/worktrees/...`
+on a default install), keyed by the repository's identity. It never shows up in
+`git status` in the main checkout, needs no `.gitignore` entry, and survives a
+`git clean -dxf` run there. A session launched with a state directory outside the
+`<state root>/projects/<name>` layout keeps its worktrees under that directory, so
+an isolated run stays isolated.
+
+The `worktree_dir` setting in [`launch.toml`](../../internal/bundled/skills/operating-evener/references/configuration.md)
+(flag `--worktree-dir`) changes where new worktrees go. A saved session keeps the
+value it was launched with.
+
+- An absolute path is used as `<worktree_dir>/<project id>/<name>`. One that leads
+  into the main checkout through a link counts as inside it.
+- A relative path such as `.evener/worktrees` names a directory inside the main
+  checkout, used as `<main checkout>/<worktree_dir>/<name>`.
+
+Any other value (`.`, a path leaving the checkout, one starting with `~`) makes
+`create` refuse.
+
+Either form can put worktrees inside the main checkout. There, `create` writes a
+`.gitignore` containing `*` beside them whenever it is missing and the directory
+holds nothing but recorded worktrees. It ignores itself and every worktree beside
+it, so the main checkout stays clean and the project's own `.gitignore` is
+untouched. A directory that holds anything else gets none. `git clean -fdx` keeps
+these worktrees but deletes the `.gitignore`, so they show in `git status` until
+the next `create` writes it again; `git clean -ffdx` deletes the worktrees too.
+`create` refuses a symlink anywhere below the main checkout on the way to the new
+worktree.
+
+Evener keeps one record per worktree in session state, at
+`<state dir>/worktrees/<project id>/.meta/<name>.json`, and the record carries the
+worktree's `path`. A worktree is managed when a record's path matches an entry in
+git's worktree list, wherever that is, so changing `worktree_dir` leaves earlier
+worktrees listable and removable. A record without a `path` belongs to a worktree
+beside the records, at `<state dir>/worktrees/<project id>/<name>`.
+
+When the directory that holds the worktrees moves, for example with the state
+directory, `git worktree repair <new path>...` tells git. A record whose path is gone
+then stands for the worktree of its name in the creation directory, whatever that has
+checked out. A worktree moved anywhere else is not followed: `switch`, `remove` and
+`dispose` refuse and name the path git has for it, and `prune` skips it. They know it by
+its branch, or by git's log of the worktree when something else is checked out there.
+
+Records decide, directories do not. No operation locks, unlocks, removes or
+prunes a worktree no record names, even one in the creation directory, and
+`remove force` does not either. A path belongs to the nearest worktree around it,
+as it does for git: a session in a lane's subdirectory occupies that lane, and stays
+in that subdirectory across a resume or `/clear`, while a worktree someone nests
+inside a lane is not part of it. The record that `remove`, or `dispose` with
+`keep_branch`, leaves for a kept branch claims neither the name nor the path.
+
+What takes back a worktree with no record, such as a lane whose record is lost,
+depends on where it is:
+
+- In the creation directory, `list` reports it as unmanaged, and `adopt` manages it
+  when it is unlocked and its directory is named after the branch checked out in it.
+  An unreadable record holds the name until its file is deleted.
+- Anywhere else, such as under an earlier `worktree_dir`, `list` leaves it out and
+  `adopt` refuses it. `git worktree list` shows it, `switch` enters it by `path`, and
+  `git worktree remove` deletes it.
+
+In a sandboxed session, `create` grants git the new worktree's own directory when
+it lies outside the main checkout, never the directory other worktrees share, and
+a create that fails or is cancelled takes its own worktree back. No later operation
+can write there. Where the sandbox cannot write a worktree, `remove` and `dispose` refuse,
+and `prune` and close-time disposal keep it: the worktree stays registered and a
+delegate stays resumable. Remove it from an unsandboxed session.
+
+Where the sandbox can write a worktree, as inside the main checkout, evener
+deletes it itself, because `git worktree remove` cannot finish inside the sandbox
+(see [sandbox internals](../internals/sandbox-internals.md#subagents-and-worktrees)).
+It refuses what git refuses, follows no symlink, and deletes only the worktree and
+the registry entry that names it. Read-only directories, such as those of a Go module
+cache, go too when the user owns them. An interrupted removal finishes when `remove`,
+`dispose` or `prune` runs again.
+
+Git itself does not delete the contents of a read-only directory, but it drops the
+worktree from its list all the same. In an unsandboxed session such a worktree counts
+as removed: evener deletes the record, and the branch if it was to go, and reports the
+folder that is left to delete by hand.
+
+Evener reads a managed worktree's state from the main repository's registry
+(`.git/worktrees/`), not through the worktree's own `.git` file. A worktree whose
+`.git` file is damaged or names another repository still lists correctly, but `remove`,
+`dispose`, `prune` and close-time disposal keep it, because git removes no such
+worktree. `git worktree repair`, run in the main checkout, restores the file. Give it no
+path: with one, git also changes the registry of the repository the file names.
 
 ## The `manage_worktree` tool
 
@@ -31,14 +117,14 @@ One tool, selected by `operation`:
 | `create` | Creates a new worktree on a new branch and enters it — subsequent shell/file/grep calls operate inside it. | `name` (required — doubles as the branch name and the worktree's directory name), `base_ref` (optional; defaults to the current branch tip) |
 | `switch` | Enters an existing worktree without creating one. | `name` (a worktree this tool manages) or `path` (any worktree git already knows about, including hand-made ones) |
 | `exit` | Leaves the current worktree and returns to where the session was before, without touching the worktree itself. | none |
-| `list` | Reports the worktrees under the managed root: the managed lanes (path, branch, lock/occupant state, and how stale it is — age, dirty, commits ahead, merged), plus any unmanaged worktree found there, in a separate id-less section. Returns one page at a time. | `limit` (page size, 1 through 15; default 15 — outside that range the call is rejected before it runs), `offset` (0-based start index, default 0; negative is rejected) |
+| `list` | Reports the managed lanes wherever they are (path, branch, lock/occupant state, and how stale it is — age, dirty, commits ahead, merged), plus any unmanaged worktree found in the creation directory, in a separate id-less section. Returns one page at a time. | `limit` (page size, 1 through 15; default 15 — outside that range the call is rejected before it runs), `offset` (0-based start index, default 0; negative is rejected) |
 | `remove` | Deletes a worktree (and, optionally, its branch). | `name` (required), `force` (retire this session's own retained-idle children under the lane and allow unverified branch deletion), `force_dirty` (skip the dirty-tree safety check), `delete_branch` (also delete the branch, if it's safe to) |
 | `prune` | Sweeps every managed worktree in one call and removes the ones that are safe to remove. | `orphaned_delegate_days` (optional; also release delegate-lane locks whose parent session provably cannot act — default 0 keeps the locked-lane rule absolute) |
 | `unlock` | Releases a direct worktree-isolated delegate's lane lock without retiring it, so the parent can switch in and recover its work when the delegate can no longer be reached or revived. The delegate stays resumable and its worktree, branch and uncommitted work stay in place; a later send re-locks the lane. | `id` (required — the `dlg_…` delegate id) |
 | `dispose` | Retires one finished delegate isolation lane by its delegate id — unlocks it, removes the worktree, deletes its branch (or keeps it), and marks the delegate disposed. | `id` (required — the `dlg_…` delegate id), `keep_branch` (keep the branch, merged or not), `force` (discard unmerged commits), `force_dirty` (discard uncommitted changes) |
 
 `list` pages over both sections as one list, not each separately: `limit` and
-`offset` window the managed and unmanaged worktrees under the managed root
+`offset` window the managed and unmanaged worktrees
 together, in git's path order, and the page is split into the two sections
 afterwards. A page can therefore hold managed lanes, unmanaged strays, or both,
 and the managed count on a page can be smaller than `limit`. When the result is
@@ -171,7 +257,8 @@ alternative to remembering to `remove` every finished lane by hand. It walks eve
 managed worktree and removes the ones that are simultaneously: unlocked, not currently
 in use by any live shell job or delegate under this session, clean (no uncommitted
 changes), and either untouched since creation or already merged into the branch it
-was created from. Everything else is reported with a reason instead of being touched —
+was created from. One that cannot be removed does not stop the others.
+Everything else is reported with a reason instead of being touched —
 locked, dirty, unmerged, checked out somewhere else, or too new to judge yet; a locked
 *delegate* lane's reason also carries the owner-liveness verdict (`owner-live`,
 `owner-dead-looking`, `owner-unverifiable`) — the evidence for the manual unlock
@@ -188,6 +275,10 @@ never takes `force`; anything it declines to remove is `remove`'s job, or a deli
 `prune` ends with `git worktree prune`, which drops the records of worktrees whose
 folders are gone. It skips that step, and says why, while such a record is the only
 thing holding commits from a detached `HEAD`. Put them on a branch and prune again.
+It skips it too while such a worktree is still on disk without a working `.git` file,
+so that `git worktree repair` can restore it, staged changes included.
+It also skips it for a deleted worktree that no evener record names, unless that one
+was beside the records, where deleting `<state dir>/worktrees/<project id>` takes both.
 
 `dispose` retires one finished **delegate isolation lane** by its delegate id — the
 synchronous move a live session makes the moment it finishes a lane's work, rather
@@ -256,13 +347,27 @@ out again.
 Disposal permanently ends the delegate, so a lane is never disposed just because
 the delegate finished: a parent often sends a follow-up.
 
-Two safety rules worth knowing:
+Safety rules worth knowing:
 
 - **The lane branch is judged along with `HEAD`.** A lane can have another commit
   or branch checked out, so `dispose`, `prune`, close-time collection and the
   residue sweeps delete a lane branch only when its own tip passes the same test.
 - **Dirty or unmerged worktrees are never silently destroyed.** Both `remove` (without
   `force`) and `prune` leave them alone and tell you why.
+- **A lane with another worktree inside it is kept.** Git would delete the inner
+  worktree along with the lane, uncommitted work included, and `git status` does not
+  mention one in an ignored directory. `remove` and `dispose` refuse such a lane
+  whatever is forced, and `prune`, close-time collection and the residue sweeps leave
+  it. Remove the inner worktree first; one deleted by hand no longer counts.
+- **A worktree out of reach is not a deleted one.** A missing worktree counts as
+  deleted only while the directory that holds the worktrees is there
+  (`<worktree_dir>/<project id>`, for one). When that is missing too, because its disk
+  is not mounted or the state directory moved, `prune` skips the worktree and its own
+  `git worktree prune` step, `remove` and `dispose` need `force_dirty`, and `create`
+  refuses to make an absolute `worktree_dir` anew while records name worktrees in it.
+  Mount the disk, or create the directory if the worktrees really were deleted. Inside
+  a main checkout that is there, a missing directory counts as deleted, as after
+  `git clean -ffdx`: `remove`, `dispose` and `prune` clear what is left of its worktrees.
 - **A branch someone kept building on is never collected**, even if evener once tracked
   it as "removed, pending merge." If you (or another agent) later check that branch
   out again and add commits, evener treats it as adopted and drops its own claim on it —

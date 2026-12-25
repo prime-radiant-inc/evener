@@ -202,12 +202,12 @@ func TestCovProjectIsGitCheckout_NoPath(t *testing.T) {
 	}
 }
 
-// TestCovWorktreeRootForProject_EmptyProject covers worktreeRootForProject
+// TestCovWorktreeRootForProject_EmptyProject covers worktreeRecordsRootForProject
 // with empty project.
 func TestCovWorktreeRootForProject_EmptyProject(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	_, err := s.worktreeRootForProject("state", identifier.Project{})
+	_, err := s.worktreeRecordsRootForProject("state", identifier.Project{})
 	if err == nil || !strings.Contains(err.Error(), "project identity is empty") {
 		t.Fatalf("empty project: %v", err)
 	}

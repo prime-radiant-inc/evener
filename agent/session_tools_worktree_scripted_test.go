@@ -49,7 +49,7 @@ func TestWorktreeControlRunUsesConfiguredGitRunner(t *testing.T) {
 		},
 	}))
 
-	run, done, err := s.worktreeControlRun(context.Background(), t.TempDir())
+	run, _, done, err := s.worktreeControlRun(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}

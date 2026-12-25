@@ -21,7 +21,7 @@ git diff main...parser-rename
 
 The agent removes a worktree it created once the work is committed, and keeps the branch. Merge when you're satisfied, then ask Evener to delete the branch.
 
-Worktrees live outside your project folder, so they don't show in `git status` and `git clean` doesn't touch them.
+Worktrees live outside your project folder by default, so they don't show in `git status` and `git clean` doesn't touch them. If you set `worktree_dir` to a folder inside your project, they still stay out of `git status`, but `git clean -ffdx` deletes them along with any uncommitted work in them.
 
 A worktree separates checkouts. It doesn't stop writes elsewhere: with **Full access**, tools can still reach your main checkout and other worktrees. A [sandbox](sandboxing.md) enforces that boundary.
 

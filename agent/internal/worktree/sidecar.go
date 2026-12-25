@@ -20,6 +20,7 @@ var sidecarWrite = func(f *os.File, raw []byte) (int, error) { return f.Write(ra
 // from what base, and (once removed) whether its branch was kept.
 type Sidecar struct {
 	Name            string `json:"name"`
+	Path            string `json:"path,omitempty"`
 	Branch          string `json:"branch"`
 	BaseSHA         string `json:"base_sha"`
 	MergeTarget     string `json:"merge_target,omitempty"`
@@ -43,6 +44,15 @@ func (sc Sidecar) BranchOrName() string {
 		return sc.Branch
 	}
 	return sc.Name
+}
+
+// LanePath is where the lane's worktree is. A record without a path belongs to a
+// worktree that sits beside the records, in recordsDir.
+func (sc Sidecar) LanePath(recordsDir string) string {
+	if sc.Path != "" {
+		return sc.Path
+	}
+	return filepath.Join(recordsDir, filepath.FromSlash(sc.Name))
 }
 
 // ReconcileGrace is the minimum sidecar file age (spec §5 sweep 2, judged by

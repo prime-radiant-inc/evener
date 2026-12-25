@@ -551,11 +551,15 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		// Assign the outer `project`, which describe() returns; `:=` here
 		// would shadow it and return the zero Project.
 		project = resolvedProject
-		root, err := s.worktreeRootForProject(s.currentStateDir(), project)
+		root, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, err
 		}
-		descriptor.WorkingDir = filepath.Join(root, project.ID)
+		dir, err := worktreeCreationDir(root, project, s.cfg.WorktreeDir)
+		if err != nil {
+			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
+		}
+		descriptor.WorkingDir = dir
 		// Only a worktree lane has a branch to name; everywhere else the name
 		// stays the display label the descriptor already carries.
 		descriptor.WorktreeBranch = args.Name

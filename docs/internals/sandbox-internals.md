@@ -422,7 +422,7 @@ every root the daemon resolves:
 A run directory of its own (`--run-dir`, `EVENER_RUN_DIR`) is masked whole too.
 `Resolve` adds the whole list in one loop, in both layers, at each path as
 named and where its symlinks lead. The rest of a state root, including managed
-delegate worktrees under `projects/`, stays subject to the session's normal
+worktrees under `worktrees/` and `projects/`, stays subject to the session's normal
 sandbox grants. A standalone CLI session builds its list from its own
 environment, not from `hub.toml`.
 
@@ -546,6 +546,9 @@ described above, and other project directories and nested repositories move and
 delete normally. So do other linked worktrees, except that under bubblewrap one
 that existed before the command started cannot be removed, because its read-only
 config files are mountpoints. Seatbelt denies the unlink on exactly those paths.
+`manage_worktree` removes such a worktree from outside the sandbox (see
+[Subagents and worktrees](#subagents-and-worktrees)), and bubblewrap mounts nothing
+for an entry that is gone when a command starts, so it stays gone.
 Bubblewrap makes each one a mountpoint covered by the writable
 root's own bind, and gives a writable path no mount of its own when another
 writable root covers it, so git can still rename files within `.git` and
@@ -764,6 +767,41 @@ git-protected. That denial stays final. The model sees the same containment
 denial in every case, so the denial never tells it what lies outside the roots.
 
 ## Subagents and worktrees
+
+`manage_worktree` runs its git commands under a control policy anchored at the
+main checkout, with the worktree registry writable. Creating a worktree outside
+the checkout also grants the new worktree's own directory, made empty
+beforehand and refused if it is reached through a symlink or already holds files.
+Git runs no hooks here, but the repository's checkout filters do run. When the
+create fails or is cancelled, Evener asks git whether it registered the worktree, and
+its own process removes it again with write access to its parent directory. No
+command runs with that access. Other
+operations get no grant there, so a sandboxed session cannot remove an earlier
+worktree outside its checkout.
+
+In every session, sandboxed or not, evener finds a worktree's registry entry among
+the main repository's `.git/worktrees/` by the `gitdir` that names the worktree, and
+runs `git status` and the like with that entry as the git directory. The worktree's
+own `.git` file is workspace content and does not choose it.
+
+`git worktree remove` cannot finish inside the sandbox: it deletes the worktree and
+most of its registry entry, then stops at the entry's read-only config files. So
+Evener's own process removes a sandboxed session's worktrees:
+
+- It runs only for a worktree a record names, after every check an unsandboxed
+  removal makes, and only when the policy lets the session write both the worktree
+  and the registry. `read-only` refuses.
+- It deletes only the one registry entry that names the worktree, and only when the
+  worktree's `.git` file names that entry in return.
+- It opens every directory without following links and deletes relative to what it
+  opened, so a link put or swapped in while it runs leads nowhere. It gives the
+  owner write access to a directory it has opened that lacks it, through the same
+  descriptor.
+- It moves the worktree into its registry entry in one rename, deletes it there, and
+  deletes the entry last. Git calls an entry left by an interruption prunable, and
+  the next `remove`, `dispose` or `prune` finishes it. A worktree on another
+  filesystem than `.git` cannot be moved that way; it is deleted in place, and
+  finishing after an interruption takes `force_dirty`.
 
 A sandboxed session's delegates and subagents inherit its policy floor. Worktree
 roots move to each delegate's own worktree, and git-metadata grants are resolved

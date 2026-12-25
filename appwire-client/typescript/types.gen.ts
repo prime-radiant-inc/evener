@@ -2954,6 +2954,7 @@ export interface LaunchConfigLayer {
   providerIdleTimeout?: string;
   sandbox?: string;
   commitProvenance?: string;
+  worktreeDir?: string;
   sandboxNet?: boolean;
   maxRounds?: number;
   maxSubagentDepth?: number;
