@@ -786,6 +786,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// entry; if it changed during the await, the rehydrate is stale with
 	// respect to the error owner and must not clear or overwrite error.
 	let errorOwnerRev = 0;
+	// errorOwnerRev as an older page's failure left it: while the two are equal
+	// the error is that page's own, and the next page that loads clears it.
+	let olderPageErrorRev: number | null = null;
 	// The reread's snapshot is authoritative over every thread-level write that
 	// preceded its response. A source orders a thread/read response at the
 	// snapshot cut and sends frames in producer order, so a frame this store
@@ -937,7 +940,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// without holding its own service reference.
 	let boundService: LiveConversationService | null = null;
 	let boundProjected = false;
-	let acceptedRehydrate: { generation: number } | null = null;
+	// The newest rehydrate's success, null until it settles as one. published is
+	// false when the model declined the read by its identity rules.
+	let acceptedRehydrate: { generation: number; published: boolean } | null = null;
 	// I1: Binding epoch — incremented on every openProjected/open/close/reset so
 	// a request queued for an older binding (serviceA+refA) can never run after
 	// the store switched to a newer binding (serviceB+refB). Every request
@@ -2145,7 +2150,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// from entry as a failure and tears down a healthy subscription
 					// over a read that merely lost an identity race.
 					if (admitModel !== null && appliedModel === admitModel) {
-						acceptedRehydrate = { generation: gen };
+						acceptedRehydrate = { generation: gen, published: false };
 						// The wire answered but this model declined the read by its own
 						// identity rules: a discarded read never restores canonical
 						// authority.
@@ -2200,7 +2205,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						merged.olderGap === currentConvForMerge?.olderGap &&
 						currentSnapshot.olderCursor !== entryOlderCursor;
 					if (pageCursorAdvanced) mergedCursor = currentSnapshot.olderCursor;
-					acceptedRehydrate = { generation: gen };
+					acceptedRehydrate = { generation: gen, published: true };
 					adoptRead(conversation);
 					// R1: Success preserves any newer error owner. Only clear error if
 					// the error-owner revision hasn't changed AND no failed mutation
@@ -2418,6 +2423,14 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							await get().rehydrate(opBinding.service);
 							if (!isBindingCurrent(opBinding) || get().conversationGeneration !== gen) return { status: "ignored" };
 							if (olderToken !== loadOlderToken) return { status: "ignored" };
+							// The refusal is this page's failure only once a read has
+							// answered it. A read another one overtook, or one the model
+							// declined, answers nothing: the demand stays with the pager,
+							// which asks again.
+							if (!acceptedRehydrate?.published && get().latestReadState !== "error") {
+								set({ loadingOlder: false });
+								return { status: "ignored" };
+							}
 							const next = olderPageRequest(get());
 							if (sameOlderPage(next, request)) throw err;
 							if (next === null) {
@@ -2667,6 +2680,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 										},
 							hasLaterItems: result.hasLaterItems ?? get().hasLaterItems,
 							loadingOlder: false,
+							...(olderPageErrorRev === errorOwnerRev ? { error: null } : {}),
 						});
 						// The page's own contributions the retained window still holds:
 						// what this loadOlder brought that the cap did not discard.
@@ -2694,6 +2708,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// newer clear-to-null or ABA-null owns error — revision equality
 						// ONLY, no || currentError === null shortcut.
 						if (entryErrorRev === errorOwnerRev) {
+							// Named before the write, whose subscribers may write an
+							// error of their own.
+							olderPageErrorRev = errorOwnerRev + 1;
 							set({
 								loadingOlder: false,
 								error: err instanceof Error ? err.message : String(err),
