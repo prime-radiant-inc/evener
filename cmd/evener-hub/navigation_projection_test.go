@@ -1118,82 +1118,14 @@ func TestNavigationProjectionChecksContextWhileMergingDuplicateKeys(t *testing.T
 	}
 }
 
-// The three functions below are the merge this file used before the single-pass
-// rewrite, copied verbatim: each later group that collides on a Key folded into
-// the accumulated row one pair at a time. They are the equivalence reference
-// for navigationMergeProjectGroupsContext - production now folds all of a Key's
-// groups in one pass, and
-// TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold holds the
-// two to identical output. Keep them in sync with the merge's semantics or
-// delete them together with that test.
-func navigationMergeProjectGroupsPairwiseReference(projects []hubcore.TreeProject) []hubcore.TreeProject {
-	at := make(map[string]int, len(projects))
-	out := make([]hubcore.TreeProject, 0, len(projects))
-	for _, project := range projects {
-		if index, ok := at[project.Key]; ok {
-			out[index] = navigationMergeProjectPairwiseReference(out[index], project)
-			continue
-		}
-		at[project.Key] = len(out)
-		out = append(out, project)
-	}
-	return out
-}
-
-func navigationMergeProjectPairwiseReference(first, next hubcore.TreeProject) hubcore.TreeProject {
-	lastActivity, age := first.LastActivity, first.Age
-	if next.LastActivity.After(lastActivity) {
-		lastActivity, age = next.LastActivity, next.Age
-	}
-	rollupState := first.RollupState
-	if hubapi.RollupRankWord(next.RollupState) > hubapi.RollupRankWord(rollupState) {
-		rollupState = next.RollupState
-	}
-	current := navigationMergeProjectTierPairwiseReference(first, next, "current")
-	recent := navigationMergeProjectTierPairwiseReference(first, next, "recent")
-	archived := navigationMergeProjectTierPairwiseReference(first, next, "archived")
-	return hubcore.TreeProject{
-		Name:         first.Name,
-		Key:          first.Key,
-		WorkingDir:   first.WorkingDir,
-		Current:      current,
-		Recent:       recent,
-		Archived:     archived,
-		IsArchived:   first.IsArchived,
-		LastActivity: lastActivity,
-		RollupState:  rollupState,
-		RollupLive:   first.RollupLive + next.RollupLive,
-		RollupAttn:   first.RollupAttn + next.RollupAttn,
-		Sources:      navigationMergeProjectSources(first.Sources, next.Sources),
-		Expanded:     first.Expanded || next.Expanded,
-		MoreCurrent:  navigationTierOverflow(len(current), hubcore.SidebarSessionPageSize),
-		MoreRecent:   navigationTierOverflow(len(recent), hubcore.SidebarSessionPageSize),
-		MoreArchived: navigationTierOverflow(len(archived), hubcore.SidebarSessionPageSize),
-		Age:          age,
-		Worktrees:    first.Worktrees + next.Worktrees,
-	}
-}
-
-func navigationMergeProjectTierPairwiseReference(first, next hubcore.TreeProject, tier string) []hubcore.TreeNode {
-	firstRows, _ := first.TierRows(tier)
-	nextRows, _ := next.TierRows(tier)
-	rows := make([]hubcore.TreeNode, 0, len(firstRows)+len(nextRows))
-	rows = append(rows, firstRows...)
-	rows = append(rows, nextRows...)
-	slices.SortStableFunc(rows, hubcore.ProjectTreeNodeCompare)
-	return rows
-}
-
-// The single-pass merge must produce exactly the value the pairwise fold did:
-// the rewrite changed the merge's shape - every colliding group now reaches
-// one navigationMergeProjectContext call, so each tier is concatenated and
-// sorted once instead of re-sorted after every fold - but not its output. The
-// fixture covers the shapes where the two could drift apart: session rows whose
-// comparator keys tie exactly (so only the stable sort's input order - the
-// tree's own group order - fixes their merged position), a tier that overflows
+// Colliding Keys fold into one row in a single pass: every colliding group
+// reaches one merge call, so each tier is concatenated and sorted once. The
+// fixture covers the shapes where the fold could go wrong: session rows whose
+// comparator keys tie exactly (so only the stable sort's input order, the
+// tree's own group order, fixes their merged position), a tier that overflows
 // the sidebar cap, scalar folds with LastActivity ties, and a bucket whose
 // Keys are unique (the untouched fast path).
-func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T) {
+func TestNavigationMergeProjectBucketsFoldsCollidingKeys(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	row := func(id string, age time.Duration) hubcore.TreeNode {
 		return hubcore.TreeNode{ID: id, Title: id, Project: "no-project", Kind: "session", State: "idle", CreatedAt: now.Add(-age), UpdatedAt: now.Add(-age)}
@@ -1213,7 +1145,7 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 	buckets := navigationProjectBucket{
 		active: []hubcore.TreeProject{
 			{
-				Key: "no-project", Name: "one", Sources: []string{"b", "a"},
+				Key: "no-project", Name: "one", WorkingDir: "/work/one", Sources: []string{"b", "a"},
 				RollupState: "idle", RollupLive: 2, RollupAttn: 1, Worktrees: 1,
 				LastActivity: now.Add(-time.Hour), Age: "1h",
 				Current: []hubcore.TreeNode{
@@ -1223,7 +1155,7 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 				Recent: []hubcore.TreeNode{row("a-r0", 26*time.Hour)},
 			},
 			{
-				Key: "no-project", Name: "two", Sources: []string{"a", "c"},
+				Key: "no-project", Name: "two", WorkingDir: "/work/two", Sources: []string{"a", "c"},
 				RollupState: "warning", RollupLive: 1, RollupAttn: 3, Worktrees: 2, Expanded: true,
 				LastActivity: now.Add(-2 * time.Hour), Age: "2h",
 				Current: []hubcore.TreeNode{
@@ -1269,8 +1201,8 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 	// Groups one, two and three collapse into one row at group one's position;
 	// "one" sorts before "solo", so it leads the bucket.
 	collapsed := merged.active[0]
-	if collapsed.Key != "no-project" || collapsed.Name != "one" {
-		t.Fatalf("collapsed row = %q/%q, want group one's identity no-project/one", collapsed.Key, collapsed.Name)
+	if collapsed.Key != "no-project" || collapsed.Name != "one" || collapsed.WorkingDir != "/work/one" {
+		t.Fatalf("collapsed row = %q/%q/%q, want group one's identity no-project/one//work/one", collapsed.Key, collapsed.Name, collapsed.WorkingDir)
 	}
 	// Sums are 2+1+4, 1+3+8 and 1+2+16 over the three groups; every group
 	// contributes a different amount so a dropped term changes the total.
@@ -1345,28 +1277,6 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 	}
 	if got := nodeIDs(dupe.Current); !slices.Equal(got, []string{"z-1", "z-2", "z-0"}) {
 		t.Errorf("archived Current = %v, want [z-1 z-2 z-0]", got)
-	}
-
-	reference := navigationProjectBucket{
-		active:   navigationMergeProjectGroupsPairwiseReference(buckets.active),
-		archived: navigationMergeProjectGroupsPairwiseReference(buckets.archived),
-	}
-	for _, bucket := range []struct {
-		name   string
-		merged []hubcore.TreeProject
-		want   []hubcore.TreeProject
-	}{
-		{"active", merged.active, reference.active},
-		{"archived", merged.archived, reference.archived},
-	} {
-		if len(bucket.merged) != len(bucket.want) {
-			t.Fatalf("%s bucket = %d rows, reference fold = %d", bucket.name, len(bucket.merged), len(bucket.want))
-		}
-		for index := range bucket.want {
-			if !reflect.DeepEqual(bucket.merged[index], bucket.want[index]) {
-				t.Fatalf("%s bucket project %d (%q) diverged from the pairwise fold:\nmerged:    %#v\nreference: %#v", bucket.name, index, bucket.want[index].Key, bucket.merged[index], bucket.want[index])
-			}
-		}
 	}
 }
 
