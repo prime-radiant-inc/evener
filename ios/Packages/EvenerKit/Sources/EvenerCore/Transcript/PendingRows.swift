@@ -141,6 +141,44 @@ extension PendingMutation {
     }
 }
 
+extension [PendingMutation] {
+    /// Where the session has each accepted input in its order, by client
+    /// mutation id. nil for a list whose accepted places do not ascend: it is
+    /// in the order of its ids and says nothing. An input without a turn waits
+    /// in the queue, which has its own order.
+    fileprivate var sessionPlaces: [String: Int]? {
+        var places: [String: Int] = [:]
+        var last = 0
+        for (index, mutation) in enumerated() where !mutation.turnId.isEmpty {
+            let accepted = mutation.acceptedPlace ?? last
+            if accepted < last { return nil }
+            last = accepted
+            places[mutation.clientMutationId] = index
+        }
+        return places
+    }
+}
+
+extension [PendingRow] {
+    /// The rows with every message the session placed ahead of those it placed
+    /// later. The queue's rows and those without a place stay where they are.
+    fileprivate func ordered(by places: [String: Int]) -> [PendingRow] {
+        let placed = enumerated().compactMap { index, row in
+            row.clientMutationId.flatMap { places[$0] }.map { (index: index, place: $0) }
+        }
+        var positions = Array<Int>(indices)
+        var front = count
+        for (index, _) in placed.sorted(by: { $0.place > $1.place }) {
+            front = Swift.min(front, index)
+            if case .pending = self[index].origin { positions[index] = front }
+        }
+        let place = Dictionary(uniqueKeysWithValues: placed.map { ($0.index, $0.place) })
+        return indices
+            .sorted { (positions[$0], place[$0] ?? .max, $0) < (positions[$1], place[$1] ?? .max, $1) }
+            .map { self[$0] }
+    }
+}
+
 extension ThreadModel {
     /// The starts the session accepted that wait behind something a Stop
     /// parked, instead of beginning a turn of their own, by client mutation
@@ -238,7 +276,9 @@ public struct PendingRows: Hashable, Sendable {
 
     /// The session's queue in order, the messages that left it for a turn or a
     /// steer, then this client's inputs and those the session says it holds
-    /// (`projected`), each once. `statusType` is the thread status's type,
+    /// (`projected`), each once. What the session accepted stands in the order
+    /// of `projected`, and what the running turn takes ahead of what waits in
+    /// the queue. `statusType` is the thread status's type,
     /// which decides what the queue waits for and whether a steer has a turn
     /// to join. `startsBehindParked` names the starts that wait for the next
     /// turn (ThreadModel.startsBehindParked). A queue entry whose client
@@ -269,8 +309,11 @@ public struct PendingRows: Hashable, Sendable {
         var own = pending
         var fromQueue: [(entry: String, input: PendingInput)] = []
         var others: [PendingInput] = []
+        // The inputs a turn took or takes while it runs, by client mutation id.
+        var inTurn = Set<String>()
         for mutation in projected {
             guard let held = mutation.heldInput(listed: listed) else { continue }
+            if held.delivery == .sending || held.delivery == .ended { inTurn.insert(held.id) }
             let local = own.firstIndex { $0.id == held.id }
             if local == nil, mutation.queueEntryIds.contains(where: locallyPromotedEntries.contains) { continue }
             // The steer that took a queue entry stands for it, even before
@@ -298,6 +341,15 @@ public struct PendingRows: Hashable, Sendable {
         // The session numbers its queue's entries as it accepts them.
         fromQueue.sort { $0.entry.compare($1.entry, options: .numeric) == .orderedAscending }
         let inputs = fromQueue.map(\.input) + own + others
+        inTurn.formUnion(fromQueue.filter { leaving[$0.entry] != nil }.map(\.input.id))
+        // A drain says which messages it took by its receipt or once the session
+        // names it. Before that they can still read as queued, and its own
+        // words stay behind them.
+        let steers = inputs.filter {
+            $0.delivery == .accepted && !$0.kind.startsTurn
+                && ($0.kind != .drain || named.contains($0.id) || !$0.takenEntryIds.isEmpty)
+        }
+        inTurn.formUnion(steers.map(\.id))
         let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
         let queueState: PendingRow.State =
             if shutDownStatuses.contains(statusType) { .nextTurn }
@@ -361,6 +413,24 @@ public struct PendingRows: Hashable, Sendable {
         }
         let hidden = Set(queueOnly.map { "pending:\($0.id)" })
         rows.removeAll { hidden.contains($0.id) }
+        if let places = projected.sessionPlaces { rows = rows.ordered(by: places) }
+        let queueStart = rows.firstIndex { row in
+            if case .queue = row.origin { return queuedRows.contains(row.id) }
+            return false
+        }
+        if statusType == ThreadStatusValue.active, let queueStart {
+            let taken = rows[queueStart...].filter { row in
+                if case .queue = row.origin { return !queuedRows.contains(row.id) }
+                return row.clientMutationId.map(inTurn.contains) == true
+            }
+            // The session accepted a steer it does not list yet after all it lists.
+            let unlisted = Set(steers.filter { $0.kind != .drain && !named.contains($0.id) }.map { "pending:\($0.id)" })
+            let ahead = Set(taken.map(\.id))
+            rows.removeAll { ahead.contains($0.id) }
+            rows.insert(
+                contentsOf: taken.filter { !unlisted.contains($0.id) } + taken.filter { unlisted.contains($0.id) },
+                at: queueStart)
+        }
         var queued = 0
         var shown: [PendingRow] = []
         for row in rows {
