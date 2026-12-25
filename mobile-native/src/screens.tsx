@@ -90,6 +90,7 @@ import { queueHosts, type QueueHost } from "./QueueSheet";
 import {
 	editQueuedMessageIntoDraft,
 	reconcileEditedResends,
+	releaseAdmittedCapture,
 	removeQueuedMessageWithDraftCapture,
 } from "./queuedMessageControls";
 import {
@@ -3134,6 +3135,7 @@ function ConversationScreenView({
 		const targetKey = recovery.targetKey;
 		void (async () => {
 			const runtime = getNativeMutationRuntime();
+			await releaseAdmittedCapture(runtime, targetKey, document);
 			await reconcileEditedResends(runtime, targetKey, document);
 			const retained = await runtime.read(targetKey);
 			const deliberatelyReleased = new Set(draft.record.releasedRecoveryIds ?? []);
