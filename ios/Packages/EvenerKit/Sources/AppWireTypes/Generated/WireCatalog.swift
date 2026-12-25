@@ -396,7 +396,7 @@ extension WireMethod where Params == GitHeadParams, Result == GitHeadResponse {
 }
 
 extension WireMethod where Params == MobilePairingParams, Result == MobilePairingResponse {
-    /// Creates a validated mobile pairing URL for the authenticated web application.
+    /// Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days.
     public static var evenerMobilePairing: WireMethod<MobilePairingParams, MobilePairingResponse> { WireMethod<MobilePairingParams, MobilePairingResponse>("evener/mobile/pairing") }
 }
 

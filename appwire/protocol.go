@@ -223,7 +223,7 @@ var Methods = []MethodSpec{
 	{MethodEvenerProjectsRecent, ProjectsRecentParams{}, ProjectsRecentResponse{}, ScopeHub, "Lists the most recently used project working directories (session creation path-dropdown options; default cap 15)."},
 	{MethodEvenerPathValidate, PathValidateParams{}, PathValidateResponse{}, ScopeHub, "Validates a launch path."},
 	{MethodEvenerGitHead, GitHeadParams{}, GitHeadResponse{}, ScopeHub, "Reads a working directory's git HEAD, and its sanitized origin remote URL when requested."},
-	{MethodEvenerMobilePairing, MobilePairingParams{}, MobilePairingResponse{}, ScopeHub, "Creates a validated mobile pairing URL for the authenticated web application."},
+	{MethodEvenerMobilePairing, MobilePairingParams{}, MobilePairingResponse{}, ScopeHub, "Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days."},
 	{MethodEvenerDevicePairingCreate, DevicePairingCreateParams{}, DevicePairingInvitation{}, ScopeHub, "Creates a short-lived device pairing invitation."},
 	{MethodEvenerDevicePairingRead, DevicePairingParams{}, DevicePairingStatus{}, ScopeHub, "Lists pending device claims for explicit comparison."},
 	{MethodEvenerDevicePairingApprove, DevicePairingApproveParams{}, DevicePairingStatus{}, ScopeHub, "Approves one device key for encrypted credential delivery."},

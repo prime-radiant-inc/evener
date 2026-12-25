@@ -1101,7 +1101,7 @@ func TestHubRPCTestServerGivesEachTestItsOwnCredentials(t *testing.T) {
 func TestBareHubConfigKeepsAuthStateUnderItsHubStateRoot(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	_, _, _, _, auth, _ := newHubAppServerWithNavigationAndTrace(hubcore.WebConfig{HubStateRoot: root}, nil, nil, nil, nil)
+	_, _, _, _, auth := newHubAppServerWithNavigationAndTrace(hubcore.WebConfig{HubStateRoot: root}, nil, nil, nil, nil)
 	if auth == nil {
 		t.Fatal("bare config server did not construct an auth controller")
 	}

@@ -258,7 +258,7 @@ no router (reserved).
 | `evener/projects/recent` | hub | [ProjectsRecentParams](#projectsrecentparams) | [ProjectsRecentResponse](#projectsrecentresponse) | Lists the most recently used project working directories (session creation path-dropdown options; default cap 15). |
 | `evener/path/validate` | hub | [PathValidateParams](#pathvalidateparams) | [PathValidateResponse](#pathvalidateresponse) | Validates a launch path. |
 | `evener/git/head` | hub | [GitHeadParams](#githeadparams) | [GitHeadResponse](#githeadresponse) | Reads a working directory's git HEAD, and its sanitized origin remote URL when requested. |
-| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a validated mobile pairing URL for the authenticated web application. |
+| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days. |
 | `evener/devicePairing/create` | hub | [DevicePairingCreateParams](#devicepairingcreateparams) | [DevicePairingInvitation](#devicepairinginvitation) | Creates a short-lived device pairing invitation. |
 | `evener/devicePairing/read` | hub | [DevicePairingParams](#devicepairingparams) | [DevicePairingStatus](#devicepairingstatus) | Lists pending device claims for explicit comparison. |
 | `evener/devicePairing/approve` | hub | [DevicePairingApproveParams](#devicepairingapproveparams) | [DevicePairingStatus](#devicepairingstatus) | Approves one device key for encrypted credential delivery. |
@@ -5635,6 +5635,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `id` | string |  |  |
+| `name` | string | yes |  |
 | `userAgent` | string |  |  |
 | `createdAt` | int64 |  |  |
 | `lastUsedAt` | int64 |  |  |

@@ -82,7 +82,8 @@ review drafts and persisted mutation identity. Its native Tailscale transport
 owns DERP, WireGuard, TCP, native enrollment, authenticated control maps and
 device identity recovery. The Hub owns generic short-lived device invitations and browser approvals;
 [device pairing](../device-pairing.md) defines the shared QR/acoustic wire format
-and encrypted credential delivery. The Hub also owns automatic destination
+and encrypted credential delivery. Each paired device holds its own revocable
+secret, never the Hub's token. The Hub also owns automatic destination
 discovery from the browser origin, listener and network interfaces;
 the browser presents that default and lets the operator edit it before creating
 an invitation. Ordinary LAN/tailnet setup requires no configuration-file edit.

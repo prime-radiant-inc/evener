@@ -27,7 +27,8 @@ A health reply only means the hub is running. `providers list` shows what's conf
 | Sessions die when the service restarts | Set `KillMode=process`. See [Keep it running](evener-hub.md#keep-it-running). |
 | A session's process stopped after being idle | Expected. Send a message to resume it. |
 | The interface disconnected | Reconnect to the same session before starting another, and check what it did. |
-| Leaked link or lost phone | [Replace the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). |
+| Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser). |
+| Leaked token | [Replace the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). |
 
 ## Providers and models
 

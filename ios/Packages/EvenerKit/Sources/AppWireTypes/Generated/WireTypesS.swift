@@ -6530,23 +6530,30 @@ public struct SignInCreateLinkResponse: Codable, Hashable, Sendable {
 public struct SignInEntry: Codable, Hashable, Sendable {
     /// ID names the sign-in for evener/signIn/revoke. It grants no access.
     public var id: String
+    /// Name is what a paired device was called when its user approved it. It is
+    /// empty for any other sign-in.
+    public var name: String
     /// UserAgent is what the client called itself when it signed in.
     public var userAgent: String
-    /// CreatedAt is Unix milliseconds.
+    /// CreatedAt is Unix milliseconds: when the client signed in or, until an
+    /// approved device first connects, when it was approved.
     public var createdAt: Int
-    /// LastUsedAt is Unix milliseconds, recorded at most once a day.
+    /// LastUsedAt is Unix milliseconds, recorded at most once a day. It is zero for
+    /// an approved device that has not connected yet.
     public var lastUsedAt: Int
     /// Current marks the sign-in this connection was opened with.
     public var current: Bool
 
     public init(
         id: String = "",
+        name: String = "",
         userAgent: String = "",
         createdAt: Int = 0,
         lastUsedAt: Int = 0,
         current: Bool = false
     ) {
         self.id = id
+        self.name = name
         self.userAgent = userAgent
         self.createdAt = createdAt
         self.lastUsedAt = lastUsedAt
@@ -6555,6 +6562,7 @@ public struct SignInEntry: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id
+        case name
         case userAgent
         case createdAt
         case lastUsedAt
@@ -6568,6 +6576,7 @@ public struct SignInEntry: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.userAgent = try container.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
         self.createdAt = try container.decodeIfPresent(Int.self, forKey: .createdAt) ?? 0
         self.lastUsedAt = try container.decodeIfPresent(Int.self, forKey: .lastUsedAt) ?? 0
@@ -6577,6 +6586,9 @@ public struct SignInEntry: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.id, forKey: .id)
+        if !self.name.isEmpty {
+            try container.encode(self.name, forKey: .name)
+        }
         try container.encode(self.userAgent, forKey: .userAgent)
         try container.encode(self.createdAt, forKey: .createdAt)
         try container.encode(self.lastUsedAt, forKey: .lastUsedAt)
