@@ -71,6 +71,7 @@ import {
   mutationErrorData,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   olderFrontierOf,
   olderPageBefore,
   oldestConnectedPosition,
@@ -2026,8 +2027,14 @@ async function applyClearResponse(
     // retryBlockedMutation's press-time refusal is what closes that residue.
     await discardCanceledMutations(targetRef);
   }
+  // Before anything behind the Clear can go out. A write that fails leaves the
+  // Clear unsettled, and its replayed answer comes back here.
+  await requireMutationRuntime().storage.moveMessagesBehindClear(response.receipt.clientMutationId, {
+    threadId: model.threadId,
+    instanceId: model.instanceId,
+  });
   forgetConsumedQueueRows(targetRef);
-  // Judged after the await: a read can publish the replacement during it.
+  // Judged after the awaits: a read can publish the replacement during them.
   const stateBefore = threadsStore.getState();
   const keepThread = pastClear(stateBefore.threads.get(targetRef));
   const keepWatched = pastClear(stateBefore.watchedThreads.get(targetRef));
@@ -4739,8 +4746,8 @@ async function readThreadHydration(
           )
         : applyReadResponse(base, response, now, frontier)
       : withHeldWaitingInput(hydrateThread(response, ref, now, frontier), base);
-  // The response cut retires buffered input from the legacy hydrator because
-  // its snapshot is authoritative for that route. The entry repository also
+  // The response cut retires the buffered input its snapshot contains
+  // (applyHydrationResponseCut). The entry repository also
   // receives this input, but only comparable versions may supersede the read:
   // recorded item/turn versions can preserve newer content outside its window,
   // and a higher queue revision can supersede its queue. Missing overlay slots
@@ -5087,6 +5094,7 @@ async function composerMutationIntent(
   }: ComposerSubmission,
   compositionOwnerId?: string,
 ): Promise<MutationIntent> {
+  const createdAt = Date.now();
   const model = trackedThreadModel(ref);
   // The store-side half of the skillInput gate (Task 12 gates the hub's
   // forwarding the same way): a target that does not advertise the
@@ -5126,6 +5134,7 @@ async function composerMutationIntent(
     // cleanup and Retry can compare the fused identity (instanceId ??
     // threadId) the fence uses — see discardCanceledOfInstance.
     instanceId: model?.instanceId,
+    createdAt,
     attachments: durable,
     composerText: text,
     composerMentions: durableComposerMentions(mentions),
@@ -6088,13 +6097,20 @@ function withoutResolvedEscalations(ref: string, pending: PendingThreadHydration
 }
 
 function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string, model: ThreadModel): void {
-  // AppWire orders the matching response at the authoritative snapshot cut.
-  // Every notification already buffered is at or before that cut and is
-  // already represented by this model, except a resolved escalation (see
-  // withoutResolvedEscalations). Notifications delivered after the
-  // response enter the buffer later and remain ordered for replay.
-  releasePendingHydrationBytes(ref, pending);
-  pending.notifications = [];
+  // What the source sent before the response is represented by this model,
+  // except a resolved escalation (see withoutResolvedEscalations). A hub that
+  // forwards the read can deliver later notifications ahead of the response:
+  // those stay. Notifications delivered after the response enter the buffer
+  // later, and all of them remain ordered for replay.
+  const later = new Set(
+    notificationsPastRead(
+      model,
+      pending.notifications.map((update) => update.notification),
+    ),
+  );
+  pending.notifications = pending.notifications.filter((update) => later.has(update.notification));
+  const laterBytes = pending.notifications.reduce((bytes, update) => bytes + update.bytes, 0);
+  releasePendingHydrationBytes(ref, pending, laterBytes);
   pending.routing = pendingHydrationRouting(ref, model);
 }
 
@@ -6118,10 +6134,11 @@ function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: Pending
     : refreshed;
 }
 
-function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration): void {
-  if (pending.backgroundBytes <= 0) return;
-  residencyIfCreated?.releasePending(ref, pending.backgroundBytes);
-  pending.backgroundBytes = 0;
+function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration, keep = 0): void {
+  const released = pending.backgroundBytes - keep;
+  if (released <= 0) return;
+  residencyIfCreated?.releasePending(ref, released);
+  pending.backgroundBytes = keep;
 }
 
 type PendingHydrationRetirementForTests = (retirement: {
@@ -6519,6 +6536,13 @@ function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, after: 
   );
 }
 
+// The outline cache takes a read at the read's own cut. Rows replayed onto it
+// are written like any live update, or the next one would advance the saved
+// snapshot past them.
+function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
+  if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
+}
+
 // The clientMutationIds a published model holds. A delta read names only the
 // rows that changed, so the rows held before it are still present even though
 // the response does not repeat them.
@@ -6577,11 +6601,9 @@ function publishThreadHydration(
   }
 
   const live = threadsStore.getState().threads.get(ref);
-  const {
-    model: hydrated,
-    appliedAt,
-    waitUnread,
-  } = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
+  const read = preserveLiveActiveTurn(model, live);
+  const { model: hydrated, appliedAt, waitUnread } = replayHydrationNotifications(read, pending.notifications);
+  cacheReplayedHistory(ref, read, hydrated);
   // Normalize recorded items into outline rows and remember resident bodies
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
@@ -6927,10 +6949,14 @@ async function publishAndReconcileThreadHydration(
           if (published.status.type === "notLoaded" && !historyFallback(hydration.response)) {
             for (const record of await runtime.storage.listOutbox(ref)) {
               if (!current()) return;
-              if (record.method === "thread/clear" && record.state === "blockedUnknown")
-                await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
-                  wireDeliveryUncertain: true,
-                });
+              if (record.method !== "thread/clear" || record.state !== "blockedUnknown") continue;
+              await runtime.storage.moveMessagesBehindClear(effectiveWireId(record), {
+                threadId: published.threadId,
+                instanceId: published.instanceId,
+              });
+              await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
+                wireDeliveryUncertain: true,
+              });
             }
           }
           notifyMutationPersistence([ref]);
@@ -7108,7 +7134,9 @@ function publishWatchedHydration(
   }
 
   const live = threadsStore.getState().watchedThreads.get(ref);
-  const replayed = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
+  const read = preserveLiveActiveTurn(model, live);
+  const replayed = replayHydrationNotifications(read, pending.notifications);
+  cacheReplayedHistory(ref, read, replayed.model);
   retirePendingHydration(ref, pending, pendingWatchedHydrations);
   storeWatchedModel(ref, replayed.model, includeTurns, generation);
   settleOwnedHydration("watched", ref, replayed.model);
@@ -9794,9 +9822,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async clearThread(ref) {
+    const createdAt = Date.now();
     const runtime = requireMutationRuntime();
     await runtime.start;
-    await enqueueCommittedMutation(clearMutationIntent(ref));
+    await enqueueCommittedMutation({ ...clearMutationIntent(ref), createdAt });
     // A clear is fenced by the model's instance id, so it can dispatch while
     // an older resync read is in flight. applyClearResponse retires that read
     // and issues a fresh one.

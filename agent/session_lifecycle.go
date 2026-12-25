@@ -758,7 +758,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				ranClientMutation.ClientMutationID,
 				terminalState,
 			)
-			if completeErr != nil {
+			if errors.Is(completeErr, errClientMutationUnsaved) {
+				s.emit(events.WarningData{Message: fmt.Sprintf("complete client mutation turn: %v", completeErr)})
+			} else if completeErr != nil {
 				err = errors.Join(err, fmt.Errorf("complete client mutation turn: %w", completeErr))
 			}
 			stopSettledThisTurn = stopFinalized
@@ -2449,7 +2451,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 // mutation claim this input arrived on -- a direct input's reservation, a
 // client start's, or a queued entry's, which goes back to the queue. One shape
 // for every refusal in this function, so a new refusal cannot return a
-// different subset of the same claim than the ones beside it.
+// different subset of the same claim than the ones beside it. The transcript
+// refused the message's entries, so the next claim may have to wait for the
+// disk; that is noted before the message is claimable again.
 func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIdentity) error {
 	s.mu.Lock()
 	s.turns--
@@ -2460,6 +2464,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		}
 		return nil
 	}
+	s.transcriptRefusedInput()
 	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 	if pending.Method == clientMutationMethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
@@ -2582,6 +2587,15 @@ func (s *Session) batchHookStoppedTurnNow() bool {
 	return s.batchHookStoppedTurn
 }
 
+// directInputIsFromUser reports whether an input that comes without a client
+// mutation is what a person wrote. The harness's own prompts and what a
+// delegate's owner sends it are not.
+func directInputIsFromUser(ctx context.Context) bool {
+	internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool)
+	_, leased := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
+	return !internal && !leased
+}
+
 // acceptUserInputWithSkillSelection is acceptUserInput plus the typed skill
 // selection for a genuine user skill route: the recorded input turn keeps the
 // original text and carries the selection record in its SkillState.
@@ -2606,7 +2620,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		s.mu.Lock()
 		acceptedTurnsFloor = uint64(s.turns)
 		s.mu.Unlock()
-		err := s.claimDirectClientMutationTurn(acceptedTurnsFloor)
+		err := s.claimDirectClientMutationTurn(acceptedTurnsFloor, directInputIsFromUser(ctx))
 		if err != nil {
 			if _, exhausted := budgetExhaustionFromError(err); !exhausted {
 				return fmt.Errorf("reserve user turn budget: %w", err)
@@ -2764,7 +2778,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		// The claimed user turn is now durable. Resolve the pending ask only
 		// after this admission point; failures before it must preserve the ask.
 		s.clearAskPendingResolution(turn.AskResolution)
-		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); err != nil {
+		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); errors.Is(err, errClientMutationUnsaved) {
+			s.emit(events.WarningData{Message: fmt.Sprintf("incorporate claimed user input: %v", err)})
+		} else if err != nil {
 			return fmt.Errorf("incorporate claimed user input: %w", err)
 		}
 	}
@@ -3003,6 +3019,11 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 	delivered := s.injectDrainedSteering()
 	switch s.carrierSteerOutcome(identity) {
 	case carrierSteerUndelivered:
+		if s.userSteeringHeld() {
+			// A Stop parked the steer before the drain took it. The Stop
+			// cancels this turn, so nothing failed.
+			return nil
+		}
 		// The steer this turn exists to carry is back in the queue: its
 		// transcript append failed. A model request now would carry nothing,
 		// and a clean completion would let the drain ladder claim the same

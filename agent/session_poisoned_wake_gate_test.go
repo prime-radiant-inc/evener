@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -1103,6 +1104,8 @@ func TestTurnGateRefusesAndLatchesAPoisonedCurrentWriter(t *testing.T) {
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)
 	defer sess.Close()
+	// The stop's own retry would repair the writer on a real clock.
+	sess.clock = agenttest.NewFakeClock()
 	markServed(t, sess)
 	poisonAttachedWriterWithoutFailingClosed(t, sess)
 	err := sess.refuseTurnOnUnhealthyTranscript(t.Context())

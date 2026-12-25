@@ -268,6 +268,96 @@ struct ThreadReducerTests {
         #expect(taken.model.pendingMutations.isEmpty)
     }
 
+    private func waiting(_ id: String, _ method: String, place: Int? = nil, state: String = "accepted") -> PendingMutation {
+        PendingMutation(
+            clientMutationId: id, method: method, executionState: state, turnId: place.map { "turn_m\($0)" } ?? "")
+    }
+
+    /// The state each start in `model` shows, by its id.
+    private func startStates(_ model: ThreadModel) -> [String: PendingRow.State] {
+        let rows = PendingRows(
+            queue: model.queue, statusType: model.status.type, pending: [], projected: model.pendingMutations,
+            startsBehindParked: model.startsBehindParked)
+        let starts = Set(model.pendingMutations.filter { $0.method == "turn/start" }.map(\.clientMutationId))
+        return rows.shown.reduce(into: [:]) { states, row in
+            if let id = row.clientMutationId, starts.contains(id) { states[id] = row.state }
+        }
+    }
+
+    @Test func aReadStartBehindSomethingParkedGoesWithTheNextTurn() {
+        let queue = QueueState(depth: 1, ids: ["queue_1"])
+        let queued = waiting("queued", "turn/queue")
+        let start = waiting("start", "turn/start", place: 10)
+        func state(_ status: String, _ queue: QueueState, _ pending: [PendingMutation]) -> PendingRow.State? {
+            let read = plain(status: status) {
+                $0.queue = queue
+                $0.pendingMutations = pending
+            }
+            return startStates(read.model)["start"]
+        }
+        for status in ["idle", "systemError"] {
+            #expect(state(status, queue, [queued, start]) == .nextTurn)
+            for method in ["turn/steer", "turn/drainAsSteer", "turn/promoteQueuedAsSteer"] {
+                #expect(state(status, QueueState(), [start, waiting("steer", method, place: 9)]) == .nextTurn)
+            }
+            #expect(state(status, QueueState(), [start]) == .sending)
+            // The steer came later, or does not say when, or has its turn.
+            #expect(state(status, QueueState(), [start, waiting("steer", "turn/steer", place: 11)]) == .sending)
+            #expect(state(status, QueueState(), [start, waiting("steer", "turn/steer")]) == .sending)
+            #expect(state(status, QueueState(), [start, waiting("steer", "turn/steer", place: 9, state: "claimed")]) == .sending)
+        }
+        for status in ["active", "awaiting"] {
+            #expect(state(status, queue, [queued, start]) == .sending)
+        }
+        #expect(state("idle", queue, [queued, waiting("start", "turn/start", place: 10, state: "claimed")]) == .sending)
+    }
+
+    @Test func theFramesTellAStartThatBeginsAtOnceFromOneAStopLeftBehindTheQueue() {
+        func lists(_ pending: PendingMutation...) -> ThreadNotification {
+            .pendingMutationsChanged(
+                PendingMutationsChangedParams(threadId: K.threadId, ref: K.ref, pendingMutations: pending))
+        }
+        let queued = waiting("queued", "turn/queue")
+        let start = waiting("start", "turn/start", place: 3)
+        let second = waiting("second", "turn/start", place: 5)
+        func withQueue(_ status: String) -> ThreadSyncState {
+            plain(status: status) {
+                $0.queue = QueueState(depth: 1, ids: ["queue_1"])
+                $0.pendingMutations = [queued]
+            }
+        }
+        // Accepted at rest: it released the hold and runs first.
+        let fresh = withQueue("idle").applying(lists(queued, start))
+        #expect(startStates(fresh.model) == ["start": .sending])
+        #expect(startStates(fresh.applying(lists(queued, start)).model) == ["start": .sending])
+
+        // A read keeps that while the start waits, and not once a turn took it.
+        func read(_ pending: PendingMutation...) -> ThreadModel {
+            var next = withQueue("idle").model
+            next.pendingMutations = pending
+            next.keepWaitingInput(of: fresh.model)
+            return next
+        }
+        #expect(startStates(read(queued, start)) == ["start": .sending])
+        #expect(startStates(read(queued, second)) == ["second": .nextTurn])
+
+        // One accepted behind it waits with the queue when a Stop ends its turn.
+        let stopped = fresh.applying(lists(queued, start, second)).applying(status("active"))
+            .applying(lists(queued, second)).applying(status("idle"))
+        #expect(startStates(stopped.model) == ["second": .nextTurn])
+
+        // Accepted during a turn, behind the queue and ahead of it.
+        let behind = withQueue("active").applying(lists(queued, start)).applying(status("idle"))
+        #expect(startStates(behind.model) == ["start": .nextTurn])
+        let ahead = plain(status: "active").applying(lists(start))
+            .applying(
+                .queueChanged(
+                    ThreadQueueChangedParams(
+                        threadId: K.threadId, ref: K.ref, queue: QueueState(depth: 1, ids: ["queue_1"]))))
+            .applying(lists(queued, start)).applying(status("idle"))
+        #expect(startStates(ahead.model) == ["start": .sending])
+    }
+
     @Test func aReadWaitingImageKeepsItsBytesOverTheFramesThatLeaveThemOut() {
         let text = InputItem(type: "text", text: "look")
         let photo = InputItem(type: "image", mediaType: "image/png", name: "shot.png", metadata: ["marker": "1"])

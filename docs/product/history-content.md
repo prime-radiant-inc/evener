@@ -129,6 +129,20 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+A session's own daemon and the hub beside it send a read's answer after every
+update the answer contains and before every later one. A hub that forwards the
+read to [another machine's hub](remote-sessions.md) gets answers and updates by
+separate paths, so later updates can reach a client before the older answer.
+The web client therefore keeps what arrives during a read.
+A `history/updated` of the answer's boot generation, epoch and incarnation with
+a greater `snapshot.length` is not in the answer. Once there is one, it folds
+everything that arrived during the read onto the answer in order, except the
+updates the answer contains and text appended to a live row that began before
+the read. Rows merge by version, so a repeated row changes nothing. Without such
+an update the answer alone stands. An answer from saved history gives no order
+against live updates and drops them. The shared rule is `notificationsPastRead`
+in the [reducer](../../appwire-client/typescript/reducer.ts).
+
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
 and non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,
@@ -1003,9 +1017,22 @@ every message it would have kept is still there. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
 history. A served session fails closed — one diagnostic,
-every later input refused — only when the transcript can no longer record what
-it announces (a COMMUNICATE message or a turn completion was not recorded);
-ordinary append failures keep the session running with a warning. The retained
+every later input refused — only when the transcript cannot record what it
+announces (a COMMUNICATE message or a turn completion was not recorded);
+ordinary append failures keep the session running with a warning. The stopped
+session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
+its recovery: it retries with backoff while it stays open, reopening a poisoned
+writer, and admits input again once the
+[mutation journal](../../agent/session_client_mutation.go) holds that the
+stopped turn is over, so nothing runs that turn again, and the transcript takes
+entries and holds the completion it owes, with the status it ended with. Every
+later entry therefore follows that completion, and history never misses what a
+client was shown. Messages accepted during the stop wait in the mutation journal
+and run when it ends; an active goal continues after a turn that had completed.
+The session runs nothing meanwhile, so it reports a resting state, never
+`active`. Closing it makes one last attempt to record an owed completion. A
+poisoned writer refuses that one, and the next restore ends the turn. A transcript
+that could not be created has nothing to retry and needs a restart. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
 request after compaction can fail with a context-window error the user retries;
