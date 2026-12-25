@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ios/scripts/test-kit.sh [--filter PATTERN] [--build-only] [--coverage FILE]
+Usage: ios/scripts/test-kit.sh [--filter PATTERN] [--build-only|--skip-build] [--coverage FILE]
 
 Runs `swift test` for ios/Packages/EvenerKit on this Mac, one test at a
 time. Prints compiler errors, failing tests, the slowest suites, how long the
@@ -15,6 +15,7 @@ Options:
   --filter PATTERN  Run only tests whose identifier matches, for example
                     AppWireTests or HubPairingTests/invitation.
   --build-only      Compile the package and its tests without running them.
+  --skip-build      Run the tests as they were last compiled.
   --coverage FILE   Measure coverage too, and write llvm-cov's per-file JSON
                     summary to FILE when every test passed.
   -h, --help        Show this help.
@@ -33,8 +34,9 @@ coverage=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --filter) filter=(--filter "${2:?--filter needs a pattern}"); shift 2 ;;
+    --filter) filter+=(--filter "${2:?--filter needs a pattern}"); shift 2 ;;
     --build-only) build_only=true; shift ;;
+    --skip-build) filter+=(--skip-build); shift ;;
     --coverage) coverage="${2:?--coverage needs a file}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "test-kit.sh: unknown argument: $1 (try --help)" >&2; exit 2 ;;

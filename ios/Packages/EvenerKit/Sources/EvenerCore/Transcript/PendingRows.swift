@@ -13,7 +13,8 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public enum State: Hashable, Sendable {
         /// In the session's queue; sends when the turn ends.
         case queued
-        /// In the queue of a session at rest: a Stop parked it.
+        /// In the queue of a session at rest: it goes with the next turn. A
+        /// Stop parked it, or the session cannot record its transcript now.
         case held
         /// On its way to the agent: to the hub, or into the turn that runs.
         case sending
@@ -46,9 +47,12 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public var clientMutationId: String?
     /// Whether this client sent it and still keeps its own copy.
     public var sentHere = false
+    /// Whether it never left the phone because the hub could not read the
+    /// session's history. It goes once a read lands.
+    public var awaitsHistory = false
 
     /// Whether the person can do anything about it.
-    var hasDecision: Bool { state != .sending && state != .nextTurn }
+    var hasDecision: Bool { awaitsHistory || (state != .sending && state != .nextTurn) }
 
     public func images(sessionRoute: String?) -> [AttachmentImage] {
         let images = attachmentItems.filter {
@@ -88,23 +92,25 @@ extension QueueState {
 }
 
 extension PendingMutation {
-    /// The message this mutation brings, whichever client sent it, while the
-    /// session holds it outside its queue. A queued message is the queue's to
-    /// show until a turn takes it, and a control brings none.
-    var waitingInput: PendingInput? {
+    /// The message this mutation brings, whichever client sent it, as the
+    /// session holds it: in its queue, whose entries are `listed` (nil when the
+    /// queue does not name them all), or outside it. A control brings none.
+    ///
+    /// The queue's frame can arrive before the one that says which turn or
+    /// steer took a message. Until then the message still waits.
+    func heldInput(listed: Set<String>?) -> PendingInput? {
         guard !clientMutationId.isEmpty, let kind = PendingInput.Kind(method: method) else { return nil }
-        let taken = executionState == "claimed"
-        guard kind != .queue || taken else { return nil }
+        let left = !queueEntryIds.isEmpty && listed?.isDisjoint(with: queueEntryIds) == true
         let attachments = input.compactMap(\.pendingAttachment)
-        var waiting = PendingInput(
+        var held = PendingInput(
             id: clientMutationId,
             text: input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n"),
             attachmentCount: attachments.count,
-            delivery: taken ? .sending : .accepted,
+            delivery: executionState == "claimed" ? .sending : kind == .queue && !left ? .queued : .accepted,
             kind: kind
         )
-        waiting.attachmentItems = attachments
-        return waiting
+        held.attachmentItems = attachments
+        return held
     }
 }
 
@@ -115,6 +121,51 @@ extension PendingInput {
     func hasTurn(statusType: String) -> Bool {
         kind.startsTurn
             ? !shutDownStatuses.contains(statusType) : statusType.isEmpty || statusType == ThreadStatusValue.active
+    }
+}
+
+extension PendingMutation {
+    /// The place the session accepted this input in: the N of its
+    /// "turn_m<N>".
+    fileprivate var acceptedPlace: Int? {
+        turnId.hasPrefix("turn_m") ? Int(turnId.dropFirst("turn_m".count)) : nil
+    }
+}
+
+extension ThreadModel {
+    /// The starts the session accepted that wait behind something a Stop
+    /// parked, instead of beginning a turn of their own, by client mutation
+    /// id. A session at rest holds only what is parked: a queued message, or a
+    /// person's steer. Another session's message is never in
+    /// `pendingMutations`, and a start does not wait for it.
+    var startsBehindParked: Set<String> {
+        guard SessionControls.isResting(statusType: status.type) else { return [] }
+        let accepted = pendingMutations.filter { $0.executionState == "accepted" }
+        let queueParked = SessionControls.isQueueParked(statusType: status.type, queueDepth: queue?.depth ?? 0)
+        let firstSteer = accepted
+            .filter { PendingInput.Kind(method: $0.method)?.startsTurn == false }
+            .compactMap(\.acceptedPlace).min()
+        let waiting = accepted.filter { start in
+            guard start.method == "turn/start" else { return false }
+            if queueParked, !startsDue.contains(start.clientMutationId) { return true }
+            guard let firstSteer, let place = start.acceptedPlace else { return false }
+            return firstSteer < place
+        }
+        return Set(waiting.map(\.clientMutationId))
+    }
+
+    /// The starts of `next`, the session's new pending set, with no queued
+    /// message parked ahead of them. A start accepted while no turn runs
+    /// releases what a Stop parked and runs first; one accepted during a turn
+    /// stands behind the messages queued by then.
+    func dueStarts(in next: [PendingMutation]) -> Set<String> {
+        let held = Set(pendingMutations.map(\.clientMutationId))
+        let arrivesDue = status.type != ThreadStatusValue.active || !next.contains { $0.method == "turn/queue" }
+        let due = next.filter { mutation in
+            let id = mutation.clientMutationId
+            return mutation.method == "turn/start" && (held.contains(id) ? startsDue.contains(id) : arrivesDue)
+        }
+        return Set(due.map(\.clientMutationId))
     }
 }
 
@@ -138,7 +189,10 @@ struct QueuedMessageInputs {
         mutation.flatMap { mutations[$0] } ?? entries[entry] ?? []
     }
 
-    func attachments(entry: String, mutation: String?) -> [InputItem] {
+    /// The session's attachments, each with what this phone's own copy adds to
+    /// it. `ownLast` is for a steer with the queue, which puts the queue's
+    /// attachments ahead of the phone's and renumbers the markers.
+    func attachments(entry: String, mutation: String?, ownLast: Bool = false) -> [InputItem] {
         let remote = input(entry: entry, mutation: mutation).compactMap(\.pendingAttachment)
         let staged = mutation.flatMap { local[$0] } ?? []
         if remote.isEmpty { return staged }
@@ -148,8 +202,11 @@ struct QueuedMessageInputs {
             let ordinal = ordinals[item.type, default: 0]
             ordinals[item.type] = ordinal + 1
             let sameKind = staged.filter { $0.type == item.type }
-            let own = item.metadata["marker"].flatMap { marker in sameKind.first { $0.metadata["marker"] == marker } }
-                ?? sameKind[safe: ordinal]
+            let own =
+                ownLast
+                ? sameKind[safe: ordinal - remote.count { $0.type == item.type } + sameKind.count]
+                : item.metadata["marker"].flatMap { marker in sameKind.first { $0.metadata["marker"] == marker } }
+                    ?? sameKind[safe: ordinal]
             guard let own else { return item }
             var merged = item
             if merged.name.isEmpty { merged.name = own.name }
@@ -170,28 +227,79 @@ public struct PendingRows: Hashable, Sendable {
     public var shown: [PendingRow]
     public var moreQueued: Int
 
-    /// The session's queue in order, then this client's inputs and those the
-    /// session says it holds (`projected`), each once. `statusType` is the
-    /// thread status's type, which decides what the queue waits for and
-    /// whether a steer has a turn to join.
-    public init(queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = []) {
+    /// The messages that left the session's queue for a turn or a steer, the
+    /// queue in its order, then this client's inputs and those the session says
+    /// it holds (`projected`), each once. `statusType` is the thread status's type,
+    /// which decides what the queue waits for and whether a steer has a turn
+    /// to join. `startsBehindParked` names the starts that wait for the next
+    /// turn (ThreadModel.startsBehindParked).
+    public init(
+        queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = [],
+        startsBehindParked: Set<String> = []
+    ) {
         var rows: [PendingRow] = []
         var queuedRows = Set<String>()
         var queuedInputs = Set<String>()
         let localIds = Set(pending.map(\.id))
         let locallyPromotedEntries = Set(pending.compactMap(\.promotedEntryId))
         var takenEntries = locallyPromotedEntries
-        let waitingInputs = projected.compactMap { mutation -> PendingInput? in
-            guard !localIds.contains(mutation.clientMutationId),
-                !mutation.queueEntryIds.contains(where: locallyPromotedEntries.contains),
-                let waiting = mutation.waitingInput else { return nil }
+        // A steer this phone sent took these entries, and the session does not
+        // name it yet: until it does, their rows are the only ones with their
+        // words, on their way with the steer.
+        let named = Set(projected.map(\.clientMutationId))
+        var leaving: [String: PendingRow.State] = [:]
+        for steer in pending where !named.contains(steer.id) {
+            for entry in steer.takenEntryIds where !entry.isEmpty {
+                leaving[entry] = steer.hasTurn(statusType: statusType) ? .sending : .nextTurn
+            }
+        }
+        let content = QueuedMessageInputs(projected, local: pending)
+        let listed = queue.flatMap { $0.ids.count < $0.depth ? nil : Set($0.ids) }
+        var own = pending
+        var fromQueue: [(entry: String, input: PendingInput)] = []
+        var others: [PendingInput] = []
+        // The session numbers its queue's entries as it accepts them.
+        func isNumbered(_ entry: String, before other: String) -> Bool {
+            entry.compare(other, options: .numeric) == .orderedAscending
+        }
+        // The messages that left the queue, by client mutation id.
+        var leftQueue = Set<String>()
+        for mutation in projected {
+            guard let held = mutation.heldInput(listed: listed) else { continue }
+            // A turn took it, or it is numbered before an entry still listed.
+            // One numbered after them all can be new, with its queue still to
+            // come.
+            if held.kind == .queue, held.delivery != .queued, let entry = mutation.queueEntryIds.first,
+                held.delivery == .sending || listed?.contains(where: { isNumbered(entry, before: $0) }) == true
+            {
+                leftQueue.insert(held.id)
+            }
+            let local = own.firstIndex { $0.id == held.id }
+            if local == nil, mutation.queueEntryIds.contains(where: locallyPromotedEntries.contains) { continue }
             // The steer that took a queue entry stands for it, even before
             // the queue without the entry arrives.
-            if !waiting.kind.startsTurn { takenEntries.formUnion(mutation.queueEntryIds) }
-            return waiting
+            if !held.kind.startsTurn { takenEntries.formUnion(mutation.queueEntryIds) }
+            if let local {
+                // What the session holds under an id is the message: a steer
+                // brings the words of the messages it took, and this phone's
+                // copy has only what was typed with it. The copy adds what the
+                // session leaves out, such as a photo's bytes.
+                own[local].delivery = held.delivery
+                if mutation.input.isEmpty { continue }
+                own[local].text = held.text
+                own[local].attachmentItems = content.attachments(
+                    entry: "", mutation: held.id, ownLast: !held.kind.startsTurn)
+                own[local].attachmentCount = max(own[local].attachmentItems.count, held.attachmentCount)
+            } else if held.delivery != .queued {
+                if held.kind == .queue {
+                    fromQueue.append((mutation.queueEntryIds.first ?? "", held))
+                } else {
+                    others.append(held)
+                }
+            }
         }
-        let inputs = pending + waitingInputs
-        let content = QueuedMessageInputs(projected, local: pending)
+        fromQueue.sort { isNumbered($0.entry, before: $1.entry) }
+        let inputs = fromQueue.map(\.input) + own + others
         let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
         let queueState: PendingRow.State =
             if shutDownStatuses.contains(statusType) { .nextTurn }
@@ -201,10 +309,10 @@ public struct PendingRows: Hashable, Sendable {
         // its own to match or show. Rows are built for at most
         // `shownQueuedLimit` such entries, and the rest of the depth is only
         // counted.
-        let listed = queue.map { queue in
+        let described = queue.map { queue in
             [queue.ids, queue.clientMutationIds, queue.texts, queue.preview].map(\.count).max() ?? 0
         } ?? 0
-        let built = min(depth, listed + shownQueuedLimit)
+        let built = min(depth, described + shownQueuedLimit)
         for index in 0..<built {
             let entryId = queue?.ids[safe: index] ?? ""
             let mutationId = queue?.clientMutationIds[safe: index]?.nonEmpty
@@ -214,11 +322,12 @@ public struct PendingRows: Hashable, Sendable {
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
             let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
             let id = "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)"
-            queuedRows.insert(id)
+            let leavingState = leaving[entryId]
+            if leavingState == nil { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
                     id: id,
-                    state: queueState,
+                    state: leavingState ?? queueState,
                     text: text,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
@@ -228,9 +337,11 @@ public struct PendingRows: Hashable, Sendable {
         for input in inputs where !queuedInputs.contains(input.id) {
             let state: PendingRow.State =
                 switch input.delivery {
-                case .sending: .sending
+                case .sending, .awaitingHistory: .sending
                 case .queued: queueState
-                case .accepted: input.hasTurn(statusType: statusType) ? .sending : .nextTurn
+                case .accepted:
+                    input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
+                        ? .sending : .nextTurn
                 case .uncertain: .uncertain
                 }
             let id = "pending:\(input.id)"
@@ -239,8 +350,22 @@ public struct PendingRows: Hashable, Sendable {
                 PendingRow(
                     id: id, state: state, text: input.text, attachmentCount: input.attachmentCount,
                     attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id),
-                    clientMutationId: input.id, sentHere: localIds.contains(input.id)))
+                    clientMutationId: input.id, sentHere: localIds.contains(input.id),
+                    awaitsHistory: input.delivery == .awaitingHistory))
         }
+        // A steer of the queue alone shows nothing beside the messages it took.
+        var shownEntries = Set(fromQueue.filter { !queuedInputs.contains($0.input.id) }.map(\.entry))
+        for case .queue(_, let entry) in rows.map(\.origin) { shownEntries.insert(entry) }
+        let queueOnly = pending.filter {
+            !named.contains($0.id) && $0.isQueueOnlySteer
+                && !shownEntries.isDisjoint(with: $0.takenEntryIds.filter { !$0.isEmpty })
+        }
+        let hidden = Set(queueOnly.map { "pending:\($0.id)" })
+        rows.removeAll { hidden.contains($0.id) }
+        // The queue runs from its front, so what left it stands ahead of the
+        // rest.
+        let ahead = Set(leftQueue.map { "pending:\($0)" })
+        rows = rows.filter { ahead.contains($0.id) } + rows.filter { !ahead.contains($0.id) }
         var queued = 0
         var shown: [PendingRow] = []
         for row in rows {

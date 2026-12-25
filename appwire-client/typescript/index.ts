@@ -332,6 +332,7 @@ export {
   isUpgradeRequiredError,
   mutationErrorData,
   RequestTimeoutError,
+  refusedBeforeRunning,
   StoreMessageError,
   sessionActionError,
   sessionActionHeadline,
@@ -380,7 +381,13 @@ export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
 export type { HistoryServingFacts } from "./historyServing";
-export { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
+export {
+  historyFallback,
+  historyReplacesWindow,
+  historyServingFacts,
+  runsWithoutDaemon,
+  servedWithoutDaemon,
+} from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
 export {
   latestOperationFromPage,
@@ -666,9 +673,11 @@ export {
   applyOverlayEndForTranscriptHandoff,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   notificationTargetsThread,
   notificationTouchesTranscript,
   pendingProjectionKey,
+  refreshHeldRows,
   resolvePendingEscalation,
 } from "./reducer";
 export {
@@ -1100,6 +1109,7 @@ export {
   readWindowBounds,
   refuseOlderCursor,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";

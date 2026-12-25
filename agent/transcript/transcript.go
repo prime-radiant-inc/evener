@@ -26,6 +26,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm"
 )
 
@@ -86,6 +87,10 @@ var ErrWriterPoisoned = errors.New("transcript writer refuses further appends af
 // durability owner (Record with DoorSynced) instead fails closed, so it never
 // reads a dropped write as durable.
 var ErrWriterClosed = errors.New("transcript writer is closed")
+
+// ErrUnencodable marks an entry that no transcript line can hold: no later
+// attempt records it, whatever the disk takes.
+var ErrUnencodable = errors.New("transcript entry cannot be encoded")
 
 // ErrRetainedUnsynced marks a DoorSynced Record call whose whole record is in
 // the file but could be made durable by neither its own fsync nor the recovery
@@ -604,12 +609,17 @@ func NewWriterNoSync(path string, header Header) (*Writer, error) {
 // newWriterFS is the filesystem-injecting seam behind NewWriter. Production
 // passes afero.NewOsFs() (byte-identical to direct os calls); tests and the
 // persistence fuzzer inject an in-memory or sandboxed filesystem. sync
-// controls whether the header write is fsynced before return.
+// controls whether the header, the file's name and the directories created for it
+// are fsynced before return.
 func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, error) {
 	header.Kind = "header"
 	header.FormatVersion = FormatVersion
 
-	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	mkdirAll := fs.MkdirAll
+	if sync {
+		mkdirAll = func(dir string, perm os.FileMode) error { return fsatomic.MkdirAllFS(fs, dir, perm) }
+	}
+	if err := mkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create transcript dir: %w", err)
 	}
 
@@ -619,8 +629,11 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 	}
 	w, err := writeTranscriptHeader(fs, f, tail, header, sync)
 	if err != nil {
-		_ = f.Close() // cleanup on error path; the header error is what matters
+		// Cleanup on the error path; the header error is what matters. Readers
+		// refuse a file without its header, and take none for not created yet.
+		_ = f.Close()
 		tail.release()
+		_ = fs.Remove(path)
 		return nil, err
 	}
 	return w, nil
@@ -644,6 +657,9 @@ func writeTranscriptHeader(fs afero.Fs, f afero.File, tail *appendTail, header H
 	if sync {
 		if err := f.Sync(); err != nil {
 			return nil, fmt.Errorf("sync transcript header: %w", err)
+		}
+		if err := fsatomic.SyncDirFS(fs, filepath.Dir(f.Name())); err != nil {
+			return nil, fmt.Errorf("sync transcript name: %w", err)
 		}
 	}
 
@@ -776,7 +792,7 @@ func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRet
 	for i, turn := range turns {
 		start := w.entryBuf.Len()
 		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn.Turn, MachineryFlagged: true}); encErr != nil {
-			return nil, nil, fmt.Errorf("marshal transcript entry: %w", encErr)
+			return nil, nil, fmt.Errorf("marshal transcript entry: %w: %w", ErrUnencodable, encErr)
 		}
 		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn.Turn}
 	}

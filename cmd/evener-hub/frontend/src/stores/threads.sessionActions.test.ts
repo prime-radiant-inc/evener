@@ -21,7 +21,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { clearDraft, readComposerDraft, writeDraft } from "../panes/session/composer/draft";
-import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
+import { resetPendingTurnsStoreForTests, usePendingMessages } from "../panes/session/composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
@@ -41,6 +41,7 @@ import {
   scheduledHydrationRetries,
 } from "./threadHydrationTestUtils";
 import {
+  acquireBackgroundThread,
   consumedQueueEntriesFor,
   installHydrationRetrySchedulerForTests,
   readMutationPersistence,
@@ -1954,24 +1955,21 @@ describe("useThreadsStore.send", () => {
     });
   });
 
-  // Issue #195's RCA / PR #211's rejected transport-queuing design: a
-  // mutation whose first attempt may already be executing server-side must
-  // never blind-retry across a reconnect - it could double-fire a
-  // non-idempotent method like turn/start. Unlike the read-only actions
-  // (listJobs and siblings, gated through requireReadyClient), the mutation
-  // outbox's own enqueueMutationIntent (stores/threads.ts) checks
-  // client.state itself and rejects synchronously with no ready-wait -
-  // representative of the whole outbox family (steer/queue/interrupt/
-  // drainAsSteer/promoteQueuedAsSteer/cancelQueued all funnel through the
-  // same gate).
-  test("rejects synchronously while reconnecting, unlike the read-only actions (representative outbox mutation)", async () => {
-    const fake = connectFakeClient();
+  // A message is durable before any transport, so it waits for the connection.
+  // A control judges state this client cannot see while it is away, so it is
+  // refused at once and leaves nothing behind to act later.
+  test("a control pressed while reconnecting is refused and stores nothing", async () => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await threadsStore.getState().ensureThread("ref_a");
+    const before = fake.calls.length;
     fake.emitStateChange("reconnecting");
 
-    await expect(threadsStore.getState().send("ref_a", "hello")).rejects.toThrow(
-      /cannot enqueue mutation while reconnecting/,
-    );
-    expect(fake.calls).toHaveLength(0); // never sent
+    await expect(threadsStore.getState().interrupt("ref_a")).rejects.toBeInstanceOf(Error);
+    await expect(threadsStore.getState().drainAsSteer("ref_a", "words")).rejects.toBeInstanceOf(Error);
+    expect(await storage.listOutbox()).toEqual([]);
+    expect(fake.calls).toHaveLength(before);
   });
 });
 
@@ -3054,5 +3052,257 @@ describe("a failed replay of an accepted copy", () => {
     fake.emitStateChange("ready");
     await flushIndexedDBUntil(settled);
     expect(await settled()).toBe(true);
+  });
+});
+
+// The newest page of a long turn holds only its tool rows: it names no input,
+// and neither does the daemon's pending set once the turn has taken the message.
+describe("an accepted copy behind a page of tool rows", () => {
+  async function openConversation() {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+    onTestFinished(() => storage.close());
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    const hub = { rows: 0, pending: false, projection: "reflected" as "pending" | "reflected" };
+    fake.on("thread/read", (params) => {
+      const ref = params.ref ?? "ref_a";
+      const items = Array.from({ length: hub.rows }, (_, index) => ({
+        id: `tool_${index}`,
+        type: "commandExecution" as const,
+        turnId: "turn_1",
+        position: { entry: index, item: 0 },
+        version: 1,
+        command: "true",
+        status: "completed" as const,
+      }));
+      return readResponse(ref, {
+        turns: hub.rows === 0 ? [] : [{ id: "turn_1", status: "completed", itemsView: "full", items }],
+        evener: {
+          ref,
+          capabilities: CAPABILITIES,
+          queue: {},
+          mutationStateAuthoritative: true,
+          pendingMutations: hub.pending
+            ? [{ clientMutationId: "m1", method: "turn/start", executionState: "pending", projectionState: "pending" }]
+            : [],
+        },
+      });
+    });
+    const initialize = fake.initializeResult;
+    if (!initialize) throw new Error("FakeClient has no initialize result");
+    fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+    fake.on("evener/mutation/status", (params) => ({
+      receipts: params.clientMutationIds.map((id) => ({
+        ...mutationReceipt(id),
+        projectionState: hub.projection,
+      })),
+    }));
+    fake.on("turn/start", (params) => ({
+      turn: { id: "turn_1", status: "inProgress", itemsView: "full", items: [] },
+      receipt: { ...mutationReceipt(params.clientMutationId), projectionState: "pending" },
+    }));
+    const asks = () => fake.calls.filter((call) => call.method === "evener/mutation/status").length;
+    const reads = () => fake.calls.filter((call) => call.method === "thread/read").length;
+    const resync = async () => {
+      const before = reads();
+      fake.emitNotification({ method: "evener/thread/resync", params: { ref: "ref_a", threadId: "thr_ref_a" } });
+      await flushIndexedDBUntil(() => reads() > before);
+      await flushIndexedDBUntil(() => false);
+    };
+    const reconnect = async () => {
+      fake.emitStateChange("reconnecting");
+      fake.emitStateChange("ready");
+      await flushIndexedDBUntil(() => false);
+    };
+    const send = async () => {
+      await threadsStore.getState().send("ref_a", "hello");
+      await flushIndexedDBUntil(async () => (await storage.getOptimistic("m1")) !== undefined);
+      expect(await storage.getOptimistic("m1")).toBeDefined();
+    };
+    const settled = async () => (await storage.getOptimistic("m1")) === undefined;
+    return { storage, hub, asks, reconnect, resync, send, settled };
+  }
+
+  test.each([0, 40])("is settled by the next read when the conversation opened with %s rows", async (rows) => {
+    const { hub, resync, send, settled } = await openConversation();
+    hub.rows = rows;
+    await threadsStore.getState().ensureThread("ref_a");
+    await send();
+
+    hub.rows = 40;
+    await resync();
+    expect(await settled()).toBe(true);
+  });
+
+  test("is settled by the read of a conversation that only the background holds", async () => {
+    const { storage, hub, reconnect, settled } = await openConversation();
+    await reconnect();
+    await storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", clientMutationId: "m1", input: [{ type: "text", text: "hello" }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "hello" }] },
+    });
+    await storage.markAttempted("m1");
+    await storage.settleApplied("m1", { retainDisplayCopy: true });
+    expect(await settled()).toBe(false);
+
+    hub.rows = 40;
+    const background = acquireBackgroundThread("ref_a");
+    await background.ready;
+    await flushIndexedDBUntil(settled);
+    expect(await settled()).toBe(true);
+    await background.release();
+  });
+
+  test("is asked about once while its outcome stays open, and not while the read lists it", async () => {
+    const { hub, asks, resync, send, settled } = await openConversation();
+    hub.rows = 40;
+    hub.projection = "pending";
+    await threadsStore.getState().ensureThread("ref_a");
+    await send();
+    hub.pending = true;
+    await resync();
+    expect(asks()).toBe(0);
+
+    hub.pending = false;
+    await resync();
+    expect(asks()).toBe(1);
+    await resync();
+    await resync();
+    expect(asks()).toBe(1);
+    expect(await settled()).toBe(false);
+  });
+});
+
+// A queue row that left the queue is drawn until its message is on screen. The
+// newest page of a long turn does not reach back to the message, so the row
+// ends by a read that lists the entry nowhere among the waiting input.
+describe("a carried queue row behind a page of tool rows", () => {
+  type Overrides = NonNullable<Parameters<typeof readResponse>[1]>;
+  const queued = { revision: 1, depth: 1, ids: ["q1"], clientMutationIds: ["m9"], texts: ["queued elsewhere"] };
+
+  function page(rows: number, evener: Partial<Overrides["evener"]> = {}, overrides: Overrides = {}) {
+    const items = Array.from({ length: rows }, (_, index) => ({
+      id: `tool_${index}`,
+      type: "commandExecution" as const,
+      turnId: "turn_1",
+      position: { entry: index + 1, item: 0 },
+      version: 1,
+      command: "true",
+      status: "completed" as const,
+    }));
+    return readResponse("ref_a", {
+      ...overrides,
+      turns: rows === 0 ? [] : [{ id: "turn_1", status: "completed", itemsView: "full", items }],
+      evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: true, ...evener },
+    });
+  }
+
+  async function carryRow() {
+    const fake = connectMutationClient();
+    const hub = { answer: (): ThreadReadResponse | Promise<ThreadReadResponse> => page(0, { queue: queued }) };
+    fake.on("thread/read", () => hub.answer());
+    await threadsStore.getState().ensureThread("ref_a");
+    const dropFromQueue = () =>
+      fake.emitNotification({
+        method: "thread/queueChanged",
+        params: { threadId: "thr_ref_a", ref: "ref_a", queue: { revision: 2, depth: 0, ids: [] } },
+      });
+    const carried = () => consumedQueueEntriesFor("ref_a").map((row) => row.entryId);
+    const refresh = async () => {
+      await threadsStore.getState().refreshThread("ref_a");
+      await flushUntil(() => false);
+    };
+    return { hub, dropFromQueue, carried, refresh };
+  }
+
+  test("ends with an authoritative read that lists its entry nowhere", async () => {
+    const { hub, dropFromQueue, carried, refresh } = await carryRow();
+    hub.answer = () => page(0);
+    dropFromQueue();
+    await refresh();
+    // An empty page proves nothing.
+    expect(carried()).toEqual(["q1"]);
+
+    const rows = renderHook(() => usePendingMessages("ref_a"));
+    await flushPendingTurnsProjectionForTests();
+    expect(rows.result.current).toHaveLength(1);
+    hub.answer = () => page(40);
+    await act(refresh);
+    expect(carried()).toEqual([]);
+    expect(rows.result.current).toEqual([]);
+  });
+
+  test("ends with a read of only the changed rows", async () => {
+    const { hub, dropFromQueue, carried, refresh } = await carryRow();
+    hub.answer = () => page(40, { queue: queued });
+    await refresh();
+    hub.answer = () => ({ ...page(0), deltaOnly: true, changes: {} });
+    dropFromQueue();
+    await refresh();
+    expect(carried()).toEqual([]);
+  });
+
+  test.each<[string, () => ThreadReadResponse]>([
+    ["still queues it", () => page(40, { queue: { ...queued, revision: 3 } })],
+    [
+      "lists the input that took it",
+      () =>
+        page(40, {
+          pendingMutations: [
+            {
+              clientMutationId: "drain",
+              method: "turn/drainQueuedAsSteer",
+              executionState: "accepted",
+              projectionState: "pending",
+              queueEntryIds: ["q1"],
+            },
+          ],
+        }),
+    ],
+    ["has no authority over the input", () => page(40, { mutationStateAuthoritative: false })],
+    ["needs a resume", () => page(40, { resumeRequired: true })],
+    ["needs a restart", () => page(40, {}, { status: { type: "restartRequired" } })],
+    ["is not loaded", () => page(40, {}, { status: { type: "notLoaded" } })],
+  ])("stays while the read %s", async (_, answer) => {
+    const { hub, dropFromQueue, carried, refresh } = await carryRow();
+    hub.answer = answer;
+    dropFromQueue();
+    await refresh();
+    expect(carried()).toEqual(["q1"]);
+  });
+
+  // A conversation that only the background holds finishes the read in flight
+  // before it reads again, so the older answer is published after the frame.
+  test("stays through a read that was asked for before the entry left the queue", async () => {
+    const fake = connectMutationClient();
+    let answer = (): ThreadReadResponse | Promise<ThreadReadResponse> => page(0, { queue: queued });
+    fake.on("thread/read", () => answer());
+    const reads = () => fake.calls.filter((call) => call.method === "thread/read").length;
+    const background = acquireBackgroundThread("ref_a");
+    await background.ready;
+    const early = deferred<ThreadReadResponse>();
+    const late = deferred<ThreadReadResponse>();
+    answer = () => early.promise;
+    const before = reads();
+    fake.emitNotification({ method: "evener/thread/resync", params: { ref: "ref_a", threadId: "thr_ref_a" } });
+    await flushUntil(() => reads() > before);
+    answer = () => late.promise;
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: { threadId: "thr_ref_a", ref: "ref_a", queue: { revision: 2, depth: 0, ids: [] } },
+    });
+    early.resolve(page(40));
+    await flushUntil(() => reads() > before + 1);
+    expect(reads()).toBe(before + 2);
+    expect(consumedQueueEntriesFor("ref_a").map((row) => row.entryId)).toEqual(["q1"]);
+
+    late.resolve(page(40));
+    await flushUntil(() => consumedQueueEntriesFor("ref_a").length === 0);
+    expect(consumedQueueEntriesFor("ref_a")).toEqual([]);
+    await background.release();
   });
 });

@@ -88,6 +88,9 @@ type builder struct {
 	// entryIdentity reports that the entry being applied is new-format, so
 	// the records it opens carry itemIdentity.
 	entryIdentity bool
+	// entryAnnounces reports that the entry being applied is not one of
+	// results, so the call items it opens are calls it announces.
+	entryAnnounces bool
 	// replayOrdinals is set only while a crash replay extends turns whose
 	// summaries the interrupted extension already advanced: each committed
 	// turn's item count as the replay has advanced it; see itemBase.
@@ -169,6 +172,11 @@ type builder struct {
 	// regCommAuthorship mirrors registryCommArgs for the announcing entry's
 	// authorship, which a deferred result projects into its visible item.
 	regCommAuthorship map[string]*schema.TranscriptAuthorship
+	// legacyCalls is every call of a legacy entry no result has answered yet,
+	// in the order they were announced. Unlike calls it outlives its group: a
+	// result can be recorded behind a marker that closed it, or after the
+	// session moved on.
+	legacyCalls []legacyCall
 	// entryAwaitingText carries the awaiting assistant entry's echo text for
 	// the one entry being projected: a COMMUNICATE entry that echoesAwaiting
 	// already decided is not a repeat seeds "" so the projection, which reads
@@ -180,6 +188,14 @@ type builder struct {
 	itemBuf   [itemRecordSize]byte
 	turnBuf   [turnRecordSize]byte
 	updateBuf [updateRecordSize]byte
+}
+
+// legacyCall is a legacy entry's call without a result.
+type legacyCall struct {
+	ID   string `json:"id"`
+	Slot uint64 `json:"slot"` // the call's item
+	// Ended reports that an entry that ends the wait for results followed it.
+	Ended bool `json:"ended,omitempty"`
 }
 
 func newBuilder(x *Index) builder {
@@ -203,6 +219,7 @@ func (b *builder) apply(ordinal uint64, offset int64, length uint32, entry *sche
 		return nil
 	}
 	b.entryIdentity = entry.Format == schema.TurnFormatIdentity
+	b.entryAnnounces = entry.Kind != schema.TurnTool && entry.Kind != schema.TurnToolResults
 	before := b.failures.Count()
 	b.entryInexact = b.failures.ObserveEntry(*entry)
 	b.entryFailures = uint32(b.failures.Count() - before)
@@ -248,6 +265,11 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 	version := ordinal + 1
 	turnID, newTurn := b.grouper.Place(entry, entryIndex)
 	if newTurn {
+		if apptranscript.EndsWaitForResults(entry) {
+			if err := b.endWait(contributor{Offset: offset, Ordinal: ordinal, Length: length}); err != nil {
+				return err
+			}
+		}
 		slot, err := b.openTurn(turnID, turnKindLegacy, ordinal, offset)
 		if err != nil {
 			return err
@@ -284,10 +306,15 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 					return err
 				}
 			}
-			if slot, ok := b.calls[item.CallID]; ok {
+			slot, known := b.calls[item.CallID]
+			if !known && !b.entryAnnounces {
+				slot, known = b.unansweredLegacyCall(item.CallID)
+			}
+			if known {
 				if err := b.addContributor(slot, c, version, item, true); err != nil {
 					return err
 				}
+				b.noteLegacyCall(item.CallID, slot)
 				continue
 			}
 		}
@@ -310,11 +337,51 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 		}
 		if merges {
 			b.calls[item.CallID] = slot
+			b.noteLegacyCall(item.CallID, slot)
 		}
 	}
 	b.entryItemCount = b.entryItemIndex
 	b.recordCommState(entry, turnID, seed, base, items)
 	return b.stampTurn(b.turnSlot, entry, ordinal, offset, length)
+}
+
+// unansweredLegacyCall returns the item slot of the latest legacy call of id
+// that no result has answered, whichever group announced it.
+func (b *builder) unansweredLegacyCall(id string) (uint64, bool) {
+	for _, call := range slices.Backward(b.legacyCalls) {
+		if call.ID == id {
+			return call.Slot, true
+		}
+	}
+	return 0, false
+}
+
+// noteLegacyCall records what the legacy entry being applied did to the call at
+// slot: results answer it, an announcement leaves it without one.
+func (b *builder) noteLegacyCall(id string, slot uint64) {
+	b.legacyCalls = slices.DeleteFunc(b.legacyCalls, func(call legacyCall) bool { return call.Slot == slot })
+	if b.entryAnnounces {
+		b.legacyCalls = append(b.legacyCalls, legacyCall{ID: id, Slot: slot})
+	}
+}
+
+// endWait settles the calls that still wait for a result when c, the first
+// entry of a turn that ends the wait, is about to open it. A legacy entry names
+// no turn whose end would interrupt its calls, so this entry is a contributor
+// of each: the session has moved on without them (window.go).
+func (b *builder) endWait(c contributor) error {
+	if err := b.settleUnpaired(c); err != nil {
+		return err
+	}
+	for i := range b.legacyCalls {
+		if call := &b.legacyCalls[i]; !call.Ended {
+			if err := b.addContributor(call.Slot, c, c.Ordinal+1, appwire.ThreadItem{}, false); err != nil {
+				return err
+			}
+			call.Ended = true
+		}
+	}
+	return nil
 }
 
 // registryNames copies seed into the builder's scratch Names map, the copy
@@ -480,6 +547,67 @@ func deferredCommCall(entry *schema.Turn, part llm.ContentPart) bool {
 		(entry.Format != schema.TurnFormatIdentity || entry.Authorship != nil)
 }
 
+// settleUnpaired records the messages of the communicate calls still waiting
+// for a result as items: c, the first entry of a turn that ends the wait, is
+// about to open it. Each takes the place, turn and key pendingFlush showed it
+// under, so it stays where readers saw it once the history goes on. The turn's
+// version stays, since it names the turn's own latest entry. A transcript with
+// no item yet has no turn to hold them, and they go on waiting.
+func (b *builder) settleUnpaired(c contributor) error {
+	if len(b.commCalls) == 0 || b.x.items.n == 0 {
+		return nil
+	}
+	if !b.lastAssistantKnown {
+		return errRebuild
+	}
+	messages, err := b.x.pendingFlush(newReader(b.x))
+	if err != nil {
+		return err
+	}
+	buf, err := b.x.items.read(b.x.items.n-1, 1)
+	if err != nil {
+		return err
+	}
+	last := decodeItem(buf)
+	for i, message := range messages {
+		record := itemRecord{
+			Entry: message.Position.Entry, Part: message.Position.Item, Turn: last.Turn, Version: c.Ordinal + 1,
+			Opener: c, ItemIndex: last.ItemIndex + 1 + uint32(i), Flags: itemUnpaired,
+		}
+		if record.Call, err = b.x.strings.putString(message.Item.CallID); err != nil {
+			return err
+		}
+		if record.Context, err = b.communicateContext(message.Item.CallID); err != nil {
+			return err
+		}
+		if apptranscript.OutlineStorageNeeded(message.Item) {
+			if err := b.storeOutline(message.Item, &record); err != nil {
+				return err
+			}
+		}
+		if _, err := b.x.items.append(encodeItemInto(b.itemBuf[:], record)); err != nil {
+			return err
+		}
+	}
+	clear(b.commCalls)
+	if len(messages) == 0 {
+		return nil
+	}
+	summary, err := b.load(uint64(last.Turn))
+	if err != nil {
+		return err
+	}
+	if err := b.logUpdate(updatedTurn, uint64(last.Turn), c.Offset); err != nil {
+		return err
+	}
+	summary.ItemCount = last.ItemIndex + 1 + uint32(len(messages))
+	if err := b.x.turns.write(uint64(last.Turn), encodeTurnInto(b.turnBuf[:], summary)); err != nil {
+		return err
+	}
+	b.summary = summary
+	return nil
+}
+
 // agentMessageText answers an entry's trailing agent-message text from its
 // projected items: the projected messages rather than the raw entry, because
 // legacy text parts and identity text runs segment differently, and empty
@@ -505,7 +633,8 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 	}
 	// A legacy continuation after a new-format entry opens its own group.
 	b.grouper = apptranscript.TurnGrouper{}
-	slot, err := b.place(ordinal, offset, entry)
+	c := contributor{Offset: offset, Ordinal: ordinal, Length: length}
+	slot, err := b.place(c, entry)
 	if err != nil {
 		return err
 	}
@@ -520,7 +649,6 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 		}
 	}
 	turnID := entry.TurnID
-	c := contributor{Offset: offset, Ordinal: ordinal, Length: length}
 	switch entry.Kind {
 	case schema.TurnTool, schema.TurnToolResults:
 		if err := b.completeCommunications(slot, entry, c); err != nil {
@@ -566,7 +694,9 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 			}
 		}
 		delete(b.open, turnID)
-		if err := b.interruptAwaitedCalls(summary, c); err != nil {
+	}
+	if entry.Kind == schema.TurnCompletion || entry.Kind == schema.TurnReopen {
+		if err := b.interruptAwaitedCalls(slot, summary, c); err != nil {
 			return err
 		}
 	}
@@ -578,7 +708,7 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 
 // place returns the summary slot of the new-format turn the entry joins,
 // appending a summary for a turn's first entry.
-func (b *builder) place(ordinal uint64, offset int64, entry *schema.Turn) (uint64, error) {
+func (b *builder) place(c contributor, entry *schema.Turn) (uint64, error) {
 	id := entry.TurnID
 	if slot, ok := b.open[id]; ok {
 		return slot, nil
@@ -596,8 +726,13 @@ func (b *builder) place(ordinal uint64, offset int64, entry *schema.Turn) (uint6
 			return slot, nil
 		}
 	}
+	if apptranscript.EndsWaitForResults(entry) {
+		if err := b.endWait(c); err != nil {
+			return 0, err
+		}
+	}
 	kind := turnKindOf(entry.TurnKind)
-	slot, err := b.openTurn(id, kind, ordinal, offset)
+	slot, err := b.openTurn(id, kind, c.Ordinal, c.Offset)
 	if err != nil {
 		return 0, err
 	}
@@ -728,42 +863,43 @@ func (b *builder) applyResults(slot uint64, summary turnRecord, entry *schema.Tu
 	})
 }
 
-// interruptAwaitedCalls makes an execution's completion a contributor of
-// every call of its awaiting ASSISTANT entry that no TOOL_RESULTS completed:
-// the call's item projects as interrupted (window.go), at the completion's
-// version. That completion is the interrupted one resume records for an
-// execution a crash left open, so a reload, a restart and a daemonless read
-// all show the call interrupted rather than running forever.
-func (b *builder) interruptAwaitedCalls(summary turnRecord, completion contributor) error {
+// interruptAwaitedCalls makes the end of an execution's run a contributor of
+// every call of the turn at slot that no TOOL_RESULTS completed, whichever of
+// its ASSISTANT entries announced it: the call's item projects as interrupted
+// (window.go), at the ending entry's version. A completion ends a run; resume
+// records an interrupted one for an execution a crash left open. A reopen ends
+// the run it follows, whose own completion a crash may have cut off. So a
+// reload, a restart and a daemonless read all show the call interrupted rather
+// than running forever.
+func (b *builder) interruptAwaitedCalls(slot uint64, summary turnRecord, end contributor) error {
 	if summary.Kind != turnKindExecution || summary.AwaitingLength == 0 {
 		return nil
 	}
-	awaiting, err := b.awaitingEntry(summary)
-	if err != nil {
-		return err
+	const batch = 128
+	var awaited []uint64
+	// Items are in entry order, so the turn's own end where its first entry's
+	// do.
+	for stop, before := b.x.items.n, false; stop > 0 && !before; {
+		start := stop - min(stop, batch)
+		buf, err := b.x.items.read(start, int(stop-start))
+		if err != nil {
+			return err
+		}
+		for position := stop; position > start; position-- {
+			record := decodeItem(buf[(position-1-start)*itemRecordSize:])
+			if before = record.Entry <= summary.FirstOrdinal; before {
+				break
+			}
+			// A replay finds the calls this same entry ended already.
+			answered := record.Completer.Length > 0 && record.Completer.Ordinal != end.Ordinal
+			if uint64(record.Turn) == slot && record.Flags&itemCall != 0 && !answered {
+				awaited = append(awaited, position-1)
+			}
+		}
+		stop = start
 	}
-	seen := map[string]bool{}
-	for part, content := range awaiting.Message.Content {
-		if content.Kind != llm.ContentToolCall || content.ToolCall == nil || seen[content.ToolCall.ID] {
-			continue
-		}
-		seen[content.ToolCall.ID] = true
-		// A communicate call projects no item.
-		slot, found, err := b.x.findItem(appwire.ThreadItemPosition{Entry: summary.AwaitingOrdinal + 1, Item: uint32(part)})
-		if err != nil {
-			return err
-		}
-		if !found {
-			continue
-		}
-		buf, err := b.x.items.read(slot, 1)
-		if err != nil {
-			return err
-		}
-		if record := decodeItem(buf); record.Completer.Length > 0 && record.Completer.Ordinal != completion.Ordinal {
-			continue
-		}
-		if err := b.addContributor(slot, completion, completion.Ordinal+1, appwire.ThreadItem{}, false); err != nil {
+	for _, item := range slices.Backward(awaited) {
+		if err := b.addContributor(item, end, end.Ordinal+1, appwire.ThreadItem{}, false); err != nil {
 			return err
 		}
 	}
@@ -829,6 +965,9 @@ func (b *builder) appendItemWithContext(item, outlineItem appwire.ThreadItem, pa
 	var flags uint32
 	if b.entryIdentity {
 		flags = itemIdentity
+		if b.entryAnnounces && apptranscript.MergesByCallID(item) {
+			flags |= itemCall
+		}
 	}
 	record := itemRecord{Entry: version, Part: uint32(part), Turn: uint32(turnSlot), Version: version, Opener: c, ItemIndex: b.entryItemIndex, Context: context, Flags: flags}
 	b.entryItemIndex++

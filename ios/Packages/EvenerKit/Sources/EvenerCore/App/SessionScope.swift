@@ -19,10 +19,10 @@ extension ThreadStore: MutationThreadSource {
     }
 
     public var provisionalTarget: MutationTarget? {
-        // No read has landed for a history the hub is failing, and none will
-        // for one it never serves, so nothing could settle a message.
+        // No read settles a message while the hub fails the history, or ever
+        // for one it never serves.
         guard readFailure?.permanent != true, model?.history?.failed == nil,
-              readFailure?.errorInfo != ErrorInfo.transcriptHistoryFailed.rawValue else { return nil }
+              !historyUnreadable else { return nil }
         return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
     }
 
@@ -32,6 +32,10 @@ extension ThreadStore: MutationThreadSource {
 
     public func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {
         readFailureObserver = observer
+    }
+
+    public func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {
+        readObserver = observer
     }
 }
 
@@ -243,7 +247,8 @@ public final class SessionScope {
     public var title: String {
         let name = thread.model?.name
         if let name, !name.isEmpty, !SessionTitle.isStandIn(name) { return name }
-        return SessionTitle.best(name, boardRow?.title, transcript.savedCheckpoint?.title)
+        guard let saved = transcript.savedCheckpoint else { return SessionTitle.best(name, boardRow?.title) }
+        return SessionTitle.best(boardRow?.title(of: saved.sessionID), saved.title)
     }
 
     /// A fork can also have a parent ref. It does not belong to the
@@ -468,7 +473,7 @@ public final class SessionScope {
             return
         }
         guard var record = thread.conversationCheckpoint else { return }
-        record.title = SessionTitle.best(record.title, boardRow?.title)
+        record.takeTitle(from: boardRow)
         guard record != lastCheckpoint else { return }
         lastCheckpoint = record
         checkpointWrite?.cancel()

@@ -839,6 +839,23 @@ struct ThreadStoreTests {
         handle.release()
     }
 
+    @Test func aHistoryStaysUnreadableThroughAnotherFailureUntilAReadLands() async throws {
+        let handle = try await openedThenHistoryFailed()
+        #expect(handle.store.historyUnreadable)
+        wire.fail(historyRead, with: HubConnectionError.connectionLost)
+        clock.advance(by: .seconds(1))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.readFailure == ThreadReadFailure(errorInfo: nil, permanent: false))
+        #expect(handle.store.historyUnreadable)
+
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(2))
+        await settled(handle.store, reads: 4)
+        #expect(!handle.store.historyUnreadable)
+        handle.release()
+    }
+
     @Test func anEventThatReadsAFailedHistoryEndsItsRetry() async throws {
         let handle = try await openedThenHistoryFailed()
         serve([K.turn("t1", 1, [K.item("t1", 0)])])
@@ -990,6 +1007,124 @@ struct ThreadStoreTests {
         #expect(transcript.pending.shown.isEmpty)
     }
 
+    /// The frames of a steer that takes the queue, in the order they arrive
+    /// while history is behind: a waiting message is on screen after each one,
+    /// as its own row, in the steer's, or as what the conversation records.
+    @Test func messagesSteeredTogetherAreOnScreenAfterEveryFrame() async throws {
+        func queued(_ id: String, _ entry: String) -> PendingMutation {
+            PendingMutation(
+                clientMutationId: id, method: "turn/queue", input: [InputItem(type: "text", text: id)],
+                executionState: "accepted", queueEntryIds: [entry])
+        }
+        let waiting = [queued("first", "queue_1"), queued("second", "queue_2")]
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1, status: "inProgress")], requestGeneration: request?.requestGeneration ?? 0, activeTurnId: "t1")
+            answer.thread.evener.pendingMutations = waiting
+            answer.thread.evener.queue = QueueState(
+                depth: 2, ids: ["queue_1", "queue_2"], clientMutationIds: ["first", "second"], texts: ["first", "second"])
+            return answer
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let steer = PendingInput(id: "third", text: "third", attachmentCount: 0, delivery: .accepted, kind: .drain)
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { [steer] }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "steered-place")
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.text) == ["first", "second", "third"])
+
+        stores.receive(.notification(.queueChanged(ThreadQueueChangedParams(threadId: K.threadId, ref: K.ref, queue: QueueState(depth: 0)))))
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.text) == ["first", "second", "third"])
+
+        let whole = PendingMutation(
+            clientMutationId: "third", method: "turn/drainAsSteer", input: [InputItem(type: "text", text: "first\n\nsecond\n\nthird")],
+            executionState: "accepted", queueEntryIds: ["queue_1", "queue_2"])
+        stores.receive(
+            .notification(.pendingMutationsChanged(PendingMutationsChangedParams(threadId: K.threadId, ref: K.ref, pendingMutations: [whole]))))
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.text) == ["first\n\nsecond\n\nthird"])
+    }
+
+    /// A recorded message speaks for every input it brought, and an input the
+    /// session retired reaches no turn: neither waits any more, even while
+    /// the set of waiting inputs is still the one from before.
+    @Test func aRecordedOrRetiredMessageThatLeftTheQueueIsNotShownAsWaiting() async throws {
+        let waiting = ["steered", "removed", "taken"].enumerated().map { index, id in
+            PendingMutation(
+                clientMutationId: id, method: "turn/queue", input: [InputItem(type: "text", text: id)],
+                executionState: "accepted", queueEntryIds: ["queue_\(index)"])
+        }
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1, status: "inProgress")], requestGeneration: request?.requestGeneration ?? 0, activeTurnId: "t1")
+            answer.thread.evener.pendingMutations = waiting
+            return answer
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { [] }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "retired-place")
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.text) == ["steered", "removed", "taken"])
+
+        stores.receive(
+            .notification(
+                .provenanceChanged(
+                    ConversationProvenanceChangedParams(
+                        threadId: K.threadId, ref: K.ref, provenance: ConversationProvenanceState(retiredInputs: ["client:removed"])))))
+        stores.receive(
+            .notification(
+                K.updated([
+                    K.item("t1", 1) {
+                        $0.type = "steering"
+                        $0.source = "user"
+                        $0.clientMutationId = "steer"
+                        $0.conversationInputIds = ["client:steered", "client:steer"]
+                    }
+                ])))
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.text) == ["taken"])
+    }
+
+    /// While no daemon runs the session the hub may be unable to tell what
+    /// waits. That answer empties nothing; the next one that can tell decides.
+    @Test(arguments: [true, false])
+    func aReadThatCannotTellWhatWaitsLeavesTheWaitingMessageOnScreen(versioned: Bool) async throws {
+        var answers: [(inout EvenerThread) -> Void] = [
+            {
+                $0.queue = QueueState(depth: 1, revision: 4, ids: ["queue_1"], clientMutationIds: ["later"], texts: ["later"])
+                $0.pendingMutations = [
+                    PendingMutation(
+                        clientMutationId: "later", method: "turn/queue", input: [InputItem(type: "text", text: "later")],
+                        executionState: "accepted", queueEntryIds: ["queue_1"])
+                ]
+            },
+            { $0.waitingInputUnknown = true },
+            { $0.queue = QueueState(revision: 5) },
+        ]
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1)], requestGeneration: request?.requestGeneration ?? 0)
+            if !versioned { answer.snapshot = nil }
+            answers.removeFirst()(&answer.thread.evener)
+            return answer
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { [] }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "unknown-place")
+        for (read, shown) in [["later"], ["later"], []].enumerated() {
+            if read > 0 { stores.receive(.notification(K.resync())) }
+            await settled(handle.store, reads: read + 1)
+            transcript.project()
+            #expect(transcript.pending.shown.map(\.text) == shown)
+        }
+    }
+
     // MARK: Older pages
 
     @Test func aNoticePassageRestoresToTheSameSourceAfterPrependingOlderNotices() async throws {
@@ -1118,6 +1253,37 @@ struct ThreadStoreTests {
         #expect(isOpen() == true)
         presentation.endFind()
         #expect(isOpen() == false)
+    }
+
+    /// Search opens an older passage from a read of its own, which holds the
+    /// calls as they were recorded.
+    @Test func aPassageOfAShutDownSessionShowsItsCutOffCallAsInterrupted() async throws {
+        let call = K.item("t", 5) {
+            $0.type = ThreadWireValues.ItemType.commandExecution
+            $0.toolName = "shell"
+            $0.text = ""
+            $0.status = ThreadWireValues.Status.inProgress
+        }
+        wire.respond(to: historyRead) { request in
+            let params = try? request.decoded(ThreadReadParams.self)
+            var read = K.read([K.turn("t", 9, [call], status: "inProgress")], requestGeneration: params?.requestGeneration ?? 0)
+            read.thread.status = ThreadStatus(type: ThreadStatusValue.notLoaded)
+            read.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+            return read
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
+        let passage = try #require(handle.store.model?.history?.turns)
+        #expect(passage.flatMap(\.items).map(\.status) == ["inProgress"])
+        let steps = reader.rows(inLocatedHistory: passage, hasEarlier: false).flatMap { row in
+            if case .run(let run) = row.content { run.steps } else { [row] }
+        }
+        let shown = steps.compactMap { step -> Activity? in
+            if case .activity(let activity) = step.content { activity } else { nil }
+        }
+        #expect(shown.map(\.item.status) == ["interrupted"])
+        #expect(shown.map(\.state) != [.running])
     }
 
     @Test(arguments: [nil as String?, "So the budget goes in the dispatcher."])

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -388,6 +390,160 @@ func TestCallWithoutResultsIsInterruptedAtCompletion(t *testing.T) {
 	}
 }
 
+// A reopened turn runs on from a process that died or a run that failed, so
+// nothing will answer the calls it was awaiting. They read as interrupted in
+// both reads, however many rounds follow and whatever a restore records about
+// them, and the reopen raises the call's version so a client holding it as
+// running takes the change.
+func TestCallsAReopenedTurnWasAwaitingAreInterrupted(t *testing.T) {
+	want := map[string]string{
+		"rc1": appwire.TurnStatusInterrupted,
+		"rc2": appwire.TurnStatusCompleted,
+		"rc3": appwire.TurnStatusCompleted,
+		"rc4": appwire.TurnStatusInterrupted,
+		"rc5": appwire.TurnStatusCompleted,
+		"rc6": appwire.TurnStatusInterrupted,
+		"rc7": appwire.TurnStatusCompleted,
+	}
+	statuses := func(items []appwire.ThreadItem) map[string]string {
+		got := map[string]string{}
+		for _, item := range items {
+			if item.CallID != "" {
+				got[item.CallID] = item.Status
+			}
+		}
+		return got
+	}
+	fx := newFormatFixture(t, "calls cut off before a reopen")
+	var full []appwire.ThreadItem
+	for _, turn := range fullReadTurns(t, fx) {
+		full = append(full, turn.Items...)
+	}
+	if got := statuses(full); !reflect.DeepEqual(got, want) {
+		t.Errorf("full read call statuses = %v, want %v", got, want)
+	}
+	var indexed []appwire.ThreadItem
+	for _, candidate := range indexedCandidates(t, fx, -1) {
+		indexed = append(indexed, candidate.Item)
+	}
+	if got := statuses(indexed); !reflect.DeepEqual(got, want) {
+		t.Errorf("indexed call statuses = %v, want %v", got, want)
+	}
+
+	// The result recorded for a cut-off call is there to read in its row.
+	for name, items := range map[string][]appwire.ThreadItem{"full": full, "indexed": indexed} {
+		explained := slices.ContainsFunc(items, func(item appwire.ThreadItem) bool {
+			return item.CallID == "rc6" && strings.Contains(item.Output+item.Error, "no output was recorded")
+		})
+		if !explained {
+			t.Errorf("%s read does not carry the result recorded for the cut-off call", name)
+		}
+	}
+
+	const reopened = 4 // lines up to and including turn_m24's reopen
+	running := itemsOf(indexedCandidates(t, fx, reopened-1), "turn_m24")
+	if got := statuses(running)["rc1"]; got == appwire.TurnStatusInterrupted {
+		t.Fatalf("rc1 before the reopen = %s, want it still running", got)
+	}
+	for _, item := range itemsOf(indexedCandidates(t, fx, reopened), "turn_m24") {
+		if item.CallID == "rc1" && (item.Status != appwire.TurnStatusInterrupted || item.Version != reopened) {
+			t.Fatalf("rc1 at the reopen = %s, want interrupted at version %d", dump(item), reopened)
+		}
+	}
+}
+
+// A turn that ended, or that runs again, has nothing left to answer a call of
+// an earlier round either: both reads show every call it left unanswered as
+// interrupted, whatever rounds follow. A call announced after the reopen still
+// runs.
+func TestEveryCallARunLeftUnansweredIsInterruptedAtItsEnd(t *testing.T) {
+	fx := newFormatFixture(t, "results lost before later rounds")
+	want := map[string]string{
+		"lc1": appwire.TurnStatusInterrupted,
+		"lc2": appwire.TurnStatusCompleted,
+		"lc3": appwire.TurnStatusCompleted,
+		"lc4": appwire.TurnStatusInterrupted,
+		"lc5": appwire.TurnStatusCompleted,
+		"lc6": appwire.TurnStatusInProgress,
+	}
+	reads := map[string][]appwire.ThreadItem{}
+	for _, turn := range fullReadTurns(t, fx) {
+		reads["full"] = append(reads["full"], turn.Items...)
+	}
+	for _, candidate := range indexedCandidates(t, fx, -1) {
+		reads["indexed"] = append(reads["indexed"], candidate.Item)
+	}
+	for name, items := range reads {
+		got := map[string]string{}
+		for _, item := range items {
+			if item.CallID != "" {
+				got[item.CallID] = item.Status
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s read call statuses = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A legacy call names no turn whose end would settle it. It runs until an entry
+// after it shows that the session moved on, and a result recorded even later
+// still completes it, in its own place and never as a row of its own.
+func TestALegacyCallRunsUntilTheSessionMovesOn(t *testing.T) {
+	const (
+		running     = appwire.TurnStatusInProgress
+		interrupted = appwire.TurnStatusInterrupted
+		completed   = appwire.TurnStatusCompleted
+	)
+	for _, tc := range []struct {
+		name    string
+		fixture string
+		entries int // of the fixture; negative for all
+		want    map[string]string
+	}{
+		{"the last call", "legacy calls left unanswered", 2, map[string]string{"ll1": running}},
+		{"a marker after it", "legacy calls left unanswered", 3, map[string]string{"ll1": running}},
+		{"an input after it", "legacy calls left unanswered", 4, map[string]string{"ll1": interrupted}},
+		{"a sibling with a result", "legacy calls left unanswered", 7, map[string]string{"ll1": interrupted, "ll2": interrupted, "ll3": completed}},
+		{"a result after the next input", "legacy calls left unanswered", 8, map[string]string{"ll1": interrupted, "ll2": completed, "ll3": completed}},
+		{"a result behind a marker", "legacy calls left unanswered", -1, map[string]string{"ll1": interrupted, "ll2": completed, "ll3": completed, "ll4": completed, "ll5": running}},
+		{"a delivery after it", "legacy call cut off by a new format turn", 3, map[string]string{"lg2": running}},
+		{"a turn of the new format after it", "legacy call cut off by a new format turn", -1, map[string]string{"lg2": interrupted}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFormatFixture(t, tc.fixture)
+			if tc.entries >= 0 {
+				fx.lines = fx.lines[:tc.entries]
+			}
+			reads := map[string][]appwire.ThreadItem{}
+			for _, turn := range fullReadTurns(t, fx) {
+				reads["full"] = append(reads["full"], turn.Items...)
+			}
+			for _, candidate := range indexedCandidates(t, fx, -1) {
+				reads["indexed"] = append(reads["indexed"], candidate.Item)
+			}
+			for name, items := range reads {
+				got := map[string]string{}
+				for _, item := range items {
+					if item.CallID == "" {
+						continue
+					}
+					if _, twice := got[item.CallID]; twice {
+						t.Errorf("%s read shows call %s in two rows: %s", name, item.CallID, dump(items))
+					}
+					got[item.CallID] = item.Status
+					if item.Status == completed && (item.ArgumentsJSON == "" || item.Output == "") {
+						t.Errorf("%s read shows call %s without its arguments or its result: %s", name, item.CallID, dump(item))
+					}
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("%s read call statuses = %v, want %v", name, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // An interrupted completion is transcript-only, so it joins no group, but it
 // still belongs to its turn: the full read must fold it into the stamped
 // turn's status exactly as the index does, or a crashed execution renders
@@ -672,7 +828,7 @@ func TestFullReadKeepsAGapOpenedByANoticeCompleted(t *testing.T) {
 }
 
 // A completion ends the execution for its calls too: the index marks every
-// call of the awaiting assistant entry that no result answered as
+// call of the turn that no result answered as
 // interrupted, so the full read must not leave them running.
 func TestFullReadInterruptsUnansweredCallsAtCompletion(t *testing.T) {
 	fx := newFormatFixture(t, "interrupted call")
@@ -728,8 +884,8 @@ func TestFullReadKeepsAnInterruptedSteeringGapCompleted(t *testing.T) {
 }
 
 // The index addresses a call by its FIRST content part in the announcing
-// entry: a provider that emits one id twice gets its first row settled and
-// its second left alone, and the full read must pick the same rows.
+// entry: a provider that emits one id twice gets its first row settled by the
+// result, and the full read must pick the same rows.
 func TestFullReadSettlesADuplicatedCallIDLikeTheIndex(t *testing.T) {
 	announced := func() schema.Turn {
 		return inTurn("turn_dup1", inRound(assistant(text("calling"), call("dup1", "read_file", `{}`), call("dup1", "read_file", `{}`)), "r_dup"))

@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
@@ -85,7 +86,7 @@ func acpStartRefusalExitCode(code int) bool {
 }
 
 var (
-	spawnMkdirAll                   = os.MkdirAll
+	spawnMkdirAll                   = fsatomic.MkdirAll
 	spawnMkdirTemp                  = os.MkdirTemp
 	spawnWriteFile                  = os.WriteFile
 	spawnRemoveAll                  = os.RemoveAll

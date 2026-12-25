@@ -13,6 +13,10 @@ public struct TranscriptOpening: Hashable, Sendable {
     public var turnId: String?
 }
 
+/// What the daemon puts before a client mutation id to name it as an input of
+/// the conversation.
+private let clientInputPrefix = "client:"
+
 /// One session's transcript as a screen shows it: the projected rows, what
 /// the person sent that the thread has not recorded yet, and where they were
 /// reading.
@@ -76,8 +80,9 @@ public final class SessionTranscript {
     @ObservationIgnored private let timelineCache = TranscriptTimelineCache()
     @ObservationIgnored private var displayCache: TranscriptTimelineCache?
     @ObservationIgnored private var searchCache: TranscriptTimelineCache?
-    /// The client mutation ids of the items `rows` was projected from. A
-    /// pending input named here is already on screen as its recorded row.
+    /// The client mutation ids of the items `rows` was projected from, and of
+    /// the messages those items brought. A pending input named here is already
+    /// on screen as its recorded row.
     private var recorded: Set<String> = []
     private var reading: ReadingRecord
     @ObservationIgnored private var projectedTurns: [TurnModel]?
@@ -136,9 +141,13 @@ public final class SessionTranscript {
     public var pending: PendingRows {
         let model = thread.model
         let inputs = pendingInputs().filter { !recorded.contains($0.id) }
-        let projected = (model?.pendingMutations ?? []).filter { !recorded.contains($0.clientMutationId) }
+        // A retired input reaches no turn, so it waits for none.
+        let retired = model?.conversationProvenance?.retiredInputs ?? []
+        let projected = (model?.pendingMutations ?? []).filter {
+            !recorded.contains($0.clientMutationId) && !retired.contains(clientInputPrefix + $0.clientMutationId)
+        }
         return PendingRows(queue: model?.queue, statusType: model?.status.type ?? "", pending: inputs,
-                           projected: projected)
+                           projected: projected, startsBehindParked: model?.startsBehindParked ?? [])
     }
 
     /// Whether the dock under this transcript has its cards for waiting
@@ -282,6 +291,11 @@ public final class SessionTranscript {
         for turn in turns {
             for item in turn.items {
                 if let id = item.clientMutationId { recorded.insert(id) }
+                // A steer that took queued messages stands for each of them.
+                guard item.type == "userMessage" || (item.type == "steering" && item.source == "user") else { continue }
+                for input in item.conversationInputIds ?? [] where input.hasPrefix(clientInputPrefix) {
+                    recorded.insert(String(input.dropFirst(clientInputPrefix.count)))
+                }
             }
         }
         // One step, so no view ever sees a message both pending and recorded.
@@ -293,6 +307,7 @@ public final class SessionTranscript {
     }
 
     func rows(inLocatedHistory turns: [TurnModel], hasEarlier: Bool) -> [TranscriptRow] {
+        let turns = thread.model?.settlingCutOffCalls(turns) ?? turns
         let timeline = TranscriptTimelineCache().timeline(turns: turns, openAskCalls: [], cwd: thread.model?.cwd, verbosity: verbosity)
         return TranscriptRows.session(timeline, turns: turns, olderToLoad: hasEarlier, calendar: calendar, verbosity: verbosity)
     }

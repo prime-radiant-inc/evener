@@ -55,6 +55,19 @@ export interface SpawnRequest {
   clientMutationId?: string;
 }
 
+type SpawnComposition = Pick<
+  SpawnRequest,
+  "prompt" | "attachments" | "skillNames" | "commandNames" | "mentions" | "clientMutationId"
+>;
+
+/** What a start request carries beside the message itself. */
+export type SpawnLaunch = Omit<SpawnRequest, keyof SpawnComposition>;
+
+export function splitSpawnRequest(req: SpawnRequest): { composition: SpawnComposition; launch: SpawnLaunch } {
+  const { prompt, attachments, skillNames, commandNames, mentions, clientMutationId, ...launch } = req;
+  return { composition: { prompt, attachments, skillNames, commandNames, mentions, clientMutationId }, launch };
+}
+
 export interface SpawnResult {
   ref: string;
 }

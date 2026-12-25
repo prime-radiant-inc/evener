@@ -153,7 +153,7 @@ func resumeAfterConfirmedRetirement(ctx context.Context, cfg hubcore.WebConfig, 
 
 	target, aliases, err := resumeOwnership(cfg, sessionID, sessionID)
 	if err != nil {
-		return appwire.Unavailable(err.Error())
+		return wireRefusal(appwire.Unavailable, err)
 	}
 	// A successful retirement recovery is a completed resume, so record where
 	// the alias resolved exactly as resumeThread's defer does after

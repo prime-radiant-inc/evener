@@ -275,6 +275,9 @@ type Server struct {
 	// appDescendantHistorySource is the descendants' recorded-entry hook's
 	// lock-free view of the served root (see descendantHistorySource).
 	appDescendantHistorySource atomic.Pointer[descendantHistorySource]
+	// appUnwrittenRoot is the served root while its transcript does not exist,
+	// nil otherwise; ReplaceAppIdentity stores it.
+	appUnwrittenRoot atomic.Pointer[unwrittenRoot]
 	// appActiveTurnID is the running execution SetProcessingTurn published.
 	appActiveTurnID string
 	// appCompactingThreadID is the root whose session compacts at a client's

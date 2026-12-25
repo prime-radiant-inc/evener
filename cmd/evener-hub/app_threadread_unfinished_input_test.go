@@ -127,6 +127,9 @@ func TestColdReadReportsAcceptedInputUntilTheResumedSessionRecordsIt(t *testing.
 	if got, want := waiting.Evener.Queue.ClientMutationIDs, []string{unfinishedQueueID}; !slices.Equal(got, want) {
 		t.Errorf("cold read queue = %q, want %q", got, want)
 	}
+	if waiting.Evener.WaitingInputUnknown {
+		t.Error("cold read says its waiting input is unknown although it names it")
+	}
 	if got := recordedMutationIDs(waiting); len(got) != 0 {
 		t.Errorf("cold read records %q before anything ran", got)
 	}
@@ -177,20 +180,25 @@ func TestSavedReadLeavesARunningDaemonsInputToIt(t *testing.T) {
 	if got := pendingMutationIDs(thread); len(got) != 0 || thread.Evener.Queue.Depth != 0 {
 		t.Fatalf("saved read of a running session reports pending %q and queue depth %d, want neither", got, thread.Evener.Queue.Depth)
 	}
+	if !thread.Evener.WaitingInputUnknown {
+		t.Error("saved read of a running session passes for an answer about its waiting input")
+	}
 }
 
 // The journal is one part of a saved session. Damage to it costs the waiting
 // input and nothing else.
 func TestColdReadServesTheSessionWhenItsJournalCannotBeRead(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		damage func(path string) error
+		name    string
+		damage  func(path string) error
+		unknown bool
 	}{
-		{"missing", os.Remove},
-		{"torn", func(path string) error { return os.Truncate(path, 40) }},
+		// A session without a journal never accepted input, so it owes none.
+		{"missing", os.Remove, false},
+		{"torn", func(path string) error { return os.Truncate(path, 40) }, true},
 		{"another version", func(path string) error {
 			return os.WriteFile(path, []byte(`{"version":99,"session_id":"other","inputs":[]}`), 0o600)
-		}},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUnfinishedInputFixture(t)
@@ -203,6 +211,9 @@ func TestColdReadServesTheSessionWhenItsJournalCannotBeRead(t *testing.T) {
 			}
 			if got := pendingMutationIDs(thread); len(got) != 0 {
 				t.Errorf("cold read pending mutations = %q from an unreadable journal", got)
+			}
+			if got := thread.Evener.WaitingInputUnknown; got != tc.unknown {
+				t.Errorf("cold read says its waiting input is unknown = %v, want %v", got, tc.unknown)
 			}
 		})
 	}

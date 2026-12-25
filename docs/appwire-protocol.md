@@ -148,8 +148,10 @@ identical retry is safe. Let the connection drain and retry deliberately.
 A hub answers a mutation for a session on a host it has no channel to with
 `sessionUnavailable`, the request's `clientMutationId`,
 `mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. The request
-never left the hub, so an identical retry is safe. A mutation whose response
-was lost after the hub sent it is `mutationOutcomeUnknown` instead.
+never left the hub, so an identical retry is safe. It answers the same when the
+mutation's session is stopped and could not be started: no daemon took the
+request. A mutation whose response was lost after the hub sent it is
+`mutationOutcomeUnknown` instead.
 
 ## Explicit skill and command input
 
@@ -1422,6 +1424,7 @@ Underlying Go kind: `string` (no struct fields).
 | `contextWindowSource` | string | yes |  |
 | `queue` | [appwire.QueueState](#queuestate) |  |  |
 | `pendingMutations` | [][appwire.PendingMutation](#pendingmutation) | yes |  |
+| `waitingInputUnknown` | bool | yes |  |
 | `mutationStateAuthoritative` | bool | yes |  |
 | `tasks` | \*[appwire.TaskAggregate](#taskaggregate) | yes |  |
 | `goal` | \*[appwire.GoalState](#goalstate) | yes |  |

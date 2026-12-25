@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,6 +189,52 @@ func TestReclaimedTurn(t *testing.T) {
 	completed := findTurn(t, read, turnID)
 	if completed.Status != appwire.TurnStatusCompleted {
 		t.Fatalf("reclaimed turn status = %q after completion, want completed", completed.Status)
+	}
+}
+
+// A reopen settles the call its turn was awaiting when the process died. The
+// reopen is published to the client that already holds that call as running,
+// and no later round of the turn takes the settlement back.
+func TestReopenPublishesTheCallItsTurnWasAwaiting(t *testing.T) {
+	hx := newHistoryHarness(t)
+	const turnID = "turn_m1"
+	call := func(id string) schema.Turn {
+		turn := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+			Kind:     llm.ContentToolCall,
+			ToolCall: &llm.ToolCallData{ID: id, Name: "shell", Arguments: []byte(`{"command":"sleep"}`), Type: "function"},
+		}}})
+		turn.RoundID = "r_" + id
+		return turn
+	}
+	held := map[string]string{}
+	publish := func(turn schema.Turn) {
+		t.Helper()
+		rec := hx.recordTurn(t, inExecution(turnID, turn.Kind == schema.TurnUserInput, turn))
+		for _, update := range hx.updatesThrough(t, rec.Offset+rec.Length) {
+			for _, item := range update.Items {
+				if item.CallID != "" {
+					held[item.CallID] = item.Status
+				}
+			}
+		}
+	}
+
+	publish(schema.NewTurn(schema.TurnUserInput, llm.User("run it")))
+	publish(call("cut"))
+	if held["cut"] != appwire.TurnStatusInProgress {
+		t.Fatalf("setup: the client holds the call as %q, want it running", held["cut"])
+	}
+	publish(schema.Turn{Kind: schema.TurnReopen})
+	if held["cut"] != appwire.TurnStatusInterrupted {
+		t.Errorf("the client holds the cut-off call as %q after the reopen, want interrupted", held["cut"])
+	}
+	publish(call("next"))
+	if held["next"] != appwire.TurnStatusInProgress {
+		t.Errorf("the client holds the next round's call as %q, want it running", held["next"])
+	}
+	publish(schema.Turn{Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted, CompletedAt: time.Now().UTC()}})
+	if held["cut"] != appwire.TurnStatusInterrupted {
+		t.Errorf("the client holds the cut-off call as %q after the turn completed, want interrupted", held["cut"])
 	}
 }
 
@@ -797,7 +844,10 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 		// The provider's step runs inside the round, before the session
 		// records anything for it: poisoning the shared tail here lands
 		// before the COMMUNICATE append that would otherwise announce
-		// "never delivered".
+		// "never delivered". The session reopens a poisoned transcript by
+		// path, so the file stays out of its place for as long as the test
+		// reads the stopped session.
+		away := sess.TranscriptPath() + ".away"
 		script.script(func(llm.Request) (llm.Response, error) {
 			w, _, err := transcript.OpenWriterForSessionWithFS(boundaryTearingFs{Fs: afero.NewOsFs(), marker: []byte(`"kind":"COMMUNICATE"`)}, sess.TranscriptPath(), sess.ID())
 			if err != nil {
@@ -809,6 +859,9 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 			}
 			if !w.Poisoned() {
 				return llm.Response{}, errors.New("setup: the torn write did not poison the shared tail")
+			}
+			if err := os.Rename(sess.TranscriptPath(), away); err != nil {
+				return llm.Response{}, err
 			}
 			return parityCommunicate("poison-1", "never delivered", true), nil
 		})
@@ -840,6 +893,9 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 			}
 		}
 
+		if err := os.Rename(away, sess.TranscriptPath()); err != nil {
+			t.Fatal(err)
+		}
 		ps.close(t)
 		if got := visibleFailClosedDiagnostics(ps.seenSnapshot()); got != 1 {
 			t.Fatalf("%d visible fail-closed diagnostics, want 1", got)
@@ -889,7 +945,13 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 		if err := os.RemoveAll(sess.TranscriptPath()); err != nil {
 			t.Fatal(err)
 		}
-		sess.SetClientMutationStartWakeFunc(func() {})
+		woken := make(chan struct{}, 1)
+		sess.SetClientMutationStartWakeFunc(func() {
+			select {
+			case woken <- struct{}{}:
+			default:
+			}
+		})
 		ps := bridgeParitySession(t, sess, stateDir)
 		t.Cleanup(func() { ps.close(t) })
 
@@ -898,7 +960,11 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 		}
 		// No execution ever starts: the refusal is at the claim, before any
 		// round begins (agent/session_lifecycle.go's
-		// refuseTurnOnUnhealthyTranscript runs first).
+		// refuseTurnOnUnhealthyTranscript runs first), for as long as the
+		// transcript cannot be created.
+		if err := os.Mkdir(sess.TranscriptPath(), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := sess.ProcessInput(context.Background(), "hello", nil); !isFailClosedRefusal(err) {
 			t.Fatalf("input on a session with no transcript = %v, want the fail-closed refusal", err)
 		}
@@ -906,6 +972,37 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 			t.Fatalf("second input = %v, want the fail-closed refusal", err)
 		}
 
+		// The session creates it by itself once it can: the message that waited
+		// runs, and the thread has a history from its first entry on.
+		if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+			ClientMutationID: "waiting", ExpectedInstanceID: sess.ID(),
+			Input: []appwire.InputItem{{Type: "text", Text: "waiting"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		script.script(func(llm.Request) (llm.Response, error) { return parityCommunicate("late-1", "answered", true), nil })
+		if err := os.Remove(sess.TranscriptPath()); err != nil {
+			t.Fatal(err)
+		}
+		for ran := false; !ran; { // the wake of its acceptance may still meet the refusal
+			select {
+			case <-woken:
+			case <-time.After(20 * time.Second): // TRIPWIRE: the retry's longest backoff is five seconds.
+				t.Fatal("nothing woke the waiting message")
+			}
+			var err error
+			if _, ran, err = sess.ProcessClientMutationStart(context.Background(), nil); err != nil && !isFailClosedRefusal(err) {
+				t.Fatal(err)
+			}
+		}
+		if len(ps.liveTurns(t)) == 0 {
+			t.Fatal("no client is told of the thread's history")
+		}
+		// A client told of a history it does not hold reads the thread again.
+		read, file := newHistoryClient(readWholeThread(t, ps.srv, sess.ID())).turnsInOrder(), fileHistoryTurns(t, sess.TranscriptPath())
+		if len(file) == 0 || !reflect.DeepEqual(read, file) {
+			t.Fatalf("a client reads\n%+v\nwant the recorded history\n%+v", read, file)
+		}
 		ps.close(t)
 		if got := visibleFailClosedDiagnostics(ps.seenSnapshot()); got != 1 {
 			t.Fatalf("%d visible fail-closed diagnostics, want 1", got)

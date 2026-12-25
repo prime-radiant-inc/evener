@@ -10,6 +10,7 @@ import {
   acknowledgeHumanNote,
   blurHumanNote,
   editHumanNote,
+  focusHumanNote,
   syncHumanNote,
   useHumanNoteDraft,
 } from "./humanNoteDrafts";
@@ -24,6 +25,7 @@ import {
   setMutationStorageForTests,
   settleEntryTranscriptForTests,
   threadsStore,
+  useThreadsStore,
 } from "./threads";
 import { flushIndexedDBUntil } from "./threadsSessionActionsTestUtils";
 
@@ -239,15 +241,172 @@ test("only a matching identity acknowledges and server text stays opaque", async
   expect(result.current).toMatchObject({ text: canonical, dirty: false, saved: true, error: null });
 });
 
-test("outbox disappearance and a push are not canonical acknowledgment", async () => {
+test("outbox disappearance alone is not canonical acknowledgment", async () => {
   const record = await persisted();
   syncHumanNote("ref-a", "A");
   const { result } = renderHook(() => useHumanNoteDraft("ref-a"));
   await waitFor(() => expect(result.current?.submitted?.id).toBe(record.clientMutationId));
   await storage.settleApplied(record.clientMutationId);
-  act(() => syncHumanNote("ref-a", "external authority"));
+  // Opening another session's note rereads the outbox for every draft.
+  act(() => syncHumanNote("ref-b", ""));
+  await act(async () => {
+    await flushIndexedDBUntil(() => false);
+  });
   expect(result.current).toMatchObject({ text: record.payload.note, dirty: true, saved: false });
 });
+
+// Another tab of this browser shares the outbox and can settle a save this tab
+// only shows. The panel's own sync effect feeds the session's note here, and
+// this tab's own attempts stay ambiguous so that the other tab settles.
+async function openSharedNote(savedNote: string) {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  workspaceStore.setState({
+    panes: [{ id: "p_session", type: "session", params: { ref: "ref-a" }, slot: "main" }],
+  });
+  const fake = new FakeClient("ready");
+  const response = hydrationResponse("ref-a", "instance-a");
+  response.thread.evener.humanNote = savedNote;
+  fake.on("thread/read", () => response);
+  fake.on("notes/human/set", () => {
+    throw new Error("ambiguous transport");
+  });
+  connectionStore.getState().connect(fake);
+  await threadsStore.getState().ensureThread("ref-a");
+  await threadsStore.getState().refreshThread("ref-a");
+  await settleEntryTranscriptForTests("ref-a");
+  const open = () =>
+    renderHook(() => {
+      const note = useThreadsStore((state) => state.threads.get("ref-a")?.humanNote ?? "");
+      useEffect(() => syncHumanNote("ref-a", note), [note]);
+      return useHumanNoteDraft("ref-a");
+    });
+  const push = (humanNote: string) => {
+    response.thread.evener.humanNote = humanNote;
+    act(() =>
+      fake.emitNotification({
+        method: "evener/notes/updated",
+        params: { ref: "ref-a", threadId: "thr_ref-a", humanNote },
+      }),
+    );
+  };
+  // One discovery interval, then every storage read it started.
+  const discover = () =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+      await flushIndexedDBUntil(() => false, 40);
+    });
+  const otherTab = new MutationOutboxIndexedDB({ indexedDB: globalThis.indexedDB });
+  onTestFinished(() => otherTab.close());
+  return { open, push, discover, otherTab };
+}
+
+test.each([
+  ["reflected", "before"],
+  ["reflected", "after"],
+  ["pending", "before"],
+  ["pending", "after"],
+] as const)(
+  "a save another tab settled as %s, the update arriving %s the settlement, returns this tab to the session's note",
+  async (projection, update) => {
+    const { open, push, discover, otherTab } = await openSharedNote("earlier note");
+    const record = await persisted("waiting note\n");
+    const { result } = open();
+    await discover();
+    expect(result.current).toMatchObject({ text: "waiting note\n", submitted: { id: record.clientMutationId } });
+
+    if (update === "before") {
+      push("waiting note");
+      await discover();
+    }
+    await otherTab.settleReceipt(record.clientMutationId, projection);
+    await discover();
+    if (update === "after") {
+      // The record leaving the outbox proves nothing about the note yet.
+      expect(result.current).toMatchObject({ text: "waiting note\n", dirty: true, saved: false });
+      push("waiting note");
+      await discover();
+    }
+    expect(result.current).toMatchObject({ text: "waiting note", dirty: false, saved: false, error: null });
+    expect(result.current?.submitted).toBeUndefined();
+
+    push("later note from elsewhere");
+    expect(result.current).toMatchObject({ text: "later note from elsewhere", dirty: false });
+  },
+);
+
+test("a session note changed elsewhere does not end a save that still waits", async () => {
+  const { open, push, discover } = await openSharedNote("earlier note");
+  const record = await persisted("waiting note");
+  const { result } = open();
+  await discover();
+  push("another client's note");
+  await discover();
+  expect(result.current).toMatchObject({
+    text: "waiting note",
+    dirty: true,
+    saved: false,
+    submitted: { id: record.clientMutationId },
+  });
+});
+
+test("text typed over a save another tab settled stays an unsaved draft", async () => {
+  const { open, push, discover, otherTab } = await openSharedNote("earlier note");
+  const record = await persisted("waiting note");
+  const { result } = open();
+  await discover();
+  act(() => editHumanNote("ref-a", "typed here"));
+  await otherTab.settleReceipt(record.clientMutationId, "reflected");
+  push("waiting note");
+  await discover();
+  expect(result.current).toMatchObject({ text: "typed here", dirty: true, saved: false });
+  expect(result.current?.submitted).toBeUndefined();
+});
+
+test("this tab's own submitted text ends only when the session holds it, whichever tab settled the save", async () => {
+  const { open, push, discover, otherTab } = await openSharedNote("earlier note");
+  const { result } = open();
+  await discover();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  act(() => editHumanNote("ref-a", "typed here\n"));
+  act(() => blurHumanNote("ref-a", Symbol("owner")));
+  await advance(10_000);
+  await act(async () => {
+    await flushIndexedDBUntil(() => result.current?.submitted !== undefined);
+  });
+  const id = result.current?.submitted?.id;
+  if (!id) throw new Error("the note was not submitted");
+  await otherTab.settleReceipt(id, "reflected");
+  push("another client's note");
+  await discover();
+  expect(result.current).toMatchObject({ text: "typed here\n", dirty: true, saved: false });
+  push("typed here");
+  await discover();
+  expect(result.current).toMatchObject({ text: "typed here", dirty: false, saved: false, error: null });
+  expect(result.current?.submitted).toBeUndefined();
+});
+
+test.each(["canceled", "rejected"] as const)(
+  "a %s save shown from another tab ends once a newer save replaced it",
+  async (state) => {
+    const { open, push, discover, otherTab } = await openSharedNote("earlier note");
+    const record = await persisted("stopped note");
+    if (state === "canceled") await otherTab.cancelUnattempted("ref-a");
+    else await otherTab.transferToRecovery(record.clientMutationId, state, "refusal sentinel");
+    const { result } = open();
+    await discover();
+    expect(result.current?.submitted?.state).toBe(state);
+    push("another client's note");
+    await discover();
+    expect(result.current).toMatchObject({ text: "stopped note", dirty: true, submitted: { state } });
+
+    const newer = await persisted("newer note");
+    await otherTab.settleReceipt(newer.clientMutationId, "reflected");
+    push("newer note");
+    await discover();
+    expect(result.current).toMatchObject({ text: "newer note", dirty: false, saved: false, error: null });
+    expect(result.current?.submitted).toBeUndefined();
+  },
+);
 
 test("a persisted older note cannot overwrite an unsubmitted newer draft", async () => {
   await persisted();
@@ -1059,14 +1218,12 @@ test("an instance rotation inside the debounce window saves against the current 
   });
 });
 
-test.each([
-  ["shared-notes capability missing", { capabilities: { ...NOTE_CAPABILITIES, sharedNotes: false } }],
-  ["recovery fence closed", { resumeRequired: true }],
-] as const)("a closed write gate still refuses without dispatching (%s)", async (_case, overrides) => {
+test("an ended session refuses a due note without dispatching", async () => {
   const { seen } = noteHarness();
   const ref = "ref-gate";
-  const model = noteModel(ref, { instanceId: "instance-a", ...overrides });
-  threadsStore.setState({ threads: new Map([[ref, model]]) });
+  threadsStore.setState({
+    threads: new Map([[ref, noteModel(ref, { instanceId: "instance-a", status: { type: "ended" } })]]),
+  });
   await threadsStore.getState().ensureThread(ref);
   syncHumanNote(ref, "");
   editHumanNote(ref, "gated draft");
@@ -1074,9 +1231,286 @@ test.each([
   act(() => blurHumanNote(ref, Symbol("owner")));
   await advance(10_000);
   await settled(result);
+  expect(result.current).toMatchObject({ text: "gated draft", dirty: true });
   expect(result.current?.submitted).toBeUndefined();
-  expect(result.current?.error).toContain("Session cannot accept notes");
+  expect(result.current?.error).toBeTruthy();
   expect(seen).toHaveLength(0);
+});
+
+// --- a due note waits for its session -----------------------------------------
+
+const settleStorage = () =>
+  act(async () => {
+    await flushIndexedDBUntil(() => false, 40);
+  });
+
+// One session, open and read, whose reads answer with `response` as it stands.
+async function openSession(ref: string) {
+  const harness = noteHarness();
+  const response = hydrationResponse(ref, "instance-a");
+  harness.fake.on("thread/read", () => structuredClone(response));
+  await threadsStore.getState().ensureThread(ref);
+  syncHumanNote(ref, "");
+  const { result } = renderHook(() => useHumanNoteDraft(ref));
+  const owner = Symbol("editor");
+  const write = (text: string) =>
+    act(() => {
+      focusHumanNote(ref, owner);
+      editHumanNote(ref, text);
+      blurHumanNote(ref, owner);
+    });
+  const connection = async (state: "reconnecting" | "ready") => {
+    act(() => harness.fake.emitStateChange(state));
+    await settleStorage();
+  };
+  return { ...harness, response, result, owner, write, connection };
+}
+
+test("a note due while reconnecting waits without an error and is saved once on reconnect", async () => {
+  const ref = "ref-a";
+  const { seen, result, write, connection } = await openSession(ref);
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true, saved: false, error: null });
+  expect(seen).toHaveLength(0);
+  expect(await storage.listOutbox()).toEqual([]);
+
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["kept words"]);
+  expect(threadsStore.getState().threads.get(ref)?.humanNote).toBe("kept words");
+});
+
+test("an edit made while a note waits replaces its words", async () => {
+  const { seen, write, connection } = await openSession("ref-a");
+  write("older words");
+  await connection("reconnecting");
+  await advance(10_000);
+  write("newest words");
+  await advance(10_000);
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["newest words"]);
+});
+
+test("returning to the field holds a waiting note until it is left again", async () => {
+  const ref = "ref-a";
+  const { seen, owner, write, connection } = await openSession(ref);
+  write("first words");
+  await connection("reconnecting");
+  await advance(10_000);
+  act(() => focusHumanNote(ref, owner));
+  await connection("ready");
+  await advance(10_000);
+  await settleStorage();
+  expect(seen).toHaveLength(0);
+
+  act(() => blurHumanNote(ref, owner));
+  await advance(10_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["first words"]);
+});
+
+test("a note due before its session ever loaded waits for a connection that is long in coming", async () => {
+  const ref = "ref-cold";
+  const { fake: first } = noteHarness();
+  first.emitStateChange("reconnecting");
+  const second = new FakeClient("connecting");
+  const seen: NotesHumanSetParams[] = [];
+  second.on("thread/read", () => hydrationResponse(ref, "instance-a"));
+  second.on("notes/human/set", (params) => {
+    seen.push(params);
+    throw new Error("ambiguous transport");
+  });
+  syncHumanNote(ref, "");
+  editHumanNote(ref, "cold words");
+  const { result } = renderHook(() => useHumanNoteDraft(ref));
+  act(() => blurHumanNote(ref, Symbol("owner")));
+  await advance(0);
+  act(() => connectionStore.getState().connect(second));
+  await advance(60_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "cold words", dirty: true, error: null });
+
+  act(() => second.emitStateChange("ready"));
+  await settleStorage();
+  await advance(1_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["cold words"]);
+});
+
+test("a session that takes no notes on reconnect gets the waiting note once it does", async () => {
+  const ref = "ref-a";
+  const { fake, seen, response, result, write, connection } = await openSession(ref);
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  response.thread.evener.resumeRequired = true;
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true, error: null });
+  expect(seen).toHaveLength(0);
+  expect(await storage.listOutbox()).toEqual([]);
+
+  response.thread.evener.resumeRequired = false;
+  await act(async () => threadsStore.getState().refreshThread(ref));
+  await settleStorage();
+  await advance(10_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["kept words"]);
+  expect(fake.calls.filter(({ method }) => method === "thread/resume")).toEqual([]);
+});
+
+test("a session that ended while a note waited refuses it on reconnect", async () => {
+  const { seen, response, result, write, connection } = await openSession("ref-a");
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  response.thread.status = { type: "ended" };
+  await connection("ready");
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true });
+  expect(result.current?.error).toBeTruthy();
+  expect(seen).toHaveLength(0);
+});
+
+test("a due note judges the session by the read of the new connection, not the one before it", async () => {
+  const { fake, seen, response, result, write, connection } = await openSession("ref-a");
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  fake.on("thread/read", async () => {
+    await answered;
+    return structuredClone(response);
+  });
+  await connection("ready");
+  expect(await storage.listOutbox()).toEqual([]);
+  response.thread.evener.instanceId = "instance-b";
+  answer();
+  await settleStorage();
+  await advance(10_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true });
+  expect(result.current?.error).toBeTruthy();
+  expect(seen).toHaveLength(0);
+});
+
+for (const [change, apply] of [
+  [
+    "its conversation is cleared",
+    (thread: ThreadReadResponse["thread"]) => {
+      thread.evener.instanceId = "instance-b";
+    },
+  ],
+  [
+    "the session's note is changed elsewhere",
+    (thread: ThreadReadResponse["thread"]) => {
+      thread.evener.humanNote = "newer note";
+    },
+  ],
+] as const) {
+  test(`a waiting note is kept unsent when ${change}, and leaving the field again saves it`, async () => {
+    const ref = "ref-a";
+    const { seen, response, result, owner, write, connection } = await openSession(ref);
+    write("kept words");
+    await connection("reconnecting");
+    await advance(10_000);
+    apply(response.thread);
+    await connection("ready");
+    await advance(60_000);
+    await settleStorage();
+    expect(seen).toHaveLength(0);
+    expect(await storage.listOutbox()).toEqual([]);
+    expect(result.current).toMatchObject({ text: "kept words", dirty: true, saved: false });
+    expect(result.current?.error).toBeTruthy();
+
+    act(() => {
+      focusHumanNote(ref, owner);
+      blurHumanNote(ref, owner);
+    });
+    await advance(10_000);
+    await settleStorage();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ note: "kept words", expectedInstanceId: response.thread.evener.instanceId });
+  });
+}
+
+test("a waiting note is sent when the session's note became this draft's own earlier save", async () => {
+  const { fake, seen, response, write, connection } = await openSession("ref-a");
+  // The first save reaches the daemon, but its answer never arrives.
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return new Promise(() => {});
+  });
+  write("first words");
+  await advance(10_000);
+  await settleStorage();
+  expect(seen).toHaveLength(1);
+  write("second words");
+  await connection("reconnecting");
+  await advance(10_000);
+  response.thread.evener.humanNote = "first words";
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  const queued = (await storage.listOutbox()).map(({ payload }) => payload.note);
+  expect([...seen.map(({ note }) => note), ...queued]).toContain("second words");
+});
+
+test("a note due while its session is still being claimed is not sent into the conversation that replaced it", async () => {
+  const ref = "ref-a";
+  const { seen } = noteHarness();
+  const model = noteModel(ref, { instanceId: "instance-a" });
+  let claimed!: () => void;
+  const claim = new Promise<void>((resolve) => {
+    claimed = resolve;
+  });
+  const ensureThread = vi.spyOn(threadsStore.getState(), "ensureThread").mockReturnValue(claim);
+  onTestFinished(() => ensureThread.mockRestore());
+  threadsStore.setState({ threads: new Map([[ref, model]]) });
+  syncHumanNote(ref, "");
+  editHumanNote(ref, "kept words");
+  const { result } = renderHook(() => useHumanNoteDraft(ref));
+  act(() => blurHumanNote(ref, Symbol("owner")));
+  await advance(10_000);
+  act(() => threadsStore.setState({ threads: new Map([[ref, { ...model, instanceId: "instance-b" }]]) }));
+  claimed();
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true });
+  expect(result.current?.error).toBeTruthy();
+  expect(seen).toHaveLength(0);
+  expect(await storage.listOutbox()).toEqual([]);
+});
+
+test("a client failure never puts its own text beside the note", async () => {
+  const { result, write } = await openSession("ref-a");
+  const spy = vi.spyOn(storage, "enqueueIntent").mockRejectedValue(new Error("marker internals"));
+  onTestFinished(() => spy.mockRestore());
+  write("kept words");
+  await advance(10_000);
+  await settled(result);
+  expect(spy).toHaveBeenCalled();
+  expect(result.current?.error).toBeTruthy();
+  expect(result.current?.error).not.toContain("marker internals");
+});
+
+test("a refusal without a sentence shows no wire code", async () => {
+  const record = await persisted("refused words");
+  await storage.transferToRecovery(record.clientMutationId, "rejected", "markerCode");
+  syncHumanNote("ref-a", "");
+  const { result } = renderHook(() => useHumanNoteDraft("ref-a"));
+  await waitFor(() => expect(result.current?.submitted?.state).toBe("rejected"));
+  expect(result.current?.error).toBeTruthy();
+  expect(result.current?.error).not.toContain("markerCode");
 });
 
 // --- eviction: the drafts store is bounded by open panes ----------------------

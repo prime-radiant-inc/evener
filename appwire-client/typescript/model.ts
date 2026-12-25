@@ -575,6 +575,13 @@ export interface ThreadModel {
   runningTurnId?: string;
   queue: QueueState | null;
   pendingMutations?: PendingMutation[];
+  /** The starts among `pendingMutations` whose arrival showed that no queued
+   * message is parked ahead of them. Only the frames tell: neither the set nor
+   * the queue says which of a start and a queued message came first. */
+  startsDue?: readonly string[];
+  /** The read behind this model could not tell which input still waits
+   * (withHeldWaitingInput). */
+  waitingInputUnknown?: boolean;
   // The daemon's materialized conversation provenance. `retiredInputs` names
   // inputs that ended before reaching canonical history (a canceled or
   // failed-before-recording message), which is the only durable evidence a
