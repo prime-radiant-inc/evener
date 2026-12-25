@@ -360,16 +360,21 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 	return true, nil, plan, raised, nil
 }
 
+// stopQuietsNewsLocked reports whether a stop still keeps news saved at savedAt
+// from waking the delegate: a stop of this process that the delegate has not run
+// since, or an earlier one if the news is of that time too. News without a time
+// counts as that old. Callers must hold c.mu.
+func (c *delegateTreeController) stopQuietsNewsLocked(delegateID string, savedAt time.Time) bool {
+	_, stopped := c.stopHistory.completedAt[delegateID]
+	return stopped && (c.stopHistory.inProcess[delegateID] || savedAt.IsZero() || savedAt.Before(c.startedAt))
+}
+
 // attentionArrivalEventsLocked queues news as the wake of its delegate, unless
-// a stop still quiets the delegate: one of this process that it has not run
-// since, or an earlier one if the news is of that time too. Then the row is
-// queued held, what the stop held stays held, and the next run that somebody
-// starts reads them all. Callers must hold c.mu.
+// a stop quiets it. Then the row is queued held, what the stop held stays held,
+// and the next run that somebody starts reads them all. Callers must hold c.mu.
 func (c *delegateTreeController) attentionArrivalEventsLocked(delegateID, attentionID string) (arrival []delegatestore.Event, wakes bool) {
 	queued := attentionQueuedEvent(delegateID, attentionID, true)
-	_, stopped := c.stopHistory.completedAt[delegateID]
-	savedAt := c.newsSavedAt[attentionID]
-	if !stopped || !c.stopHistory.inProcess[delegateID] && !savedAt.IsZero() && !savedAt.Before(c.startedAt) {
+	if !c.stopQuietsNewsLocked(delegateID, c.newsSavedAt[attentionID]) {
 		return []delegatestore.Event{queued}, true
 	}
 	var none uint64

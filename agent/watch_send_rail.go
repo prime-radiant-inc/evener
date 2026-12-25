@@ -1597,7 +1597,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 		return result, nil
 	}
 	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
-		if jm.watchSendMustRest(&delivery.state) {
+		if jm.watchSendMustRest(delivery) {
 			jm.releaseStableWatchReceipt(delivery.state.DeliveryID)
 			continue
 		}
@@ -1696,32 +1696,15 @@ func (jm *jobManager) hasLiveUnfiredWatchOnTarget(jobID string) bool {
 }
 
 // hasPendingWatchSends reports whether any live or terminal-flush watch config
-// holds undelivered sends that a drain can hand over. Drain-loop tails use it to
-// decide whether a wake needs a drain pass, so a send for a delegate that is set
-// aside does not count: the delegate's return wakes the source for it.
+// holds undelivered sends that go out without somebody's doing. Drain-loop tails
+// use it to decide whether a wake needs a drain pass, so a send for a delegate
+// that is set aside or stopped does not count: the delegate's return, or its
+// next run, fetches it. One that still has its receipt does: the pass lets the
+// receipt go, which a stop would wait for.
 func (jm *jobManager) hasPendingWatchSends() bool {
-	if jm.hasPendingStableWatchSettlementRetry() {
-		return true
-	}
-	receivers := make(map[string]struct{})
-	jm.mu.Lock()
-	collect := func(cfg *watchConfig) {
-		for _, key := range cfg.pendingOrder {
-			receiverID := ""
-			if state := cfg.pending[key]; state != nil {
-				receiverID = state.ReceiverDelegateID
-			}
-			receivers[receiverID] = struct{}{}
-		}
-	}
-	for _, cfg := range jm.watches {
-		collect(cfg)
-	}
-	for cfg := range jm.terminalFlush {
-		collect(cfg)
-	}
-	jm.mu.Unlock()
-	return jm.anyWatchReceiverPresent(receivers)
+	return jm.hasPendingStableWatchSettlementRetry() || slices.ContainsFunc(jm.pendingWatchSendDeliveries(nil), func(delivery pendingWatchSendDelivery) bool {
+		return !jm.watchReceiverUnready(delivery) || jm.stableWatchReceipt(delivery.state.DeliveryID) != nil
+	})
 }
 
 // hasDrivableWatchSends reports whether a drain can hand over a send now, so
@@ -1731,21 +1714,35 @@ func (jm *jobManager) hasPendingWatchSends() bool {
 // drive that this wake finds running asks again once it is over, and the stop
 // is gone from the controller before the wake goes out, so neither misses it.
 func (jm *jobManager) hasDrivableWatchSends() bool {
-	return jm.hasPendingStableWatchSettlementRetry() || len(jm.pendingWatchSendDeliveries(func(state *jobstore.WatchSendState) bool {
-		return !jm.watchSendMustRest(state)
-	})) != 0
+	return jm.hasPendingStableWatchSettlementRetry() || slices.ContainsFunc(jm.pendingWatchSendDeliveries(nil), func(delivery pendingWatchSendDelivery) bool {
+		return !jm.watchSendMustRest(delivery) || jm.stableWatchReceipt(delivery.state.DeliveryID) != nil
+	})
 }
 
-// watchSendMustRest reports whether state cannot go out until something wakes
-// its source: its receiver is away, or a stop under way refuses it. A send with
-// a receipt goes out despite the stop, which waits for it, and one that is only
-// to be acknowledged needs neither. The caller must not hold jm.mu.
-func (jm *jobManager) watchSendMustRest(state *jobstore.WatchSendState) bool {
-	if !state.StableReceiver || jm.delegateController == nil || jm.watchSendTaken(state.DeliveryID) {
+// watchSendMustRest reports whether the send cannot go out until something wakes
+// its source: its receiver is not ready for it, or a stop under way refuses it.
+// A send with a receipt goes out despite that stop, which waits for it. The
+// caller must not hold jm.mu.
+func (jm *jobManager) watchSendMustRest(delivery pendingWatchSendDelivery) bool {
+	if jm.watchReceiverUnready(delivery) {
+		return true
+	}
+	state := &delivery.state
+	return state.StableReceiver && jm.delegateController != nil && jm.stableWatchReceipt(state.DeliveryID) == nil &&
+		jm.delegateController.stopHoldsWatchSend(state.SourceDelegateID, state.ReceiverDelegateID)
+}
+
+// watchReceiverUnready reports whether the send waits for a delegate that is set
+// aside or that has not run since a stop. Staying at the source, the news of one
+// watch folds into its latest frame. A send that is only to be acknowledged
+// waits for nobody. The caller must not hold jm.mu.
+func (jm *jobManager) watchReceiverUnready(delivery pendingWatchSendDelivery) bool {
+	state := &delivery.state
+	if !state.StableReceiver || state.ReceiverDelegateID == "" || jm.delegateController == nil || jm.watchSendTaken(state.DeliveryID) {
 		return false
 	}
-	return jm.watchReceiverAway(state.ReceiverDelegateID) || jm.stableWatchReceipt(state.DeliveryID) == nil &&
-		jm.delegateController.stopHoldsWatchSend(state.SourceDelegateID, state.ReceiverDelegateID)
+	return jm.watchReceiverAway(state.ReceiverDelegateID) ||
+		jm.delegateController.stopQuietsNews(state.ReceiverDelegateID, watchNewsSavedAt(delivery.cfg, *state))
 }
 
 func (jm *jobManager) anyWatchReceiverPresent(receivers map[string]struct{}) bool {

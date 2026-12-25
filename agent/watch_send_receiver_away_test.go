@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -299,12 +300,13 @@ func TestWatchSendWaitsForAStopWithoutFailingTurns(t *testing.T) {
 	if err := c.drainStop(tripwireCtx(t), stop, root); err != nil {
 		t.Fatal(err)
 	}
-	if !woken {
-		t.Fatal("the end of the stop did not wake the source of the send it held")
+	if woken {
+		t.Fatal("the source was woken for a send that waits for the next run of its receiver")
 	}
-	if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
-		t.Fatal(err)
+	if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), fixture.delegateID, "go on", 0); out.result.Err != nil {
+		t.Fatal(out.result.Err)
 	}
+	testwait.Until(t, "the run to fetch its news", func() bool { return watchSendEventCount(t, root, jobstore.EventWatchSendDelivered) == 2 })
 	requireOwedWatchSends(t, root)
 }
 
@@ -433,8 +435,8 @@ func TestWatchSendForAReceiverThatIsAwayLetsItsSourceBeStopped(t *testing.T) {
 	}
 }
 
-// News that reaches a delegate after a stop of it completed waits, with what
-// the stop held, for the next run that somebody starts.
+// News for a delegate that was stopped waits at its source, and what the stop
+// held waits with it, for the next run that somebody starts.
 func TestWatchSendDoesNotWakeAStoppedReceiver(t *testing.T) {
 	for _, run := range []uint64{1, 2} {
 		t.Run(fmt.Sprintf("news of run %d", run), func(t *testing.T) {
@@ -462,10 +464,7 @@ func TestWatchSendDoesNotWakeAStoppedReceiver(t *testing.T) {
 
 			oweWatchSend(t, fixture.source, state)
 			drainSourceWatchSends(t, fixture)
-			requireOwedWatchSends(t, fixture.source)
-			if got := countAttentionEntries(t, transcriptPath(c.stateDir, state.ReceiverSessionID), stableWatchAttentionID(state)); got != 1 {
-				t.Fatalf("the stopped receiver has the news %d times, want once", got)
-			}
+			requireOwedWatchSends(t, fixture.source, state.DeliveryID)
 			if id, attentionID, ok := c.selectDelegateAttentionWake(); ok {
 				t.Fatalf("the drive wakes %s for %s", id, attentionID)
 			}
@@ -474,6 +473,10 @@ func TestWatchSendDoesNotWakeAStoppedReceiver(t *testing.T) {
 			}
 
 			startDelegateControllerRun(t, c, receiverID, 2)
+			finish, _ := stoppedGenerationFinishEvent(delegateLease{delegateID: receiverID, generation: 2}, nil, time.Unix(300, 0).UTC())
+			appendControllerEvents(t, c, finish)
+			drainSourceWatchSends(t, fixture)
+			requireOwedWatchSends(t, fixture.source)
 			ids := c.unheldDelegateAttentionIDs(receiverID)
 			slices.Sort(ids)
 			if want := []string{"watch:held", stableWatchAttentionID(state)}; !slices.Equal(ids, want) {
@@ -632,6 +635,9 @@ func TestWatchSendThatWasTakenOwesOnlyItsRecord(t *testing.T) {
 			if err := c.drainStop(tripwireCtx(t), stop, fixture.root); err != nil {
 				t.Fatal(err)
 			}
+			startDelegateControllerRun(t, c, receiverID, 1)
+			finish, _ := stoppedGenerationFinishEvent(delegateLease{delegateID: receiverID, generation: 1}, nil, time.Unix(300, 0).UTC())
+			appendControllerEvents(t, c, finish)
 			drainSourceWatchSends(t, fixture)
 			requireOwedWatchSends(t, fixture.source)
 			if got := countAttentionEntries(t, receiverTranscript, stableWatchAttentionID(state)); got != 1 {
