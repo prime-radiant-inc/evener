@@ -287,8 +287,10 @@ async function bring(page, name) {
   const { document: doc } = page;
   if (rootOf(page, name) !== null) return true;
   if (name === "sessions") await page.click(showsRail(doc));
-  else if (name === "session notes") await page.click(find(notesPanelOf(doc), "summary"));
-  else if (name.startsWith("overview ")) {
+  else if (name === "session notes") {
+    if (notesPanelOf(doc) === null) return false;
+    await page.click(find(notesPanelOf(doc), "summary"));
+  } else if (name.startsWith("overview ")) {
     if (!(await showOverview(page))) return false;
     await page.click(find(panelOf(doc), "[role=tab]", (tab) => `overview ${tabName(tab)}` === name));
   } else go(page, `/${name.replace(" ", "/")}`);

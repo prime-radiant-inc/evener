@@ -91,9 +91,16 @@ func unknown(screen map[string][]string, region string) bool {
 // whole session, so it lags behind.
 var contextUse = regexp.MustCompile(`(Context: )\d+( of \d+K? tokens used, )\d+( percent)`)
 
+// noteSaved is the line under the shared note. It tells the device that saved
+// the note so, and every other one what saving would do.
+var noteSaved = regexp.MustCompile(`^(note-status:(saved|wakesAgent)\b.*|(was |now )?div (Saved|Saving will wake the agent\.))$`)
+
 func readable(lines []string) []string {
 	var out []string
 	for _, l := range lines {
+		if noteSaved.MatchString(l) {
+			continue
+		}
 		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}"))
 	}
 	return out
