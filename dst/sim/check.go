@@ -97,6 +97,7 @@ func (r *Runner) Check() {
 	r.checkMessages(records, shown)
 	r.checkAnswers(records)
 	r.checkCommands(records)
+	r.checkMemory()
 	r.checkRequests(records)
 	r.checkDeliveries(records)
 	r.checkWork(true)
@@ -786,6 +787,27 @@ func (r *Runner) repeated(message, what string) {
 		return
 	}
 	r.W.fault("repeated", what)
+}
+
+// checkMemory reports a conversation in which the model was no longer shown
+// the last message a person had written, after it had seen it once.
+func (r *Runner) checkMemory() {
+	seen := map[string][]string{} // by conversation: what the request before held
+	for _, c := range r.W.Provider.Calls {
+		if c.Side || len(c.Users) == 0 {
+			continue
+		}
+		before := seen[c.Session]
+		seen[c.Session] = c.Users
+		if len(before) == 0 {
+			continue
+		}
+		last := before[len(before)-1]
+		if !slices.Contains(c.Users, last) && slices.Contains(before, c.Users[len(c.Users)-1]) {
+			r.W.fault("forgotten", fmt.Sprintf("the model was asked about %s with %s left out, which it had seen (%s at %v)",
+				c.Users[len(c.Users)-1], last, c.Session, time.Duration(c.At)*time.Microsecond))
+		}
+	}
 }
 
 // checkRequests checks what the model was shown: every message once, in the
