@@ -114,17 +114,11 @@ const CAPTIONS: Record<GhostState, string> = {
 };
 
 const STEER_REFUSED = "Couldn't steer with this";
-/** Why a message for a deleted session comes back; the hub sends no words. */
-const SESSION_GONE = "the session is gone";
 const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it was.";
 
 /** A message the phone holds until it can send it (ruling 14): nothing is
  * sending while the connection is down. */
 const WAITING_TO_SEND = "Will send when you're back online";
-
-/** The outbox sends in order and stops at a message it can't confirm, so
- * nothing behind one is sending until you check or discard it. */
-const WAITING_BEHIND_UNCONFIRMED = "Will send once you check or discard the unconfirmed message";
 
 const STEERS = new Set(["steer", "drain", "promote"]);
 
@@ -154,12 +148,6 @@ export function ghosts(
 				(record.instanceId ?? record.threadId) === local.instanceId,
 		);
 	const confirmButtons: GhostAction[] = connected ? ["check", "discard"] : ["discard"];
-	const unconfirmedHead = own.findIndex((entry) => entry.state === "blockedUnknown");
-	const sendingCaption = (entry: PendingTurnEntry): string => {
-		if (!connected) return WAITING_TO_SEND;
-		const behind = unconfirmedHead !== -1 && own.indexOf(entry) > unconfirmedHead;
-		return behind && entry.state === "submitting" ? WAITING_BEHIND_UNCONFIRMED : CAPTIONS.sending;
-	};
 	const steering = (entry: PendingTurnEntry) =>
 		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed");
 	const steeringCaption =
@@ -224,7 +212,10 @@ export function ghosts(
 					: pendingGhost(entry, "held", ["sendNow", "cancel"]),
 			);
 		} else if (entry.state === "blockedUnknown") out.push(pendingGhost(entry, "unconfirmed", confirmButtons));
-		else out.push(pendingGhost(entry, "sending", [], sendingCaption(entry)));
+		else {
+			const ghost = pendingGhost(entry, "sending", []);
+			out.push(connected ? ghost : { ...ghost, caption: WAITING_TO_SEND });
+		}
 		if (removable) {
 			const ghost = out[first];
 			ghost.localQueued = true;
@@ -241,7 +232,7 @@ export function ghosts(
 			key: "draft:unconfirmed",
 			state,
 			text: unconfirmedDraft.text,
-			caption: sending ? sendingCaption(sameSend) : CAPTIONS[state],
+			caption: sending && !connected ? WAITING_TO_SEND : CAPTIONS[state],
 			buttons: sending ? [] : confirmButtons,
 			menu: sending ? [] : ["edit"],
 			// The outbox row this ghost stands in for, when there is one: Discard
@@ -339,17 +330,15 @@ function pendingGhost(
 }
 
 function recoveryGhost(row: RecoveryGhostRow, confirmButtons: GhostAction[]): Ghost {
-	const gone = row.status === "orphaned";
-	const refused = gone || row.status === "rejected";
+	const refused = row.status === "rejected";
 	const canEdit = row.actions.includes("restore");
 	const buttons: GhostAction[] = refused ? (canEdit ? ["edit", "discard"] : ["discard"]) : confirmButtons;
 	const refusal = row.queuedText === undefined ? CAPTIONS.refused : STEER_REFUSED;
-	const reason = gone ? SESSION_GONE : row.reason;
 	return {
 		key: `recovery:${row.clientMutationId}`,
 		state: refused ? "refused" : "unconfirmed",
 		text: row.queuedText || row.text || "Message",
-		caption: refused ? (reason ? `${refusal} · ${reason}` : refusal) : CAPTIONS.unconfirmed,
+		caption: refused ? (row.reason ? `${refusal} · ${row.reason}` : refusal) : CAPTIONS.unconfirmed,
 		buttons,
 		menu: !refused && canEdit ? ["edit"] : [],
 		// Edit brings back text only, so a refused message with an image offers

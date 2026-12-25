@@ -194,8 +194,7 @@ and a copy of it in the composer would run a second time. In the browser:
 ## A Clear among a client's messages
 
 The browser and the iPhone send a Clear from the same durable line as the
-messages, so the messages behind it wait for its outcome. The Android client asks
-for it directly, and nothing queues behind it.
+messages, so the messages behind it wait for its outcome.
 
 - A session that runs a turn, holds a queue or waits for an answer does not
   offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
@@ -351,13 +350,6 @@ stopped by then, the message resumes it like any other.
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
 
-The Android client also reads a session that no screen holds again while a
-message for it waits, after 1 second and then doubling to every 30 seconds. The
-message therefore goes out when the machine returns, not when someone opens the
-session. These timed looks take only the sessions it could not read and those
-with an uncertain message, so one machine that is away never makes the client
-resume another session, whose resume was refused, again and again.
-
 ## Android development client
 
 The following SQLite and native screen contracts apply to the deferred Android
@@ -369,16 +361,7 @@ current work; Remove deletes only the selected durable identity. Local Edit
 waits for a loaded, saved, non-submitting draft and completed image encoding.
 Remove does not require an empty or ready composer. Queue-sheet Edit closes the
 sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery. A message
-behind a delivery-uncertain one says that it waits for the person to check or
-discard that one, not that it is sending.
-
-When a read finds that the session is gone, because it was deleted or the hub
-knows neither a daemon nor saved history for it, no later read can send or
-settle what the phone still has for it. Every such message then waits with the
-refused ones, whether it was unsent, sent without an answer, or accepted and not
-yet recorded. The row says that the session is gone and offers Discard, and Edit
-for a message without attachments. A message a Stop held stays as it is.
+count include local queue entries, not delivery-uncertain recovery.
 
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact
@@ -510,8 +493,8 @@ A Stop that went out and got no answer keeps its place in front of the
 client's later messages until its outcome is known. When its session's daemon
 has died, no daemon can answer, and only one of those messages would start one.
 
-- The browser, the iPhone and the Android client settle a Stop that has an unsent
-  message behind it when a read establishes that no daemon runs the session: its
+- The browser and the iPhone settle a Stop that has an unsent message behind it
+  when a read establishes that no daemon runs the session: its
   status is `notLoaded` and its
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
   the saved index without a fallback reason. The messages behind the Stop go out
@@ -542,7 +525,7 @@ has died, no daemon can answer, and only one of those messages would start one.
 
 A message can be on its way when the hub or the session's daemon goes. Its
 outcome is then unknown, and while no daemon runs the session no later read can
-tell: only a request starts one. The browser, the iPhone and the Android client
+tell: only a request starts one. The browser and the iPhone
 therefore send the original again when a read establishes, as for a Stop, that no
 daemon runs the session. A note save goes the same way. A Stop does not: it waits
 as [described above](#a-stop-whose-session-has-no-daemon).
@@ -558,8 +541,8 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   2 seconds and doubles to a minute. A client neither reads nor sends once
   nothing is uncertain.
 - A Stop pressed after the message wins, also one that got no answer itself. On
-  the phones the message is held like the others of that Stop, with **Send now**
-  and Discard or Cancel. In the browser it stays delivery-uncertain with its Edit
+  the iPhone the message is held like the others of that Stop, with **Send now**
+  and Discard. In the browser it stays delivery-uncertain with its Edit
   and Remove, and the messages behind it go on. In the browser, ending the
   session counts like such a Stop: nothing written before it starts the session
   again. A discarded or removed message never goes again.
