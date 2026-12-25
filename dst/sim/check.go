@@ -237,7 +237,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				}
 			}
 			for _, x := range p.Rows {
-				if x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress" {
+				if (x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress") && !w.misread {
 					what := fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status)
 					if c.Cut && x.Kind == "tool" {
 						w.known("a call without an end", what) // its record holds neither a result nor the end of the turn

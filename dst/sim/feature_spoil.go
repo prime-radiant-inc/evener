@@ -177,6 +177,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 	r.files.forget(path)
 	r.spoils = append(r.spoils, spoiled{c, kind, path, text})
 	r.disturb("bad file")
+	r.W.misread = r.W.misread || kind == "index" || kind == "helper index"
 }
 
 // isSpoiled reports whether a file was damaged for good.
@@ -257,6 +258,7 @@ var _ = Register(&Feature{
 		"spoil": func(r *Runner, _ *Client, s Step) { // and the daemon is gone
 			if c := r.Chats[s.Chat]; c != nil && c.Daemon != nil {
 				if !c.Daemon.Exited {
+					r.disturb("death") // it may have had no name yet
 					r.W.K.Kill(c.Daemon, "killed by the plan")
 				}
 				r.spoil(c, s, losable)

@@ -391,7 +391,7 @@ func (w *World) entries(by string, data []byte) {
 		}
 		key = fmt.Sprint(recording, " ", key, " ", version)
 		was, again := w.said[key]
-		if !again {
+		if !again || w.misread { // what a damaged index says of an entry is not what its record says
 			w.said[key] = telling{by, o}
 			return
 		}
