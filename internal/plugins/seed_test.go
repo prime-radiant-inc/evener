@@ -6,8 +6,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/envvars"
 )
@@ -49,6 +51,63 @@ func TestSeedDefaultMarketplaces_FirstRunOnly(t *testing.T) {
 	mk, _ = m.ListMarketplaces(context.Background())
 	if _, ok := mk["superpowers-marketplace"]; ok {
 		t.Fatal("removed seed was re-added")
+	}
+}
+
+// Seeding looks for the marketplaces file before it queues for the store lock
+// and looks again once it holds it: whoever held the lock first may have
+// written the file, and the defaults must not replace what it wrote.
+func TestSeedDefaultMarketplaces_LeavesAFileWrittenWhileItWaitedForTheLock(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	written := Marketplaces{"mine": {Source: Source{Kind: SourceGitHub, Repo: "acme/mine"}}}
+	orig := marketplaceAcquireLock
+	t.Cleanup(func() { marketplaceAcquireLock = orig }) // package-wide seam: keep this test serial.
+	marketplaceAcquireLock = func(ctx context.Context, path string, timeout time.Duration) (func(), error) {
+		release, err := orig(ctx, path, timeout)
+		if err != nil {
+			return nil, err
+		}
+		// The lock holder finishes its own write just as the lock is handed over.
+		if err := m.saveMarketplaces(written); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	}
+
+	seeded, err := m.SeedDefaultMarketplaces(context.Background())
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if seeded {
+		t.Fatal("seeded over a marketplaces file written while it waited")
+	}
+	got, err := m.loadMarketplaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["mine"].Source.Repo != "acme/mine" {
+		t.Fatalf("marketplaces = %+v, want only the entry the other writer saved", got)
+	}
+}
+
+// A store whose marketplaces file cannot even be looked up (its root is a
+// file) is reported, and nothing is created in its place.
+func TestSeedDefaultMarketplaces_ReportsAStoreItCannotLookIn(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "store")
+	if err := os.WriteFile(root, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(root)
+	m.Stderr = io.Discard
+
+	seeded, err := m.SeedDefaultMarketplaces(context.Background())
+	if err == nil || seeded {
+		t.Fatalf("SeedDefaultMarketplaces = %v, %v; want an error and no seed", seeded, err)
+	}
+	if info, statErr := os.Stat(root); statErr != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the store root file was replaced: %v, %v", info, statErr)
 	}
 }
 
@@ -150,5 +209,20 @@ func TestSeedDefaultMarketplaces_RefusesAStoreRootThatIsNotResolved(t *testing.T
 				t.Errorf("seeding wrote %v into the working directory", entries)
 			}
 		})
+	}
+}
+
+// A caller that has given up does not seed: the seed waits on the store lock
+// under the caller's context and writes nothing once it is canceled.
+func TestSeedDefaultMarketplaces_ACanceledCallerSeedsNothing(t *testing.T) {
+	m := NewManager(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := m.SeedDefaultMarketplaces(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SeedDefaultMarketplaces = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(m.marketplacesFile()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a canceled seed wrote the marketplaces file: %v", err)
 	}
 }

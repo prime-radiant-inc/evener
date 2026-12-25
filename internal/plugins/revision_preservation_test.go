@@ -3,6 +3,7 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -221,6 +222,113 @@ func TestPublishedRevisionSurvivesPublicationFailure(t *testing.T) {
 					}
 					if len(dirs) != want {
 						t.Fatalf("failed publication left %d cache entries, want %d: %+v", len(dirs), want, dirs)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The same guarantee against failures the source, the marketplace and the
+// filesystem supply for themselves, with no function swapped out: whatever
+// fails, the installed revision is whole, the registry file is as it was (or,
+// for a registry that could not be read, untouched), nothing is left staged,
+// and a failure before publication adds no revision to the cache.
+func TestPublishedRevisionSurvivesRealPublicationFailure(t *testing.T) {
+	faults := []struct {
+		name string
+		// wantErr is the sentinel the failure must wrap, when it has one.
+		wantErr error
+		// publishesBeforeFailing marks a failure that Install reaches only
+		// after it has published, so the new revision stays in the cache.
+		publishesBeforeFailing string
+		inject                 func(t *testing.T, f publishedRevisionFixture)
+	}{
+		{name: "source repository gone", inject: func(t *testing.T, f publishedRevisionFixture) {
+			if err := os.RemoveAll(f.source); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "source ships an unparseable manifest", inject: func(t *testing.T, f publishedRevisionFixture) {
+			advanceGitRepo(t, f.source, filepath.Join(".claude-plugin", "plugin.json"), "{")
+		}},
+		{name: "plugin dropped from the catalog", wantErr: ErrPluginNotFound, inject: func(t *testing.T, f publishedRevisionFixture) {
+			catalog := filepath.Join(f.manager.marketplaceDir("acme"), ".claude-plugin", "marketplace.json")
+			writeTestFile(t, catalog, `{"name":"acme","owner":{"name":"o"},"plugins":[]}`)
+		}},
+		{name: "marketplace no longer registered", wantErr: ErrMarketplaceNotFound, inject: func(t *testing.T, f publishedRevisionFixture) {
+			writeTestFile(t, f.manager.marketplacesFile(), "{}")
+		}},
+		{name: "registry unreadable", publishesBeforeFailing: "install", inject: func(t *testing.T, f publishedRevisionFixture) {
+			writeTestFile(t, f.manager.registryPath(), "{")
+		}},
+		{name: "cache directory not writable", inject: func(t *testing.T, f publishedRevisionFixture) {
+			requireUnwritableDirEnforced(t)
+			parent := filepath.Dir(f.entry.InstallPath)
+			if err := os.Chmod(parent, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+		}},
+	}
+	for _, mode := range []string{"install", "upgrade", "revisit"} {
+		for _, fault := range faults {
+			t.Run(mode+"/"+fault.name, func(t *testing.T) {
+				f := newPublishedRevisionFixture(t)
+				f.manager.Stderr = io.Discard
+				if mode == "upgrade" || mode == "revisit" {
+					advanceGitRepo(t, f.source, "resource.txt", "new companion resource")
+				}
+				if mode == "revisit" {
+					if _, err := f.manager.Upgrade(context.Background(), "widget", "acme"); err != nil {
+						t.Fatal(err)
+					}
+					gittest.Run(t, f.source, "reset", "--hard", f.entry.GitCommitSha)
+				}
+				fault.inject(t, f)
+				registryBefore, err := os.ReadFile(f.manager.registryPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				published := 1
+				if mode == "revisit" {
+					published = 2
+				}
+				if fault.publishesBeforeFailing == mode {
+					published = -1
+				}
+
+				if mode == "install" {
+					_, err = f.manager.Install(context.Background(), "widget", "acme")
+				} else {
+					_, err = f.manager.Upgrade(context.Background(), "widget", "acme")
+				}
+				if err == nil {
+					t.Fatal("the faulted operation succeeded")
+				}
+				if fault.wantErr != nil && !errors.Is(err, fault.wantErr) {
+					t.Fatalf("error = %v, want it to wrap %v", err, fault.wantErr)
+				}
+				f.assertIntact(t)
+				if registryAfter, readErr := os.ReadFile(f.manager.registryPath()); readErr != nil || !bytes.Equal(registryBefore, registryAfter) {
+					t.Fatalf("the registry file changed on failure: %q -> %q (%v)", registryBefore, registryAfter, readErr)
+				}
+				for _, parent := range []string{
+					filepath.Dir(f.entry.InstallPath),
+					f.manager.publishingDir("acme", "widget"),
+				} {
+					staging, globErr := filepath.Glob(filepath.Join(parent, ".staging-*"))
+					if globErr != nil || len(staging) != 0 {
+						t.Fatalf("owned staging remains after the failure in %s: %v, %v", parent, staging, globErr)
+					}
+				}
+				if published >= 0 {
+					dirs, readErr := os.ReadDir(filepath.Dir(f.entry.InstallPath))
+					if readErr != nil {
+						t.Fatal(readErr)
+					}
+					if len(dirs) != published {
+						t.Fatalf("the failure left %d cache entries, want %d: %+v", len(dirs), published, dirs)
 					}
 				}
 			})

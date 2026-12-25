@@ -446,6 +446,122 @@ func TestInstall_SaveRegistryFailureNamesNoPath(t *testing.T) {
 	}
 }
 
+// A plugin or marketplace name becomes a directory under the store, so Install
+// and Upgrade refuse any name that is not one plain path component, before
+// anything is looked up, fetched or created.
+func TestInstallAndUpgrade_RefuseANameThatIsNotOnePathComponent(t *testing.T) {
+	names := []string{"../bad", "a/b", `a\b`, "..", ".", "/etc", ""}
+	operations := map[string]func(m *Manager, plugin, marketplace string) error{
+		"Install": func(m *Manager, plugin, marketplace string) error {
+			_, err := m.Install(context.Background(), plugin, marketplace)
+			return err
+		},
+		"Upgrade": func(m *Manager, plugin, marketplace string) error {
+			_, err := m.Upgrade(context.Background(), plugin, marketplace)
+			return err
+		},
+	}
+	for operation, run := range operations {
+		for _, name := range names {
+			for _, kind := range []string{"plugin", "marketplace"} {
+				t.Run(operation+"/"+kind+"/"+name, func(t *testing.T) {
+					m := NewManager(filepath.Join(t.TempDir(), "store"))
+					m.Stderr = io.Discard
+					plugin, marketplace := "widget", "acme"
+					if kind == "plugin" {
+						plugin = name
+					} else {
+						marketplace = name
+					}
+
+					if err := run(m, plugin, marketplace); !errors.Is(err, ErrInvalidName) {
+						t.Fatalf("%s(%q, %q) = %v, want ErrInvalidName", operation, plugin, marketplace, err)
+					}
+					for _, created := range []string{m.cacheDir(), m.publishingDir("acme", "widget")} {
+						if _, err := os.Lstat(created); !errors.Is(err, fs.ErrNotExist) {
+							t.Fatalf("a refused name still created %s: %v", created, err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// An install that fails before anything was installed leaves nothing behind:
+// no registry file, nothing published, no staging under the store.
+func TestInstall_AFailedFirstInstallLeavesNothingRegisteredOrPublished(t *testing.T) {
+	skipWithoutGit(t)
+	for _, test := range []struct {
+		name    string
+		wantErr error
+		setup   func(t *testing.T, m *Manager) (plugin, marketplace string)
+	}{
+		{"marketplace not registered", ErrMarketplaceNotFound, func(t *testing.T, m *Manager) (string, string) {
+			return "widget", "nowhere"
+		}},
+		{"plugin not in the catalog", ErrPluginNotFound, func(t *testing.T, m *Manager) (string, string) {
+			mktRepo, name := makeInstallableMarketplace(t)
+			mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceURL, URL: mktRepo})
+			return "gadget", name
+		}},
+		{"directory plugin with no manifest", nil, func(t *testing.T, m *Manager) (string, string) {
+			// A directory marketplace is used in place, so evener will not
+			// write the manifest the plugin lacks into the user's folder.
+			dir := makeDirectoryMarketplace(t, "acme", "widget")
+			if err := os.Remove(filepath.Join(dir, "plugins", "widget", ".claude-plugin", "plugin.json")); err != nil {
+				t.Fatal(err)
+			}
+			mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceDirectory, Path: dir})
+			return "widget", "acme"
+		}},
+		{"source repository does not exist", nil, func(t *testing.T, m *Manager) (string, string) {
+			mktRepo := filepath.Join(t.TempDir(), "market")
+			writeURLCatalog(t, mktRepo, "widget", filepath.Join(t.TempDir(), "missing"), "")
+			makeGitRepo(t, mktRepo, "README.md", "market")
+			mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceURL, URL: mktRepo})
+			return "widget", "acme"
+		}},
+		{"marketplaces file that cannot be read", nil, func(t *testing.T, m *Manager) (string, string) {
+			if err := os.MkdirAll(m.marketplacesFile(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return "widget", "acme"
+		}},
+		{"a file where the marketplace's cache directory belongs", nil, func(t *testing.T, m *Manager) (string, string) {
+			mktRepo, name := makeInstallableMarketplace(t)
+			mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceURL, URL: mktRepo})
+			writeTestFile(t, filepath.Join(m.cacheDir(), name), "in the way")
+			return "widget", name
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			m.Stderr = io.Discard
+			plugin, marketplace := test.setup(t, m)
+
+			_, err := m.Install(context.Background(), plugin, marketplace)
+			if err == nil {
+				t.Fatal("Install succeeded")
+			}
+			if test.wantErr != nil && !errors.Is(err, test.wantErr) {
+				t.Fatalf("Install = %v, want it to wrap %v", err, test.wantErr)
+			}
+			if _, statErr := os.Stat(m.registryPath()); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Fatalf("a failed install wrote the registry: %v", statErr)
+			}
+			published, globErr := filepath.Glob(filepath.Join(m.cacheDir(), "*", "*"))
+			if globErr != nil || len(published) != 0 {
+				t.Fatalf("a failed install published %v (%v)", published, globErr)
+			}
+			staging, globErr := filepath.Glob(filepath.Join(m.publishingDir(marketplace, plugin), ".staging-*"))
+			if globErr != nil || len(staging) != 0 {
+				t.Fatalf("a failed install left staging %v (%v)", staging, globErr)
+			}
+		})
+	}
+}
+
 // Remove's registry save is attempted before the cache dir's own removal, so
 // once that save has landed a failure removing the now-orphaned cache dir is
 // litter the caller cannot undo. RemoveMarketplace already reports the same

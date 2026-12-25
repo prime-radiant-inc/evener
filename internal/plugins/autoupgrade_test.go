@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -126,6 +127,33 @@ func TestUpdateAutoUpgrade_OnlyTouchesAutoUpgradeEnabled(t *testing.T) {
 	reg, _ = LoadRegistry(m.registryPath())
 	if reg.Plugins["widget@acme"][0].InstallPath != beforeOptOut {
 		t.Fatal("registry moved despite autoUpgrade having been turned back off")
+	}
+}
+
+// A plugin that opted in but is used in place from a directory can never
+// move, so the sweep skips it before looking for an upgrade: without its
+// marketplace, without error, without a report, and without touching the
+// registry.
+func TestUpdateAutoUpgrade_SkipsAnOptedInPluginUsedInPlace(t *testing.T) {
+	m := NewManager(t.TempDir())
+	dir := t.TempDir()
+	saveTestRegistry(t, m, map[string][]InstallEntry{
+		"widget@acme": {{InstallPath: dir, Enabled: true, AutoUpgrade: true, Source: Source{Kind: SourceDirectory, Path: dir}}},
+	})
+	before, err := os.ReadFile(m.registryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := m.UpdateAutoUpgrade(context.Background())
+	if err != nil {
+		t.Fatalf("UpdateAutoUpgrade: %v", err)
+	}
+	if len(updated) != 0 {
+		t.Fatalf("UpdateAutoUpgrade reported %+v for a plugin used in place", updated)
+	}
+	if after, err := os.ReadFile(m.registryPath()); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the registry changed: %q -> %q (%v)", before, after, err)
 	}
 }
 

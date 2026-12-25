@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -716,6 +717,159 @@ func TestDoctor_StoreRootNotYetCreated_DoesNotCreateOrFail(t *testing.T) {
 	}
 }
 
+// A store root that is there but cannot be probed (a file where the directory
+// belongs, a path below a file, a directory nothing can be created in) is a
+// FAIL finding that names the check, and the probe leaves nothing behind.
+func TestDoctor_StoreRootThatCannotBeProbedIsReportedNotWritable(t *testing.T) {
+	base := t.TempDir()
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name       string
+		root       func(t *testing.T) string
+		wantExists bool
+	}{
+		{"the root is a file", func(*testing.T) string { return file }, true},
+		{"the root is below a file", func(*testing.T) string { return filepath.Join(file, "store") }, false},
+		{"the root cannot be written", func(t *testing.T) string {
+			requireUnwritableDirEnforced(t)
+			root := filepath.Join(t.TempDir(), "store")
+			if err := os.Mkdir(root, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+			return root
+		}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := test.root(t)
+			m := &Manager{Root: root, Stderr: io.Discard}
+
+			exists, err := m.checkStoreWritable()
+			if err == nil || exists != test.wantExists {
+				t.Fatalf("checkStoreWritable = %v, %v; want an error and exists = %v", exists, err, test.wantExists)
+			}
+			env := m.doctorEnvironment()
+			if len(env) != 2 || env[1].Level != LevelFail || env[1].Category != catEnvironment || env[1].Check != checkStoreRootNotWritable {
+				t.Fatalf("environment findings = %+v, want the probe failure as a FAIL", env)
+			}
+			if env[1].Remediation == "" {
+				t.Error("the probe failure has no remediation")
+			}
+			if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
+				if entries, readErr := os.ReadDir(root); readErr != nil || len(entries) != 0 {
+					t.Errorf("the probe left %v behind (%v)", entries, readErr)
+				}
+			}
+		})
+	}
+}
+
+// probeFile stands in for the temp file the writability probe creates.
+type probeFile struct {
+	name     string
+	closeErr error
+}
+
+func (f probeFile) Name() string { return f.name }
+func (f probeFile) Close() error { return f.closeErr }
+
+// A probe file that cannot be closed, or cannot be removed once closed, means
+// the store cannot be written cleanly: no real directory fails at that step
+// right after creating the file, so doctorCreateTemp hands back one that does.
+func TestDoctor_ProbeThatCannotBeClosedOrRemovedIsReportedNotWritable(t *testing.T) {
+	root := t.TempDir()
+	m := &Manager{Root: root, Stderr: io.Discard}
+	fault := errors.New("close refused")
+	orig := doctorCreateTemp
+	t.Cleanup(func() { doctorCreateTemp = orig }) // package-wide seam: keep this test serial.
+
+	doctorCreateTemp = func(string, string) (doctorTempFile, error) {
+		return probeFile{name: filepath.Join(root, "probe"), closeErr: fault}, nil
+	}
+	if exists, err := m.checkStoreWritable(); !exists || !errors.Is(err, fault) {
+		t.Fatalf("close failure: checkStoreWritable = %v, %v; want the close error", exists, err)
+	}
+
+	doctorCreateTemp = func(string, string) (doctorTempFile, error) {
+		return probeFile{name: filepath.Join(root, "already-gone")}, nil
+	}
+	if exists, err := m.checkStoreWritable(); !exists || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("remove failure: checkStoreWritable = %v, %v; want the removal error", exists, err)
+	}
+}
+
+// The cache directory must be listable for the orphan scan to say anything
+// about it; when it is not (here a file), the scan reports that, as a FAIL,
+// and leaves what is there alone.
+func TestDoctor_OrphanCacheDir_ReportsACacheItCannotRead(t *testing.T) {
+	m := NewManager(t.TempDir())
+	if err := os.MkdirAll(m.Root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.cacheDir(), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := snapshotMigrationTree(t, m.cacheDir())
+
+	findings, err := m.Doctor()
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if f := findCheck(t, findings, checkCacheUnreadable); f.Level != LevelFail || f.Category != catRegistry {
+		t.Errorf("cache finding = %+v, want a FAIL under %q", f, catRegistry)
+	}
+	assertMigrationTree(t, cache)
+}
+
+// The walk reads the registry itself once it holds the lock, because the one
+// Doctor read on the way in may be older than the lock hand-over. A registry
+// that cannot be read at that point is a FAIL finding of its own, and no
+// directory is called an orphan on the strength of it.
+func TestDoctor_OrphanCacheDir_ReportsARegistryItCannotReadUnderTheLock(t *testing.T) {
+	m := NewManager(t.TempDir())
+	writePlugin(t, m.pluginCacheDir("acme", "widget", "deadbeef"), "widget", nil)
+	if err := os.WriteFile(m.registryPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := m.doctorOrphanCacheDirs()
+	if len(findings) != 1 || findings[0].Level != LevelFail || findings[0].Check != checkOrphanScanRegistryUnreadable {
+		t.Fatalf("findings = %+v, want the one registry FAIL", findings)
+	}
+}
+
+// A directory the walk cannot read costs only what is below it: it is skipped
+// without a finding of its own, and the revisions beside it are still reported.
+func TestDoctor_OrphanCacheDir_SkipsADirectoryItCannotReadAndReportsTheRest(t *testing.T) {
+	requireUnreadablePathEnforced(t)
+	m := NewManager(t.TempDir())
+	orphan := m.pluginCacheDir("acme", "widget", "deadbeef")
+	writePlugin(t, orphan, "widget", nil)
+	if err := SaveRegistry(m.registryPath(), Registry{Plugins: map[string][]InstallEntry{}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sealed := range []string{
+		filepath.Join(m.cacheDir(), "sealed-marketplace"),
+		filepath.Join(m.cacheDir(), "acme", "sealed-plugin"),
+	} {
+		if err := os.MkdirAll(sealed, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(sealed, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sealed, 0o700) })
+	}
+
+	findings := m.doctorOrphanCacheDirs()
+	if len(findings) != 1 || findings[0].Check != checkRetainedCacheRevision || findings[0].Path != orphan {
+		t.Fatalf("findings = %+v, want only the readable retained revision at %s", findings, orphan)
+	}
+}
+
 func TestDoctor_CorruptRegistryReturnsError(t *testing.T) {
 	m := NewManager(t.TempDir())
 	if err := os.MkdirAll(m.Root, 0o755); err != nil {
@@ -1103,5 +1257,29 @@ func TestRenderDoctorFindingsExactReport(t *testing.T) {
 				t.Fatalf("RenderDoctorFindings() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A registry key whose entry list is empty names nothing installed, so the
+// check passes over it: the findings are those of a store with no plugins.
+func TestDoctor_PassesOverAnEntryWithNoInstalls(t *testing.T) {
+	m := NewManager(t.TempDir())
+	if err := SaveRegistry(m.registryPath(), Registry{Plugins: map[string][]InstallEntry{}}); err != nil {
+		t.Fatal(err)
+	}
+	want, err := m.Doctor()
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if err := SaveRegistry(m.registryPath(), Registry{Plugins: map[string][]InstallEntry{"empty@acme": {}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := m.Doctor()
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("findings with an empty entry = %+v, want %+v", got, want)
 	}
 }
