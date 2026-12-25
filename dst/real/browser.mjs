@@ -1,34 +1,63 @@
 // One client: a page in a real Chromium, operated with the mouse and the keyboard, and read with the same code that
 // reads the simulator's web client (../clients/web/view.mjs), so both report the same fields in the same words.
 
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-const source = (name) => readFileSync(new URL(`../clients/web/${name}`, import.meta.url), "utf8").replace(/^import [^;]*;$/gm, "").replace(/^export \{[^}]*\};?$/gm, "").replace(/^export /gm, "");
-const READER = `(() => { if (globalThis.__dst) return;
-const createHash = () => { let h = 0xcbf29ce484222325n; const o = { update(b) { for (const x of b) h = ((h ^ BigInt(x)) * 0x100000001b3n) & 0xffffffffffffffffn; return o; }, digest: () => h.toString(16).padStart(16, "0") }; return o; };
-const Buffer = { from: (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) };
-${source("page.mjs").replace("return el.isConnected;", "return el.isConnected && el.checkVisibility();")}
-${source("view.mjs")}
-globalThis.__dst = { view: () => view({ window }), words,
-  pendingRow: (key) => findAll(document, "[data-testid=pending-row-stack]").flatMap((s) => [...s.children]).find((li) => propsAbove(li, (p) => p.item !== undefined && p.provisional !== undefined)?.item.id === key) ?? null };
-// What stands on the screen, as a person reads it: the words, and which of them move.
-function words() {
-  const say = (el) => (el === null ? "" : el.innerText.replace(/\\s*\\n\\s*/g, " | ").trim());
-  const moving = (el) => [...new Set(el.getAnimations({ subtree: true }).filter((a) => a.playState === "running" && a.effect?.getTiming().iterations === Infinity).map((a) => a.animationName ?? a.id ?? "animation"))];
-  const pane = findAll(document, "[data-pane-scaffold-root]").at(-1) ?? document.body;
-  return {
-    title: document.title, header: say(find(pane, "h2")), pane: say(pane),
-    rows: findAll(pane, "[data-row-id]").map((el) => ({ id: el.getAttribute("data-row-id"), says: say(el), ...(moving(el).length > 0 ? { moving: moving(el) } : {}) })),
-    pending: findAll(pane, "[data-testid=pending-row-stack]").map(say),
-    list: findAll(document, "[data-session-ref]").map(say),
-    toasts: findAll(document, "[data-testid=toast], [data-toast]").map(say),
+const HERE = import.meta.dirname;
+const FRONTEND = path.join(HERE, "../../cmd/evener-hub/frontend");
+
+// Where the simulator's reader uses what only the simulator's DOM has, and what a real page offers in its place.
+const REAL = {
+  "clients/web/page.mjs": [
+    ['el._attrs.has("hidden") || el._attrs.has("inert") || (el._style !== null && el._style.display === "none")', 'el.matches("[hidden], [inert]") || getComputedStyle(el).display === "none"'],
+    ["root.querySelectorAll(selector)", "[...root.querySelectorAll(selector)]"],
+    ["el.__reactFiber$0", 'el[Object.keys(el).find((k) => k.startsWith("__reactFiber$"))]'],
+  ],
+  "clients/web/view.mjs": [
+    ["const { _realm: realm } = list;", "const { realm } = globalThis.__dst;"],
+    ["root._realm", "globalThis.__dst.realm"],
+  ],
+  "clients/lib/pictures.mjs": [['Buffer.from(base64, "base64")', "Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))"]],
+};
+// Names equal bytes equally within a page. A page has no SHA-256 that answers at once.
+const HASH = `export const createHash = () => { let h = 0xcbf29ce484222325n; const o = { update(b) { for (const x of b) h = ((h ^ BigInt(x)) * 0x100000001b3n) & 0xffffffffffffffffn; return o; }, digest: () => h.toString(16).padStart(16, "0") }; return o; };`;
+
+// The script that puts the reader into a page. An import that cannot be had, or code of the simulator that no longer
+// says what is replaced here, is an error.
+async function bundled() {
+  const rolldownFile = path.join(FRONTEND, "node_modules/rolldown/dist/index.mjs");
+  if (!existsSync(rolldownFile)) throw new Error("run `npm ci` in cmd/evener-hub/frontend first");
+  const { rolldown } = await import(pathToFileURL(rolldownFile).href);
+  const real = {
+    name: "real-page",
+    resolveId: (id) => (id === "node:crypto" ? "\0hash" : null),
+    load: (id) => (id === "\0hash" ? HASH : null),
+    transform(code, id) {
+      const swaps = Object.entries(REAL).find(([name]) => id.endsWith(`/dst/${name}`))?.[1] ?? [];
+      for (const [was, is] of swaps) {
+        if (!code.includes(was)) throw new Error(`the simulator's reader no longer says: ${was}`);
+        code = code.replaceAll(was, is);
+      }
+      return code;
+    },
   };
+  const onLog = (level, log) => {
+    if (level === "warn") throw new Error(`the reader does not bundle: ${log.message}`);
+  };
+  const build = await rolldown({ input: path.join(HERE, "reader.mjs"), platform: "browser", treeshake: { moduleSideEffects: false }, plugins: [real], onLog });
+  const { output } = await build.generate({ format: "iife", codeSplitting: false });
+  return output[0].code;
 }
-})()`;
+let reader;
+
+// The reader itself failed. What a page shows is then unknown, which is never the same as an empty page.
+export class ReaderFault extends Error {}
 
 const taken = { taken: true };
 const refused = (why) => ({ taken: false, why });
-const PATIENCE = 5000;
+const PATIENCE = 15000;
 
 export class Client {
   constructor({ id, profile, link, note }) {
@@ -49,9 +78,10 @@ export class Client {
     page.on("pageerror", (e) => this.uncaught.includes(e.message) || this.uncaught.push(e.message));
     page.on("console", (m) => m.type() === "error" && this.note(this.id, "console", m.text().slice(0, 300)));
     page.on("dialog", (d) => d.accept().catch(() => {}));
-    await page.addInitScript(READER);
+    await page.addInitScript(await (reader ??= bundled()));
     this.page = page;
-    await page.goto(this.profile.origin + (this.profile.signedIn ? "/" : this.profile.login), { waitUntil: "commit", timeout: 15000 }).catch((e) => this.note(this.id, "load", e.message.split("\n")[0]));
+    this.answer = await page.goto(this.profile.origin + (this.profile.signedIn ? "/" : this.profile.login), { waitUntil: "commit", timeout: 15000 }).catch((e) => this.note(this.id, "load", e.message.split("\n")[0]));
+    this.answer = this.answer?.status();
     this.profile.signedIn ||= !new URL(page.url()).pathname.startsWith("/auth/");
   }
 
@@ -80,12 +110,28 @@ export class Client {
 
   // ---- reading ----
 
-  read(what) {
+  // Null while the page is away: it crashed, is being loaded, or is no page of the app.
+  async read(what) {
     if (this.page === null) return null;
-    return this.page.evaluate((what) => globalThis.__dst?.[what]() ?? null, what).catch((e) => (this.note(this.id, "read", e.message.split("\n")[0]), null));
+    const read = await this.page
+      .evaluate((what) => {
+        if (document.getElementById("root") === null) return { is: null };
+        try {
+          return { is: globalThis.__dst[what]() };
+        } catch (e) {
+          return { fault: e.stack };
+        }
+      }, what)
+      .catch((e) => (this.note(this.id, "read", e.message.split("\n")[0]), { is: null }));
+    if (read.fault !== undefined) throw new ReaderFault(`the reader failed in the page of ${this.id}: ${read.fault}`);
+    return read.is;
   }
   view() {
     return this.read("view");
+  }
+  // The words of a page that may be anything.
+  says() {
+    return this.page?.evaluate(() => document.body?.innerText.trim().slice(0, 300)).catch((e) => e.message.split("\n")[0]);
   }
   // A picture, with the pointer out of the way.
   async shot(file) {
@@ -100,6 +146,7 @@ export class Client {
     try {
       return await this[`do_${action.do.replace("-", "_")}`](action);
     } catch (e) {
+      if (e instanceof ReaderFault) throw e;
       return refused(`the page did not let me: ${e.message.split("\n")[0]}`);
     }
   }
@@ -119,7 +166,7 @@ export class Client {
   async press(locator, name) {
     if ((await locator.count()) === 0) return refused(`no ${name}`);
     if (!(await locator.isEnabled())) return refused(`${name} is disabled`);
-    await locator.click({ timeout: 2000 });
+    await locator.click();
     return taken;
   }
   // Selects what is there and types over it.
@@ -150,6 +197,8 @@ export class Client {
     return taken;
   }
   async do_draft({ text }) {
+    // A conversation that is still being started has no address, and no composer of its own.
+    await this.page.waitForURL((u) => /^\/(s|thread)\//.test(u.pathname)).catch(() => {});
     const editor = this.pane().locator("[data-testid=composer-form] [role=textbox]");
     if (!(await this.there(editor))) return refused("the composer is hidden");
     await this.write(editor, text);
@@ -174,7 +223,16 @@ export class Client {
     return this.press(batch.locator("button").filter({ visible: true }).last(), "Send answers");
   }
   async pendingButton(key, label) {
-    const row = (await this.page.evaluateHandle((key) => __dst.pendingRow(key), key)).asElement();
+    const found = await this.page.evaluateHandle((key) => {
+      try {
+        return globalThis.__dst.pendingRow(key);
+      } catch (e) {
+        return { fault: e.stack };
+      }
+    }, key);
+    const row = found.asElement();
+    const fault = row === null && (await found.jsonValue())?.fault;
+    if (fault) throw new ReaderFault(`the reader failed in the page of ${this.id}: ${fault}`);
     if (row === null) return refused("no such pending row");
     for (const b of await row.$$("button")) {
       if (!label.test((await b.getAttribute("aria-label")) ?? (await b.innerText()).trim())) continue;
