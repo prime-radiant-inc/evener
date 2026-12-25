@@ -118,6 +118,12 @@ func (rec *Record) results(tool string) bool {
 // plain undoes the ways in which a quoted answer is written.
 var plain = strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", "&lt;", "<", "&gt;", ">")
 
+// sawEnd is whether the model asked for the state of a job and read there that
+// it had ended. That takes the place of the notice.
+func sawEnd(text, job string) bool {
+	return regexp.MustCompile(`job_id\\*":\\*"` + regexp.QuoteMeta(job) + `\\*"[^{}]*ended_at\\*":`).MatchString(text)
+}
+
 // checkDeliveries checks that every report of a job, a helper or a timer that
 // a living session was promised arrived in it, once.
 func (r *Runner) checkDeliveries(records map[int]*Record) {
@@ -155,7 +161,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				if !call.Result {
 					continue
 				}
-				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) {
+				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) {
 					r.W.fault("lost", fmt.Sprintf("chat %d never heard that background job %s ended", c.Slot, m[1]))
 				}
 				d, child := delegateID.FindStringSubmatch(call.Text), childID.FindStringSubmatch(call.Text)
