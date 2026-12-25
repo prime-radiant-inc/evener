@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 // An execution is one real run of the model for one input: from its
@@ -450,7 +451,10 @@ type lastExecution struct {
 	// whether a notice or a client's steer stands before any of these, and steered
 	// whether the first such entry is a steer.
 	begun, woken, steered bool
-	// round is its last one.
+	// over is whether its last round ended it, with a question, a quiet yield or a
+	// failure, so that only the completion is missing. A steer after that round
+	// asks for another. An answer that ended it is round's to tell.
+	over  bool
 	round *recordedRound
 	// reruns is how many times in a row it ran again without finishing a round of
 	// calls.
@@ -480,14 +484,19 @@ func (l *lastExecution) note(turn schema.Turn) {
 	case schema.TurnCompletion:
 		l.open = false
 	case schema.TurnReopen:
-		l.open = true
+		l.open, l.over = true, false
 		l.reruns++
-	case schema.TurnUserInput, schema.TurnAssistant:
+	case schema.TurnUserInput:
 		l.begun = true
+	case schema.TurnAssistant:
+		l.begun, l.over = true, turn.QuietYield
+	case schema.TurnFailure:
+		l.over = true
 	case schema.TurnToolResults:
 		if l.round != nil && !l.round.over {
 			l.reruns = 0
 		}
+		l.over = l.over || endsQuietlyOrAsks(turn)
 	case schema.TurnSteering:
 		steer := turn.ClientMutationID != ""
 		if !l.begun && !l.woken {
@@ -496,16 +505,27 @@ func (l *lastExecution) note(turn schema.Turn) {
 		}
 		l.begun = l.begun || turn.GoalContinuation != nil
 		if steer {
+			l.over = false
 			l.steers = append(l.steers, turn.ClientMutationID)
 		}
 	}
+}
+
+// endsQuietlyOrAsks reports whether tool results posted a question or yielded
+// without a reply.
+func endsQuietlyOrAsks(results schema.Turn) bool {
+	return slices.ContainsFunc(results.Message.Content, func(part llm.ContentPart) bool {
+		result := part.ToolResult
+		return result != nil && !result.IsError &&
+			(result.Name == askUserToolName || schema.IsQuietCommunicateState(result.ToolState))
+	})
 }
 
 // cutWakeTurn names the execution when it was cut short and a notice or a
 // client's steer began it, "" otherwise. A goal's own turn is left out: after a
 // restart the goal waits for the person.
 func (l *lastExecution) cutWakeTurn() string {
-	if _, named := clientMutationStartSequence(l.id); !named || !l.open || !l.woken {
+	if _, named := clientMutationStartSequence(l.id); !named || !l.open || !l.woken || l.over {
 		return ""
 	}
 	if len(l.steers) == 0 && l.reruns >= maxWakeTurnReruns {

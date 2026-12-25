@@ -192,11 +192,12 @@ was cleared or replaced meanwhile closes `interrupted` instead.
 A turn that a notice or a steer began goes on after a restart too, because its
 news counts as delivered from its first model request on, and nothing would ask
 about it again. Restore reclaims it while it is the last turn, had not ended, and
-no accepted Stop names it, whether the disk or a crash cut it short. A turn of
-notices alone that ran again three times in a row without finishing a round of
-calls closes instead: it runs ahead of every accepted message, so one that ends
-its daemon each time would keep them waiting. Its news stays in history for the
-next turn. A turn with a steer in it has [the hub's
+no accepted Stop names it, whether the disk or a crash cut it short. One whose
+last round asked the person something or yielded without a word was over, and
+closes. So does a turn of notices alone that ran again three times in a row
+without finishing a round of calls: it runs ahead of every accepted message, so
+one that ends its daemon each time would keep them waiting. Its news stays in
+history for the next turn. A turn with a steer in it has [the hub's
 bound](message-recovery.md#a-session-that-crashed-with-messages-to-run), as a
 message has. A helper's news stays owed until a turn has answered it, so a
 restart begins a new turn for it, and a restored goal [has no wake of its

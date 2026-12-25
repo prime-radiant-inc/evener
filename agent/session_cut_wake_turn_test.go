@@ -615,3 +615,40 @@ func TestAWaitingGoalTurnEndsWithItsGoal(t *testing.T) {
 		}
 	}
 }
+
+// A woken turn whose last round ended it, with a question for the person or
+// without a word, is over when the daemon dies before the turn is closed.
+func TestAWokenTurnThatWasOverDoesNotGoOnAfterACrash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		round func(context.Context) (llm.Response, error)
+		state SessionState
+	}{
+		"it asked a question": {round: toolRound(askUserCall("ask1", askUserArgsValid())), state: SessionAwaiting},
+		"it ended quietly": {round: func(context.Context) (llm.Response, error) {
+			return quietYieldResponse("quiet", `{"content":"nothing to do","next":"log_quietly_and_end_turn"}`), nil
+		}, state: SessionIdle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiskRun(t)
+			image := filepath.Join(t.TempDir(), "crashed")
+			r.crashBehind(t, image, recordedKind(schema.TurnToolResults))
+			r.adapter.script(tc.round)
+			wakes["a finished job"](t, r.Session)
+			if err := serveWakesOf(r.Session).run(t); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			asked := 0
+			w := serveWakesOf(restoreExecutionSessionWith(t, image, r.ID(), countingAdapter(&asked)))
+			if err := w.run(t); err != nil {
+				t.Fatal(err)
+			}
+			if asked != 0 {
+				t.Errorf("%d model calls for a turn that was over", asked)
+			}
+			if got := w.WireState(); got != string(tc.state) {
+				t.Errorf("the session reads %q, want %q", got, tc.state)
+			}
+			requireNothingOwed(t, w.Session)
+		})
+	}
+}
