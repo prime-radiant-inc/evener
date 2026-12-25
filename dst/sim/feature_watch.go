@@ -91,7 +91,7 @@ var _ = Register(&Feature{
 				}
 			}
 			for _, id := range slices.Sorted(maps.Keys(set)) {
-				if fired[id] == 0 && !asking && !c.Daemon.Exited && time.Since(set[id]) > time.Minute {
+				if fired[id] == 0 && !asking && c.Gone != "cleared" && !c.Daemon.Exited && time.Since(set[id]) > time.Minute {
 					r.W.fault("lost", fmt.Sprintf("timer %s of chat %d never went off", id, c.Slot))
 				}
 			}
