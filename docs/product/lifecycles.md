@@ -93,6 +93,9 @@ you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
 `idle` and `systemError` are resting; `systemError` is a failed rest, which is
 why resting is a declared fact rather than a class comparison.
 
+A thread is `active` with no running turn while its session compacts at a
+client's request. See [requested compaction](#requested-compaction).
+
 ### Turn
 
 States: `inProgress`, `completed`, `failed`, `interrupted`. The three latter
@@ -158,6 +161,23 @@ runs it again when the disk takes writes, and the store saves that settlement
 with its next write, a retry of its own, or at close. A stopped session admits
 input only after the store holds it. A daemon that dies before any of them
 settles the message on restore, from the recorded answer or completion.
+
+A turn that only the disk cut short is not over. When a [stopped
+session](../../agent/session_fail_closed.go) finds its disk taking records
+again, it reads back what the transcript holds of the turn and settles it as
+restore does: a recorded final answer finishes it, an accepted Stop ends it
+`interrupted`, and any other turn is reclaimed for its message and reopens. The
+output it had recorded stays, every tool call has one result — the real one
+where the session still had it, otherwise one that says the outcome is unknown —
+and no tool is run again on the turn's behalf. A reply of the model that the disk
+refused is kept with the stop, recorded before the turn goes on, and used instead
+of asking again; a Stop, or a steer sent meanwhile, takes that use from it, and
+after a crash the model is asked again. Tool rounds it had recorded, before
+a crash or a stop, count against its round limit, and its message is not charged
+again. A steer sent meanwhile joins the turn before the next model call; starts
+and queued messages run behind it in the order they were accepted. A turn that
+ran for no client message ends `interrupted` instead, and an active goal
+continues with a turn of its own.
 
 A model picked while a turn runs takes effect at that turn's end, and the
 session metadata names it as soon as it is accepted. A daemon that ends first
@@ -324,6 +344,29 @@ separate local outbox state, accepted copies and recovery kind from the daemon's
 mutation admission and transcript projection. `held` is input a session accepted
 and [shut down before running](message-recovery.md#input-a-stopped-session-still-holds).
 
+### Requested compaction
+
+A compaction a client asks for (`thread/compact/start`) is work of the session,
+not of the request. Once the daemon has begun it, it goes on when the client,
+the hub or the line between them goes away, and it keeps the daemon from
+retiring. It ends when it is done, when it fails, or with Stop, Clear or the
+close of the session; one that is stopped leaves the history as it was.
+
+A session has at most one. Every later request joins the one that runs, and all
+of them are answered when it ends, with its outcome. A request whose client
+leaves is dropped alone. A failure that no request is left to hear is published
+as a session warning.
+
+While it runs, the thread is `active` for every client, which offers Stop.
+Messages and Clear are taken all the same: a message starts its turn at once,
+and the entries it adds stay behind the summary. Automatic compaction in such a
+turn keeps its own rules: of two that finish, the later one folds again on what
+the first left. A pending question refuses a new request (see
+[session questions](session-questions.md#compaction-and-recovery)).
+
+The [session](../../agent/session_compaction_request.go) owns the work, and the
+[server](../../server/server.go) publishes the status.
+
 ### MCP OAuth
 
 The credential record for one `(issuer, canonical endpoint)` is owned by
@@ -405,7 +448,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts every call it left unanswered, and then the results its last round misses. Results the disk refused are recorded in their turn before any later entry. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go), [refused results](../../agent/session_refused_results_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts every call it left unanswered, and then the results its last round misses. Results the disk refused are recorded in their turn before any later entry. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again; a client message's turn that the stop cut short stays owed instead and is reclaimed the same way as after a crash. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go), [turns the disk cut short](../../agent/session_cut_turn_test.go), [refused results](../../agent/session_refused_results_test.go) |
 | Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go) |
 | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |

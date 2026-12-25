@@ -174,7 +174,11 @@ func unavailableThreadReadResponseOwned(
 			// Use one retained candidate for delivery identity and disk projection.
 			entry, hasPast = savedEntryForRead(ctx, cfg, params)
 			if hasPast && entry.Row().ID != "" {
-				delivery = "local:" + entry.Row().ID
+				// The identity the request named, not the session that answers
+				// for it: a relay delivers the conversation's live frames under
+				// the former (threadRelayTarget).
+				named, _ := localPastThreadID(params)
+				delivery = localAppRef(named)
 			} else if cfg.Roster != nil {
 				if _, ok := cfg.Roster.RestartRequiredRootRef(normalizedAdmissionRef(params)); ok {
 					delivery = normalizedAdmissionRef(params)
@@ -1269,6 +1273,20 @@ func savedSessionID(cfg hubcore.WebConfig, ref, threadID string) string {
 	return cmp.Or(clearedInto(cfg, threadID), threadID)
 }
 
+// namedSessionParams addresses a saved lookup to the session params.ThreadID
+// names, for a caller that asks about something that session itself recorded: a
+// message it accepted, a run it executed. The local ref beside it would follow
+// the conversation to a replacement whose journal knows neither.
+func namedSessionParams(params appwire.ThreadReadParams) appwire.ThreadReadParams {
+	if strings.TrimSpace(params.ThreadID) == "" {
+		return params
+	}
+	if _, local := localPastThreadID(params); local {
+		params.Ref = ""
+	}
+	return params
+}
+
 // localPastThreadID names the session whose persisted journal answers a saved
 // read, and whether this hub's own index answers at all. An explicit ThreadID
 // names that session, because a ref can outlive the session it was minted for:
@@ -2111,6 +2129,16 @@ func pastThreadTitleFromMeta(row hubcore.PastRow, meta schema.SessionMeta) (titl
 	return title, name
 }
 
+// pastRowRef is the ref a saved row's session is served under. A replacement
+// that a later thread/clear replaced no longer answers for the conversation it
+// took over; what is left of it is its own history under its own ref.
+func pastRowRef(cfg hubcore.WebConfig, row hubcore.PastRow) string {
+	if cfg.Past != nil && cfg.Past.CurrentSession(row.ID) != row.ID {
+		return localAppRef(row.ID)
+	}
+	return row.Ref().String()
+}
+
 // pastRowThreadIdentity derives a saved row's local ref, parent ref and kind.
 // The list projection and the full saved-row construction must answer these
 // identically, so both derive them here.
@@ -2243,6 +2271,7 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	row := entry.Row()
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	thread := pastRowThreadBase(row)
+	thread.Evener.Ref = pastRowRef(cfg, row)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A past session has no live daemon, so it names its thread id; a live
 	// parent-managed delegate names its owner's serving instance instead.
@@ -2383,6 +2412,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// fabricated ladder, no invented capability, no guessed default.
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
 	thread := pastRowThreadBase(row)
+	thread.Evener.Ref = pastRowRef(cfg, row)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A standalone past session names its thread id; a parent-managed delegate
 	// still listed by a live owner names that owner's serving instance. Frontends

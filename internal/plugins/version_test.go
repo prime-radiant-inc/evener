@@ -7,6 +7,7 @@ func TestComputeVersion(t *testing.T) {
 		{"1.2.3", "9.9", "abcdef0123456789", "1.2.3"},
 		{"", "2.0", "abcdef0123456789", "2.0"},
 		{"", "", "abcdef0123456789ff", "abcdef012345"},
+		{"", "", "abc123", "abc123"},
 		{"", "", "", "unknown"},
 	}
 	for _, c := range cases {

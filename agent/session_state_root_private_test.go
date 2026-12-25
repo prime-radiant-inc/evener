@@ -113,14 +113,14 @@ func TestSessionKeepsMemoryWhenTheDefaultStateRootCannotBeTightened(t *testing.T
 	cfg.MemoryStateRoot = memoryRoot
 	s := newSession(t, withDir(dir), withConfig(cfg))
 	id := s.ID()
-	if memoryNamespaceUnavailable(s.cfg) {
+	if memoryNamespaceUnavailable(&s.cfg) {
 		t.Fatal("new session lost memory")
 	}
 	s.Close()
 
 	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{MemoryStateRoot: memoryRoot})
 	defer restored.Close()
-	if memoryNamespaceUnavailable(restored.cfg) {
+	if memoryNamespaceUnavailable(&restored.cfg) {
 		t.Fatal("restored session lost memory")
 	}
 }

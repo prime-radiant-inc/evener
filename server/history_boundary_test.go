@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -944,7 +945,13 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 		if err := os.RemoveAll(sess.TranscriptPath()); err != nil {
 			t.Fatal(err)
 		}
-		sess.SetClientMutationStartWakeFunc(func() {})
+		woken := make(chan struct{}, 1)
+		sess.SetClientMutationStartWakeFunc(func() {
+			select {
+			case woken <- struct{}{}:
+			default:
+			}
+		})
 		ps := bridgeParitySession(t, sess, stateDir)
 		t.Cleanup(func() { ps.close(t) })
 
@@ -953,7 +960,11 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 		}
 		// No execution ever starts: the refusal is at the claim, before any
 		// round begins (agent/session_lifecycle.go's
-		// refuseTurnOnUnhealthyTranscript runs first).
+		// refuseTurnOnUnhealthyTranscript runs first), for as long as the
+		// transcript cannot be created.
+		if err := os.Mkdir(sess.TranscriptPath(), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := sess.ProcessInput(context.Background(), "hello", nil); !isFailClosedRefusal(err) {
 			t.Fatalf("input on a session with no transcript = %v, want the fail-closed refusal", err)
 		}
@@ -961,6 +972,37 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 			t.Fatalf("second input = %v, want the fail-closed refusal", err)
 		}
 
+		// The session creates it by itself once it can: the message that waited
+		// runs, and the thread has a history from its first entry on.
+		if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+			ClientMutationID: "waiting", ExpectedInstanceID: sess.ID(),
+			Input: []appwire.InputItem{{Type: "text", Text: "waiting"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		script.script(func(llm.Request) (llm.Response, error) { return parityCommunicate("late-1", "answered", true), nil })
+		if err := os.Remove(sess.TranscriptPath()); err != nil {
+			t.Fatal(err)
+		}
+		for ran := false; !ran; { // the wake of its acceptance may still meet the refusal
+			select {
+			case <-woken:
+			case <-time.After(20 * time.Second): // TRIPWIRE: the retry's longest backoff is five seconds.
+				t.Fatal("nothing woke the waiting message")
+			}
+			var err error
+			if _, ran, err = sess.ProcessClientMutationStart(context.Background(), nil); err != nil && !isFailClosedRefusal(err) {
+				t.Fatal(err)
+			}
+		}
+		if len(ps.liveTurns(t)) == 0 {
+			t.Fatal("no client is told of the thread's history")
+		}
+		// A client told of a history it does not hold reads the thread again.
+		read, file := newHistoryClient(readWholeThread(t, ps.srv, sess.ID())).turnsInOrder(), fileHistoryTurns(t, sess.TranscriptPath())
+		if len(file) == 0 || !reflect.DeepEqual(read, file) {
+			t.Fatalf("a client reads\n%+v\nwant the recorded history\n%+v", read, file)
+		}
 		ps.close(t)
 		if got := visibleFailClosedDiagnostics(ps.seenSnapshot()); got != 1 {
 			t.Fatalf("%d visible fail-closed diagnostics, want 1", got)

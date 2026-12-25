@@ -222,12 +222,20 @@ func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	if err != nil {
 		return // best-effort: an unresolvable source means nothing to signal
 	}
-	relayKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
+	// A client subscribed under the identity its own read named: the session,
+	// or the ref of a conversation the session took over.
+	sessionKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
 	if err != nil {
 		return
 	}
-	r.server.Broadcast(relayKey, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-		ThreadID: threadID,
-		Ref:      ref,
-	})
+	keys := []string{sessionKey}
+	if refKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref}); err == nil && refKey != sessionKey {
+		keys = append(keys, refKey)
+	}
+	for _, key := range keys {
+		r.server.Broadcast(key, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+			ThreadID: threadID,
+			Ref:      ref,
+		})
+	}
 }

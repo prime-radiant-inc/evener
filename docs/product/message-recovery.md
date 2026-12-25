@@ -81,8 +81,11 @@ its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
 still waits for the connection-wide check. An accepted copy's check that fails
 while the connection stays up is asked again on the next recovery scan or
-resync, at first at once and then up to a minute apart; an answered check is not
-repeated by later resyncs.
+resync, at first at once and then up to a minute apart, also after the session
+has ended. A saved session's copy is only asked about, never sent again; a hub
+that cannot answer such a question leaves the check to be repeated. For a live
+session the first resync after each reconnect repeats an answered check, and
+later resyncs do not.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -119,7 +122,8 @@ target's storage-blocked fence — so a fenced target keeps Retry disabled
 exactly as its press would refuse.
 
 Every resume trigger — a composer, palette or ask-dock send on a fenced
-session, a recovery resend, the session notice's own Resume button — runs the
+session, a message the composer queues behind waiting ones there, a recovery
+resend, the session notice's own Resume button — runs the
 store's one resume sequence (`resumeSession`, whose `runResumeFencedForSend`
 in `cmd/evener-hub/frontend/src/stores/threads.ts` is the only production
 `resumeThread` caller), with one in-flight drive per ref: a press that
@@ -205,10 +209,13 @@ arrives, whether it was written as a send, a queued message or a steer. The next
 message is therefore queued behind it even when the session reads idle. This
 covers messages written while the hub or the session's machine was away,
 including one pressed after the reconnect and before the session has been read.
+The tabs of a browser share one outbox and send it in one order, so a message
+that waits there counts in every tab, whichever tab wrote it.
 
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
-  releases it.
+  releases it. In the browser and on Android, a queued message that the session
+  accepted and does not show yet still counts as waiting.
 - Every client shows the session's queue in the session's order, whichever
   client wrote each message. In the browser, a message the session has already
   taken from the queue or started stands ahead of it. A message of this client
@@ -219,8 +226,8 @@ including one pressed after the reconnect and before the session has been read.
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
-- On the iPhone and Android, a Send on a session that needs a resume still
-  resumes it when it is queued behind waiting messages.
+- A Send on a session that needs a resume still resumes it when it is queued
+  behind waiting messages. So does a review sent from a document on Android.
 
 ## A Stop whose session has no daemon
 
@@ -594,7 +601,11 @@ Browser and native outboxes share one receipt-settlement rule from the AppWire
 package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receipt
 keeps an accepted copy of an input-bearing turn and of a note save until
 authoritative state describes it, a receipt-only control keeps none, and a
-recovery row a composer has edited outlives settlement.
+recovery row a composer has edited outlives settlement. A session that a Clear
+replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, that token also

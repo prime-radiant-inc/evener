@@ -275,8 +275,15 @@ type Server struct {
 	// appDescendantHistorySource is the descendants' recorded-entry hook's
 	// lock-free view of the served root (see descendantHistorySource).
 	appDescendantHistorySource atomic.Pointer[descendantHistorySource]
+	// appUnwrittenRoot is the served root while its transcript does not exist,
+	// nil otherwise; ReplaceAppIdentity stores it.
+	appUnwrittenRoot atomic.Pointer[unwrittenRoot]
 	// appActiveTurnID is the running execution SetProcessingTurn published.
 	appActiveTurnID string
+	// appCompactingThreadID is the root whose session compacts at a client's
+	// request, empty when none does. It names the thread so that a session a
+	// clear replaced cannot speak for its replacement.
+	appCompactingThreadID string
 	// appPendingStableTurnID is the execution SetProcessingTurn published
 	// until its EXECUTION_STARTED is projected, while the ordered event
 	// consumer may still drain the input before it. It is not an admission
@@ -353,7 +360,6 @@ type Server struct {
 	// first binding strands a Manager tool woken by SetHubClient.
 	testOnlySessionToolsPublished func(*runtimeHubClients)
 	sandboxEscalationResolveAs    func(string, bool, schema.SessionActor) error
-	cancelFunc                    context.CancelFunc
 	goalFunc                      func(objective string) (bool, error)
 	// notesHumanSetFunc is called by the appwire notes/human/set method. The
 	// callback returns the full atomic acceptance result, including its receipt.
@@ -649,22 +655,6 @@ func (s *Server) IncrementTurns() {
 	s.mu.Unlock()
 }
 
-// SetCancelFunc sets the cancel function used by turn/interrupt.
-// The session loop arms it per turn and clears it between turns, so it answers
-// "is a cancel armed right now" and nothing more durable than that.
-//
-// It is deliberately not what appCapabilities reads for Interrupt: that bit
-// follows the retry-safe handler the RPC dispatches through
-// (SetRetrySafeTurnFunctions), because a harness wired only with a cancel
-// would answer turn/interrupt with Unavailable. Reading this per-turn field
-// for the capability also published "a turn is running and cannot be stopped"
-// in the gaps between arming and publishing (kata 5gdv).
-func (s *Server) SetCancelFunc(cancel context.CancelFunc) {
-	s.mu.Lock()
-	s.cancelFunc = cancel
-	s.mu.Unlock()
-}
-
 // SetSandboxEscalationResolveFunc sets the callback that delivers a human's
 // approve/deny decision for a pending sandbox-exemption escalation (M7) to the
 // session. It is invoked by the evener/sandbox/escalation/resolve daemon handler.
@@ -918,6 +908,40 @@ func (s *Server) SetProcessingTurn(turnID string) {
 			ref:      ref,
 			method:   appwire.NotifyThreadStatusChanged,
 			params:   appwire.ThreadStatusChangedParams{ThreadID: threadID, Ref: ref, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
+		}})
+	})
+}
+
+// SetCompacting publishes that threadID's session compacts at a client's
+// request, or no longer does. The thread is active meanwhile, so that every
+// client sees the work and can stop it, also one that did not ask for it. serve
+// installs it as the session's Session.SetCompactionRunningFunc.
+func (s *Server) SetCompacting(threadID string, running bool) {
+	// The status that ends the compaction carries the figures it moved, also
+	// when its events are still on their way.
+	s.refreshFacets(facetMeters)
+	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
+		s.mu.Lock()
+		rootID, ref := s.appRootIdentityLocked()
+		if threadID != rootID {
+			s.mu.Unlock()
+			return nil
+		}
+		s.appCompactingThreadID = ""
+		if running {
+			s.appCompactingThreadID = threadID
+		}
+		status := appStatus(s.status.State, s.processing)
+		unmoved := s.processing || status == appwire.ThreadStatusClosed
+		s.mu.Unlock()
+		if unmoved {
+			return nil
+		}
+		return s.recordAppNotifications(threadID, []pendingAppNotification{{
+			threadID: threadID,
+			ref:      ref,
+			method:   appwire.NotifyThreadStatusChanged,
+			params:   appwire.ThreadStatusChangedParams{ThreadID: threadID, Ref: ref, Status: appwire.ThreadStatus{Type: status}},
 		}})
 	})
 }

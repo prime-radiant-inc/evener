@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -643,6 +645,60 @@ func appendSessionObservedByWithFS(fs afero.Fs, dir, workerSessionID, observerSe
 		// observerSessionID is persisted as data and never joined into a path here.
 		meta.ObservedBy = stableUnion(meta.ObservedBy, []string{observerSessionID})
 		return writeSessionMetaLocked(fs, dir, meta)
+	})
+}
+
+// ConversationClaimOutranks reports whether a, not b, answers for a conversation
+// that both record in WorkspaceRef: the session created last does.
+func ConversationClaimOutranks(a, b SessionMeta) bool {
+	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID)) > 0
+}
+
+// TakeBackConversation withdraws the claims on ref that would outrank holder,
+// the session a daemon serves ref with. A thread/clear that did not finish can
+// leave such a claim, and once no daemon serves ref the claim alone would decide
+// which session the conversation shows. Older claims stay, because their
+// sessions were replaced; the session that opened the conversation records no
+// claim of its own, so every other one outranks it. A session whose process
+// lives keeps its record, which is that process's to write.
+func TakeBackConversation(dir, ref string, holder SessionMeta) error {
+	files, err := ListSessionMetaFiles(dir)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, file := range files {
+		if !file.Eligible || file.ID == holder.ID {
+			continue
+		}
+		// This runs while a person waits for the session to resume, and hardly
+		// any record names the ref: only those that do are worth decoding.
+		data, err := afero.ReadFile(sessionMetaFS, SessionMetaPath(dir, file.ID))
+		if err != nil || !bytes.Contains(data, []byte(ref)) {
+			continue
+		}
+		claimant, err := LoadSessionMeta(dir, file.ID)
+		if err != nil || claimant.WorkspaceRef != ref ||
+			(holder.WorkspaceRef == ref && !ConversationClaimOutranks(claimant, holder)) {
+			continue
+		}
+		if held, _, err := SessionLivelockHeld(dir, claimant.ID); err != nil || held {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		failed = errors.Join(failed, withdrawConversationClaim(dir, claimant.ID, ref))
+	}
+	return failed
+}
+
+func withdrawConversationClaim(dir, id, ref string) error {
+	return WithSessionMetaWriteLock(dir, id, func() error {
+		meta, err := loadSessionMetaFS(sessionMetaFS, dir, id)
+		if err != nil || meta.WorkspaceRef != ref {
+			return err
+		}
+		meta.WorkspaceRef = ""
+		return writeSessionMetaLocked(sessionMetaFS, dir, meta)
 	})
 }
 

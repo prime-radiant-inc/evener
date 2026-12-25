@@ -1,5 +1,6 @@
 import { WireError } from "../errors";
 import type {
+  SnapshotIdentity,
   Thread,
   ThreadItemPosition,
   ThreadReadParams,
@@ -45,6 +46,8 @@ export class OlderPagesHub {
   /** Rows each older page carried, in the same order; null when refused. */
   readonly served: (number[] | null)[] = [];
   reads = 0;
+  /** The snapshot each latest-window read named as held, in order. */
+  readonly held: (SnapshotIdentity | undefined)[] = [];
   /** Restart right after every read, so no cursor is ever taken back. */
   restartsAfterRead = false;
   private run = 1;
@@ -67,10 +70,24 @@ export class OlderPagesHub {
 
   read = (params: Partial<ThreadReadParams> = {}): ThreadReadResponse => {
     this.reads += 1;
+    this.held.push(params.heldSnapshot);
+    const facts = this.facts();
+    // An outline read that names what the client holds is answered with the
+    // changes alone: no window, and no cursor.
+    if (params.itemsView === "outline" && params.heldSnapshot) {
+      const changed = this.before(this.count + 1, params.heldSnapshot.length / 10 + 1).turns;
+      return {
+        ...facts,
+        thread: this.options.thread([]),
+        requestGeneration: params.requestGeneration,
+        deltaOnly: true,
+        changes: { items: changed.flatMap((turn) => turn.items ?? []) },
+      } as ThreadReadResponse;
+    }
     const { turns, cursor } = this.before(this.count + 1);
     if (this.restartsAfterRead) this.restart();
     return {
-      ...this.facts(),
+      ...facts,
       thread: this.options.thread(turns),
       ...(params.requestGeneration === undefined ? {} : { requestGeneration: params.requestGeneration }),
       ...(cursor === undefined ? {} : { olderCursor: cursor }),
@@ -100,8 +117,7 @@ export class OlderPagesHub {
     return this.saved ? "saved" : `run-${this.run}`;
   }
 
-  private before(boundary: number): { turns: Turn[]; cursor?: string } {
-    const first = Math.max(1, boundary - this.window);
+  private before(boundary: number, first = Math.max(1, boundary - this.window)): { turns: Turn[]; cursor?: string } {
     const turns: Turn[] = [];
     for (let entry = first; entry < boundary; entry += 1) turns.push(numberedTurn(entry));
     return first > 1 ? { turns, cursor: `${this.runName()}@${first}` } : { turns };

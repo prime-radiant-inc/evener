@@ -10,6 +10,10 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { unified } from "unified";
+import parse from "remark-parse";
+import gfm from "remark-gfm";
+import { visit } from "unist-util-visit";
 import { prepare } from "./prepare.mjs";
 import { checkBuilt } from "./check-built.mjs";
 
@@ -50,12 +54,20 @@ async function fixture(
   return { root, manifest, out: path.join(root, "output") };
 }
 
+async function markdownTree(file, ...plugins) {
+  return unified().use(parse).use(plugins).parse(await readFile(file, "utf8"));
+}
+function linksIn(tree) {
+  const links = [];
+  visit(tree, "link", (node) => {
+    links.push(node.url);
+  });
+  return links;
+}
+
 test("publishes only manifest members, rewrites nested links and emits complete exports", async (t) => {
   const f = await fixture(t);
   await prepare(f);
-  const { unified } = await import("unified");
-  const { default: parse } = await import("remark-parse");
-  const { visit } = await import("unist-util-visit");
   for (const [file, want] of [
     ["index.md", "/reference/two.html#repeat-1"],
     [
@@ -63,18 +75,12 @@ test("publishes only manifest members, rewrites nested links and emits complete 
       "https://evener.org/markdown/reference/two.md#repeat-1",
     ],
   ]) {
-    const tree = unified()
-      .use(parse)
-      .parse(await readFile(path.join(f.out, file), "utf8"));
-    const links = [];
+    const tree = await markdownTree(path.join(f.out, file));
     const code = [];
-    visit(tree, "link", (n) => {
-      links.push(n.url);
-    });
     visit(tree, "code", (n) => {
       code.push(n.value);
     });
-    assert.deepEqual(links, [
+    assert.deepEqual(linksIn(tree), [
       want,
       "https://github.com/prime-radiant-inc/evener/blob/main/src/a.go#L1",
       "https://github.com/prime-radiant-inc/evener/blob/main/docs/hidden.md#secret",
@@ -87,26 +93,31 @@ test("publishes only manifest members, rewrites nested links and emits complete 
     "public",
     "reference",
   ]);
-  const index = unified()
-    .use(parse)
-    .parse(await readFile(path.join(f.out, "public/llms.txt"), "utf8"));
-  const urls = [];
-  visit(index, "link", (n) => {
-    urls.push(n.url);
-  });
-  assert.deepEqual(urls, [
+  const index = await markdownTree(path.join(f.out, "public/llms.txt"));
+  assert.deepEqual(linksIn(index), [
     "https://evener.org/markdown/index.md",
     "https://evener.org/markdown/reference/two.md",
   ]);
 });
-for (const url of [
-  "missing.md",
-  "nested/two%20words.md#absent",
-  "hidden.md#absent",
-  "../../outside.md",
-])
-  test(`rejects invalid local reference ${url}`, async (t) => {
-    const f = await fixture(t, `[bad](${url})`);
+const refused = {
+  "a missing page": { body: "[bad](missing.md)" },
+  "a missing fragment": { body: "[bad](nested/two%20words.md#absent)" },
+  "a missing fragment of an unpublished page": { body: "[bad](hidden.md#absent)" },
+  "a link out of the repository": { body: "[bad](../../outside.md)" },
+  "source lines past the end of the file": { body: "[code](../src/a.go#L2-L4)" },
+  "a component": { body: "<Widget />" },
+  "a component inside supported HTML": { body: "<details>\n<Widget />\n</details>" },
+  "a reference image that is not a selected asset": {
+    body: "![image][pic]\n\n[pic]: pic.svg",
+    setup: (f) => writeFile(path.join(f.root, "docs/pic.svg"), "<svg/>"),
+  },
+  "two pages at one route": { setup: (f) => (f.manifest.pages[1].path = "index.md") },
+  "a route out of the output": { setup: (f) => (f.manifest.pages[1].path = "../escape.md") },
+};
+for (const [name, { body, setup }] of Object.entries(refused))
+  test(`rejects ${name}`, async (t) => {
+    const f = await fixture(t, body);
+    await setup?.(f);
     await assert.rejects(prepare(f));
   });
 test("supports reference links, images through explicit asset selection, and same-page fragments", async (t) => {
@@ -125,34 +136,10 @@ test("supports reference links, images through explicit asset selection, and sam
     '<svg xmlns="http://www.w3.org/2000/svg"/>',
   );
 });
-test("rejects duplicate routes and paths outside repository", async (t) => {
-  const f = await fixture(t);
-  f.manifest.pages[1].path = "index.md";
-  await assert.rejects(prepare(f));
-  f.manifest.pages[1].path = "../escape.md";
-  await assert.rejects(prepare(f));
-});
-test("reference images require explicit assets, just like inline images", async (t) => {
-  const f = await fixture(t, "![image][pic]\n\n[pic]: pic.svg");
-  await writeFile(path.join(f.root, "docs/pic.svg"), "<svg/>");
-  await assert.rejects(prepare(f));
-});
-test("rejects component HTML rather than exporting renderer code", async (t) => {
-  const f = await fixture(t, "<Widget />");
-  await assert.rejects(prepare(f));
-});
 test("preserves tables and removes stale generated members on regeneration", async (t) => {
   const f = await fixture(t, "| a | b |\n| - | - |\n| 1 | 2 |");
   await prepare(f);
-  const { unified } = await import("unified");
-  const { default: parse } = await import("remark-parse");
-  const { default: gfm } = await import("remark-gfm");
-  const tree = unified()
-    .use(parse)
-    .use(gfm)
-    .parse(
-      await readFile(path.join(f.out, "public/markdown/index.md"), "utf8"),
-    );
+  const tree = await markdownTree(path.join(f.out, "public/markdown/index.md"), gfm);
   assert.equal(
     tree.children.find((n) => n.type === "table").children.length,
     2,
@@ -161,24 +148,12 @@ test("preserves tables and removes stale generated members on regeneration", asy
   await prepare(f);
   assert.deepEqual((await readdir(f.out)).sort(), ["index.md", "public"]);
 });
-test("rejects source-code line fragments outside the target file", async (t) => {
-  const f = await fixture(t, "[code](../src/a.go#L2-L4)");
-  await assert.rejects(prepare(f));
-});
-test("rejects components nested inside otherwise supported HTML blocks", async (t) => {
-  const f = await fixture(t, "<details>\n<Widget />\n</details>");
-  await assert.rejects(prepare(f));
-});
 test("retains Mermaid language and source in complete Markdown exports", async (t) => {
   const diagram = "flowchart TD\n  Session[Session] --> Turn[Turn]";
   const f = await fixture(t, "```mermaid\n" + diagram + "\n```");
   await prepare(f);
-  const { unified } = await import("unified");
-  const { default: parse } = await import("remark-parse");
   for (const file of ["index.md", "public/markdown/index.md"]) {
-    const tree = unified()
-      .use(parse)
-      .parse(await readFile(path.join(f.out, file), "utf8"));
+    const tree = await markdownTree(path.join(f.out, file));
     const code = tree.children.find((node) => node.type === "code");
     assert.equal(code.lang, "mermaid");
     assert.equal(code.value, diagram);
@@ -198,9 +173,6 @@ test("resolves entity-encoded HTML ids to percent-encoded source and rendered fr
   await writeFile(path.join(f.root, "docs/start.md"), source);
   await prepare(f);
 
-  const { unified } = await import("unified");
-  const { default: parse } = await import("remark-parse");
-  const { visit } = await import("unist-util-visit");
   for (const [file, expected] of [
     ["index.md", "/index.html#a%26b"],
     [
@@ -208,12 +180,8 @@ test("resolves entity-encoded HTML ids to percent-encoded source and rendered fr
       "https://evener.org/markdown/index.md#a%26b",
     ],
   ]) {
-    const tree = unified()
-      .use(parse)
-      .parse(await readFile(path.join(f.out, file), "utf8"));
-    const links = [];
-    visit(tree, "link", (node) => links.push(node.url));
-    assert.deepEqual(links, [expected]);
+    const tree = await markdownTree(path.join(f.out, file));
+    assert.deepEqual(linksIn(tree), [expected]);
   }
 
   const built = path.join(f.root, "rendered");

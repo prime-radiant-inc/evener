@@ -643,6 +643,31 @@ func TestSessionActivityWarmCountsIncludeNewDescendants(t *testing.T) {
 	requireTotal(5)
 }
 
+// Opening a new descendant's own list opens its source later than the branch
+// below it was admitted. The branch is still newer than the source above both.
+func TestSessionActivityWarmCountsIncludeBranchBelowOpenedDescendant(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	at := time.Unix(100, 0).UTC()
+	establish := func(sessionID string) {
+		t.Helper()
+		if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", sessionID)}); err != nil || !page.Page.Complete {
+			t.Fatalf("establish %s: %+v error=%v", sessionID, page, err)
+		}
+	}
+	establish(s.ID())
+	child, _ := newSessionActivityChildJournal(t, s, "dlg_opened", at)
+	grandchild, store := newSessionActivityNestedJournal(t, s, "dlg_below", "dlg_opened", at)
+	if err := store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "below-shell", Type: jobstore.JobShell, Background: true, OwnerSessionID: grandchild, TS: at, StartedAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	establish(child)
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 1 || !summary.Watches.Known || summaryRefreshPending(t, summary) {
+		t.Fatalf("summary=%+v error=%v, want one known job", summary, err)
+	}
+}
+
 // A new descendant's journal that outgrows one summary's budget is folded over
 // several, and each unfinished one asks for the next.
 func TestSessionActivityWarmCountsFoldNewDescendantInBoundedSteps(t *testing.T) {

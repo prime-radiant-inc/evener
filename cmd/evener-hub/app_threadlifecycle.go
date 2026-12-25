@@ -1570,15 +1570,15 @@ func resumeOwnership(cfg hubcore.WebConfig, requestedID, requestedRefID string) 
 }
 
 // clearedInto names the session a thread/clear moved the conversation id opened
-// to, as the replacement's own metadata records it, or "" when id still answers
-// for itself. It is the one answer left once no daemon serves the conversation:
+// to, as the replacement's own metadata records it, or "" when a ref with id
+// stands for the session itself (PastIndex.RefSession). It is the one answer left once no daemon serves the conversation:
 // the rendezvous marker leaves with the daemon, and this hub's redirects leave
 // with the hub.
 func clearedInto(cfg hubcore.WebConfig, id string) string {
 	if cfg.Past == nil {
 		return ""
 	}
-	if current := cfg.Past.CurrentSession(id); current != id {
+	if current := cfg.Past.RefSession(id); current != id {
 		return current
 	}
 	return ""
@@ -1635,9 +1635,15 @@ func resumeOwnershipStep(cfg hubcore.WebConfig, requestedID string) (string, []s
 		target, found = current, true
 	}
 	// A clear after the last completed resume moved the conversation past the
-	// session that resume settled on.
+	// session that resume settled on. Resuming any session it left, a replaced
+	// replacement included, would take the conversation back from the newest.
 	if !found {
-		if target = cmp.Or(clearedInto(cfg, requestedID), resolvedTarget); target != "" {
+		if cfg.Past != nil {
+			if current := cfg.Past.CurrentSession(requestedID); current != requestedID {
+				target = current
+			}
+		}
+		if target = cmp.Or(target, resolvedTarget); target != "" {
 			found = true
 		}
 	}

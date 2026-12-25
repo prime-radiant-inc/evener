@@ -124,18 +124,25 @@ func invalidated(_ history: HistoryState, _ signal: HistorySignal = HistorySigna
     return next
 }
 
-/// Whether an identity is stale against held history. The boot-generation
-/// verdict runs first; only an applied boot compares epochs.
+/// Whether an identity is stale against what held history has, or awaits. The
+/// boot-generation verdict runs first; only an applied boot compares epochs.
+///
+/// Two absent boot generations compare equal without naming a boot, so between
+/// them a lower epoch may be a restarted count. Another incarnation then is a
+/// replacement, not an old read: request generations have already dropped every
+/// answer that a newer read or an invalidation superseded. A push has no
+/// request to order it, so `classifySignal` keeps ordering live updates and
+/// pages by epoch.
 private func staleRead(_ held: HistoryState, _ identity: ReadIdentity) -> Bool {
-    if !held.isLive {
-        return classifySignal(held, HistorySignal(bootGeneration: identity.bootGeneration, epoch: identity.epoch))
-            == .ignore
-    }
-    switch BootGeneration.compare(held: held.bootGeneration, incoming: identity.bootGeneration) {
+    let awaited = held.awaited ?? .init(bootGeneration: held.bootGeneration, epoch: held.epoch)
+    switch BootGeneration.compare(held: awaited.bootGeneration, incoming: identity.bootGeneration) {
     case .ignore: return true
-    case .apply: return identity.epoch < held.epoch
     case .replace: return false
+    case .apply: break
     }
+    if identity.epoch >= awaited.epoch { return false }
+    let bootsNamed = !awaited.bootGeneration.isEmpty || !identity.bootGeneration.isEmpty
+    return bootsNamed || identity.incarnation == nil || identity.incarnation == held.incarnation
 }
 
 /// What a latest-window read does to held history.
