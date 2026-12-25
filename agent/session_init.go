@@ -1952,6 +1952,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// maintains the invariant, restore included.
 	s.setAskPendingLocked(restoredAskPending)
 	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
 	s.mu.Unlock()
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),
