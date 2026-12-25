@@ -243,9 +243,14 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 
 // headlessSteeringInputs collects pending user steering entries in
 // SteeringOrder, the same order native drains them, then daemon steering.
-// holdPeers leaves other sessions' messages pending.
-func headlessSteeringInputs(snapshot *clientMutationSnapshot, holdPeers bool) []HeadlessSteeringInput {
+// While askPending, other sessions' messages stay pending unless the batch holds
+// the user's answer.
+func headlessSteeringInputs(snapshot *clientMutationSnapshot, askPending bool) []HeadlessSteeringInput {
 	var out []HeadlessSteeringInput
+	holdPeers := askPending && !slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
+		origin := steeringOriginFromJournal(snapshot.Journal, id)
+		return snapshot.PendingExecutions[id].ExecutionState == "accepted" && steeringAnswersAsk(origin.source(), origin, "")
+	})
 	for _, id := range snapshot.SteeringOrder {
 		pending, ok := snapshot.PendingExecutions[id]
 		if !ok || pending.ExecutionState != "accepted" {

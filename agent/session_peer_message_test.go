@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -211,6 +212,48 @@ func TestPeerMessageBacklogIsBounded(t *testing.T) {
 	}
 }
 
+func TestInterruptedPeerAcceptanceLeavesNothingUnfinished(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := newQueuePersistTestSession(t, dir)
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatal(err)
+	}
+	s.clientMutations.faults.AfterReservation = func() error { return errors.New("process died") }
+	_, _ = s.AcceptPeerMessage(peerMessageForTest("m1", "hello"))
+	id := s.ID()
+	s.Close()
+
+	restored := restoreQueuePersistTestSession(t, dir, id)
+	defer restored.Close()
+	if err := restored.ensureClientMutationStore(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := restored.clientMutations.snapshot()
+	if record, ok := snapshot.Journal["m1"]; ok && (record.OperationState == clientMutationOperationInFlight || unreadPeerMessages(&snapshot) != 1) {
+		t.Fatalf("recovered record = %+v with %d unread, want no record or a readable message", record, unreadPeerMessages(&snapshot))
+	}
+}
+
+// A Stop holds the queue as soon as it is accepted, and steering only once it
+// finalizes. A turn in between must already leave the message alone.
+func TestStopHoldsPeerMessagesBeforeItFinalizes(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+	acceptPeerMessageForTest(t, s, peerMessageForTest("m1", "hello"))
+	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		snapshot.QueueHeld = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.injectDrainedSteering()
+	if n := len(peerSteeringTurns(s)); n != 0 {
+		t.Fatalf("a stopping session read %d messages", n)
+	}
+}
+
 // A turn that starts for another reason, such as a finished job, drains the
 // steering queue; it must leave a held message for the user's own turn.
 func TestHeldPeerMessageStaysOutOfOtherTurns(t *testing.T) {
@@ -327,6 +370,25 @@ func TestHeadlessPeerMessageWaitsBehindAPendingQuestion(t *testing.T) {
 	claim, ok, err := store.ClaimNextTurn(true)
 	if err != nil || !ok || len(claim.Steering) != 1 || claim.Steering[0].Source == events.SteeringSourcePeer || claim.ClientMutationID == "m1" {
 		t.Fatalf("claim = %+v ok=%t err=%v, want only the daemon's notice", claim, ok, err)
+	}
+}
+
+// The user's answer releases the messages that waited behind the question, so
+// the turn that answers also reads them.
+func TestHeadlessAnswerCarriesTheMessagesItReleases(t *testing.T) {
+	t.Parallel()
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	if _, err := store.AcceptPeerMessage(peerMessageForTest("m1", "use postgres"), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
+		ClientMutationID: "answer", Input: clientMutationInput("sqlite", nil, nil),
+	}, schema.SessionActor{Kind: "human"}); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := store.ClaimNextTurn(true)
+	if err != nil || !ok || len(claim.Steering) != 2 || claim.ClientMutationID != "answer" {
+		t.Fatalf("claim = %+v ok=%t err=%v, want the answer and the message it releases", claim, ok, err)
 	}
 }
 

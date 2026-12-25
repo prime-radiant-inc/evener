@@ -97,6 +97,9 @@ func TestDelegateSendRetriesOnlyALostAnswer(t *testing.T) {
 	unknown := appwire.WireError{Code: appwire.CodeInternalError, Message: "daemon answer lost", Data: map[string]any{
 		"mutationOutcome": string(appwire.MutationOutcomeUnknown),
 	}}
+	blocked := appwire.WireError{Code: appwire.CodeUnavailable, Message: "resume failed", Data: map[string]any{
+		"mutationOutcome": string(appwire.MutationOutcomeUnknown), "retryDisposition": string(appwire.RetryDispositionBlocked),
+	}}
 	for name, tc := range map[string]struct {
 		errs    []error
 		sends   int
@@ -104,6 +107,7 @@ func TestDelegateSendRetriesOnlyALostAnswer(t *testing.T) {
 	}{
 		"recovered":  {[]error{lost}, 2, false},
 		"unknown":    {[]error{unknown}, 2, false},
+		"blocked":    {[]error{blocked}, 1, true},
 		"still lost": {[]error{lost, lost}, 2, true},
 		"refused":    {[]error{appwire.InvalidRequest("archived").NotAccepted("m")}, 1, true},
 	} {

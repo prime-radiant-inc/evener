@@ -165,6 +165,7 @@ struct NoticeWords {
         case .goalObjective: Text("Goal restated", comment: "Transcript caption: the session's goal was restated to the agent.")
         case .transcriptPointer: Text("Pointed to an earlier transcript", comment: "Transcript caption: the agent was pointed at an earlier transcript.")
         case .providerFailure: Text("The model provider failed", comment: "Transcript caption: a model provider call failed.")
+        case .sessionMessage: Text("Message from another session", comment: "Transcript caption over a message another session sent this one, when its sender cannot be read.")
         case .delegateNudge: Text("Reminded of its agents", comment: "Transcript caption: the agent was reminded of its delegates.")
         default: Text("Note to the agent", comment: "Transcript caption over a note the system gave the agent.")
         }
@@ -225,6 +226,11 @@ struct NotificationWords {
             if status == "completed" || status == "done" { return Text("Job finished", comment: "A job's row: it finished.") }
             return Text("Job \(toolNameWords(status))", comment: "A job's row. The placeholder is the status it ended in, like cancelled.")
         case .jobEnded(nil): return Text("Job ended", comment: "A job's row: it ended, and how is not known.")
+        case .sessionMessage:
+            if notification.name != nil {
+                return Text("Message from", comment: "A transcript row over a message another session sent, before that session's name.")
+            }
+            return Text("Message from another session", comment: "A transcript row over a message another session sent, when the session has no name.")
         case .observerCallback: return Text("Callback", comment: "A row: an observer's callback arrived.")
         }
     }

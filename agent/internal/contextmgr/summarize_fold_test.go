@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,8 +129,24 @@ func TestForceCompactGivesTheSummarizerPeerMessagesAsAnAgents(t *testing.T) {
 	if !found {
 		t.Fatalf("the summarizer never saw the peer message:\n%s", prompt)
 	}
-	if strings.LastIndex(heading, "### "+checkpointAgentAuthoredHeading) <= strings.LastIndex(heading, "### User") {
+	if strings.LastIndex(heading, "### "+checkpointPeerHeading) <= strings.LastIndex(heading, "### User") {
 		t.Fatalf("summarizer prompt must carry the peer frame unattributed to the user:\n%s", prompt)
+	}
+}
+
+// A second compaction reads the first one's checkpoint back. A peer message must
+// come back as an agent's words: a "user" entry is kept ahead of everything
+// else, at the partner's expense.
+func TestCheckpointedPeerMessageStaysAnAgentsAcrossCompactions(t *testing.T) {
+	t.Parallel()
+	entries := []checkpointConversationEntry{
+		{Role: "user", Text: "start"},
+		{Role: "user", Text: "assignment", AgentAuthored: true},
+		{Role: "agent", Text: "peer frame", AgentAuthored: true},
+		{Role: "agent", Text: "reply"},
+	}
+	if got := extractMarkdownConversation(renderCheckpointConversation(entries)); !slices.Equal(got, entries) {
+		t.Fatalf("read back %+v, want %+v", got, entries)
 	}
 }
 

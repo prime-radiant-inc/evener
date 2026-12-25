@@ -51,7 +51,7 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 	rebound := s.hubWatchSignal
 	s.mu.Unlock()
 	response, err := client.Invoke(ctx, request)
-	if err != nil && ctx.Err() == nil && !definiteRefusal(err) {
+	if err != nil && ctx.Err() == nil && retryablePeerSend(err) {
 		// The hub may have delivered the message before its answer was lost. The
 		// receiver drops a second copy with the same ID.
 		timer := time.NewTimer(hubClientBindingWait)
@@ -61,17 +61,32 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		case <-rebound:
 		case <-timer.C:
 		}
-		if response, err = client.Invoke(ctx, request); err != nil {
-			return nil, fmt.Errorf("the message may or may not have arrived; ask before relying on it: %w", err)
-		}
+		response, err = client.Invoke(ctx, request)
 	}
 	if err != nil {
-		return nil, err
+		if definiteRefusal(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("the message may or may not have arrived; ask before relying on it: %w", err)
 	}
 	if response.Message == nil {
 		return nil, appwire.Unavailable("the hub returned no receipt")
 	}
 	return *response.Message, nil
+}
+
+// retryablePeerSend reports whether sending the same message again could settle
+// err. The hub marks a failure that would only repeat as blocked.
+func retryablePeerSend(err error) bool {
+	if definiteRefusal(err) {
+		return false
+	}
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		return true
+	}
+	data, _ := appwire.DecodedErrorData(wire.Data)
+	return data.RetryDisposition != appwire.RetryDispositionBlocked
 }
 
 // definiteRefusal reports whether err says the message was not accepted. A lost

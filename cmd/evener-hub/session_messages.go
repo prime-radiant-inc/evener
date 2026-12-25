@@ -38,15 +38,16 @@ type sessionMessageRates struct {
 type sentSessionMessage struct {
 	id string
 	at time.Time
-	// receiver is the session instance the message was first sent to. A Clear
-	// gives the same ref a new instance, which never saw the message ID.
+	// receiver is the session instance the message was first sent to, empty
+	// until a delivery is attempted. A Clear gives the same ref a new instance,
+	// which never saw the message ID.
 	receiver string
 }
 
-// admit records message id from sender to the instance receiver, or reports
-// that the sender has used up its window. A retry of a recorded message is
-// always admitted, and returns the instance the message first went to.
-func (r *sessionMessageRates) admit(sender, id, receiver string) (string, bool) {
+// admit records message id from sender, or reports that the sender has used up
+// its window. A retry of a recorded message is always admitted, and is not
+// fresh.
+func (r *sessionMessageRates) admit(sender, id string) (fresh, admitted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
@@ -54,19 +55,37 @@ func (r *sessionMessageRates) admit(sender, id, receiver string) (string, bool) 
 		now = r.now()
 	}
 	recent := slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return now.Sub(m.at) > sessionMessageWindow })
-	known := slices.IndexFunc(recent, func(m sentSessionMessage) bool { return m.id == id })
-	admitted := known >= 0 || len(recent) < maxSessionMessagesPerWindow
-	switch {
-	case known >= 0:
-		receiver = cmp.Or(recent[known].receiver, receiver)
-	case admitted:
-		recent = append(recent, sentSessionMessage{id: id, at: now, receiver: receiver})
+	known := slices.ContainsFunc(recent, func(m sentSessionMessage) bool { return m.id == id })
+	fresh = !known && len(recent) < maxSessionMessagesPerWindow
+	if fresh {
+		recent = append(recent, sentSessionMessage{id: id, at: now})
 	}
 	if r.sent == nil {
 		r.sent = map[string][]sentSessionMessage{}
 	}
 	r.sent[sender] = recent
-	return receiver, admitted
+	return fresh, known || fresh
+}
+
+// pin names the instance message id must reach: the one its first delivery
+// went to, which is instance when this is the first.
+func (r *sessionMessageRates) pin(sender, id, instance string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.sent[sender] {
+		if m := &r.sent[sender][i]; m.id == id {
+			m.receiver = cmp.Or(m.receiver, instance)
+			return m.receiver
+		}
+	}
+	return instance
+}
+
+// release forgets a message its receiver refused.
+func (r *sessionMessageRates) release(sender, id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent[sender] = slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return m.id == id })
 }
 
 // message delivers one session's text to another, resuming a receiver whose
@@ -82,14 +101,13 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	if m.ClientMutationID == "" {
 		return none, appwire.InvalidParams("a session message needs a clientMutationId")
 	}
-	receiver, err := o.admitSessionMessage(ctx, caller, m)
+	fresh, err := o.admitSessionMessage(ctx, caller, m)
 	if err != nil {
 		return none, err
 	}
 	params := appwire.SessionMessageDeliverParams{
 		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: caller.Ref, Text: m.Text,
-		ExpectedInstanceID: receiver,
-		Provenance:         provenance.WithSessionMessage(m.Provenance, caller.Ref, m.ClientMutationID),
+		Provenance: provenance.WithSessionMessage(m.Provenance, caller.Ref, m.ClientMutationID),
 	}
 	if entry, ok := o.liveEntry(caller.Ref); ok {
 		sender := o.peerFromEntry(entry)
@@ -104,10 +122,17 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 		if !ok {
 			return none, appwire.InvalidRequest("session messages reach this hub's own sessions only").NotAccepted(m.ClientMutationID)
 		}
-		return local.DeliverSessionMessage(ctx, params)
+		return local.DeliverSessionMessage(ctx, params, func(instance string) string {
+			return o.messageRates.pin(caller.Ref, m.ClientMutationID, instance)
+		})
 	})
-	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
-		return none, appwire.InvalidRequest("that session runs an older Evener and must restart before it can receive messages").NotAccepted(m.ClientMutationID)
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if ok && wire.Code == appwire.CodeMethodNotFound {
+		wire = appwire.InvalidRequest("that session runs an older Evener and must restart before it can receive messages").NotAccepted(m.ClientMutationID)
+		err = wire
+	}
+	if data, _ := appwire.DecodedErrorData(wire.Data); fresh && data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
+		o.messageRates.release(caller.Ref, m.ClientMutationID)
 	}
 	return response, err
 }
@@ -123,12 +148,12 @@ func (o *sessionOperations) liveEntry(ref string) (hubcore.LiveEntry, bool) {
 	return hubcore.LiveEntry{}, false
 }
 
-// admitSessionMessage explains why m cannot be sent, or names the instance that
-// must receive it: empty when the receiver is not running. The rate limit is
-// last, so a refused message does not use it up.
-func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (string, error) {
-	refuse := func(format string, args ...any) (string, error) {
-		return "", appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
+// admitSessionMessage explains why m cannot be sent, or counts it against the
+// sender's rate limit and reports whether it is new. The rate limit is last, so
+// a refused message does not use it up.
+func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (fresh bool, err error) {
+	refuse := func(format string, args ...any) (bool, error) {
+		return false, appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
 	}
 	if !o.cfg.PeerMessaging {
 		return refuse("peer messaging is off on this hub (peer_messaging in hub.toml)")
@@ -154,10 +179,9 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 	}
 	decisions, err := searchDecisions(o.cfg)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	now := time.Now()
-	receiver := ""
 	if live, ok := o.liveEntry(m.Ref); ok {
 		if live.Crashed {
 			return refuse("that session crashed and its user has to resume it")
@@ -165,16 +189,15 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 		if liveEntryArchived(o.cfg, live, decisions, now) {
 			return refuse("that session is archived")
 		}
-		receiver = live.SessionID
 	} else if past, ok := o.cfg.Past.FindForRead(ref.ThreadID); ok && pastArchived(past, decisions, now) {
 		return refuse("that session is archived")
 	}
 	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {
 		return refuse("this exchange has reached %d messages without its users; continue without a reply or ask your user", maxLineageSessionMessages)
 	}
-	receiver, admitted := o.messageRates.admit(caller.Ref, m.ClientMutationID, receiver)
+	fresh, admitted := o.messageRates.admit(caller.Ref, m.ClientMutationID)
 	if !admitted {
 		return refuse("this session has sent %d messages in %s; wait before sending more", maxSessionMessagesPerWindow, sessionMessageWindow)
 	}
-	return receiver, nil
+	return fresh, nil
 }

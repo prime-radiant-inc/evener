@@ -31,6 +31,7 @@ type messageHub struct {
 	owner     *sessionOperations
 	receiver  string
 	delivered []agent.PeerMessage
+	answer    error // what the receiving session returns instead of a receipt
 }
 
 func newMessageHub(t *testing.T, others ...hubcore.LiveEntry) *messageHub {
@@ -38,7 +39,7 @@ func newMessageHub(t *testing.T, others ...hubcore.LiveEntry) *messageHub {
 	h := &messageHub{}
 	receiver := startMessageDaemon(t, &peersCallingAdapter{}, func(_ *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
 		h.delivered = append(h.delivered, m)
-		return appwire.SessionMessageWoken, nil
+		return appwire.SessionMessageWoken, h.answer
 	})
 	h.receiver = receiver.entry.WorkspaceRef
 	h.owner = newMessageOperations(t, []messageDaemon{receiver}, append([]hubcore.LiveEntry{peerEntry(1, "caller")}, others...)...)
@@ -290,6 +291,55 @@ func TestSessionMessageRateLimit(t *testing.T) {
 	}
 }
 
+func TestRefusedSessionMessagesLeaveTheRateLimitAlone(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	send := func(id string) error {
+		_, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: id, Text: "hello"})
+		return err
+	}
+	for n := range maxSessionMessagesPerWindow {
+		id := fmt.Sprintf("refused-%d", n)
+		h.answer = appwire.TargetBusy("backlog").NotAccepted(id)
+		if err := send(id); err == nil {
+			t.Fatal("the receiver's refusal was lost")
+		}
+	}
+	h.answer = nil
+	if err := send("accepted"); err != nil {
+		t.Fatalf("refused messages used up the sender's window: %v", err)
+	}
+
+	// An unknown outcome may have been delivered, so it still counts.
+	h.answer = appwire.InternalError("receipt lost")
+	for n := range maxSessionMessagesPerWindow - 1 {
+		if err := send(fmt.Sprintf("unknown-%d", n)); err == nil {
+			t.Fatal("the lost receipt was reported as delivered")
+		}
+	}
+	h.answer = nil
+	if err := send("one-too-many"); err == nil {
+		t.Fatal("uncertain messages did not count toward the rate limit")
+	}
+}
+
+// A receiver missing from the roster at the first send, as an exited one is, is
+// pinned to the instance that send reaches.
+func TestSessionMessagePinsAReceiverTheRosterDidNotName(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	h.owner.resolve = func(context.Context, string) (pinSession, error) { return pinSession{}, nil }
+	h.owner.cfg.Roster = hubcore.NewRosterWithEntries(peerEntry(1, "caller"))
+	h.answer = appwire.InternalError("receipt lost")
+	if _, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"}); err == nil || len(h.delivered) != 1 {
+		t.Fatalf("err = %v, delivered = %+v, want one delivery with its receipt lost", err, h.delivered)
+	}
+	pinned := h.owner.messageRates.pin("local:caller", "m1", "replacement")
+	if want := strings.TrimPrefix(h.receiver, "local:"); pinned != want {
+		t.Fatalf("retry goes to %q, want %q", pinned, want)
+	}
+}
+
 func TestSessionMessageResumesAnExitedSession(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -356,7 +406,7 @@ func TestSessionMessageRefusesALiveSessionArchivedOutsideTheRoster(t *testing.T)
 }
 
 // A Clear gives a ref a new session, so the ref's own ID no longer names what
-// is running, and a retry must not reach a session the first send did not.
+// is running.
 func TestSessionMessageFollowsAClearedSession(t *testing.T) {
 	t.Parallel()
 	h := newMessageHub(t)
@@ -366,26 +416,20 @@ func TestSessionMessageFollowsAClearedSession(t *testing.T) {
 		return entry
 	}
 	h.owner.resolve = func(context.Context, string) (pinSession, error) { return pinSession{}, nil }
-	admit := func(id string) (string, error) {
-		return h.owner.admitSessionMessage(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionMessageRequest{Ref: "local:original", ClientMutationID: id, Text: "hello"})
-	}
-	h.owner.cfg.Roster = hubcore.NewRosterWithEntries(workspace("first"))
-	if got, err := admit("m1"); err != nil || got != "first" {
-		t.Fatalf("receiver = %q, %v, want the running session", got, err)
+	admit := func(id string) error {
+		_, err := h.owner.admitSessionMessage(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionMessageRequest{Ref: "local:original", ClientMutationID: id, Text: "hello"})
+		return err
 	}
 	h.owner.cfg.Roster = hubcore.NewRosterWithEntries(workspace("second"))
-	if got, err := admit("m1"); err != nil || got != "first" {
-		t.Fatalf("retry receiver = %q, %v, want the session first sent to", got, err)
-	}
-	if got, err := admit("m2"); err != nil || got != "second" {
-		t.Fatalf("new message receiver = %q, %v, want the replacement", got, err)
+	if err := admit("m1"); err != nil {
+		t.Fatalf("replacement session refused: %v", err)
 	}
 	archive := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
 	if err := archive.Set("", "session", "second", true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	h.owner.cfg.Archive = archive
-	if _, err := admit("m3"); err == nil {
+	if err := admit("m2"); err == nil {
 		t.Fatal("an archived replacement session was messaged")
 	}
 }
@@ -393,7 +437,8 @@ func TestSessionMessageFollowsAClearedSession(t *testing.T) {
 func TestSessionMessageRetryNeverReachesAReplacement(t *testing.T) {
 	t.Parallel()
 	h := newMessageHub(t)
-	h.owner.messageRates.admit("local:caller", "m1", "replaced")
+	h.owner.messageRates.admit("local:caller", "m1")
+	h.owner.messageRates.pin("local:caller", "m1", "replaced")
 	if _, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"}); err == nil || len(h.delivered) != 0 {
 		t.Fatalf("err = %v, delivered = %+v, want the retry refused", err, h.delivered)
 	}

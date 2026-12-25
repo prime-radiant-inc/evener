@@ -83,17 +83,15 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 	if err != nil {
 		return "", appwire.InvalidParams(err.Error())
 	}
-	// Refusing before the reservation leaves no record behind, so a refused
-	// message never blocks the session's retirement.
-	lookup, err := store.executeAtomic(request, func(snapshot *clientMutationSnapshot, _ *clientMutationRecord) error {
+	// The whole acceptance is one write. A refusal or a crash leaves no
+	// unfinished record behind, which would block the session's retirement.
+	lookup, err := store.executeAtomic(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		if snapshot.InterruptFence != nil {
 			return appwire.Conflict("the session is being stopped").NotAccepted(m.ID)
 		}
 		if unreadPeerMessages(snapshot) >= maxUnreadPeerMessages {
 			return appwire.TargetBusy("the session has too many unread messages").NotAccepted(m.ID)
 		}
-		return nil
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		delivery := appwire.SessionMessageWoken
 		switch {
 		case snapshot.QueueHeld || snapshot.SteeringHeld:
@@ -115,7 +113,7 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
 		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return "", NormalizeClientMutationError(m.ID, err)
 	}
