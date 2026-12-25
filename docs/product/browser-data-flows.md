@@ -208,6 +208,11 @@ client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
 other subscribers missed nothing and get none.
 
+A read can also overtake changes of the queue that were sent before it. A
+`thread/queueChanged` with a lower revision than the queue held for the same
+thread does not replace it, so a waiting message stays on screen. A Clear starts
+a new thread with a new queue.
+
 A session whose daemon speaks another protocol is read from saved history, and
 that read withholds every action. When that daemon is gone, by a forced shutdown,
 an exit or a crash, or a daemon of the hub's own version serves the session
