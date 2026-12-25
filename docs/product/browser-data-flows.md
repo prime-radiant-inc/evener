@@ -287,7 +287,12 @@ for the background queue.
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
-   protect detail; failed reads leave summaries available for another attempt.
+   protect detail. A failed read keeps the summary on screen. While its row stays
+   open, the body is asked for again after pauses that grow from 1 to 30 seconds,
+   and at once when the connection comes back. Closing the row or the
+   conversation ends that. A position the hub reports missing is not asked for
+   again unless the row gets a newer version. Each session sends at most two
+   reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.
