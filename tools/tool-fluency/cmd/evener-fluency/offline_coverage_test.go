@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -448,4 +449,120 @@ func writeFixture(path, body string, onAcquire func()) error {
 		onAcquire()
 	}
 	return os.WriteFile(path, []byte(body), 0o644)
+}
+
+// TestWriteProbeResultFailsWhenAnOutputCannotBeWritten: a result that is not
+// on disk must surface as an error, because a run that reports success
+// without its result files is read as a pass by whoever collects them. Each
+// case puts a file where a directory belongs, or the reverse.
+func TestWriteProbeResultFailsWhenAnOutputCannotBeWritten(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, out string)
+		res   probeResult
+	}{
+		{
+			name: "output directory is a file",
+			setup: func(t *testing.T, out string) {
+				mustWrite(t, out, "x")
+			},
+			res: probeResult{Probe: "p", Repetition: 1},
+		},
+		{
+			name: "result.json is a directory",
+			setup: func(t *testing.T, out string) {
+				if err := os.MkdirAll(filepath.Join(out, "p", "rep-01", "result.json"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			res: probeResult{Probe: "p", Repetition: 1},
+		},
+		{
+			name: "results.jsonl is a directory",
+			setup: func(t *testing.T, out string) {
+				if err := os.MkdirAll(filepath.Join(out, "results.jsonl"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			res: probeResult{Probe: "p", Repetition: 1},
+		},
+		{
+			name:  "result cannot be encoded",
+			setup: func(t *testing.T, out string) {},
+			res:   probeResult{Probe: "p", Repetition: 1, Metrics: map[string]any{"ratio": math.NaN()}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out")
+			tc.setup(t, out)
+			if err := writeProbeResult(out, tc.res); err == nil {
+				t.Fatal("writeProbeResult returned nil though a result file was not written")
+			}
+		})
+	}
+}
+
+func TestWriteSummaryFailsWhenTheOutputDirectoryIsAFile(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	mustWrite(t, out, "x")
+	if err := writeSummary(out, nil); err == nil {
+		t.Fatal("writeSummary returned nil though summary.json cannot be written")
+	}
+}
+
+// TestRunSuiteFailsWhenAResultCannotBeWritten: runSuite returns the write
+// error rather than a nil that main would turn into a zero exit status. The
+// fake worker puts a directory where the run's result.json belongs, since a
+// non-empty --out is refused before the run starts.
+func TestRunSuiteFailsWhenAResultCannotBeWritten(t *testing.T) {
+	dir := t.TempDir()
+	probes := filepath.Join(dir, "probes")
+	mustWrite(t, filepath.Join(probes, "probe.yaml"), "schema: 1\nid: local\nprompt: hello\nexpect:\n  final_contains: [ok]\n")
+	out := filepath.Join(dir, "out")
+	bin := filepath.Join(dir, "fake-evener")
+	mustWrite(t, bin, "#!/bin/sh\nmkdir -p '"+filepath.Join(out, "local", "rep-01", "result.json")+"'\nprintf 'ok\\n'\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := runSuite([]string{"--model", "openai/gpt-5.4-mini", "--probes-dir", probes, "--out", out, "--evener-bin", bin})
+	if err == nil {
+		t.Fatal("runSuite returned nil though a result.json could not be written")
+	}
+}
+
+// TestMainExitStatus runs main in a child process: a failing command exits
+// non-zero and a succeeding one exits zero.
+func TestMainExitStatus(t *testing.T) {
+	if args, ok := os.LookupEnv("FLUENCY_TEST_MAIN_ARGS"); ok {
+		os.Args = append([]string{"evener-fluency"}, strings.Fields(args)...)
+		main()
+		return
+	}
+	cases := []struct {
+		name     string
+		args     string
+		wantExit int
+	}{
+		{"help succeeds", "help", 0},
+		{"unknown subcommand fails", "bogus", 1},
+		{"rejected run flags fail", "run --harness bogus", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestMainExitStatus$")
+			cmd.Env = append(os.Environ(), "FLUENCY_TEST_MAIN_ARGS="+tc.args)
+			err := cmd.Run()
+			got := 0
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				got = exitErr.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.wantExit {
+				t.Fatalf("exit status = %d, want %d", got, tc.wantExit)
+			}
+		})
+	}
 }
