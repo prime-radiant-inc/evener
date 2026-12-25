@@ -318,7 +318,9 @@ for the background queue.
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
   keeps a draft by working directory and saves each one with something to lose:
   text, choices and the launch ID of an unanswered Start in local storage,
-  attachment bytes in IndexedDB. A reload, a new tab or a return opens
+  attachment bytes in IndexedDB. Environment values and inline MCP server
+  definitions stay in the page's memory: the record leaves them out, says so, and
+  keeps only a one-way digest of the whole form. A reload, a new tab or a return opens
   [the saved form](message-recovery.md#the-new-session-form), and only Start sends
   it. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
@@ -326,7 +328,8 @@ for the background queue.
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
-  retry reuses the launch ID, also after a reload, and after the hub refuses a
+  retry reuses the launch ID, also after a reload once left-out settings are
+  entered again, and after the hub refuses a
   retry because it cannot reach the host while an earlier attempt's outcome is
   unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
