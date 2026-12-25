@@ -74,7 +74,7 @@ func (e *searchEnv) Grep(_ context.Context, pattern, path, glob string, caseInse
 
 func TestW3Sub_RegisterShellTools_ListDirOffsetLimit(t *testing.T) {
 	t.Parallel()
-	env := &searchEnv{captureEnv: captureEnv{wd: "/work"}}
+	env := &searchEnv{wd: "/work"}
 	for i := range 10 {
 		env.entries = append(env.entries, execenv.DirEntry{Name: fmt.Sprintf("entry-%d", i), IsDir: true})
 	}
@@ -93,7 +93,7 @@ func TestW3Sub_RegisterShellTools_ListDirOffsetLimit(t *testing.T) {
 
 func TestW3Sub_RegisterShellTools_GrepArgs(t *testing.T) {
 	t.Parallel()
-	env := &searchEnv{captureEnv: captureEnv{wd: "/work"}}
+	env := &searchEnv{wd: "/work"}
 	res := w3sub_call(t, w3sub_shellReg(t, nil), env, "grep", map[string]any{
 		"pattern": "x", "path": "/work", "case_insensitive": true, "max_results": 5.0, "output_mode": "content",
 	})
