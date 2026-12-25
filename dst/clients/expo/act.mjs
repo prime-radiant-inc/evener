@@ -31,7 +31,7 @@ const ACTIONS = {
   "remove-pending": (phone, { key }) => ghostAction(phone, key, ["Cancel", "Remove", "Discard", "Cancel message"]),
   "retry-pending": (phone, { key }) => ghostAction(phone, key, ["Check", "Send now"]),
   "steer-pending": (phone, { key }) => ghostAction(phone, key, ["Steer now"]),
-  clear: (phone) => send(phone, { text: "/clear" }),
+  clear,
   ...manage.ACTIONS,
   ...sessions.ACTIONS,
   "load-older": loadOlder,
@@ -84,6 +84,15 @@ async function loadOlder(phone) {
   phone.device.event(() => list.props.scroller.drag(0));
   await phone.settled();
   return taken;
+}
+
+// Clear is a command that one types. A person who can't send it takes it out of the composer again.
+async function clear(phone) {
+  const screen = session(phone);
+  const text = screen === null ? "" : (pane(screen, phone.realm).draft?.text ?? "");
+  const result = await send(phone, { text: "/clear" });
+  if (!result.taken && session(phone) !== null) await draft(phone, { text });
+  return result;
 }
 
 // ---- questions ----
