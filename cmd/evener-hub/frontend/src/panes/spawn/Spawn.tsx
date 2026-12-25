@@ -2875,14 +2875,16 @@ function SpawnForm({
       client.initializeResult?.features?.threadStartIdempotency === true &&
       (isLocalHost(submittedSource) || chosenSource?.threadStartIdempotency === true);
     let clientMutationId: string | undefined;
+    let retriesUncertainStart = false;
     if (supportsStartIdempotency) {
       const fingerprint = spawnRequestFingerprint(spawnReq);
       const existing = draft.fields.getState().pendingStart;
       if (existing?.fingerprint === fingerprint) {
         clientMutationId = existing.clientMutationId;
+        retriesUncertainStart = existing.uncertain;
       } else {
         clientMutationId = createSecureUUID();
-        draft.fields.setState({ pendingStart: { clientMutationId, fingerprint } });
+        draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false } });
       }
     } else if (draft.fields.getState().pendingStart !== null) {
       draft.fields.setState({ pendingStart: null });
@@ -2902,7 +2904,11 @@ function SpawnForm({
         finishBusy();
         return;
       }
-      reportStartFailure(err, { startDispatched: true, retryablePendingStart: clientMutationId !== undefined });
+      reportStartFailure(err, {
+        startDispatched: true,
+        retryablePendingStart: clientMutationId !== undefined,
+        retriesUncertainStart,
+      });
       return;
     }
     // A launch draft lives only in this document. Its App Group file protects
@@ -2974,8 +2980,11 @@ function SpawnForm({
   // and pre-dispatch errors must never clear an earlier pendingStart key.
   function reportStartFailure(err: unknown, context: StartFailureContext): void {
     const outcome = classifyStartFailure(err, context);
+    const { pendingStart } = draft.fields.getState();
     if (outcome.clearPendingStart) {
       draft.fields.setState({ pendingStart: null });
+    } else if (outcome.retryable && pendingStart) {
+      draft.fields.setState({ pendingStart: { ...pendingStart, uncertain: true } });
     }
     const failure = harnessDiagnosticOf(err);
     draft.fields.setState({
