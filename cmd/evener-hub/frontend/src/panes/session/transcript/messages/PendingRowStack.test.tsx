@@ -676,6 +676,50 @@ test("a queued text-and-image row refuses Edit rather than destroying its images
   expect(rows.some((row) => row.textContent?.includes("look at this"))).toBe(true);
 });
 
+// The hub answered every attempt with an unknown outcome, a read reopened the
+// send, and then the daemon died: the saved session can prove nothing, so the
+// row's own controls are the one way to let later messages move.
+test("a reopened send left uncertain by a saved session can be removed, and the next message goes", async () => {
+  const fake = connectFakeClient();
+  const storage = new MutationOutboxIndexedDB();
+  const enqueue = (text: string) =>
+    storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", expectedInstanceId: "thr_ref_a", input: [{ type: "text", text }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
+    });
+  const uncertain = await enqueue("uncertain message");
+  await storage.markAttempted(uncertain.clientMutationId);
+  await storage.markUnknown(uncertain.clientMutationId, "blockedUnknown");
+  const [reopened] = await storage.restoreProvenAbsent("ref_a", new Set());
+  if (!reopened) throw new Error("expected the send to reopen");
+  await storage.markAttempted(reopened.clientMutationId);
+  await storage.markUnknown(reopened.clientMutationId, "blockedUnknown");
+  const next = await enqueue("next message");
+  storage.close();
+  fake.on("turn/start", () => new Promise(() => undefined));
+  await hydrate(fake, "ref_a", { status: { type: "notLoaded" } });
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  const row = (text: string) =>
+    screen.getAllByTestId("user-message-item").find((item) => item.textContent?.includes(text));
+  const stopped = row("uncertain message");
+  if (!stopped) throw new Error("expected the uncertain row");
+  expect(within(stopped).getByRole("button", { name: "Edit message" })).toBeTruthy();
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  fireEvent.click(within(stopped).getByRole("button", { name: "Remove from queue" }));
+  await waitFor(() =>
+    expect(fake.calls.filter((call) => call.method === "turn/start").map((call) => call.params)).toEqual([
+      expect.objectContaining({ clientMutationId: next.clientMutationId }),
+    ]),
+  );
+  expect(row("uncertain message")).toBeUndefined();
+});
+
 // Durable controls retain Retry until a definitive rejection. A refused
 // control has no editable composition, so its recovery action is Dismiss.
 test.each(
@@ -748,6 +792,43 @@ test.each(
   const settled = new MutationOutboxIndexedDB();
   expect((await settled.listRecovery("ref_a")).filter((record) => record.method === method)).toEqual([]);
   settled.close();
+});
+
+// A Clear that got no answer may have been carried out, so the person decides:
+// Retry sends it again under its own wire id, and Dismiss drops it.
+test("a clear with no answer from a stopped session offers Retry and Dismiss", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  const storage = new MutationOutboxIndexedDB();
+  const clear = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    method: "thread/clear",
+    payload: { ref: "ref_a", expectedInstanceId: "thr_ref_a" },
+    attachments: [],
+    optimisticDisplay: { method: "thread/clear" },
+  });
+  await storage.markAttempted(clear.clientMutationId);
+  await storage.markUnknown(clear.clientMutationId, "blockedUnknown");
+  await storage.transferToRecovery(clear.clientMutationId, "rejected", undefined, { wireDeliveryUncertain: true });
+  storage.close();
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  fake.on("thread/clear", (params) => {
+    throw new WireError("control refused", -32010, {
+      clientMutationId: params.clientMutationId,
+      mutationOutcome: "notAccepted",
+      retryDisposition: "none",
+    });
+  });
+  render(<PendingRowStack ref="ref_a" />);
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+  expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+  const calls = fake.calls.filter((call) => call.method === "thread/clear");
+  expect(calls.map((call) => (call.params as { clientMutationId: string }).clientMutationId)).toEqual([
+    clear.clientMutationId,
+  ]);
 });
 
 // A foreign image-only queue row arrives as texts: [""] with the daemon's

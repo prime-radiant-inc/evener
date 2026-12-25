@@ -32,6 +32,16 @@ extension HistoryServed {
     }
 }
 
+extension ThreadHistoryReadResponse {
+    /// Whether the hub established that no daemon runs the session it
+    /// answered for. The status alone cannot say so: a saved view that stands
+    /// in for a failed live read reads `notLoaded` too, and names its
+    /// fallback. A hub that sends no serving facts establishes nothing.
+    var servedWithoutDaemon: Bool {
+        thread.status.type == ThreadStatusValue.notLoaded && servedFrom == savedIndex && fallbackReason.isEmpty
+    }
+}
+
 extension HistoryServingFacts {
     /// The facts a history page carried, or nil when it carried neither a
     /// serving source nor a reason for lacking one.

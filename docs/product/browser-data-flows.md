@@ -310,6 +310,17 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
+  Messages written after a Clear take the new conversation's instance in
+  IndexedDB before they go out.
+  When a read's serving facts establish that no daemon runs the session, an
+  interrupt with no answer and an unsent message behind it
+  [settles](message-recovery.md#a-stop-whose-session-has-no-daemon), and a message
+  or note save with no answer goes out
+  [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
+  An interrupt with nothing behind it stays, asks for no reads by itself while no
+  daemon runs the session, and goes out again on the next live read.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change

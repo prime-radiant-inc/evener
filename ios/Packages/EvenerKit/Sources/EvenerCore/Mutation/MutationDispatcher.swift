@@ -36,7 +36,9 @@ func isJournaledRejection(_ error: any Error) -> Bool {
 /// writes each outcome back before the next send.
 @MainActor
 final class MutationDispatcher {
-    private let cleared: (String) -> Void
+    /// Called when a Clear settled, with the conversation that its receipt
+    /// names.
+    private let cleared: (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void
     private let store: MutationOutboxStore
     /// The transport a target may dispatch on now, or nil while it is closed.
     private let transport: (_ targetRef: String) -> (any MutationTransport)?
@@ -53,7 +55,7 @@ final class MutationDispatcher {
     init(
         store: MutationOutboxStore,
         transport: @escaping (_ targetRef: String) -> (any MutationTransport)?,
-        cleared: @escaping (String) -> Void,
+        cleared: @escaping (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void,
         onBlocked: @escaping (_ targetRef: String) -> Void
     ) {
         self.store = store
@@ -136,12 +138,16 @@ final class MutationDispatcher {
                 let consumed = validConsumedClientMutationIds(receipt.consumedClientMutationIds)
                 if !consumed.isEmpty { try reconcileIdentities(consumed) }
             }
+            let replacement = record.payload.isClear && !receipt.threadId.isEmpty
+                ? MutationTarget(ref: record.targetRef, threadId: receipt.threadId, instanceId: receipt.instanceId.nonEmpty)
+                : nil
             try store.settleReceipt(
                 record.clientMutationId,
                 projectionState: receipt.projectionState,
-                queueEntryIds: receipt.queueEntryIds
+                queueEntryIds: receipt.queueEntryIds,
+                replacement: replacement
             )
-            if case .clear = record.payload { cleared(record.targetRef) }
+            if record.payload.isClear { cleared(record, replacement) }
         } catch {
             return .stop
         }
@@ -149,7 +155,7 @@ final class MutationDispatcher {
     }
 
     private func applyFailure(_ error: any Error, to record: MutationRecord) -> AttemptOutcome {
-        switch MutationFailureDisposition.classify(error, wireId: record.wireId) {
+        switch MutationFailureDisposition.classify(error, wireId: record.wireId, isClear: record.payload.isClear) {
         case .keepAndStop:
             return .stop
         case .recover(let kind, let reason):

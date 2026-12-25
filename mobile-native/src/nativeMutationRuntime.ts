@@ -1,7 +1,13 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
+import {
+	collectAuthoritativeMutationIds,
+	isThreadNotFound,
+	mutationErrorData,
+	needsHarnessReconnect,
+	servedWithoutDaemon,
+} from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -9,10 +15,12 @@ import {
 	createSecureUUID,
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
+	unansweredStopsHoldingUnsent,
 	validConsumedClientMutationIds,
 	MutationDispatcher,
 	MutationOutbox,
 	type MutationAttachmentRef,
+	type MutationDiscoveryReason,
 	type MutationIntent,
 	type MutationOutboxRecord,
 	type MutationOutboxOptions,
@@ -34,6 +42,9 @@ import {
 import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
 
+// How often a message that waits behind a parked Stop reads its session again.
+const PARKED_STOP_READ_MS = 30_000;
+
 export interface NativeMutationRuntimeOptions {
 	createMutationId?: () => string;
 	now?: () => number;
@@ -52,6 +63,10 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
 		cancelUnattempted(targetRef: string): void;
+		/** Moves a gone session's unsettled messages to recovery and returns the
+		 * ids that moved. */
+		orphanTarget(targetRef: string): Promise<string[]>;
+		reopenUnanswered(targetRef: string): Promise<boolean>;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
@@ -100,6 +115,17 @@ export interface NativeMutationReadLease {
 // keeps targetRef raw because the daemon knows only the conversation ref.
 export function nativeMutationTargetKey(hubId: string, targetRef: string): string {
 	return JSON.stringify([hubId, targetRef]);
+}
+
+// The read that settles a target's records: the window the session's own read
+// uses, without its subscription.
+function readToSettle(client: AppwireClientLike, ref: string): Promise<ThreadReadResponse> {
+	return client.request("thread/read", {
+		ref,
+		includeTurns: true,
+		itemsView: "fragment",
+		itemLimit: READ_ITEM_LIMIT,
+	});
 }
 
 function nativeRandomSource(): SecureRandomSource {
@@ -167,6 +193,12 @@ export interface NativeMutationPersistenceRead {
 	read(targetRef: string): Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
 }
 
+/** Whether a refused read says that no later one can serve the session: it was
+ * deleted, or the hub finds neither a daemon nor saved history for it. */
+function sessionIsGone(error: unknown): boolean {
+	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
+}
+
 export class NativeMutationRuntime implements ConversationMutationSubmitter, NativeMutationPersistenceRead {
 	readonly storage: NativeStorage;
 	readonly #outbox: MutationOutbox;
@@ -176,9 +208,20 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	readonly #unsettledConsumed = new Set<string>();
 	readonly #targets = new Map<
 		string,
-		{ client: AppwireClientLike; token: symbol; readToken?: symbol; unsubscribe: () => void }
+		{
+			hubId: string;
+			targetRef: string;
+			client: AppwireClientLike;
+			token: symbol;
+			readToken?: symbol;
+			parkedStopReadAt?: number;
+			unsubscribe: () => void;
+		}
 	>();
 	readonly #blockedTargets = new Set<string>();
+	// The targets whose last read, on a connection that is still up, established
+	// that no daemon runs their session.
+	readonly #withoutDaemon = new Set<string>();
 	// A cached screen identity is sufficient for local actions, even without a
 	// client. Never infer the current session from the queued row being claimed.
 	readonly #targetIdentities = new Map<string, NativeMutationTargetIdentity & { owner?: symbol }>();
@@ -237,8 +280,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		});
 		const outboxOptions: MutationOutboxOptions = {
 			getClient: (targetRef) => this.#getClient(targetRef),
-			onDiscover: (targetRefs) => {
+			onDiscover: (targetRefs, reason) => {
 				void this.#dispatcher.dispatchTargets(targetRefs).catch(() => undefined);
+				for (const targetRef of targetRefs) void this.#readPastParkedStop(targetRef, reason).catch(() => undefined);
 			},
 		};
 		if (options.setInterval && options.clearInterval) {
@@ -520,13 +564,14 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (state !== "ready") {
 				target.readToken = undefined;
 				this.#blockedTargets.add(key);
+				this.#withoutDaemon.delete(key);
 				return;
 			}
 			// A ready transition only permits a new authoritative read. It cannot
 			// release a target by itself after a reconnect.
 			void this.connectionReady();
 		});
-		this.#targets.set(key, { client, token, unsubscribe });
+		this.#targets.set(key, { hubId, targetRef, client, token, unsubscribe });
 		this.#blockedTargets.add(key);
 		return () => {
 			unsubscribe();
@@ -554,6 +599,12 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		const target = this.#targets.get(nativeMutationTargetKey(hubId, targetRef));
 		if (target === undefined) return false;
 		return target.client.state !== "ready" && target.client.state !== "reconnecting";
+	}
+
+	/** Whether the target's last read established that no daemon runs its
+	 * session. */
+	runsNoDaemon(hubId: string, targetRef: string): boolean {
+		return this.#withoutDaemon.has(nativeMutationTargetKey(hubId, targetRef));
 	}
 
 	beginAuthoritativeRead(
@@ -595,6 +646,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			instanceId: response.thread.evener.instanceId ?? response.thread.id,
 			owner: lease.registrationToken,
 		});
+		if (servedWithoutDaemon(response)) this.#withoutDaemon.add(lease.targetKey);
+		else this.#withoutDaemon.delete(lease.targetKey);
 		const authoritativeIds = collectAuthoritativeMutationIds(response);
 		if (!this.#isCurrentRead(lease)) return "stale";
 		await this.#dispatcher.reconcileIdentities(authoritativeIds);
@@ -622,15 +675,25 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (pruned.length > 0) this.#notifyStorageChange([lease.targetKey]);
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
-			const records = await this.storage.listOutbox(lease.targetKey);
+			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
 			if (!this.#isCurrentRead(lease)) return "stale";
-			for (const record of records) {
-				if (record.state !== "submitting" || !record.attempted) continue;
-				const blocked = await this.storage.markUnknown(record.clientMutationId, "blockedUnknown", {
-					onlyAttempted: true,
-				});
-				if (blocked) this.#notifyStorageChange([lease.targetKey]);
+			if (servedWithoutDaemon(response) && !resumeRequired) {
+				// No later read can tell what became of a request here: only a
+				// request starts a daemon. The original goes out again under its own
+				// id, so the session's journal answers it or runs it once. A Stop
+				// waits for the daemon that another request or client starts.
+				if (await this.storage.reopenUnanswered(lease.targetKey)) this.#notifyStorageChange([lease.targetKey]);
+			} else {
+				const records = await this.storage.listOutbox(lease.targetKey);
 				if (!this.#isCurrentRead(lease)) return "stale";
+				for (const record of records) {
+					if (record.state !== "submitting" || !record.attempted) continue;
+					const blocked = await this.storage.markUnknown(record.clientMutationId, "blockedUnknown", {
+						onlyAttempted: true,
+					});
+					if (blocked) this.#notifyStorageChange([lease.targetKey]);
+					if (!this.#isCurrentRead(lease)) return "stale";
+				}
 			}
 		}
 
@@ -639,6 +702,30 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		this.#blockedTargets.delete(lease.targetKey);
 		void this.#dispatcher.dispatchTargets([lease.targetKey]).catch(() => undefined);
 		return "reconciled";
+	}
+
+	/** Reads the session of an open target whose message waits behind a parked
+	 * Stop: the read settles that Stop or sends it again. The target is open, so
+	 * neither its screen nor the flush reads for the message. */
+	async #readPastParkedStop(targetKey: string, reason: MutationDiscoveryReason): Promise<void> {
+		const target = this.#targets.get(targetKey);
+		if (!target) return;
+		const last = target.parkedStopReadAt;
+		if (reason !== "enqueue" && last !== undefined && this.#now() - last < PARKED_STOP_READ_MS) return;
+		const stops = unansweredStopsHoldingUnsent(await this.storage.listOutbox(targetKey));
+		if (!stops.some((stop) => stop.state === "blockedUnknown") || this.#blockedTargets.has(targetKey)) return;
+		const lease = this.beginAuthoritativeRead(target.hubId, target.targetRef, target.client);
+		if (!lease) return;
+		target.parkedStopReadAt = lease.startedAt;
+		let response: ThreadReadResponse;
+		try {
+			response = await readToSettle(target.client, target.targetRef);
+		} catch {
+			// The failed read proved nothing, so the target is open as before.
+			if (this.#isCurrentRead(lease)) this.#blockedTargets.delete(targetKey);
+			return;
+		}
+		await this.reconcileAuthoritativeRead(lease, response);
 	}
 
 	/** Releases a registered target that is waiting for an authoritative read,
@@ -659,29 +746,40 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	 * history (allowsPastFallbackAfterLiveReadFailure, cmd/evener-hub). That
 	 * answer isn't mutation-authoritative and lists no pending mutations, so
 	 * it settles only records its transcript shows landed, and otherwise marks
-	 * unconfirmed records blockedUnknown, never proving one absent. */
+	 * unconfirmed records blockedUnknown, never proving one absent.
+	 *
+	 * `rereadOpen` reads an open target too, for a message there whose outcome
+	 * is still uncertain.
+	 *
+	 * "retry" says this settle learned nothing: a read, or the caller's own
+	 * storage, failed. Nothing announces that either works again, so the caller
+	 * has to ask again for whatever still waits. A refusal that says the session
+	 * is gone is final instead: its messages go back to the person. */
 	async settleTarget(
 		hubId: string,
 		targetRef: string,
 		client: AppwireClientLike,
 		options: {
 			mayResumeFenced?: () => Promise<boolean>;
+			rereadOpen?: boolean;
 		} = {},
 	): Promise<"open" | "reconciled" | "blocked" | "resumed" | "retry" | "stale" | "unregistered"> {
 		const targetKey = nativeMutationTargetKey(hubId, targetRef);
 		if (!this.#targets.has(targetKey)) return "unregistered";
-		if (!this.#blockedTargets.has(targetKey)) return "open";
+		if (!this.#blockedTargets.has(targetKey) && options.rereadOpen !== true) return "open";
 		const lease = this.beginAuthoritativeRead(hubId, targetRef, client);
 		if (!lease) return "blocked";
 		let response: ThreadReadResponse;
 		try {
-			response = await client.request("thread/read", {
-				ref: targetRef,
-				includeTurns: true,
-				itemsView: "fragment",
-				itemLimit: READ_ITEM_LIMIT,
-			});
-		} catch {
+			response = await readToSettle(client, targetRef);
+		} catch (error) {
+			if (!sessionIsGone(error) || !this.#isCurrentRead(lease)) return "retry";
+			try {
+				const orphaned = await this.storage.orphanTarget(targetKey);
+				if (orphaned.length > 0) this.#notifyStorageChange([targetKey]);
+			} catch {
+				return "retry";
+			}
 			return "blocked";
 		}
 		// A fenced target that still holds a waiting message resumes here, so an
@@ -782,12 +880,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 				if (!afterLease) return "resumed";
 				let after: ThreadReadResponse;
 				try {
-					after = await client.request("thread/read", {
-						ref: resolvedRef,
-						includeTurns: true,
-						itemsView: "fragment",
-						itemLimit: READ_ITEM_LIMIT,
-					});
+					after = await readToSettle(client, resolvedRef);
 				} catch {
 					return "resumed";
 				}
