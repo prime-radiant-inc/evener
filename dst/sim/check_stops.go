@@ -15,13 +15,20 @@ import (
 // Background work goes on after a Stop, and its reports have turns of their own.
 // So has the start that a program sent while the stopped turn ran: it begins at
 // once, unless a message from before it now waits.
-func (r *Runner) checkStops() {
+func (r *Runner) checkStops(records map[int]*Record) {
 	for _, e := range r.Ends {
 		if e.Why != "stopped" {
 			continue
 		}
 		stop, next := time.Duration(e.At)*time.Microsecond, lasting
 		done := time.Duration(min(r.heededAt(e), int64(lasting)/1000)) * time.Microsecond
+		if rec := records[e.chat.Slot]; rec != nil { // the daemon ends the turn before its answer to the Stop arrives
+			for _, x := range rec.Entries {
+				if at := x.At.Sub(Epoch); x.Kind == "TURN_COMPLETION" && x.Broken == "interrupted" && at >= stop {
+					done = min(done, at)
+				}
+			}
+		}
 		for _, c := range append(slices.Clone(r.W.Clients), r.peer) {
 			if c == nil { // no program has talked to the hub
 				continue

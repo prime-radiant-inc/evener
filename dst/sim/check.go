@@ -116,7 +116,7 @@ func (r *Runner) Check() {
 	r.checkDeliveries(records)
 	r.checkWork(true)
 	r.checkInsistence()
-	r.checkStops()
+	r.checkStops(records)
 	r.each(func(f *Feature) {
 		if f.Check != nil {
 			f.Check(r, e)
