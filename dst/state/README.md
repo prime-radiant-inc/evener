@@ -15,9 +15,9 @@ a run, as `dst/tally` counts them), so one defect can count several times.
 | `ios` | 305 | 2.0 | 3 | 4 | 47 |
 | `web,ios` | 893 | 6.0 | 16 | 10 | 40 |
 
-The simulator itself reports 36 failing seeds for `web` and 3 for `ios`. The
-smaller number leaves out two seeds with only known cases or lines that
-`mixeval.py` does not read.
+The simulator itself reports 36 failing seeds for `web`. The other two, 4070057
+and 4070095, ended with "the simulator failed: took too long" and have no message
+to group. Why is not known: a real standstill, or the load of the machine.
 
 This is not enough to propose shares. The iPhone had a quarter of the browser's
 CPU time and three failing seeds. The costs are those of the old build.
