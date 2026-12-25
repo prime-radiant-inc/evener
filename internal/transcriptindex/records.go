@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 )
 
 // Record sizes. Records are fixed-size so a record's slot names its offset,
@@ -94,6 +95,9 @@ const (
 	// entry of the item's own turn; Call names the call and Context the entries
 	// that hold its message.
 	itemUnpaired
+	// itemCall marks a call its new-format entry announced: it runs until its
+	// result, or the end of its turn's run, contributes to it.
+	itemCall
 )
 
 // contextEntry is one entry a communicate result item's registry replay must
@@ -465,6 +469,9 @@ type table struct {
 	// buffering first (see Index.stopBufferingStrings). Nil on the update
 	// log, which never buffers.
 	onWriteThrough func() error
+	// blank reports whether a record lacks what every written one starts with.
+	// A power cut can leave zeros where the file counts records.
+	blank func(record []byte) bool
 }
 
 func (t *table) read(slot uint64, count int) ([]byte, error) {
@@ -478,10 +485,16 @@ func (t *table) read(slot uint64, count int) ([]byte, error) {
 	buf := make([]byte, int64(count)*t.size)
 	if t.buf != nil {
 		copy(buf, t.buf[int64(slot)*t.size:])
+	} else if _, err := t.file.ReadAt(buf, int64(slot)*t.size); err != nil {
+		return nil, fmt.Errorf("%w: read records: %w", errCorrupt, err)
+	}
+	if t.blank == nil {
 		return buf, nil
 	}
-	if _, err := t.file.ReadAt(buf, int64(slot)*t.size); err != nil {
-		return nil, fmt.Errorf("%w: read records: %w", errCorrupt, err)
+	for record := range slices.Chunk(buf, int(t.size)) {
+		if t.blank(record) {
+			return nil, fmt.Errorf("%w: a blank record in %d..%d", errCorrupt, slot, slot+uint64(count))
+		}
 	}
 	return buf, nil
 }

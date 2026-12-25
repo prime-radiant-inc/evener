@@ -1,0 +1,13 @@
+diff --git a/cmd/evener-hub/app_threadlifecycle.go b/cmd/evener-hub/app_threadlifecycle.go
+index eb03293d96..5e900bba0a 100644
+--- a/cmd/evener-hub/app_threadlifecycle.go
++++ b/cmd/evener-hub/app_threadlifecycle.go
+@@ -186,7 +186,7 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
+ 	// with no cancel path (threadStartDetachedTimeout's doc covers sizing).
+ 	// The spawned child is already detached (spawnDaemon uses exec.Command);
+ 	// this shields only the handler's own awaits.
+-	ctx, cancelDetached := context.WithTimeout(context.WithoutCancel(ctx), threadStartDetachedTimeout)
++	ctx, cancelDetached := context.WithTimeout(ctx, threadStartDetachedTimeout)
+ 	defer cancelDetached()
+ 	var createdRef, createdInstanceID string
+ 	var attachPartial bool

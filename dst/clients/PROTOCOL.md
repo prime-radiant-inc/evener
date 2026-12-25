@@ -25,7 +25,7 @@ runs backwards for a client. Fields marked * are optional.
 | `visibility` | `client`, `state` | `hidden`, `visible`, `frozen` (a frozen client runs nothing until visible), `offline`, `online`. A phone app in the background keeps its sockets but no timers or frames, and `offline`/`online` tell it nothing: it learns from its socket. |
 | `ws` | `client`, `conn`, `event`, `data`*, `code`*, `reason`* | WebSocket event for connection `conn`: `open`, `message` (text frame), `close`, `error` |
 | `http` | `client`, `req`, `status`, `headers`, `body` (base64), `error`* | completes a fetch |
-| `storage` | `profile`, `fault`, `ms`* | arm a storage fault: `quota` (writes fail), `abort-next-tx`, `open` (opening the database fails), `slow` (commits take up to `ms`; IndexedDB only, a phone's SQLite calls are synchronous), `none` |
+| `storage` | `profile`, `fault`, `ms`*, `after`* | arm a storage fault: `quota` (writes fail; a browser still removes rows), `abort-next-tx`, `open` (opening the database fails), `slow` (commits take up to `ms`; IndexedDB only, a phone's SQLite calls are synchronous), `locked` (a phone's key store does not open what is kept encrypted, such as the token), `none`. The first `after` writes still succeed; for `open`, the first `after` opens, and on a phone the first `after` accesses of any kind. |
 | `act` | `client`, `action` | one user-level action, below. `result` says whether the UI offered and took it. |
 | `view` | `client` | what the user can see now, below |
 | `screen` | `client` | what the last `survey` action read everywhere on the page, below |
@@ -45,7 +45,7 @@ plus, when they apply:
 | `tasks`, `steps` | how many tasks and steps the request ran: the ranges of useful `crashAfterTasks` and `crashAfterSteps` values for the same request |
 | `crashed` | the armed crash happened; the client is gone and `result` is absent |
 | `wake` | `{client: ms}`: other clients of the same profile that now have work (a storage event, a broadcast, a lock); send them `advance` |
-| `acts` | `[{act, taken, reason?, ref?}]`: ends of actions that had answered `pending`; `ref` is the conversation on screen at that moment |
+| `acts` | `[{act, taken, reason?}]`: ends of actions that had answered `pending` |
 
 `effects`, in the order the client caused them:
 `{"t":"ws.connect","conn","url","protocols","token"?}`, `{"t":"ws.send","conn","data"}`,
@@ -68,6 +68,7 @@ missing, hidden or disabled, or when the app declined a send, left the text in t
 have to wait: starting a session resolves the launch settings first, and Stop is disabled for a moment where Send just
 stood. They answer `{"taken":false,"pending":true,"act":id}` and end in `acts` of a later response. No other action of
 any client in any host has the same `id`. A new action abandons a pending one, as a person moving on would.
+On a web page it first waits for the dialog that the last one answered, or closes it.
 
 `{"do":"start","text","images":[{"name","bytes"}],"host","cwd","model"}` start a session with a first message; without
 `text` it presses Start for what the form already holds. `host` is the machine to run on, `local` for the hub's own; an
@@ -76,7 +77,7 @@ offline one is refused
 `{"do":"send","text","images","mode":"auto|queue|steer"}` compose and submit in the open session. `auto` and `queue` press the one
 Send control, which queues while a turn runs; `steer` presses Steer.
 `{"do":"draft","text","images"}` compose without sending
-`{"do":"stop"}` press Stop
+`{"do":"stop","session"?}` press Stop, or for a session that is not open choose it in its menu in the list
 `{"do":"answer","answers":[label | [labels] | {"text"}]}` answer the pending questions in order (or an object by
 question key) and submit
 `{"do":"edit-pending","key","text"}`, `{"do":"remove-pending","key"}`, `{"do":"retry-pending","key"}`,
@@ -119,8 +120,10 @@ A fork opens beside the original on a wide page: `path` and `open` stay on the o
 
 The Expo app on Android differs where the app does. It renames only the open session. It has no Steer beside Send:
 `steer` queues the message and then presses its Steer now. `leave` is the Back button. `cwd` must be a recent project or
-lie under home or under the last project's parent, since folders are only reachable by browsing. A dialog refuses every
-action but `press` and `leave`, and the view names it in `dialog`.
+lie under home or under the last project's parent, since folders are only reachable by browsing. The view names an
+open dialog in `dialog`. An action other than `press` and `leave` first puts away the one that is open: it reads a message
+and answers a question with no; it is refused when that does not work. Going back from a page that asks whether to give up
+something unfinished gives it up.
 
 Where the clients offer what changes a session, and what one of them does not offer:
 
@@ -166,7 +169,7 @@ any guard the component applies (a disabled Send must report `taken:false`, not 
    "questions":[{"batch","questions":[{"key","header","question","options"}]}],
    "draft":{"text","images":[sha]},
    "canSend":bool,"canSteer":bool,"canStop":bool,"hasOlder":bool},
- "pages":[name]?}
+ "pages":[name]?,"listed":{name:[key]}?,"alerts":[text]?}
 ```
 
 `model` is `provider/model` as the client holds it, `effort` the chosen level, empty while the model's own applies.
@@ -174,7 +177,8 @@ any guard the component applies (a disabled Send must report `taken:false`, not 
 agent spelled the path another way; a `harness` one has a title. `choices` are the texts of the buttons that can be pressed
 now, so a request whose answer is under way has none.
 `path` is the page's address on the web and the front screen's route name on the phone. `pages` names the pages of `hello`
-that stand open now, whoever opened them.
+that stand open now, whoever opened them. `listed` has the identities of the rows of such a page where they have one, as
+the agents and jobs of a session do. The phone's `alerts` are the warnings that stand on its pages.
 `rows` + `pending` is exactly what the transcript renders, in render order, computed with the
 client's own selectors/projections - never recomputed by the harness. `offScreen` marks rows the virtual list
 holds but has not mounted and, on the phone, the `moreQueued` pending ones past the first few, which its list only counts

@@ -13,8 +13,7 @@ import (
 )
 
 // AppendBatch writes every turn in one write and one fsync, reports the seq the
-// first turn took, and leaves the seqs contiguous — the shape A2's fold depends
-// on. (It has no production caller until then.)
+// first turn took, and leaves the seqs contiguous.
 func TestAppendBatchWritesEveryTurnAtContiguousSeqs(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	w, err := NewWriterWithFS(fs, "/batch.jsonl", Header{SessionID: "sess-batch"})

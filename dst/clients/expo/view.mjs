@@ -18,8 +18,15 @@ export function view(realm) {
   const out = { connected: phase === "ready", phase, path: phone.route?.name ?? "", sessions: [] };
   const page = pageShown(phone);
   if (page !== null) out.pages = [page];
+  const activity = phone.route?.name === "Activity" ? find(phone.screen, (el) => el.type === "FlatList") : null;
+  if (activity !== null) out.listed = { [page]: activity.props.data.map(activity.props.keyExtractor) };
   const toasts = findAll(container, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("toast:")).map((el) => textOf(find(el, (e) => e.type === "Text") ?? el));
   if (toasts.length > 0) out.toasts = toasts;
+  const alerts = findAll(container, (el) => el.props.accessibilityRole === "alert").map(textOf);
+  const preferences = phone.screen === null ? null : propsAbove(phone.screen, (p) => p.value?.offlineStorageUnavailable !== undefined)?.value;
+  const shortcuts = preferences?.snapshot?.keybindings; // its page says so, whichever page is in front
+  if (shortcuts?.draftError || shortcuts?.storageUnavailable || preferences?.offlineStorageUnavailable) alerts.push(shortcuts?.draftError ?? "shortcuts: storage unavailable");
+  if (alerts.length > 0) out.alerts = alerts;
   if (device.dialogs.length > 0) out.dialog = { title: device.dialogs.at(-1).title, buttons: device.dialogs.at(-1).buttons.map((b) => b.label) };
   const screen = conversationScreen(container);
   if (screen !== null) out.open = pane(screen, realm);
@@ -53,7 +60,8 @@ function sessions(screen) {
       title: row.title,
       status: row.state,
       needsYou: row.ask_pending === true || row.approval_pending === true || row.awaiting_answer === true || row.needs_you === true,
-      ...(item.unseen ? { unread: true } : {}),
+      // Without a turn end from the hub, unread is what this phone alone knows.
+      ...(item.unseen && row.turn_ended_at !== undefined ? { unread: true } : {}),
     });
   }
   return out;

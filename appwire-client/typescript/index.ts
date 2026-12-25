@@ -374,6 +374,8 @@ export {
   stepMatch,
   textMatchesFind,
 } from "./findInSession";
+export type { ForkRequestClient } from "./forkRequests";
+export { forkRefusedForGood, supportsForkIdempotency, UnansweredForks } from "./forkRequests";
 export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
@@ -620,13 +622,14 @@ export type {
   ItemModel,
   ModelRetryState,
   OlderFrontier,
+  OlderGap,
   OutlineCacheWrite,
   OutlineWriteMode,
   ThreadDiagnostics,
   ThreadModel,
   TurnModel,
 } from "./model";
-export { hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
+export { harnessFailedTitle, hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
 export type { PickerModelRow, PickerRow } from "./modelCatalogPickerRows";
 export { buildPickerRows, pickableModelRows, rowMeta, unavailableLine } from "./modelCatalogPickerRows";
 export type { ModelCatalog, ModelCatalogDiagnostic, ModelCatalogEntry } from "./modelCatalogTypes";
@@ -763,6 +766,7 @@ export {
   stableDelegateDisplayStatus,
 } from "./stableDelegate";
 export {
+  isAgentSteer,
   isParentSteer,
   isSuppressedSteeringKind,
   type LabelledSteeringKind,
@@ -780,6 +784,7 @@ export {
   type NotificationTone,
   type ParsedNotification,
   parseSteeringNotifications,
+  qualifySessionRef,
   type SteeringFragment,
   steeringNotificationFragments,
   stripSystemReminder,
@@ -1087,10 +1092,13 @@ export {
   mergeTranscriptTurnVersioned,
   olderFrontierOf,
   olderHistoryExhausted,
+  olderPageBefore,
+  oldestConnectedPosition,
   prependOlderTurns,
   pruneBackgroundHistoryBodies,
   readDisposition,
   readWindowBounds,
+  refuseOlderCursor,
   withDisplay,
   withOlderFrontier,
   withoutEphemeralFlushRows,

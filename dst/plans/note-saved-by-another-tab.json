@@ -49,11 +49,11 @@
 			"do": "model",
 			"on": "web-1",
 			"chat": 1,
-			"text": "sim/sim-1"
+			"text": "sim-1"
 		},
 		{
 			"at": 37842,
-			"do": "notes",
+			"do": "note",
 			"on": "web-2",
 			"chat": 1,
 			"text": "note 444"

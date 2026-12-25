@@ -46,7 +46,7 @@ timing_parse() {
 	if [ -n "${EVENER_DEV_BIN:-}" ]; then
 		( cd "$root" && GOFLAGS= "$EVENER_DEV_BIN" dev timing-parse "$@" )
 	else
-		( cd "$root" && GOFLAGS= go run ./cmd/evener-dev/bin dev timing-parse "$@" )
+		( cd "$root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev timing-parse "$@" )
 	fi
 }
 

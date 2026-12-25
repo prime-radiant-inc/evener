@@ -30,6 +30,9 @@ type sessionOperations struct {
 	relays     *hubRelay
 	server     *appserver.Server
 	schedules  *hubSchedules
+	// messageRates limits how fast each session messages others.
+	messageRates sessionMessageRates
+	controllers  controllerHubs
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -272,7 +275,7 @@ type sessionBindingContextKey struct{}
 func sessionInputProof(ctx context.Context, callerRef string) (*appwire.SessionActorProof, error) {
 	binding, ok := ctx.Value(sessionBindingContextKey{}).(appwire.SessionBinding)
 	if !ok || binding.BindingID == "" || binding.Ref != callerRef {
-		return nil, appwire.InvalidRequest("authenticated Manager binding is required")
+		return nil, appwire.InvalidRequest("authenticated session binding is required")
 	}
 	// The target source fills BindingID from the connection it actually uses.
 	// This binding only authenticates the caller at the hub boundary.
@@ -302,19 +305,6 @@ func (o *sessionOperations) installSource(source appsource.Source) {
 			return &boundSessionOperations{owner: o, local: local, binding: binding}, nil
 		}, func() (string, error) { return o.hubID, nil })
 	}
-}
-
-func registerSessionToolsPeer(server *appserver.Server, hubID string) {
-	appserver.HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		var out appwire.SessionToolsPeerResponse
-		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || hubID == "" {
-			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
-		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
-			return out, err
-		}
-		return appwire.SessionToolsPeerResponse{HubID: hubID}, nil
-	})
 }
 
 func (o *sessionOperations) registerRemoteInput() {
@@ -490,6 +480,24 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 	}
 	if err := request.Validate(); err != nil {
 		return response, err
+	}
+	if request.Peers != nil {
+		peers, err := o.peers(ctx, caller, *request.Peers)
+		if err != nil {
+			return response, err
+		}
+		response.Actor = appwire.SessionActor{Kind: "peer"}
+		response.Peers = &peers
+		return response, nil
+	}
+	if request.Message != nil {
+		message, err := o.message(ctx, caller, *request.Message)
+		if err != nil {
+			return response, err
+		}
+		response.Actor = appwire.SessionActor{Kind: "peer"}
+		response.Message = &message
+		return response, nil
 	}
 	// The authenticated connection resolves the caller and its start-time
 	// Manager property from the daemon, never from tool arguments.

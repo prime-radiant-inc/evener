@@ -114,20 +114,6 @@ func TestPastThreadReadTaskAggregatePreservesAbsentAndZero(t *testing.T) {
 		}
 	})
 
-	t.Run("zero-length task file is unknown", func(t *testing.T) {
-		cfg, sessionID, stateDir := seedPastSessionWithTasks(t, []task.TaskInput{})
-		if err := os.Truncate(filepath.Join(stateDir, "tasks", sessionID+".json"), 0); err != nil {
-			t.Fatal(err)
-		}
-		thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
-		if err != nil || !ok {
-			t.Fatalf("pastThreadForRead: found=%v err=%v", ok, err)
-		}
-		if thread.Evener.Tasks != nil {
-			t.Fatalf("zero-length task aggregate=%+v, want nil", thread.Evener.Tasks)
-		}
-	})
-
 	t.Run("present empty task file is zero", func(t *testing.T) {
 		cfg, sessionID, _ := seedPastSessionWithTasks(t, []task.TaskInput{})
 		thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})

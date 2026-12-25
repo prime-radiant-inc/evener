@@ -20,11 +20,10 @@ const SINCE = new RegExp(`, (?:now|${SPOKEN})$`);
 
 // How long an agent has been running, or how long ago it ended, on its row in the transcript.
 const AGENT = new RegExp(`(, (?:running|done|failed|stopped) · )${SHORT}(?=,|$)`);
-const AGENT_STATE = new RegExp(`^((?:running|done|failed|stopped) · )${SHORT}$`);
 
 function clocks(el, text) {
-  if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>");
-  if (idOf(el) === "subagent-row-state") text = text.replace(AGENT_STATE, "$1<elapsed>");
+  // That it was this phone which asked an agent to stop is known to this phone alone.
+  if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>").replace(/(, Stopped) at your request(?=,|$)/, "$1");
   // What counts as unread starts with this phone's first launch.
   if (isRow(el) || idOf(el) === "idle-fold") text = text.replace(/, unread(?: sessions inside)?(?=,|$)/, "");
   return text.replace(AGO, "<ago>").replace(RUNNING, "$1<elapsed>");
@@ -32,9 +31,13 @@ function clocks(el, text) {
 
 const squeeze = (text) => text.replace(/[\s​]+/g, " ").trim();
 const letters = (text) => text.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
-// How long ago, in short, inside a control that says it in words.
-const BARE = new RegExp(`^(?:now|${SHORT})$`);
-const says = (text, part) => letters(text).includes(letters(part)) || (text.includes("<ago>") && BARE.test(part));
+const says = (text, part) => letters(text).includes(letters(part));
+
+const UNSENT = new Set(["draft", "parked", "recovery"]);
+const isUnsent = (el) => idOf(el).startsWith("ghost:") && UNSENT.has(propsAbove(el, (p) => p.ghost?.origin !== undefined)?.ghost.origin.kind);
+
+const isToast = (el) =>
+  idOf(el).startsWith("toast:") || (el.props.pointerEvents === "box-none" && propsAbove(el, (p) => p.toast?.text !== undefined && typeof p.dismiss === "function") !== null);
 
 const DRAWN = new Set(["Text", "Markdown", "Image", "TextInput", "Switch", "ActivityIndicator", "Header", "WebView", "CameraView"]);
 
@@ -43,12 +46,11 @@ export function lines(root, skip = () => false) {
   const out = [];
   const visit = (el, said, place) => {
     // Notices go away by themselves.
-    if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || skip(el)) return;
+    if (el.tag === "TEXT" || el.isHidden || isToast(el) || skip(el)) return;
     if (idOf(el).startsWith("ghost:") && isOwn(propsAbove(el, (p) => p.ghost !== undefined).ghost)) return;
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
-    else if (props.testID === "question-dock") place = "question";
     else if (isRow(el)) place = "row";
     const speaks = DRAWN.has(el.type) || label !== undefined || props.accessibilityState !== undefined || typeof props.onPress === "function";
     if (speaks) {
@@ -57,7 +59,7 @@ export function lines(root, skip = () => false) {
       // What a control says about itself its own texts need not say again.
       const line = text !== "" && label === undefined && says(said, text) ? null : lineOf(el, text, place);
       if (line !== null) out.push(line);
-      if (label !== undefined) said = `${said} ${clocks(el, squeeze(label))}`;
+      if (label !== undefined) said = `${said} ${label}`;
       if (el.type === "Text" || el.type === "Markdown") return;
     }
     for (const child of el.children ?? []) visit(child, said, place);
@@ -68,12 +70,14 @@ export function lines(root, skip = () => false) {
 // A draft is this phone's: its pictures and their marks in the composer, and the tag on its session's row.
 const DRAFT = { composer: /^(?:(?:Remove image|Image) \d+: |\[image \d+\]$)/, row: /^Draft$/ };
 
+// Nothing of the note waits to be saved; whether this phone has just saved it is known to it alone.
+const AT_REST = /^note-status:(?:saved|wakesAgent|tellsAgent)$/;
+
 function lineOf(el, text, place) {
   const { props, type } = el;
+  if (AT_REST.test(idOf(el))) return "note-status";
   // Whether there is something to send depends on the draft.
-  // A choice in an open question is this phone's until its answer is taken.
-  const own = { composer: ["disabled"], question: ["disabled", "checked", "unchecked"] }[place] ?? [];
-  const state = stateOf(props).filter((word) => !own.includes(word));
+  const state = stateOf(props).filter((word) => word !== "disabled" || place !== "composer");
   const parts = [];
   const label = props.accessibilityLabel;
   if (label !== undefined && squeeze(label) !== text) parts.push(`(${clocks(el, squeeze(label))})`);
@@ -83,7 +87,7 @@ function lineOf(el, text, place) {
   if (type === "Switch") parts.push(props.value ? "= on" : "= off");
   if (text !== "") parts.push(clocks(el, text));
   if (parts.length === 0 && state.length === 0 && (type === "Text" || type === "Pressable" || type === "View")) return null;
-  const name = place === "question" && idOf(el).startsWith("question-primary:") ? "question-primary" : (props.testID ?? props.accessibilityRole ?? type.toLowerCase());
+  const name = props.testID ?? props.accessibilityRole ?? type.toLowerCase();
   return `${name}${state.length > 0 ? `[${state.join(" ")}]` : ""} ${parts.join(" ")}`.trimEnd();
 }
 
@@ -237,12 +241,14 @@ export async function visit(phone, name, more = 0) {
     s.close();
   }
 }
-// Puts away a page that a visit left open, and goes back to the session that was open then.
+// Puts away a page that a visit left open, and goes back to the session that was open then. An action that another one
+// interrupted can have left a page open too.
 export async function endVisit(phone, open) {
   const { visited } = phone.realm;
-  if (visited === undefined || visited === null || !isShown(phone, visited.name)) return;
+  const ref = visited !== undefined && visited !== null && isShown(phone, visited.name) ? visited.ref : null;
+  if (ref === null && pageShown(phone) === null) return;
   phone.realm.visited = null;
-  if ((await putAway(phone)) && phone.route.name === "Sessions" && visited.ref !== null) await open(visited.ref);
+  if ((await putAway(phone)) && phone.route.name === "Sessions" && ref !== null) await open(ref);
 }
 
 // ---- the survey ----
@@ -293,12 +299,10 @@ export async function survey(phone, of, open) {
   }
 }
 
-// The screen in front, without the messages and the composer, whose controls come and go with its focus, as the offer
-// of the next session does.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isJump(el) || isNext(el));
-const isNext = (el) => el.type === "Pressable" && /^Next, /.test(labelOf(el));
-// The offer to scroll down to the latest message.
-const isJump = (el) => el.type === "Pressable" && / new below, /.test(labelOf(el));
+// The screen in front, without the messages and the composer, whose controls come and go with its focus.
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isPill(el));
+// The count of what came while this phone showed an older place.
+const isPill = (el) => el.type === "Pressable" && propsAbove(el, (p) => Object.keys(p).sort().join() === "count,onPress") !== null;
 async function list(s) {
   const { phone } = s;
   if (s.wants("sessions")) await s.read("sessions", () => (phone.route?.name === "Sessions" ? phone.screen : null));
@@ -307,7 +311,6 @@ async function list(s) {
 async function session(s) {
   const { phone, regions } = s;
   const at = () => (phone.route?.name === "Conversation" ? phone.screen : null);
-  const isTranscript = (el) => el === transcript(at());
   if (s.wants("session")) {
     // The composer shows its controls once it is touched.
     const field = find(at(), testId("composer-message"))?.props.input;
@@ -317,7 +320,7 @@ async function session(s) {
     // What Send does depends on the messages that only this phone still holds.
     const holds = waiting(at()).some(({ ghost }) => isOwn(ghost));
     const isSend = (el) => el.type === "Pressable" && propsAbove(el, (p) => p.sendLabel !== undefined)?.sendLabel === labelOf(el);
-    await s.read("session", at, (el) => isTranscript(el) || isJump(el) || isSend(el));
+    await s.read("session", at, (el) => el === transcript(at()) || isPill(el) || isSend(el));
     const sends = find(at(), isSend);
     regions["session send"] = holds || sends === null ? null : [labelOf(sends)];
     if (!focused) field?.blur();

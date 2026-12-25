@@ -20,6 +20,15 @@ var (
 	watchMark  = regexp.MustCompile(`W-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`)
 )
 
+// share is how long the i-th of several pieces of work takes, in ms. Each ends
+// before the one ahead of it, or, with every third time, all end together.
+func share(ms, i int) int {
+	if ms%3 == 0 {
+		return ms + i*(ms%7)
+	}
+	return ms / (i + 1)
+}
+
 // Background work: what jobs, helpers and timers report must reach the
 // conversation that started them once.
 var _ = Register(&Feature{
@@ -53,7 +62,7 @@ var _ = Register(&Feature{
 		},
 		"jobs": func(t *Round, d directive) {
 			for i := range max(d.n, 1) {
-				t.Tool("shell", map[string]any{"mode": "background", "command": fmt.Sprintf("mark %s; sleep %.3f; echo done-%s", t.ID(i), float64(d.m)/1000/float64(i+1), t.ID(i))})
+				t.Tool("shell", map[string]any{"mode": "background", "command": fmt.Sprintf("mark %s; sleep %.3f; echo done-%s", t.ID(i), float64(share(d.m, i))/1000, t.ID(i))})
 			}
 		},
 		"note": func(t *Round, d directive) {
@@ -118,8 +127,8 @@ func (rec *Record) results(tool string) bool {
 // plain undoes the ways in which a quoted answer is written.
 var plain = strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", "&lt;", "<", "&gt;", ">")
 
-// sawEnd is whether the model asked for the state of a job and read there that
-// it had ended. That takes the place of the notice.
+// sawEnd reports whether the model asked for the state of a job and read there
+// that it had ended. That takes the place of the notice.
 func sawEnd(text, job string) bool {
 	return regexp.MustCompile(`job_id\\*":\\*"` + regexp.QuoteMeta(job) + `\\*"[^{}]*ended_at\\*":`).MatchString(text)
 }
@@ -157,6 +166,9 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 		}
 		text := plain.Replace(told.String())
 		for _, x := range rec.Entries {
+			if x.Old { // the source of a copy is told how that ended
+				continue
+			}
 			for _, call := range x.Calls {
 				if !call.Result {
 					continue

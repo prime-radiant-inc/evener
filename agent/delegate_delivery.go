@@ -1480,6 +1480,37 @@ func (s *Session) acceptDelegateDeliveryPlan(plan delegateDeliveryPlan) (delegat
 	return plans, false, err
 }
 
+// takeDeferredDelegateDeliveries accepts the deliveries put aside while an
+// input ran (acceptDelegateDeliveryPlan), once the input is over. An interrupted
+// or failed turn takes none of them itself, and the wake each one sent was
+// spent on the running turn. A delivery left waiting keeps its claim, which
+// holds back every later delivery of the same delegate and every start of this
+// session's own generation. A delivery that was tried and refused keeps the
+// pace of its armed retry. A closing session leaves them to the delegate
+// journal, which replays them, and one whose transcript takes no entries to
+// its next turn.
+func (s *Session) takeDeferredDelegateDeliveries() {
+	s.mu.Lock()
+	closing := s.closingOrClosedLocked()
+	s.mu.Unlock()
+	s.delegateDeliveryMu.Lock()
+	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.active
+	s.delegateDeliveryMu.Unlock()
+	if closing || !deferred || s.failedClosedRefusal() != nil {
+		return
+	}
+	s.flushDelegateDeliveriesAtBoundary()
+}
+
+// flushDelegateDeliveriesAtBoundary is flushPendingDelegateDeliveries for a
+// boundary that is over whatever the flush did: a delivery it could not take
+// stays queued for its paced retry.
+func (s *Session) flushDelegateDeliveriesAtBoundary() {
+	if err := s.flushPendingDelegateDeliveries(); err != nil {
+		s.emit(warningDataFromError("delegate delivery retry at processing boundary failed", err))
+	}
+}
+
 func (s *Session) flushPendingDelegateDeliveries() error {
 	if s == nil {
 		return nil

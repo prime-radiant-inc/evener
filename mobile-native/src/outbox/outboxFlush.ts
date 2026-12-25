@@ -81,6 +81,9 @@ export class OutboxFlush {
 	 * looks failed in a row, and how many such reads have failed on this
 	 * connection (a look that met one doesn't count as a success). */
 	private retry: ReturnType<typeof setTimeout> | null = null;
+	/** What that look settles: the targets that couldn't be read, or null for
+	 * every stored one, when storage couldn't list them. */
+	private unread: Set<string> | null = new Set();
 	private failures = 0;
 	private readFailures = 0;
 
@@ -115,7 +118,12 @@ export class OutboxFlush {
 
 	/** Looks again, for a session screen that let go of its target while the
 	 * connection was live. */
-	async flush(): Promise<void> {
+	flush(): Promise<void> {
+		return this.look(null);
+	}
+
+	/** Settles every stored target, or those in `only`. */
+	private async look(only: ReadonlySet<string> | null): Promise<void> {
 		const { hubId, client, generation } = this;
 		if (hubId === null || client === null || client.state !== "ready") return;
 		let runtime: FlushRuntime;
@@ -131,11 +139,13 @@ export class OutboxFlush {
 		} catch {
 			// Storage failed before anything was claimed: look again after a
 			// backoff while this connection lasts, as the Board retries a read.
-			this.retryLater(generation);
+			this.retryLater(generation, only);
 			return;
 		}
 		if (generation !== this.generation) return;
-		this.clearRetry();
+		// A look at every target covers what a pending one would settle.
+		if (only === null) this.clearRetry();
+		else keys = keys.filter((key) => only.has(key));
 		const readFailures = this.readFailures;
 		// Every target settles at once, as the web's handleReady does, so a read
 		// the hub is slow to answer holds up no other. A claim is taken before a
@@ -215,7 +225,7 @@ export class OutboxFlush {
 					// backoff, since the message behind it is still waiting.
 					else if (answer === "retry") {
 						this.readFailures += 1;
-						this.retryLater(generation);
+						this.retryLater(generation, [key]);
 					}
 				}
 			} catch {
@@ -223,7 +233,7 @@ export class OutboxFlush {
 				// (changed() leaves it to the screen), so retry on the backoff, as
 				// the claim path does.
 				this.readFailures += 1;
-				this.retryLater(generation);
+				this.retryLater(generation, [key]);
 			} finally {
 				if (this.settlingForScreens.get(key) === mark) this.settlingForScreens.delete(key);
 			}
@@ -259,7 +269,7 @@ export class OutboxFlush {
 			// worth asking again for, and storage that can't say may hold one.
 			else if (answer === "retry" && (await this.waiting(runtime, key).catch(() => true))) {
 				this.readFailures += 1;
-				this.retryLater(generation);
+				this.retryLater(generation, [key]);
 			}
 		} catch {
 			// A malformed answer or a storage failure: let go.
@@ -334,27 +344,34 @@ export class OutboxFlush {
 		} catch {
 			if (!this.release(key, claim)) return;
 			this.readFailures += 1;
-			this.retryLater(generation);
+			this.retryLater(generation, [key]);
 			return;
 		}
 		if (!waiting) this.release(key, claim);
 	}
 
-	/** Looks again after the Board's backoff (reconnectDelay: 1, 2, 4, 8 and
-	 * 16 seconds, then every 30), while the connection the failed look ran on
-	 * is still bound; bind() stops it. */
-	private retryLater(generation: number): void {
-		if (generation !== this.generation || this.retry !== null) return;
+	/** Looks again at `keys` (null for every target) after the Board's backoff
+	 * (reconnectDelay: 1, 2, 4, 8 and 16 seconds, then every 30), while the
+	 * connection the failed look ran on is still bound; bind() stops it. The
+	 * targets that could be read stay out of it: one whose resume was refused
+	 * would be resumed again each time. */
+	private retryLater(generation: number, keys: Iterable<string> | null): void {
+		if (generation !== this.generation) return;
+		if (keys === null) this.unread = null;
+		else for (const key of keys) this.unread?.add(key);
+		if (this.retry !== null) return;
 		this.failures += 1;
 		this.retry = setTimeout(() => {
-			this.retry = null;
-			void this.flush().catch(() => undefined);
+			const { unread } = this;
+			this.clearRetry();
+			void this.look(unread).catch(() => undefined);
 		}, reconnectDelay(this.failures));
 	}
 
 	private clearRetry(): void {
 		if (this.retry !== null) clearTimeout(this.retry);
 		this.retry = null;
+		this.unread = new Set();
 	}
 
 	private async waiting(runtime: FlushRuntime, key: string): Promise<boolean> {

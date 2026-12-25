@@ -263,9 +263,7 @@ describe("projectedRow — item entries", () => {
 	});
 
 	it("maps an agent message to the assistant row and joins pending deltas", () => {
-		const row = projectedRow(
-			itemEntry(item({ type: "agentMessage", text: "hello!", pendingText: ["hel", "lo", "!"] }), true),
-		);
+		const row = projectedRow(itemEntry(item({ type: "agentMessage", text: "hel", pendingText: ["lo", "!"] }), true));
 		expect(row).toEqual<MobileTimelineItem>({
 			kind: "assistant",
 			id: "i1",
@@ -503,6 +501,13 @@ describe("projectedRow — item entries", () => {
 	it("does not mark an exit-only tool activity failed - the exit shows as an inline mark", () => {
 		const row = projectedRow(itemEntry(item({ type: "commandExecution", toolName: "shell", exitCode: 1 })));
 		expect(row).toMatchObject({ kind: "activity", family: "tool", state: "completed" });
+	});
+
+	it("keeps another session's message as conversation, on its notification card", () => {
+		const text = '<agent-peer-message from="local:sender" name="Reader rows">\nTouching it?\n</agent-peer-message>';
+		expect(
+			projectedRow(itemEntry(item({ type: "steering", text, source: "peer", steeringKind: "session-message" }))),
+		).toMatchObject({ kind: "notice", fromAgent: true, notifications: [{ kind: "notification" }] });
 	});
 
 	it("maps a daemon steering item to an informational notice labelled by its kind", () => {
@@ -1547,7 +1552,9 @@ describe("rowsForProjectedTurn's per-turn cache", () => {
 			["call_unrelated", askRefs("call_unrelated")],
 		]);
 		const secondPass = projectTimeline({ turns: [sharedTurn] } as unknown as ThreadModel, asksB);
+		expect(firstPass).toHaveLength(1);
 		expect(secondPass).toEqual(firstPass);
+		expect(secondPass[0]).toBe(firstPass[0]);
 	});
 
 	// The cache keys on the config's VALUE, not its object identity: the seam

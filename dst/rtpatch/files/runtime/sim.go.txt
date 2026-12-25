@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/runtime/atomic"
+	"internal/runtime/maps"
 	"internal/runtime/syscall/linux"
 	"math/bits"
 	"unsafe"
@@ -70,8 +71,12 @@ const simIDs = 1 << 19
 type simID struct{ addr, id uint64 }
 
 //go:nosplit
+func simOnHeap(x uint64) bool { return x>>36 == 0xc000000000>>36 }
+
+//go:linkname simHashKey internal/runtime/maps.simHashKey
+//go:nosplit
 func simHashKey(x uint64) uint64 {
-	if x>>36 != 0xc000000000>>36 || sim.ids == nil {
+	if !simOnHeap(x) || sim.ids == nil {
 		return x
 	}
 	i := (x * 0x9e3779b97f4a7c15) >> (64 - 19)
@@ -89,6 +94,31 @@ func simHashKey(x uint64) uint64 {
 			return e.id
 		}
 		i = (i + 1) % simIDs
+	}
+}
+
+// simMemHash hashes a key of any size with its addresses translated. For 4
+// and 8 bytes it gives what memhash32 and memhash64 give.
+//
+//go:nosplit
+func simMemHash(p unsafe.Pointer, h, s uintptr) uintptr {
+	if s == 8 {
+		return maps.MemHash64(simHashKey(readUnaligned64(p)), h)
+	}
+	var b [8]uint64
+	for {
+		n := min(s, unsafe.Sizeof(b))
+		for i := uintptr(0); i < n/8; i++ {
+			b[i] = simHashKey(readUnaligned64(add(p, i*8)))
+		}
+		for i := n &^ 7; i < n; i++ {
+			*(*byte)(add(noescape(unsafe.Pointer(&b)), i)) = *(*byte)(add(p, i))
+		}
+		h = maps.MemHash(noescape(unsafe.Pointer(&b)), h, n)
+		if s -= n; s == 0 {
+			return h
+		}
+		p = add(p, n)
 	}
 }
 
@@ -231,6 +261,27 @@ func simDead(node int32) bool {
 	return node != 0 && sim.dead != nil && sim.dead[node>>3]&(1<<(node&7)) != 0
 }
 
+// simStarts remembers the numbers that simStart gave.
+var simStarts [1 << 12]struct {
+	pc   uintptr
+	what uint64
+}
+
+// simStart is a number for the function that a goroutine began with. Unlike its
+// address, that stays the same in a binary with other code around it.
+func simStart(pc uintptr) uint64 {
+	e := &simStarts[(pc>>4)%uintptr(len(simStarts))]
+	if e.pc != pc {
+		name := funcname(findfunc(pc))
+		h := uint64(0xcbf29ce484222325)
+		for i := range len(name) {
+			h = (h ^ uint64(name[i])) * 0x100000001b3
+		}
+		e.pc, e.what = pc, h
+	}
+	return e.what
+}
+
 // simPick returns the next goroutine from the local run queue, dropping
 // goroutines whose node is dead. A dropped goroutine never runs again.
 func simPick(pp *p) *g {
@@ -267,10 +318,10 @@ func simPick(pp *p) *g {
 			continue
 		}
 		sim.steps++
-		what := uint64(gp.startpc) ^ uint64(uint32(gp.simnode-sim.node0))<<44 ^ uint64(n)<<54
-		sim.hash = (sim.hash ^ what) * 0x100000001b3
+		what := uint64(uint32(gp.simnode-sim.node0))<<44 ^ uint64(n)<<54
+		sim.hash = (sim.hash ^ simStart(gp.startpc) ^ what) * 0x100000001b3
 		if sim.logged < len(sim.log) {
-			sim.log[sim.logged] = what
+			sim.log[sim.logged] = what ^ uint64(gp.startpc)
 			sim.logged++
 		}
 		return gp
@@ -476,6 +527,9 @@ func simTrap(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr, done 
 func sim_enable(now int64) {
 	if gomaxprocs != 1 {
 		throw("simulation needs GOMAXPROCS=1")
+	}
+	if !simOnHeap(uint64(uintptr(unsafe.Pointer(getg())))) {
+		throw("the heap is not where simHashKey looks for it")
 	}
 	sim.on = true
 	if sim.dead == nil {

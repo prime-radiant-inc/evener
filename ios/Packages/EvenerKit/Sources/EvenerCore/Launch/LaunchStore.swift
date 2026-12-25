@@ -149,6 +149,10 @@ public final class LaunchStore {
     public private(set) var enabledPlugins: [String]?
     public private(set) var selections: [CatalogSelection] = []
     private var harnessAnswer: (host: String, descriptors: [HarnessDescriptor])?
+    private var harnessFailure: (host: String, error: any Error)?
+    /// Why the last read of the chosen host's harnesses failed; nil once one
+    /// succeeds.
+    public var harnessesError: (any Error)? { harnessFailure?.host == source ? harnessFailure?.error : nil }
     public var harnesses: [HarnessDescriptor] { harnessAnswer?.host == source ? harnessAnswer?.descriptors ?? [] : [] }
     public var usesEvenerHarness: Bool {
         harness.isEmpty || harness == "evener" || harnesses.contains { $0.id == harness && $0.kind == "evener" }
@@ -328,6 +332,7 @@ public final class LaunchStore {
     private var defaultsRead = 0
     private var branchRead = 0
     private var folderRead = 0
+    @ObservationIgnored private var hostReturn = HostReturn()
 
     /// The form for `session`'s hub, with its saved draft read from
     /// `persistence`. The first message goes out as the composer encodes a
@@ -501,6 +506,7 @@ public final class LaunchStore {
                 boundGeneration = generation
                 bind()
             }
+            hostReturn.readAfresh()
             readPlaceFacts(defaults: true, branch: true)
             await withDiscardingTaskGroup { group in
                 group.addTask { await self.loadMetadata() }
@@ -528,16 +534,50 @@ public final class LaunchStore {
     }
 
     /// No host lifecycle notification exists, so the list is read on a timer.
+    /// The form's host is read again when the list shows it back, once a start
+    /// or a host change that is out has settled.
     private func pollHosts() async {
         while !Task.isCancelled {
             if let response = try? await session.call(.evenerHostList, NoParams()) {
                 hosts = response.hosts.filter { !$0.removed }
+                if hostReturn.listed(source, hostReach), !submitting, !movingHost {
+                    hostReturn.reading()
+                    readReturnedHost()
+                }
             }
             do {
                 try await clock.sleep(for: .seconds(2))
             } catch {
                 return
             }
+        }
+    }
+
+    /// Reads everything the form shows of its host again. A model list on
+    /// screen stays there until the new one lands.
+    private func readReturnedHost() {
+        readPlaceFacts(defaults: true, branch: true)
+        Task { await self.loadMetadata() }
+        Task { try? await self.loadHarnesses() }
+        Task {
+            if self.loadedContext == self.currentPlace {
+                await self.refreshModels()
+            } else {
+                await self.loadModels(refresh: true)
+            }
+        }
+    }
+
+    /// Asks `host` one of the form's reads, noting whether it was there to
+    /// answer. A host the form has left meanwhile no longer matters.
+    private func read<P, R>(_ method: WireMethod<P, R>, onHost host: String, _ params: P) async throws -> R {
+        do {
+            let result = try await session.call(method, onHost: host, params)
+            if host == source { hostReturn.answered(method.name, by: host) }
+            return result
+        } catch {
+            if host == source { hostReturn.failed(method.name, on: host, error) }
+            throw error
         }
     }
 
@@ -833,8 +873,15 @@ public final class LaunchStore {
 
     public func loadHarnesses() async throws {
         let host = source
-        let data = try await session.call(.evenerHarnessesList, onHost: host, HarnessListParams()).data
-        if !Task.isCancelled, host == source { harnessAnswer = (host, data) }
+        do {
+            let data = try await read(.evenerHarnessesList, onHost: host, HarnessListParams()).data
+            guard !Task.isCancelled, host == source else { return }
+            harnessAnswer = (host, data)
+            harnessFailure = nil
+        } catch {
+            if !Task.isCancelled, host == source { harnessFailure = (host, error) }
+            throw error
+        }
     }
 
     public func selectHarness(_ id: String) async {
@@ -1031,8 +1078,6 @@ public final class LaunchStore {
     private struct ModelLoad {
         var generation: Int
         var place: Place
-        var selection: ModelDescriptor?
-        var reasoning: String
     }
 
     /// The synchronous half of a model read: everything a later move must be
@@ -1040,7 +1085,7 @@ public final class LaunchStore {
     private func beginModelLoad(refresh: Bool) -> ModelLoad? {
         let place = currentPlace
         if !retired, loadedContext == place, !refresh { return nil }
-        let load = ModelLoad(generation: catalog + 1, place: place, selection: model, reasoning: reasoning)
+        let load = ModelLoad(generation: catalog + 1, place: place)
         loadedContext = nil
         catalog += 1
         refreshingModels = !retired && refresh
@@ -1057,7 +1102,7 @@ public final class LaunchStore {
             let result = try await readModels(at: load.place)
             if load.generation == catalog {
                 loadedContext = load.place
-                listModels(result, selection: load.selection, reasoning: load.reasoning)
+                listModels(result)
             }
         } catch {
             // A read given up on, as when the sheet closes, did not fail; the
@@ -1088,7 +1133,7 @@ public final class LaunchStore {
         if submitting {
             refreshAfterSettle = true
         } else {
-            listModels(result, selection: model, reasoning: reasoning)
+            listModels(result)
         }
     }
 
@@ -1099,14 +1144,15 @@ public final class LaunchStore {
     }
 
     private func readModels(at place: Place) async throws -> ModelListResponse {
-        try await session.call(.modelList, onHost: place.source, ModelListParams(harness: place.harness, cwd: place.cwd))
+        try await read(.modelList, onHost: place.source, ModelListParams(harness: place.harness, cwd: place.cwd))
     }
 
     /// Puts a model list read for the form's place on the form. The host
     /// filling in or clearing the model and effort is not the person editing:
     /// a draft whose start may exist stays that draft.
-    private func listModels(_ result: ModelListResponse, selection: ModelDescriptor?, reasoning kept: String) {
-        let listed = selection.flatMap { selection in result.data.first { LaunchModelChoice(selection).names($0) } }
+    private func listModels(_ result: ModelListResponse) {
+        let kept = reasoning
+        let listed = model.flatMap { selection in result.data.first { LaunchModelChoice(selection).names($0) } }
         let apply = {
             self.modelCatalog = result
             self.model = listed
@@ -1128,7 +1174,7 @@ public final class LaunchStore {
     }
 
     private func recentProjects(host: String) async throws -> [String] {
-        try await session.call(.evenerProjectsRecent, onHost: host, ProjectsRecentParams()).data
+        try await read(.evenerProjectsRecent, onHost: host, ProjectsRecentParams()).data
     }
 
     /// Whether `host` has the directory; nil when it cannot say, which is
@@ -1152,7 +1198,7 @@ public final class LaunchStore {
             let read = defaultsRead
             Task {
                 let params = LaunchConfigResolveParams(cwd: place.cwd)
-                let value = try? await self.session.call(.evenerLaunchResolve, onHost: place.source, params).effective
+                let value = try? await self.read(.evenerLaunchResolve, onHost: place.source, params).effective
                 if read == self.defaultsRead { self.defaultsAnswer = PlaceAnswer(place: place, value: value) }
             }
         }
@@ -1160,7 +1206,7 @@ public final class LaunchStore {
             branchRead += 1
             let read = branchRead
             Task {
-                let head = try? await self.session.call(.evenerGitHead, onHost: place.source, GitHeadParams(cwd: place.cwd)).head
+                let head = try? await self.read(.evenerGitHead, onHost: place.source, GitHeadParams(cwd: place.cwd)).head
                 let value = head.flatMap { $0.isEmpty ? nil : $0 }
                 if read == self.branchRead { self.branchAnswer = PlaceAnswer(place: place, value: value) }
             }
@@ -1259,6 +1305,8 @@ public final class LaunchStore {
         let previousContent = unconfirmedContent
         let previousID = clientMutationId
         let previousBlocked = lastStartBlocked
+        // A key is kept only while the start it went out with is unconfirmed.
+        let retriesUnconfirmed = retryID != nil && retryID == previousID
         // Recorded before the save, which marks the saved draft unconfirmed
         // only while its content is what this start sends.
         unconfirmedContent = currentContent
@@ -1282,8 +1330,12 @@ public final class LaunchStore {
             if generation != connection { return .obsolete }
             let wire = error as? WireCallError
             // The hub says it refused the start before any session existed:
-            // the draft is not one that may have started.
-            if let wire, wire.mutationOutcome == .notAccepted {
+            // the draft is not one that may have started. A hub that could not
+            // reach the host speaks only for this press: an earlier unconfirmed
+            // one may have started there, so its key stays.
+            let leavesEarlierUnconfirmed = retriesUnconfirmed
+                && wire?.evenerErrorInfo == ErrorInfo.sessionUnavailable.rawValue
+            if let wire, wire.mutationOutcome == .notAccepted, !leavesEarlierUnconfirmed {
                 unconfirmedContent = nil
                 clientMutationId = nil
                 lastStartBlocked = false

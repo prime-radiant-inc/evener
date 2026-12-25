@@ -4,7 +4,7 @@ import * as events from "../lib/events.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
 import { button, editorText, enabled, find, findAll, labelOf, Page, propsAbove } from "./page.mjs";
-import { composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
+import { closed, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
 import * as sessions from "./sessions.mjs";
 import { addressed, hideOverview, hideSessions, pagesShown, survey, visit } from "./screen.mjs";
 
@@ -12,8 +12,9 @@ export async function act(realm, action) {
   const page = new Page(realm);
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
-  // A dialog that an earlier action left open covers the page: a person closes it before doing anything else. On a
-  // narrow page the overview and the list of sessions are dialogs too, and pages a person leaves open.
+  await closed(page);
+  // Any other dialog that an earlier action left open covers the page too: a person closes it before doing anything
+  // else. On a narrow page the overview and the list of sessions are dialogs, and pages a person leaves open.
   const { document: doc } = page;
   const isPage = (el) => el.closest(PAGE) !== null || find(el, PAGE) !== null;
   const dialog = () => find(doc, "[role=dialog], [role=alertdialog]", (el) => !isPage(el));
@@ -119,7 +120,8 @@ async function notes(page, { text, again = false }) {
   return taken;
 }
 
-async function stop(page) {
+async function stop(page, { session }) {
+  if (session !== undefined && session !== routeRef(page)) return sessions.stopListed(page, { session });
   const pane = openPane(page);
   const shown = () => (pane === null ? null : find(pane, "[data-testid=composer-stop]"));
   if (shown() !== null) {

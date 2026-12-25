@@ -57,8 +57,6 @@ function refusesOnlyAskedTranscript(error: unknown): boolean {
 interface Membership {
   ref: string;
   holders: number;
-  /** What each live holder that asked runs once a read subscribes. */
-  onSubscribed: Set<() => void>;
   subscribed: boolean;
   transition: Promise<void> | null;
   // The acquisition whose transition is pending, and the one whose last
@@ -265,13 +263,12 @@ class ThreadSubscriptions {
     }
   }
 
-  acquire(ref: string, onSubscribed?: () => void): ThreadSubscriptionLease {
+  acquire(ref: string): ThreadSubscriptionLease {
     let member = this.members.get(ref);
     if (!member) {
       member = {
         ref,
         holders: 0,
-        onSubscribed: new Set(),
         subscribed: false,
         transition: null,
         transitionEpoch: 0,
@@ -293,7 +290,6 @@ class ThreadSubscriptions {
     }
     const held = member;
     held.holders += 1;
-    if (onSubscribed) held.onSubscribed.add(onSubscribed);
     let released = false;
     const active = () => {
       if (released) throw new Error("Thread subscription lease has been released");
@@ -351,7 +347,6 @@ class ThreadSubscriptions {
         if (released) return;
         released = true;
         held.holders -= 1;
-        if (onSubscribed) held.onSubscribed.delete(onSubscribed);
         if (held.holders === 0) {
           held.metadata = null;
           held.metadataRefresh = undefined;
@@ -375,9 +370,7 @@ class ThreadSubscriptions {
       try {
         await member.transition;
       } catch (error) {
-        // A newer read that already subscribed outranks the failure of the one
-        // it superseded.
-        if (!member.subscribed && !refusesOnlyAskedTranscript(error)) throw error;
+        if (!refusesOnlyAskedTranscript(error)) throw error;
       }
       if (member.holders > 0) await this.ensure(member);
       return;
@@ -409,7 +402,6 @@ class ThreadSubscriptions {
       if (generation === this.generation && epoch === member.transitionEpoch) {
         member.subscribed = true;
         this.admitMetadata(member, result, generation, statusRevision, resyncRevision);
-        for (const notify of [...member.onSubscribed]) notify();
         return;
       }
       if (generation !== this.generation || member.subscribed) return;
@@ -549,18 +541,13 @@ export function retireThreadSubscriptions(client: ThreadSubscriptionClient): voi
 
 /** Acquire one additive thread subscription lifetime. Every transcript and
  * activity owner of this connection must join, rather than unsubscribe or
- * replace another owner's membership directly. `onSubscribed` runs each time a
- * read by any owner subscribes, until this lease is released. */
-export function acquireThreadSubscription(
-  client: ThreadSubscriptionClient,
-  ref: string,
-  onSubscribed?: () => void,
-): ThreadSubscriptionLease {
+ * replace another owner's membership directly. */
+export function acquireThreadSubscription(client: ThreadSubscriptionClient, ref: string): ThreadSubscriptionLease {
   if (!ref.trim()) throw new TypeError("Thread subscription requires a session ref");
   let registry = registries.get(client);
   if (!registry) {
     registry = new ThreadSubscriptions(client);
     registries.set(client, registry);
   }
-  return registry.acquire(ref, onSubscribed);
+  return registry.acquire(ref);
 }

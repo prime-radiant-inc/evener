@@ -26,10 +26,12 @@ type Machine struct {
 	Host     string // its host name; "" is the name of the computer the simulator runs on
 	Root     string // the directory its files live under
 	IP       net.IP // where other machines reach it
+	Build    string // the commit its programs say they were built from; "" is a build that does not say
 	Disk     *Disk
 	Off      bool // it has no power
 	boots    int
 	bootAt   int64
+	Pids     int // how many process ids it has; 0: so many that none comes back
 	procs    map[int]*Proc
 	nextPid  int
 	ports    map[string]*Listener // by port, and by path for Unix sockets
@@ -46,6 +48,23 @@ func (k *Kernel) newMachine(root string, disk *Disk) *Machine {
 	k.machines = append(k.machines, m)
 	return m
 }
+
+// countOn goes to the next free process id. Ids of processes that somebody has
+// waited for come back. It reports whether there is one.
+func (m *Machine) countOn() bool {
+	for tries := 0; m.Pids == 0 || tries < m.Pids; tries++ {
+		if m.nextPid++; m.Pids > 0 && m.nextPid > firstPid+m.Pids {
+			m.nextPid = firstPid + 1
+		}
+		if p := m.procs[m.nextPid]; p == nil || p.reaped {
+			return true
+		}
+	}
+	return false
+}
+
+// Machines returns the computers of the run.
+func (k *Kernel) Machines() []*Machine { return slices.Clone(k.machines) }
 
 // First is the machine that every run has.
 func (k *Kernel) First() *Machine { return k.machines[0] }
@@ -118,6 +137,19 @@ func (m *Machine) PowerOff(lazy bool, spare func(p *Proc) bool) {
 	if m.unsynced != nil {
 		names, writes := m.unsynced.lose(lazy)
 		m.k.Trace.Note("disk", "lost", fmt.Sprintf("%d writes, %d changes of names", writes, names))
+	}
+}
+
+// Sync brings everything that programs wrote to the disk, as a machine does
+// that is switched off in order.
+func (m *Machine) Sync() {
+	if v := m.unsynced; v != nil {
+		for id, u := range v.data {
+			_ = unix.Close(u.fd)
+			delete(v.data, id)
+		}
+		v.order = nil
+		v.sync(-1)
 	}
 }
 

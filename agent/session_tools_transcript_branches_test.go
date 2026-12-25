@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -707,17 +708,17 @@ func TestLargestTranscriptExpansionPrefix(t *testing.T) {
 		env := readMarkdownEnvelope{
 			Expansion: &transcriptTurnExpansion{ExpandTurn: 0, OffsetBytes: 0, TotalBytes: 1000},
 		}
-		// Use a moderate limit that forces shrinking but still allows a prefix to fit
 		raw := []byte(strings.Repeat("x", 500))
-		n, err := largestTranscriptExpansionPrefix(env, raw, 10000)
+		// The limit is exactly the encoded size of a 200-byte prefix.
+		encoded, err := json.MarshalIndent(transcriptEnvelopeWithExpansionBytes(env, raw[:200]), "", "  ")
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatal(err)
 		}
-		if n == 0 {
-			t.Fatalf("expected non-zero prefix that fits")
+		if n, err := largestTranscriptExpansionPrefix(env, raw, len(encoded)); err != nil || n != 200 {
+			t.Fatalf("n=%d err=%v, want the 200-byte prefix that exactly fits", n, err)
 		}
-		if n > len(raw) {
-			t.Fatalf("prefix %d should be <= raw length %d", n, len(raw))
+		if n, err := largestTranscriptExpansionPrefix(env, raw, len(encoded)-1); err != nil || n != 199 {
+			t.Fatalf("n=%d err=%v, want one byte less for a limit one byte lower", n, err)
 		}
 	})
 }
@@ -1158,9 +1159,8 @@ func TestProjectToolResultsForTranscriptNoProjection(t *testing.T) {
 	parts := []llm.ContentPart{{ToolResult: &llm.ToolResultData{Content: "original"}}}
 	out := projectToolResultsForTranscript(calls, results, parts)
 	// No API log results, so parts should be returned unchanged (same backing)
-	if &out[0] != &parts[0] { //nolint:staticcheck // intentional: verifies same backing array
-		// When no projection happens, the original slice is returned
-		_ = out
+	if &out[0] != &parts[0] {
+		t.Fatal("parts were copied although no result needed projecting")
 	}
 	if content, ok := out[0].ToolResult.Content.(string); !ok || content != "original" {
 		t.Fatalf("content should be unchanged, got %v", out[0].ToolResult.Content)
@@ -1757,10 +1757,6 @@ func TestReadTranscriptToolRegistration(t *testing.T) {
 	}
 	if tl.Definition.Name != "read_transcript" {
 		t.Fatalf("name = %q", tl.Definition.Name)
-	}
-	if tl.Limit.MaxChars != 0 { //nolint:staticcheck // intentional: Limit set by transcriptTools, not readTranscriptTool
-		// Limit is set by transcriptTools, not by readTranscriptTool itself
-		_ = tl
 	}
 }
 
@@ -2863,12 +2859,11 @@ func TestAPILogTranscriptReadHandleWithBody(t *testing.T) {
 
 func TestExecReadTranscriptJobDefaultOp(t *testing.T) {
 	t.Parallel()
-	deps := &toolDeps{}
-	// Default operation on a job: ref goes to readJobTranscript which
-	// will fail on snapshot read but should not fail on argument validation
-	_, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": "job:nonexistent"})
-	if err == nil {
-		t.Fatalf("expected error for nonexistent job")
+	deps := &toolDeps{stateDir: t.TempDir()}
+	jobID := identifier.MustNewJobID(identifier.MustNewSessionID())
+	_, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": "job:" + jobID})
+	if err == nil || !isJobNotFoundErr(err) {
+		t.Fatalf("err = %v, want the arguments accepted and the job not found", err)
 	}
 }
 
@@ -3043,18 +3038,17 @@ func TestOpenArtifactTranscriptGenericError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// pageArtifactTranscript read error (reader returns read error)
+// pageArtifactTranscript on an artifact with no bytes
 // ---------------------------------------------------------------------------
 
-func TestPageArtifactTranscriptReadError(t *testing.T) {
+func TestPageArtifactTranscriptEmptyArtifact(t *testing.T) {
 	t.Parallel()
 	deps := &toolDeps{openArtifact: func(ref string) (artifactReadSeekCloser, error) {
 		return &errorArtifactReader{}, nil
 	}}
 	ref := "artifact:" + strings.Repeat("a", 32)
-	// Use a page read at offset 0 — the reader returns total=0 from Seek,
-	// so readRetainedPage returns an empty page (no error). Verify the
-	// successful empty-page path instead of expecting a read error.
+	// The reader reports a zero size and fails every read, so success shows an
+	// empty artifact is answered without reading it.
 	result, err := pageArtifactTranscript(deps, retainedReadArgs{Ref: ref})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -3310,9 +3304,8 @@ func TestLargestFittingTranscriptPrefixNoFit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// Should return 0 if nothing fits
-	if n > 10 {
-		t.Fatalf("n = %d should be <= 10", n)
+	if n != 0 {
+		t.Fatalf("n = %d, want 0 when no candidate fits", n)
 	}
 }
 

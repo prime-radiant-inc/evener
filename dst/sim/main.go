@@ -3,7 +3,9 @@
 package sim
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -15,10 +17,13 @@ import (
 	"simglobals"
 	"simrt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/dst/kernel"
+	"primeradiant.com/evener/dst/tally"
 )
 
 var programs map[string]kernel.Program
@@ -34,6 +39,7 @@ type options struct {
 	Heap    string
 	Steps   string
 	Film    string
+	Memory  int
 }
 
 // Main is the simulator's command line. evener is the program under test.
@@ -42,6 +48,9 @@ func Main(evener func()) {
 	kernel.InitImage = func(p *kernel.Proc) {
 		simglobals.InitAll()
 		os.Args = p.Argv
+		if p.On.Build != "" {
+			buildinfo.GitSHA = p.On.Build
+		}
 	}
 	kernel.DropImage = func(image int32) { simglobals.Drop(int(image)) }
 	programs = map[string]kernel.Program{
@@ -69,18 +78,44 @@ func Main(evener func()) {
 	flag.BoolVar(&o.Show, "show", false, "print the plan and what every client shows at the end")
 	clients := flag.String("clients", "web", "client kinds that may take part (with -plan, those of the plans)")
 	use := flag.String("features", "", "use exactly these features in generated plans, for work on one of them")
+	also := flag.String("with", "", "use these features in every generated plan, beside those of the seed")
 	hostDir := flag.String("hosts", "dst/clients", "directory of the client hosts")
 	flag.StringVar(&o.Dump, "dump", "", "at the end, print the goroutines of processes whose label starts with this")
-	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the simulator")
+	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the run to this file, or of every run into this directory")
 	flag.StringVar(&o.Heap, "heapprofile", "", "write what the simulator holds at the end of a run")
 	flag.StringVar(&o.Steps, "steps", "", "write the scheduler's decisions to this file")
 	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
+	sweep := flag.Bool("sweep", false, "take each plan once for every write its first crash or failure can come at: the first, the second and so on until there is none")
 	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
+	most, _ := strconv.Atoi(os.Getenv("DST_MEMORY"))
+	flag.IntVar(&o.Memory, "memory", cmp.Or(most, 6000), "end a run that takes more than this many MB; the variable DST_MEMORY sets it too")
 	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
 	limit := flag.Duration("limit", 0, "start no more runs after this long")
+	sumFile := flag.String("sum", "", "add the runs up in this file, and leave out the seeds that it has already")
+	shard := flag.String("shard", "", "with I/N, run only the I-th of N equal parts of the seeds")
+	var seeds tally.Ranges
+	flag.TextVar(&seeds, "seeds", tally.Ranges{}, "run these seeds, such as 1-250,300, instead of those that -seed and -n name")
+	draw := flag.Bool("draw", false, "print the generated plans of the seeds, one JSON line each, and run nothing")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		fatal(fmt.Errorf("unknown argument %s", flag.Arg(0)))
+	}
+	if !given("seeds") {
+		seeds = tally.Span(*seed, uint64(max(*runs, 0)))
+	}
+	if *shard != "" {
+		i, n, err := parseShard(*shard)
+		if err != nil {
+			fatal(err)
+		}
+		seeds = seeds.Shard(i, n)
+	}
 	if *use != "" {
 		only = strings.Split(*use, ",")
+	}
+
+	if *also != "" {
+		with = strings.Split(*also, ",")
 	}
 
 	kinds := Kinds(strings.Split(*clients, ","))
@@ -90,7 +125,6 @@ func Main(evener func()) {
 		if plans, err = readPlans(*planFile); err != nil {
 			fatal(err)
 		}
-		*runs *= len(plans)
 		if !given("clients") {
 			kinds = nil
 			for _, p := range plans {
@@ -102,8 +136,38 @@ func Main(evener func()) {
 			}
 		}
 	}
+	if *draw {
+		for i := range *runs {
+			b, _ := json.Marshal(Generate(*seed+uint64(i), kinds))
+			fmt.Println(string(b))
+		}
+		return
+	}
+	var sum *summary
+	if *sumFile != "" {
+		if plans != nil {
+			fatal(errors.New("-sum counts seeds, not plans"))
+		}
+		var err error
+		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice}); err != nil {
+			fatal(err)
+		}
+	}
+	if sum != nil {
+		seeds = seeds.Without(sum.part.Done)
+	}
+	left := int(seeds.Len())
+	if plans != nil {
+		left = *runs * len(plans)
+	}
 	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
-	if err := s.open(min(*jobs, max(*runs, 1)), o); err != nil {
+	if *sweep {
+		if *twice || sum != nil {
+			fatal(errors.New("-sweep goes together with neither -twice nor -sum"))
+		}
+		*jobs = 1 // each run decides whether there is another one of its plan
+	}
+	if err := s.open(min(*jobs, max(left, 1)), o); err != nil {
 		fatal(err)
 	}
 	defer s.close()
@@ -115,33 +179,47 @@ func Main(evener func()) {
 		}
 		defer log.Close()
 	}
-	next := 0
-	bad := 0
+	ran, total, bad, mute := 0, 0, 0, 0
 	began := simrt.RealNow()
 	var failed []*Result
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
-	var again *Plan
+	var again, swept *Plan
+	reached := true // the last run of a sweep came to its fault
 	err := s.run(func() (Plan, bool) {
 		if again != nil {
 			p := *again
 			again = nil
 			return p, true
 		}
-		if next >= *runs || *limit > 0 && simrt.RealNow()-began > int64(*limit) {
+		if *limit > 0 && simrt.RealNow()-began > int64(*limit) {
 			return Plan{}, false
 		}
-		next++
+		if swept != nil && reached {
+			p, _ := swept.atWrite(swept.write() + 1)
+			swept = &p
+			return p, true
+		}
+		swept = nil
+		if ran >= left {
+			return Plan{}, false
+		}
 		p := Plan{}
 		if plans != nil {
-			p = plans[(next-1)%len(plans)]
+			p = plans[ran%len(plans)]
 		} else {
-			p = Generate(*seed+uint64(next-1), kinds)
+			p = Generate(seeds.At(uint64(ran)), kinds)
 			if *lag >= 0 {
 				p.Lag = *lag
 			}
 		}
+		ran++
 		if *twice {
 			again = &p
+		}
+		if *sweep {
+			if first, ok := p.atWrite(1); ok {
+				p, swept, reached = first, &first, true
+			}
 		}
 		return p, true
 	}, func(n int, r *Result) {
@@ -152,26 +230,46 @@ func Main(evener func()) {
 				return
 			}
 			delete(first, n/2)
-			if x.Trace != r.Trace || x.Sched != r.Sched || x.Died != r.Died {
+			r.addCost(x)
+			if same := x.Trace == r.Trace && x.Sched == r.Sched && x.Died == r.Died; !same && !(x.Full && r.Full) {
 				r.Problems = append(r.Problems, Problem{Kind: "harness", Detail: fmt.Sprintf("not repeatable: %d events %s and %d events %s", x.Events, x.Trace, r.Events, r.Trace)})
 			}
 		}
+		reached = r.Came > 0
+		total++
 		if r.bad() {
 			bad++
-			failed = append(failed, r)
+			if *shrink {
+				failed = append(failed, r)
+			}
 		}
+		mute += btoi(r.Died == "" && r.Answered == 0)
 		if !*quiet || len(r.Problems) > 0 || r.Died != "" {
+			if *sweep {
+				fmt.Printf("at write %d, ", r.Plan.write())
+			}
 			r.print()
 		}
 		if log != nil {
 			b, _ := json.Marshal(r)
 			_, _ = log.Write(append(b, '\n'))
 		}
+		if sum != nil {
+			if err := sum.add(r); err != nil {
+				fatal(err)
+			}
+		}
 	})
+	if sum != nil {
+		err = errors.Join(err, sum.t.Write(sum.file))
+	}
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("%d runs, %d with problems\n", next, bad)
+	fmt.Printf("%d runs, %d with problems, %d without an answer\n", total, bad, mute)
+	if sum != nil {
+		sum.t.Print(os.Stdout)
+	}
 	s.twice = false
 	if *shrink {
 		var wanted *regexp.Regexp
@@ -235,12 +333,18 @@ type Result struct {
 	Simulated float64        `json:"simulated_s"`
 	RealMS    float64        `json:"real_ms"`
 	ClientMS  float64        `json:"client_ms"`
+	CPUMS     float64        `json:"cpu_ms"`           // processor time of the simulator
+	Phases    []Phase        `json:"phases,omitempty"` // and where it and that of the client hosts went
 	Problems  []Problem      `json:"problems,omitempty"`
 	Known     []Problem      `json:"known,omitempty"`
+	Full      bool           `json:"full,omitempty"` // it took too much memory; where that ends a run depends on the machine
 	Died      string         `json:"died,omitempty"` // the simulator itself failed
 	Refusals  []Refusal      `json:"refusals,omitempty"`
 	Logged    []string       `json:"logged,omitempty"`
 	Asked     map[string]int `json:"asked,omitempty"`
+	Came      int            `json:"came,omitempty"` // faults and steps that came at the write they waited for
+	Answered  int            `json:"answered"`       // answers that the model gave to the end; none means that the plan tried nothing
+	Did       map[string]int `json:"did,omitempty"`  // how often the plan did what, to which kind of client or process
 }
 
 // bad reports whether the run failed: a plan that guards against something
@@ -281,7 +385,11 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}()
 	began := simrt.RealNow()
 	if o.Profile != "" {
-		f, err := os.Create(o.Profile)
+		name := o.Profile
+		if st, err := os.Stat(name); err == nil && st.IsDir() {
+			name = filepath.Join(name, fmt.Sprintf("%d.pprof", p.Seed))
+		}
+		f, err := os.Create(name)
 		if err != nil {
 			fatal(err)
 		}
@@ -295,7 +403,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 		simrt.Log(buf)
 		defer writeSteps(o.Steps, buf)
 	}
-	r, err := Execute(p, Config{Seed: p.Seed, Root: root, Echo: o.Echo, Keep: o.Keep, Film: o.Film != ""}, hosts)
+	r, err := Execute(p, Config{Seed: p.Seed, Root: root, Echo: o.Echo, Keep: o.Keep, Film: o.Film != "", Memory: o.Memory}, hosts)
 	if err != nil {
 		return &Result{Plan: p, Died: err.Error()}
 	}
@@ -317,7 +425,10 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Came: r.came, Did: r.Did, Phases: r.Phases, Full: w.full}
+	for _, c := range w.Provider.Calls {
+		out.Answered += btoi(c.Done && !c.Side)
+	}
 	if r.Film != nil {
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()
@@ -372,21 +483,23 @@ func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
 	if p.uses("power") {
 		w.K.First().Volatile()
 	}
-	r := &Runner{W: w, Plan: p}
+	r := &Runner{W: w, Plan: p, Did: map[string]int{}}
 	if c.Film {
 		r.Film = newFilm(p)
 	}
+	defer r.phase("", hosts)
+	r.phase("start", hosts)
 	if err := r.Begin(hosts); err != nil {
 		return nil, err
 	}
-	if !w.stopped() {
-		r.Play()
-	}
-	if !w.stopped() {
-		r.Settle()
-	}
-	if !w.stopped() {
-		r.Check()
+	for _, x := range []struct {
+		name string
+		do   func()
+	}{{"plan", r.Play}, {"settle", r.Settle}, {"check", r.Check}} {
+		if !w.stopped() {
+			r.phase(x.name, hosts)
+			x.do()
+		}
 	}
 	return r, nil
 }
@@ -413,7 +526,7 @@ func (r *Runner) print() {
 
 func fatal(err error) {
 	fmt.Fprintln(os.Stderr, "dst:", err)
-	os.Exit(1)
+	os.Exit(2) // 1 says that a run had a problem
 }
 
 func hostCommand(dir, kind string) []string {

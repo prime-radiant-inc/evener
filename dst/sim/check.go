@@ -3,14 +3,15 @@
 package sim
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,8 +33,8 @@ import (
 //	rewritten   a saved record changed after it was written
 
 var (
-	answerMark = regexp.MustCompile(`<([mdg][0-9]+)\.([0-9]+)#([0-9]+)>`)
-	callID     = regexp.MustCompile(`^call_([mdg][0-9]+)_([0-9]+)_([0-9]+)_([0-9]+)`)
+	answerMark = regexp.MustCompile(`<([md][0-9]+)\.([0-9]+)#([0-9]+)>`)
+	callID     = regexp.MustCompile(`^call_([md][0-9]+)_([0-9]+)_([0-9]+)_([0-9]+)`)
 )
 
 // marks lists the model answers that an assistant entry came from: the marks
@@ -54,9 +55,7 @@ func (e Entry) marks() []string {
 func markersIn(text string) []string {
 	var out []string
 	for _, m := range message.FindAllStringSubmatch(report.ReplaceAllString(text, ""), -1) {
-		if m[1][0] != 'g' { // a goal, of which the program reminds itself
-			out = append(out, m[1])
-		}
+		out = append(out, m[1])
 	}
 	return out
 }
@@ -64,30 +63,36 @@ func markersIn(text string) []string {
 // Check compares everything at the end of a settled run.
 func (r *Runner) Check() {
 	w := r.W
+	for i, e := range r.Ends {
+		r.Ends[i].Session = cmp.Or(e.Session, e.chat.ID)
+	}
 	owner := map[string]int{} // which conversation a marker was sent to
 	for _, s := range r.Sent {
 		owner[s.Marker] = s.Chat
 	}
+	r.checkFiles()
+	r.files.check(r)
+	r.checkState()
+	r.checkWire()
+	r.checkPatience()
+	r.checkTurndowns()
+	r.checkLogs()
+	r.gazes = nil // from here on the checks open and close things themselves
+	shown, views := r.look()
+	// A timer may have woken a conversation while the clients were looked at.
 	records := map[int]*Record{}
 	for _, c := range r.chats() {
-		if c.File == "" {
+		if c.File == "" || c.Gone == "deleted" {
 			continue
 		}
-		rec, err := ReadRecord(c.File)
+		rec, err := r.record(c)
 		if err != nil {
 			w.fault("rewritten", fmt.Sprintf("chat %d: %v", c.Slot, err))
 			continue
 		}
 		records[c.Slot] = rec
 	}
-	r.checkFiles()
-	r.files.check()
-	r.checkState()
-	r.checkWire()
-	r.checkLogs()
-	e := &Evidence{Records: records}
-	e.Shown, e.Views = r.look(records)
-	shown := e.Shown
+	e := &Evidence{Records: records, Shown: shown, Views: views}
 	r.checkRecords(records, owner)
 	r.checkMessages(records, shown)
 	r.checkAnswers(records)
@@ -95,12 +100,23 @@ func (r *Runner) Check() {
 	r.checkRequests(records)
 	r.checkDeliveries(records)
 	r.checkWork(true)
+	r.checkInsistence()
 	r.checkStops()
 	r.each(func(f *Feature) {
 		if f.Check != nil {
 			f.Check(r, e)
 		}
 	})
+}
+
+// record reads what is saved of a conversation now.
+func (r *Runner) record(c *Chat) (*Record, error) {
+	rec, err := ReadRecord(c.File)
+	if err == nil && c.From != nil && c.From.File != "" {
+		source, _ := ReadRecord(c.From.File)
+		inherit(rec, source)
+	}
+	return rec, err
 }
 
 func (r *Runner) chats() []*Chat {
@@ -114,7 +130,7 @@ func (r *Runner) chats() []*Chat {
 
 // look opens every conversation in every client and in one of each kind that
 // has never been used, and compares what they show.
-func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, map[int]map[string]*ViewState) {
+func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*ViewState) {
 	w := r.W
 	if len(w.Clients) == 0 {
 		return nil, nil
@@ -128,15 +144,20 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 		_ = w.NewClient(c.Host, id, id).Start()
 	}
 	w.Run(2*time.Second, nil)
+	r.checkPages()
 	accepted, all := r.accepted(), map[int]map[string]*ViewState{}
 	out := map[int]map[string]*PaneState{}
 	for _, c := range r.chats() {
-		if c.ID == "" {
+		if c.ID == "" || c.Gone != "" {
 			continue
 		}
 		out[c.Slot] = map[string]*PaneState{}
 		fresh := map[string]*PaneState{}
 		views := r.OpenEverywhere(c)
+		var rec *Record
+		if c.File != "" {
+			rec, _ = r.record(c)
+		}
 		all[c.Slot] = views
 		order := slices.Clone(w.Clients)
 		slices.Reverse(order) // the unused ones come first
@@ -155,11 +176,18 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			if p.Loading {
 				w.fault("stuck", fmt.Sprintf("%s is still loading chat %d", id, c.Slot))
 			}
-			if p.Error != "" {
+			if x.failedTurn() != "" {
+				w.known("a web page opened after a turn failed has a warning that the others do not have", fmt.Sprintf("%s, chat %d: %s", id, c.Slot, p.Error))
+			} else if p.Error != "" {
 				w.fault("stuck", fmt.Sprintf("%s shows an error for chat %d: %s", id, c.Slot, p.Error))
 			}
 			if p.CanStop || p.Status == "active" || p.Status == "running" || p.Status == "working" {
-				w.fault("stuck", fmt.Sprintf("%s shows chat %d as %s, but nothing is running", id, c.Slot, p.Status))
+				what := fmt.Sprintf("%s shows chat %d as %s, but nothing is running", id, c.Slot, p.Status)
+				if r.stoppedWithHelpers(c) {
+					w.known("at work after a Stop", what) // what a helper is owed then counts as work of the conversation
+				} else {
+					w.fault("stuck", what)
+				}
 			}
 			parked := r.parked(c)
 			unsure := false
@@ -167,17 +195,29 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
 			for _, x := range p.Pending {
+				if x.State == "uncertain" && !r.unknowable(id, markersIn(x.Text)) {
+					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
+					asleep := p.Status == "notLoaded" // only a daemon could tell, and nothing starts it
+					switch {
+					case asleep && r.client(id).Host.Kind == "web":
+						w.known("a browser does not find out whether a message arrived while its conversation sleeps", what)
+					case asleep:
+						w.known("C05", what)
+					default:
+						w.fault("stuck", what)
+					}
+				}
 				if (x.State == "sending" || x.State == "waiting") && unsure {
 					continue // it waits for the person to decide about the one before
 				}
-				if m := markersIn(x.Text); c.Daemon != nil && c.Daemon.Exited && len(m) > 0 && accepted[m[0]] {
+				if (c.Daemon == nil || c.Daemon.Exited) && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
 					continue // it runs when the session is resumed
 				}
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
-				if x.State == "held" && slices.Contains(x.Controls, "Send now") {
-					continue // Stop held it before it left, and the person decides
+				if x.State == "held" && r.stoppedAfter(c, markerOf(x.Text)) {
+					continue // it had not left the device when Stop was pressed, and waits for the person to send it
 				}
 				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
 					w.fault("stuck", fmt.Sprintf("%s: message %q in chat %d is %s for ever", id, x.Text, c.Slot, x.State))
@@ -185,16 +225,17 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			}
 			for _, x := range p.Rows {
 				if x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress" {
-					if c.Cut {
-						w.known("tool of an older version", fmt.Sprintf("%s: row %q in chat %d is %s for ever", id, x.Text, c.Slot, x.Status))
-						continue
+					what := fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status)
+					if c.Cut && x.Kind == "tool" {
+						w.known("a call without an end", what) // its record holds neither a result nor the end of the turn
+					} else {
+						w.fault("stuck", what)
 					}
-					w.fault("stuck", fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status))
 				}
 			}
 			if id == freshOf(x) {
 				fresh[id] = p
-				r.compareRecord(c, records[c.Slot], p)
+				r.compareRecord(c, rec, p)
 				continue
 			}
 			f := fresh[freshOf(x)]
@@ -226,9 +267,8 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 			if x.ID == freshOf(x) || v == nil || f == nil || len(f.Sessions) == 0 || len(v.Sessions) == 0 {
 				continue
 			}
-			seen := r.keepsSeen(f.Sessions)
-			want := listLines(f.Sessions, seen)
-			if d := diff(want, listLines(v.Sessions, seen)); d != "" && !said[x.ID+d] {
+			same := r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
+			if d := diff(listLines(f.Sessions, same), listLines(v.Sessions, same)); d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}
@@ -240,30 +280,10 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 // when everything has settled.
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
-// keepsSeen reports whether the hub knows of all these sessions what somebody
-// has read. It does not in an older version, nor of a session without a daemon
-// or of which no turn has ended: then every device goes by what it showed itself.
-func (r *Runner) keepsSeen(list []Listed) bool {
-	if slices.Contains(r.lacks["hub"], "seen") {
-		return false
-	}
-	ended := map[string]bool{}
-	for _, c := range r.chats() {
-		if c.File != "" && c.Daemon != nil && !c.Daemon.Exited {
-			b, _ := os.ReadFile(c.File)
-			ended[r.refOf(c)] = bytes.Contains(b, []byte(`"TURN_COMPLETION"`))
-		}
-	}
-	return !slices.ContainsFunc(list, func(x Listed) bool { return !ended[x.Ref] })
-}
-
-// listLines writes the list out, with the marks of unread sessions if the hub
-// keeps what was seen.
-func listLines(list []Listed, seen bool) []string {
+func listLines(list []Listed, unread bool) []string {
 	var out []string
 	for _, x := range list {
-		x.Unread = x.Unread && seen
-		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, x.Unread))
+		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, unread && x.Unread))
 	}
 	return out
 }
@@ -273,9 +293,10 @@ func listLines(list []Listed, seen bool) []string {
 func diffRows(a, b []Row) string {
 	partial, texts := map[string]bool{}, map[string]string{}
 	for _, x := range append(slices.Clone(a), b...) {
-		// Of a message over 16 KiB, a list of rows holds only the beginning.
+		// Of a message over 16 KiB, a list of rows holds only the beginning,
+		// and of a notification that long only its headings.
 		y, both := texts[x.Key]
-		if x.Partial || both && max(len(x.Text), len(y)) > 16<<10 && (strings.HasPrefix(x.Text, y) || strings.HasPrefix(y, x.Text)) {
+		if x.Partial || both && x.Kind == "steering" && max(len(x.Text), len(y)) > 16<<10 || both && max(len(x.Text), len(y)) > 16<<10 && (strings.HasPrefix(x.Text, y) || strings.HasPrefix(y, x.Text)) {
 			partial[x.Key] = true
 		}
 		texts[x.Key] = x.Text
@@ -288,6 +309,9 @@ func rowLines(rows []Row, partial map[string]bool) []string {
 	for _, x := range rows {
 		if partial[x.Key] {
 			x.Output, x.Text = "", x.Text[:min(len(x.Text), 200)]
+			if x.Kind == "steering" {
+				x.Text = ""
+			}
 		}
 		if x.Kind == "seenDivider" { // where this reader stopped reading
 			continue
@@ -320,16 +344,24 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 	if rec == nil || p.HasOlder {
 		return
 	}
-	delivered, loose := map[string]bool{}, map[string]bool{}
+	delivered := map[string]bool{}
 	for _, e := range rec.Entries {
 		delivered[e.Said] = true
 		for _, x := range e.Calls {
-			if x.Result && !x.Failed { // a call that a crash cut off is answered with an error, and the model speaks again
+			if x.Result && !x.Failed { // a call that a crash cut off fails when the session goes on
 				delivered[x.ID] = true
 			}
 		}
 	}
 	var saved, seen []string
+	for _, x := range p.Rows {
+		switch x.Kind {
+		case "user", "steering":
+			seen = append(seen, markersIn(x.Text)...)
+		case "assistant":
+			seen = append(seen, answerMark.FindAllString(x.Text, -1)...)
+		}
+	}
 	for _, e := range rec.Entries {
 		switch e.Kind {
 		case "USER_INPUT", "STEERING":
@@ -337,31 +369,29 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 		case "ASSISTANT":
 			// What the model says counts as said once it is marked as given
 			// to the person or the call that says it has its result. An older
-			// version left no such mark, so both are right then.
-			marks := answerMark.FindAllString(e.Text, -1)
-			if !slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] }) {
-				saved = append(saved, marks...)
-			} else if e.Turn == "" {
-				for _, m := range marks {
-					loose[m] = true
-				}
-			}
-		}
-	}
-	for _, x := range p.Rows {
-		switch x.Kind {
-		case "user", "steering":
-			seen = append(seen, markersIn(x.Text)...)
-		case "assistant":
-			for _, m := range answerMark.FindAllString(x.Text, -1) {
-				if !loose[m] {
-					seen = append(seen, m)
+			// version left no such mark: then it may be shown, in its place.
+			open := slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] })
+			for _, m := range answerMark.FindAllString(e.Text, -1) {
+				if !open || e.Turn == "" && slices.Contains(seen, m) {
+					saved = append(saved, m)
 				}
 			}
 		}
 	}
 	if d := diff(saved, seen); d != "" {
 		r.W.fault("disagree", fmt.Sprintf("chat %d on disk and in a fresh client: %s\n disk %v\n shown %v", c.Slot, d, saved, seen))
+	}
+}
+
+// checkNumbers looks for entries that were numbered or written by two hands
+// that did not know of each other.
+func (r *Runner) checkNumbers(rec *Record, name string) {
+	seq := -1
+	for _, e := range rec.entries() {
+		if e.Seq <= seq {
+			r.W.fault("order", fmt.Sprintf("%s: entry %d follows entry %d on disk", name, e.Seq, seq))
+		}
+		seq = e.Seq
 	}
 }
 
@@ -373,13 +403,9 @@ func (r *Runner) checkRecords(records map[int]*Record, owner map[string]int) {
 		if rec == nil {
 			continue
 		}
-		seq := -1
+		r.checkNumbers(rec, fmt.Sprintf("chat %d", c.Slot))
 		for _, e := range rec.Entries {
-			if e.Seq <= seq {
-				w.fault("order", fmt.Sprintf("chat %d: entry %d follows entry %d on disk", c.Slot, e.Seq, seq))
-			}
-			seq = e.Seq
-			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" {
+			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" || e.Old {
 				continue
 			}
 			for _, m := range markersIn(e.Text) {
@@ -387,7 +413,7 @@ func (r *Runner) checkRecords(records map[int]*Record, owner map[string]int) {
 					r.repeated(m, fmt.Sprintf("message %s is saved twice (chats %d and %d)", m, prev, c.Slot))
 				}
 				where[m] = c.Slot
-				if o, ok := owner[m]; ok && o != c.Slot {
+				if o, ok := owner[m]; ok && o != c.Slot && o != c.Of {
 					w.fault("misplaced", fmt.Sprintf("message %s for chat %d is saved in chat %d", m, o, c.Slot))
 				}
 			}
@@ -399,12 +425,13 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	w := r.W
 	saved := map[string]int{}
 	entry := map[string]Entry{}
+	book := map[string]int{} // whose record it is in
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
 			for i, e := range rec.Entries {
-				if e.Kind == "USER_INPUT" || e.Kind == "STEERING" {
+				if (e.Kind == "USER_INPUT" || e.Kind == "STEERING") && !e.Old {
 					for _, m := range markersIn(e.Text) {
-						saved[m], entry[m] = i+1, e
+						saved[m], entry[m], book[m] = i+1, e, c.Slot
 					}
 				}
 			}
@@ -422,7 +449,9 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 				}
 			}
 			for _, m := range markersIn(p.Draft.Text) {
-				kept[m] = "in the draft of " + id
+				if !r.offered(chat, m) {
+					kept[m] = "in the draft of " + id
+				}
 			}
 		}
 	}
@@ -437,16 +466,22 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	last := map[lane]*Submission{}
 	accepted := r.accepted()
 	for _, s := range r.Sent {
+		if c := r.Chats[s.Chat]; c != nil && c.Gone == "deleted" {
+			continue
+		}
 		if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" && accepted[s.Marker] {
 			w.fault("hidden", fmt.Sprintf("message %s of %s waits in the journal of chat %d, but no client shows it", s.Marker, s.Client, s.Chat))
 		} else if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind == "web" && c.Boot != s.boot {
 			w.known("C02", fmt.Sprintf("message %s was lost with the page of %s, which was starting a session with it", s.Marker, s.Client))
-		} else if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" {
+		} else if b := r.askedBack(s.Marker); s.Taken && s.Withdrawn == "" && (b == nil || b.stays) && saved[s.Marker] == 0 && kept[s.Marker] == "" {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
+		}
+		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) {
+			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
 		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
 			k := lane{s.Client, s.Chat}
-			if p := last[k]; p != nil && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
+			if p := last[k]; p != nil && book[p.Marker] == book[s.Marker] && p.done <= s.At && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
 				what := fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat)
 				if a, b := entry[p.Marker], entry[s.Marker]; a.Kind == "STEERING" && b.Kind == "USER_INPUT" && a.Turn == b.Turn {
 					// docs/product/session-input.md: pending steering rides in
@@ -461,11 +496,21 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	}
 }
 
-// stoppedBetween reports whether somebody pressed Stop in between. Stop holds
-// what waits, and the next message goes first.
+// stoppedBetween reports whether a Stop took hold in between. Stop holds what
+// waits, and the next message goes first.
 func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	c := r.Chats[chat]
-	return c != nil && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= from && e.At <= to })
+	return c != nil && slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Session == c.ID && e.Why == "stopped" && e.At <= to && r.heededAt(e) >= from
+	})
+}
+
+// stoppedAfter reports whether somebody pressed Stop after a message was
+// written.
+func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
+	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= s.At })
+	})
 }
 
 // parked reports whether the daemon of a session holds what waits because
@@ -486,7 +531,14 @@ func (r *Runner) parked(c *Chat) bool {
 	return false
 }
 
-// accepted returns the messages that daemons have taken over but not finished.
+// endedSince reports whether anybody stopped the conversation, or its daemon
+// ended, from some moment on.
+func (r *Runner) endedSince(c *Chat, from int64) bool {
+	return slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.At >= from })
+}
+
+// accepted returns the messages that daemons have taken over but not finished,
+// by marker and by text: an answer to a question has no marker.
 func (r *Runner) accepted() map[string]bool {
 	out := map[string]bool{}
 	var files []string
@@ -516,14 +568,14 @@ func (r *Runner) accepted() map[string]bool {
 		}
 		for _, e := range j.Journal {
 			for _, x := range e.Payload.Input {
-				for _, m := range markersIn(x.Text) {
+				for _, m := range append(markersIn(x.Text), x.Text) {
 					out[m] = out[m] || e.State != "terminal"
 				}
 			}
 		}
 		for _, e := range j.Pending {
 			for _, x := range e.Input {
-				for _, m := range markersIn(x.Text) {
+				for _, m := range append(markersIn(x.Text), x.Text) {
 					out[m] = true
 				}
 			}
@@ -536,7 +588,6 @@ func (r *Runner) accepted() map[string]bool {
 func (r *Runner) checkAnswers(records map[int]*Record) {
 	w := r.W
 	count := map[string]int{}
-	interrupted := map[string]bool{} // messages whose turn is saved as stopped
 	for _, c := range r.chats() {
 		rec := records[c.Slot]
 		if rec == nil {
@@ -557,15 +608,13 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		results := map[string]int{}
 		calls := map[string]bool{}
 		broken := map[string]bool{} // turns that ended before all tools had
-		stops := map[string]bool{}  // turns that ended because a person stopped them
 		for _, e := range rec.Entries {
-			if e.Kind == "ASSISTANT" {
+			if e.Kind == "ASSISTANT" && !e.Old {
 				for _, m := range e.marks() {
 					count[m]++
 				}
 			}
 			broken[e.Turn] = broken[e.Turn] || e.Broken != ""
-			stops[e.Turn] = stops[e.Turn] || e.Broken == "interrupted"
 			for _, x := range e.Calls {
 				if x.Result {
 					results[x.ID]++
@@ -577,17 +626,10 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 				}
 			}
 		}
-		for _, e := range rec.Entries {
-			if e.Kind == "USER_INPUT" || e.Kind == "STEERING" {
-				for _, m := range markersIn(e.Text) {
-					interrupted[m] = interrupted[m] || stops[e.Turn]
-				}
-			}
-		}
 		for i, e := range rec.Entries {
-			end := w.Now() // until the next entry was saved
-			if i+1 < len(rec.Entries) {
-				end = rec.Entries[i+1].At.Sub(Epoch)
+			end := w.Now() // the results are saved before the next answer
+			if j := slices.IndexFunc(rec.Entries[i+1:], func(x Entry) bool { return x.Kind == "ASSISTANT" }); j >= 0 {
+				end = rec.Entries[i+1+j].At.Sub(Epoch)
 			}
 			for _, x := range e.Calls {
 				if x.Result {
@@ -611,7 +653,7 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		}
 	}
 	for _, c := range w.Provider.Calls {
-		if c.Side || !c.Done || c.Marker == "" || c.Marker[0] != 'm' || count[AnswerMark(c)] > 0 || r.disturbed(c, interrupted[c.Marker]) {
+		if c.Side || !c.Done || c.Marker == "" || c.Marker[0] != 'm' || count[AnswerMark(c)] > 0 || r.disturbed(c) || r.deleted(c.Session) {
 			continue
 		}
 		what := fmt.Sprintf("answer %s, given at %.3fs, is not saved", AnswerMark(c), float64(c.At)/1e6)
@@ -619,28 +661,93 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			w.known("R01", what)
 			continue
 		}
+		if r.cutInTurn(c) {
+			w.known("between syncs", what)
+			continue
+		}
 		w.fault("lost", what)
 	}
 }
 
+// cut is a moment when the power of a machine went; "" is the hub's own.
+type cut struct {
+	host string
+	at   int64
+}
+
+// cutInTurn reports whether the power went while the turn of this answer was
+// still going on. The daemon syncs the rounds of a turn at its end, or with the
+// first entry a second after the last sync (writeTranscriptDeferredLocked).
+func (r *Runner) cutInTurn(c *Call) bool {
+	return c != nil && slices.ContainsFunc(r.cuts, func(e cut) bool {
+		at := e.at
+		if at < c.At || !slices.ContainsFunc(r.chats(), func(chat *Chat) bool { return chat.ID == c.Session && chat.Host == e.host }) {
+			return false
+		}
+		return slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && (x.Round > c.Round || x == c && c.Did != "say") && x.At <= at && (!x.Done || x.Ended+2e6 >= at)
+		})
+	})
+}
+
+// roundOf finds the round of the model that a mark in a record comes from.
+func (r *Runner) roundOf(session, mark string) *Call {
+	name := strings.FieldsFunc(strings.TrimPrefix(mark, "call_"), func(c rune) bool { return c == '.' || c == '_' || c == '#' })
+	i := slices.IndexFunc(r.W.Provider.Calls, func(c *Call) bool {
+		return c.Session == session && c.Marker == name[0] && strconv.Itoa(c.Round) == name[1] && !c.Side
+	})
+	if i < 0 {
+		return nil
+	}
+	return r.W.Provider.Calls[i]
+}
+
+// askedAgain reports whether a command ran twice because the power went in
+// the turn of a person's message that it belongs to, itself or through a
+// helper: the round that wanted it was not on the disk yet, and the model was
+// asked for it again.
+func (r *Runner) askedAgain(first, second *Execution) bool {
+	calls := r.W.Provider.Calls
+	return slices.ContainsFunc(calls, func(c *Call) bool {
+		return c.Marker != "" && c.Marker[0] == 'm' && c.At <= first.At && r.cutInTurn(c) && slices.ContainsFunc(calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try && x.At > first.At && x.At <= second.At
+		})
+	})
+}
+
 // disturbed reports whether the daemon that asked for this answer was killed
-// or told to stop before it can be expected to have saved the answer. A stop
-// that the turn itself records may have been pressed long before the model was
-// asked, because a slow disk held up both.
-func (r *Runner) disturbed(c *Call, interrupted bool) bool {
+// or told to stop before it can be expected to have saved the answer.
+func (r *Runner) disturbed(c *Call) bool {
+	saving := int64(3e5)
+	if r.Plan.Lag > 0 {
+		saving += 4e6 // a goroutine may get no processor for that long
+	}
 	for _, d := range r.Ends {
-		from := c.At
-		if d.Why == "stopped" { // pressed a moment before the model was asked
+		// A request on its way outlives the daemon that sent it, by less than
+		// the next daemon needs to start.
+		from, until := c.At-1e4, d.At
+		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
-			if interrupted {
-				from = 0
+			if done := r.heededAt(d); done != math.MaxInt64 {
+				until = max(until, done)
 			}
 		}
-		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+2e6 {
+		if d.Session == c.Session && until >= from && d.At <= c.Ended+saving {
 			return true
 		}
 	}
 	return false
+}
+
+// setUpBefore reports whether a conversation was there before the settings of
+// the plan, which then do not hold for it.
+func (r *Runner) setUpBefore(session string) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == session && c.past })
+}
+
+// deleted reports whether a conversation was deleted.
+func (r *Runner) deleted(session string) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == session && c.Gone == "deleted" })
 }
 
 // End is a moment when a conversation's daemon died or was told to stop.
@@ -648,14 +755,22 @@ type End struct {
 	Session string
 	At      int64
 	Why     string
-	Client  string // who pressed Stop
+	chat    *Chat // of a session whose id is not known yet
 }
 
 func (r *Runner) checkCommands(records map[int]*Record) {
 	seen := map[string]int{}
+	first := map[string]*Execution{}
 	for _, x := range r.W.Ran {
 		seen[x.Mark]++
+		if first[x.Mark] == nil {
+			first[x.Mark] = x
+		}
 		if seen[x.Mark] == 2 {
+			if r.askedAgain(first[x.Mark], x) {
+				r.W.known("between syncs", fmt.Sprintf("command %s ran twice", x.Mark))
+				continue
+			}
 			message, _, _ := strings.Cut(x.Mark, ".")
 			r.repeated(message, fmt.Sprintf("command %s ran twice", x.Mark))
 		}
@@ -694,12 +809,13 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 			continue
 		}
 		idle := !slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool { return x.Session == c.ID && !x.Side })
-		for _, e := range rec.Entries {
+		for i, e := range rec.Entries {
 			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" {
 				continue
 			}
+			folded := slices.ContainsFunc(rec.Entries[i:], func(x Entry) bool { return x.Kind == "CHECKPOINT" || x.Kind == "SUMMARY" })
 			for _, m := range markersIn(e.Text) {
-				if idle && r.past(m) { // the history goes to the model with the next message
+				if (idle || folded) && r.past(m) { // the history goes to the model with the next message
 					continue
 				}
 				if !asked[m] && !r.stoppedChat(c) {
@@ -747,8 +863,8 @@ func (r *Runner) watchProcesses() {
 			}
 		}
 		for _, c := range r.Chats {
-			if c.Daemon == p {
-				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", ""})
+			if c.Daemon == p && c.ID != "" {
+				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", c})
 			}
 		}
 	}

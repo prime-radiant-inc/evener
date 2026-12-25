@@ -353,6 +353,7 @@ func TestSearchableMessage(t *testing.T) {
 		{"agent message", item("agentMessage", "k", &position, "hello", ""), true},
 		{"user steer", item("steering", "k", &position, "hello", events.SteeringSourceUser), true},
 		{"parent steer", item("steering", "k", &position, "hello", events.SteeringSourceParent), true},
+		{"another session's message", item("steering", "k", &position, "hello", events.SteeringSourcePeer), true},
 		{"daemon steer", item("steering", "k", &position, "hello", ""), false},
 		{"tool output", item("toolOutput", "k", &position, "hello", ""), false},
 		{"without a key", item("userMessage", "", &position, "hello", ""), false},

@@ -16,6 +16,8 @@ import (
 // seed uses only some of them, so that rare ones get whole runs to themselves.
 type Feature struct {
 	Name string
+	// Asked is a feature that no seed draws: a plan names it, or a flag.
+	Asked bool
 	// Setup changes the installation before anything of it runs, Ready waits
 	// for it to be complete, and Settle repairs what the feature broke.
 	Setup  func(r *Runner) error
@@ -142,13 +144,19 @@ func (g *generator) choose(moves func(f *Feature) []Move) *Move {
 	return nil
 }
 
-// ordered adds up the numbers that a pattern finds in the messages so far.
+// ordered adds up what a pattern finds in the messages so far: a number, or
+// several to be multiplied.
 func (g *generator) ordered(work *regexp.Regexp) int {
 	sum := 0
 	for _, s := range g.p.Steps {
 		for _, m := range work.FindAllStringSubmatch(s.Text, -1) {
-			n, _ := strconv.Atoi(m[1])
-			sum += n
+			product := 1
+			for _, x := range m[1:] {
+				if n, err := strconv.Atoi(x); err == nil {
+					product *= n
+				}
+			}
+			sum += product
 		}
 	}
 	return sum

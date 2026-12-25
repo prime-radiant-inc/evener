@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WireError } from "@evener/appwire-client";
 import type { Source } from "@evener/appwire-client";
 import { type ConversationClientLike, createNewSessionService } from "./conversation/services/newSession";
@@ -1654,6 +1654,68 @@ describe("idempotent thread/start with clientMutationId", () => {
 		}
 	});
 
+	it("keeps the key of a start whose answer was lost when the host cannot be reached for the retry", async () => {
+		const { database, storage } = sqliteStorage();
+		try {
+			const sentIds: Array<string | undefined> = [];
+			const unreachable = new WireError("host unreachable", -32014, {
+				evenerErrorInfo: "sessionUnavailable",
+				mutationOutcome: "notAccepted",
+				retryDisposition: "none",
+			});
+			let failure: Error | null = unreachable;
+			const open = () => {
+				const store = createNewSessionStore("hub-a", storage);
+				store.getState().bind(
+					createNewSessionService(
+						capableClient(async (method, params) => {
+							if (method === "model/list") return { data: [model] };
+							if (method !== "thread/start") return { data: [] };
+							sentIds.push((params as { clientMutationId?: string }).clientMutationId);
+							if (failure) throw failure;
+							return { thread: { id: "t-ok", evener: { ref: "local:t-ok" } }, turn: {} };
+						}),
+					),
+				);
+				return store;
+			};
+			const store = open();
+			await store.getState().setCwd("/project");
+			store.getState().selectModel(model);
+			store.getState().setPrompt("run it once");
+
+			// No earlier press is in doubt: the refusal is final.
+			await store.getState().submit();
+			expect(store.getState().unconfirmedCreation).toBe(false);
+			expect(storage().read("hub-a")?.clientMutationId).toBeUndefined();
+
+			failure = new Error("socket closed");
+			await store.getState().submit();
+			const inDoubt = sentIds[1];
+			expect(inDoubt).toBeTruthy();
+			expect(inDoubt).not.toBe(sentIds[0]);
+
+			failure = unreachable;
+			await store.getState().submit();
+			expect(sentIds[2]).toBe(inDoubt);
+			expect(store.getState().unconfirmedCreation).toBe(true);
+			expect(store.getState().startMayRepeat()).toBe(false);
+
+			// The doubt outlives the app along with the key.
+			const reopened = open();
+			await reopened.getState().loadModels();
+			await reopened.getState().submit();
+			expect(sentIds[3]).toBe(inDoubt);
+			expect(storage().read("hub-a")?.clientMutationId).toBe(inDoubt);
+
+			failure = null;
+			expect(await reopened.getState().submit()).toMatchObject({ status: "created" });
+			expect(sentIds[4]).toBe(inDoubt);
+		} finally {
+			database.close();
+		}
+	});
+
 	it("keeps older hubs and older or unsettled remote hosts keyless with startMayRepeat === true after failure", async () => {
 		const { database, storage } = sqliteStorage();
 		try {
@@ -1999,4 +2061,90 @@ it("rechecks the restored owner after draft storage becomes readable", async () 
 	readable = true;
 	store.getState().retryStorage();
 	expect(await store.getState().submit()).toEqual({ status: "blocked" });
+});
+
+// The form cannot know when storage works again, and the person may have
+// stopped typing, so it looks for itself.
+describe("a New session draft storage refused", () => {
+	const saved: CreationDraft = {
+		source: "local",
+		cwd: "/repo",
+		prompt: "saved before",
+		harness: "",
+		model: null,
+		reasoning: "",
+		launchOverrides: {},
+		images: [],
+		unconfirmed: false,
+	};
+	function failingDrafts(held: CreationDraft | null) {
+		const device = { works: true, held };
+		const working = <T>(action: () => T): T => {
+			if (!device.works) throw new Error("storage unavailable");
+			return action();
+		};
+		const storage = () => ({
+			read: () => working(() => device.held),
+			write: (_hubId: string, draft: CreationDraft) => working(() => void (device.held = structuredClone(draft))),
+			clear: () => working(() => void (device.held = null)),
+		});
+		return { device, storage };
+	}
+	beforeEach(() => void vi.useFakeTimers());
+	afterEach(() => void vi.useRealTimers());
+
+	it("is saved once storage works again, with nothing more typed", () => {
+		const { device, storage } = failingDrafts(null);
+		const store = createNewSessionStore("hub-a", storage);
+		device.works = false;
+		store.getState().setPrompt("typed while it failed");
+		vi.advanceTimersByTime(3_000);
+		expect(store.getState().storageError).not.toBeNull();
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		expect(store.getState().storageError).toBeNull();
+		expect(device.held).toMatchObject({ prompt: "typed while it failed" });
+	});
+
+	it("is read once storage works again, and shows what was saved", () => {
+		const { device, storage } = failingDrafts(saved);
+		device.works = false;
+		const store = createNewSessionStore("hub-a", storage);
+		vi.advanceTimersByTime(3_000);
+		expect(store.getState().storageLoaded).toBe(false);
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		expect(store.getState()).toMatchObject({ storageLoaded: true, storageError: null, prompt: "saved before" });
+	});
+
+	it("takes no choice before it was read, so the read replaces none", async () => {
+		const { device, storage } = failingDrafts(saved);
+		device.works = false;
+		const store = createNewSessionStore("hub-a", storage);
+		const form = store.getState();
+		const choices = () => {
+			const { source, cwd, model, launchOverrides, manager } = store.getState();
+			return { source, cwd, model, launchOverrides, manager };
+		};
+		const before = choices();
+		await form.changeHost("remote", "Remote");
+		await form.setCwd("/other");
+		form.selectModel(null);
+		form.setLaunchOverrides({ maxRounds: 3 });
+		form.setManager(true);
+		expect(choices()).toEqual(before);
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		store.getState().setLaunchOverrides({ maxRounds: 3 });
+		expect(store.getState()).toMatchObject({ cwd: "/repo", launchOverrides: { maxRounds: 3 } });
+	});
+
+	it("is not tried again once the hub is removed", () => {
+		const { device, storage } = failingDrafts(null);
+		const store = createNewSessionStore("hub-a", storage);
+		device.works = false;
+		store.getState().setPrompt("typed");
+		store.getState().retire();
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });

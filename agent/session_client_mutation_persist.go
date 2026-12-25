@@ -201,8 +201,8 @@ func ClientMutationInputIdentities(data []byte, sessionID string) (map[string]st
 // forgetRunningTurnNoOneOwns drops an ActiveTurnID that no pending turn/start
 // or turn/queue names. A running turn does not survive the process that ran
 // it: an id left behind by an ungraceful exit has nothing that can ever settle
-// it, and AcceptClientMutationStart's "turn is already active" precondition
-// would then reject every later turn/start for the life of the session. An id
+// it, and every steering carrier and every turn the daemon starts for itself
+// would wait behind it for the life of the session. An id
 // a pending user turn still names is a different thing — that turn/start is
 // reclaimed and re-run by restore, and it needs its compare-and-commit target
 // intact. NextTurnSequence is deliberately untouched: ids stay monotonic
@@ -250,6 +250,8 @@ func saveClientMutationSnapshotFS(
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("create client mutations dir: %w", err)
 	}
+	_, statErr := fs.Stat(path)
+	first := errors.Is(statErr, os.ErrNotExist)
 	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return false, fmt.Errorf("create temp client mutation snapshot: %w", err)
@@ -284,6 +286,15 @@ func saveClientMutationSnapshotFS(
 		return false, fmt.Errorf("rename client mutation snapshot: %w", err)
 	}
 	renamed = true
+	// A snapshot whose directory entry is not confirmed can be lost to the one
+	// it replaced, or altogether when it is the session's first, which has none
+	// to fall back on. The next save confirms the entry. Memory and file agree
+	// meanwhile, so the save stands.
+	_ = fsatomic.SyncDirFS(fs, dir)
+	if first {
+		// The name of a new directory is part of the first save.
+		_ = fsatomic.SyncDirFS(fs, filepath.Dir(dir))
+	}
 	if kind == clientMutationWriteEffect && faults.AfterEffectSnapshotRename != nil {
 		if err := faults.AfterEffectSnapshotRename(); err != nil {
 			return true, err
@@ -448,12 +459,11 @@ func validateClientMutationSnapshot(snapshot clientMutationSnapshot, sessionID s
 			return fmt.Errorf("client mutation %q has no method", id)
 		}
 		if len(record.Payload) == 0 {
-			if record.OperationState != clientMutationOperationTerminal &&
-				record.OperationState != clientMutationOperationRejected {
-				return fmt.Errorf("client mutation %q has no payload outside terminal or rejected state", id)
+			if record.OperationState == clientMutationOperationInFlight {
+				return fmt.Errorf("in-flight client mutation %q has no payload", id)
 			}
 			if record.PayloadHash == "" {
-				return fmt.Errorf("terminal client mutation %q has no payload hash", id)
+				return fmt.Errorf("settled client mutation %q has no payload hash", id)
 			}
 		} else {
 			if !json.Valid(record.Payload) {

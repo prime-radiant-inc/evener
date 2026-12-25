@@ -5,20 +5,25 @@ package sim
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
 // checkStops finds messages that the model was asked although somebody had
 // pressed Stop and nobody has done anything since: what waits then goes on
-// waiting until the person writes again (docs/product/session-input.md).
+// waiting until the person writes again (docs/product/session-input.md). A turn
+// that begins before the daemon has heard of the Stop is what the Stop ends.
+// Background work goes on after a Stop, and its reports have turns of their own.
 func (r *Runner) checkStops() {
 	for _, e := range r.Ends {
-		if e.Why != "stopped" || r.stoppedNothing(e) {
+		if e.Why != "stopped" {
 			continue
 		}
 		stop, next := time.Duration(e.At)*time.Microsecond, lasting
-		for _, c := range r.W.Clients {
+		done := time.Duration(min(r.heededAt(e), int64(lasting)/1000)) * time.Microsecond
+		for _, c := range append(slices.Clone(r.W.Clients), r.peer) {
+			if c == nil { // no program has talked to the hub
+				continue
+			}
 			for _, at := range c.wrote {
 				if at >= stop {
 					next = min(next, at)
@@ -27,7 +32,7 @@ func (r *Runner) checkStops() {
 		}
 		for _, p := range r.W.Provider.Calls {
 			at := time.Duration(p.At) * time.Microsecond
-			if p.Session != e.Session || p.Side || !p.Done || p.Round > 0 || at < stop+50*time.Millisecond || at >= next {
+			if p.Session != e.Session || p.Side || p.notice || !p.Done || p.Round > 0 || at < done || at >= next {
 				continue
 			}
 			waited := slices.ContainsFunc(r.Sent, func(s *Submission) bool {
@@ -38,13 +43,4 @@ func (r *Runner) checkStops() {
 			}
 		}
 	}
-}
-
-// stoppedNothing reports whether a Stop reached its session when nothing ran
-// there: the client says so, and what the session then takes up is new work.
-func (r *Runner) stoppedNothing(e End) bool {
-	return slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
-		return x.Method == "turn/interrupt" && x.Client == e.Client && strings.HasSuffix(x.Thread, ":"+e.Session) &&
-			strings.HasSuffix(x.Message, "session is not processing") && x.At >= e.At && x.At < e.At+10e6
-	})
 }

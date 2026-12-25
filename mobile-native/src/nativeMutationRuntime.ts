@@ -1,7 +1,12 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
+import {
+	collectAuthoritativeMutationIds,
+	isThreadNotFound,
+	mutationErrorData,
+	needsHarnessReconnect,
+} from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -31,7 +36,6 @@ import {
 	type ConversationMutationSubmitter,
 	MutationNotSentError,
 } from "./conversation/state/conversationMutation";
-import { reconnectDelay } from "./hubConnection";
 import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
 
@@ -53,6 +57,9 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
 		cancelUnattempted(targetRef: string): void;
+		/** Moves a gone session's unsettled messages to recovery and returns the
+		 * ids that moved. */
+		orphanTarget(targetRef: string): Promise<string[]>;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
@@ -90,7 +97,6 @@ export interface NativeMutationReadLease {
 	readonly client: AppwireClientLike;
 	readonly registrationToken: symbol;
 	readonly readToken: symbol;
-	readonly expectedThreadId?: string;
 	// When the read began. A send accepted after this was not in the snapshot
 	// the read saw, so its absence cannot prove it landed; the
 	// abandon-on-absence rule skips it.
@@ -129,7 +135,6 @@ function intentFor(request: NativeMutationRequest): MutationIntent {
 	}
 	const composer = request.composer;
 	const input = request.display ?? request.input;
-	const sourceMutationId = request.kind === "promote" ? request.queueEntry.clientMutationId : undefined;
 	return {
 		targetRef: nativeMutationTargetKey(request.hubId, request.targetRef),
 		threadId: request.threadId,
@@ -151,7 +156,15 @@ function intentFor(request: NativeMutationRequest): MutationIntent {
 				}),
 		...(request.draftCaptureToken === undefined ? {} : { draftCaptureToken: request.draftCaptureToken }),
 		optimisticDisplay:
-			request.kind === "interrupt" ? { method } : { method, input, ...(sourceMutationId ? { sourceMutationId } : {}) },
+			request.kind === "interrupt"
+				? { method }
+				: {
+						method,
+						input,
+						...(request.kind === "promote" && request.sourceMutationId !== undefined
+							? { sourceMutationId: request.sourceMutationId }
+							: {}),
+					},
 	};
 }
 
@@ -168,6 +181,12 @@ export type NativeMutationRequest = ConversationMutationRequest;
 // lets it feed createMutationProjectionFence with no adapter.
 export interface NativeMutationPersistenceRead {
 	read(targetRef: string): Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
+}
+
+/** Whether a refused read says that no later one can serve the session: it was
+ * deleted, or the hub finds neither a daemon nor saved history for it. */
+function sessionIsGone(error: unknown): boolean {
+	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
 }
 
 export class NativeMutationRuntime implements ConversationMutationSubmitter, NativeMutationPersistenceRead {
@@ -341,14 +360,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		return discarded;
 	}
 
-	// Refused promotes whose message arrived after all (deliveredIds, the
-	// transcript's proof). It notifies only for a row it retired: the screen
-	// asks again on every storage change while one is left.
-	async retireDeliveredPromotes(targetRef: string, deliveredIds: ReadonlySet<string>): Promise<void> {
-		const retired = await this.storage.retireDeliveredPromoteRecoveries(targetRef, deliveredIds);
-		if (retired.length > 0) this.#notifyStorageChange([targetRef]);
-	}
-
 	async editQueuedMessage(id: string, targetKey: string): Promise<MutationRecoveryRecord | undefined> {
 		const snapshot = await this.#queuedMessageSnapshot(id, targetKey);
 		const recovery =
@@ -504,6 +515,14 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		await this.#dispatcher.reconcileIdentities(clientMutationIds);
 	}
 
+	/** Drops the target's refused promotes whose queued message is among these
+	 * settled submissions. Only a drop is a storage change: this runs on every
+	 * storage change too, so a report of none would never end. */
+	async retireDeliveredPromotes(targetKey: string, settledSourceIds: ReadonlySet<string>): Promise<void> {
+		const retired = await this.storage.retireDeliveredPromoteRecoveries(targetKey, settledSourceIds);
+		if (retired.length > 0) this.#notifyStorageChange([targetKey]);
+	}
+
 	registerTarget(
 		hubId: string,
 		targetRef: string,
@@ -571,7 +590,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		hubId: string,
 		targetRef: string,
 		client: AppwireClientLike,
-		expectedThreadId?: string,
 	): NativeMutationReadLease | undefined {
 		const targetKey = nativeMutationTargetKey(hubId, targetRef);
 		const target = this.#targets.get(targetKey);
@@ -585,46 +603,20 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			client,
 			registrationToken: target.token,
 			readToken,
-			expectedThreadId,
 			startedAt: this.#now(),
 		};
 	}
 
-	/** Settles the target's records from a read and opens its dispatch gate.
-	 * When storage fails under it the call rejects with the gate still closed.
-	 * Nothing announces that storage works again and nobody owes the target
-	 * another read, so the runtime settles the same read again on a backoff. */
-	reconcileAuthoritativeRead(
-		lease: NativeMutationReadLease,
-		response: ThreadReadResponse,
-	): Promise<"reconciled" | "blocked" | "stale"> {
-		const settled = this.#settleRead(lease, response);
-		void settled.catch((error) => this.#settleReadLater(lease, response, error, 1));
-		return settled;
-	}
-
-	// The lease bounds this: a newer read, a lost connection or a released
-	// registration makes it stale, and a stale read settles nothing.
-	#settleReadLater(lease: NativeMutationReadLease, response: ThreadReadResponse, error: unknown, failures: number) {
-		if (!isSqliteStorageFailure(error)) return;
-		const timer = setTimeout(() => {
-			void this.#settleRead(lease, response).catch((again) =>
-				this.#settleReadLater(lease, response, again, failures + 1),
-			);
-		}, reconnectDelay(failures));
-		timer.unref?.();
-	}
-
-	async #settleRead(
+	async reconcileAuthoritativeRead(
 		lease: NativeMutationReadLease,
 		response: ThreadReadResponse,
 	): Promise<"reconciled" | "blocked" | "stale"> {
 		if (!this.#isCurrentRead(lease)) return "stale";
-		if (
-			response.thread.evener.ref !== lease.targetRef ||
-			(lease.expectedThreadId !== undefined && response.thread.id !== lease.expectedThreadId)
-		)
-			return "stale";
+		// The ref names the target; the thread behind it changes with a Clear, and
+		// that read opens the gate like any other. A row written for the replaced
+		// thread carries its expectedInstanceId, so the daemon refuses it instead
+		// of running it in the replacement.
+		if (response.thread.evener.ref !== lease.targetRef) return "stale";
 
 		this.#targetIdentities.set(lease.targetKey, {
 			threadId: response.thread.id,
@@ -658,23 +650,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (pruned.length > 0) this.#notifyStorageChange([lease.targetKey]);
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
+			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
 			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
-			// A Stop has no controls while uncertain, and only a running session
-			// has something to stop, so a session that isn't loaded gets it again
-			// instead of holding the messages behind it. The hub never starts a
-			// session for a Stop: it refuses it, or hands it, under the same ID,
-			// to a daemon that this saved read missed. Either answer settles it
-			// before a message behind it can start a run it was not meant for.
-			const resendsStop = (record: MutationOutboxRecord) =>
-				notLoaded && !resumeRequired && record.method === "turn/interrupt";
-			if (records.some((record) => record.state === "blockedUnknown" && resendsStop(record))) {
-				const kept = records.filter((record) => !resendsStop(record)).map((record) => record.clientMutationId);
-				await this.#dispatcher.restoreProvenAbsent(lease.targetKey, new Set(kept));
-				if (!this.#isCurrentRead(lease)) return "stale";
-			}
 			for (const record of records) {
-				if (record.state !== "submitting" || !record.attempted || resendsStop(record)) continue;
+				if (record.state !== "submitting" || !record.attempted) continue;
 				const blocked = await this.storage.markUnknown(record.clientMutationId, "blockedUnknown", {
 					onlyAttempted: true,
 				});
@@ -712,7 +692,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	 *
 	 * "retry" says this settle learned nothing: a read, or the caller's own
 	 * storage, failed. Nothing announces that either works again, so the caller
-	 * has to ask again for whatever still waits. */
+	 * has to ask again for whatever still waits. A refusal that says the session
+	 * is gone is final instead: its messages go back to the person. */
 	async settleTarget(
 		hubId: string,
 		targetRef: string,
@@ -734,8 +715,15 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 				itemsView: "fragment",
 				itemLimit: READ_ITEM_LIMIT,
 			});
-		} catch {
-			return "retry";
+		} catch (error) {
+			if (!sessionIsGone(error) || !this.#isCurrentRead(lease)) return "retry";
+			try {
+				const orphaned = await this.storage.orphanTarget(targetKey);
+				if (orphaned.length > 0) this.#notifyStorageChange([targetKey]);
+			} catch {
+				return "retry";
+			}
+			return "blocked";
 		}
 		// A fenced target that still holds a waiting message resumes here, so an
 		// offline send is not stranded: the resume's own read is what releases the

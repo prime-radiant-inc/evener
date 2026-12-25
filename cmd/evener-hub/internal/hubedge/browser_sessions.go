@@ -20,13 +20,14 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 const (
 	// browserSessionsFileName is the basename, beside TokenFileName, of the
-	// signed-in browsers' records.
-	browserSessionsFileName = "browser-sessions.json"
+	// records of signed-in browsers and paired devices.
+	browserSessionsFileName = userdirs.BrowserSessionsFileName
 
 	// browserUseInterval is how stale a record's LastUsedAt may get before a
 	// request rewrites the file, so use costs at most one write per browser
@@ -44,22 +45,27 @@ const (
 	maxBrowserUserAgentBytes = 512
 )
 
-// browserSession describes one signed-in browser. Its key in the store is the
-// hash of the secret in that browser's cookie; the hub never stores the secret.
+// browserSession describes one signed-in browser or paired device. Its key in
+// the store is the hash of the secret in that browser's cookie, or the one the
+// device sends as a bearer; the hub never stores the secret.
 type browserSession struct {
+	Name       string    `json:"name,omitempty"` // what the user approved a device as
 	UserAgent  string    `json:"user_agent"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastUsedAt time.Time `json:"last_used_at"`
+	CreatedAt  time.Time `json:"created_at"`   // when it signed in, or when an unused secret was made
+	LastUsedAt time.Time `json:"last_used_at"` // zero until a device first uses its secret
+	// Creator is the key of the sign-in that made an unused pairing link, and
+	// whose end cancels it.
+	Creator string `json:"creator,omitempty"`
 }
 
 // browserSessionsFile is the durable form. CookieName ties the sessions to the
-// hub token that admitted them, so replacing the token signs every browser out.
+// hub token that admitted them, so replacing the token signs all of them out.
 type browserSessionsFile struct {
 	CookieName string                    `json:"cookie_name"`
 	Sessions   map[string]browserSession `json:"sessions"`
 }
 
-// BrowserSessions holds the browsers signed in to one hub.
+// BrowserSessions holds the browsers and paired devices signed in to one hub.
 type BrowserSessions struct {
 	path  string // empty keeps sessions in memory only
 	token string // the hub token; empty disables the guard
@@ -142,20 +148,31 @@ func (b *BrowserSessions) fromCookie(r *http.Request) (secret string, ok bool) {
 	if tokensEqual(c.Value, b.token) {
 		return b.upgrade(r), true
 	}
-	if b.use(c.Value) {
+	if b.use(c.Value, r.UserAgent()) {
 		return c.Value, true
 	}
 	return "", false
 }
 
+// fromBearer returns the request's bearer credential when it signs the request
+// in: a paired device's secret, or the hub token. Otherwise it returns "".
+func (b *BrowserSessions) fromBearer(r *http.Request) string {
+	credential := bearerToken(r)
+	if tokensEqual(credential, b.token) || b.use(credential, r.UserAgent()) {
+		return credential
+	}
+	return ""
+}
+
 // SignInPath returns a sign-in link, relative to the hub, that carries only
-// what the request already holds: a browser's own secret, so whoever opens the
-// link joins its session, or a bearer client's token. It returns "" when there
-// is neither, or when a browser's cookie still has to hold the hub token.
+// what the request already holds: the secret of a browser or a device, so
+// whoever opens the link joins its session, or a bearer client's hub token. It
+// returns "" when there is neither, or when a browser's cookie still has to hold
+// the hub token.
 func (b *BrowserSessions) SignInPath(r *http.Request) string {
 	credential, signedIn := b.fromCookie(r)
-	if !signedIn && tokensEqual(bearerToken(r), b.token) {
-		credential = b.token
+	if !signedIn {
+		credential = b.fromBearer(r)
 	}
 	if credential == "" {
 		return ""
@@ -167,15 +184,15 @@ func (b *BrowserSessions) SignInPath(r *http.Request) string {
 // reports whether it is signed in. A browser keeps the session it already has:
 // an installed app reopens its link on every launch, and one that shares its
 // cookies with a signed-in browser works even after its own link expires.
-// Otherwise the hub token starts a session, and another browser's secret joins
-// that browser's session.
+// Otherwise the hub token starts a session, and the secret of another browser
+// or a device joins its session.
 func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, credential string) bool {
 	secret, _ := b.fromCookie(r)
 	switch {
 	case secret != "":
 	case tokensEqual(credential, b.token):
 		secret = b.start(r)
-	case b.use(credential):
+	case b.use(credential, r.UserAgent()):
 		secret = credential
 	default:
 		return false
@@ -197,17 +214,23 @@ func (b *BrowserSessions) start(r *http.Request) string {
 
 type browserSessionContextKey struct{}
 
-// admit ties a request to the browser session that signed it in: List can tell
-// which session is asking, and Revoke ends the request. The caller must call
-// done when the request finishes.
-func (b *BrowserSessions) admit(r *http.Request, secret string) (admitted *http.Request, done func()) {
-	key := hashBrowserSecret(secret)
+// SignInID returns the ID List gives the sign-in ctx's request came from, or ""
+// for a request that presented the hub token.
+func SignInID(ctx context.Context) string {
+	id, _ := ctx.Value(browserSessionContextKey{}).(string)
+	return id
+}
+
+// Admit ties a request to the sign-in List calls key: List can tell which one is
+// asking, and Revoke ends the request. The request arrives already ended when
+// that sign-in is gone. The caller must call done when the request finishes.
+func (b *BrowserSessions) Admit(r *http.Request, key string) (admitted *http.Request, done func()) {
 	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), browserSessionContextKey{}, key))
 	admitted = r.WithContext(ctx)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, ok := b.sessions[key]; !ok { // revoked since the cookie was checked
+	if _, ok := b.sessions[key]; !ok { // revoked since the credential was checked
 		cancel()
 		return admitted, cancel
 	}
@@ -229,10 +252,11 @@ func (b *BrowserSessions) admit(r *http.Request, secret string) (admitted *http.
 	}
 }
 
-// List describes the signed-in browsers, the one ctx's request came from first
-// and the rest by most recent use.
+// List describes the signed-in browsers and devices, the one ctx's request came
+// from first and the rest by most recent use. A device its user approved is
+// listed before it first connects; a pairing link nobody has used is not.
 func (b *BrowserSessions) List(ctx context.Context) ([]appwire.SignInEntry, error) {
-	current, _ := ctx.Value(browserSessionContextKey{}).(string)
+	current := SignInID(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.load(); err != nil {
@@ -241,19 +265,23 @@ func (b *BrowserSessions) List(ctx context.Context) ([]appwire.SignInEntry, erro
 	now := time.Now()
 	entries := []appwire.SignInEntry{}
 	for id, s := range b.sessions {
-		if s.expired(now) {
+		if s.expired(now) || s.unused() && s.Name == "" {
 			continue
 		}
 		if len(b.open[id]) > 0 { // a page's socket stays open for days without a new request
 			s.LastUsedAt = now
 		}
-		entries = append(entries, appwire.SignInEntry{
-			ID:         id,
-			UserAgent:  s.UserAgent,
-			CreatedAt:  s.CreatedAt.UnixMilli(),
-			LastUsedAt: s.LastUsedAt.UnixMilli(),
-			Current:    id == current,
-		})
+		entry := appwire.SignInEntry{
+			ID:        id,
+			Name:      s.Name,
+			UserAgent: s.UserAgent,
+			CreatedAt: s.CreatedAt.UnixMilli(),
+			Current:   id == current,
+		}
+		if !s.unused() {
+			entry.LastUsedAt = s.LastUsedAt.UnixMilli()
+		}
+		entries = append(entries, entry)
 	}
 	slices.SortFunc(entries, func(x, y appwire.SignInEntry) int {
 		if x.Current != y.Current {
@@ -267,22 +295,23 @@ func (b *BrowserSessions) List(ctx context.Context) ([]appwire.SignInEntry, erro
 	return entries, nil
 }
 
-// Revoke signs out the browser List calls id, along with any installed app that
-// shares its session, and ends its requests in progress. A revocation that
-// cannot be saved fails and changes nothing, because a restart would undo it.
+// Revoke signs out the browser or device List calls id, along with any installed
+// app that shares its session, cancels the unused pairing links it made, and
+// ends its requests in progress. A revocation that cannot be saved fails and
+// changes nothing, because a restart would undo it.
 func (b *BrowserSessions) Revoke(id string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.load(); err != nil {
 		return err
 	}
-	session, ok := b.sessions[id]
-	if !ok {
+	if _, ok := b.sessions[id]; !ok {
 		return nil
 	}
-	delete(b.sessions, id)
+	before := maps.Clone(b.sessions)
+	maps.DeleteFunc(b.sessions, func(key string, s browserSession) bool { return key == id || s.Creator == id })
 	if err := b.save(time.Now()); err != nil {
-		b.sessions[id] = session
+		b.sessions = before
 		return err
 	}
 	maps.DeleteFunc(b.upgrades, func(_ string, u browserUpgrade) bool { return hashBrowserSecret(u.secret) == id })
@@ -323,9 +352,10 @@ func (b *BrowserSessions) upgrade(r *http.Request) string {
 	return secret
 }
 
-// use reports whether secret belongs to a signed-in browser, and records the
-// use when the record has gone stale.
-func (b *BrowserSessions) use(secret string) bool {
+// use reports whether secret belongs to a signed-in browser or device, and
+// records the use when the record has gone stale. The first use of a device's
+// secret signs it in, as userAgent.
+func (b *BrowserSessions) use(secret, userAgent string) bool {
 	key := hashBrowserSecret(secret)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -334,6 +364,9 @@ func (b *BrowserSessions) use(secret string) bool {
 	now := time.Now()
 	if !ok || session.expired(now) {
 		return false
+	}
+	if session.unused() { // its zero LastUsedAt is stale, so recordUse saves it
+		session = browserSession{Name: session.Name, UserAgent: storedUserAgent(userAgent), CreatedAt: now}
 	}
 	b.recordUse(key, session, now)
 	return true
@@ -352,18 +385,23 @@ func (b *BrowserSessions) recordUse(key string, session browserSession, now time
 	}
 }
 
-// create adds a session for the requesting browser. The session works even
-// when saving it fails; the error says it will not outlive this process. The
+// create adds a session for the requesting browser, with add's guarantees. The
 // caller holds b.mu.
 func (b *BrowserSessions) create(r *http.Request, now time.Time) (string, error) {
+	return b.add(browserSession{UserAgent: storedUserAgent(r.UserAgent()), CreatedAt: now, LastUsedAt: now})
+}
+
+// add stores a session created just now under a new secret. The secret works
+// even when saving it fails; the error says it will not outlive this process.
+// The caller holds b.mu.
+func (b *BrowserSessions) add(session browserSession) (string, error) {
 	secret := rand.Text()
-	userAgent := r.UserAgent()
-	b.sessions[hashBrowserSecret(secret)] = browserSession{
-		UserAgent:  userAgent[:min(len(userAgent), maxBrowserUserAgentBytes)],
-		CreatedAt:  now,
-		LastUsedAt: now,
-	}
-	return secret, b.save(now)
+	b.sessions[hashBrowserSecret(secret)] = session
+	return secret, b.save(session.CreatedAt)
+}
+
+func storedUserAgent(userAgent string) string {
+	return userAgent[:min(len(userAgent), maxBrowserUserAgentBytes)]
 }
 
 // save publishes the sessions that can still sign in. The caller holds b.mu.
@@ -382,7 +420,13 @@ func (b *BrowserSessions) save(now time.Time) error {
 	return fsatomic.Write(b.path, append(data, '\n'), 0o600)
 }
 
+// unused reports whether s is a device's secret that has never signed in.
+func (s browserSession) unused() bool { return s.LastUsedAt.IsZero() }
+
 func (s browserSession) expired(now time.Time) bool {
+	if s.unused() {
+		return now.Sub(s.CreatedAt) >= deviceSecretLifetime
+	}
 	return now.Sub(s.LastUsedAt) >= browserSessionLifetime
 }
 

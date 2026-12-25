@@ -904,9 +904,7 @@ func TestServeACPRetirementFreesLivelockBeforeRemovingEntry(t *testing.T) {
 func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
 	root := isolateServeEnv(t)
 	launcher := filepath.Join(t.TempDir(), "acp-launcher")
-	if err := os.WriteFile(launcher, []byte("#!/nonexistent/acp-peer-interpreter\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, launcher, "#!/nonexistent/acp-peer-interpreter\n")
 	writeHarnessConfig(t, root, launcher, nil)
 	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
@@ -1084,9 +1082,7 @@ func (r acpStartRun) resumeWithFailingHarness(t *testing.T) (rendezvous.Entry, <
 	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
 	stopWorker(t, done, stop)
 	launcher := filepath.Join(t.TempDir(), "acp-launcher")
-	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, launcher, "#!/bin/sh\nexit 7\n")
 	writeHarnessConfig(t, r.root, launcher, nil)
 	return r.startRegistered(t, "--resume", fresh.SessionID, "--acp-harness", "fixture")
 }
@@ -1135,9 +1131,7 @@ func TestACPStartErrorReplyExitsRefused(t *testing.T) {
 func TestACPStartExitBeforeInitializeExitsRefused(t *testing.T) {
 	r := newACPStartRun(t)
 	launcher := filepath.Join(t.TempDir(), "acp-launcher")
-	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, launcher, "#!/bin/sh\nexit 7\n")
 	writeHarnessConfig(t, r.root, launcher, nil)
 	file := hubLaunchFile(t)
 	_, err := r.serve(t, "--acp-harness", "fixture")

@@ -167,7 +167,7 @@ func (s *Session) sandboxHostFacts() sandbox.HostFacts {
 		} else {
 			s.sandboxHostFactsValue = sandbox.RealProber{}.Probe()
 		}
-		s.sandboxHostFactsValue.AddMCPOAuthStoreRoot(s.cfg.MCPOAuthStoreRoot)
+		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
 	})
 	return s.sandboxHostFactsValue
 }

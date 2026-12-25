@@ -57,6 +57,12 @@ export function releaseCreations(client: ConversationClientLike | null): void {
 	for (const [store, boundTo] of [...bound]) if (boundTo !== client) bindCreation(store, null);
 }
 
+/** Tries at once every draft that storage refused, without waiting for its
+ * next try: the app calls it when it leaves or returns to the front. */
+export function retryUnsavedCreations(): void {
+	for (const store of stores.all()) if (store.getState().storageError !== null) store.getState().retryStorage();
+}
+
 /** A removed hub's store goes, retired, so nothing it was doing lands or
  * says anything. */
 export function forgetCreationForHub(hubId: string): void {

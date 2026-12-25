@@ -51,17 +51,23 @@ public struct Causal: Codable, Hashable, Sendable {
     public var chain: [WireEntry]
     public var fireKeys: [FireKey]
     public var chainTruncated: Bool
+    /// SessionMessageIDs names the lineage's distinct messages between
+    /// independent sessions, newest last. Like FireKeys it is retained apart from
+    /// Chain, whose bound could keep the exchange limit from ever being reached.
+    public var sessionMessageIds: [String]
 
     public init(
         watchKeys: [WatchKey] = [],
         chain: [WireEntry] = [],
         fireKeys: [FireKey] = [],
-        chainTruncated: Bool = false
+        chainTruncated: Bool = false,
+        sessionMessageIds: [String] = []
     ) {
         self.watchKeys = watchKeys
         self.chain = chain
         self.fireKeys = fireKeys
         self.chainTruncated = chainTruncated
+        self.sessionMessageIds = sessionMessageIds
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -69,6 +75,7 @@ public struct Causal: Codable, Hashable, Sendable {
         case chain
         case fireKeys = "fire_keys"
         case chainTruncated = "chain_truncated"
+        case sessionMessageIds = "session_message_ids"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -81,6 +88,7 @@ public struct Causal: Codable, Hashable, Sendable {
         self.chain = try container.decodeIfPresent([WireEntry].self, forKey: .chain) ?? []
         self.fireKeys = try container.decodeIfPresent([FireKey].self, forKey: .fireKeys) ?? []
         self.chainTruncated = try container.decodeIfPresent(Bool.self, forKey: .chainTruncated) ?? false
+        self.sessionMessageIds = try container.decodeIfPresent([String].self, forKey: .sessionMessageIds) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -96,6 +104,9 @@ public struct Causal: Codable, Hashable, Sendable {
         }
         if self.chainTruncated {
             try container.encode(self.chainTruncated, forKey: .chainTruncated)
+        }
+        if !self.sessionMessageIds.isEmpty {
+            try container.encode(self.sessionMessageIds, forKey: .sessionMessageIds)
         }
     }
 }

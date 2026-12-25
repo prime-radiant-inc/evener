@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,24 +12,30 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
 
+// startRelayFailureSource refuses live subscriptions while failing is set.
 type startRelayFailureSource struct {
 	startResumeRelaySource
+	failing atomic.Bool
 }
 
-func (s *startRelayFailureSource) SubscribeThread(context.Context, appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
-	return nil, errors.New("subscribe failed after start")
+func (s *startRelayFailureSource) SubscribeThread(ctx context.Context, params appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	if s.failing.Load() {
+		return nil, errors.New("subscribe failed after start")
+	}
+	return s.startResumeRelaySource.SubscribeThread(ctx, params)
 }
 
 func TestHubRPCThreadStartKeepsProviderForModelIDsWithSlashes(t *testing.T) {
@@ -315,48 +322,6 @@ func TestHubRPCThreadStartPropagatesSpawnerStderrAsHubLaunchError(t *testing.T) 
 	assertHubLaunchError(t, err)
 	if !strings.Contains(err.Error(), "plugin initialization: resolving plugin dir") {
 		t.Fatalf("error did not include daemon stderr: %v", err)
-	}
-}
-
-func TestValidateLaunchPathRejectsMissingPluginDir(t *testing.T) {
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: filepath.Join(t.TempDir(), "missing"), Kind: "dir"})
-	if resp.Valid {
-		t.Fatalf("valid=%v, want false", resp.Valid)
-	}
-	if resp.Error == "" {
-		t.Fatal("error is empty, want the reason the path is invalid")
-	}
-}
-
-func TestValidateLaunchPathAcceptsExecutableCommand(t *testing.T) {
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: "sh", Kind: "command"})
-	if !resp.Valid {
-		t.Fatalf("valid=false error=%q", resp.Error)
-	}
-	if resp.Path == "" || !filepath.IsAbs(resp.Path) {
-		t.Fatalf("resolved command path=%q, want absolute", resp.Path)
-	}
-}
-
-func TestValidateLaunchPathAcceptsMissingOutputFileWithWritableParent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trace.jsonl")
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: path, Kind: "output-file"})
-	if !resp.Valid {
-		t.Fatalf("valid=false error=%q", resp.Error)
-	}
-	if resp.Path != path {
-		t.Fatalf("path=%q, want %q", resp.Path, path)
-	}
-}
-
-func TestValidateLaunchPathRejectsOutputFileWithMissingParent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing", "trace.jsonl")
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: path, Kind: "output-file"})
-	if resp.Valid {
-		t.Fatalf("valid=true, want false")
-	}
-	if resp.Error == "" {
-		t.Fatal("error is empty, want the reason the path is invalid")
 	}
 }
 
@@ -724,38 +689,126 @@ func TestHubRPCThreadStartRelaysReturnedSourceThread(t *testing.T) {
 	}
 }
 
-func TestHubRPCThreadStartReturnsThreadWhenPostStartRelayFails(t *testing.T) {
-	source := &startRelayFailureSource{
-		id: "codex",
-		thread: appwire.Thread{
-			ID:        "th_start_relay_fail",
-			SessionID: "th_start_relay_fail",
-			Source:    "codex",
-			Evener:    appwire.EvenerThread{Ref: "codex:th_start_relay_fail", Capabilities: appwire.ThreadCapabilities{Send: true}},
-		},
+// A start whose live connection fails still succeeds, and says nothing to the
+// client: opening the session connects again, and an open that fails too comes
+// back as that read's own error.
+func TestHubRPCThreadStartRecoversLiveUpdatesOnOpenWhenRelayFails(t *testing.T) {
+	type session struct {
+		hub       *httptest.Server
+		start     appwire.ThreadStartParams
+		ref       string
+		recover   func()
+		broadcast func(appwire.OverlayDeltaParams)
 	}
-	srv := newWebSourceTestServer(t, source)
-
-	client := dialHubRPCInitialized(t, srv)
-	// Source, not Harness, names the host source: a harness naming a registered
-	// source is now refused (TestHubThreadStartRefusesHarnessNamingHostSource).
-	resp, err := appwiretest.ThreadStart(context.Background(), client, appwire.ThreadStartParams{Source: "codex", CWD: "/work", Input: []appwire.InputItem{{Type: "text", Text: "hello"}}})
-	if err != nil {
-		t.Fatalf("ThreadStart: %v", err)
-	}
-	if resp.Thread.Evener.Ref != "codex:th_start_relay_fail" {
-		t.Fatalf("thread=%+v", resp.Thread)
-	}
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyWarning {
-			t.Fatalf("method=%q, want warning", got.Method)
+	remote := func(t *testing.T, log *slog.Logger) session {
+		const threadID, ref = "th_start_relay_fail", "codex:th_start_relay_fail"
+		source := &startRelayFailureSource{
+			id:            "codex",
+			thread:        codexRelayThread(threadID),
+			notifications: make(chan appwire.Notification, 1),
+			subscribed:    make(chan struct{}, 1),
+			canceled:      make(chan struct{}, 1),
 		}
-		if !strings.Contains(string(got.Params), "subscribe failed after start") || !strings.Contains(string(got.Params), `"source":"hub"`) {
-			t.Fatalf("warning params=%s", got.Params)
+		source.failing.Store(true)
+		sources := appsource.NewRegistry()
+		sources.Add(source)
+		hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(testWebConfig(t, hubcore.WebConfig{Log: log}), sources).ServeWebSocket))
+		t.Cleanup(hub.Close)
+		return session{
+			hub: hub,
+			// Source, not Harness, names the host source: a harness naming a registered
+			// source is refused (TestHubThreadStartRefusesHarnessNamingHostSource).
+			start:   appwire.ThreadStartParams{Source: "codex", CWD: "/work"},
+			ref:     ref,
+			recover: func() { source.failing.Store(false) },
+			broadcast: func(delta appwire.OverlayDeltaParams) {
+				source.notifications <- appwire.Notification{Method: appwire.NotifyOverlayDelta, Params: testRawJSON(t, delta)}
+			},
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for relay warning")
+	}
+	local := func(t *testing.T, log *slog.Logger) session {
+		const sessionID = "033snFBSHFr78ZbQQMAeBD"
+		var failing atomic.Bool
+		daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadList, func(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{ID: sessionID, SessionID: sessionID, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}}}}, nil
+		})
+		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			if failing.Load() {
+				return appwire.ThreadReadResponse{}, errors.New("read failed after start")
+			}
+			appserver.SubscribeWithAdmission(ctx, sessionID, false)
+			return appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID: sessionID, SessionID: sessionID, Source: "local",
+				Evener: appwire.EvenerThread{Ref: params.Ref, Capabilities: appwire.ThreadCapabilities{Send: true}},
+			}}, nil
+		})
+		// The prompt is the start's last step before it attaches live updates.
+		appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			failing.Store(true)
+			return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_1"}}, nil
+		})
+		daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+		t.Cleanup(daemonHTTP.Close)
+		runDir := t.TempDir()
+		spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+			entry := rendezvous.Entry{
+				PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
+				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
+			}
+			writeRendezvous(t, runDir, entry)
+			return entry, nil
+		}}
+		hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+			RunDir: runDir, Roster: hubcore.NewRoster(runDir, &hubcore.StatusProber{}), Spawner: spawner, Log: log,
+		}))
+		t.Cleanup(hub.Close)
+		return session{
+			hub:     hub,
+			start:   appwire.ThreadStartParams{Model: "openai/gpt-5", CWD: "/tmp"},
+			ref:     "local:" + sessionID,
+			recover: func() { failing.Store(false) },
+			broadcast: func(delta appwire.OverlayDeltaParams) {
+				daemon.Broadcast(sessionID, appwire.NotifyOverlayDelta, delta)
+			},
+		}
+	}
+	for name, open := range map[string]func(*testing.T, *slog.Logger) session{"local daemon": local, "other host": remote} {
+		t.Run(name, func(t *testing.T) {
+			logs := &logCapture{}
+			s := open(t, logs.logger())
+			client := dialHubRPCInitialized(t, s.hub)
+			s.start.Input = []appwire.InputItem{{Type: "text", Text: "hello"}}
+			resp, err := appwiretest.ThreadStart(context.Background(), client, s.start)
+			if err != nil {
+				t.Fatalf("ThreadStart: %v", err)
+			}
+			if resp.Thread.Evener.Ref != s.ref {
+				t.Fatalf("thread=%+v", resp.Thread)
+			}
+			if records := logs.all(); len(records) != 1 || records[0].attrs["ref"] != s.ref || records[0].attrs["error"] == nil {
+				t.Fatalf("hub log=%+v, want one record of the failure on %s", records, s.ref)
+			}
+			read := appwire.ThreadReadParams{Ref: s.ref, Subscribe: true}
+			if _, err := client.ThreadRead(context.Background(), read); err == nil {
+				t.Fatal("opening the session reported success while live updates still fail")
+			}
+			s.recover()
+			if _, err := client.ThreadRead(context.Background(), read); err != nil {
+				t.Fatalf("ThreadRead after recovery: %v", err)
+			}
+			s.broadcast(appwire.OverlayDeltaParams{ThreadID: resp.Thread.ID, Ref: s.ref, Delta: "after open"})
+			// Notifications arrive in order, so the live event being first proves
+			// the failed start sent none.
+			select {
+			case got := <-client.Notifications():
+				if got.Method != appwire.NotifyOverlayDelta {
+					t.Fatalf("first notification=%q, want the live event", got.Method)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for the live event")
+			}
+		})
 	}
 }
 

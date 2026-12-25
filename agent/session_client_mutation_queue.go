@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -81,7 +82,7 @@ func (s *Session) ClientMutationProjectionSnapshot() (appwire.QueueState, []appw
 	if s == nil || s.clientMutations == nil {
 		return appwire.QueueState{}, nil, 0
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, snapshot.ConversationRevision
 }
@@ -110,6 +111,10 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 	for id, pending := range snapshot.PendingExecutions {
 		if pending.ExecutionState == "incorporated" &&
 			(pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
+			continue
+		}
+		// Clients render this projection as the user's own unsent input.
+		if pending.Method == clientMutationMethodSessionMessage {
 			continue
 		}
 		pending.Input = cloneClientMutationInput(pending.Input)
@@ -237,18 +242,19 @@ func (s *Session) hasPendingUserInputToRun() bool {
 	// The in-flight sample comes from s.mu, and store.read holds stateMu, so
 	// both samples are taken before the store read rather than inside it: the
 	// store's serializer must never wait on s.mu.
-	inFlight := s.steeringInFlightSample()
-	steeringRunnable := s.hasPendingUserSteering() && !s.steeringParkedNow()
+	steering := s.sampleSteering()
+	steeringRunnable := s.hasPendingUserSteering() && !steering.parked
+	askPending := s.HasPendingAsk()
 	runnable := false
 	store.read(func(snapshot *clientMutationSnapshot) {
-		if queueHeadClaimable(snapshot) {
+		if queueHeadClaimable(snapshot, steering) {
 			runnable = true
 			return
 		}
-		if !steeringRunnable || !steeringCarrierRailOpen(snapshot) {
+		if !steeringRunnable {
 			return
 		}
-		_, turnID := claimableSteeringCarrier(snapshot, inFlight)
+		_, turnID := claimableSteeringCarrier(snapshot, steering, askPending)
 		runnable = turnID != ""
 	})
 	return runnable
@@ -291,7 +297,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	// and until it is claimed queued input and pending steering are
 	// themselves retirement evidence (retirementInputBlockers). Input that is
 	// present here is claimed under the lease below, which re-decides it.
-	if !s.hasPendingUserInputToRun() {
+	if s.inputWaitsForDisk() || !s.hasPendingUserInputToRun() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -409,9 +415,10 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 // Applied receipt is the id that actually runs.
 //
 // It returns a zero carrier when nothing is claimable: an interrupt fence is
-// ending a turn, another mutation already holds the active-turn slot, or (a
-// benign race with whatever cleared hasPendingUserSteering's answer between the
-// caller's check and this call) no user steering is left pending. The caller
+// ending a turn, another mutation already holds the active-turn slot or goes
+// first, or (a benign race with whatever cleared hasPendingUserSteering's
+// answer between the caller's check and this call) no user steering is left
+// pending. The caller
 // treats every such case the same way -- stand down -- because the steering
 // that prompted the wake, if still queued, stays queued for whichever turn runs
 // next; nothing is lost by waiting.
@@ -436,7 +443,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	// it, plus the in-flight set taken under s.mu just before -- the serializer
 	// never waits on s.mu, and the set changes only on the input goroutine
 	// that is calling here.
-	inFlight := s.steeringInFlightSample()
+	steering := s.sampleSteering()
 	if s.cfg.testOnly.steeringCarrierClaiming != nil {
 		s.cfg.testOnly.steeringCarrierClaiming()
 	}
@@ -445,12 +452,10 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	// the serializer never waits on s.mu.
 	writer := s.attachedTranscript()
 	answerToTurnIDs := s.pendingAnswerTurnIDs()
+	askPending := s.HasPendingAsk()
 	var carrier queuedInput
 	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		if !steeringCarrierRailOpen(snapshot) {
-			return nil
-		}
-		if id, turnID := claimableSteeringCarrier(snapshot, inFlight); turnID != "" {
+		if id, turnID := claimableSteeringCarrier(snapshot, steering, askPending); turnID != "" {
 			// The refusal is part of the claim decision, on the generation this
 			// claim commits against. Returning it from the mutation is what
 			// keeps the refusal from committing anything -- a nil return would
@@ -458,7 +463,8 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 			if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
 				return refusal
 			}
-			if steeringAnswersAsk(events.SteeringSourceUser, steeringOriginFromJournal(snapshot.Journal, id), "") {
+			origin := steeringOriginFromJournal(snapshot.Journal, id)
+			if steeringAnswersAsk(origin.source(), origin, "") {
 				record := snapshot.Journal[id]
 				if resolution := record.Preconditions.askResolution(); resolution != nil {
 					record.AnswerToTurnIDs = askResolutionTurnIDs(resolution, turnID)
@@ -501,25 +507,57 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 // stays in PendingExecutions/SteeringOrder; nothing moves, so its causal
 // provenance is never at risk (issue #146, Option C).
 func steeringCarrierRailOpen(snapshot *clientMutationSnapshot) bool {
-	return snapshot.InterruptFence == nil && snapshot.ActiveTurnID == "" && !snapshot.SteeringHeld
+	return snapshot.InterruptFence == nil && !snapshot.SteeringHeld && activeSlotFree(snapshot)
+}
+
+// activeSlotFree reports whether no turn holds the active slot. A start
+// accepted into a free slot names it before it runs, which holds nothing: the
+// order of acceptance says what runs first.
+func activeSlotFree(snapshot *clientMutationSnapshot) bool {
+	if snapshot.ActiveTurnID == "" {
+		return true
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart && pending.TurnID == snapshot.ActiveTurnID {
+			return pending.ExecutionState == "accepted"
+		}
+	}
+	return false
 }
 
 // claimableSteeringCarrier names the first eligible pending steer and the
-// reserved turn it already owns, or "" when no steer is ready to carry one. The
-// claim above walks the order once through this; nothing else decides carrier
-// eligibility, so a caller cannot ask a different question of the same order.
+// reserved turn it already owns, or "" when no steer is ready to carry one: the
+// rail is closed, or a waiting start goes first and carries the steering in its
+// own turn. The claim above walks the order once through this; nothing else
+// decides carrier eligibility, so a caller cannot ask a different question of
+// the same order.
 //
-// inFlight is the session's steeringInFlight sample: a steer a turn popped and
-// is appending, or one whose append landed and whose incorporation write the
-// store refused, is accepted in the store and absent from the queue. A carrier
-// claimed for it would drain nothing of its own, so it is not eligible.
-func claimableSteeringCarrier(snapshot *clientMutationSnapshot, inFlight map[string]string) (clientMutationID, turnID string) {
+// steering.inFlight holds the steers a turn popped and is appending, and those
+// whose append landed and whose incorporation write the store refused: accepted
+// in the store and absent from the queue. A carrier claimed for one would drain
+// nothing of its own, so it is not eligible.
+//
+// A carrier enters as user input, which a pending ask_user question accepts.
+// While askPending, another session's message is therefore not eligible: it
+// waits for the turn that carries the user's answer.
+func claimableSteeringCarrier(snapshot *clientMutationSnapshot, steering steeringSample, askPending bool) (clientMutationID, turnID string) {
+	if !steeringCarrierRailOpen(snapshot) {
+		return "", ""
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if !steering.noStartRunner && isClaimableStartPending(pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
+			return "", ""
+		}
+	}
 	for _, id := range snapshot.SteeringOrder {
 		pending, exists := snapshot.PendingExecutions[id]
 		if !exists || pending.ExecutionState != "accepted" || pending.TurnID == "" {
 			continue
 		}
-		if _, ok := inFlight[id]; ok {
+		if _, ok := steering.inFlight[id]; ok {
+			continue
+		}
+		if askPending && pending.Method == clientMutationMethodSessionMessage {
 			continue
 		}
 		return id, pending.TurnID
@@ -554,7 +592,7 @@ func (s *Session) carrierSteerOutcome(identity queuedClientMutationIdentity) car
 	if identity.ClientMutationID == "" || s.clientMutations == nil {
 		return carrierSteerDelivered
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	s.mu.Lock()
 	recorded, inFlight := s.steeringInFlight[identity.ClientMutationID]
 	s.mu.Unlock()
@@ -730,7 +768,7 @@ func queueResponseFromRecord(threadID string, record clientMutationRecord, dispo
 func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	if snapshot.QueueRevision < s.publishedQueueRevision {
 		return
 	}
@@ -932,6 +970,9 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
+	}
+	if lookup.Disposition != clientMutationDispositionReplayed && lookup.Record.OperationState == clientMutationOperationTerminal {
+		return response, nil // Its messages left the queue before it came.
 	}
 	// Only a FRESH application unparks (see the queue accept's note).
 	if lookup.Disposition != clientMutationDispositionReplayed {
@@ -1248,6 +1289,9 @@ func (s *Session) AcceptClientMutationPromoteQueuedAsSteerAs(params appwire.Turn
 	if err != nil {
 		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
 	}
+	if lookup.Disposition != clientMutationDispositionReplayed && lookup.Record.OperationState == clientMutationOperationTerminal {
+		return response, nil // Its messages left the queue before it came.
+	}
 	// Only a FRESH application unparks (see the queue accept's note).
 	if lookup.Disposition != clientMutationDispositionReplayed {
 		s.unparkRootDelegateAttention()
@@ -1310,15 +1354,36 @@ func reserveClientMutationTurnID(snapshot *clientMutationSnapshot, record *clien
 	record.StableTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 }
 
-// moveQueueBehindStart gives every queued message a new place behind the start
-// just accepted. A Stop parked those messages, and the start that lets them go
-// runs ahead of them.
-func moveQueueBehindStart(snapshot *clientMutationSnapshot) {
-	for _, entry := range snapshot.InputQueue {
-		record := snapshot.Journal[entry.ClientMutationID]
-		reserveClientMutationTurnID(snapshot, &record)
-		snapshot.Journal[entry.ClientMutationID] = record
+// releaseHoldsBehindStart lets go of what a Stop parked. The start that ends
+// the wait, just accepted, runs ahead of all of it, so the parked messages and
+// steers get new places behind it, in the order they had.
+func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
+	var parked []string
+	if snapshot.SteeringHeld {
+		parked = append(parked, snapshot.SteeringOrder...)
 	}
+	if snapshot.QueueHeld {
+		parked = append(parked, clientMutationQueueClientMutationIDs(snapshot.InputQueue)...)
+	}
+	place := func(id string) uint64 {
+		sequence, _ := clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
+		return sequence
+	}
+	slices.SortStableFunc(parked, func(a, b string) int { return cmp.Compare(place(a), place(b)) })
+	for _, id := range parked {
+		record, ok := snapshot.Journal[id]
+		if !ok {
+			continue
+		}
+		reserveClientMutationTurnID(snapshot, &record)
+		snapshot.Journal[id] = record
+		if pending, ok := snapshot.PendingExecutions[id]; ok {
+			pending.TurnID = record.StableTurnID
+			snapshot.PendingExecutions[id] = pending
+		}
+	}
+	snapshot.QueueHeld = false
+	snapshot.SteeringHeld = false
 }
 
 // acceptedClientMutationProjection reports the projection state a mutation
@@ -1333,7 +1398,7 @@ func moveQueueBehindStart(snapshot *clientMutationSnapshot) {
 // result rather than repeating the switch.
 func acceptedClientMutationProjection(method string) appwire.MutationProjectionState {
 	switch method {
-	case clientMutationMethodNotesHumanSet, clientMutationMethodStart,
+	case clientMutationMethodNotesHumanSet, clientMutationMethodSessionMessage, clientMutationMethodStart,
 		clientMutationMethodSteer,
 		clientMutationMethodQueue,
 		clientMutationMethodDrain,
@@ -1459,7 +1524,7 @@ func removeQueuedMutationSource(snapshot *clientMutationSnapshot, entry clientMu
 
 func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID string) bool {
 	for _, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight {
+		if record.OperationState != clientMutationOperationInFlight || record.reservationReleased {
 			continue
 		}
 		if slices.Contains(record.StableQueueEntryIDs, entryID) {
@@ -1467,6 +1532,40 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 		}
 	}
 	return false
+}
+
+// releaseDeadQueueReservations lets go of the queue entries that in-flight
+// records hold in a snapshot just loaded: the process that reserved them is
+// gone, and no retry has to come. The records keep their entry ids, so a retry
+// that does come acts on the same messages or is refused. An in-flight turn/queue
+// names only the entry it has yet to add, so it holds none.
+func releaseDeadQueueReservations(snapshot *clientMutationSnapshot) {
+	for id, record := range snapshot.Journal {
+		if record.OperationState == clientMutationOperationInFlight &&
+			record.Method != clientMutationMethodQueue &&
+			len(record.StableQueueEntryIDs) != 0 {
+			record.reservationReleased = true
+			snapshot.Journal[id] = record
+		}
+	}
+}
+
+// retakeQueueReservation gives a retried record its queue entries back. A drain
+// goes on without the ones another mutation reserved in the meantime; a record
+// left with none is rejected. Entries that already left the queue are the
+// effect's to settle.
+func retakeQueueReservation(snapshot *clientMutationSnapshot, record *clientMutationRecord) {
+	record.reservationReleased = false
+	free := slices.DeleteFunc(slices.Clone(record.StableQueueEntryIDs), func(entryID string) bool {
+		return clientMutationQueueEntryReserved(snapshot, entryID)
+	})
+	switch {
+	case len(free) == len(record.StableQueueEntryIDs):
+	case len(free) > 0 && record.Method == clientMutationMethodDrain:
+		record.StableQueueEntryIDs = free
+	default:
+		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
+	}
 }
 
 func clientMutationQueueEntryIndex(entries []clientMutationQueueEntry, id string) int {
@@ -1478,33 +1577,24 @@ func clientMutationQueueEntryIndex(entries []clientMutationQueueEntry, id string
 	return -1
 }
 
-func takeClientMutationQueueEntries(
-	queue []clientMutationQueueEntry,
-	ids []string,
-) (selected []clientMutationQueueEntry, remaining []clientMutationQueueEntry, foundAll bool) {
-	selected = make([]clientMutationQueueEntry, 0, len(ids))
-	selectedIDs := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		index := clientMutationQueueEntryIndex(queue, id)
-		if index < 0 {
-			return nil, queue, false
-		}
-		selected = append(selected, queue[index])
-		selectedIDs[id] = struct{}{}
-	}
-	remaining = make([]clientMutationQueueEntry, 0, len(queue)-len(selected))
+// takeClientMutationQueueEntries splits queue into the entries ids names and
+// the rest, both in queue order. An id no entry has is not reported.
+func takeClientMutationQueueEntries(queue []clientMutationQueueEntry, ids []string) (selected, remaining []clientMutationQueueEntry) {
+	remaining = make([]clientMutationQueueEntry, 0, len(queue))
 	for _, entry := range queue {
-		if _, selected := selectedIDs[entry.ID]; !selected {
+		if slices.Contains(ids, entry.ID) {
+			selected = append(selected, entry)
+		} else {
 			remaining = append(remaining, entry)
 		}
 	}
-	return selected, remaining, true
+	return selected, remaining
 }
 
 func (s *Session) reflectDurableClientSteering() {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	client := clientSteeringFromSnapshot(snapshot)
 	s.mu.Lock()
 	daemon := s.steeringQueue[:0]
@@ -1545,6 +1635,15 @@ func snapshotHasPendingUserSteering(snapshot *clientMutationSnapshot) bool {
 	return false
 }
 
+// pendingSteeringActor names who wrote a pending steer. Another session's
+// message has no actor: its source and frame name the sender.
+func pendingSteeringActor(pending appwire.PendingMutation) schema.SessionActor {
+	if pending.Method == clientMutationMethodSessionMessage {
+		return schema.SessionActor{}
+	}
+	return schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef}
+}
+
 func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessage {
 	client := make([]steeringMessage, 0, len(snapshot.SteeringOrder))
 	for _, id := range snapshot.SteeringOrder {
@@ -1556,7 +1655,7 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 		origin := steeringOriginFromJournal(snapshot.Journal, id)
 		client = append(client, steeringMessage{
 			VoicePresentation: appwire.CloneVoicePresentation(queued.VoicePresentation),
-			Actor:             schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+			Actor:             pendingSteeringActor(pending),
 			// A journal written before the write-path strip can carry controls in
 			// a note-origin pending text: the rebuilt entry reaches the model and
 			// the transcript, so that text is stripped like every other load path,
@@ -1567,7 +1666,8 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 			Images:       queued.Images,
 			SkillNames:   queued.SkillNames,
 			CommandNames: queued.CommandNames,
-			Source:       events.SteeringSourceUser,
+			Source:       origin.source(),
+			Provenance:   peerMessageProvenance(snapshot.Journal[id]),
 			// The kind survives the restart because it rode the durable
 			// journal record (see SteeringKind on clientMutationRecord),
 			// not the reflected in-memory entry. Plain user steering
@@ -1588,9 +1688,7 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 // reconnect projections read the already-restored fields.
 func (s *Session) restoreDurableClientMutationQueues() {
 	// The turn this process inherited from the durable snapshot, and only when a
-	// client turn/start owns it. See the recoveredTurnID field doc: a
-	// queue-origin owner leaves it empty on purpose, so no follow-up start is
-	// admitted behind a turn the claim path would never take.
+	// client turn/start owns it (see the recoveredTurnID field).
 	s.recoveredTurnID = s.recoveredStartTurnID()
 	incorporated := make(map[string]string, len(s.restoredClientMutationTurns))
 	maps.Copy(incorporated, s.restoredClientMutationTurns)
@@ -1623,7 +1721,7 @@ func (s *Session) restoreDurableClientMutationQueues() {
 	}); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	s.inputQueue = make([]queuedInput, 0, len(snapshot.InputQueue))
 	for _, entry := range snapshot.InputQueue {
 		s.inputQueue = append(s.inputQueue, queuedInputFromClientMutation(entry))
@@ -1719,11 +1817,15 @@ func reconcileClientMutationsWithTranscript(snapshot *clientMutationSnapshot, in
 	return nil
 }
 
+// markClaimedUserTranscriptIncorporated records in the store that the
+// transcript holds a claimed message. The transcript is what makes it so, so
+// the mark holds whether or not the disk saves it: errClientMutationUnsaved
+// leaves the message incorporated and the session saving it later.
 func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string) error {
 	if clientMutationID == "" {
 		return nil
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -1743,13 +1845,17 @@ func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string)
 		snapshot.PendingExecutions[clientMutationID] = pending
 		return nil
 	})
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	}
+	return err
 }
 
 func (s *Session) clientMutationUserTranscriptIncorporated(clientMutationID, stableTurnID string) bool {
 	if clientMutationID == "" || s.clientMutations == nil {
 		return false
 	}
-	pending, ok := s.clientMutations.snapshot().PendingExecutions[clientMutationID]
+	pending, ok := s.clientMutations.committed().PendingExecutions[clientMutationID]
 	return ok &&
 		(pending.Method == clientMutationMethodQueue || pending.Method == clientMutationMethodStart) &&
 		pending.ExecutionState == "incorporated" &&
@@ -1778,7 +1884,7 @@ func (s *Session) claimedQueuedRecordedInTranscript() map[string]bool {
 		return nil
 	}
 	var recorded map[string]bool
-	for id, pending := range s.clientMutations.snapshot().PendingExecutions {
+	for id, pending := range s.clientMutations.committed().PendingExecutions {
 		if pending.Method != clientMutationMethodQueue || pending.ExecutionState != "claimed" {
 			continue
 		}
@@ -2051,6 +2157,10 @@ func (s *Session) completeClientMutationTurn(clientMutationID string) error {
 // ended by a Stop must leave the queue head parked (wms7's ruling), while a
 // turn ended by a bare host cancellation may still drain it, and by the time
 // the drain loop asks, the fence this call just finalized is already gone.
+//
+// The turn is over whatever the disk says: a refused save does not make it run
+// again. The error is then errClientMutationUnsaved, and the session keeps
+// trying to save the settlement.
 func (s *Session) completeClientMutationTurnWithState(clientMutationID, executionState string) (stopFinalized bool, err error) {
 	returned := false
 	// For the fence this completion may finalize; sampled outside the mutate.
@@ -2060,7 +2170,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 	// serializer must never wait on it.
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	fenceFinalized := false
-	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err = s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -2139,7 +2249,9 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		}
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	} else if err != nil {
 		return false, err
 	}
 	if fenceFinalized {
@@ -2157,7 +2269,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		s.reflectDurableInputQueue()
 		s.wakeForPendingQueuedInput()
 	}
-	return stopFinalized, nil
+	return stopFinalized, err
 }
 
 // returnClaimedQueuedMutation puts a claimed queue entry back the way
@@ -2169,8 +2281,8 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 // returned before incorporating anything -- which is what a cancelled context
 // does, and a Stop is what cancels it. Without the second, the message leaves
 // the queue, never runs, and its turn id pins ActiveTurnID for the life of the
-// process, so every later turn/start is refused with "turn is already active"
-// (katas e519 + nss1).
+// process, so no steer gets a carrier and no turn of the daemon's own gets a
+// name (katas e519 + nss1).
 //
 // The record goes back to the not-yet-visible projection a fresh queue entry
 // starts in, not the reflected state a genuine incorporation earns: nothing was

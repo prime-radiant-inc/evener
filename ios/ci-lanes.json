@@ -63,6 +63,7 @@
     ],
     "pairing": [
       "agent/events/payloads.go",
+      "docs/examples/integrations/",
       "go.mod",
       "go.sum",
       "go.work",
@@ -76,13 +77,15 @@
     "archive": [
       "app_sources",
       "ios/scripts/archive-release.sh",
-      "ios/scripts/check-distribution-bundles.sh"
+      "ios/scripts/check-distribution-bundles.sh",
+      "ios/scripts/saved-build.sh"
     ],
     "simulator": [
       "app_sources",
       "ios/Packages/EvenerUI/Tests/",
       "ios/ShareTests/",
       "ios/UITests/",
+      "ios/scripts/saved-build.sh",
       "ios/scripts/test-ci-simulator.sh"
     ]
   }

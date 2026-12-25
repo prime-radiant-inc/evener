@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
 )
 
@@ -64,6 +65,38 @@ func TestClientMutationSnapshotAnswersDuringAnotherMutationsDurableWrite(t *test
 	}
 	if got := store.snapshot().ActiveTurnID; got != "turn-1" {
 		t.Fatalf("active turn after commit = %q, want turn-1", got)
+	}
+}
+
+func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
+	disk, err := fault.NewPowerLossFs("/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := newClientMutationStoreFS(disk, "/state", "session-1", clientMutationFaults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for revision := range uint64(3) {
+		if err := store.mutate(func(next *clientMutationSnapshot) error {
+			next.QueueRevision = revision + 1
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		namesKept, namesLost, err := disk.AfterPowerLoss()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for cut, after := range map[string]afero.Fs{"names kept": namesKept, "names lost": namesLost} {
+			restored, err := newClientMutationStoreFS(after, "/state", "session-1", clientMutationFaults{})
+			if err != nil {
+				t.Fatalf("%s, after save %d: %v", cut, revision+1, err)
+			}
+			if got := restored.snapshot().QueueRevision; got != revision+1 {
+				t.Fatalf("%s: the store holds revision %d, want %d", cut, got, revision+1)
+			}
+		}
 	}
 }
 
@@ -520,9 +553,9 @@ func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
 	const rejectedMutationID = "fresh-session-rejection"
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: rejectedMutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "reject me"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
 	}); err == nil {
-		t.Fatal("second AcceptClientMutationStart succeeded while a turn was active")
+		t.Fatal("a reply behind a waiting start was accepted")
 	}
 	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending := snapshot.PendingExecutions[mutationID]

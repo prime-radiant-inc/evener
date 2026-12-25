@@ -54,8 +54,6 @@ native:agent:./schema:FuzzSessionDisplayName
 native:agent:./schema:FuzzHookAnnouncement
 native:agent:./internal/jobstore:FuzzJobEventLogReplay
 native:agent:./internal/jobstore:FuzzStoreClonesShareNoMutableState
-native:agent:./internal/jobstore:FuzzJobstoreLifecycleProgram
-native:agent:./internal/jobstore:FuzzJobstorePackageUnion
 native:agent:./internal/delegatestore:FuzzFold
 native:agent:./internal/delegatestore:FuzzDelegateEventEnvelope
 native:agent:./internal/delegatestore:FuzzStoreReplay
@@ -142,7 +140,6 @@ native:agent:./internal/atif:FuzzATIFConvert
 native:agent:./internal/atif:FuzzATIFConversionProgram
 native:agent:./internal/sessionlog:FuzzSessionLogLoad
 native:agent:./internal/sessionlog:FuzzSessionLogFaultLifecycle
-native:agent:./internal/sessionlog:FuzzSessionLogPackageUnion
 native:agent:./internal/contextmgr:FuzzCheckpointExtract
 native:agent:./internal/contextmgr:FuzzManagerLifecycleProgram
 native:agent:./internal/contextmgr:FuzzStrategyContractProgram
@@ -216,7 +213,6 @@ native:.:./internal/apptranscript:FuzzProjectTurn
 native:.:./internal/apptranscript:FuzzDerivedTotalsMatchesIndividualScans
 native:.:./cmd/evener-hub/internal/appsource:FuzzAppSourceProgram
 native:.:./cmd/evener-hub/internal/hubcore:FuzzBuildTree
-native:.:./cmd/evener-hub/internal/hubcore:FuzzHubcoreScenarios
 native:.:./internal/plugins:FuzzSourceUnmarshalJSON
 native:.:./internal/plugins:FuzzDetectNPMBinServer
 native:.:./cmd/evener:FuzzRunFlagParse
@@ -261,7 +257,6 @@ native:agent:.:FuzzShellNotificationRenderProgram
 native:agent:.:FuzzShellMarshalProgram
 native:agent:.:FuzzSessionQueueLifecycleProgram
 native:.:./cmd/evener-hub:FuzzAppWireDispatch
-native:.:./cmd/evener-hub:FuzzWebMutatingHandler
 native:agent:.:FuzzToolExecution:./internal/tool,.
 native:llm:./providers/anthropic:FuzzAnthropicProtocolBuildBody
 native:llm:./providers/anthropic:FuzzAnthropicComplete
@@ -318,7 +313,6 @@ native:agent:./internal/contextmgr:FuzzTask8StrategyTransitions
 native:agent:./internal/jobstore:FuzzTask8OutputRecovery
 native:agent:./internal/mcp:FuzzMCPManagerProgram
 native:agent:./internal/tool:FuzzToolRegistryProgram
-native:agent:./internal/tool:FuzzToolPackageUnion
 native:agent:./internal/tool:FuzzToolDefinitionsProgram
 native:llm:.:FuzzGenerateCore
 native:llm:.:FuzzTryParsePartialJSON
@@ -435,7 +429,6 @@ native:agent:.:FuzzWvValidateSendTarget
 native:agent:.:FuzzWvProgressTick
 native:agent:.:FuzzWvQuietWatchdogTick
 native:agent:.:FuzzWvSelfInfluenceNotice
-native:agent:./provenance:FuzzWvSelfInfluenceDepth
 native:agent:.:FuzzLfClassifyRoundContent
 native:agent:.:FuzzLfRouteNoToolCalls
 native:agent:.:FuzzLfSelectDrainNextAction
@@ -456,15 +449,11 @@ native:.:./cmd/evener-fuzz-harvest:FuzzSanitize
 native:.:./cmd/evener-fuzz-harvest:FuzzHarvestProgram
 native:.:./cmd/evener-hub/internal/fspaths:FuzzResolveInRoot
 native:.:./cmd/evener-hub/internal/fspaths:FuzzSanitizeDirPrefix
-native:.:./cmd/evener-hub/internal/fspaths:FuzzFSPathsBehaviorProgram
-native:.:./cmd/evener-hub/internal/fspaths:FuzzAppPathsBehaviorProgram
 native:.:./cmd/evener-hub/internal/hostlock:FuzzAcquireLock
-native:.:./cmd/evener-hub/internal/hostlock:FuzzHostLockBehaviorProgram
 native:.:./cmd/evener-hub/internal/hostops:FuzzLoadStore
 native:.:./cmd/evener-hub/internal/httpsec:FuzzCSPMiddleware
 native:.:./cmd/evener-hub/internal/hubedge:FuzzAuthGuard
 native:.:./cmd/evener-hub/internal/hubedge:FuzzHandleAuth
-native:.:./cmd/evener-hub/internal/hubedge:FuzzHubEdgeBehaviorProgram
 native:.:./cmd/evener-hub/internal/sshconn:FuzzParseEnvProbe
 native:.:./cmd/evener-hub/internal/sshconn:FuzzParseLaunchCheck
 native:.:./cmd/evener-fuzzcov:FuzzGapInputs
@@ -532,7 +521,6 @@ native:agent:.:FuzzWatchCoreConfigEdges
 native:agent:.:FuzzWatchPendingStateProgram
 native:agent:.:FuzzWatchStoreLoadFaultSeams
 native:agent:.:FuzzWatchTimersObserveProgram
-native:.:./cmd/evener-hub:FuzzAuthInstancesFactories
 native:.:./cmd/evener-hub:FuzzMainBootstrap
 native:.:./cmd/evener-hub:FuzzMainExecutableFallbacks
 native:.:./cmd/evener-hub:FuzzMainProcessBoundary

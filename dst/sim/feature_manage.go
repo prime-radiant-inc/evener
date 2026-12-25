@@ -10,55 +10,27 @@ import "fmt"
 // of a message that waits. In the end all clients must show the same.
 var _ = Register(&Feature{
 	Name:  "manage",
-	Setup: func(r *Runner) error { r.W.Provider.second = true; return nil },
+	Setup: (*Runner).offerModels,
 	User: []Move{
-		{14, manage("notes", func(g *generator) string { return fmt.Sprintf("note %d", g.r.n(1000)) })},
-		{8, manage("model", func(g *generator) string { return g.r.pick("sim/sim-1", "sim/sim-2") })},
+		{14, manage("note", func(g *generator) string { return fmt.Sprintf("note %d", g.r.n(1000)) })},
+		{8, manage("model", func(g *generator) string { return g.r.pick("sim-1", "sim-2") })},
 		{6, manage("compact", nil)},
 		{8, manage("pin", func(g *generator) string { return g.r.pick("First", "Second") })},
-		{5, manage("unpin", nil)},
+		{5, manage("pin", nil)}, // no longer
 		{5, manage("effort", func(g *generator) string { return g.r.pick("low", "medium", "high") })},
 		{5, manage("end", nil)},
-		{10, manage("visit", func(g *generator) string {
-			return g.r.pick("overview agents", "overview jobs", "overview tasks", "session notes")
-		})},
+		{10, func(g *generator, c int) (Step, bool) { return g.visit(c) }},
 		{9, together("steer-pending")},
 		{5, together("retry-pending")},
 	},
-	Settle: (*Runner).saveNotes,
+	Settle: func(r *Runner) {
+		r.learn()
+		r.leaveNotes()
+	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
-		"notes": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "text": s.Text}) },
-		"model": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "model": s.Text}) },
-		"compact": func(r *Runner, c *Client, s Step) {
-			if r.pressAgain(c, false, "") == "" { // the command takes the place of what the box holds
-				r.act(c, map[string]any{"do": s.Do})
-			}
-		},
-		"pin":    func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "section": s.Text}) },
-		"effort": func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do, "level": s.Text}) },
-		"end":    func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do}) },
-		"visit": func(r *Runner, c *Client, s Step) {
-			page := s.Text
-			if c != nil && c.Host.Kind == "expo" && page == "session notes" {
-				page = "overview notes and links"
-			}
-			r.act(c, map[string]any{"do": s.Do, "page": page})
-		},
-		"unpin":         func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": s.Do}) },
 		"steer-pending": pressWaiting,
-		"retry-pending": pressWaiting,
 	},
 })
-
-// saveNotes goes to the notes that a page could not save and leaves them again,
-// as the page asks the person to do.
-func (r *Runner) saveNotes() {
-	for _, c := range r.W.Clients {
-		if c.Host.Kind == "web" && c.Running() {
-			r.act(c, map[string]any{"do": "notes", "again": true})
-		}
-	}
-}
 
 // manage makes a step on the conversation that a client has open. Half the
 // time another client that has it open does the same right after.

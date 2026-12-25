@@ -245,6 +245,12 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		s.attentionMu.Unlock()
 		return false, refusal
 	}
+	// Results the disk refused belong before the markers, and the rewrite tail
+	// below names their pair by its entry.
+	if err := s.recordOwedResultsLocked(); err != nil {
+		s.attentionMu.Unlock()
+		return false, fmt.Errorf("record results the disk refused: %w", err)
+	}
 	var pendingAskTail, retainedTail []schema.Turn
 	// The pair tail this fold's rewrite carries past its markers: refs, never
 	// forms. attentionMu is held throughout the transaction, so the log can

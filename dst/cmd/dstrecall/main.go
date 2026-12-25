@@ -29,11 +29,11 @@ import (
 )
 
 type options struct {
-	cases, only, clean, out, clients string
-	seed                             uint64
-	n, jobs                          int
-	limit                            time.Duration
-	aggregate                        bool
+	cases, only, clean, out, clients, features string
+	seed                                       uint64
+	n, jobs                                    int
+	limit                                      time.Duration
+	aggregate, count                           bool
 }
 
 // finding is what one seed reported.
@@ -59,6 +59,7 @@ type verdict struct {
 	Seed     uint64   `json:"seed,omitempty"`
 	Kinds    []string `json:"kinds,omitempty"`
 	First    string   `json:"first,omitempty"`
+	Hits     int      `json:"hits,omitempty"` // with -count, how many seeds find it
 	Seeds    int      `json:"seeds"`
 	Doubtful int      `json:"doubtful,omitempty"` // failures that the current code shows too
 	Seconds  float64  `json:"seconds"`
@@ -67,11 +68,13 @@ type verdict struct {
 
 func main() {
 	var o options
-	flag.StringVar(&o.cases, "cases", "", "directory with one folder per past bug")
+	flag.StringVar(&o.cases, "cases", "dst/recall", "directory with one folder per past bug")
 	flag.StringVar(&o.only, "only", "", "comma-separated names of the cases to run")
 	flag.StringVar(&o.clean, "clean", "", "simulator binary of the current code")
 	flag.StringVar(&o.out, "out", "", "directory for binaries and results")
 	flag.StringVar(&o.clients, "clients", "web", "client kinds that may take part")
+	flag.StringVar(&o.features, "features", "", "use exactly these features in the plans, to measure one area")
+	flag.BoolVar(&o.count, "count", false, "go through all seeds and count those that find the case")
 	flag.Uint64Var(&o.seed, "seed", 1, "first seed")
 	flag.IntVar(&o.n, "n", 200, "how many seeds")
 	flag.IntVar(&o.jobs, "j", 1, "runs at the same time")
@@ -92,7 +95,7 @@ func (o *options) run() error {
 	var names []string
 	for _, e := range entries {
 		dir := filepath.Join(o.cases, e.Name())
-		if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "undo.patch")); err != nil {
 			continue
 		}
 		if o.only != "" && !slices.Contains(strings.Split(o.only, ","), e.Name()) {
@@ -168,7 +171,7 @@ func (o *options) build(name, patch string) program {
 		return fail(err, out)
 	}
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
-		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"), "DST_REBUILD=1",
+		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"),
 			"DST_WEB_DIST="+filepath.Join(work, "web"), "DST_EXPO_DIST="+filepath.Join(work, "expo"))
 	}
 	return p
@@ -184,7 +187,7 @@ func (o *options) search(p program) verdict {
 	const batch = 16
 	for from := o.seed; from < o.seed+uint64(o.n) && spent < o.limit; from += batch {
 		n := min(batch, int(o.seed)+o.n-int(from))
-		got, cost, err := o.simulate(p.bin, p.env, p.dir, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n))
+		got, cost, err := o.simulate(p.bin, p.env, p.dir, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n), "-features", o.features)
 		if err != nil {
 			return fail(err)
 		}
@@ -201,6 +204,10 @@ func (o *options) search(p program) verdict {
 				v.Doubtful++
 				continue
 			}
+			v.Hits++
+			if v.Found {
+				continue
+			}
 			v.Found, v.Seed = true, f.seed()
 			for _, p := range f.Problems {
 				if !slices.Contains(v.Kinds, p.Kind) {
@@ -212,10 +219,11 @@ func (o *options) search(p program) verdict {
 			} else {
 				v.First = f.Died
 			}
-			break
+			if !o.count {
+				break
+			}
 		}
-		p.env = append(p.env, "DST_REBUILD=")
-		if v.Found {
+		if v.Found && !o.count {
 			break
 		}
 	}

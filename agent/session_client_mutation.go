@@ -10,26 +10,23 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 var (
 	errClientMutationMismatch = errors.New("client mutation ID reused with a different method or payload")
 	errClientMutationOwner    = errors.New("client mutation owner is no longer active")
-	// errClientMutationNotDurable marks a committed effect whose rename could
-	// not be confirmed to survive a power cut.
-	errClientMutationNotDurable = errors.New("client mutation snapshot not confirmed durable")
 )
 
 func validateSessionActor(actor schema.SessionActor) error {
@@ -55,7 +52,7 @@ func wireSessionActor(actor schema.SessionActor) appwire.SessionActor {
 
 func (s *Session) clientMutationActor(id string) schema.SessionActor {
 	if id != "" && s.clientMutations != nil {
-		if record, ok := s.clientMutations.snapshot().Journal[id]; ok && record.Actor.Kind != "" {
+		if record, ok := s.clientMutations.committed().Journal[id]; ok && record.Actor.Kind != "" {
 			return record.Actor
 		}
 	}
@@ -93,6 +90,16 @@ func NormalizeClientMutationError(clientMutationID string, err error) error {
 const (
 	clientMutationMethodStart     = "turn/start"
 	clientMutationMethodInterrupt = "turn/interrupt"
+)
+
+// Retention of settled journal records. One is dropped only when it is both
+// outside the newest KeepNewest and settled longer ago than KeepFor. A retry
+// of a retained record replays its answer; a dropped id reads as a new
+// mutation, so KeepFor covers a client that was away for weeks and still
+// holds an unconfirmed send.
+const (
+	clientMutationJournalKeepNewest = 1000
+	clientMutationJournalKeepFor    = 30 * 24 * time.Hour
 )
 
 type clientMutationOperationState string
@@ -147,7 +154,11 @@ type clientMutationRecord struct {
 	Rejection            *clientMutationRejection        `json:"rejection,omitempty"`
 	Failure              *clientMutationFailure          `json:"failure,omitempty"`
 	AttemptGeneration    uint64                          `json:"attempt_generation"`
-	CommandPreparations  []selectedCommandPreparation    `json:"command_preparations,omitempty"`
+	// SettledAt is when retention first saw this record settled. It is zero
+	// while live work still names the record, and on a settled record written
+	// without one until the next write stamps it.
+	SettledAt           time.Time                    `json:"settled_at,omitzero"`
+	CommandPreparations []selectedCommandPreparation `json:"command_preparations,omitempty"`
 	// SteeringKind is accepted atomically with a typed pending notification.
 	// Reconstruction restores it onto the delivered steering entry.
 	SteeringKind string `json:"steering_kind,omitempty"`
@@ -159,6 +170,10 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
+	// reservationReleased is process-local: it marks an in-flight record whose
+	// process died, which holds none of its StableQueueEntryIDs until a retry
+	// takes it over.
+	reservationReleased bool
 }
 
 type clientMutationFailure struct {
@@ -225,9 +240,8 @@ type clientMutationSnapshot struct {
 	// the turns the agent starts for itself — a goal continuation and a
 	// notification wake — which have no mutation to name them and would
 	// otherwise publish an id these preconditions reject. The accept side names it only when the slot is FREE:
-	// a running turn keeps its name, so a follow-up accepted behind the turn a
-	// dead process left running cannot steal the slot — which would aim a Stop
-	// at the wrong turn — nor clear the guard it was admitted through. The claim
+	// a running turn keeps its name, so a start accepted behind it cannot steal
+	// the slot, which would aim a Stop at the wrong turn. The claim
 	// side names it UNCONDITIONALLY, and is the authority: a claim happens at a
 	// turn boundary and deterministically takes the oldest pending start, so the
 	// turn it names is the one about to run, while naming only a free slot would
@@ -488,24 +502,10 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			return err
 		}
 		if record.OperationState != clientMutationOperationRejected {
-			if spec.input != nil && len(*spec.input) > 0 {
-				record.ConversationInputIDs = append(record.ConversationInputIDs, "client:"+record.ClientMutationID)
-			}
-			if record.Method == clientMutationMethodDrain || record.Method == clientMutationMethodPromote {
-				for _, entry := range snapshot.InputQueue {
-					if slices.Contains(record.StableQueueEntryIDs, entry.ID) {
-						record.ConversationInputIDs = append(record.ConversationInputIDs, snapshot.Journal[entry.ClientMutationID].ConversationInputIDs...)
-					}
-				}
-			}
-			slices.Sort(record.ConversationInputIDs)
-			record.ConversationInputIDs = slices.Compact(record.ConversationInputIDs)
+			nameConversationInputs(snapshot, record, spec.input != nil && len(*spec.input) > 0)
 		}
 		return nil
 	}, effectWithFiles)
-	if errors.Is(err, errClientMutationNotDurable) {
-		s.carryUnconfirmedInput()
-	}
 	if err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -513,18 +513,6 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return clientMutationLookup{}, clientMutationRejectionError(lookup.Record)
 	}
 	return lookup, nil
-}
-
-// carryUnconfirmedInput shows and runs input whose acceptance took effect but
-// could not be confirmed durable. The client learns that the outcome is
-// unknown; the daemon holds the input and must not wait for a retry to run it.
-func (s *Session) carryUnconfirmedInput() {
-	s.unparkRootDelegateAttention()
-	s.reflectDurableInputQueue()
-	s.reflectDurableClientSteering()
-	s.wakeForPendingQueuedInput()
-	s.wakeForPendingSteering()
-	s.wakeRunnableClientMutationStartAfterFence()
 }
 
 func inputHasFileItems(input []appwire.InputItem) bool {
@@ -690,7 +678,7 @@ func (s *Session) ClientMutationStatus(ids []string) []appwire.MutationReceipt {
 	if s == nil || s.clientMutations == nil || len(ids) == 0 {
 		return []appwire.MutationReceipt{}
 	}
-	return clientMutationReceipts(s.ID(), s.clientMutations.snapshot(), ids)
+	return clientMutationReceipts(s.ID(), s.clientMutations.committed(), ids)
 }
 
 // clientMutationReceipts projects the journal's answer for each named mutation.
@@ -796,12 +784,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 	}
 	var response appwire.TurnStartResponse
 	// Sampled before the serializer: its callbacks must never wait on s.mu.
-	// The execution parking on an ask or awaited answer still holds the active
-	// turn slot until its turn unwinds, but the human's answer is the input
-	// that moves the session and must not lose to that slot. The parked turn
-	// keeps the slot through settlement; the claim path names the answer.
-	answerableTurnID := s.answerableActiveTurnID()
-	answerPromptPending := s.hasPendingAnswerPrompt()
+	questionOpen := s.hasPendingAnswerPrompt()
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
@@ -820,32 +803,13 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 				return appwire.TargetBusy("target session is busy").NotAccepted(record.ClientMutationID)
 			}
 		}
-		// A non-empty slot refuses a new start, with one exception: the turn this
-		// session inherited from a dead process, and only once it is actually
-		// RUNNING again (see recoveredTurnRunning). That inherited turn is the
-		// session's own recovered work, so the caller's prompt belongs behind it
-		// and the send settles with an applied receipt instead of being returned
-		// as an unaccepted mutation. While it is still merely accepted -- restore
-		// resets a claimed start to accepted so the runner can reclaim it -- the
-		// refusal stays: admitting a follow-up in that window makes two starts
-		// simultaneously claimable, which is what produced the review's
-		// ownership, ordering and Stop-targeting findings. A turn this process
-		// started keeps the refusal too, because the web composer's routing
-		// contract reads "turn is already active" as the answer to a turn/start
-		// while a turn is active. The serve loop runs one turn at a time and
-		// processes a wake only after the current turn returns, so this accepted
-		// start is claimed after the recovered turn finishes. The one other
-		// admitted shape is the human's answer to an ask or awaited-answer
-		// boundary: that parked turn still owns the slot until it unwinds, and
-		// only one answer may queue behind it. Once the parked turn settles the
-		// slot clears before the accepted answer is claimed, so the still-pending
-		// question or awaited reply and that pending start refuse a second reply
-		// through the empty-slot window too.
-		blockedByActive := snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) &&
-			(snapshot.ActiveTurnID != answerableTurnID || pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID))
-		blockedSecondReply := snapshot.ActiveTurnID == "" && answerPromptPending &&
-			pendingStartOutsideActive(snapshot, "")
-		if blockedByActive || blockedSecondReply {
+		// A start that meets a running turn, or work accepted before it, waits
+		// behind it: the turn began in the moment the person sent, and the
+		// message runs in its accepted order. The reply to a question is the
+		// exception. A question takes one reply, so a second one, from a client
+		// that has not seen the first, goes back instead of running as a message
+		// about a question nobody asks any more.
+		if answersQuestion(params) && (startWaitsToRun(snapshot) || snapshot.ActiveTurnID != "" && !questionOpen) {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
@@ -860,14 +824,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			// The user is speaking again, so the wait a Stop started is over. Their
 			// new turn runs first and the drain loop takes the parked messages after
 			// it, which is the ordinary queue behaviour they were promised (wms7).
-			if snapshot.QueueHeld {
-				moveQueueBehindStart(snapshot)
-			}
-			snapshot.QueueHeld = false
 			// A user-initiated run releases the parked steer too: the opening turn
 			// will drain the steering queue at its boundary, so the steer the Stop
 			// parked is delivered into it (issue #174).
-			snapshot.SteeringHeld = false
+			releaseHoldsBehindStart(snapshot)
 		}
 		record.ExecutionState = "accepted"
 		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
@@ -892,10 +852,9 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			return appwire.TurnStartResponse{}, err
 		}
 	}
-	if pending, ok := s.clientMutations.snapshot().PendingExecutions[params.ClientMutationID]; ok && pending.ExecutionState == "accepted" {
-		// A start admitted behind a running recovered turn is the user
-		// speaking: a call of that turn waiting out a usage limit tries once
-		// more.
+	if pending, ok := s.clientMutations.committed().PendingExecutions[params.ClientMutationID]; ok && pending.ExecutionState == "accepted" {
+		// A start accepted behind a running turn is the user speaking: a call
+		// of that turn waiting out a usage limit tries once more.
 		if lookup.Disposition != clientMutationDispositionReplayed {
 			s.wakeQuotaWait()
 		}
@@ -905,12 +864,9 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 }
 
 // recoveredStartTurnID returns the durable ActiveTurnID when a client
-// turn/start owns it, and "" otherwise. restoreDurableClientMutationQueues
-// captures this into Session.recoveredTurnID, so the recovered turn it names is
-// a recovered USER turn only: a queue-origin turn leaves it empty, and no
-// follow-up start is admitted behind a turn the claim path would never take.
+// turn/start owns it, and "" otherwise (see Session.recoveredTurnID).
 func (s *Session) recoveredStartTurnID() string {
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	if snapshot.ActiveTurnID == "" {
 		return ""
 	}
@@ -922,90 +878,34 @@ func (s *Session) recoveredStartTurnID() string {
 	return ""
 }
 
-// recoveredTurnRunning reports whether the slot names the inherited recovered
-// turn AND that turn has actually started running again. It is the second half
-// of the admission precondition in AcceptClientMutationStart.
-//
-// "Running again" is ExecutionState "claimed" or "incorporated", and both are
-// needed. Restore rewinds a claimed start to "accepted" so the runner can
-// reclaim it, so a reclaimed start is "claimed" -- and an inherited turn whose
-// user transcript entry had already landed before the crash is "incorporated"
-// instead: restore only rewinds "claimed", and the runner's reclaim of an
-// incorporated start leaves the mark as it found it. Either way the inherited
-// turn runs again; only "accepted" is the pre-reclaim window in which a
-// follow-up must stay refused.
-func (s *Session) recoveredTurnRunning(snapshot *clientMutationSnapshot) bool {
-	if s.recoveredTurnID == "" || snapshot.ActiveTurnID != s.recoveredTurnID {
-		return false
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method != clientMutationMethodStart || pending.TurnID != snapshot.ActiveTurnID {
-			continue
-		}
-		return pending.ExecutionState == "claimed" || pending.ExecutionState == "incorporated"
-	}
-	return false
-}
-
-// answerableActiveTurnID returns the execution's durable active-slot id when
-// this session is parked on a human answer, so a start carrying that answer is
-// admitted beside the parked turn until it finishes unwinding.
-// The parked ask or awaited reply must belong to this execution: after an
-// answer turn begins, the previous turn's pending ask stays visible until the
-// answer is recorded and must not let a follow-up steal the new turn's slot.
-// It reads execution state under s.mu and must be called before entering the
-// mutation serializer.
-func (s *Session) answerableActiveTurnID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.execution.running {
-		return ""
-	}
-	parked := false
-	for _, question := range s.askPending {
-		if question.TurnID != "" &&
-			(question.TurnID == s.execution.turnID || question.TurnID == s.execution.slotID) {
-			parked = true
-			break
-		}
-	}
-	if !parked && s.awaitingAnswer && s.awaitingAnswerTurnID != "" &&
-		(s.awaitingAnswerTurnID == s.execution.turnID || s.awaitingAnswerTurnID == s.execution.slotID) {
-		parked = true
-	}
-	if !parked {
-		return ""
-	}
-	if s.execution.slotID != "" {
-		return s.execution.slotID
-	}
-	return s.execution.turnID
-}
-
-// pendingStartOutsideActive reports whether another turn/start is already
-// admitted beside the active slot. For a parked turn/start the slot names that
-// same start, so only a different pending start blocks an answer; for a parked
-// queued turn the first accepted answer is such a pending start, and a second
-// answer must wait for settlement instead of taking the slot over again.
-func pendingStartOutsideActive(snapshot *clientMutationSnapshot, activeTurnID string) bool {
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method != clientMutationMethodStart || pending.TurnID == activeTurnID {
-			continue
-		}
-		if pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed" {
-			return true
-		}
-	}
-	return false
+// answersQuestion reports whether a start is a reply to the questions that are
+// open: it names their revision, or a question form composed its text.
+func answersQuestion(params appwire.TurnStartParams) bool {
+	return params.ExpectedAskRevision != nil || slices.ContainsFunc(params.Input, func(item appwire.InputItem) bool {
+		firstLine, _, _ := strings.Cut(item.Text, "\n")
+		return item.Type == "text" && firstLine == sysmsg.AnswersMarker
+	})
 }
 
 // hasPendingAnswerPrompt reports whether a pending question or awaited reply is
 // still waiting for the human's answer. It is sampled before entering the
-// mutation serializer, like answerableActiveTurnID.
+// mutation serializer, whose callbacks must never wait on s.mu.
 func (s *Session) hasPendingAnswerPrompt() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
+}
+
+// startWaitsToRun reports whether an accepted turn/start has not recorded its
+// message yet.
+func startWaitsToRun(snapshot *clientMutationSnapshot) bool {
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart &&
+			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
+			return true
+		}
+	}
+	return false
 }
 
 // activeIncorporatedQueueMutation finds the incorporated queue row that owns
@@ -1044,9 +944,11 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 // (which must name that same head) call this, so the two can never disagree.
 //
 // It names none while the queue head may run: that message was accepted before
-// every waiting start (queueHeadClaimable), so it runs first.
-func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot) []string {
-	if queueHeadClaimable(snapshot) {
+// every waiting start (queueHeadClaimable), so it runs first. Nor does it while
+// leftover steering accepted before the oldest start waits for its carrier.
+func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
+	steering.noStartRunner = false // The question is what a runner would claim.
+	if queueHeadClaimable(snapshot, steering) {
 		return nil
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
@@ -1111,6 +1013,9 @@ func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapsh
 		// their own, so the mutation id decides rather than the map.
 		return strings.Compare(a, b)
 	})
+	if len(startIDs) > 0 && steeringWaitsAheadOfStart(snapshot, steering, snapshot.PendingExecutions[startIDs[0]]) {
+		return nil
+	}
 	return startIDs
 }
 
@@ -1138,6 +1043,7 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 	// clientMutations.mu; the refusal is read inside using only the writer's
 	// own lock, so the serializer never waits on s.mu.
 	writer := s.attachedTranscript()
+	steering := s.sampleSteering()
 	var claimed queuedInput
 	claimedQueue := false
 	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
@@ -1170,7 +1076,7 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 			// claimableClientMutationStartIDs, shared with the runnable predicate
 			// so the turn this call claims is exactly the turn that predicate
 			// names.
-			startIDs := s.claimableClientMutationStartIDs(snapshot)
+			startIDs := s.claimableClientMutationStartIDs(snapshot, steering)
 			if len(startIDs) > 0 {
 				// Exactly one start is claimed per call, and the helper already
 				// selected the oldest, so this takes the head explicitly rather
@@ -1245,6 +1151,10 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 		return nil
 	})
 	if err != nil {
+		// Only input the claim would have taken waits for the disk.
+		if claimed.ClientMutationID != "" {
+			s.waitForDisk()
+		}
 		return queuedInput{}, false, err
 	}
 	if claimedQueue {
@@ -1328,7 +1238,7 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 	// which probes again, and until it is claimed the pending start is itself
 	// retirement evidence (retirementInputBlockers). A start that is runnable
 	// here is re-checked under the lease below.
-	if _, runnable := s.runnableClientMutationStartTurnID(); !runnable {
+	if _, runnable := s.runnableClientMutationStartTurnID(); !runnable || s.inputWaitsForDisk() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -1351,13 +1261,9 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 		onRunnable(turnID, ClientMutationStartArmed)
 	}
 	claimed, ok, err := s.claimClientMutationStart()
-	if err != nil && !transcriptRefusedClaim(err) {
-		s.scheduleInputClaimRetry()
-	}
 	if err != nil || !ok {
 		return "", ok, err
 	}
-	s.resetInputClaimRetry()
 	// Announce only once the claim has committed. A poisoning that lands
 	// between the pre-check above and the claim makes the claim refuse, and a
 	// turn announced for it is a phantom: the daemon has published a running
@@ -1423,10 +1329,8 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 	// failure that may be transient; a second consecutive failure of the same turn
 	// is deferred to restart recovery instead of spinning on it.
 	//
-	// A give-back that did NOT commit does not spend it: the claim is still
-	// exactly where it was, so the retry is still owed. Nothing can spin on the
-	// unspent flag either -- returnClaimedClientMutationStart wakes the runner
-	// only when its own write succeeded, so a failed return sends no wake.
+	// A give-back the disk refused to save spends it too: the claim is back in
+	// memory, and the session saves it once the disk takes it.
 	//
 	// A transcript refusal is excluded outright: the give-back above already
 	// returned that claim, so this branch would be a no-op that still spent the
@@ -1437,9 +1341,8 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 		!s.clientMutationTranscriptHolds(claimed.ClientMutationID, claimed.StableTurnID) {
 		if returnErr := s.returnUnrunStartClaim(claimed); returnErr != nil {
 			err = errors.Join(err, fmt.Errorf("return claimed input: %w", returnErr))
-		} else {
-			s.recoveredTurnClaimReturned = true
 		}
+		s.recoveredTurnClaimReturned = true
 	}
 	return result, true, err
 }
@@ -1630,7 +1533,7 @@ func (s *Session) InterruptClientMutation(
 		// re-taken — a Stop retried after the user re-engaged must not
 		// re-park the rail past their live engagement, and a Stop whose
 		// steering hold outlived its queue hold still owes the rail silence.
-		if snapshot := s.clientMutations.snapshot(); snapshot.QueueHeld || snapshot.SteeringHeld {
+		if snapshot := s.clientMutations.committed(); snapshot.QueueHeld || snapshot.SteeringHeld {
 			s.parkRootDelegateAttention()
 		}
 		s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
@@ -1678,7 +1581,7 @@ func (s *Session) InterruptClientMutation(
 	// cancelAndWait. A paced retry the unwound turn's failure path armed in
 	// the window before this park is cancelled by the park's generation bump.
 	s.parkRootDelegateAttention()
-	current := s.clientMutations.snapshot().Journal[params.ClientMutationID]
+	current := s.clientMutations.committed().Journal[params.ClientMutationID]
 	if current.OperationState == clientMutationOperationTerminal {
 		s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -1691,8 +1594,6 @@ func (s *Session) InterruptClientMutation(
 	// Session.mu, and the store serializer must never wait on it.
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	returnedClaim := false
-	// An effect that landed without a confirmed sync has settled the Stop, so the
-	// steps below still owe the session what it released.
 	if err := s.clientMutations.update(lookup.Lease, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		returned, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
 		if finalizeErr != nil {
@@ -1705,8 +1606,8 @@ func (s *Session) InterruptClientMutation(
 		}
 		*record = terminal
 		return nil
-	}); err != nil && !errors.Is(err, errClientMutationNotDurable) {
-		current := s.clientMutations.snapshot().Journal[params.ClientMutationID]
+	}); err != nil {
+		current := s.clientMutations.committed().Journal[params.ClientMutationID]
 		if current.OperationState == clientMutationOperationTerminal {
 			s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -1735,7 +1636,7 @@ func (s *Session) InterruptClientMutation(
 	// durably present, and never runs.
 	s.wakeRunnableClientMutationStartAfterFence()
 	return interruptResponseFromRecord(
-		s.clientMutations.snapshot().Journal[params.ClientMutationID],
+		s.clientMutations.committed().Journal[params.ClientMutationID],
 		appwire.MutationDispositionApplied,
 	)
 }
@@ -1867,7 +1768,7 @@ func (s *Session) recoverClientMutationInterrupt() error {
 	if s == nil || s.clientMutations == nil {
 		return nil
 	}
-	if s.clientMutations.snapshot().InterruptFence == nil {
+	if s.clientMutations.committed().InterruptFence == nil {
 		return nil
 	}
 	recordedIDs, recorded := s.recordedSteeringAwaitingMark()
@@ -1893,8 +1794,11 @@ func (s *Session) recoverClientMutationInterrupt() error {
 	return err
 }
 
+// returnClaimedClientMutationStart takes back the claim of a start that did not
+// run. It holds whatever the disk says: a start left claimed would own the
+// active turn with nothing to run it.
 func (s *Session) returnClaimedClientMutationStart(clientMutationID string) error {
-	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok || pending.Method != clientMutationMethodStart || pending.ExecutionState != "claimed" {
 			return nil
@@ -1913,7 +1817,11 @@ func (s *Session) returnClaimedClientMutationStart(clientMutationID string) erro
 		}
 		return nil
 	})
-	if err == nil {
+	unsaved := errors.Is(err, errClientMutationUnsaved)
+	if unsaved {
+		s.waitForDisk()
+	}
+	if err == nil || unsaved {
 		s.wakeClientMutationStart()
 	}
 	return err
@@ -1933,7 +1841,7 @@ func (s *Session) returnUnrunStartClaim(claimed queuedInput) error {
 		s.clientMutationUserTranscriptIncorporated(claimed.ClientMutationID, claimed.StableTurnID) {
 		return nil
 	}
-	if pending := s.clientMutations.snapshot().PendingExecutions[claimed.ClientMutationID]; pending.Method == clientMutationMethodQueue {
+	if pending := s.clientMutations.committed().PendingExecutions[claimed.ClientMutationID]; pending.Method == clientMutationMethodQueue {
 		return s.completeClientMutationTurn(claimed.ClientMutationID)
 	}
 	return s.returnClaimedClientMutationStart(claimed.ClientMutationID)
@@ -2089,61 +1997,6 @@ func (s *Session) wakeRunnableInputAfterResidency() {
 	s.notify()
 }
 
-// scheduleInputClaimRetry arms ONE paced wake for accepted input whose claim
-// could not be saved. The claim is the only write that hands the input to a
-// turn, and the wake sent at acceptance is spent by the refused attempt, so
-// without this the input waits for an unrelated wake after storage recovers.
-//
-// The wake leads back through the ordinary claim, which decides again whether
-// the input may run. Input that was cancelled, stopped, or claimed by a write
-// that reported an error after it took effect is no longer runnable, so it ends
-// the episode and is never run twice.
-func (s *Session) scheduleInputClaimRetry() {
-	s.inputClaimRetryMu.Lock()
-	if s.inputClaimRetry.active {
-		s.inputClaimRetryMu.Unlock()
-		return
-	}
-	delay, generation := s.inputClaimRetry.arm()
-	s.inputClaimRetryMu.Unlock()
-	s.sclock().AfterFunc(delay, func() {
-		pending := s.acceptedInputClaimable()
-		s.inputClaimRetryMu.Lock()
-		if !s.inputClaimRetry.fire(generation) {
-			s.inputClaimRetryMu.Unlock()
-			return
-		}
-		s.inputClaimRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
-		s.inputClaimRetryMu.Unlock()
-		if pending {
-			s.wakeRunnableInputAfterResidency()
-		}
-	})
-}
-
-// resetInputClaimRetry ends the retry episode once a claim is saved.
-func (s *Session) resetInputClaimRetry() {
-	s.inputClaimRetryMu.Lock()
-	s.inputClaimRetry.reset()
-	s.inputClaimRetryMu.Unlock()
-}
-
-// acceptedInputClaimable reports whether an open session holds a start or a
-// queued message that a claim would take now.
-func (s *Session) acceptedInputClaimable() bool {
-	s.mu.Lock()
-	closed := s.state == SessionClosed
-	s.mu.Unlock()
-	if closed {
-		return false
-	}
-	claimable := s.hasRunnableClientMutationStart()
-	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
-		claimable = claimable || queueHeadClaimable(snapshot)
-	})
-	return claimable
-}
-
 // runnableClientMutationStartTurnID reports the next turn the start path can run
 // and whether it is runnable right now. Its start branch mirrors
 // claimClientMutationStart's fence guard exactly: NO start is reported runnable
@@ -2168,8 +2021,9 @@ func (s *Session) runnableClientMutationStartTurnID() (string, bool) {
 	// The generation is read in place: this runs once per serve-loop iteration
 	// beside the queued-input probe, and the journal only grows.
 	turnID, runnable := "", false
+	steering := s.sampleSteering()
 	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
-		turnID, runnable = s.runnableClientMutationStartTurnIn(snapshot)
+		turnID, runnable = s.runnableClientMutationStartTurnIn(snapshot, steering)
 	})
 	return turnID, runnable
 }
@@ -2193,12 +2047,12 @@ func (snapshot *clientMutationSnapshot) queueHeadTurnID() (string, bool) {
 // whole decision over one generation. It touches no lock and nothing outside
 // the snapshot it is handed, which is what lets the caller read a generation in
 // place.
-func (s *Session) runnableClientMutationStartTurnIn(snapshot *clientMutationSnapshot) (string, bool) {
+func (s *Session) runnableClientMutationStartTurnIn(snapshot *clientMutationSnapshot, steering steeringSample) (string, bool) {
 	if _, pending, ok := activeIncorporatedQueueMutation(snapshot); ok {
 		return pending.TurnID, true
 	}
 	if snapshot.InterruptFence == nil {
-		if startIDs := s.claimableClientMutationStartIDs(snapshot); len(startIDs) > 0 {
+		if startIDs := s.claimableClientMutationStartIDs(snapshot, steering); len(startIDs) > 0 {
 			// The start branch is settled BEFORE the queue-head branch, as the claim
 			// path settles it, so the turn named here is the one the claim takes. A
 			// queue head that goes before every start leaves this list empty.
@@ -2236,21 +2090,18 @@ type clientMutationStore struct {
 	// generation, does not queue behind another mutation's fsync -- the daemon
 	// projects that snapshot into thread/read while it holds the AppWire
 	// projection gate, where a stall blocks the whole session event bridge.
-	stateMu                     sync.RWMutex
-	fs                          afero.Fs
-	stateDir                    string
-	sessionID                   string
-	state                       clientMutationSnapshot
+	stateMu   sync.RWMutex
+	fs        afero.Fs
+	stateDir  string
+	sessionID string
+	state     clientMutationSnapshot
+	// unsaved is whether the disk refused state. Committing a saved generation
+	// clears it.
+	unsaved                     bool
 	owners                      map[string]clientMutationOwner
 	interruptCallbacksCompleted map[string]struct{}
 	nextOwnerToken              uint64
 	faults                      clientMutationFaults
-	// effectDurable reports that the last effect's rename is known to survive
-	// a power cut. A store starts without that knowledge: the process that
-	// wrote the snapshot it loaded may have died between rename and sync.
-	effectDurable bool
-	// journalDirDurable reports the same for the journal directory's own name.
-	journalDirDurable bool
 }
 
 type clientMutationLease struct {
@@ -2284,6 +2135,7 @@ func newClientMutationStoreFS(fs afero.Fs, stateDir, sessionID string, faults cl
 	if err != nil {
 		return nil, err
 	}
+	releaseDeadQueueReservations(&state)
 	return &clientMutationStore{
 		fs:                          fs,
 		stateDir:                    stateDir,
@@ -2325,9 +2177,6 @@ func (s *clientMutationStore) executeAtomic(
 		}
 		switch current.OperationState {
 		case clientMutationOperationApplied, clientMutationOperationRejected, clientMutationOperationTerminal:
-			if err := s.confirmEffectLocked(); err != nil {
-				return clientMutationLookup{}, err
-			}
 			return clientMutationLookup{
 				Disposition: clientMutationDispositionReplayed,
 				Record:      cloneClientMutationRecord(current),
@@ -2362,6 +2211,7 @@ func (s *clientMutationStore) executeAtomic(
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
 		next = cloneClientMutationSnapshot(next)
+		retainClientMutationJournal(&next, time.Now())
 		current = next.Journal[request.ClientMutationID]
 		next.ConversationRevision = s.state.ConversationRevision + 1
 		if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
@@ -2381,6 +2231,9 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	} else {
 		next := cloneClientMutationSnapshot(s.state)
+		if current.reservationReleased {
+			retakeQueueReservation(&next, &current)
+		}
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
 		next.ConversationRevision = s.state.ConversationRevision + 1
@@ -2388,6 +2241,12 @@ func (s *clientMutationStore) executeAtomic(
 			return clientMutationLookup{}, err
 		}
 		s.commitStateLocked(next)
+		if current.OperationState != clientMutationOperationInFlight {
+			return clientMutationLookup{
+				Disposition: clientMutationDispositionReserved,
+				Record:      cloneClientMutationRecord(current),
+			}, nil
+		}
 		if s.faults.AfterReservation != nil {
 			if err := s.faults.AfterReservation(); err != nil {
 				return clientMutationLookup{}, err
@@ -2404,12 +2263,20 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	next.Journal[request.ClientMutationID] = current
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next, time.Now())
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return clientMutationLookup{}, err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	if err := s.commitEffectLocked(next); err != nil {
+	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	if renamed {
+		s.commitStateLocked(next)
+	}
+	if err != nil {
 		return clientMutationLookup{}, err
+	}
+	if !renamed {
+		return clientMutationLookup{}, errors.New("client mutation snapshot was not committed")
 	}
 	return clientMutationLookup{
 		Disposition: clientMutationDispositionReserved,
@@ -2435,9 +2302,6 @@ func (s *clientMutationStore) reservePrepared(
 		}
 		switch current.OperationState {
 		case clientMutationOperationApplied, clientMutationOperationRejected, clientMutationOperationTerminal:
-			if err := s.confirmEffectLocked(); err != nil {
-				return clientMutationLookup{}, err
-			}
 			return clientMutationLookup{
 				Disposition: clientMutationDispositionReplayed,
 				Record:      cloneClientMutationRecord(current),
@@ -2479,6 +2343,7 @@ func (s *clientMutationStore) reservePrepared(
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next, time.Now())
 	record = next.Journal[request.ClientMutationID]
 	next.ConversationRevision = s.state.ConversationRevision + 1
 	if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
@@ -2545,12 +2410,23 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 	next.Journal[lease.clientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next, time.Now())
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return err
 	}
 
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	return s.commitEffectLocked(next)
+	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	if renamed {
+		s.commitStateLocked(next)
+	}
+	if err != nil {
+		return err
+	}
+	if !renamed {
+		return errors.New("client mutation snapshot was not committed")
+	}
+	return nil
 }
 
 func (s *clientMutationStore) interruptCallbackCompleted(clientMutationID string) bool {
@@ -2593,54 +2469,14 @@ func (s *clientMutationStore) clearInterruptCallbackCompleted(clientMutationID s
 	delete(s.interruptCallbacksCompleted, clientMutationID)
 }
 
-// commitEffectLocked writes a generation, makes it durable and publishes it. An
-// error that wraps errClientMutationNotDurable reports a generation that took
-// effect but that a power cut may still undo.
-func (s *clientMutationStore) commitEffectLocked(next clientMutationSnapshot) error {
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
-	if !renamed {
-		if err == nil {
-			err = errors.New("client mutation snapshot was not committed")
-		}
-		return err
-	}
-	s.effectDurable = false
-	if err == nil {
-		err = s.confirmEffectLocked()
-	}
-	s.commitStateLocked(next)
-	return err
-}
-
-// confirmEffectLocked makes the last effect's rename survive a power cut. No
-// client is told that a mutation is applied before it succeeds, a replay
-// included. A reservation needs no sync of its own: the effect that follows
-// covers it, and losing one that ended in a rejection loses no accepted work.
-func (s *clientMutationStore) confirmEffectLocked() error {
-	if s.stateDir == "" || s.effectDurable {
-		return nil
-	}
-	journalDir := filepath.Dir(clientMutationFilePath(s.stateDir, s.sessionID))
-	if err := fsatomic.SyncDirWith(journalDir, s.fs.Open); err != nil {
-		return fmt.Errorf("%w: %w", errClientMutationNotDurable, err)
-	}
-	if !s.journalDirDurable {
-		if err := fsatomic.SyncDirWith(s.stateDir, s.fs.Open); err != nil {
-			return fmt.Errorf("%w: %w", errClientMutationNotDurable, err)
-		}
-		s.journalDirDurable = true
-	}
-	s.effectDurable = true
-	return nil
-}
-
-// commitStateLocked publishes a generation that is already stored. The caller
+// commitStateLocked publishes a generation that is already durable. The caller
 // holds mu for the whole read-modify-write; this narrows the window a reader
 // can contend on to the assignment itself.
 func (s *clientMutationStore) commitStateLocked(next clientMutationSnapshot) {
 	s.stateMu.Lock()
 	s.state = next
 	s.stateMu.Unlock()
+	s.unsaved = false
 }
 
 // raiseTurnSequence makes the store's next reserved turn id exceed
@@ -2663,6 +2499,16 @@ func (s *clientMutationStore) snapshot() clientMutationSnapshot {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return cloneClientMutationSnapshot(s.state)
+}
+
+// committed returns the last committed generation without cloning it, so its
+// cost does not grow with the journal. A published generation is immutable
+// (see read), so a caller may inspect it after the lock is released and while
+// it takes other locks, but must copy whatever it changes or hands on.
+func (s *clientMutationStore) committed() clientMutationSnapshot {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state
 }
 
 // conversationInputIDs returns caller-owned IDs from one committed record
@@ -2737,6 +2583,14 @@ func (s *clientMutationStore) steeringHeld() bool {
 	return s.state.SteeringHeld
 }
 
+// stoppedByUser reports whether a Stop is waiting on the user. It holds the
+// queue at once, and steering only when it finalizes with some pending.
+func (s *clientMutationStore) stoppedByUser() bool {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state.QueueHeld || s.state.SteeringHeld
+}
+
 // read runs read over the committed generation without cloning it. The answer
 // must be a question about the generation and nothing else: read is called
 // under stateMu.RLock, so it may not take another lock or retain a reference it
@@ -2753,6 +2607,32 @@ func (s *clientMutationStore) read(read func(*clientMutationSnapshot)) {
 }
 
 func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error) error {
+	return s.mutateState(mutate, false)
+}
+
+// errClientMutationUnsaved marks a generation the store holds in memory only:
+// it is in force, and saveUnsaved or any later write puts it on disk.
+var errClientMutationUnsaved = errors.New("client mutations not saved")
+
+// mutateSettled is mutate for a fact no refused save can undo, such as the end
+// of a turn that ran: the generation commits either way, and a refused save is
+// reported as errClientMutationUnsaved.
+func (s *clientMutationStore) mutateSettled(mutate func(*clientMutationSnapshot) error) error {
+	return s.mutateState(mutate, true)
+}
+
+// saveUnsaved saves the generation a refused save left in memory, if any.
+func (s *clientMutationStore) saveUnsaved() error {
+	s.mu.Lock()
+	unsaved := s.unsaved
+	s.mu.Unlock()
+	if !unsaved {
+		return nil
+	}
+	return s.mutate(func(*clientMutationSnapshot) error { return nil })
+}
+
+func (s *clientMutationStore) mutateState(mutate func(*clientMutationSnapshot) error, settled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := cloneClientMutationSnapshot(s.state)
@@ -2760,14 +2640,24 @@ func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error)
 		return err
 	}
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next, time.Now())
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	// A transition of the daemon's own answers no client. It has taken effect,
-	// so reporting it as failed would strand the work it moved.
-	if err := s.commitEffectLocked(next); err != nil && !errors.Is(err, errClientMutationNotDurable) {
+	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	if renamed || settled {
+		s.commitStateLocked(next)
+		s.unsaved = !renamed
+	}
+	if settled && !renamed {
+		return fmt.Errorf("%w: %w", errClientMutationUnsaved, err)
+	}
+	if err != nil {
 		return err
+	}
+	if !renamed {
+		return errors.New("client mutation snapshot was not committed")
 	}
 	return nil
 }
@@ -2790,6 +2680,9 @@ func (s *clientMutationStore) releaseOwnerLocked(lease *clientMutationLease) {
 func validateClientMutationRequest(request clientMutationRequest) error {
 	if request.ClientMutationID == "" {
 		return errors.New("client mutation ID is required")
+	}
+	if err := appwire.ValidateOptionalClientMutationID(request.ClientMutationID); err != nil {
+		return err
 	}
 	if request.Method == "" {
 		return errors.New("client mutation method is required")

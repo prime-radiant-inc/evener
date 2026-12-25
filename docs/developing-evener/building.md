@@ -69,6 +69,7 @@ the same way the ordinary runtime build does.
 | `make build-hub` | Alias for build-runtime. |
 | `make build-llmcall` | Build the llmcall standalone CLI binary. |
 | `make build-dev` | Build the evener-dev dev/test infrastructure binary (agent-shards, fuzz-harvest, fuzzcov, fuzzregistry, internalcheck, tomlcheck, transcript-v2-upgrade). Not installed for end users; used by make targets and go run ./cmd/evener-dev/bin. |
+| `make build-dev-gate` | Build evener-dev's `dev` subcommands alone, for the gates. |
 | `make build-all` | Build every binary: the evener runtime binary and the evener-dev dev/test infrastructure binary. |
 | `make install` | Install the evener binary into PREFIX (default ~/.local), building a fresh SPA first so the installed evener never embeds the tracked placeholder. evener-dev, the dev tooling binary, is not installed: build it with `make build-dev`. |
 | `make install-home` | Install into the user prefix (~/.local). |

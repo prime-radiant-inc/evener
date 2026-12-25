@@ -198,7 +198,7 @@ func (s *Session) runningTurnNameHasOwner() bool {
 	if s.clientMutations == nil {
 		return false
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	if snapshot.ActiveTurnID == "" {
 		return false
 	}
@@ -236,12 +236,11 @@ const (
 // settle path.
 //
 // A store that refuses the write is the case that strands the session. The id
-// left in the slot names a turn that is already over, and both durable entry
-// points refuse against it -- mintRunningTurnID with turnNameHeld,
-// AcceptClientMutationStart with Conflict("turn is already active") -- while
-// the only thing that clears such a name, forgetRunningTurnNoOneOwns, runs at
-// load and nowhere else. So the write is re-attempted rather than dropped
-// (kata fbmy).
+// left in the slot names a turn that is already over, and what would take the
+// slot next waits behind it -- mintRunningTurnID answers turnNameHeld and no
+// steering carrier is claimed -- while the only thing that clears such a name,
+// forgetRunningTurnNoOneOwns, runs at load and nowhere else. So the write is
+// re-attempted rather than dropped (kata fbmy).
 func (s *Session) releaseRunningTurnID(turnID string) turnNameReleaseResult {
 	if turnID == "" || s.clientMutations == nil {
 		return turnNameReleaseNoop

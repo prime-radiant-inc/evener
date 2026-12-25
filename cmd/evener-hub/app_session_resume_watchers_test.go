@@ -1,19 +1,26 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 )
 
 // stoppedSessionFixture is a saved session without a daemon and the daemon its
-// resume starts. subscribedReads counts the reads that asked that daemon for a
-// live subscription, which is what the daemon takes for a viewer.
+// resume starts. The daemon sends the session's frames to the connections that
+// subscribed to it and to no other. subscribedReads counts the reads that asked
+// it for a live subscription, which is what the daemon takes for a viewer.
 type stoppedSessionFixture struct {
 	cfg             hubcore.WebConfig
 	sessionID       string
@@ -47,9 +54,12 @@ func newStoppedSessionFixture(t *testing.T) stoppedSessionFixture {
 	fixture.cfg, fixture.sessionID, fixture.resumeCalls = parityResumeFixture(t, func(daemon *appserver.Server) {
 		fixture.daemon = daemon
 		router := daemon.Router()
-		appserver.HandleTyped(router, appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		appserver.HandleTyped(router, appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 			if params.Subscribe {
 				fixture.subscribedReads.Add(1)
+				if err := appserver.SubscribeWithAdmission(ctx, fixture.sessionID, false); err != nil {
+					return appwire.ThreadReadResponse{}, err
+				}
 			}
 			return appwire.ThreadReadResponse{Thread: thread(params.Ref)}, nil
 		})
@@ -58,6 +68,9 @@ func newStoppedSessionFixture(t *testing.T) stoppedSessionFixture {
 		})
 		appserver.HandleTyped(router, appwire.MethodTurnQueue, func(_ context.Context, params appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
 			return appwire.TurnQueueResponse{Receipt: receipt(params.ClientMutationID)}, nil
+		})
+		appserver.HandleTyped(router, appwire.MethodTurnSteer, func(_ context.Context, params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+			return appwire.TurnSteerResponse{Receipt: receipt(params.ClientMutationID)}, nil
 		})
 		appserver.HandleTyped(router, appwire.MethodGoalSet, func(context.Context, appwire.GoalSetParams) (appwire.GoalSetResponse, error) {
 			return appwire.GoalSetResponse{Started: true}, nil
@@ -121,10 +134,25 @@ func watchThread(t *testing.T, client *appwire.Client, ref string) <-chan struct
 	return changes
 }
 
+// nearHubOf starts a hub that reaches far over the attach bridge, as the host
+// named "far".
+func nearHubOf(t *testing.T, far *httptest.Server) *httptest.Server {
+	t.Helper()
+	bridge := dialProvisionBridge(t, far)
+	near, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
+	t.Cleanup(near.Close)
+	web.sources.Add(appsource.NewRemoteHubSource("far", nil, func(context.Context, string) (*appwire.Client, error) {
+		return bridge, nil
+	}))
+	return near
+}
+
 // TestResumeReachesClientsThatOpenedTheStoppedSession covers every way the hub
 // resumes a session on somebody's behalf. A client that opened the session
 // while it was stopped holds a subscription to saved history only, so it stays
-// on that history for as long as nobody tells it a daemon is running.
+// on that history for as long as nobody tells it a daemon is running. The
+// client may be on this hub or on another one that reaches this hub as a host,
+// and so may whoever resumes the session.
 func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 	text := []appwire.InputItem{{Type: "text", Text: "carry on"}}
 	type actor func(ctx context.Context, fixture stoppedSessionFixture, web *WebServer, client *appwire.Client) error
@@ -136,6 +164,9 @@ func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 	for name, act := range map[string]actor{
 		"queue": request(appwire.MethodTurnQueue, func(f stoppedSessionFixture) any {
 			return appwire.TurnQueueParams{Ref: f.ref, ClientMutationID: "m1", ExpectedInstanceID: f.sessionID, Input: text}
+		}),
+		"steer": request(appwire.MethodTurnSteer, func(f stoppedSessionFixture) any {
+			return appwire.TurnSteerParams{Ref: f.ref, ClientMutationID: "m1", ExpectedInstanceID: f.sessionID, Input: text}
 		}),
 		"start": request(appwire.MethodTurnStart, func(f stoppedSessionFixture) any {
 			return appwire.TurnStartParams{Ref: f.ref, ClientMutationID: "m1", ExpectedInstanceID: f.sessionID, Input: text}
@@ -166,35 +197,48 @@ func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 			return err
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			fixture := newStoppedSessionFixture(t)
-			hub, web := newHubRPCTestServerWithWeb(t, fixture.cfg)
-			t.Cleanup(hub.Close)
-			changes := watchThread(t, dialHubRPCInitialized(t, hub), fixture.ref)
-
-			if err := act(t.Context(), fixture, web, dialHubRPCInitialized(t, hub)); err != nil {
-				t.Fatal(err)
-			}
-			if *fixture.resumeCalls != 1 {
-				t.Fatalf("resume calls = %d, want 1", *fixture.resumeCalls)
-			}
-
-			emit := time.NewTicker(20 * time.Millisecond)
-			defer emit.Stop()
-			deadline := time.After(5 * time.Second)
-			for {
-				select {
-				case <-changes:
-					return
-				case <-emit.C:
-					fixture.daemon.BroadcastAll(appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
-						ThreadID: fixture.sessionID, Ref: fixture.ref, ReasoningEffort: "high",
-					})
-				case <-deadline:
-					t.Fatal("no frame of the resumed session reached the client that had it open")
+		for place, at := range map[string]struct{ watchNear, actNear bool }{
+			"on the session's hub":                      {},
+			"watched from a near hub":                   {watchNear: true},
+			"watched from a near hub and resumed by it": {watchNear: true, actNear: true},
+		} {
+			t.Run(name+" "+place, func(t *testing.T) {
+				fixture := newStoppedSessionFixture(t)
+				hub, web := newHubRPCTestServerWithWeb(t, fixture.cfg)
+				t.Cleanup(hub.Close)
+				watchHub, watchRef, actHub, acting := hub, fixture.ref, hub, fixture
+				if at.watchNear {
+					watchHub, watchRef = nearHubOf(t, hub), "far:"+fixture.sessionID
 				}
-			}
-		})
+				if at.actNear {
+					actHub, acting.ref = watchHub, watchRef
+				}
+				changes := watchThread(t, dialHubRPCInitialized(t, watchHub), watchRef)
+
+				if err := act(t.Context(), acting, web, dialHubRPCInitialized(t, actHub)); err != nil {
+					t.Fatal(err)
+				}
+				if *fixture.resumeCalls != 1 {
+					t.Fatalf("resume calls = %d, want 1", *fixture.resumeCalls)
+				}
+
+				emit := time.NewTicker(20 * time.Millisecond)
+				defer emit.Stop()
+				deadline := time.After(5 * time.Second)
+				for {
+					select {
+					case <-changes:
+						return
+					case <-emit.C:
+						fixture.daemon.Broadcast(fixture.sessionID, appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
+							ThreadID: fixture.sessionID, Ref: fixture.ref, ReasoningEffort: "high",
+						})
+					case <-deadline:
+						t.Fatal("no frame of the resumed session reached the client that had it open")
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -217,5 +261,101 @@ func TestResumeOfAnUnwatchedSessionAddsNoViewer(t *testing.T) {
 	}
 	if got := fixture.subscribedReads.Load(); got != 0 {
 		t.Fatalf("subscribed reads of an unwatched session = %d, want 0", got)
+	}
+}
+
+// TestSteerToAStoppedSessionReachesItOnce covers the message of somebody whose
+// client still shows the session at work: the client steers, and the daemon it
+// steers is gone. The words belong in the session either way, and the client's
+// repeat of a request whose answer it lost must not add them again. The resumed
+// session is idle, so it asks its daemon for a turn that takes the words, as it
+// does for a later steer that finds it idle.
+func TestSteerToAStoppedSessionReachesItOnce(t *testing.T) {
+	t.Run("named by ref", func(t *testing.T) {
+		steerStoppedSession(t, func(f *retirementResumeFixture, params *appwire.TurnSteerParams) { params.Ref = f.ref })
+	})
+	t.Run("named by thread", func(t *testing.T) {
+		steerStoppedSession(t, func(f *retirementResumeFixture, params *appwire.TurnSteerParams) { params.ThreadID = f.sessionID })
+	})
+}
+
+func steerStoppedSession(t *testing.T, name func(*retirementResumeFixture, *appwire.TurnSteerParams)) {
+	t.Helper()
+	stateDir := filepath.Join(t.TempDir(), "projects", "steered-0000000000")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newRetirementResumeFixture(t, retirementResumeOptions{stateDir: stateDir})
+	f.confirmExit(t)
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{
+		RunDir: f.runDir, Roster: f.roster, Spawner: f.spawner, ResumeLocks: f.locks, StateDir: f.stateDir,
+		Past: newRebuiltPastIndex(t, f.stateDir),
+	})
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	steer := func(id, words string, want appwire.MutationDisposition) {
+		t.Helper()
+		params := appwire.TurnSteerParams{
+			ClientMutationID: id, ExpectedInstanceID: f.sessionID,
+			Input: []appwire.InputItem{{Type: "text", Text: words}},
+		}
+		name(f, &params)
+		var response appwire.TurnSteerResponse
+		if err := client.Request(t.Context(), appwire.MethodTurnSteer, params, &response); err != nil {
+			t.Fatalf("steer %s: %v", id, err)
+		}
+		if response.Receipt.ClientMutationID != id || response.Receipt.Disposition != want {
+			t.Fatalf("receipt = %+v, want %q for %q", response.Receipt, want, id)
+		}
+	}
+	runPending := func() (turns int) {
+		t.Helper()
+		for {
+			_, ran, err := f.sess.ProcessPendingUserInput(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("run the steered session: %v", err)
+			}
+			if !ran {
+				return turns
+			}
+			turns++
+		}
+	}
+
+	steer("steer-after-exit", "STEERED-WORDS", appwire.MutationDispositionApplied)
+	steer("steer-after-exit", "STEERED-WORDS", appwire.MutationDispositionReplayed)
+	if got := f.launches.Load(); got != 1 {
+		t.Fatalf("resumes = %d, want 1", got)
+	}
+	if got := runPending(); got != 1 {
+		t.Fatalf("the steer ran %d turns, want 1", got)
+	}
+
+	// The daemon runs pending input when the session asks for it.
+	asked := make(chan struct{}, 1)
+	f.sess.SetPendingUserInputWakeFunc(func() {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+	})
+	steer("steer-while-idle", "MORE-WORDS", appwire.MutationDispositionApplied)
+	select {
+	case <-asked:
+	default:
+		t.Fatal("an idle session accepted a steer and asked for no turn")
+	}
+	if got := runPending(); got != 1 {
+		t.Fatalf("the steer to the idle session ran %d turns, want 1", got)
+	}
+
+	saved, err := os.ReadFile(schema.SessionTranscriptPath(f.stateDir, f.sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []string{"STEERED-WORDS", "MORE-WORDS"} {
+		if got := bytes.Count(saved, []byte(words)); got != 1 {
+			t.Fatalf("the session records %s %d times, want once", words, got)
+		}
 	}
 }

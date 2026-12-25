@@ -1,6 +1,6 @@
 import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
-import { isValidTranscriptRef } from "@evener/appwire-client";
-import { deliveredSourceIds, reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
+import { isValidTranscriptRef, qualifySessionRef } from "@evener/appwire-client";
+import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
 import { ownPendingTurnInput } from "@evener/appwire-client/state/mutation";
 import { useHeaderHeight } from "@react-navigation/elements";
@@ -44,6 +44,7 @@ import {
 	delegateTiming,
 	errorText,
 	formatQuoteBlock,
+	harnessFailedTitle,
 	hasForeignHarness,
 	latestTurnId,
 	mergeDraftText,
@@ -73,7 +74,6 @@ import { canComposeFor, conversationControls, queueActionRefusal } from "./conve
 import { submitGoalCommand } from "./goalCommand";
 import type { HubRoutes } from "./hub/hubSheetContext";
 import { ImageAttachments } from "./ImageAttachments";
-import { refusedPromoteSource } from "./mutationOutboxStorage";
 import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
 import { useNativePreferences } from "./NativePreferencesProvider";
 import { useComposerDraft } from "./session/useComposerDraft";
@@ -1575,6 +1575,15 @@ function ConversationScreenView({
 		},
 		[navigation, route.params.hubId, coordinator, subagentOf, coordinatorThread],
 	);
+	const openSession = useCallback(
+		(ref: string, title: string) =>
+			navigation.push("Conversation", {
+				hubId: route.params.hubId,
+				ref: qualifySessionRef(ref, route.params.ref),
+				title,
+			}),
+		[navigation, route.params.hubId, route.params.ref],
+	);
 	const answerFor = useCallback((itemId: string) => answerTo(conversation, itemId), [conversation]);
 	// Stable across renders, so a settled agent message keeps its memoized
 	// markdown view (TimelineItem's AgentMessage) while the list re-renders.
@@ -2035,9 +2044,9 @@ function ConversationScreenView({
 	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
 	// A failed harness generation serves a read-only transcript and names the
 	// reason in the envelope's failure title; the bar explains it in the
-	// composer's place because no input can reach that generation.
-	const harnessFailed =
-		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
+	// composer's place because no input can reach that generation. A native
+	// session's failed turn is explained by its transcript instead.
+	const harnessFailure = conversation ? harnessFailedTitle(conversation) : undefined;
 	// Each diagnostic source keys its own details, so a report that replaces
 	// another in the reconnect bar mounts fresh with its disclosure closed.
 	const savedHarnessFailure = conversation?.harnessFailure ? (
@@ -3094,27 +3103,9 @@ function ConversationScreenView({
 		...parkedRecoveryIds,
 		...(draft.record.completedCommandRecoveryIds ?? []),
 	];
-	// A refused steer whose message the transcript shows is not undelivered
-	// work: it leaves the screen at once, and storage behind it.
-	const steerRefused = recovery.snapshot?.recovery.some((row) => refusedPromoteSource(row) !== undefined) ?? false;
-	const deliveredIds = useMemo(
-		() => (steerRefused && conversation ? deliveredSourceIds(conversation) : new Set<string>()),
-		[steerRefused, conversation],
+	const recoveryRows = projectNativeMutationRecovery(recovery.targetKey, recovery.snapshot).filter(
+		(row) => row.status !== "editing" || !representedRecoveryIds.includes(row.clientMutationId),
 	);
-	const steerArrived = (row: Parameters<typeof refusedPromoteSource>[0]) =>
-		deliveredIds.has(refusedPromoteSource(row) ?? "");
-	const someSteerArrived = recovery.snapshot?.recovery.some(steerArrived) ?? false;
-	useEffect(() => {
-		if (!someSteerArrived) return;
-		// A failed write leaves the row in storage for the next change to retire.
-		void getNativeMutationRuntime()
-			.retireDeliveredPromotes(recovery.targetKey, deliveredIds)
-			.catch(() => undefined);
-	}, [someSteerArrived, deliveredIds, recovery.targetKey, recovery.snapshot]);
-	const recoveryRows = projectNativeMutationRecovery(recovery.targetKey, recovery.snapshot).filter((row) => {
-		if (steerArrived(row.record)) return false;
-		return row.status !== "editing" || !representedRecoveryIds.includes(row.clientMutationId);
-	});
 	// Primitive draft dependencies leave ordinary typing alone. Storage changes,
 	// readiness and explicit Retry re-enter the serialized coordinator, which
 	// uses fresh exact-source proof, never absence from an outbox projection.
@@ -3377,7 +3368,7 @@ function ConversationScreenView({
 		instanceId: string,
 		texts: readonly string[],
 		request:
-			| { kind: "promote"; queueEntry: QueueEntryRef & { clientMutationId?: string } }
+			| { kind: "promote"; queueEntry: QueueEntryRef; sourceMutationId?: string }
 			| { kind: "steer"; expectedQueueRevision: number },
 	): Promise<boolean> {
 		try {
@@ -3414,7 +3405,10 @@ function ConversationScreenView({
 			if (queueActionRefusal(live, "promote") !== null) return STEER_FAILED;
 			const promoted = await steerWithQueued(live.threadId, instanceId, [queuedMessageText(live.queue, target.index)], {
 				kind: "promote",
-				queueEntry: { ...target, clientMutationId: live.queue?.clientMutationIds?.[target.index] },
+				queueEntry: target,
+				// The queue leaves it empty for a message whose submission it
+				// does not know.
+				sourceMutationId: live.queue?.clientMutationIds?.[target.index] || undefined,
 			});
 			return promoted ? null : STEER_FAILED;
 		}
@@ -3644,6 +3638,7 @@ function ConversationScreenView({
 							delegates={conversation?.delegates}
 							subagentTree={subagentTree}
 							openSubagent={openSubagent}
+							openSession={openSession}
 							answerFor={answerFor}
 							errorActionFor={(row) => {
 								if (!conversation) return null;
@@ -3694,6 +3689,7 @@ function ConversationScreenView({
 			documentBusy,
 			subagentTree,
 			openSubagent,
+			openSession,
 			answerFor,
 			retryCanSend,
 			runErrorAction,
@@ -4231,9 +4227,9 @@ function ConversationScreenView({
 									savedHarnessFailure
 								)}
 							</>
-						) : harnessFailed ? (
+						) : harnessFailure ? (
 							<>
-								<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
+								<SessionNotice kind="harnessFailed" busy={false} text={harnessFailure} />
 								{savedHarnessFailure}
 							</>
 						) : null}

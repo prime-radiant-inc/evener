@@ -40,9 +40,11 @@ export type ConversationMutationRequest = ConversationMutationTarget &
 		| { readonly kind: "send" | "steer" | "queue" | "interrupt" }
 		| {
 				readonly kind: "promote";
-				/** clientMutationId is the queued message's own, when the queue
-				 * names it: it tells later whether the message arrived. */
-				readonly queueEntry: { readonly index: number; readonly id: string; readonly clientMutationId?: string };
+				readonly queueEntry: { readonly index: number; readonly id: string };
+				/** The submission the queued message came from, when the queue names
+				 * it. Kept with the promote and never sent: a refused promote is over
+				 * once the conversation proves this submission settled. */
+				readonly sourceMutationId?: string;
 		  }
 	);
 
@@ -91,6 +93,9 @@ export interface ConversationMutationPendingPort {
 	// A host that cannot settle from live frames omits this, and the store
 	// falls back to the authoritative-read settlement its host already owns.
 	settleIdentities?(clientMutationIds: readonly string[]): Promise<void>;
+	// Drops the refused promotes whose queued message is among these settled
+	// submissions (settledSourceIds): it ran, or it was taken out of the queue.
+	retireDeliveredPromotes?(settledSourceIds: ReadonlySet<string>): Promise<void>;
 }
 
 // The runtime surface the production pending-row seam adapts: the scoped
@@ -102,6 +107,7 @@ export interface ConversationMutationPendingRuntime {
 	read(targetRef: string): Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
 	subscribeStorage(listener: (targetRefs: readonly string[]) => void): () => void;
 	settleIdentities?(clientMutationIds: readonly string[]): Promise<void>;
+	retireDeliveredPromotes?(targetRef: string, settledSourceIds: ReadonlySet<string>): Promise<void>;
 }
 
 // Binds one conversation's durable outbox/optimistic records as the store's
@@ -134,5 +140,11 @@ export function createConversationMutationPendingPort(
 		...(runtime.settleIdentities === undefined
 			? {}
 			: { settleIdentities: (clientMutationIds: readonly string[]) => runtime.settleIdentities!(clientMutationIds) }),
+		...(runtime.retireDeliveredPromotes === undefined
+			? {}
+			: {
+					retireDeliveredPromotes: (settledSourceIds: ReadonlySet<string>) =>
+						runtime.retireDeliveredPromotes!(targetRef, settledSourceIds),
+				}),
 	};
 }

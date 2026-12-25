@@ -119,7 +119,6 @@ type ActEnd struct {
 	Act    any    `json:"act"`
 	Taken  bool   `json:"taken"`
 	Reason string `json:"reason"`
-	Ref    string `json:"ref"` // the conversation on screen at the end
 }
 
 func (h *Host) call(req map[string]any) (*Reply, error) {
@@ -164,6 +163,7 @@ type hostDead struct{ error }
 
 // Client is one running client: a browser tab or a phone app.
 type Client struct {
+	revive   func() // starts it again after an armed crash
 	w        *World
 	Host     *Host
 	ID       string
@@ -173,11 +173,12 @@ type Client struct {
 	Hidden   string
 	conns    map[string]*socket
 	inbox    []func()
-	at       string    // the address to open next
-	timer    time.Time // zero when the client waits for nothing
+	failed   map[string]time.Duration // by method: when a request last failed or lost its connection
+	at       string                   // the address to open next
+	timer    time.Time                // zero when the client waits for nothing
 	hc       *http.Client
 	Uncaught []string
-	joined   bool            // it has been connected since it was started
+	joined   bool            // the hub has answered it since it was started
 	since    time.Duration   // when it last connected
 	changed  bool            // something was done to it since it was last filmed
 	did      int             // how often something was done to it
@@ -217,6 +218,7 @@ func (c *Client) Start() error {
 	}
 	c.Proc, c.conns, c.inbox = p, map[string]*socket{}, nil
 	c.Boot++
+	c.failed = map[string]time.Duration{}
 	c.joined = false
 	c.Hidden = "visible"
 	c.hc = nil
@@ -242,6 +244,9 @@ func (c *Client) Stop(crash bool) {
 		mode = "crash"
 	}
 	c.do(map[string]any{"op": "kill", "mode": mode})
+	if c.Proc == nil { // it was about to crash anyway
+		return
+	}
 	c.w.K.Kill(c.Proc, "client "+mode)
 	c.changed = true
 	c.Proc, c.timer, c.inbox = nil, time.Time{}, nil
@@ -254,6 +259,9 @@ func ms(t time.Time) float64 { return float64(t.UnixNano()/1000) / 1000 }
 
 // do sends one request to the client and carries out what it did.
 func (c *Client) do(req map[string]any) json.RawMessage {
+	if c.Proc == nil { // it crashed while somebody was about to do this
+		return nil
+	}
 	c.changed = true
 	if req["op"] != "view" {
 		c.did++
@@ -261,7 +269,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	req["client"] = c.ID
 	req["now"] = ms(time.Now())
 	r, err := c.Host.call(req)
-	if c.w.Keep && req["op"] != "view" {
+	if c.w.Keep && r != nil && req["op"] != "view" {
 		if f, err := os.OpenFile(c.w.path("log/"+c.ID+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			fmt.Fprintf(f, "%s", c.Host.buf.Bytes())
 			for _, e := range r.Effects {
@@ -298,7 +306,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	}
 	for _, a := range r.Acts {
 		if c.w.OnAct != nil {
-			c.w.OnAct(c.actKey(a.Act), a)
+			c.w.OnAct(c.actKey(a.Act), a.Taken, a.Reason)
 		}
 	}
 	for _, e := range r.Effects {
@@ -311,6 +319,13 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 			}
 		}
 		to.effect(e)
+	}
+	if r.Crashed && c.Proc != nil { // the armed crash happened
+		c.w.K.Kill(c.Proc, "client crash between its writes")
+		c.Proc, c.timer, c.inbox = nil, time.Time{}, nil
+		if c.revive != nil {
+			c.revive()
+		}
 	}
 	return r.Result
 }
@@ -333,10 +348,11 @@ func (c *Client) step(now time.Time) bool {
 	return false
 }
 
-// storage makes the client's durable storage fail, or work again.
-func (c *Client) storage(fault string, ms int) {
+// storage makes the client's durable storage fail after so many writes, or
+// work again.
+func (c *Client) storage(fault string, ms, after int) {
 	if c.Running() {
-		c.do(map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms})
+		c.do(map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after})
 	}
 }
 
@@ -383,7 +399,7 @@ func (s *socket) ring() {
 
 func (c *Client) client() *http.Client {
 	if c.hc == nil {
-		c.hc = &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		c.hc = &http.Client{Transport: &http.Transport{IdleConnTimeout: time.Minute}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return c.hc
 }
@@ -409,6 +425,9 @@ func (c *Client) connect(e Effect) {
 	simrt.GoOn(c.Proc.Image, func() {
 		done := func(code int, reason string) {
 			delete(c.conns, e.Conn)
+			for _, a := range s.asks {
+				c.failed[a.method] = c.w.Now()
+			}
 			event(map[string]any{"event": "close", "code": code, "reason": reason})
 		}
 		ws, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: hc, HTTPHeader: header, Subprotocols: e.Protocols})
@@ -422,7 +441,7 @@ func (c *Client) connect(e Effect) {
 			return
 		}
 		ws.SetReadLimit(-1)
-		c.joined, c.since = true, c.w.Now()
+		c.since = c.w.Now()
 		event(map[string]any{"event": "open", "protocol": ws.Subprotocol()})
 		go func() {
 			for range s.wake {

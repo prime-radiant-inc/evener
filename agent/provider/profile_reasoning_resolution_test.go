@@ -161,6 +161,8 @@ func TestProfile_TaskListEffortEnumFollowsTheLadder(t *testing.T) {
 	assertTaskListEffortEnum(t, mustResolve(t, r, "anthropic/claude-sonnet-4-5"), nil)
 	assertTaskListEffortEnum(t, mustResolve(t, r, "google/gemini-2.5-pro"), []string{"low", "medium", "high"})
 	assertTaskListEffortEnum(t, mustResolve(t, r, "openai/gpt-5.5"), mustResolve(t, r, "openai/gpt-5.5").ReasoningEffortLevels())
+	opus := mustResolve(t, r, "anthropic/claude-opus-4-6")
+	assertTaskListEffortEnum(t, opus, opus.ReasoningEffortLevels())
 }
 
 // reasoningFixture is the profile fixture registry plus a chat-completions

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -539,9 +538,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
-	if err := ensurePrivateSessionStateRoots(&cfg, sessionID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -907,7 +904,9 @@ type RestoreSessionConfig struct {
 	// parentMemoryProjectID is a delegate's binding (spawn names its parent):
 	// the live parent's, replacing whatever the delegate saved.
 	parentMemoryProjectID string
-	StateDir              string
+	// PeerMessaging is the hub's current switch; see SessionConfig.
+	PeerMessaging bool
+	StateDir      string
 	// MCPOAuthStoreRoot is the restorer's host-local MCP OAuth credential store
 	// root; runtime-only, replacing whatever the snapshot could not carry.
 	MCPOAuthStoreRoot string
@@ -1021,6 +1020,10 @@ type RestoreSessionConfig struct {
 	// ApproveProjectMCP carries SessionConfig.ApproveProjectMCP, which a persisted
 	// snapshot cannot hold.
 	ApproveProjectMCP mcpconfig.ProjectApproval
+
+	// UserMCPConfigFiles are MCP config files the user names for this launch. The
+	// session keeps its saved files; one that is also here is the user's own.
+	UserMCPConfigFiles []string
 
 	// ForceRealIO carries through to the restored Session's SessionConfig.
 	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
@@ -1153,6 +1156,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
+	cfg.PeerMessaging = restoreCfg.PeerMessaging
 	cfg.Project = restoreCfg.Project
 	cfg.ResolveProfile = restoreCfg.ResolveProfile
 	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership
@@ -1190,6 +1194,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
 	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
 	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
+	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles)
 	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
 		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
 	}
@@ -1275,9 +1280,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}()
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	if err := ensurePrivateSessionStateRoots(&cfg, meta.ID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
@@ -1415,6 +1418,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		workMillis:               meta.WorkMillis,
 		lastTurnEndedAt:          meta.LastTurnEndedAt,
 		lastMessage:              meta.LastMessage,
+		workspaceRef:             meta.WorkspaceRef,
 		fork: forkInfo{
 			parentID:   meta.ParentSessionID,
 			divergence: meta.DivergenceTurn,
@@ -1819,6 +1823,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 	s.attachTranscript(tw, transcriptEntries)
+	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
+		observe(s)
+	}
 	// readAppended reads what a restore-time replay appended to the transcript,
 	// so later restore steps (crash closure, skill reconciliation, delegate
 	// attention rearm, and SessionStart TranscriptEntries) see the full file.
@@ -2394,7 +2401,7 @@ func restoredPromptHasLegacyCommunicateGuidance(prompt, resultTool string) bool 
 
 func (s *Session) validateModelFallbacks() error {
 	for _, fbModel := range s.cfg.ModelFallbacks {
-		if err := s.validateModelFallbackEntry(fbModel); err != nil {
+		if err := s.validateModelFallbackEntry(s.profile, fbModel); err != nil {
 			return err
 		}
 	}
@@ -2402,34 +2409,34 @@ func (s *Session) validateModelFallbacks() error {
 }
 
 // validateModelFallbackEntry checks a single model_fallbacks entry against
-// s.profile. It backs both validateModelFallbacks (all-or-nothing, run at
+// profile. It backs both validateModelFallbacks (all-or-nothing, run at
 // session init) and revalidateModelFallbacksLocked (per-entry, run after a
 // mid-session model switch commits).
 //
 // A slashed ref naming another instance is allowed when the two instances
 // share a surface (spec §7.5): the refusal exists because prompt and tool
 // surfaces differ, so a same-surface hop across instances is fine.
-func (s *Session) validateModelFallbackEntry(fbModel string) error {
+func (s *Session) validateModelFallbackEntry(profile *provider.Profile, fbModel string) error {
 	parts := strings.SplitN(fbModel, "/", 2)
-	if len(parts) != 2 || !s.profile.CrossProviderRef(fbModel) {
-		if s.profile != nil {
-			fbProfile := s.profile.WithModel(fbModel)
+	if len(parts) != 2 || !profile.CrossProviderRef(fbModel) {
+		if profile != nil {
+			fbProfile := profile.WithModel(fbModel)
 			if err := validateVertexInteractionsModel(s.client, fbProfile); err != nil {
 				return fmt.Errorf("model_fallbacks entry %q: %w", fbModel, err)
 			}
 		}
 		return nil
 	}
-	fbProfile, crossProvider, err := s.resolveProfileForRef(s.profile, fbModel)
+	fbProfile, crossProvider, err := s.resolveProfileForRef(profile, fbModel)
 	if err != nil {
 		if s.savedModelFallbacks && errors.Is(err, registry.ErrModelDisabled) {
-			reg := s.profile.Registry()
+			reg := profile.Registry()
 			if reg == nil && s.client != nil {
 				reg = s.client.Registry()
 			}
 			if reg != nil {
-				if res, ferr := reg.ResolveInstanceModelFacts(parts[0], parts[1]); ferr == nil && res.Surface != s.profile.Surface() {
-					return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), res.Surface)
+				if res, ferr := reg.ResolveInstanceModelFacts(parts[0], parts[1]); ferr == nil && res.Surface != profile.Surface() {
+					return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), res.Surface)
 				}
 			}
 			return nil
@@ -2440,10 +2447,10 @@ func (s *Session) validateModelFallbackEntry(fbModel string) error {
 		// Without a resolver the target instance never materializes as a
 		// profile, so its surface is unknowable and the entry cannot be shown
 		// compatible.
-		return fmt.Errorf("model_fallbacks entry %q switches from surface %q to instance %q, whose surface cannot be resolved; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), strings.ToLower(parts[0]))
+		return fmt.Errorf("model_fallbacks entry %q switches from surface %q to instance %q, whose surface cannot be resolved; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), strings.ToLower(parts[0]))
 	}
-	if fbProfile.Surface() != s.profile.Surface() {
-		return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), fbProfile.Surface())
+	if fbProfile.Surface() != profile.Surface() {
+		return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), fbProfile.Surface())
 	}
 	if err := validateVertexInteractionsModel(s.client, fbProfile); err != nil {
 		return fmt.Errorf("model_fallbacks entry %q: %w", fbModel, err)
@@ -2458,19 +2465,23 @@ func (s *Session) validateModelFallbackEntry(fbModel string) error {
 // A same-surface switch leaves every still-valid entry in place. Must be
 // called with s.mu held.
 func (s *Session) revalidateModelFallbacksLocked() []string {
-	if len(s.cfg.ModelFallbacks) == 0 {
-		return nil
-	}
-	var kept, dropped []string
+	kept, dropped := s.partitionModelFallbacks(s.profile)
+	s.cfg.ModelFallbacks = kept
+	return dropped
+}
+
+// partitionModelFallbacks splits cfg.ModelFallbacks, in order, into the entries
+// that validate under profile and those that do not. Must be called with s.mu
+// held.
+func (s *Session) partitionModelFallbacks(profile *provider.Profile) (kept, dropped []string) {
 	for _, fbModel := range s.cfg.ModelFallbacks {
-		if err := s.validateModelFallbackEntry(fbModel); err != nil {
+		if err := s.validateModelFallbackEntry(profile, fbModel); err != nil {
 			dropped = append(dropped, fbModel)
 			continue
 		}
 		kept = append(kept, fbModel)
 	}
-	s.cfg.ModelFallbacks = kept
-	return dropped
+	return kept, dropped
 }
 
 func modelFallbackEligible(err error, policy llm.RetryPolicy) bool {
@@ -3208,7 +3219,7 @@ func (s *Session) initMCP() error {
 	env := s.currentEnv()
 	sandboxed := s.mcpProjectLayerIsSandboxedWithoutLaunchTrust(env)
 	configs, reach, configEvidence, cfgWarnings, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		env, s.cfg.MCPConfigFiles, s.cfg.MCPInline,
+		env, s.cfg.mcpConfigFiles(env), s.cfg.MCPInline,
 		s.cfg.StartupMCPProjectEvidence, sandboxed,
 		s.mcpHostNetworkDisabled(env), s.cfg.ApproveProjectMCP)
 	if err != nil {
@@ -3629,21 +3640,12 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 	return nil
 }
 
-// ensurePrivateSessionStateRoots makes every state root the session writes
-// under owner-only: the root its state dir belongs to and, when memory is on,
-// the root native memory lives under, which is the default state root even
-// when the state dir was chosen explicitly. A memory root that cannot be made
-// owner-only leaves memory unavailable rather than failing the session.
-func ensurePrivateSessionStateRoots(cfg *SessionConfig, sessionID string) error {
-	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
-		return err
+// prepareSessionStateDirs readies every directory the session keeps state in:
+// its state dir and, when memory is on, the root native memory lives under,
+// which is the default state root even when the state dir was chosen explicitly.
+func prepareSessionStateDirs(cfg SessionConfig) {
+	userdirs.PrepareStateDir(cfg.StateDir)
+	if !memoryNamespaceUnavailable(cfg) {
+		userdirs.PrepareStateDir(cfg.MemoryStateRoot)
 	}
-	if memoryNamespaceUnavailable(*cfg) {
-		return nil
-	}
-	if err := userdirs.EnsurePrivateStateRoot(cfg.MemoryStateRoot); err != nil {
-		slog.Warn("memory unavailable", "session", sessionID, "error", err)
-		cfg.MemoryStateRoot = ""
-	}
-	return nil
 }

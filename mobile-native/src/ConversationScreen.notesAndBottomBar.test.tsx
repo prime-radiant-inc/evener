@@ -359,6 +359,23 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(field(tree)).toBeUndefined();
 	});
 
+	// A native session resting on an ordinary failed turn carries the same
+	// envelope title. Its transcript shows that failure, and no harness failed.
+	it.each([undefined, "evener"])("a native session's failed turn is not a harness failure (%s)", async (runtime) => {
+		const ref = "ref-native-failed-turn";
+		const served = thread(ref, "idle");
+		if (runtime !== undefined) served.evener.harness = runtime;
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+		});
+		const { tree } = await mount(served);
+		await settle();
+		expect(field(tree)).toBeUndefined();
+		expect(markers(tree, "session-notice")).toEqual([]);
+	});
+
 	it("shows a failed harness generation's diagnostic", async () => {
 		const ref = "ref-acp-harness-failed-diagnostic";
 		const served = thread(ref, "idle");
@@ -1257,106 +1274,149 @@ describe("queued messages at the transcript's end (spec 8.5)", () => {
 		expect(offered).not.toContain("Edit");
 	});
 
-	// The agent can start a queued message by itself just as the press asks to
-	// steer with it. The hub refuses the steer, and the message's own item says
-	// it arrived.
-	async function refusedSteerNow(ref: string, source: string | undefined) {
-		readHistory.live = true;
-		const served = thread(ref, "active", false, ["check the logs"]);
-		const evener = (served as unknown as { evener: { queue: Record<string, unknown> } }).evener;
-		evener.queue = { ...queueState(["check the logs"], 1), ...(source ? { clientMutationIds: [source] } : {}) };
-		const { tree, hub } = await mount(served);
-		const client = hub.client as { request: (method: string, params: Record<string, unknown>) => Promise<unknown> };
-		const request = client.request;
-		let refuse = () => {};
-		const pressed = new Promise<void>((resolve) => {
-			refuse = resolve;
+	// The turn can end while a steer is on its way: the hub then refuses the
+	// steer and runs the message as an ordinary one.
+	describe("a refused steer whose message has gone on", () => {
+		const SOURCE = "client-queued";
+		const REVISION = 1;
+		/** The queue, whose rows name the submission each came from unless the
+		 * hub knows of none. */
+		const queueOf = (texts: string[], revision: number, named: boolean) => ({
+			...queueState(texts, revision),
+			...(named ? { clientMutationIds: texts.map(() => SOURCE) } : {}),
 		});
-		client.request = async (requested, params) => {
-			if (requested !== "turn/promoteQueuedAsSteer") return request(requested, params);
-			await pressed;
-			throw new WireError("queue index 0 out of range", -32013, {
-				evenerErrorInfo: "conflict",
-				clientMutationId: params.clientMutationId,
-				mutationOutcome: "notAccepted",
-				retryDisposition: "none",
-			});
+		const ranMessage = {
+			id: "u-turn_2",
+			turnId: "turn_2",
+			type: "userMessage",
+			status: "completed",
+			text: "check the logs",
+			clientMutationId: SOURCE,
+			conversationInputIds: [`client:${SOURCE}`],
+			transcriptKey: "turn_2:1:0",
+			position: { entry: 1, item: 0 },
+			version: 2,
 		};
-		await press(tree, "Steer now");
-		const frame = async (notification: Record<string, unknown>) => {
-			await act(async () => hub.notify(notification as unknown as AnyNotification));
-			await settle();
-		};
-		return {
-			tree,
-			refuse: async () => {
-				await act(async () => refuse());
-				await settle();
-			},
-			leaveQueue: () => {
-				evener.queue = queueState([], 2);
-				return frame({
+		async function mountQueued(ref: string, named = true) {
+			readHistory.live = true;
+			const served = thread(ref, "active", false, ["check the logs"]);
+			const evener = (served as unknown as { evener: Record<string, unknown> }).evener;
+			evener.queue = queueOf(["check the logs"], REVISION, named);
+			const { tree, hub } = await mount(served);
+			const target = { threadId: served.id, ref };
+			const queueFrame = (texts: string[]) =>
+				hub.notify({
 					method: "thread/queueChanged",
-					params: { threadId: served.id, ref, queue: evener.queue },
-				});
-			},
-			deliver: () =>
-				frame({
+					params: { ...target, queue: queueOf(texts, REVISION + 1, named) },
+				} as unknown as AnyNotification);
+			/** The hub takes the message for the next turn. */
+			const runs = () => {
+				queueFrame([]);
+				hub.notify({
 					method: "history/updated",
 					params: {
-						threadId: served.id,
-						ref,
+						...target,
 						...READ_HISTORY_IDENTITY,
-						items: [
-							{
-								id: "u-turn_2",
-								turnId: "turn_2",
-								type: "userMessage",
-								status: "completed",
-								text: "check the logs",
-								clientMutationId: "m-source",
-								transcriptKey: "turn_2:1:0",
-								position: { entry: 1, item: 0 },
-							},
-						],
+						snapshot: { ...READ_HISTORY_IDENTITY.snapshot, length: 2 },
+						turns: [{ id: "turn_2", itemsView: "full", status: "inProgress", version: 2 }],
+						items: [ranMessage],
 					},
-				}),
-			kept: () =>
-				getNativeMutationRuntime()
-					.read(JSON.stringify(["hub-1", ref]))
-					.then((snapshot) => snapshot.recovery.length),
-		};
-	}
-
-	it.each(["before", "after"])("drops a refused steer whose message arrived %s the refusal", async (arrival) => {
-		const steer = await refusedSteerNow(`ref-steer-raced-${arrival}`, "m-source");
-		await steer.leaveQueue();
-		if (arrival === "before") await steer.deliver();
-		await steer.refuse();
-		if (arrival === "after") {
-			expect(ghostStates(steer.tree)).toEqual(["refused"]);
-			await steer.deliver();
+				} as unknown as AnyNotification);
+			};
+			const client = hub.client as { request: (method: string, params: Record<string, unknown>) => Promise<unknown> };
+			const request = client.request;
+			/** Steer now, refused by the hub once `first` happened there. */
+			const refusedSteer = async (first: () => void = () => undefined) => {
+				client.request = async (method, params) => {
+					if (method !== "turn/promoteQueuedAsSteer") return request(method, params);
+					first();
+					throw new WireError("queue entry changed", -32013, {
+						evenerErrorInfo: "conflict",
+						clientMutationId: params.clientMutationId,
+						mutationOutcome: "notAccepted",
+						retryDisposition: "none",
+					});
+				};
+				await press(tree, "Steer now");
+				await settle();
+			};
+			const shown = () => textOf(transcriptList(tree)).split("check the logs").length - 1;
+			return { tree, hub, target, evener, served, queueFrame, runs, refusedSteer, shown };
 		}
-		expect(ghostStates(steer.tree)).toEqual([]);
-		expect(await steer.kept()).toBe(0);
-	});
 
-	it("keeps a refused steer while its message is still queued, and after it left the queue undelivered", async () => {
-		const steer = await refusedSteerNow("ref-steer-removed", "m-source");
-		await steer.refuse();
-		expect(ghostStates(steer.tree)).toContain("refused");
-		await steer.leaveQueue();
-		expect(ghostStates(steer.tree)).toEqual(["refused"]);
-		expect(await steer.kept()).toBe(1);
-	});
+		it("shows the message once when it ran before the refusal arrived", async () => {
+			const { tree, runs, refusedSteer, shown } = await mountQueued("ref-late-steer-ran");
+			await refusedSteer(runs);
+			expect(ghostStates(tree)).toEqual([]);
+			expect(shown()).toBe(1);
+		});
 
-	it("keeps a refused steer that doesn't say which message it was for", async () => {
-		const steer = await refusedSteerNow("ref-steer-unnamed", undefined);
-		await steer.leaveQueue();
-		await steer.refuse();
-		await steer.deliver();
-		expect(ghostStates(steer.tree)).toEqual(["refused"]);
-		expect(await steer.kept()).toBe(1);
+		it("shows the message once when it runs after the refusal arrived", async () => {
+			const { tree, runs, refusedSteer, shown } = await mountQueued("ref-late-steer-runs");
+			await refusedSteer();
+			expect(ghostStates(tree)).toContain("refused");
+			await act(async () => runs());
+			await settle();
+			expect(ghostStates(tree)).toEqual([]);
+			expect(shown()).toBe(1);
+		});
+
+		it("shows the message once when a read of the session brings it", async () => {
+			const { tree, hub, target, evener, served, refusedSteer, shown } = await mountQueued("ref-late-steer-read");
+			await refusedSteer();
+			evener.queue = queueOf([], REVISION + 1, true);
+			(served as unknown as { turns: unknown[] }).turns = [
+				{ id: "turn_2", status: "inProgress", itemsView: "default", items: [ranMessage] },
+			];
+			await act(async () =>
+				hub.notify({ method: "evener/thread/resync", params: target } as unknown as AnyNotification),
+			);
+			await settle();
+			expect(ghostStates(tree)).toEqual([]);
+			expect(shown()).toBe(1);
+		});
+
+		it("goes when its message was taken out of the queue instead", async () => {
+			const { tree, hub, target, queueFrame, refusedSteer, shown } = await mountQueued("ref-late-steer-removed");
+			await refusedSteer();
+			await act(async () => {
+				queueFrame([]);
+				hub.notify({
+					method: "thread/conversation-provenance/changed",
+					params: {
+						...target,
+						provenance: {
+							version: 1,
+							authoritative: true,
+							revision: 1,
+							instanceId: "instance",
+							admittedInputs: [],
+							retiredInputs: [`client:${SOURCE}`],
+							frontiers: [],
+						},
+					},
+				} as unknown as AnyNotification);
+			});
+			await settle();
+			expect(ghostStates(tree)).toEqual([]);
+			expect(shown()).toBe(0);
+		});
+
+		it("stays while its message still waits in the queue", async () => {
+			const { tree, queueFrame, refusedSteer } = await mountQueued("ref-late-steer-waits");
+			await refusedSteer();
+			await act(async () => queueFrame(["check the logs"]));
+			await settle();
+			expect(ghostStates(tree)).toContain("refused");
+		});
+
+		// Nothing ties such a steer to its message, so only the person can say
+		// that it is done with.
+		it("stays when the queue did not name the submission its message came from", async () => {
+			const { tree, runs, refusedSteer } = await mountQueued("ref-late-steer-unnamed", false);
+			await refusedSteer(runs);
+			expect(ghostStates(tree)).toEqual(["refused"]);
+		});
 	});
 
 	// They take no room from the transcript, so nothing folds while you type.
@@ -1413,7 +1473,7 @@ describe("queued messages at the transcript's end (spec 8.5)", () => {
 
 	it("holds a queue a Stop parked, and Send now releases it (Review Focus 3)", async () => {
 		const { tree, hub } = await mount(thread("ref-held", "idle", false, ["after the stop"]));
-		expect(ghostStates(tree)).toEqual(["held"]);
+		expect(ghostStates(tree)).toEqual(["queued"]);
 		await press(tree, "Send now");
 		const promote = hub.requests.filter((request) => request.method === "turn/promoteQueuedAsSteer");
 		expect(promote.map((request) => request.params)).toMatchObject([{ index: 0, expectedEntryId: "queue_1" }]);

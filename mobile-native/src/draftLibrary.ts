@@ -114,6 +114,13 @@ export class DraftLibrary {
 		return true;
 	}
 
+	/** Tries at once what storage refused, without waiting for each document's
+	 * next try: the app calls it when it leaves or returns to the front. */
+	retryUnsaved(): void {
+		for (const sessions of this.hubs.values())
+			for (const document of sessions.values()) if (document.getSnapshot().error !== null) document.retry();
+	}
+
 	/** Retry a handoff whose storage write failed. A destination that gained
 	 * work in the meantime owns it, so its pending retry is dropped. */
 	retryPendingHandoffs(): void {

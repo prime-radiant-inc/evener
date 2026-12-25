@@ -45,6 +45,9 @@ public protocol MutationThreadSource: AnyObject {
     /// bare ref with no identity. Nil when the hub will not serve the session
     /// at all.
     var provisionalTarget: MutationTarget? { get }
+    /// Whether the last read found that the hub could not read the session's
+    /// history. It holds until a read lands.
+    var historyUnreadable: Bool { get }
     /// Reads the session's latest window again, folds it into `thread`, and
     /// returns the answer. Throws when the read fails.
     func reread() async throws -> ThreadHistoryReadResponse
@@ -54,6 +57,7 @@ public protocol MutationThreadSource: AnyObject {
 }
 
 public extension MutationThreadSource {
+    var historyUnreadable: Bool { false }
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {}
 }
 
@@ -142,8 +146,14 @@ public final class MutationRuntime {
     /// The settle read in flight per target: its generation and token.
     @ObservationIgnored private var settles: [String: (generation: Int, token: UUID)] = [:]
     @ObservationIgnored private var sources: [String: WeakSource] = [:]
+    /// The newest Clear that settled per target: the instance it replaced, and
+    /// the conversation in its place. The phone shows the old one until its
+    /// next read, and a message written there belongs to the new one.
+    @ObservationIgnored private var clears: [String: (replaced: String?, by: MutationTarget)] = [:]
     /// Settles in a row that left a target closed, and when the last ended.
     @ObservationIgnored private var settleFailures: [String: (count: Int, at: Duration)] = [:]
+    /// Targets whose last read found an unreadable history.
+    @ObservationIgnored private var unreadHistories: Set<String> = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
     /// How often waiting work is looked at again while connected.
@@ -163,11 +173,16 @@ public final class MutationRuntime {
         dispatcher = MutationDispatcher(
             store: store,
             transport: { [weak self] targetRef in self?.transport(for: targetRef) },
-            cleared: { [weak self] ref in
-                guard let source = self?.sources[ref]?.source else { return }
+            cleared: { [weak self] clear, replacement in
+                if let replacement { self?.clears[clear.targetRef] = (clear.instanceId, replacement) }
+                guard let source = self?.sources[clear.targetRef]?.source else { return }
                 Task { _ = try? await source.reread() }
             },
-            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil }
+            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil },
+            onRefusedPromotion: { [weak self] targetRef in
+                // The message may have left the queue before the refusal.
+                Task { await self?.settle([targetRef]) }
+            }
         )
     }
 
@@ -219,7 +234,7 @@ public final class MutationRuntime {
         sources[ref]?.source?.observeReadFailures(nil)
         sources[ref] = WeakSource(source: source)
         source.observeReadFailures { [weak self] error in
-            self?.recoverTerminalReadFailure(error, for: ref)
+            self?.readFailed(error, for: ref)
         }
     }
 
@@ -254,7 +269,13 @@ public final class MutationRuntime {
         // the scan's backoff starts over.
         openTargets.removeAll()
         settleFailures.removeAll()
-        await settle(Set(store.targetRefs()).union(sources.keys))
+        await settle(followedRefs)
+    }
+
+    /// The targets a new connection has to read again: those with work, the
+    /// open conversations, and those a refused promotion may be over for.
+    private var followedRefs: Set<String> {
+        Set(store.targetRefs()).union(sources.keys).union(store.refusedPromotionRefs())
     }
 
     private func handle(_ event: ConnectionEvent) async {
@@ -263,24 +284,28 @@ public final class MutationRuntime {
             // generations() reports the same handshake.
             return
         case .missed:
-            await settle(Set(store.targetRefs()).union(sources.keys))
+            await settle(followedRefs)
         case .notification(let notification):
             if let params = try? notification.params(as: .threadQueueChanged) {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .historyUpdated) {
                 settleIdentities(settledMutationIds(params))
+            } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
+                try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
             }
         }
     }
 
     /// Dispatches what is waiting on open targets and retries the settle of
-    /// closed targets that hold work, each once its backoff has passed.
+    /// closed targets that hold work, each once its backoff has passed or its
+    /// conversation could read its history again.
     func scan() async {
         guard connection.isConnected else { return }
         let targets = Set(store.targetRefs())
         let open = targets.filter(isOpen)
         await dispatcher.dispatch(open)
-        await settle(targets.subtracting(open).filter(settleIsDue))
+        let readable = targets.intersection(unreadHistories).filter { sources[$0]?.source?.historyUnreadable == false }
+        await settle(targets.subtracting(open).filter(settleIsDue).union(readable))
     }
 
     /// Whether the scan may settle `targetRef` again: the shared retry
@@ -313,6 +338,7 @@ public final class MutationRuntime {
         let token = UUID()
         settles[targetRef] = (generation, token)
         openTargets[targetRef] = nil
+        unreadHistories.remove(targetRef)
         defer {
             if settles[targetRef]?.token == token { settles[targetRef] = nil }
         }
@@ -331,10 +357,7 @@ public final class MutationRuntime {
             // The target stays closed; a later scan reads again.
             guard isCurrent() else { return }
             settleFailed(targetRef)
-            // No later read of a deleted session, or of a history the hub
-            // reports failed for good, can open the target or confirm an
-            // accepted message; everything waits with the refused ones.
-            recoverTerminalReadFailure(error, for: targetRef)
+            readFailed(error, for: targetRef)
             return
         }
         guard isCurrent() else { return }
@@ -363,11 +386,23 @@ public final class MutationRuntime {
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
                 try store.pruneUnlistedAccepted(targetRef, acceptedBefore: readStarted, authoritativeIds: ids)
+                try store.pruneRefusedPromotions(targetRef, pending: read.thread.evener.pendingMutations)
             } else {
                 // Without a complete projection, a request that went out is
-                // of unknown outcome; it waits for a read that can tell.
+                // of unknown outcome; it waits for a read that can tell. A
+                // Stop needs no such read once no daemon runs the session:
+                // the turn it was to end is not running.
+                if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
+                }
+                // Only a message behind a parked Clear can start a stopped
+                // session, so there the Clear must not hold it. Saved history
+                // that stands in for a failed live read says nothing of a stop.
+                if notLoaded, !read.isHistoryFallback {
+                    let shown = MutationTarget(
+                        ref: targetRef, threadId: read.thread.id, instanceId: read.thread.evener.instanceId.nonEmpty)
+                    try store.setAsideUnansweredClears(targetRef, shown: shown)
                 }
             }
         } catch {
@@ -415,30 +450,27 @@ public final class MutationRuntime {
         await dispatcher.dispatch([targetRef])
     }
 
-    /// The recovery kind for a read failure that will never serve the
-    /// session again, or nil when later reads can.
-    private func terminalReadRecovery(_ error: WireCallError) -> MutationRecoveryKind? {
-        if error.mutationOutcome == .targetDeleted { return .orphaned }
-        if error.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue { return .rejected }
-        return nil
-    }
-
-    /// Makes unsent or unconfirmed messages actionable when no read can serve
-    /// their session again. Transient failures leave them retryable.
-    private func recoverTerminalReadFailure(_ error: any Error, for targetRef: String) {
-        guard let refusal = error as? WireCallError, let kind = terminalReadRecovery(refusal) else { return }
-        let reason = kind == .orphaned ? nil : refusal.message
-        try? store.refuseUnsettled(targetRef, kind: kind, reason: reason)
-        try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
+    /// No later read of a deleted session can open the target or confirm an
+    /// accepted message, so everything waits with the refused ones. After any
+    /// other failure a later read can: the messages stay as they are.
+    private func readFailed(_ error: any Error, for targetRef: String) {
+        guard let refusal = error as? WireCallError else { return }
+        if refusal.mutationOutcome == .targetDeleted {
+            try? store.refuseUnsettled(targetRef, kind: .orphaned)
+            try? store.refuseAccepted(targetRef, kind: .orphaned)
+        } else if refusal.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
+            unreadHistories.insert(targetRef)
+        }
     }
 
     /// Binds `targetRef`'s provisional messages to the session as `wire`
     /// shows it, oldest first, each decided by the composer's own gate as if
     /// it had been pressed with this read in hand. A message written against
     /// another instance than the one read now is refused, never delivered
-    /// into it. Saved history served because the live read failed names no
-    /// instance, so a message written against one keeps that fence, as a
-    /// composer holding the same read sends, and the hub enforces it.
+    /// into it, unless it follows a Clear of that instance that went out.
+    /// Saved history served because the live read failed names no instance, so
+    /// a message written against one keeps that fence, as a composer holding
+    /// the same read sends, and the hub enforces it.
     private func bindProvisional(_ targetRef: String, to read: ThreadHistoryReadResponse) throws {
         guard store.awaitsBinding(targetRef) else { return }
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
@@ -447,8 +479,11 @@ public final class MutationRuntime {
         try store.bindProvisional(targetRef) { record in
             var bound = target
             if let shown = record.instanceId, shown != target.expectedInstanceId {
-                guard read.isHistoryFallback else { return .refuse(.instanceChanged) }
-                bound.instanceId = shown
+                if read.isHistoryFallback {
+                    bound.instanceId = shown
+                } else if !store.followsUnsettledClear(record) {
+                    return .refuse(.instanceChanged)
+                }
             }
             if let unsupported = thread.unsupportedInput(
                 attachments: record.attachments.map(\.kind),
@@ -571,6 +606,11 @@ public final class MutationRuntime {
         barrier: MutationStopBarrier,
         provisional: Bool = false
     ) throws -> MutationRecord {
+        var target = target
+        if let clear = clears[target.ref], clear.replaced == target.expectedInstanceId,
+           MutationPayload(verb, to: target, input: []).isPlainMessage {
+            target = clear.by
+        }
         let fence = target.expectedInstanceId
         var intent = MutationIntent(
             targetRef: target.ref,
@@ -610,7 +650,9 @@ public final class MutationRuntime {
             composerMentions: refused.composerMentions,
             composerAttachmentAnchors: refused.composerAttachmentAnchors)
         intent.resumeForSend = resumeForSend
-        let record = try store.enqueue(intent, barrier: barrier, clientMutationId: refused.clientMutationId, submittedDraft: submittedDraft)
+        let record = try store.enqueue(
+            intent, barrier: barrier, clientMutationId: refused.clientMutationId, submittedDraft: submittedDraft,
+            createdAt: refused.createdAt)
         if resumeForSend { openTargets[refused.targetRef] = nil }
         kick(refused.targetRef)
         return record
@@ -647,6 +689,14 @@ public final class MutationRuntime {
         return released
     }
 
+    /// "Send now" on a Clear that got no answer.
+    @discardableResult
+    func releaseUnansweredClear(_ clientMutationId: String, on ref: String) throws -> Bool {
+        let released = try store.releaseUnansweredClear(clientMutationId, targetRef: ref)
+        if released { kick(ref) }
+        return released
+    }
+
     /// Discards a message a Stop held or whose delivery is unknown. Removing a
     /// parked head lets the next message go.
     @discardableResult
@@ -654,6 +704,22 @@ public final class MutationRuntime {
         let discarded = try store.discardUndelivered(clientMutationId, targetRef: ref)
         if discarded { kick(ref) }
         return discarded
+    }
+
+    /// Whether the conversation open on `ref` could not read its history.
+    /// The person can then take back any message this phone still holds for
+    /// it, since the history may never be readable again.
+    public func historyUnreadable(_ ref: String) -> Bool {
+        sources[ref]?.source?.historyUnreadable == true
+    }
+
+    /// Drops a message that waits for an unreadable history.
+    @discardableResult
+    func withdraw(_ clientMutationId: String, on ref: String) throws -> Bool {
+        guard historyUnreadable(ref) else { return false }
+        let withdrawn = try store.withdraw(clientMutationId, targetRef: ref)
+        if withdrawn { kick(ref) }
+        return withdrawn
     }
 
     private func kick(_ ref: String) {
@@ -695,10 +761,14 @@ public final class MutationRuntime {
     /// The person's input to `ref` the thread has not recorded yet, oldest
     /// first: messages on their way, uncertain ones, and accepted ones the
     /// thread does not show yet. Held and refused messages are separate.
+    /// While the history is unreadable nothing can show what became of a
+    /// message that went out, so its delivery is uncertain.
     public func pendingInputs(for ref: String) -> [PendingInput] {
+        let unreadable = historyUnreadable(ref)
         let outbox = store.outbox(for: ref).compactMap { record -> (MutationRecord, PendingInput)? in
             let delivery: PendingInput.Delivery
             switch record.state {
+            case .submitting where unreadable: delivery = record.attempted ? .uncertain : .awaitingHistory
             case .submitting: delivery = .sending
             case .blockedUnknown: delivery = .uncertain
             case .canceled, .accepted: return nil
@@ -708,6 +778,7 @@ public final class MutationRuntime {
         let accepted = store.accepted(for: ref).compactMap { record -> (MutationRecord, PendingInput)? in
             let delivery: PendingInput.Delivery
             switch record.payload {
+            case _ where unreadable: delivery = .uncertain
             case .queue: delivery = .queued
             // A start brings its own turn, so it is on its way until that
             // turn records it.

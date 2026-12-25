@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,13 +31,15 @@ import (
 // answer carries the marker, the round and how often the provider has been
 // asked for that round, so each piece of text in a transcript can be traced.
 type Provider struct {
-	second bool // it offers a second model
 	w      *World
 	Calls  []*Call
 	asked  map[string]int
-	Down   bool           // refuses every request
-	Think  int            // the longest time the model takes to begin an answer, in ms
-	rounds map[string]int // answered so far, by session and marker
+	Down   bool              // refuses every request
+	Models []string          // what it offers
+	Think  int               // the longest time the model takes to begin an answer, in ms
+	balked map[string]string // by session, marker and round: the model that could not do it
+	rounds map[string]int    // answered so far, by session and marker
+	briefs map[string]string // by session of a helper: the marker of its first task
 	active int
 	away   int // how many of them on the second machine
 	named  int
@@ -52,13 +56,24 @@ type Call struct {
 	Did     string        `json:"did"`
 	Done    bool          `json:"done"` // the whole answer was handed to the network
 	Ended   int64         `json:"ended"`
+	Model   string        `json:"model"`
+	Effort  string        `json:"effort,omitempty"`
 	Side    bool          `json:"side"` // not part of a conversation, such as naming
+	last    bool          // the turn ends with this answer, or waits for a person
+	failed  bool          // the turn ends with this refusal
+	notice  bool          // the last word is a report of a job or a helper, not a person's
 	bare    bool          // answers with text instead of the communicate tool
+	form    bool          // the last answer has to fill in a form
 	heard   []chatMessage // the request, until it is answered
 }
 
+// puts reports whether a tool call with this id comes from the answer to c.
+func (c *Call) puts(id string) bool {
+	return strings.HasPrefix(id, fmt.Sprintf("call_%s_%d_%d_", c.Marker, c.Round, c.Try))
+}
+
 func newProvider(w *World) *Provider {
-	return &Provider{w: w, asked: map[string]int{}, rounds: map[string]int{}}
+	return &Provider{w: w, Models: []string{"sim-1"}, asked: map[string]int{}, rounds: map[string]int{}, balked: map[string]string{}, briefs: map[string]string{}}
 }
 
 func (p *Provider) run(*kernel.Proc) int {
@@ -75,11 +90,11 @@ func (p *Provider) run(*kernel.Proc) int {
 
 func (p *Provider) models(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("Content-Type", "application/json")
-	second := ""
-	if p.second {
-		second = `,{"id":"sim-2","object":"model","context_length":200000}`
+	var list []string
+	for _, m := range p.Models {
+		list = append(list, fmt.Sprintf(`{"id":%q,"object":"model","context_length":200000}`, m))
 	}
-	fmt.Fprintf(rw, `{"object":"list","data":[{"id":"sim-1","object":"model","context_length":200000}%s]}`, second)
+	fmt.Fprintf(rw, `{"object":"list","data":[%s]}`, strings.Join(list, ","))
 }
 
 type chatMessage struct {
@@ -116,9 +131,12 @@ func (m chatMessage) text() string {
 var Marker = regexp.MustCompile(`\b[md][0-9]+(?: \[|\b)`)
 
 var (
-	message = regexp.MustCompile(`\b([mdg][0-9]+)((?: ?\[[a-z][^\]]*\])+)`)
+	message = regexp.MustCompile(`\b([md][0-9]+)((?: ?\[[a-z][^\]]*\])+)`)
+	goal    = regexp.MustCompile(`<objective>(g[0-9]+)((?: ?\[[a-z][^\]]*\])+)</objective>`)
 	bracket = regexp.MustCompile(`\[([a-z][^\]]*)\]`)
-	report  = regexp.MustCompile(`(?s)<delegate-notification .*?</delegate-notification>`) // quotes the brief of a helper
+	report  = regexp.MustCompile(`(?s:<(?:delegate|watch)-notification .*?</(?:delegate|watch)-notification>)` + // these quote what others were told
+		`|Watch frame\n(?:(?:[a-z_]+:| ).*(?:\n|\z))*`)
+	watchNote = regexp.MustCompile(`V-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`) // is in every message of a watch on work
 )
 
 type directive struct {
@@ -178,6 +196,8 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		Stream   bool              `json:"stream"`
 		Tools    []json.RawMessage `json:"tools"`
 		Messages []chatMessage     `json:"messages"`
+		Model    string            `json:"model"`
+		Effort   string            `json:"reasoning_effort"`
 	}
 	if p.w.Keep {
 		image := simrt.Node() // looking on must not change the run
@@ -198,7 +218,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		p.away++
 		defer func() { p.away-- }()
 	}
-	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id")}
+	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id"), Model: body.Model, Effort: body.Effort}
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {
@@ -213,25 +233,44 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	var script []directive
 	asker := true // the last word is a user's message, not a notice
 	folded := false
+	seen := false // the last word is the message of a watch
+	brief, known := p.briefs[c.Session]
+	if !known {
+		for _, m := range body.Messages {
+			if m.Role == "user" {
+				for _, found := range markersIn(m.text()) {
+					brief = found
+				}
+			}
+		}
+		p.briefs[c.Session] = brief
+	}
 	for _, m := range body.Messages {
 		switch m.Role {
 		case "user":
+			c.notice = strings.Contains(m.text(), "-notification ")
 			folded = folded || strings.Contains(m.text(), "[CONTEXT ")
+			seen = watchNote.MatchString(m.text())
 			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
+				if found[1] == brief && brief[0] == 'd' {
+					c.Users, c.Marker = nil, "" // what stands above was said to the one that called the helper
+				}
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
 					continue // a notice about a delegate quotes its brief
 				}
-				if found[1][0] != 'g' { // the program itself repeats a goal, g7, turn after turn
-					c.Users = append(c.Users, found[1])
-				}
+				c.Users = append(c.Users, found[1])
 				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
-				asker = true
+				asker, seen, c.notice = true, false, false
+			}
+			if found := goal.FindStringSubmatch(m.text()); found != nil { // it goes on by itself, turn after turn
+				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
 			}
 			if c.Round > 0 {
 				asker = false
 			}
 		case "assistant":
 			c.Round++
+			seen = false
 		}
 	}
 	turn := c.Session + "/" + c.Marker
@@ -249,9 +288,12 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	d := directive{verb: "say"}
 	if c.Round < len(script) {
 		d = script[c.Round]
+	} else if seen { // that is no news for the caller, who may be the one that is watched
+		d.verb = "hush"
 	}
 	c.bare = asker && mix(p.w.Seed^uint64(len(p.Calls)))%4 == 0
-	c.Did = d.verb
+	c.Did, c.last = d.verb, c.Round+1 >= len(script) || d.verb == "ask" || d.verb == "hush"
+	c.form = slices.ContainsFunc(body.Tools, func(tool json.RawMessage) bool { return bytes.Contains(tool, []byte(reportForm)) })
 	p.w.K.Trace.Note("provider", "asked", fmt.Sprintf("%s round %d try %d: %s", c.Marker, c.Round, c.Try, d.verb))
 	c.heard = body.Messages
 	defer func() { c.heard = nil }()
@@ -361,6 +403,26 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 			return
 		}
 		d = directive{verb: "say"}
+	case "balk": // the model that is asked first cannot do it, and says so after n ms
+		key := fmt.Sprintf("%s/%s.%d", c.Session, c.Marker, c.Round)
+		if p.balked[key] == "" {
+			p.balked[key] = c.Model
+		}
+		if p.balked[key] == c.Model {
+			if pause(r, ms2(d.n)) {
+				refuse(404, "model_not_found")
+			}
+			return
+		}
+		d = directive{verb: "say"}
+	case "fail": // refused for good after n ms, unless it is asked again
+		if c.Try <= 1 {
+			if c.failed = pause(r, ms2(d.n)); c.failed {
+				refuse(400, "invalid_request_error")
+			}
+			return
+		}
+		d = directive{verb: "say"}
 	case "wait": // thinks for n ms before the first word
 		if !pause(r, ms2(d.n)) {
 			return
@@ -411,7 +473,11 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 				}
 				call(map[string]any{"arguments": fmt.Sprintf(" part%d", i)})
 			}
-			call(map[string]any{"arguments": `","next":"send_and_end_turn"}`})
+			end := `","next":"send_and_end_turn"`
+			if c.form {
+				end += `,"output":{"result":"` + mark + `"}`
+			}
+			call(map[string]any{"arguments": end + "}"})
 			break
 		}
 		why = "stop"

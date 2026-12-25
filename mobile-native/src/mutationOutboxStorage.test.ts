@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { MutationOutbox, type MutationIntent } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { MutationOutboxSQLite, refusedPromoteSource, type Row } from "./mutationOutboxStorage";
+import { MutationOutboxSQLite, type Row } from "./mutationOutboxStorage";
 import type { SqliteSync } from "./sqliteSync";
 import { openSqliteSyncDouble, type SqliteDoubleDatabase } from "./sqliteSync.testkit";
 
@@ -1113,6 +1113,19 @@ test("listRecovery scopes composite targets and discardRecovery requires the exa
 	await expect(storage.getRecovery(first.clientMutationId)).resolves.toBeUndefined();
 });
 
+test("orphanTarget leaves the person's Stop-held row and another method's accepted record", async () => {
+	const held = await storage.enqueueIntent(intent("held"));
+	await storage.enqueueInterruptAndCancel(interruptIntent(TARGET));
+	const note = await storage.enqueueIntent({ ...intent("note"), method: "notes/human/set" });
+	await storage.settleReceipt(note.clientMutationId, "pending");
+
+	const orphaned = await storage.orphanTarget(TARGET);
+
+	expect(orphaned).not.toContain(held.clientMutationId);
+	expect((await storage.listOutbox(TARGET)).map((row) => row.clientMutationId)).toEqual([held.clientMutationId]);
+	expect((await storage.listOptimistic(TARGET)).map((row) => row.clientMutationId)).toEqual([note.clientMutationId]);
+});
+
 test("discardUndelivered removes only that target's blocked or Stop-canceled row", async () => {
 	const blocked = await storage.enqueueIntent(intent("blocked"));
 	const waiting = await storage.enqueueIntent(intent("waiting"));
@@ -1684,17 +1697,4 @@ test("a failed accepted_at backfill rolls the column back, so the next start mig
 	openStorage();
 
 	await expect(storage.pruneUnlistedAccepted(TARGET, 1000, new Set())).resolves.toEqual(["mutation-old"]);
-});
-
-test("a refused promote names its message only while nobody edited it", () => {
-	const refused = {
-		targetRef: "target",
-		clientMutationId: "promote",
-		method: "turn/promoteQueuedAsSteer",
-		recoveryKind: "rejected",
-		optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input: [], sourceMutationId: "source" },
-	} as unknown as Parameters<typeof refusedPromoteSource>[0];
-	expect(refusedPromoteSource(refused)).toBe("source");
-	expect(refusedPromoteSource({ ...refused, compositionRevision: 1 })).toBeUndefined();
-	expect(refusedPromoteSource({ ...refused, optimisticDisplay: null })).toBeUndefined();
 });

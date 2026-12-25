@@ -3,7 +3,7 @@
 import { batchOf, composerOf, connection, dock, isRow, moreQueued, pane, rowOf, transcript, waiting } from "./view.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
-import { ended, open, PATIENCE, refOf, refused, row, session, sessionMenu, taken, toBoard } from "./reach.mjs";
+import { ended, menuOf, open, PATIENCE, refOf, refused, row, session, sessionMenu, taken, toBoard } from "./reach.mjs";
 import { button, conversationScreen, enabled, find, findAll, keyAbove, labelOf, modals, Phone, propsAbove, testId, textOf } from "./screen.mjs";
 import * as sessions from "./sessions.mjs";
 import { endVisit, pageShown, survey, visit } from "./survey.mjs";
@@ -13,6 +13,7 @@ export async function act(realm, action) {
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
   // A dialog covers the app: only its own buttons, or Back, can be pressed.
+  if (action.do !== "press" && action.do !== "leave") await phone.clearDialogs();
   if (phone.device.dialogs.length > 0 && action.do !== "press" && action.do !== "leave") return refused(`a dialog is open: ${phone.device.dialogs.at(-1).title}`);
   const inSession = action.do === "visit" ? /^overview /.test(action.page) && pageShown(phone) !== action.page : IN_SESSION.has(action.do);
   if (inSession) await endVisit(phone, (ref) => reopen(phone, ref));
@@ -50,6 +51,8 @@ async function reopen(phone, ref) {
 }
 
 async function leave(phone) {
+  // Behind the Board there is only the choice of a hub.
+  if (phone.route?.name === "Sessions") return refused("there is nothing to go back to");
   return (await phone.back()) ? taken : refused("a dialog is waiting for an answer");
 }
 
@@ -60,13 +63,13 @@ async function steer(phone, { text, images }) {
   const before = new Set(ghosts(phone).map((g) => g.key));
   const result = await send(phone, { text, images });
   if (!result.taken) return result;
-  // An older message can get its row only now, so the words decide too.
-  const fresh = () => ghosts(phone).find((g) => !before.has(g.key) && g.text.trim() === (text ?? "").trim() && g.buttons.includes("steerNow"));
+  const fresh = () => ghosts(phone).find((g) => !before.has(g.key) && g.buttons.includes("steerNow"));
   if (!(await phone.until(() => fresh() !== undefined, PATIENCE))) return refused("the queued message offered no Steer");
   return ghostAction(phone, fresh().key, ["Steer now"]);
 }
 
-async function stop(phone) {
+async function stop(phone, { session: ref }) {
+  if (ref !== undefined && ref !== refOf(phone)) return menuOf(phone, ref, "Stop");
   const screen = session(phone);
   if (screen === null) return refused("no session is open");
   const { slot, stopping } = composerOf(screen);
@@ -223,10 +226,7 @@ async function start(phone, { text, images = [], host, cwd, model }) {
   if (starting() && (text === undefined || !(await phone.until(() => !starting(), STARTING)))) return refused("abandoned");
   if (prompt(phone) === null) {
     if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
-    // The Board that was only just opened still connects.
-    const plus = () => find(phone.screen, testId("new-session"));
-    await phone.until(() => plus() !== null && enabled(plus()), PATIENCE);
-    const control = plus();
+    const control = find(phone.screen, testId("new-session"));
     if (control === null || !enabled(control)) return refused(control === null ? "no New session control" : "New session is disabled");
     await phone.press(control);
     if (!(await phone.until(() => prompt(phone) !== null, PATIENCE))) return refused("the new-session form did not appear");

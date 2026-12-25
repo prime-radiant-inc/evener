@@ -1,0 +1,13 @@
+diff --git a/agent/delegate_tree_attention.go b/agent/delegate_tree_attention.go
+index a5347d5e5e..f0736454de 100644
+--- a/agent/delegate_tree_attention.go
++++ b/agent/delegate_tree_attention.go
+@@ -1003,7 +1003,7 @@ func (c *delegateTreeController) selectDelegateAttentionWake() (string, string,
+ func (c *delegateTreeController) attentionWakeAncestorGateLocked(delegateID string) (ready bool, closedAncestorID string) {
+ 	parentID := c.durable[delegateID].Descriptor.ParentDelegateID
+ 	blocked, closedAncestorID := c.ancestorFenceLocked(parentID)
+-	return !blocked && c.ancestorChainRestorableLocked(parentID), closedAncestorID
++	return !blocked, closedAncestorID
+ }
+ 
+ // coldRestoreDriveCandidateLocked reports whether the attention drive may

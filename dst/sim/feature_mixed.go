@@ -3,147 +3,152 @@
 package sim
 
 import (
-	"bytes"
-	"encoding/binary"
-	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"primeradiant.com/evener/dst/kernel"
 )
 
-// novelty is something that servers offer since some version. One without it
-// does not name the feature when a connection opens, and has never heard of
-// the methods. The code of older versions is not at hand, but this is all that
-// the other side sees of it.
-type novelty struct {
-	feature string
-	methods []string
-	hub     bool // only hubs have it
-}
-
-var novelties = map[string]novelty{
-	"history":  {methods: []string{"evener/thread/history/read", "evener/thread/history/turns/list"}},
-	"outline":  {feature: "historyOutlineV1", methods: []string{"evener/thread/history/items/fetch"}},
-	"status":   {feature: "mutationStatusV1", methods: []string{"evener/mutation/status"}},
-	"files":    {feature: "fileInput"},
-	"seen":     {methods: []string{"evener/session/seen/set"}, hub: true},
-	"sort":     {feature: "navigationProjectSort", hub: true},
-	"creation": {feature: "threadStartIdempotency", hub: true},
-}
-
-// mixed: programs of different versions work together. A hub that was replaced
-// finds daemons that go on running as they were, and phones update themselves
-// long before anybody updates the hub.
+// mixed: programs of different versions work together, and are updated in the
+// middle of their work. A hub that was replaced finds daemons that go on
+// running as they were, apps update themselves long before anybody updates the
+// hub or long after, and the second machine may never be updated.
 var _ = Register(&Feature{
 	Name: "mixed",
 	Settings: func(g *generator) string {
 		r := g.r
-		older := func(on string) {
-			var lacks []string
-			for _, name := range []string{"history", "outline", "status", "files", "seen", "sort", "creation"} {
-				n := novelties[name]
-				if n.hub && on != "hub" || !r.one(60) {
-					continue
-				}
-				if name == "history" { // outlines came with it
-					lacks = append(lacks, "outline")
-				}
-				if !slices.Contains(lacks, name) {
-					lacks = append(lacks, name)
-				}
-			}
-			if lacks != nil {
+		older := func(on string, lacks []string) {
+			if len(lacks) > 0 {
 				g.p.Steps = append(g.p.Steps, Step{Do: "version", On: on, Text: strings.Join(lacks, " ")})
 			}
 		}
-		which := r.n(3)
-		if which != 1 {
-			older("daemon")
+		history := g.history()
+		var hub []string
+		if r.one(75) {
+			hub = history[r.n(len(history)):]
+			if r.one(30) { // the last version but one
+				hub = history[len(history)-r.in(1, 3):]
+			}
+			older("hub", hub)
 		}
-		if which != 0 {
-			older("hub")
+		if slices.Contains(g.p.Uses, "machine") && r.one(70) {
+			older(farHost, history[r.n(len(history)-len(hub)+1):])
+		}
+		if r.one(35) {
+			older("app", history[r.n(len(history)):])
 		}
 		return ""
 	},
 	Fault: []Move{
-		{60, func(g *generator, _ int) (Step, bool) {
-			return Step{Do: "upgrade", For: int64(g.r.in(100, 4000))}, true
+		{90, func(g *generator, _ int) (Step, bool) {
+			s := Step{Do: "upgrade", On: "hub", Mode: g.r.pick("kill", "term", "restart"), For: int64(g.r.in(100, 4000))}
+			for _, v := range g.p.Steps { // not every update leads to the last version
+				if lacks := strings.Fields(v.Text); v.Do == "version" && v.On == "hub" && len(lacks) > 1 && g.r.one(25) {
+					s.Text = strings.Join(lacks[g.r.in(1, len(lacks)-1):], " ")
+				}
+			}
+			return s, true
+		}},
+		{35, func(g *generator, c int) (Step, bool) {
+			return Step{Do: "upgrade", On: g.p.Clients[c].ID, For: g.hold()}, g.p.Clients[c].Kind != "web"
+		}},
+		{20, func(g *generator, _ int) (Step, bool) {
+			return Step{Do: "upgrade", On: farHost, Mode: g.r.pick("kill", "term"), For: g.hold()}, slices.Contains(g.p.Uses, "machine")
 		}},
 	},
 	Setup: func(r *Runner) error {
-		r.lacks, r.version = map[string][]string{}, map[*kernel.Proc][]string{}
+		v := &versions{r: r, installed: map[string][]string{}, running: map[*kernel.Proc][]string{}}
 		for _, s := range r.Plan.Steps {
 			if s.Do == "version" {
-				r.lacks[s.On] = strings.Fields(s.Text)
+				v.installed[s.On] = strings.Fields(s.Text)
 			}
 		}
-		r.W.K.Net.Pass = r.pass
+		r.versions = v
+		r.W.K.OnImage, r.W.K.Edit, r.W.K.Net.Pass = v.started, v.edit, v.pass
+		for _, p := range r.W.K.Procs() { // the second machine is up already
+			v.started(p)
+		}
+		if far := r.W.Far; far != nil {
+			r.W.K.First().Build, far.Build = "1f3a5c7e9b20", "8d6b4a2c0e13"
+		}
 		return nil
 	},
+	Settle: settleVersions,
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"version": func(*Runner, *Client, Step) {}, // so from the start
-		"upgrade": func(r *Runner, _ *Client, s Step) { // what starts from now on is new
-			clear(r.lacks)
-			r.disturb("upgrade")
-			r.stopHub(s, func(p *kernel.Proc) { r.W.K.Kill(p, "replaced by a newer version") })
-		},
+		"upgrade": upgrade,
 	},
 })
 
-// lacksOf names what a server is too old for, from its first connection on.
-func (r *Runner) lacksOf(p *kernel.Proc) []string {
-	kind, _, _ := strings.Cut(p.Label, "[")
-	if kind != "hub" {
-		if !slices.Contains(p.Argv, "serve") {
-			return nil
+// history puts the novelties into the order in which this run's versions
+// learned them. A version lacks those from some place on.
+func (g *generator) history() []string {
+	left := slices.Sorted(maps.Keys(novelties))
+	var out []string
+	if !g.r.one(35) { // most updates leave the number of the protocol alone
+		left = slices.DeleteFunc(left, func(n string) bool { return n == protocol })
+	}
+	for len(left) > 0 {
+		i := g.r.n(len(left))
+		if needs := novelties[left[i]].needs; needs != "" && !slices.Contains(out, needs) {
+			continue
 		}
-		kind = "daemon"
+		out = append(out, left[i])
+		left = slices.Delete(left, i, i+1)
 	}
-	l, known := r.version[p]
-	if !known {
-		l = r.lacks[kind]
-		r.version[p] = l
-	}
-	return l
+	return out
 }
 
-// pass makes older servers of new ones: it changes what they send and get, in
-// place.
-func (r *Runner) pass(from, to *kernel.Proc, data []byte) {
-	if lacks := r.lacksOf(from); lacks != nil && bytes.Contains(data, []byte(`"features":{`)) && bytes.Contains(data, []byte(`"protocolVersion"`)) {
-		for _, name := range lacks {
-			if f := novelties[name].feature; f != "" {
-				if i := bytes.Index(data, fmt.Appendf(nil, `,%q:true`, f)); i > 0 {
-					copy(data[i:], strings.Repeat(" ", len(f)+8))
-				}
-			}
-		}
-	}
-	lacks := r.lacksOf(to)
-	if lacks == nil || len(data) < 6 || data[1]&0x80 == 0 {
+// upgrade installs a newer version and starts it. Daemons go on as they are.
+func upgrade(r *Runner, c *Client, s Step) {
+	if r.versions == nil {
 		return
 	}
-	at := 2 // where the mask of the frame begins
-	switch data[1] & 0x7f {
-	case 126:
-		at = 4
-	case 127:
-		at = 10
+	had := r.versions.installed[s.On]
+	r.versions.installed[s.On] = slices.DeleteFunc(strings.Fields(s.Text), func(n string) bool { return !slices.Contains(had, n) })
+	r.disturb("upgrade")
+	switch {
+	case c != nil:
+		r.Do(Step{Do: "reload", On: s.On, Mode: "close", For: s.For})
+	case s.On == farHost && r.W.Far != nil:
+		stopFarHub(r, nil, s)
+	case s.On != "hub":
+	case s.Mode == "restart":
+		r.Do(Step{Do: "restart", On: "hub"})
+	case s.Mode == "term":
+		r.stopHub(s, func(p *kernel.Proc) { r.W.K.Signal(p, syscall.SIGTERM) })
+	default:
+		r.stopHub(s, func(p *kernel.Proc) { r.W.K.Kill(p, "replaced by another version") })
 	}
-	if len(data) < at+4 {
+}
+
+// settleVersions updates what the programs themselves tell people to update,
+// and stops the daemons that a hub cannot speak with, as it asks for.
+func settleVersions(r *Runner) {
+	w, v := r.W, r.versions
+	old := func(p *kernel.Proc) bool { return slices.Contains(v.running[p], protocol) }
+	if old(w.Hub) && slices.ContainsFunc(w.Clients, func(c *Client) bool { return c.Running() && !old(c.Proc) }) {
+		upgrade(r, nil, Step{Do: "upgrade", On: "hub"})
+		w.Run(10*time.Second, nil)
+	}
+	if old(w.Hub) {
 		return
 	}
-	mask, body := binary.LittleEndian.Uint32(data[at:]), data[at+4:]
-	plain := make([]byte, min(len(body), 200))
-	for i := range plain {
-		plain[i] = body[i] ^ byte(mask>>(8*(i%4)))
-	}
-	for _, name := range lacks {
-		for _, m := range novelties[name].methods {
-			if i := bytes.Index(plain, fmt.Appendf(nil, `"method":%q`, m)); i >= 0 {
-				body[i+len(`"method":"`)] ^= 'e' ^ 'E' // a method that nobody knows
-			}
+	v.installed["app"] = slices.DeleteFunc(slices.Clone(v.installed["app"]), func(n string) bool { return n == protocol })
+	for _, p := range w.K.First().Procs() {
+		if old(p) && slices.Contains(p.Argv, "serve") {
+			w.K.Kill(p, "force stop")
 		}
 	}
+	for _, c := range w.Clients {
+		if c.Running() && old(c.Proc) { // a web page asks to be loaded again, an app to be updated
+			c.Stop(false)
+			delete(v.installed, c.ID)
+			_ = c.Start()
+		}
+	}
+	w.Run(5*time.Second, nil)
 }

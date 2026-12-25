@@ -117,7 +117,8 @@ func daemonSourcedSteering(queue []steeringMessage) []steeringMessage {
 	for _, m := range queue {
 		// SessionStart hook context has a dedicated matcher-aware resume path.
 		// Persisting that daemon entry here would inject it a second time.
-		if m.Source != events.SteeringSourceUser && m.Kind != events.SteeringKindHookContext {
+		// User and peer steering is restored from the client-mutation journal.
+		if m.Source != events.SteeringSourceUser && m.Source != events.SteeringSourcePeer && m.Kind != events.SteeringKindHookContext {
 			out = append(out, m)
 		}
 	}

@@ -670,9 +670,10 @@ type LaunchConfigResolved struct {
 	Effective   LaunchConfigLayer            `json:"effective"`
 	Layers      map[string]LaunchConfigLayer `json:"layers"`
 	Provenance  map[string]string            `json:"provenance"`
-	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`  // .evener/launch.toml
-	Local       *RepoLaunchConfigStatus      `json:"local,omitempty"` // .evener/launch.local.toml
-	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`   // .evener/mcp.json
+	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`     // .evener/launch.toml
+	Local       *RepoLaunchConfigStatus      `json:"local,omitempty"`    // .evener/launch.local.toml
+	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`      // .evener/mcp.json
+	NamedMCP    []RepoLaunchConfigStatus     `json:"namedMcp,omitempty"` // MCP config files in the project that its launch files name
 	Diagnostics []LaunchConfigDiagnostic     `json:"diagnostics,omitempty"`
 }
 

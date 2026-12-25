@@ -14,30 +14,8 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/codeworker"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 )
-
-// retiredEvenerEnvVars are names the product no longer declares but that a
-// developer machine may still export from when it did. envvars cannot list them,
-// so they are carried here. Mirrors cmd/evener-hub/testmain_test.go.
-var retiredEvenerEnvVars = []string{"EVENER_API_TOKEN"}
-
-// productEvenerEnvVars is every EVENER_* variable Evener itself reads, plus the
-// retired names above. TestMain clears the lot. Deriving the set from envvars
-// rather than writing it out is the point: a variable added to the product is
-// isolated from these tests the day it exists, which a hand-kept list does not
-// manage (EVENER_PROVIDERS_CONFIG was missing from one). Mirrors the hub.
-func productEvenerEnvVars() []envvars.Var {
-	out := []envvars.Var{}
-	for _, v := range envvars.All() {
-		if strings.HasPrefix(v.Name, "EVENER_") {
-			out = append(out, v)
-		}
-	}
-	for _, name := range retiredEvenerEnvVars {
-		out = append(out, envvars.Var{Name: name})
-	}
-	return out
-}
 
 // TestMain isolates the entire cmd/evener test package from the developer's real
 // environment. EVENER_STATE_DIR is pointed at a throwaway directory so anything
@@ -123,12 +101,11 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	// Clear every EVENER_* product variable (including EVENER_STATE_DIR) BEFORE
-	// pinning EVENER_STATE_DIR to the throwaway below. Deriving from
-	// envvars.All() keeps this list current with the product. Mirrors the hub.
+	// Clear Evener's configuration and provider variables (including
+	// EVENER_STATE_DIR) BEFORE pinning EVENER_STATE_DIR to the throwaway below.
 	// The host temp bases RedirectHostTemp exported above stay: they keep the
 	// evener binaries these tests start from sweeping the developer's /tmp.
-	for _, v := range productEvenerEnvVars() {
+	for _, v := range loopbackguard.HostConfigEnvVars() {
 		if sandboxtest.Redirected(v) {
 			continue
 		}
@@ -139,20 +116,8 @@ func TestMain(m *testing.M) {
 	os.Setenv("XDG_CONFIG_HOME", envRoot+"/config")
 	os.Setenv("XDG_STATE_HOME", envRoot+"/state")
 	os.Setenv("XDG_CACHE_HOME", envRoot+"/cache")
-	// A default test must not reach a real provider whatever credentials the
-	// environment holds; only the explicit live run (-live-config) may.
-	var guard *loopbackGuard
-	if guardsLoopbackOnly(*liveConfig, os.Getenv) {
-		guard = &loopbackGuard{}
-		guard.install()
-	}
-	code := m.Run()
-	if guard != nil {
-		if refused := guard.attempts(); len(refused) > 0 {
-			fmt.Fprintf(os.Stderr, "evener TestMain: tests dialed non-loopback hosts: %v\n", refused)
-			code = 1
-		}
-	}
+	report := loopbackguard.ForTests()
+	code := report(m.Run())
 	os.RemoveAll(stateDir)
 	os.RemoveAll(envRoot)
 	if err := hostTemp.Discard(); err != nil {
@@ -179,4 +144,11 @@ func TestTestMainLeavesTheHostTempRedirectForChildren(t *testing.T) {
 	if !sandboxtest.Redirected(envvars.EVENERHostTempBases) {
 		t.Fatalf("%s = %q after TestMain, want the host temp redirect's own base", envvars.EVENERHostTempBases.Name, envvars.EVENERHostTempBases.Getenv())
 	}
+}
+
+// TestHostConfigNeverReachesTheTestEnvironment pins that TestMain clears what a
+// developer's shell or a CI host may export: a value left in place would
+// configure these tests, and a provider key would let them use a real service.
+func TestHostConfigNeverReachesTheTestEnvironment(t *testing.T) {
+	loopbackguard.RequireHostConfigCleared(t)
 }

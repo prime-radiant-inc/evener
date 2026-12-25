@@ -10,26 +10,15 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
-	t.Parallel()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	acceptHeadlessStart(t, store, "start-fenced", "work", false)
-	claim, ok, err := store.ClaimNextTurn()
-	if err != nil || !ok {
-		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
-	}
-	if err := store.IncorporateClaim(claim); err != nil {
-		t.Fatalf("IncorporateClaim: %v", err)
-	}
+// armStopFence journals an accepted but unfinished interrupt of the turn.
+func armStopFence(t *testing.T, store *HeadlessClientMutationStore, id, turnID string) {
+	t.Helper()
 	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{
-			ClientMutationID: "stop-crash",
-			ExpectedTurnID:   claim.TurnID,
-		}
-		payload := json.RawMessage(`{"clientMutationId":"stop-crash"}`)
+		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: id, ExpectedTurnID: turnID}
+		payload := json.RawMessage(`{"clientMutationId":"` + id + `"}`)
 		payloadHash := sha256.Sum256(payload)
-		snapshot.Journal["stop-crash"] = clientMutationRecord{
-			ClientMutationID:  "stop-crash",
+		snapshot.Journal[id] = clientMutationRecord{
+			ClientMutationID:  id,
 			Method:            clientMutationMethodInterrupt,
 			OperationState:    clientMutationOperationInFlight,
 			ExecutionState:    "interruptRequested",
@@ -43,6 +32,20 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("arm fence: %v", err)
 	}
+}
+
+func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
+	t.Parallel()
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	acceptHeadlessStart(t, store, "start-fenced", "work", false)
+	claim, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok {
+		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+	}
+	if err := store.IncorporateClaim(claim); err != nil {
+		t.Fatalf("IncorporateClaim: %v", err)
+	}
+	armStopFence(t, store, "stop-crash", claim.TurnID)
 	index := HeadlessTranscriptIndex{
 		Turns: map[string]HeadlessTranscriptTurn{
 			"start-fenced":    {TurnID: claim.TurnID, User: true},
@@ -86,34 +89,14 @@ func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	acceptHeadlessStart(t, store, "start-completed", "work", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}
 	if err := store.IncorporateClaim(claim); err != nil {
 		t.Fatalf("IncorporateClaim: %v", err)
 	}
-	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{
-			ClientMutationID: "stop-after-complete",
-			ExpectedTurnID:   claim.TurnID,
-		}
-		payload := json.RawMessage(`{"clientMutationId":"stop-after-complete"}`)
-		hash := sha256.Sum256(payload)
-		snapshot.Journal["stop-after-complete"] = clientMutationRecord{
-			ClientMutationID:  "stop-after-complete",
-			Method:            clientMutationMethodInterrupt,
-			OperationState:    clientMutationOperationInFlight,
-			ExecutionState:    "interruptRequested",
-			ProjectionState:   appwire.MutationProjectionReflected,
-			Payload:           payload,
-			PayloadHash:       hex.EncodeToString(hash[:]),
-			AttemptGeneration: 1,
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("arm fence: %v", err)
-	}
+	armStopFence(t, store, "stop-after-complete", claim.TurnID)
 	recovery, err := store.RecoverTranscribed(HeadlessTranscriptIndex{
 		Turns: map[string]HeadlessTranscriptTurn{
 			"start-completed": {TurnID: claim.TurnID, User: true},
@@ -139,7 +122,7 @@ func TestHeadlessRecoveryStartOutcomeSurvivesReplayUntilAcknowledged(t *testing.
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	acceptHeadlessStart(t, store, "start-unrecorded", "unrecorded work", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}

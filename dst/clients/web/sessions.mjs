@@ -19,6 +19,7 @@ const listed = (run) => async (page, action) => {
   };
   return (await besideList(page, runThere)) ?? refused("the list did not open");
 };
+export const stopListed = listed((page, { session }) => menu(page, session, "Stop"));
 const inList = { rename, archive, end, delete: remove, pin, unpin, favorite };
 export const ACTIONS = { ...inSession, ...Object.fromEntries(Object.entries(inList).map(([name, run]) => [name, listed(run)])) };
 

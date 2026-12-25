@@ -132,70 +132,6 @@ test("a target stays gated until a matching authoritative read opens it", async 
 	await runtime.stop();
 });
 
-// A runtime whose storage refuses writes while `full` is set, with a read that
-// has a row to settle, so that settling it needs a write.
-async function readOnFullStorage() {
-	const port = openDatabase();
-	const storage = { full: false };
-	const { runSync } = port;
-	port.runSync = (sql, ...params) => {
-		if (storage.full) throw new Error("Error code 13: database or disk is full");
-		return runSync(sql, ...params);
-	};
-	let nextId = 0;
-	const runtime = new NativeMutationRuntime(port, { createMutationId: () => `mutation-${++nextId}` });
-	const client = new FakeClient("ready");
-	client.on("turn/start", appliedReceipt);
-	await registerAndStart(runtime, client);
-	await runtime.submit(request("send"));
-	storage.full = true;
-	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
-	await expect(
-		runtime.reconcileAuthoritativeRead(lease!, readResponse("ref-1", { ids: ["mutation-1"] })),
-	).rejects.toThrow();
-	const sent = () => client.calls.map(({ params }) => (params as { clientMutationId: string }).clientMutationId);
-	return { runtime, client, storage, sent };
-}
-
-test("a message sent after storage failed under a read goes out once storage works, without another read", async () => {
-	vi.useFakeTimers();
-	try {
-		const { runtime, storage, sent } = await readOnFullStorage();
-		// Storage is still full at the first look again.
-		await vi.advanceTimersByTimeAsync(1_500);
-		storage.full = false;
-		await runtime.submit(request("send"));
-		expect(sent()).toEqual([]);
-
-		await vi.advanceTimersByTimeAsync(30_000);
-
-		expect(sent()).toEqual(["mutation-2"]);
-		await runtime.stop();
-	} finally {
-		vi.useRealTimers();
-	}
-});
-
-test("a read that storage failed under never opens the gate a newer read holds", async () => {
-	vi.useFakeTimers();
-	try {
-		const { runtime, client, storage, sent } = await readOnFullStorage();
-		storage.full = false;
-		await runtime.submit(request("send"));
-		const newer = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
-
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(sent()).toEqual([]);
-
-		await runtime.reconcileAuthoritativeRead(newer!, readResponse("ref-1", { ids: ["mutation-1"] }));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(sent()).toEqual(["mutation-2"]);
-		await runtime.stop();
-	} finally {
-		vi.useRealTimers();
-	}
-});
-
 test("submit returns the durable row's id as a local admission after an ordinary enqueue", async () => {
 	const runtime = new NativeMutationRuntime(openDatabase(), {
 		createMutationId: () => "mutation-1",
@@ -657,120 +593,6 @@ test("a non-authoritative read blocks attempted work without blocking later targ
 	await vi.waitFor(() => expect(secondClient.calls).toHaveLength(1));
 	expect(firstClient.calls).toHaveLength(0);
 	expect(await runtime.storage.getOutbox("mutation-1")).toMatchObject({ state: "blockedUnknown" });
-	await runtime.stop();
-});
-
-// A hub whose session's daemon died while a Stop was out. `running` says
-// whether a daemon still serves the session, whatever a saved read reports.
-async function stopWithoutAnAnswer() {
-	let next = 0;
-	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => `mutation-${++next}` });
-	const client = new FakeClient("ready");
-	const session = { running: true, answersStop: false };
-	const arrived: string[] = [];
-	const idOf = (params: unknown) => (params as { clientMutationId: string }).clientMutationId;
-	client.on("turn/interrupt", (params) => {
-		if (!session.running)
-			throw new WireError("thread not found", -32014, {
-				evenerErrorInfo: "sessionUnavailable",
-				clientMutationId: idOf(params),
-				mutationOutcome: "notAccepted",
-				retryDisposition: "none",
-			});
-		if (!session.answersStop)
-			throw new WireError("response lost", -32014, {
-				evenerErrorInfo: "mutationOutcomeUnknown",
-				clientMutationId: idOf(params),
-				mutationOutcome: "unknown",
-				retryDisposition: "automatic",
-			});
-		arrived.push(idOf(params));
-		return appliedReceipt(params);
-	});
-	client.on("turn/start", (params) => {
-		session.running = true;
-		arrived.push(idOf(params));
-		return appliedReceipt(params);
-	});
-	await registerAndStart(runtime, client);
-	// Nothing leaves the phone between the start of a read and its answer.
-	const startRead = () => {
-		const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client)!;
-		return (options: Parameters<typeof readResponse>[1] = {}) =>
-			runtime.reconcileAuthoritativeRead(lease, readResponse("ref-1", options));
-	};
-	await startRead()();
-	await runtime.submit(request("interrupt"));
-	await vi.waitFor(() => expect(client.calls).toHaveLength(1));
-	return { runtime, client, session, arrived, startRead };
-}
-
-const NOT_LOADED = { status: "notLoaded", authoritative: false };
-
-test.each([
-	["still submitting", false],
-	["already parked as uncertain", true],
-])(
-	"a Stop without an answer, %s, lets the messages behind it go once no daemon has the session",
-	async (_name, parked) => {
-		const { runtime, client, session, arrived, startRead } = await stopWithoutAnAnswer();
-		const answerRead = startRead();
-		if (parked) await runtime.storage.markUnknown("mutation-1", "blockedUnknown");
-		session.running = false;
-		await runtime.submit(request("send"));
-		await runtime.submit(request("send"));
-
-		await answerRead(NOT_LOADED);
-
-		await vi.waitFor(() => expect(arrived).toEqual(["mutation-2", "mutation-3"]));
-		// The Stop is settled before the message that starts the next run, so a
-		// later read of the running session has none to send again.
-		await startRead()();
-		await vi.waitFor(async () => expect(await runtime.storage.listOutbox()).toEqual([]));
-		expect(client.calls.map(({ method }) => method)).toEqual([
-			"turn/interrupt",
-			"turn/interrupt",
-			"turn/start",
-			"turn/start",
-		]);
-		await runtime.stop();
-	},
-);
-
-// The hub also answers from saved history while a daemon runs but failed to
-// answer the read.
-test("a Stop without an answer still reaches a daemon that a saved read missed", async () => {
-	const { runtime, session, arrived, startRead } = await stopWithoutAnAnswer();
-	const answerRead = startRead();
-	session.answersStop = true;
-	await runtime.submit(request("send"));
-
-	await answerRead(NOT_LOADED);
-
-	await vi.waitFor(() => expect(arrived).toEqual(["mutation-1", "mutation-2"]));
-	await runtime.stop();
-});
-
-test("a Stop without an answer keeps its place among uncertain messages of a session that isn't loaded", async () => {
-	const { runtime, client, session, arrived, startRead } = await stopWithoutAnAnswer();
-	const answerRead = startRead();
-	session.running = false;
-	await runtime.submit(request("send"));
-	await runtime.storage.markAttempted("mutation-2");
-	await runtime.submit(request("interrupt"));
-	await runtime.submit(request("send"));
-
-	await answerRead(NOT_LOADED);
-
-	await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-1")).toBeUndefined());
-	await startRead()(NOT_LOADED);
-	expect((await runtime.storage.listOutbox()).map(({ clientMutationId, state }) => [clientMutationId, state])).toEqual([
-		["mutation-2", "blockedUnknown"],
-		["mutation-3", "submitting"],
-		["mutation-4", "submitting"],
-	]);
-	expect(arrived).toEqual([]);
-	expect(client.calls).toHaveLength(2);
 	await runtime.stop();
 });
 
@@ -1363,6 +1185,75 @@ test("Send now on a message a Stop held sends it after that Stop", async () => {
 			["turn/start", "mutation-1"],
 		]),
 	);
+	await runtime.stop();
+});
+
+// A Stop goes out behind a message it held, and its answer is lost with the
+// connection. The next read is `saved`; one more message is written after it.
+async function loseStopThenRead(status: string, facts: object, resumeRequired = false) {
+	let nextId = 0;
+	const runtime = new NativeMutationRuntime(openDatabase(), {
+		createMutationId: () => `mutation-${++nextId}`,
+	});
+	const client = new FakeClient("connecting");
+	client.on("turn/start", appliedReceipt);
+	client.on("turn/interrupt", () => {
+		throw new Error("connection lost");
+	});
+	await registerAndStart(runtime, client);
+	await runtime.submit(request("send"));
+	await runtime.submit(request("interrupt"));
+	client.emitStateChange("ready");
+	const live = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.reconcileAuthoritativeRead(live!, readResponse("ref-1"));
+	await vi.waitFor(async () =>
+		expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "submitting", attempted: true }),
+	);
+	client.emitStateChange("reconnecting");
+	client.emitStateChange("ready");
+	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	const outcome = await runtime.reconcileAuthoritativeRead(lease!, {
+		...readResponse("ref-1", { status, authoritative: false, resumeRequired }),
+		...facts,
+	});
+	await runtime.submit(request("send"));
+	const starts = () =>
+		client.calls
+			.filter((call) => call.method === "turn/start")
+			.map((call) => (call.params as { clientMutationId: string }).clientMutationId);
+	return { runtime, client, outcome, starts };
+}
+
+test("a Stop whose session lost its daemon lets the next message go", async () => {
+	const { runtime, client, starts } = await loseStopThenRead("notLoaded", { servedFrom: "saved-index" });
+	await vi.waitFor(() => expect(starts()).toEqual(["mutation-3"]));
+	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(client.calls.filter((call) => call.method === "turn/interrupt")).toHaveLength(1);
+	// What the Stop held waits for the person, as after an answered one.
+	expect(await runtime.storage.getOutbox("mutation-1")).toMatchObject({ state: "canceled" });
+	expect(await runtime.storage.readStopEpoch(nativeMutationTargetKey("hub-1", "ref-1"))).toBe(1);
+	await runtime.stop();
+});
+
+test.each([
+	["the live read failed", "notLoaded", { servedFrom: "saved-index", fallbackReason: "live-read-failed" }],
+	["the hub sends no serving facts", "notLoaded", {}],
+	["the daemon needs a restart", "restartRequired", { servedFrom: "saved-index" }],
+])("a lost Stop keeps its place while its daemon may still run: %s", async (_name, status, facts) => {
+	const { runtime, starts } = await loseStopThenRead(status, facts);
+	await runtime.connectionReady();
+	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
+	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: false });
+	expect(starts()).toEqual([]);
+	await runtime.stop();
+});
+
+test("a lost Stop settles on a stopped session that needs a resume, and messages wait for that resume", async () => {
+	const { runtime, outcome, starts } = await loseStopThenRead("notLoaded", { servedFrom: "saved-index" }, true);
+	expect(outcome).toBe("blocked");
+	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: false });
+	expect(starts()).toEqual([]);
 	await runtime.stop();
 });
 
@@ -2425,6 +2316,53 @@ test("a settling read that fails leaves the target blocked, sends nothing and as
 	await expect(runtime.settleTarget("hub-1", "ref-1", client)).resolves.toBe("retry");
 
 	expect(client.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
+	await runtime.stop();
+});
+
+// No later read can send or settle what the phone holds for a session that is
+// gone, so its messages go back to the person instead of waiting for ever.
+test.each([
+	["was deleted", new WireError("deleted", -32011, { mutationOutcome: "targetDeleted", retryDisposition: "none" })],
+	[
+		"is not known to the hub",
+		new WireError("thread not found: thread-1", -32014, { evenerErrorInfo: "sessionUnavailable" }),
+	],
+])("a settling read of a session that %s gives its messages back", async (_what, refusal) => {
+	let next = 0;
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => `mutation-${(next += 1)}` });
+	const client = new FakeClient("ready");
+	client.on("thread/read", () => readResponse("ref-1"));
+	client.on("turn/start", appliedReceipt);
+	await registerAndStart(runtime, client);
+	const key = nativeMutationTargetKey("hub-1", "ref-1");
+	const other = nativeMutationTargetKey("hub-1", "ref-2");
+	// One the hub accepted and no read has shown yet, one without an answer, one
+	// still to send, and another session's.
+	await runtime.settleTarget("hub-1", "ref-1", client);
+	await runtime.submit(request("send"));
+	await vi.waitFor(async () => expect(await runtime.storage.listOptimistic(key)).toHaveLength(1));
+	runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.submit(request("send"));
+	await runtime.storage.markAttempted("mutation-2");
+	await runtime.storage.markUnknown("mutation-2", "blockedUnknown");
+	await runtime.submit(request("queue"));
+	await runtime.submit({ ...request("send"), targetRef: "ref-2" });
+	client.on("thread/read", () => Promise.reject(refusal));
+	const changed: (readonly string[])[] = [];
+	runtime.subscribeStorage((keys) => changed.push(keys));
+
+	await expect(runtime.settleTarget("hub-1", "ref-1", client)).resolves.toBe("blocked");
+
+	expect(await runtime.storage.listOutbox(key)).toEqual([]);
+	expect(await runtime.storage.listOptimistic(key)).toEqual([]);
+	const back = await runtime.storage.listRecovery(key);
+	expect(back.map((row) => [row.clientMutationId, row.recoveryKind])).toEqual([
+		["mutation-1", "orphaned"],
+		["mutation-2", "orphaned"],
+		["mutation-3", "orphaned"],
+	]);
+	expect(changed.flat()).toContain(key);
+	expect(await runtime.storage.listOutbox(other)).toHaveLength(1);
 	await runtime.stop();
 });
 

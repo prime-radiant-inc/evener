@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -714,9 +715,18 @@ func TestSessionActivityDelegateAdmissionNoticeCarriesKnownJobCount(t *testing.T
 		t.Fatal(created.Err)
 	}
 	requireSessionActivityInvalidation(t, s.events, s.ID(), s.ID(), appwire.SessionActivityResourceDelegates)
-	summary, err := s.ActivitySummary(t.Context(), subtree)
-	if err != nil || summary.Delegates.Total != 1 || !summary.Jobs.Known || summary.Jobs.Total != 0 {
-		t.Fatalf("summary after admission=%+v error=%v", summary, err)
+	// The delegate runs on, and each of its own notices can overtake a read,
+	// which then asks for the next. The client reads until one does not.
+	var summary appwire.SessionActivitySummary
+	testwait.Until(t, "a summary that no notice overtakes", func() bool {
+		var err error
+		if summary, err = s.ActivitySummary(t.Context(), subtree); err != nil {
+			t.Fatal(err)
+		}
+		return !summaryRefreshPending(t, summary)
+	})
+	if summary.Delegates.Total != 1 || !summary.Jobs.Known || summary.Jobs.Total != 0 {
+		t.Fatalf("summary after admission=%+v", summary)
 	}
 }
 

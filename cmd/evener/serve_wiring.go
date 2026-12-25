@@ -66,6 +66,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 	srv.SetNotesHumanSetFunc(func(outerID, note string) (appwire.NotesHumanSetResponse, error) {
 		return live.session().SetHumanNote(outerID, note)
 	})
+	srv.SetSessionMessageFunc(func(m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		return live.session().AcceptPeerMessage(m)
+	})
 	srv.SetUrlsRemoveFunc(func(outerID, id string) (bool, error) {
 		return live.session().RemoveSessionURL(outerID, id)
 	})
@@ -225,6 +228,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			return err
 		}
 		defer releaseAdmission()
+		if err := oldSess.RefuseClearWithUnreadPeerMessage(); err != nil {
+			return err
+		}
 		oldEnv := live.environment()
 		oldMeta := oldSess.Meta()
 		// A session that started in, or entered, a worktree lane keeps that
@@ -326,6 +332,22 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			}
 			undoWorktreeLane = undo
 		}
+		// The replacement's own saved record says which conversation it serves,
+		// so that whoever resumes it, and a hub that finds no daemon, still
+		// reaches it under the ref every client holds.
+		abandonReplacement := func() {
+			if undoWorktreeLane != nil {
+				undoWorktreeLane()
+			}
+			if err := newSess.SetWorkspaceRef(""); err != nil {
+				serveLogf(deps.serveDiagnosticOut(), newSess.ID(), "abandoned replacement keeps its claim on %s: %v", workspaceRef, err)
+			}
+			newSess.Close() // disposes clearEnv
+		}
+		if err := newSess.SetWorkspaceRef(workspaceRef); err != nil {
+			abandonReplacement()
+			return fmt.Errorf("record workspace ref: %w", err)
+		}
 		// The rendezvous is the last fallible step and the daemon's public
 		// address for this thread. Moving it before the replacement means a
 		// client that discovers the new session id can always reach a daemon
@@ -337,17 +359,21 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			closeSupersededSession(oldSess, true) // disposes oldEnv
 			if !bridge.waitForSessionBridgeDrain(oldSess.ID()) {
 				live.transitionMu.Unlock()
-				newSess.Close() // disposes clearEnv; old identity remains current
+				abandonReplacement() // old identity remains current
 				return errors.New("old session bridge did not drain before clear deadline")
 			}
 		}
 		if err := deps.updateIdentity(rvRegistration, newSess.ID(), clearWd); err != nil {
-			if undoWorktreeLane != nil {
-				undoWorktreeLane()
-			}
 			live.transitionMu.Unlock()
-			newSess.Close() // disposes clearEnv
+			abandonReplacement()
 			return fmt.Errorf("rendezvous update: %w", err)
+		}
+		// One session answers for a conversation. The newest claim wins where two
+		// are recorded, so a failure here loses nothing but the tidy record.
+		if oldMeta.WorkspaceRef != "" {
+			if err := oldSess.SetWorkspaceRef(""); err != nil {
+				serveLogf(deps.serveDiagnosticOut(), oldSess.ID(), "cleared session keeps its claim on %s: %v", workspaceRef, err)
+			}
 		}
 		// One projection commit swaps the live session, the daemon's identity,
 		// and the thread's history. The stable workspace ref remains subscribed

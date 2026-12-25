@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/envvars/userdirs"
@@ -90,21 +91,6 @@ func NewRootGuard(anchors ...string) RootGuard {
 // under ~/.claude or ~/.config, an MCP program in /opt/<vendor>/... or inside
 // the worktree, and the developer toolchain under /Applications/Xcode.app or
 // /Library/Developer are all at or below their anchors, not above them.
-//
-// The anchor check is made twice, on purpose. The textual pass catches the normal
-// case. The os.SameFile pass then catches every path that names an anchor (or an
-// anchor's ancestor) under a DIFFERENT SPELLING, which the textual pass cannot see
-// and canonicalization does not fix: on a case-insensitive filesystem
-// "/Users/JESSE" and "/Users/jesse" are one directory, EvalSymlinks returns
-// whichever spelling it was handed, and Seatbelt's own subpath matching is
-// case-insensitive — so the textual check would pass a root the kernel then honours
-// as the whole home tree. Unicode NFC-vs-NFD spellings, which APFS also treats as
-// one file, have the same shape.
-//
-// SameFile is used rather than case-folding because it asks the FILESYSTEM what it
-// considers the same file instead of guessing its collation and normalization
-// rules. A runtime.GOOS test would get both directions wrong: macOS volumes can be
-// case-sensitive, and Linux can mount case-insensitive filesystems.
 func (g RootGuard) Permit(root string) string {
 	if root == "" || !filepath.IsAbs(root) {
 		return ""
@@ -113,10 +99,8 @@ func (g RootGuard) Permit(root string) string {
 	if PathDepth(root) < 2 {
 		return "" // "/", "/Users", "/home", "/private", "/var", "/opt", "/Volumes", …
 	}
-	for _, anchor := range g.shared {
-		if identifier.PathUnder(anchor, root) { // root is at or above this anchor
-			return ""
-		}
+	if g.holdsAnchor(root) {
+		return ""
 	}
 	if fi, err := os.Stat(root); err == nil {
 		// The depth floor above judges the CANONICAL spelling, but macOS's own
@@ -131,13 +115,35 @@ func (g RootGuard) Permit(root string) string {
 				return "" // a top-level directory reached through a symlink
 			}
 		}
-		for _, anchor := range g.sharedTree {
-			if os.SameFile(fi, anchor) { // the same directory, differently spelled
-				return ""
-			}
-		}
 	}
 	return root
+}
+
+// holdsAnchor reports whether root, a cleaned absolute path, is at or above a
+// shared anchor, under any spelling of either.
+//
+// The check is made twice, on purpose. The textual pass catches the normal
+// case. The os.SameFile pass then catches every path that names an anchor (or an
+// anchor's ancestor) under a DIFFERENT SPELLING, which the textual pass cannot see
+// and canonicalization does not fix: on a case-insensitive filesystem
+// "/Users/JESSE" and "/Users/jesse" are one directory, EvalSymlinks returns
+// whichever spelling it was handed, and Seatbelt's own subpath matching is
+// case-insensitive — so the textual check would pass a root the kernel then honours
+// as the whole home tree. Unicode NFC-vs-NFD spellings, which APFS also treats as
+// one file, have the same shape.
+//
+// SameFile is used rather than case-folding because it asks the FILESYSTEM what it
+// considers the same file instead of guessing its collation and normalization
+// rules. A runtime.GOOS test would get both directions wrong: macOS volumes can be
+// case-sensitive, and Linux can mount case-insensitive filesystems.
+func (g RootGuard) holdsAnchor(root string) bool {
+	for _, anchor := range g.shared {
+		if identifier.PathUnder(anchor, root) {
+			return true
+		}
+	}
+	fi, err := os.Stat(root)
+	return err == nil && slices.ContainsFunc(g.sharedTree, func(anchor os.FileInfo) bool { return os.SameFile(fi, anchor) })
 }
 
 // CanonicalPath resolves p to its absolute, SYMLINK-RESOLVED, alias-stripped

@@ -1,6 +1,8 @@
 package evener_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"maps"
 	"os"
@@ -110,6 +112,7 @@ func TestIOSLanesRunForWhatTheyRead(t *testing.T) {
 		{"view", []string{"ios/Packages/EvenerUI/Sources/EvenerUI/New.swift"}, []string{"archive", "simulator"}},
 		{"view test", []string{"ios/Packages/EvenerUI/Tests/EvenerViewTests/New.swift"}, []string{"simulator"}},
 		{"recorded frames the kit tests read", []string{"appwire-client/typescript/fixtures/basic-turn.jsonl"}, []string{"kit"}},
+		{"how a saved build is restored", []string{"ios/scripts/saved-build.sh"}, []string{"archive", "simulator"}},
 		{"project", []string{"ios/project.yml"}, []string{"archive", "distribution", "simulator"}},
 		{"release notes", []string{"ios/TestFlight.txt", "ios/README.md"}, nil},
 		{"hub source", []string{"cmd/evener-hub/main.go"}, nil},
@@ -325,5 +328,210 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 				t.Errorf("qualification passes = %t, want %t", got, c.want)
 			}
 		})
+	}
+}
+
+// A lane may start from a saved build only if losing it costs time alone. Only
+// a push to main may save one. A push and a dispatch start from none, so either
+// shows what a saved build may have hidden.
+func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
+	for lane, job := range readCacheWorkflow(t, iosSwiftWorkflowPath) {
+		for _, step := range job.Steps {
+			var condition string
+			switch {
+			case strings.Contains(step.Run, "saved-build.sh restore"):
+				condition = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+				if job.Permissions["actions"] != "read" || job.Permissions["contents"] != "read" {
+					t.Errorf("%s: cannot ask GitHub for saved builds with permissions %v", lane, job.Permissions)
+				}
+			case strings.Contains(step.Run, "saved-build.sh pack"):
+				condition = "env.SAVES == 'true'"
+				if !strings.HasPrefix(job.Env["SAVES"], "${{ github.event_name == 'push' ") {
+					t.Errorf("%s: saves when %s", lane, job.Env["SAVES"])
+				}
+			case strings.Contains(step.With["name"], "steps.pack."):
+				condition = "steps.pack.outputs.name"
+			default:
+				continue
+			}
+			if step.If != condition || !step.ContinueOnError {
+				t.Errorf("%s: %q runs if %q, continue-on-error %v, want it to run if %q and never fail the lane", lane, step.Name, step.If, step.ContinueOnError, condition)
+			}
+		}
+	}
+}
+
+// savedBuildStubs answer for GitHub and Xcode. gh lists runs newest first by
+// the branch and event asked for, and holds main's commits apart from the one a
+// tag named main points to. xcodebuild notes what it found in the compile cache
+// it was told to use and leaves $BUILD there.
+var savedBuildStubs = map[string]string{
+	"gh": `#!/usr/bin/env bash
+set -euo pipefail
+case "$2" in
+  */workflows/ios-swift.yml/runs\?*) answer='{"workflow_runs":[
+    {"id":9,"event":"pull_request","head_branch":"main","head_sha":"c9"},
+    {"id":8,"event":"push","head_branch":"other","head_sha":"c8"},
+    {"id":4,"event":"push","head_branch":"main","head_sha":"tagged"},
+    {"id":3,"event":"push","head_branch":"main","head_sha":"c3"},
+    {"id":2,"event":"push","head_branch":"main","head_sha":"c2"},
+    {"id":1,"event":"push","head_branch":"main","head_sha":"c1"}]}' ;;
+  */compare/refs/heads/main...tagged\?*) answer='{"status":"diverged"}' ;;
+  */compare/refs/heads/main...c?\?*) answer='{"status":"behind"}' ;;
+  */runs/*/artifacts\?name=*)
+    run="${2#*/runs/}"; id="${run%%/*}-${2#*=}"; answer='{"artifacts":[{"id":"gone","expired":true}]}'
+    [ ! -e "$ARTIFACTS/$id.zip" ] || answer='{"artifacts":[{"id":"'"$id"'","expired":false}]}' ;;
+  */artifacts/*/zip) id="${2%/zip}"; exec cat "$ARTIFACTS/${id##*/}.zip" ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
+esac
+[ "$3" = --jq ]
+jq -r "$4" <<<"$answer"
+`,
+	"xcodebuild": `#!/usr/bin/env bash
+for arg; do
+  case "$arg" in
+    -version) printf 'Xcode 1\nBuild version 1A1\n' ;;
+    COMPILATION_CACHE_ENABLE_CACHING=YES) caching=yes ;;
+    COMPILATION_CACHE_CAS_PATH=*) cache="${arg#*=}" ;;
+    build-for-testing) mkdir -p ios/build/DerivedData/Build/Products; touch ios/build/DerivedData/Build/Products/a.xctestrun ;;
+    test-without-building) echo '✔ Test smoke() passed after 0.1 seconds.' ;;
+  esac
+done
+[ -n "${caching:-}" ] && [ -n "${cache:-}" ] || exit 0
+cat "$cache/compiled" >"$FOUND" 2>/dev/null
+mkdir -p "$cache" && printf %s "$BUILD" >"$cache/compiled"
+`,
+	"xcrun": "#!/bin/sh\necho device\n",
+}
+
+// runSavedBuildLane runs a lane's shipped steps in a checkout and on a runner
+// of their own: those of a push when saveAs names the run to save as, and
+// otherwise those of a pull request. It returns what the build found in its
+// compile cache, and whether the restore failed.
+func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, build string) (found string, restored error) {
+	t.Helper()
+	root, bin, runner := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{"saved-build.sh", "archive-release.sh", "test-ci-simulator.sh"} {
+		copyRepositoryFile(t, ".", root, "ios/scripts/"+name, 0o755)
+	}
+	writeTestFile(t, filepath.Join(root, "ios", "scripts", "check-distribution-bundles.sh"), []byte("#!/bin/sh\n"), 0o755)
+	for name, stub := range savedBuildStubs {
+		writeTestFile(t, filepath.Join(bin, name), []byte(stub), 0o755)
+	}
+	output := filepath.Join(runner, "output")
+	job := readCacheWorkflow(t, iosSwiftWorkflowPath)[lane]
+	expand := func(value string) string {
+		packed, _ := os.ReadFile(output)
+		name, _ := strings.CutPrefix(strings.TrimSpace(string(packed)), "name=")
+		return strings.NewReplacer("${{ steps.pack.outputs.name }}", name,
+			"${{ matrix.part }}", "session", "${{ matrix.tests }}", "-only-testing:Smoke").Replace(value)
+	}
+	execute := func(step cacheWorkflowStep) error {
+		cmd := exec.Command("bash", "-e", "-c", expand(step.Run))
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"SAVED_BUILD="+job.Env["SAVED_BUILD"], "ImageVersion=image", "GITHUB_REPOSITORY=owner/repo", "GITHUB_RUN_ID=1",
+			"GITHUB_OUTPUT="+output, "ARTIFACTS="+artifacts, "BUILD="+build, "FOUND="+filepath.Join(runner, "found"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Logf("%s: %v\n%s", step.Run, err, out)
+		}
+		return err
+	}
+	for _, step := range job.Steps {
+		switch {
+		case strings.Contains(step.Run, "saved-build.sh restore"):
+			if saveAs == "" {
+				restored = execute(step)
+			}
+		case strings.Contains(step.Run, "saved-build.sh pack"):
+			if saveAs != "" {
+				if err := execute(step); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case strings.Contains(step.With["name"], "steps.pack."):
+			if saveAs != "" {
+				zipArtifact(t, filepath.Join(root, step.With["path"]), filepath.Join(artifacts, saveAs+"-"+expand(step.With["name"])+".zip"))
+			}
+		case strings.Contains(step.Run, "ios/scripts/"):
+			if err := execute(step); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	content, _ := os.ReadFile(filepath.Join(runner, "found"))
+	return string(content), restored
+}
+
+// zipArtifact stores a file as upload-artifact does, which takes a name once in
+// a run.
+func zipArtifact(t *testing.T, path, zipPath string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(zipPath); err == nil {
+		t.Fatalf("%s is saved twice", filepath.Base(zipPath))
+	}
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	entry, err := archive.Create(filepath.Base(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, zipPath, buffer.Bytes(), 0o644)
+}
+
+// The lane's own build on a pull request finds what its build on main compiled,
+// and nothing that anyone else saved.
+func TestIOSSavedBuildReachesTheNextBuild(t *testing.T) {
+	for _, tool := range []string{"jq", "unzip"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: %v", tool, err)
+		}
+	}
+	lanes := []string{"archive", "simulator"}
+	artifacts := t.TempDir()
+	for _, lane := range lanes {
+		// Run 3 saved nothing.
+		for run, build := range map[string]string{"9": "pull request", "8": "branch", "4": "tag", "2": "newest", "1": "older"} {
+			if found, _ := runSavedBuildLane(t, lane, artifacts, run, lane+" "+build); found != "" {
+				t.Errorf("a push started %s from %q, want a build from scratch", lane, found)
+			}
+		}
+	}
+	for _, lane := range lanes {
+		if found, err := runSavedBuildLane(t, lane, artifacts, "", "next"); err != nil || found != lane+" newest" {
+			t.Errorf("%s started from %q, %v, want the newest that a push to main saved", lane, found, err)
+		}
+		if found, err := runSavedBuildLane(t, lane, t.TempDir(), "", "next"); err != nil || found != "" {
+			t.Errorf("with nothing saved %s started from %q, %v", lane, found, err)
+		}
+	}
+
+	// The newest are cut short: nothing of them may be left to build on.
+	saved, err := filepath.Glob(filepath.Join(artifacts, "2-*.zip"))
+	if err != nil || len(saved) != len(lanes) {
+		t.Fatalf("run 2 saved %v, %v, want one artifact for each lane", saved, err)
+	}
+	for _, path := range saved {
+		whole, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, whole[:len(whole)/2], 0o644)
+	}
+	for _, lane := range lanes {
+		if found, err := runSavedBuildLane(t, lane, artifacts, "", "next"); err == nil || found != "" {
+			t.Errorf("with half an artifact %s started from %q, %v", lane, found, err)
+		}
 	}
 }

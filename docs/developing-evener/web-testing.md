@@ -66,6 +66,7 @@ Add a Playwright test only for a major end-to-end user workflow that crosses bro
 
 - **Use web-first locators and auto-waiting assertions.** Prefer `getByRole`, `getByLabel`, `getByPlaceholder`, and `getByTestId` with `await expect(locator).toBeVisible()`.
 - **Use opaque sentinel tokens for round-trip plumbing.** Send tokens like `E2E_TOOL_TRIGGER` or `E2E_LIFECYCLE_OPEN_101` and assert the scripted reply token (`E2E_REPLY ...`, `E2E_TOOL_DONE ...`) rather than matching natural-language prose.
+- **Hold a scripted reply open to assert its live state.** The scripted model answers in milliseconds, and a reply recorded before its live text is published [reaches the browser only as history](../product/history-content.md#live-message-handoff). Have the script call `HoldFinish` on it, assert against `liveAgentMessages`, then let it settle with `finishHeldReplies`.
 - **No sleeps or fixed waits.** Never call `page.waitForTimeout` or spin in polling loops.
 - **No raw CDP or custom browser harnesses.** Use standard Playwright APIs and `playwright.config.ts` (`webServer` starts and cleanly tears down `evener-dev dev web-e2e-server`).
 - **No meta-tests.** Never write unit tests whose job is testing the E2E suite or its runner.

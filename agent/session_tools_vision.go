@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -380,7 +381,6 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 		return ctx.Err()
 	} else if vision.description != "" {
 		s.markToolResultImageDescribed(r.CallID)
-		desc := vision.description + "\n" + formatVisionSideChannelStats(vision)
 		// Include the file path so the agent can correlate descriptions to
 		// specific files when multiple images/documents are read in one round.
 		label := "Image description (from vision)"
@@ -390,9 +390,14 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 		if path != "" {
 			label += " for " + path
 		}
+		// The path and the vision model's transcription of outside content are
+		// the only text here the harness did not write, so they are escaped as
+		// model prose; the stats and the closing reminder are the harness's own
+		// framing, which the steer's replay escape keeps.
+		described := sysmsg.EscapeModelAuthoredFrames(label + ": " + vision.description)
 		var steerErr error
 		if abortErr := s.withResponseSideEffects(ctx, func() {
-			steerErr = s.steerKind(label+": "+desc+"\n"+systemReminder(visionConsumerReminder),
+			steerErr = s.steerKind(described+"\n"+formatVisionSideChannelStats(vision)+"\n"+systemReminder(visionConsumerReminder),
 				events.SteeringKindImageDescription)
 		}); abortErr != nil {
 			return abortErr

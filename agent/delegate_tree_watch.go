@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -479,20 +478,11 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		if open == nil {
 			open = transcript.OpenWriterForSession
 		}
-		settled := jobstore.EventWatchSendDelivered
-		_, err = appendColdDelegateNotificationDurablyWithOpen(path, sessionID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), now, open)
-		if state.ReceiverDelegateID != "" && errors.Is(err, fs.ErrNotExist) {
-			// A delegate without a transcript can never take the frame, and
-			// bootstrap closes its resumability next: settle the frame as dropped.
-			settled = jobstore.EventWatchSendDropped
-			dropped := *exact
-			dropped.DiagnosticReason = notResumableMissingChildTranscript
-			exact = &dropped
-		} else if err != nil {
+		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), now, open); err != nil {
 			return err
 		}
 		if err := store.Append(jobstore.Event{
-			Kind:      settled,
+			Kind:      jobstore.EventWatchSendDelivered,
 			TS:        now,
 			WatchSend: exact,
 		}); err != nil {

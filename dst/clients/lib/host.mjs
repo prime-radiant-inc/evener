@@ -145,12 +145,6 @@ export class World {
       });
     });
   }
-  // The conversation on screen as a late action ends: by the time the caller hears of the end, the next action may
-  // have opened another one.
-  shown(realm) {
-    const ref = this.kind.view(realm)?.open?.ref;
-    return ref === undefined ? {} : { ref };
-  }
   // Clients other than the addressed one that have something to do, with the time it is due.
   wake() {
     let wake;
@@ -266,7 +260,7 @@ const OPS = {
     return { realm };
   },
   storage(request) {
-    this.profile(request.profile).setFault(request.fault, request.ms);
+    this.profile(request.profile).setFault(request.fault, request.ms, request.after);
   },
   // An action that has to wait for the hub answers `pending` and reports its end in `acts` of a later response.
   // Starting another one abandons it, as a person moving on would.
@@ -274,7 +268,7 @@ const OPS = {
     const realm = this.realm(request.client);
     const id = `${realm.id}/${realm.boot}/${++realm.serial}`;
     if (realm.action !== null) {
-      this.finished.push({ act: realm.action, taken: false, reason: "abandoned", ...this.shown(realm) });
+      this.finished.push({ act: realm.action, taken: false, reason: "abandoned" });
       realm.waiters = [];
     }
     realm.action = id;
@@ -283,7 +277,7 @@ const OPS = {
     const end = (result) => {
       if (realm.action !== id) return;
       realm.action = null;
-      if (answered) this.finished.push({ act: id, ...result, ...this.shown(realm) });
+      if (answered) this.finished.push({ act: id, ...result });
       else outcome = result;
     };
     realm.task(() => {

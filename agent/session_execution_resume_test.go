@@ -3,9 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,6 +31,13 @@ func restoreExecutionSession(t *testing.T, stateDir, id string) *Session {
 
 func restoreExecutionSessionWith(t *testing.T, stateDir, id string, adapter *executionAdapter) *Session {
 	t.Helper()
+	return restoreExecutionSessionOn(t, stateDir, id, adapter, nil)
+}
+
+// restoreExecutionSessionOn is restoreExecutionSessionWith for a restore that
+// attached may give another disk before it records anything.
+func restoreExecutionSessionOn(t *testing.T, stateDir, id string, adapter llm.ProviderAdapter, attached func(*Session)) *Session {
+	t.Helper()
 	meta, err := schema.LoadSessionMeta(stateDir, id)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +48,7 @@ func restoreExecutionSessionWith(t *testing.T, stateDir, id string, adapter *exe
 		StateDir:       stateDir,
 		LLMRetryPolicy: &llm.RetryPolicy{MaxRetries: 2},
 		LLMSleep:       func(context.Context, time.Duration) error { return nil },
-		testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true, restoredTranscriptAttached: attached},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -503,15 +513,35 @@ func crashImageAt(t *testing.T, s *Session, cut func(schema.Turn) bool) string {
 	s.SetTranscriptRecordedFunc(func(rec transcript.Record) {
 		if !taken && cut(rec.Turn) {
 			taken = true
-			copyCrashImage(t, s, image)
+			copyCrashImage(t, s.stateDir, image)
 		}
 	})
 	return image
 }
 
-func copyCrashImage(t *testing.T, s *Session, image string) {
+// copyCrashImage copies a running session's state directory as it stands. A
+// file that is gone before it is read was a temporary one.
+func copyCrashImage(t *testing.T, stateDir, image string) {
 	t.Helper()
-	if err := os.CopyFS(image, os.DirFS(s.stateDir)); err != nil {
+	if err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stateDir, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(image, rel), 0o700)
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(image, rel), data, 0o600)
+	}); err != nil {
 		t.Errorf("copy the crash image: %v", err)
 	}
 }
@@ -602,6 +632,20 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
 			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
 		},
+		"after the completion, its message never settled": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
+			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			send: func(t *testing.T, s *Session) {
+				acceptStart(t, s, "cm-answered")
+				store := s.clientMutations
+				store.faults.BeforeEffectSnapshotRename = func() error {
+					if store.state.PendingExecutions["cm-answered"].ExecutionState == "incorporated" {
+						return syscall.ENOSPC
+					}
+					return nil
+				}
+			},
+		},
 		"the answer to a queued message": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
 			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
@@ -653,7 +697,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			} else {
 				acceptStart(t, s, "cm-answered")
 			}
-			if err := runAcceptedInput(s); err != nil {
+			if err := runAcceptedInput(s); err != nil && !errors.Is(err, syscall.ENOSPC) {
 				t.Fatal(err)
 			}
 			id := s.ID()
@@ -704,6 +748,117 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			again := transcriptTurnsOf(t, restoreExecutionSession(t, image, id))
 			if got := spanKinds(again, turnID); !slices.Equal(got, kinds) {
 				t.Errorf("a second resume changed the answered turn from %v to %v", kinds, got)
+			}
+		})
+	}
+}
+
+// requirePairedToolCalls checks what a provider checks: a request's tool results
+// stand right behind the message that made their calls, one for each call.
+func requirePairedToolCalls(t *testing.T, messages []llm.Message) {
+	t.Helper()
+	open := map[string]bool{}
+	for i, message := range append(slices.Clone(messages), llm.Message{}) {
+		results := false
+		for _, part := range message.Content {
+			if part.ToolResult == nil {
+				continue
+			}
+			results = true
+			if !open[part.ToolResult.ToolCallID] {
+				t.Errorf("message %d answers %s, which the message before it did not call", i, part.ToolResult.ToolCallID)
+			}
+			delete(open, part.ToolResult.ToolCallID)
+		}
+		if results {
+			continue
+		}
+		if len(open) != 0 {
+			t.Errorf("message %d follows calls with no result: %v", i, open)
+		}
+		open = map[string]bool{}
+		for _, call := range assistantToolCalls(message) {
+			open[call.ID] = true
+		}
+	}
+}
+
+// A daemon can die at any point of the recovery that finishes an answered turn,
+// and a disk can refuse the recovery's entries while the session goes on. The
+// next restore finishes the turn: it ends once, never runs again, and leaves a
+// history the provider takes.
+func TestResumeFinishesAnAnsweredTurnAnEarlierResumeLeftOpen(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		// refused is the first entry the recovery could not record.
+		refused schema.TurnKind
+		// later is whether another message ran before the next restore.
+		later bool
+	}{
+		"before its tool results":                    {refused: schema.TurnToolResults},
+		"before its tool results, a message later":   {refused: schema.TurnToolResults, later: true},
+		"before its completion":                      {refused: schema.TurnCompletion},
+		"before its completion, and a message later": {refused: schema.TurnCompletion, later: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, adapter := newExecutionSession(t)
+			image := crashImageAt(t, s, recordedMessage("c1"))
+			adapter.script(toolRound(sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn)))
+			acceptStart(t, s, "cm-answered")
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatal(err)
+			}
+			id := s.ID()
+			s.Close()
+
+			model, asked := &agenttest.ModelTrackingAdapter{Provider: "openai", Respond: func(llm.Request) (llm.Response, error) {
+				return agenttest.CommunicateResponse(true, "done"), nil
+			}}, 0
+			run := func(s *Session, messages ...string) {
+				t.Helper()
+				for _, message := range messages {
+					acceptStart(t, s, message)
+				}
+				if err := runAcceptedInput(s); err != nil {
+					t.Fatal(err)
+				}
+				asked += len(messages)
+				if got := len(model.Requests()); got != asked {
+					t.Errorf("%d model calls, want %d: one for each later message", got, asked)
+				}
+			}
+			var healed atomic.Bool
+			resumed := restoreExecutionSessionOn(t, image, id, model, func(s *Session) {
+				refuseEntriesUntil(t, s, tc.refused, &healed)
+			})
+			answered := firstInputTurn(t, transcriptTurnsOf(t, resumed))
+			if ends := completionsOf(transcriptTurnsOf(t, resumed), answered); len(ends) != 0 {
+				t.Fatalf("setup: the refused recovery left the completions %v", ends)
+			}
+			requireNothingOwed(t, resumed)
+			healed.Store(true)
+			if tc.later {
+				run(resumed, "cm-later")
+			}
+
+			for range 2 {
+				killed := filepath.Join(t.TempDir(), "killed")
+				copyCrashImage(t, resumed.stateDir, killed)
+				resumed.Close()
+				resumed = restoreExecutionSessionOn(t, killed, id, model, nil)
+				run(resumed)
+				turns := transcriptTurnsOf(t, resumed)
+				if ends := completionsOf(turns, answered); !slices.Equal(ends, []schema.TurnCompletionStatus{schema.TurnCompleted}) {
+					t.Errorf("completions of the answered turn = %v, want one completed", ends)
+				}
+				if kinds := spanKinds(turns, answered); slices.Contains(kinds, schema.TurnReopen) {
+					t.Errorf("the answered turn was reopened: %v", kinds)
+				}
+			}
+			run(resumed, "cm-next")
+			for _, request := range model.Requests() {
+				requirePairedToolCalls(t, request.Messages)
 			}
 		})
 	}
@@ -771,7 +926,7 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 			s.registerTool("crash_point", "", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
 				tc.accept(t, s, cancel, ended)
 				if tc.cut == nil {
-					copyCrashImage(t, s, image)
+					copyCrashImage(t, s.stateDir, image)
 				}
 				return "ok", nil
 			})

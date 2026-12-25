@@ -126,6 +126,9 @@ func TestEndpointChildEnvironmentsPreserveWarmCaches(t *testing.T) {
 				t.Errorf("fixture %s = %q, want %q", key, got, want)
 			}
 		}
+		if got := os.Getenv("EVENER_OFFLINE"); got != "1" {
+			t.Errorf("fixture EVENER_OFFLINE = %q: a hub started here would fetch the model catalog", got)
+		}
 	})
 	for name, build := range map[string]func(string) []string{
 		"overlap": func(root string) []string { return endpointOverlapEnv(root, "winner") },

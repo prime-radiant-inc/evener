@@ -183,6 +183,7 @@ func writeHeaderOnly(t testing.TB, fx fixture) (string, [][]byte) {
 }
 
 func TestAppendEntryByEntryMatchesTheReference(t *testing.T) {
+	t.Parallel()
 	fx := everything()
 	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()
@@ -324,6 +325,7 @@ func joinLines(lines [][]byte) []byte {
 }
 
 func TestReplayAfterCrashIsIdempotent(t *testing.T) {
+	t.Parallel()
 	// The replayed entries continue the open turn: they add usage to its
 	// summary and complete a call item, both in-place updates.
 	// pastCrash counts the entries past the crash: the result and what
@@ -346,7 +348,10 @@ func TestReplayAfterCrashIsIdempotent(t *testing.T) {
 			entryLine(completion("turn_m40", schema.TurnCompleted, 55, 5000)),
 		}, pastCrash: 3},
 	} {
-		t.Run(name, func(t *testing.T) { replayAfterCrash(t, tc.tail, tc.pastCrash) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			replayAfterCrash(t, tc.tail, tc.pastCrash)
+		})
 	}
 }
 
@@ -570,6 +575,7 @@ func TestCorruptSidecarRebuilds(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := writeFixture(t, fx)
 			dir := t.TempDir()
 			x := openIndex(t, path, dir)

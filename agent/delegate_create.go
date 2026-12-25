@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -264,35 +265,47 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		result.ArtifactsDir = advertiseArtifactsDir(artifactsDir)
 		return result
 	}
+	// A start that fails answers the inline caller from this result, so its
+	// waiter must not claim the report: nobody would commit it.
+	withdrawInline := func() {
+		s.delegateController.withdrawInlineWaiter(started.lease.delegateID, started.lease.generation, inlineWaiter)
+	}
 	// ReserveCreate always mints a child session id, so an empty one is a bug:
 	// fail closed rather than silently skip the per-delegation artifacts dir.
 	artifactsDir, err = ensureDelegateArtifactsDir(s.stateDir, started.descriptor.ChildSessionID)
 	if err != nil {
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "artifacts_dir_failed"))
 	}
 	s.delegateController.emitDelegateUpdate(started.plan)
 	prepared, err := runtime.construct(ctx, args, selection, started, isolation)
 	if err != nil {
 		removeArtifacts()
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "construction_failed"))
 	}
 	if err := s.delegateController.AttachRuntime(started.lease, prepared.sub.sess); err != nil {
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, prepared, false, err, "construction_failed"))
 	}
 	if err := runtime.adopt(prepared); err != nil {
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, prepared, true, err, "construction_failed"))
 	}
 	claim, err := s.delegateController.BeginStartInput(started.lease)
 	if err != nil {
+		withdrawInline()
 		return createResult(runtime.failAdoptedStart(started, isolation, prepared, err, "input_admission_failed"))
 	}
 	preseedErr := runtime.preseedInput(prepared.sub.sess, task, started.transcriptPath, s.transcriptAuthor())
 	if preseedErr != nil {
-		finish := delegatePermanentStartFailure(preseedErr, "input_persist_failed")
+		withdrawInline()
+		finish := delegatePermanentStartFailure(preseedErr, delegateInputPersistFailed)
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
-		s.delegateController.emitDelegateUpdates(plans)
+		s.announceFailedStart(plans)
 		if completeErr != nil {
 			runtime.retainAdoptedWithoutLaunch(prepared)
+			s.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, nil)
 			return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
 		}
 		runtime.retainAdoptedWithoutLaunch(prepared)
@@ -456,6 +469,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	childConfig.AgentName = agentName
 	childConfig.ReasoningEffort = reasoningEffort
 	childConfig.MCPConfigFiles = nil
+	childConfig.ProjectMCPConfigFiles = nil
 	childConfig.MCPInline = nil
 	// Resolve inherited ToolMode/CodeMode after the child's final effective tool
 	// ceiling: when the ceiling or explicit role allowlist omits run_code, fall
@@ -820,7 +834,7 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 		runtimeForClose = prepared.sub.sess
 	}
 	plans, claimedForClose, finishErr := runtime.owner.delegateController.FailCommittedStart(started.lease, finish, reason, runtimeForClose)
-	runtime.owner.delegateController.emitDelegateUpdates(plans)
+	runtime.owner.announceFailedStart(plans)
 	if committedStartFailureDisposition(finishErr) == delegateCommittedStartFailureStopWon {
 		// The stop settled the generation, so this exit owns the rollback of
 		// whatever nobody else holds: the unadopted child, unless the controller
@@ -838,6 +852,13 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 	}
 	if finishErr != nil {
 		retainErr := runtime.retainFailedStartCandidate(prepared)
+		retained := prepared
+		if retainErr != nil {
+			retained = nil
+		}
+		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, func() {
+			runtime.discardRetainedStart(started, isolation, retained)
+		})
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(constructionErr, finishErr, retainErr))
 	}
 	if prepared != nil {
@@ -865,12 +886,63 @@ func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSuba
 	return errDelegateTargetBusy
 }
 
+// announceFailedStart publishes a failed start's settlement and delivers its
+// report to the delegate's owner. A delivery that cannot land yet stays queued.
+func (s *Session) announceFailedStart(plans delegateMutationPlans) {
+	if err := s.executeDelegateMutationPlans(plans); err != nil {
+		s.emit(warningDataFromError("delegate result delivery incomplete", err))
+	}
+}
+
+// scheduleFailedStartRetry settles a committed start whose failure the journal
+// refused, once the journal takes it, then runs discard for what the start
+// retained. A stop or a close that comes first owns the generation and ends the
+// retries. It does nothing when the start owes no failure.
+func (s *Session) scheduleFailedStartRetry(lease delegateLease, delay time.Duration, discard func()) {
+	if !s.delegateController.failedStartOwed(lease) {
+		return
+	}
+	s.sclock().AfterFunc(delay, func() {
+		plans, settled := s.delegateController.retryFailedStart(lease)
+		if !settled {
+			s.scheduleFailedStartRetry(lease, min(delay*2, jobNotificationRetryMaxDelay), discard)
+			return
+		}
+		s.announceFailedStart(plans)
+		if discard != nil {
+			discard()
+		}
+	})
+}
+
+// discardRetainedStart takes back what a failed start kept until the journal
+// held its failure: its child, when it has one, and its isolation. A session
+// that is closing refuses the lane rollback and leaves the lane to the sweep.
+func (runtime delegateRuntime) discardRetainedStart(started delegateStartCommit, isolation delegateIsolation, prepared *preparedSubagentRun) {
+	if prepared != nil {
+		runtime.owner.subagents.removeSession(prepared.sub.id, prepared.sub.sess)
+		prepared.disposeUnadopted()
+	}
+	if isolation.worktreePath != "" {
+		admission, fenced := runtime.owner.beginEnvWork("delegate lane rollback for " + isolation.worktreePath)
+		if !fenced {
+			return
+		}
+		defer runtime.owner.endEnvWork(admission)
+		isolation.laneAdmission, isolation.laneFenced = admission, true
+	}
+	isolation.cleanup(runtime.owner, started.lease.delegateID)
+}
+
 func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, isolation delegateIsolation, prepared *preparedSubagentRun, startErr error, reason string) delegateResult {
 	finish := delegatePermanentStartFailure(startErr, reason)
 	plans, _, finishErr := runtime.owner.delegateController.FailCommittedStart(started.lease, finish, reason, nil)
-	runtime.owner.delegateController.emitDelegateUpdates(plans)
+	runtime.owner.announceFailedStart(plans)
 	if finishErr != nil {
 		runtime.retainAdoptedWithoutLaunch(prepared)
+		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, func() {
+			runtime.discardRetainedStart(started, isolation, prepared)
+		})
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(startErr, finishErr))
 	}
 	runtime.discardAdopted(prepared)

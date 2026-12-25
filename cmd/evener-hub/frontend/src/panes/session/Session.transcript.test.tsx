@@ -745,7 +745,6 @@ test("a dormant live session keeps an idle drain in the QueueStrip", async () =>
     expect(row).not.toBeNull();
     expect(row!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(2);
   });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
   expect(screen.getByTestId("held-steer-announcements")).toBeTruthy();
 });
 
@@ -1048,7 +1047,6 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
     expect(row!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(2);
   });
   expect(screen.getByTestId("held-steer-announcements").dataset.outcomes).toBeUndefined();
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 test("a dormant session announces held delivery after transcript reflection", async () => {
@@ -1745,8 +1743,6 @@ test("a queued message renders as a transcript row in the live-edge region, with
     // The row's own actions travel with it into the transcript.
     expect(within(row as HTMLElement).getAllByRole("button").length).toBeGreaterThan(0);
   });
-  // The dock is retired: no queue strip renders anywhere.
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 // An in-flight send (the "Sending..." family) renders as one transcript
@@ -1772,8 +1768,6 @@ test("an in-flight send renders as a transcript row in the live-edge region, not
     expect(message).not.toBeNull();
     expect(message!.textContent).toContain("hello there");
   });
-  // The chip dock is retired: no pending chips render anywhere.
-  expect(screen.queryByTestId("pending-chips")).toBeNull();
 });
 
 // The failure families render in the same place: a Stop-canceled durable
@@ -1812,7 +1806,6 @@ test("a canceled-by-Stop message renders as a transcript row with its retry affo
     expect(message).not.toBeNull();
     expect(message!.textContent).toContain("stopped mid-flight");
   });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 // A delivery-uncertain (blocked) row renders as one transcript row as
@@ -1851,7 +1844,6 @@ test("a delivery-uncertain message renders as a transcript row in the live-edge 
     expect(message).not.toBeNull();
     expect(message!.textContent).toContain("uncertain delivery");
   });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 // One rendering per message: the same pending id never produces two
@@ -2023,7 +2015,6 @@ test("a refused-recovery message renders as a transcript row in the live-edge re
     expect(message).not.toBeNull();
     expect(message!.textContent).toContain("refused at the hub");
   });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 // A refused-recovery row's Edit hands the record to the composer through

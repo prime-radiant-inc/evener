@@ -70,7 +70,7 @@ func FuzzLoadStore(f *testing.F) {
 		// time) and a prior-build orphan whose retired boundary is empty: both are
 		// accepted shapes.
 		`{"version":1,"sequence":0,"allocatorHighWaterMark":1,"records":[` +
-			`{"id":"00000000000000000001","clientOperationId":"client-h1","host":"h1","kind":"deploy","state":"pending","generation":7,"incarnationId":"inc-1","createdAt":"2026-09-26T02:00:00+02:00","updatedAt":"2026-09-26T03:00:00+02:00","hostRemoved":false}]}`,
+			`{"id":"00000000000000000001","clientOperationId":"client-h1","host":"h1","kind":"deploy","state":"pending","generation":7,"incarnationId":"inc-1","createdAt":"2099-09-26T02:00:00+02:00","updatedAt":"2099-09-26T03:00:00+02:00","hostRemoved":false}]}`,
 		`{"version":1,"sequence":0,"allocatorHighWaterMark":1,"records":[` +
 			`{"id":"00000000000000000001","clientOperationId":"client-h1","host":"h1","kind":"deploy","state":"orphan-unverified","generation":7,"incarnationId":"inc-1","createdAt":"2099-01-01T00:00:00Z","updatedAt":"2099-01-01T00:00:00Z","hostRemoved":false,"orphanBoundary":[]}]}`,
 		// Prior-build fencing-quarantine markers and boundaries in three shapes
@@ -115,7 +115,7 @@ func FuzzLoadStore(f *testing.F) {
 		if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
 		}
-		if err := afero.WriteFile(fs, path, []byte(currentFixtureDates(body)), 0o600); err != nil {
+		if err := afero.WriteFile(fs, path, []byte(body), 0o600); err != nil {
 			t.Fatalf("write the fuzzed store file: %v", err)
 		}
 		// Force the mode: the loader's owner-only rule must see the store's own
@@ -252,7 +252,7 @@ func TestRepairedFuzzSeedsReachTheirIntendedArms(t *testing.T) {
 
 	// The boot-pass seed loads and moves only the pending record.
 	path := StorePath(t.TempDir())
-	writeRawStore(t, path, 0o600, currentFixtureDates(pendingComplete))
+	writeRawStore(t, path, 0o600, pendingComplete)
 	store, err := Open(path, RetentionPolicy{})
 	if err != nil {
 		t.Fatalf("Open(pending/complete): %v", err)

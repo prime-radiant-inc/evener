@@ -409,6 +409,42 @@ for (const status of ["active", "idle"]) {
   });
 }
 
+test.each([
+  { daemon: "gone", facts: { servedFrom: "saved-index" }, settles: true },
+  {
+    daemon: "unread",
+    facts: { servedFrom: "saved-index", fallbackReason: "live-read-failed" },
+    settles: false,
+  },
+  { daemon: "unknown to an older hub", facts: {}, settles: false },
+])("a Stop with no answer settles only once its daemon is gone: $daemon", async ({ facts, settles }) => {
+  let mintedId = 0;
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => `lost-stop-${++mintedId}` });
+  setMutationStorageForTests(storage);
+  const fake = connectFakeClient("connecting");
+  let snapshot: ThreadReadResponse = readResponse("ref_a", { status: { type: "active" } });
+  fake.on("thread/read", () => snapshot);
+  fake.on("turn/interrupt", () => {
+    throw new RequestTimeoutError("no answer");
+  });
+  onTurnStart(fake);
+  fake.emitReady();
+  await threadsStore.getState().ensureThread("ref_a");
+  await threadsStore.getState().interrupt("ref_a");
+  await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
+
+  snapshot = { ...readResponse("ref_a", { status: { type: "notLoaded" } }), ...facts };
+  snapshot.thread.evener.mutationStateAuthoritative = false;
+  await threadsStore.getState().refreshThread("ref_a");
+  await threadsStore.getState().send("ref_a", "next");
+  // A fixed pump: the refusing cases must show that nothing goes out, and no
+  // reconciliation may outlive the case.
+  await flushIndexedDBUntil(() => false, 60);
+  expect((await storage.getOutbox("lost-stop-1"))?.state).toBe(settles ? undefined : "blockedUnknown");
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(settles ? 1 : 0);
+  expect(fake.calls.filter((call) => call.method === "turn/interrupt")).toHaveLength(1);
+});
+
 for (const state of ["blockedUnknown", "submitting"] as const) {
   test(`incompatible refresh preserves ${state} until a compatible snapshot arrives`, async () => {
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "upgrade-pending" });
@@ -1361,198 +1397,4 @@ test("a storage-blocked ref refuses a queued record's Retry press", async () => 
   // The row is untouched: still canceled, and nothing reached the daemon.
   expect((await wedge.readOutbox("ref_a")).map((row) => row.state)).toEqual(["canceled"]);
   expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
-});
-
-// A hub whose session's daemon died while a Stop was out. `running` says
-// whether a daemon still serves the session, whatever a read reports.
-function hubWithoutAnAnswerToStop() {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  let nextId = 0;
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => `mutation-${++nextId}` });
-  setMutationStorageForTests(storage);
-  const session = { running: true, answersStop: false, status: "active", resumeRequired: false };
-  const arrived: string[] = [];
-  const fake = connectFakeClient("connecting");
-  fake.on("thread/read", (params) => {
-    const loaded = session.status !== "notLoaded";
-    const response = readResponse("ref_a", {
-      status: { type: session.status },
-      evener: {
-        ref: "ref_a",
-        capabilities: CAPABILITIES,
-        queue: { revision: 1 },
-        mutationStateAuthoritative: loaded,
-        ...(session.resumeRequired ? { resumeRequired: true } : {}),
-      },
-    });
-    return { ...response, requestGeneration: params.requestGeneration };
-  });
-  fake.on("turn/interrupt", (params) => {
-    if (session.running && session.answersStop) {
-      arrived.push(params.clientMutationId);
-      return { receipt: mutationReceipt(params.clientMutationId) };
-    }
-    throw new WireError("no answer", -32014, {
-      evenerErrorInfo: session.running ? "mutationOutcomeUnknown" : "sessionUnavailable",
-      clientMutationId: params.clientMutationId,
-      mutationOutcome: session.running ? "unknown" : "notAccepted",
-      retryDisposition: session.running ? "automatic" : "none",
-    });
-  });
-  fake.on("turn/queue", (params) => {
-    Object.assign(session, { running: true, answersStop: true, status: "active" });
-    arrived.push(params.clientMutationId);
-    return { receipt: mutationReceipt(params.clientMutationId) };
-  });
-  const sent = (method: string) => fake.calls.filter((call) => call.method === method);
-  const scan = async (done: () => boolean | Promise<boolean> = () => false) => {
-    await vi.advanceTimersByTimeAsync(2000);
-    await flushIndexedDBUntil(done);
-  };
-  const enqueue = (method: string) =>
-    storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method,
-      payload: {
-        ref: "ref_a",
-        ...(method === "turn/interrupt" ? {} : { input: [{ type: "text", text: "sentinel" }] }),
-      },
-      attachments: [],
-      optimisticDisplay: { method },
-    });
-  const live = async () =>
-    (await storage.listOutbox("ref_a"))
-      .filter((record) => record.state !== "superseded")
-      .map((record) => [record.payload.clientMutationId, record.state]);
-  return { storage, session, arrived, fake, sent, scan, enqueue, live };
-}
-
-test("a Stop without an answer lets the messages behind it go once no daemon has the session", async () => {
-  const hub = hubWithoutAnAnswerToStop();
-  try {
-    hub.fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    await threadsStore.getState().interrupt("ref_a");
-    await flushIndexedDBUntil(() => hub.sent("turn/interrupt").length === 1);
-    await settleCallerContinuations();
-    Object.assign(hub.session, { running: false, status: "notLoaded" });
-    await threadsStore.getState().refreshThread("ref_a");
-    await threadsStore.getState().queue("ref_a", "first");
-    await threadsStore.getState().queue("ref_a", "second");
-
-    await hub.scan(() => hub.arrived.length === 2);
-
-    const [stop, retried] = hub.sent("turn/interrupt");
-    expect(retried?.params).toEqual(stop?.params);
-    expect(hub.arrived).toEqual(["mutation-2", "mutation-3"]);
-    // The Stop is settled before the message that starts the next run, so a
-    // later read of the running session has none to send again.
-    await threadsStore.getState().refreshThread("ref_a");
-    await hub.scan();
-    expect(hub.sent("turn/interrupt")).toHaveLength(2);
-    expect(await hub.live()).toEqual([]);
-    expect((await hub.storage.listRecovery("ref_a")).map(({ method }) => method)).toEqual(["turn/interrupt"]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-for (const running of [false, true]) {
-  test(`a Stop saved as uncertain goes out again after a reload, daemon running=${running}`, async () => {
-    const hub = hubWithoutAnAnswerToStop();
-    try {
-      Object.assign(hub.session, { running, answersStop: true, status: "notLoaded" });
-      const stop = await hub.enqueue("turn/interrupt");
-      await hub.storage.markAttempted(stop.clientMutationId);
-      await hub.storage.markUnknown(stop.clientMutationId, "blockedUnknown");
-      const message = await hub.enqueue("turn/queue");
-
-      hub.fake.emitReady();
-      await flushIndexedDBUntil(() => hub.arrived.includes(message.clientMutationId), 60);
-
-      expect(hub.arrived).toEqual(
-        running ? [stop.clientMutationId, message.clientMutationId] : [message.clientMutationId],
-      );
-      expect(hub.sent("turn/interrupt")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-}
-
-test("a Stop without an answer keeps its place among uncertain messages of a session that isn't loaded", async () => {
-  const hub = hubWithoutAnAnswerToStop();
-  try {
-    Object.assign(hub.session, { running: false, status: "notLoaded" });
-    const held = await hub.enqueue("turn/queue");
-    await hub.storage.markAttempted(held.clientMutationId);
-    const stop = await hub.enqueue("turn/interrupt");
-    await hub.storage.markAttempted(stop.clientMutationId);
-    await hub.storage.markUnknown(stop.clientMutationId, "blockedUnknown");
-    const message = await hub.enqueue("turn/queue");
-
-    hub.fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    await threadsStore.getState().refreshThread("ref_a");
-    await hub.scan();
-
-    expect(await hub.live()).toEqual([
-      [held.clientMutationId, "blockedUnknown"],
-      [stop.clientMutationId, "submitting"],
-      [message.clientMutationId, "submitting"],
-    ]);
-    expect([...hub.sent("turn/interrupt"), ...hub.sent("turn/queue")]).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("a Stop without an answer waits while the session needs an explicit resume", async () => {
-  const hub = hubWithoutAnAnswerToStop();
-  try {
-    Object.assign(hub.session, { running: false, status: "notLoaded", resumeRequired: true });
-    const stop = await hub.enqueue("turn/interrupt");
-    await hub.storage.markAttempted(stop.clientMutationId);
-
-    hub.fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    await threadsStore.getState().refreshThread("ref_a");
-    await hub.scan();
-
-    expect(await hub.live()).toEqual([[stop.clientMutationId, "blockedUnknown"]]);
-    expect(hub.sent("turn/interrupt")).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("a Stop that a saved session's hub still cannot settle is paced by the recovery scan", async () => {
-  const hub = hubWithoutAnAnswerToStop();
-  try {
-    hub.session.status = "notLoaded";
-    const stop = await hub.enqueue("turn/interrupt");
-    await hub.storage.markAttempted(stop.clientMutationId);
-    await hub.storage.markUnknown(stop.clientMutationId, "blockedUnknown");
-
-    hub.fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    await flushIndexedDBUntil(() => hub.sent("turn/interrupt").length > 0);
-    await flushIndexedDBUntil(() => false);
-    expect(hub.sent("turn/interrupt")).toHaveLength(1);
-    for (let scans = 0; scans < 5; scans += 1) {
-      const before = hub.sent("turn/interrupt").length;
-      await hub.scan();
-      expect(hub.sent("turn/interrupt").length - before).toBeLessThanOrEqual(1);
-    }
-    // The answer settles it, and nothing goes out after that.
-    hub.session.answersStop = true;
-    await hub.scan(() => hub.arrived.length === 1);
-    const settled = hub.sent("turn/interrupt").length;
-    await hub.scan();
-    expect(hub.arrived).toEqual([stop.clientMutationId]);
-    expect(hub.sent("turn/interrupt")).toHaveLength(settled);
-  } finally {
-    vi.useRealTimers();
-  }
 });

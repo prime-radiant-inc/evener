@@ -37,15 +37,17 @@ func requestSettingsOverview(t *testing.T, hubCfg hubcore.WebConfig) appwire.Set
 }
 
 // writeMCPConfigLayer writes one MCP config file, creating its directory.
-// approveProjectMCP approves dir's .evener/mcp.json under the launch config root.
+// approveProjectMCP approves dir's MCP config files under the launch config root.
 func approveProjectMCP(t *testing.T, launchRoot, dir string) {
 	t.Helper()
-	status, err := launchconfig.MCPStatus(launchRoot, dir)
-	if err != nil {
-		t.Fatal(err)
+	statuses, err := launchconfig.MCPStatuses(launchRoot, dir)
+	if err != nil || len(statuses) == 0 {
+		t.Fatalf("%d files to approve, %v", len(statuses), err)
 	}
-	if err := launchconfig.ApproveMCP(launchRoot, dir, status.Hash, time.Now()); err != nil {
-		t.Fatal(err)
+	for _, status := range statuses {
+		if err := launchconfig.ApproveMCP(launchRoot, dir, status.Hash, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -854,6 +856,7 @@ mcp_configs = [".evener/more-mcp.json"]
 			for _, approved := range []bool{false, true} {
 				if approved {
 					approveLaunchFile(t, launchRoot, repo, name)
+					approveProjectMCP(t, launchRoot, repo)
 				}
 				resp := requestSettingsOverview(t, hubcore.WebConfig{
 					Past:             hubcore.NewPastIndex(""),

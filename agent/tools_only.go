@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -410,6 +411,16 @@ func (s *Session) TakeExternalStartupContext() ([]string, string) {
 	s.externalStartupContext = nil
 	s.externalStartupStop = ""
 	return contexts, stopReason
+}
+
+// BeginExternalTurn makes the lineage of claim's input the lineage of whatever
+// a ToolsOnly session's tools do until the next turn.
+func (s *Session) BeginExternalTurn(claim HeadlessInputClaim) {
+	var lineage *provenance.Causal
+	for _, steer := range claim.Steering {
+		lineage = provenance.Union(lineage, steer.Provenance)
+	}
+	s.replaceActiveProvenance(lineage)
 }
 
 // ClearExternalPendingAsk clears any pending ask_user questions on a ToolsOnly

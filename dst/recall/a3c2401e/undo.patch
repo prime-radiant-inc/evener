@@ -1,0 +1,19 @@
+diff --git a/agent/session_client_mutation_queue.go b/agent/session_client_mutation_queue.go
+index a18163aacb..727d15dd3d 100644
+--- a/agent/session_client_mutation_queue.go
++++ b/agent/session_client_mutation_queue.go
+@@ -172,14 +172,12 @@ func (s *Session) AcceptClientMutationQueueAs(params appwire.TurnQueueParams, ac
+ 		// between the commit and the wake -- must still provoke a run. Replay is
+ 		// idempotent in the store; the wake is what makes it idempotent in
+ 		// effect.
+-		s.wakeForPendingQueuedInput()
+ 		return queueResponseFromRecord(s.ID(), lookup.Record, appwire.MutationDispositionReplayed)
+ 	}
+ 	s.reflectDurableInputQueue()
+ 	// A model call waiting out a usage limit tries once more: the user may
+ 	// know the quota came back.
+ 	s.wakeQuotaWait()
+-	s.wakeForPendingQueuedInput()
+ 	return response, nil
+ }
+ 

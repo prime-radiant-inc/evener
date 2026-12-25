@@ -1396,6 +1396,10 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 			Lease:     lease,
 			Host:      host,
 		})
+		// run_code tears its cell down when the cell ends. The spawned child has
+		// nobody else to take its result, so without this the session's close
+		// would wait for that delivery until the stop's share of its budget is spent.
+		root.codeAgents.TeardownCell(tripwireCtx(t), "cell-post-spawn")
 		if !res.HookStopped {
 			t.Fatalf("expected cell res.HookStopped=true after delegate PostToolUse continue:false, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
 		}
@@ -2109,66 +2113,63 @@ func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
 	}
 }
 
-func TestInlineDelegate_ConcurrentWaitsShareSingleResultAndUnblockOnStop(t *testing.T) {
+// Two parallel Wait calls on one spawned handle both receive the settled result.
+func TestInlineDelegate_ConcurrentWaitsShareSingleResult(t *testing.T) {
 	t.Parallel()
-
-	t.Run("two parallel Wait calls on one spawned handle both receive the settled result", func(t *testing.T) {
-		t.Parallel()
-		release := make(chan struct{})
-		adapter := &inlineBlockingAdapter{
-			childScripts: []func(context.Context, llm.Request) (llm.Response, error){
-				func(ctx context.Context, _ llm.Request) (llm.Response, error) {
-					select {
-					case <-release:
-					case <-ctx.Done():
-						return llm.Response{}, ctx.Err()
-					}
-					return agenttest.ToolCallResponse(llm.ToolCallData{
-						ID:        "c1",
-						Name:      "communicate",
-						Arguments: json.RawMessage(`{"content":"shared-wait-ok","next":"send_and_end_turn"}`),
-					}), nil
-				},
-			},
-		}
-		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
-			cfg.CodeMode = true
-		})
-		spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-share-1", "cell-share-1", codemode.BridgeAgentRunRequest{
-			Prompt: "parallel wait work",
-		})
-		if err != nil {
-			t.Fatalf("Spawn: %v", err)
-		}
-
-		type waitOut struct {
-			res codemode.BridgeAgentResult
-			err error
-		}
-		ch1 := make(chan waitOut, 1)
-		ch2 := make(chan waitOut, 1)
-		go func() {
-			r, e := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
-			ch1 <- waitOut{r, e}
-		}()
-		go func() {
-			r, e := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
-			ch2 <- waitOut{r, e}
-		}()
-
-		time.Sleep(30 * time.Millisecond)
-		close(release)
-
-		for idx, ch := range []chan waitOut{ch1, ch2} {
-			select {
-			case out := <-ch:
-				if out.err != nil || out.res.Text != "shared-wait-ok" {
-					t.Fatalf("wait[%d] = (text:%q err:%v), want shared-wait-ok", idx, out.res.Text, out.err)
+	release := make(chan struct{})
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return llm.Response{}, ctx.Err()
 				}
-			// TRIPWIRE: both parallel Wait calls settle immediately once child completes; 5s only fires on hang.
-			case <-time.After(5 * time.Second):
-				t.Fatalf("wait[%d] hung when two branches awaited the same handle", idx)
-			}
-		}
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "c1",
+					Name:      "communicate",
+					Arguments: json.RawMessage(`{"content":"shared-wait-ok","next":"send_and_end_turn"}`),
+				}), nil
+			},
+		},
+	}
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
 	})
+	spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-share-1", "cell-share-1", codemode.BridgeAgentRunRequest{
+		Prompt: "parallel wait work",
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+
+	type waitOut struct {
+		res codemode.BridgeAgentResult
+		err error
+	}
+	ch1 := make(chan waitOut, 1)
+	ch2 := make(chan waitOut, 1)
+	go func() {
+		r, e := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		ch1 <- waitOut{r, e}
+	}()
+	go func() {
+		r, e := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		ch2 <- waitOut{r, e}
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+
+	for idx, ch := range []chan waitOut{ch1, ch2} {
+		select {
+		case out := <-ch:
+			if out.err != nil || out.res.Text != "shared-wait-ok" {
+				t.Fatalf("wait[%d] = (text:%q err:%v), want shared-wait-ok", idx, out.res.Text, out.err)
+			}
+		// TRIPWIRE: both parallel Wait calls settle immediately once child completes; 5s only fires on hang.
+		case <-time.After(5 * time.Second):
+			t.Fatalf("wait[%d] hung when two branches awaited the same handle", idx)
+		}
+	}
 }

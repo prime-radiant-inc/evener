@@ -171,7 +171,9 @@ struct ThreadHistoryTests {
     @Test func anEpochlessResyncOnlyAsksForARead() {
         let model = K.hydrate([K.turn("t1", 1, [K.item("t1", 0)])])
         let next = model.applying(K.resync())
-        #expect(next.model.history == model.model.history)
+        #expect(next.model.history?.isLive == true)
+        #expect(next.model.history?.length == model.model.history?.length)
+        #expect(next.model.history?.turns == model.model.history?.turns)
         #expect(next.model.lastFrameAt == K.now)
     }
 
@@ -776,6 +778,56 @@ struct ThreadHistoryTests {
         var derived = next
         derived.withDisplay(history: next.heldHistory, overlay: next.overlayOrEmpty)
         #expect(derived.model.turns == next.model.turns)
+    }
+
+    // MARK: Calls cut off with their daemon
+
+    /// A read of a turn with one finished call and one that was running.
+    private func callsRead(
+        status: String, requestGeneration: UInt = 1, fallbackReason: String = ""
+    ) -> ThreadHistoryReadResponse {
+        let call = { (ordinal: UInt, status: String) in
+            K.item("t1", ordinal) {
+                $0.type = ThreadWireValues.ItemType.commandExecution
+                $0.toolName = "shell"
+                $0.text = ""
+                $0.status = status
+            }
+        }
+        var read = K.read(
+            [K.turn("t1", 2, [call(0, "completed"), call(1, "inProgress")], status: "inProgress")],
+            requestGeneration: requestGeneration)
+        read.thread.status = ThreadStatus(type: status)
+        if status != ThreadStatusValue.active { read.servedFrom = ThreadWireValues.ServedFrom.savedIndex }
+        read.fallbackReason = fallbackReason
+        return read
+    }
+
+    private func statuses(_ turns: [TurnModel]?) -> [String?] { turns?.flatMap(\.items).map(\.status) ?? [] }
+
+    /// The display settles the call no daemon can finish; history keeps what
+    /// was recorded, so a daemon that comes back shows its own records.
+    @Test(arguments: [ThreadStatusValue.notLoaded, ThreadStatusValue.ended, ThreadStatusValue.closed])
+    func aCallCutOffWithItsDaemonShowsAsInterrupted(shutDown: String) {
+        let recorded = ["completed", "inProgress"]
+        let settled = ["completed", "interrupted"]
+        #expect(statuses(K.hydrate(callsRead(status: shutDown)).model.turns) == settled)
+
+        let running = K.hydrate(callsRead(status: ThreadStatusValue.active))
+        #expect(statuses(running.model.turns) == recorded)
+        let (issued, generation) = running.issued()
+        let cold = issued.reading(callsRead(status: shutDown, requestGeneration: generation))
+        #expect(statuses(cold.model.turns) == settled)
+        #expect(statuses(cold.model.history?.turns) == recorded)
+
+        let (again, next) = cold.issued()
+        let live = again.reading(callsRead(status: ThreadStatusValue.active, requestGeneration: next))
+        #expect(statuses(live.model.turns) == recorded)
+    }
+
+    @Test func aSavedReadThatStandsInForAnUnansweredDaemonLeavesItsRunningCallOpen() {
+        let model = K.hydrate(callsRead(status: ThreadStatusValue.notLoaded, fallbackReason: "live-read-failed"))
+        #expect(statuses(model.model.turns) == ["completed", "inProgress"])
     }
 
     // MARK: Failed history

@@ -133,6 +133,18 @@ func simpler(p Plan) []Plan {
 				return ok
 			})
 		}
+		if names := strings.Fields(s.Text); (s.Do == "version" || s.Do == "upgrade") && len(names) > 1 {
+			half := len(names) / 2
+			for _, few := range [][]string{names[:half], names[half:]} {
+				add(func(c *Plan) bool { c.Steps[i].Text = strings.Join(few, " "); return true })
+			}
+			for j := range names {
+				add(func(c *Plan) bool {
+					c.Steps[i].Text = strings.Join(slices.Delete(slices.Clone(names), j, j+1), " ")
+					return true
+				})
+			}
+		}
 		if s.Mode == "steer" {
 			add(func(c *Plan) bool { c.Steps[i].Mode = ""; return true })
 		}

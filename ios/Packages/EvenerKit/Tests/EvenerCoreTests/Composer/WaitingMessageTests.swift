@@ -115,6 +115,24 @@ struct WaitingMessageTests {
         #expect(composer.queuedSteer == nil)
     }
 
+    /// The queue of a session that shut down is in its files, where only the
+    /// daemon a resume starts can change it. A press on a row drawn before the
+    /// session ended must not copy a message that still runs.
+    @Test(arguments: [ThreadStatusValue.ended, ThreadStatusValue.closed, ThreadStatusValue.notLoaded])
+    func theQueueOfAStoppedSessionOffersNothing(_ status: String) async throws {
+        let (composer, _) = try makeComposer()
+        let drawn = rows[0]
+        source.thread = working(queue: ["entry-1": "first", "entry-2": "second"], status: status)
+        for row in [drawn, rows[0]] {
+            #expect(composer.actions(for: row).isEmpty)
+            await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(row) }
+            await #expect(throws: WaitingMessageError.unavailable) { try await composer.remove(row) }
+        }
+        #expect(composer.queuedSteer == nil)
+        #expect(composer.draft.isEmpty)
+        #expect(connection.calls(to: .turnCancelQueued).isEmpty)
+    }
+
     @Test func anEntryTheHubGaveNoIdOffersNothing() throws {
         source.thread?.queue = QueueState(depth: 1, revision: 9, texts: ["anonymous"])
         let (composer, _) = try makeComposer()
@@ -142,6 +160,63 @@ struct WaitingMessageTests {
         // Dropping it is this phone's own business, so it needs no hub.
         connection.isConnected = false
         #expect(composer.actions(for: uncertain) == [.remove])
+    }
+
+    /// The row, as the composer's own projection of what this phone holds.
+    private func ownRow(_ id: String, _ runtime: MutationRuntime) throws -> PendingRow {
+        let rows = PendingRows(queue: nil, statusType: "", pending: runtime.pendingInputs(for: testTarget.ref))
+        return try #require(rows.inDock.first { $0.clientMutationId == id })
+    }
+
+    enum Outcome: CaseIterable { case unsent, unanswered, unknown, accepted }
+
+    /// A message of this phone in a session whose history the hub cannot read.
+    private func waiting(_ outcome: Outcome, _ runtime: MutationRuntime) throws -> MutationRecord {
+        connection.isConnected = false
+        runtime.attach(source, to: testTarget.ref)
+        let record = try runtime.submit(
+            .send, to: testTarget, input: ComposerInput.build(text: "hello"), composerText: "hello",
+            barrier: runtime.stopBarrier(for: testTarget.ref))
+        if outcome != .unsent { try runtime.store.markAttempted(record.clientMutationId) }
+        if outcome == .unknown { try runtime.store.markUnknown(record.clientMutationId) }
+        if outcome == .accepted { try runtime.store.settleReceipt(record.clientMutationId, projectionState: .pending) }
+        source.thread = nil
+        source.historyUnreadable = true
+        return record
+    }
+
+    @Test(arguments: Outcome.allCases)
+    func aMessageThatWaitsForAnUnreadableHistoryCanBeEdited(_ outcome: Outcome) async throws {
+        let (composer, runtime) = try makeComposer()
+        let record = try waiting(outcome, runtime)
+        let row = try ownRow(record.clientMutationId, runtime)
+        #expect(row.awaitsHistory == (outcome == .unsent))
+        #expect(composer.actions(for: row) == [.edit, .remove])
+
+        try await composer.edit(row)
+        #expect(composer.draft.text == "hello")
+        #expect(composer.earlierCopyDelivery == (outcome == .unsent ? nil : .uncertain))
+        #expect(composer.pendingInputs.isEmpty && composer.refused.isEmpty)
+    }
+
+    @Test(arguments: Outcome.allCases)
+    func aMessageThatWaitsForAnUnreadableHistoryCanBeRemoved(_ outcome: Outcome) async throws {
+        let (composer, runtime) = try makeComposer()
+        let record = try waiting(outcome, runtime)
+        try await composer.remove(try ownRow(record.clientMutationId, runtime))
+        #expect(composer.draft.isEmpty)
+        #expect(composer.pendingInputs.isEmpty && composer.refused.isEmpty)
+    }
+
+    @Test func aMessageOnItsWayAgainAfterTheHistoryWasReadCannotBeTakenBack() async throws {
+        let (composer, runtime) = try makeComposer()
+        let record = try waiting(.unsent, runtime)
+        let row = try ownRow(record.clientMutationId, runtime)
+        source.historyUnreadable = false
+        await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(row) }
+        await #expect(throws: WaitingMessageError.unavailable) { try await composer.remove(row) }
+        #expect(composer.draft.isEmpty)
+        #expect(composer.pendingInputs.map(\.id) == [record.clientMutationId])
     }
 
     // MARK: Steer now

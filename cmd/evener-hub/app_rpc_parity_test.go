@@ -370,18 +370,16 @@ func TestHubRPCThreadForkExitedSessionSucceeds(t *testing.T) {
 }
 
 // TestHubRPCTurnControlsDoNotResumeExitedSession locks in the qp94 exception
-// classification: the controls that act on a turn already in flight (steer,
-// interrupt, drainAsSteer, promoteQueuedAsSteer, cancelQueued) gate on that
+// classification: the controls that act on a turn already in flight
+// (interrupt, drainAsSteer, promoteQueuedAsSteer, cancelQueued) gate on that
 // turn, which a cold exited session cannot have. They must fail at the gate
 // rather than resurrect the daemon — resuming to a fresh idle session would
 // give the control nothing to act on.
 //
-// Queue is deliberately NOT in this set any more: a queued message needs no
-// turn to act on (the daemon runs it as the next one), the web composer routes
-// a message there for a finished session, and a queue write against an exited
-// session used to be refused outright — dropping the message. It carries the
-// same resume-and-retry contract as send; the positive half is
-// TestHubRPCTurnQueueResumesExitedSession.
+// Queue and steer are deliberately NOT in this set: both carry the user's own
+// words, and neither needs a turn to act on, because an idle daemon runs one
+// for them. They have the same resume-and-retry contract as send; the positive
+// half is TestHubRPCUserInputResumesExitedSession.
 func TestHubRPCTurnControlsDoNotResumeExitedSession(t *testing.T) {
 	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := "local:" + sessionID
@@ -391,9 +389,6 @@ func TestHubRPCTurnControlsDoNotResumeExitedSession(t *testing.T) {
 		name string
 		call func(*appwire.Client) error
 	}{
-		{"steer", func(c *appwire.Client) error {
-			return appwiretest.TurnSteer(ctx, c, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: sessionID, Ref: ref, Input: []appwire.InputItem{{Type: "text", Text: "x"}}})
-		}},
 		{"interrupt", func(c *appwire.Client) error {
 			return appwiretest.TurnInterrupt(ctx, c, appwire.TurnInterruptParams{ClientMutationID: "test-mutation", ExpectedInstanceID: sessionID, Ref: ref})
 		}},
@@ -448,26 +443,38 @@ func newExitedSessionHub(t *testing.T) (*appwire.Client, *bool) {
 	return client, &resumeCalled
 }
 
-// TestHubRPCTurnQueueResumesExitedSession is the positive half of the queue
-// classification above: a queued message is the user speaking, so a queue write
-// against an exited session resumes the daemon the same way send does instead
-// of being refused. The write itself is not asserted here (this fixture's
-// spawner publishes no daemon, so there is nothing to queue against); the
-// delivery end to end is cmd/evener-hub/e2e_queue_prompt_exited_test.go.
-func TestHubRPCTurnQueueResumesExitedSession(t *testing.T) {
+// TestHubRPCUserInputResumesExitedSession is the positive half of the
+// classification above: a queued or steered message is the user speaking, so
+// either write against an exited session resumes the daemon the same way send
+// does instead of being refused. The write itself is not asserted here (this
+// fixture's spawner publishes no daemon, so there is nothing to write to); the
+// delivery end to end is cmd/evener-hub/e2e_queue_prompt_exited_test.go and
+// TestSteerToAStoppedSessionReachesItOnce.
+func TestHubRPCUserInputResumesExitedSession(t *testing.T) {
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	client, resumeCalled := newExitedSessionHub(t)
-	err := appwiretest.TurnQueue(context.Background(), client, appwire.TurnQueueParams{
-		ClientMutationID:   "test-mutation",
-		ExpectedInstanceID: sessionID,
-		Ref:                "local:" + sessionID,
-		Input:              []appwire.InputItem{{Type: "text", Text: "x"}},
-	})
-	if err == nil {
-		t.Fatal("turn/queue against an exited session succeeded with no daemon to queue against")
-	}
-	if !*resumeCalled {
-		t.Fatalf("turn/queue did not resume the exited session: %v", err)
+	input := []appwire.InputItem{{Type: "text", Text: "x"}}
+	for name, send := range map[string]func(*appwire.Client) error{
+		"queue": func(c *appwire.Client) error {
+			return appwiretest.TurnQueue(context.Background(), c, appwire.TurnQueueParams{
+				ClientMutationID: "test-mutation", ExpectedInstanceID: sessionID, Ref: "local:" + sessionID, Input: input,
+			})
+		},
+		"steer": func(c *appwire.Client) error {
+			return appwiretest.TurnSteer(context.Background(), c, appwire.TurnSteerParams{
+				ClientMutationID: "test-mutation", ExpectedInstanceID: sessionID, Ref: "local:" + sessionID, Input: input,
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, resumeCalled := newExitedSessionHub(t)
+			err := send(client)
+			if err == nil {
+				t.Fatal("the write succeeded with no daemon to take it")
+			}
+			if !*resumeCalled {
+				t.Fatalf("the write did not resume the exited session: %v", err)
+			}
+		})
 	}
 }
 

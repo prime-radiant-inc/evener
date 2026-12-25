@@ -704,6 +704,48 @@ describe("MutationDispatcher", () => {
     expect(changes.flat()).toContain("ref-a");
   });
 
+  // A hub that names neither the mutation nor its outcome refuses a Clear the
+  // session does not offer now. What keeps the Clear out, such as a question to
+  // the person, can need the work queued behind it.
+  test("a clear the session does not offer goes to recovery and the FIFO advances", async () => {
+    const outbox = storage(new IDBFactory(), "clear-unavailable", ["clear-a", "answer-a"]);
+    const clear = await outbox.enqueueIntent(clearIntent());
+    const answer = await outbox.enqueueIntent(queueIntent());
+    const client = new FakeClient();
+    client.on("thread/clear", () => {
+      throw new WireError("refused", -32014, { evenerErrorInfo: "actionUnavailable" });
+    });
+    client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId) }));
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getOutbox(clear.clientMutationId)).toBeUndefined();
+    expect(await outbox.getRecovery(clear.clientMutationId)).toMatchObject({ recoveryKind: "rejected" });
+    expect(queueCalls(client).map((params) => params.clientMutationId)).toEqual([answer.clientMutationId]);
+  });
+
+  // A daemon on its way out does not know what became of the clear, and a note
+  // is withheld from a closing session that the next offer resumes.
+  test.each([
+    { name: "clear", intent: clearIntent, data: { mutationOutcome: "unknown", retryDisposition: "automatic" } },
+    { name: "message", intent: queueIntent, data: {} },
+  ])("an unavailable $name whose outcome is open stays at the head", async ({ name, intent, data }) => {
+    const outbox = storage(new IDBFactory(), `unavailable-open-${name}`, ["mutation-a"]);
+    const record = await outbox.enqueueIntent(intent());
+    const client = new FakeClient();
+    const refuse = () => {
+      throw new WireError("refused", -32014, { evenerErrorInfo: "actionUnavailable", ...data });
+    };
+    client.on("thread/clear", refuse);
+    client.on("turn/queue", refuse);
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getOutbox(record.clientMutationId)).toMatchObject({ state: "submitting" });
+  });
+
   // Round-5 review H1 (classification half): the pre-daemon refusal - the hub
   // refused the request's shape without executing any of it, so the daemon
   // journaled nothing for the wire - leaves the wire delivery-uncertain, and
@@ -2238,44 +2280,33 @@ describe("Stop cancellation races", () => {
   });
 });
 
-// Edge cases for mutationDispatcher.ts that close remaining uncovered lines:
-// - invalid receipt (missing fields) returns "stop" (line 108)
-// - rejection with invalid-params and no clientMutationId (line 108)
-// - rejectionReason with WireError message (line 195)
-// - rejectionReason with evenerErrorInfo fallback (line 196)
-// - rejectionReason fallback to mutationOutcome (line 198)
-
 describe("MutationDispatcher edge cases", () => {
-  test("invalid receipt (wrong clientMutationId) stops dispatch without settling", async () => {
-    const indexedDB = new IDBFactory();
-    const outbox = storage(indexedDB, "invalid-receipt", ["mutation-a"]);
+  test.each<[string, (clientMutationId: string) => unknown]>([
+    ["a stale receipt", (id) => ({ receipt: receipt(id, "stale") })],
+    ["no receipt", () => ({ notReceipt: true })],
+    ["a receipt that is not an object", () => ({ receipt: "not-an-object" })],
+    [
+      "a receipt without its thread or projection state",
+      (id) => ({ receipt: { clientMutationId: id, disposition: "applied" } }),
+    ],
+    [
+      "a plain Error",
+      () => {
+        throw new Error("transport failed");
+      },
+    ],
+  ])("%s leaves the sent mutation unsettled", async (name, answer) => {
+    const outbox = storage(new IDBFactory(), `unsettled-${name}`, ["mutation-a"]);
     const record = await outbox.enqueueIntent(queueIntent());
     const client = new FakeClient("ready");
-    client.on("turn/queue", () => ({
-      receipt: receipt("different-mutation-id"),
-    }));
+    client.on("turn/queue", (params) => answer(params.clientMutationId) as TurnQueueResponse);
     const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
 
     await dispatcher.dispatchTargets(["ref-a"]);
 
-    const stored = await outbox.getOutbox(record.clientMutationId);
-    expect(stored?.state).toBe("submitting");
-  });
-
-  test("receipt with disposition 'stale' stops dispatch", async () => {
-    const indexedDB = new IDBFactory();
-    const outbox = storage(indexedDB, "stale-disposition", ["mutation-a"]);
-    const record = await outbox.enqueueIntent(queueIntent());
-    const client = new FakeClient("ready");
-    client.on("turn/queue", (params) => ({
-      receipt: receipt(params.clientMutationId, "stale"),
-    }));
-    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
-
-    await dispatcher.dispatchTargets(["ref-a"]);
-
-    const stored = await outbox.getOutbox(record.clientMutationId);
-    expect(stored?.state).toBe("submitting");
+    expect(queueCalls(client)).toHaveLength(1);
+    expect(await outbox.getOutbox(record.clientMutationId)).toMatchObject({ state: "submitting", attempted: true });
+    expect(await outbox.getRecovery(record.clientMutationId)).toBeUndefined();
   });
 
   test("rejection with invalid-params and no clientMutationId transfers to recovery", async () => {
@@ -2359,23 +2390,7 @@ describe("MutationDispatcher edge cases", () => {
     expect(recoveryRecord?.recoveryReason).toBe("sessionUnavailable");
   });
 
-  test("a plain Error cannot authoritatively reject a mutation", async () => {
-    const indexedDB = new IDBFactory();
-    const outbox = storage(indexedDB, "plain-error", ["mutation-a"]);
-    const record = await outbox.enqueueIntent(queueIntent());
-    const client = new FakeClient("ready");
-    client.on("turn/queue", () => {
-      throw new Error("transport failed");
-    });
-    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
-
-    await dispatcher.dispatchTargets(["ref-a"]);
-
-    expect(await outbox.getOutbox(record.clientMutationId)).toMatchObject({ state: "submitting" });
-    expect(await outbox.getRecovery(record.clientMutationId)).toBeUndefined();
-  });
-
-  // Line 198: rejectionReason fallback to data?.mutationOutcome when WireError
+  // rejectionReason falls back to data?.mutationOutcome when WireError
   // has empty message and no evenerErrorInfo but has mutationOutcome in data
   test("rejection with WireError empty message and no evenerErrorInfo falls back to mutationOutcome", async () => {
     const indexedDB = new IDBFactory();
@@ -2398,52 +2413,5 @@ describe("MutationDispatcher edge cases", () => {
     expect(recoveryRecord?.recoveryKind).toBe("rejected");
     // Falls back to mutationOutcome since message and evenerErrorInfo are both empty
     expect(recoveryRecord?.recoveryReason).toBe("notAccepted");
-  });
-
-  // Lines 207, 209, 217: mutationReceipt with invalid result shapes
-  test("result without receipt property stops dispatch", async () => {
-    const indexedDB = new IDBFactory();
-    const outbox = storage(indexedDB, "no-receipt", ["mutation-a"]);
-    const record = await outbox.enqueueIntent(queueIntent());
-    const client = new FakeClient("ready");
-    client.on("turn/queue", () => ({ notReceipt: true }) as unknown as TurnQueueResponse);
-    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
-
-    await dispatcher.dispatchTargets(["ref-a"]);
-
-    // Stays "submitting" because receipt is undefined (line 207)
-    const stored = await outbox.getOutbox(record.clientMutationId);
-    expect(stored?.state).toBe("submitting");
-  });
-
-  test("result with non-object receipt stops dispatch", async () => {
-    const indexedDB = new IDBFactory();
-    const outbox = storage(indexedDB, "non-object-receipt", ["mutation-a"]);
-    const record = await outbox.enqueueIntent(queueIntent());
-    const client = new FakeClient("ready");
-    client.on("turn/queue", () => ({ receipt: "not-an-object" as unknown as MutationReceipt }));
-    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
-
-    await dispatcher.dispatchTargets(["ref-a"]);
-
-    const stored = await outbox.getOutbox(record.clientMutationId);
-    expect(stored?.state).toBe("submitting");
-  });
-
-  test("result with receipt missing required fields stops dispatch", async () => {
-    const indexedDB = new IDBFactory();
-    const outbox = storage(indexedDB, "incomplete-receipt", ["mutation-a"]);
-    const record = await outbox.enqueueIntent(queueIntent());
-    const client = new FakeClient("ready");
-    client.on("turn/queue", () => ({
-      receipt: { clientMutationId: "mutation-a", disposition: "applied" } as unknown as MutationReceipt,
-      // missing threadId and projectionState
-    }));
-    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
-
-    await dispatcher.dispatchTargets(["ref-a"]);
-
-    const stored = await outbox.getOutbox(record.clientMutationId);
-    expect(stored?.state).toBe("submitting");
   });
 });

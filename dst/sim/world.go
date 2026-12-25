@@ -6,10 +6,12 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"simrt"
 	"syscall"
 	"time"
@@ -29,6 +31,8 @@ type Config struct {
 	Film  bool
 	Echo  bool
 	Limit time.Duration // simulated time
+
+	Memory int // MB that it may take
 }
 
 // World is one simulated installation.
@@ -44,23 +48,42 @@ type World struct {
 
 	Clients []*Client
 	Ran     []*Execution
-	OnAct   func(id string, end ActEnd) // an action finished late
-	OnStill func()                      // called when nothing is left to do at an instant
-	saved   int                         // writes to session records
-	frames  int                         // messages clients sent
-	repeats map[string]int              // notices by client and method, while the runner listens
+	OnAct   func(id string, taken bool, why string) // an action finished late
+	// OnAsk hears the requests of clients by method, OnTell the notifications they get.
+	OnAsk, OnTell map[string]func(c *Client, message []byte)
+	OnStill       func()         // called when nothing is left to do at an instant
+	saved         int            // writes to session records
+	frames        int            // messages clients sent
+	repeats       map[string]int // notices by client and method, while the runner listens
 
 	troubles []*trouble
 	Asked    map[string]int // what clients asked the hub for, and how often
 	Refusals []Refusal
-	busy     map[string]bool    // conversations that run a turn, as last told to any client
-	began    map[string][]int64 // when they became busy
+	late     []late                   // requests that people waited for
+	backs    []*back                  // requests to take a waiting message back
+	first    map[string]int64         // when a mutation was asked for the first time
+	said     map[string]telling       // by recording, entry and version
+	unnamed  map[string]bool          // notices that do not say what they are
+	Recorded map[string]Shown         // the model's words and calls that clients were told are recorded
+	Warned   map[string]time.Duration // what sessions warned people of, as templates, and when first
+	Decided  []*Decision
+	posed    map[string]*question                   // the questions that clients were told of, by call
+	put      map[string]*question                   // those that wait for an answer, by conversation
+	ended    map[string]bool                        // goals that no longer stand, as a client was told
+	unsure   []ask                                  // reshaping requests of which nobody has heard the end
+	Requests map[string]request                     // what sessions asked permission for, by request
+	OnReply  func(from ask, result json.RawMessage) // hears of new, cleared and deleted conversations
+	busy     map[string]bool                        // conversations that run a turn, as last told to any client
+	began    map[string][]int64                     // when they became busy
+	heeded   []heeded
 	at       []alarm
 	burst    struct {
 		until time.Duration
 		from  int
 	}
-	turns    int // of Run's loop
+	turns    int  // of Run's loop
+	full     bool // it was ended because it took too much memory
+	large    bool // it has waited until it is the only large run
 	Problems []Problem
 	Known    []Problem // happened as an open case of docs/product/friction.md says
 }
@@ -72,11 +95,14 @@ type Problem struct {
 	At     int64  `json:"at"` // simulated microseconds
 }
 
-func (w *World) fault(kind, detail string) {
+func (w *World) fault(kind, detail string) { w.faultAt(w.Now(), kind, detail) }
+
+// faultAt reports what turned out only later to have been wrong at a time.
+func (w *World) faultAt(at time.Duration, kind, detail string) {
 	if len(detail) > 3000 {
 		detail = detail[:2000] + " ... " + detail[len(detail)-500:]
 	}
-	w.Problems = append(w.Problems, Problem{kind, detail, w.Now().Microseconds()})
+	w.Problems = append(w.Problems, Problem{kind, detail, at.Microseconds()})
 	w.K.Trace.Note("checker", "PROBLEM", kind+": "+detail)
 }
 
@@ -109,7 +135,9 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, began: map[string][]int64{}, Asked: map[string]int{}}
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{}, began: map[string][]int64{},
+		Asked: map[string]int{}, Requests: map[string]request{}, Recorded: map[string]Shown{}, ended: map[string]bool{}, Warned: map[string]time.Duration{}, posed: map[string]*question{}, put: map[string]*question{},
+		OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {
 		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
 			return nil, err
@@ -119,6 +147,7 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 	k.Trace.Start = Epoch
 	k.Trace.On, k.Trace.Echo = c.Trace, c.Echo
 	w.K = k
+	w.noteWalk()
 	if c.Echo {
 		k.Outside = map[string]int{}
 	}
@@ -235,10 +264,11 @@ func (w *World) After(d time.Duration, f func()) {
 }
 
 // stepBudget bounds the goroutine switches without a moment of rest; past it,
-// some loop is spinning. After every stepSlice of them the run is looked at.
+// some loop is spinning. After every stepSlice of them the world goes on around
+// the programs, because time does.
 const (
 	stepBudget = 5_000_000
-	stepSlice  = 50_000
+	stepSlice  = 2000
 )
 
 // Run lets the installation live until stop returns true or the time limit
@@ -252,23 +282,23 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 		next, busy := simrt.WaitIdle(stepSlice)
 		if busy {
 			if spent += stepSlice; spent >= stepBudget {
-				w.fault("spin", "a loop is spinning: no goroutine waits and time cannot pass")
+				w.fault("spin", "a loop is spinning: no goroutine waits")
 				return false
 			}
-			continue
-		}
-		spent = 0
-		if stop != nil && stop() {
+		} else if spent = 0; stop != nil && stop() {
 			return true
 		}
 		now := time.Now()
-		if w.stepClients(now) {
+		if w.stepClients(now) && !busy { // a busy program may keep them busy too
 			continue
 		}
 		if len(w.at) > 0 && !w.at[0].when.After(now) {
 			a := w.at[0]
 			w.at = w.at[1:]
 			a.f()
+			continue
+		}
+		if busy {
 			continue
 		}
 		if w.OnStill != nil {
@@ -294,8 +324,8 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 }
 
 const (
-	burstLimit  = 100_000 // events in one simulated second; a busy one has a few thousand
-	memoryLimit = 3000    // MB; nothing is freed during a run, and one needs a few hundred
+	burstLimit = 100_000 // events in one simulated second; a busy one has a few thousand
+	largeRun   = 1500    // MB; most runs need a few hundred
 )
 
 // runaway ends a run that would not end by itself: a loop in which some time
@@ -307,11 +337,41 @@ func (w *World) runaway(busy bool) bool {
 		w.fault("spin", fmt.Sprintf("a loop never rests: more than %d events in a second", burstLimit))
 		return true
 	}
-	if w.turns++; (busy || w.turns%1024 == 0) && memoryMB() > memoryLimit {
-		w.fault("harness", fmt.Sprintf("this run used more than %d MB", memoryLimit))
+	if w.turns++; !busy && w.turns%1024 != 0 {
+		return false
+	}
+	mb := memoryMB()
+	if mb > w.Memory {
+		w.full = true
+		w.fault("harness", fmt.Sprintf("this run used more than %d MB", w.Memory))
+		if w.Keep { // log/heap tells what holds it
+			if f, err := os.Create(w.path("log/heap")); err == nil {
+				_ = pprof.Lookup("heap").WriteTo(f, 0)
+				f.Close()
+			}
+		}
 		return true
 	}
+	if mb > largeRun && !w.large {
+		w.large = true
+		waitForMemory()
+	}
 	return false
+}
+
+// waitForMemory waits until no other large run is under way on this machine, in
+// this simulator or another one. The run does not notice, because only real
+// time passes. The lock lasts until this process ends. A result of one byte
+// tells the supervisor that the run waits.
+func waitForMemory() {
+	fd, err := syscall.Open("/dev/shm/evener-dst/large", syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC, 0o644)
+	if err != nil || syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		return
+	}
+	_, _ = syscall.Pwrite(resultFile, statm[:1], 0)
+	for syscall.Flock(fd, syscall.LOCK_EX) == syscall.EINTR {
+	}
+	_ = syscall.Ftruncate(resultFile, 0)
 }
 
 // memoryMB is what this process holds, simulated programs included. It does

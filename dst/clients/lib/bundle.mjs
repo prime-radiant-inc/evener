@@ -30,19 +30,20 @@ export function appwireAliases(root) {
   };
 }
 
-// Writes app.js and returns what the host needs to know about it.
-export async function bundle({ name, entry, cwd, plugins, resolve, define, minify, outDir, edit = (code) => code }) {
+// Returns the script, the names of the globals it uses and the files it was made of. `own` are those of the build itself.
+export async function bundle({ name, entry, cwd, plugins, resolve, define, minify, outDir, own, edit = (code) => code }) {
   if (!fs.existsSync(path.join(frontendModules, "rolldown"))) throw new Error("run `npm ci` in cmd/evener-hub/frontend first");
   const load = (file) => import(pathToFileURL(path.join(frontendModules, "rolldown/dist", file)).href);
   const { rolldown } = await load("index.mjs");
   const { parseAst } = await load("parse-ast-index.mjs");
   const warnings = [];
   const warn = (message) => warnings.push(message);
+  const parsed = [];
   const build = await rolldown({
     input: { app: entry },
     cwd,
     platform: "browser",
-    plugins,
+    plugins: [...plugins, { name: "dst-files", moduleParsed: ({ id }) => void parsed.push(id.split("?", 1)[0]) }],
     resolve,
     transform: { define: { "process.env.NODE_ENV": '"production"', ...define }, jsx: { runtime: "automatic", development: false } },
     onLog: (level, log) => {
@@ -53,12 +54,12 @@ export async function bundle({ name, entry, cwd, plugins, resolve, define, minif
   const code = edit(namedKeys(literalFibers(shareNamespaces(output[0].code), warn)), warn);
   const { modules } = output[0];
   const free = freeNames(parseAst(code)).filter((n) => !PURE.has(n));
-  fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, "app.js"), code);
+  const read = [...(await build.watchFiles), ...parsed].filter((file) => path.isAbsolute(file) && fs.existsSync(file));
+  const files = [...new Set([...read, ...own, ...["bundle.mjs", "free-names.mjs", "dist.mjs"].map((n) => path.join(import.meta.dirname, n))])].sort();
   if (process.env.DST_DEBUG) fs.writeFileSync(path.join(outDir, "modules.json"), JSON.stringify(Object.entries(modules).map(([k, v]) => [k, v.renderedLength])));
   process.stderr.write(`dst ${name} bundle: ${(code.length / 1e6).toFixed(2)} MB, ${Object.keys(modules).length} modules, ${free.length} platform globals\n`);
   for (const w of warnings.slice(0, 5)) process.stderr.write(`warning: ${w.slice(0, 300)}\n`);
-  return { free };
+  return { code, free, files };
 }
 
 // A constructor evaluated again by every page load gives its objects a new hidden class each time, and property

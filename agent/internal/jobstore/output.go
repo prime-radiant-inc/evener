@@ -1147,14 +1147,10 @@ func writeOutputMetaFileFsSync(fs afero.Fs, path string, meta outputMeta, syncWr
 // bytes before the rename; syncDir fsyncs the parent directory after it, which
 // only a write that creates this directory entry needs.
 func writeOutputMetaFileFsSyncDir(fs afero.Fs, path string, meta outputMeta, syncWrites, syncDir bool) error {
-	return writeOutputMetaFileFsSyncMarshalDir(fs, path, meta, syncWrites, syncDir, json.Marshal)
-}
-
-func writeOutputMetaFileFsSyncMarshalDir(fs afero.Fs, path string, meta outputMeta, syncWrites, syncDir bool, marshal func(any) ([]byte, error)) error {
 	if path == "" {
 		return nil
 	}
-	b, err := marshal(meta)
+	b, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("jobstore: marshal output metadata: %w", err)
 	}
@@ -1201,7 +1197,14 @@ func writeOutputMetaBytes(f afero.File, b []byte, syncWrites bool) error {
 }
 
 func syncParentDir(fs afero.Fs, path string) error {
-	if err := fsatomic.SyncDirWith(filepath.Dir(path), fs.Open); err != nil {
+	dir, err := fs.Open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("jobstore: open output metadata directory: %w", err)
+	}
+	defer func() {
+		_ = dir.Close()
+	}()
+	if err := dir.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
 		return fmt.Errorf("jobstore: sync output metadata directory: %w", err)
 	}
 	return nil

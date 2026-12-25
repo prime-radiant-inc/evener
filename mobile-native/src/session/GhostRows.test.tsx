@@ -52,8 +52,7 @@ const queued: Ghost = {
 const held: Ghost = {
 	...queued,
 	key: "queue:queue_2",
-	state: "held",
-	caption: "Held · you stopped this turn",
+	caption: "Queued · sends with the next turn",
 	buttons: ["sendNow", "cancel"],
 };
 const steering: Ghost = {

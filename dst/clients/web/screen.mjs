@@ -36,14 +36,18 @@ const squeeze = (text) => text.replace(/\s+/g, " ").trim();
 const wordless = (text) => !/[\p{L}\p{N}\p{S}]/u.test(text);
 const startsLine = (el) => !INLINE.has(el.localName) || el.hasAttribute("role") || el.hasAttribute("data-testid");
 
-// What this device alone knows: the unread divider, a draft's images, messages and presses that only this browser still
-// holds, notices that go away by themselves, and announcements for screen readers, which tell what just happened and are
-// not seen.
+// The states of a waiting message that only the browser it was written in shows.
+const UNSENT = new Set(["waiting", "blocked", "canceled", "refused", "refused-stop", "control-failure", "orphaned"]);
+
+// What this device alone knows: messages and presses that only this browser still holds, the unread divider, a draft's
+// images, whether its note was just saved, how far back it has read, notices that go away by themselves, and
+// announcements for screen readers, which tell what just happened and are not seen.
+const DEVICE = new Set(["attachment-tile", "composer-unbacked-image", "shared-notes-saved", "shared-notes-idle-wake"]);
 function own(el) {
   const testid = el.getAttribute("data-testid") ?? "";
-  // Of the waiting messages, the session has those it queued and those on their way, which have no kind.
-  if (el.localName === "li" && !["queued", null].includes(el.getAttribute("data-kind")) && el.parentElement.getAttribute("data-testid") === "pending-row-stack") return true;
-  if (el.hasAttribute("data-seen-divider") || testid === "attachment-tile" || testid === "composer-unbacked-image" || el.getAttribute("aria-label") === "Notifications") return true;
+  if (UNSENT.has(el.getAttribute("data-kind")) && el.parentElement?.getAttribute("data-testid") === "pending-row-stack") return true;
+  if (testid === "load-older-row" && el.getAttribute("data-state") !== "failed") return true;
+  if (el.hasAttribute("data-seen-divider") || DEVICE.has(testid) || el.getAttribute("aria-label") === "Notifications") return true;
   return el.getAttribute("role") === "status" && (el.getAttribute("aria-atomic") === "true" || /announcements?$/.test(testid));
 }
 
@@ -335,8 +339,9 @@ export async function survey(page, of) {
   const s = new WebSurvey(page, of);
   const pane = () => find(doc, "[data-pane-scaffold-root]", (el) => el.getAttribute("data-pane-scaffold-root").startsWith("session:"));
   try {
-    // A card that shows under the pointer goes with it.
+    // A card about a session shows while the pointer or the focus is on its row.
     page.point(null);
+    if (railOf(doc)?.contains(doc.activeElement)) doc.activeElement.blur();
     await s.rest();
     const left = pagesShown(window).map((name) => ({ name, was: read(page, name) }));
     if (s.wants("page")) for (const { name, was } of left) s.regions[`page ${name}`] = was;
@@ -405,6 +410,7 @@ function corrected(early, late) {
 
 // The offer to scroll down to the latest message.
 const isJump = (el) => el.getAttribute("data-testid") === "new-content-pill";
+const isUnseenFailure = (el) => isJump(el) && el.getAttribute("data-kind") === "failed-turn";
 const isRow = (el) => el.hasAttribute("data-index");
 const isCount = (el) => el.hasAttribute("data-activity-tab");
 const UNKNOWN = "—";
@@ -420,9 +426,10 @@ async function session(s, pane) {
     const bar = find(page.document, "[data-testid=topbar]");
     const editor = find(pane(), "[data-testid=composer-form] [role=textbox]");
     if (editor !== null) await page.click(editor);
-    // At the end of the transcript there is nothing left to jump to.
+    // At the end of the transcript there is nothing left to jump to, but a failure further up that this page's user
+    // has not seen yet.
     const back = await toEnd(s, pane);
-    regions.session = [...(bar === null ? [] : lines(bar)), ...lines(pane(), skip)];
+    regions.session = [...(bar === null ? [] : lines(bar)), ...lines(pane(), (el) => skip(el) || isUnseenFailure(el))];
     await back();
     editor?.blur();
     await close();

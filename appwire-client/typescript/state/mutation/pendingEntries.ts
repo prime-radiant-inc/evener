@@ -182,8 +182,8 @@ export function queueEntryAt(
 
 // Whether THIS client has input of its own on its way that opens a turn on a
 // session that reads idle: deriveSendQueueAvailability's tier 6 input. A fast
-// second message is composed while the thread still reads idle; routed to
-// turn/start it is refused with Conflict("turn is already active").
+// second message is composed while the thread still reads idle, and belongs in
+// the queue behind the first.
 //
 // A send counts until the session reflects it. Any other input counts while it
 // waits in this client's outbox: it was composed while the session worked or

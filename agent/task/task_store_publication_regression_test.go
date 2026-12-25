@@ -14,7 +14,7 @@ import (
 func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 	t.Parallel()
 
-	for _, failAt := range []int{0, 1, 2, 3} {
+	for failAt := range 10 {
 		t.Run("append/fault-"+string(rune('0'+failAt)), func(t *testing.T) {
 			base := afero.NewMemMapFs()
 			store := NewTaskStore("/state", "append").SetFs(base)
@@ -182,7 +182,7 @@ func TestTaskStore_LoadFailurePreservesOriginalBytesAndFencesMutation(t *testing
 
 func TestTaskStore_ApplyBatchRejectedMutationPreservesPublishedState(t *testing.T) {
 	t.Parallel()
-	for _, failAt := range []int{0, 1, 2, 3} {
+	for failAt := range 10 {
 		t.Run("fault-"+string(rune('0'+failAt)), func(t *testing.T) {
 			base := afero.NewMemMapFs()
 			store := NewTaskStore("/state", "apply-batch").SetFs(base)

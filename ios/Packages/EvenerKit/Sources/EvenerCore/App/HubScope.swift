@@ -25,8 +25,11 @@ public enum HubReach: Hashable, Sendable {
 public enum TranscriptImageError: Error, Hashable, Sendable {
     /// The image names nothing that can be fetched.
     case unavailable
-    /// The hub, or the site the image is on, answered with this status.
+    /// The hub, or the site the image is on, answered with this status, and
+    /// would again.
     case refused(status: Int)
+    /// No answer, or one that says the image cannot be had just now, as while
+    /// the session's machine is away. A later read may bring it.
     case unreachable
     /// The image is larger than this app reads.
     case tooLarge
@@ -55,6 +58,8 @@ public final class HubScope {
     public let launch: LaunchStore
     public let transcriptDisplay: TranscriptDisplayStore
     public let deck = NeedsYouDeck()
+    /// Outlives the session scopes, which close when the person leaves them.
+    private let forks = UnansweredForks()
     /// Keeps the saved copies of the Board's live and recent sessions current.
     @ObservationIgnored public private(set) lazy var refresher = ConversationRefresher(
         threads: threads, wire: session, cache: conversationCache, access: cacheAccess, clock: session.clock,
@@ -269,8 +274,8 @@ public final class HubScope {
     private var context: SessionScopeContext {
         SessionScopeContext(
             hubName: { [weak self, hub] in self?.hub.name ?? hub.name },
-            session: session, display: transcriptDisplay, threads: threads, mutations: mutations, persistence: persistence,
-            cache: conversationCache, cacheAccess: cacheAccess,
+            session: session, display: transcriptDisplay, threads: threads, mutations: mutations, forks: forks,
+            persistence: persistence, cache: conversationCache, cacheAccess: cacheAccess,
             reach: { [weak self] in self?.reach ?? .connecting },
             boardRow: { [weak self] ref in self?.row(for: ref) },
             hostSource: { [weak self] host in self?.board.manifest?.sources.first { $0.id == host } },
@@ -311,10 +316,11 @@ public final class HubScope {
             } catch {
                 throw TranscriptImageError.unreachable
             }
-            guard (200..<300).contains(response.status) else {
-                throw TranscriptImageError.refused(status: response.status)
+            switch response.status {
+            case 200..<300: return response.body
+            case 500...: throw TranscriptImageError.unreachable
+            default: throw TranscriptImageError.refused(status: response.status)
             }
-            return response.body
         }
     }
 

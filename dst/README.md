@@ -34,10 +34,13 @@ dst/clients/ios/build.sh
 /tmp/dst -clients ios,web -seed 1 -n 100 -j 2
 ```
 
-The web and Expo clients are bundled on first use. After a change to their code, set
-`DST_REBUILD=1` for one run, or the simulator goes on with the old bundle. After a
-change to the iPhone code, run `build.sh` again: a host that was built from other
-sources refuses to start.
+The web and Expo clients are bundled on first use, and again whenever a file of the
+bundle has changed (`DST_REBUILD=1` forces it). After a change to the iPhone code, run
+`build.sh` again: a host that was built from other sources refuses to start.
+
+The last line counts the runs, those with problems, and those in which the model never
+finished an answer. Such a run has tried next to nothing: many of them mean that plans
+do not get as far as they should.
 
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
 difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
@@ -46,17 +49,79 @@ features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy th
 end in `kept/log/<client>.screen<chat>.json`, daemon logs in
 `kept/home/.local/state/evener/run/logs`), `-show` (what each client shows at the
 end), `-results FILE` (one JSON line per run), `-limit 60s`, `-root DIR` (a
-directory of its own for each simulator that runs at the same time).
+directory of its own for each simulator that runs at the same time), `-with a,b` (these
+features in every generated plan, besides what the seed chooses; `-with eyes` has somebody
+look at every client all along, which no seed chooses by itself), `-cpuprofile FILE` or
+`DIR` (a profile of the run, or one per run; a profiled run takes another course).
+
+A result line says what the run cost: `cpu_ms` is the processor time of the
+simulator, and `phases` splits it and that of the client hosts into `start`, `plan`,
+`settle` and `check`. Nothing is freed during a run. About one in a hundred needs more
+than 1.5 GB; on one machine such runs take turns, whichever simulator they belong to, so
+that `-j 4` fits into 16 GB. `full` marks a run that was ended because it took more than
+6 GB (`-memory MB`, or the variable `DST_MEMORY`); where that happens depends on the
+machine, so such a run does not repeat exactly.
+
+### Very many runs
+
+`-sum FILE` adds the runs up in one small file: how many there were, what they cost,
+how often each device, feature, step (`kill hub`, `send web`) and known case occurred,
+and every way to fail with its seeds and one example. Failures that differ only in
+numbers, names and texts count as the same. The file also says which seeds are done:
+started again with the same flags, the simulator goes on with the missing ones. It is
+saved every 20 seconds, which is the most that an interruption can cost.
+
+`-shard I/N` takes the I-th of N equal parts of the seeds, so that many machines can
+share a range. `dsttally` adds their files up:
+
+```bash
+/tmp/dst -clients web,expo -seed 1 -n 1000000 -shard 7/50 -j 4 -q -limit 5h -sum shard-7.json
+go run ./dst/cmd/dsttally -seeds 1-1000000 -o all.json shard-*.json
+```
+
+It prints the runs and failures by clients, the failures by kind, every way to fail
+with its first seeds, and which of the wanted seeds are missing. `-seeds` of the
+simulator takes the missing ones as they are printed, so a search can go on later and
+elsewhere. A file that counts a seed for the second time, or whose counts do not match
+its seeds, is named and left out whole, and the exit status is 1. Totals can be added up
+again.
+
+Runs of another commit, of other clients or with other flags that change a run are
+kept apart. Build from a clean checkout, or the commit is marked `with changes`. The
+exit status of the simulator is 1 if any run had a problem and 2 if it could not go on.
+Few long shards cost less than many short ones, because a client host takes about 5
+seconds of processor time to get up to speed. `-results` still writes every run, about
+5 KB each.
+
+The workflow `Crash simulator campaign` does this on GitHub's runners. It starts only by
+hand (Actions, Run workflow), builds once, runs the shards and adds them up; the summary
+of the run shows the total, and the artifact `crash-sim-campaign-<run>` holds it. Runs
+that fail do not fail the workflow. To go on another evening, start it again with the same
+commit and clients and with the `missing` seeds in `seeds`, then add up the totals of all
+evenings:
+
+```bash
+gh run download <run> -n crash-sim-campaign-<run>
+go run ./dst/cmd/dsttally -seeds 1-10000000 -o all.json campaign-*.json
+```
 
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
-many the simulator notices.
+many the simulator notices. `dst/recall` holds forty of them, each as the patch that
+takes the fix out of the present code. The patch is all a case has: what the fix was
+for, and how to provoke it, stays out, because the simulator must find it by itself. A
+change to the code around such a fix changes the patch with it; one that no longer
+applies is reported as not built.
 
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
 defect is fixed, add its plan here, with times instead of counted disk writes, so that
-it still means the same after the code has changed. `make crash-sim` searches with new
+it still means the same after the code has changed. `dst/plans/open` holds plans of
+findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
+
+`dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
+defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.
 
 ## Parts
 
@@ -68,7 +133,8 @@ seeds, as the nightly CI run does.
 | `sim` | Plans, users, faults, the scripted model, the checks, shrinking, films |
 | `clients` | The client hosts and the protocol the simulator drives them with (`clients/PROTOCOL.md`) |
 | `real` | The same plans on real processes with a real browser |
-| `cmd` | The builder and the recall counter |
+| `cmd` | The builder, the recall counter and the command that adds up tallies |
+| `tally` | What very many runs add up to |
 
 Production code is not changed: the builder uses `go build -overlay`.
 
@@ -88,7 +154,11 @@ combinations. Draw only from the plan's own generator (`g.r`), never from the
 clock, a map's order or `math/rand`. A plan must hold everything a replay needs.
 
 A step can wait for a moment: `Step.When` holds a process inside its n-th write
-and carries the step out there. That is how races are aimed at.
+and carries the step out there. That is how races are aimed at. With `at` it
+waits for a point in the life of a process instead (`spawned`, `listens`,
+`called`, `dying`, `dead`, see `sim/lives.go`), and nothing is held.
+`"when":{"owed":2}` waits until two helpers are owed the end of something they
+started, which is what a daemon has to make good after a restart.
 
 ## The second machine
 
@@ -101,6 +171,31 @@ there; every other step finds it by its number. The link is called `ssh` in
 `cut`, `stall` and `vanish`; `far-hub` ends the other hub in some way, `reboot`
 takes the power from the machine, and `"when":{"on":"far",...}` waits for a write
 of its hub.
+
+## Programs and conversations of other versions
+
+The feature `mixed` puts programs of different versions together and updates them in the
+middle of their work, in any order. The code of an older version is not at hand. `sim/older.go`
+has a table of novelties instead: what a program that lacks one does not offer when a
+connection opens, which methods and parameters it refuses, and which fields it leaves out.
+Everything between two programs passes through it.
+
+- `{"do":"version","on":"hub","text":"outline seen"}` says what a program lacks from the start.
+  `on` is `hub` (with the daemons it starts), `far` (the second machine), `app` (every client)
+  or one client.
+- `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
+  names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
+- The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
+
+The feature `past` puts conversations on the disk that older versions saved, before anything of this
+version has run there. The step is `found`:
+
+- `text` holds the messages, with ` | ` between them. One with `+` before it waits in the queue, one with
+  `~` was a steer that the running turn had just taken; neither has run yet, and both must run once.
+- `n` is the shape of the record (`shapeText` to `shapeTurns`, oldest first), `for` how the old program
+  ended (`endDone`, `endAsked`, `endCalled`, `endTorn`).
+- `mode` is any of `fold` (an old checkpoint), `jobs` (a job that ran, a helper of a retired kind),
+  `steer` (a reminder no turn had taken) and `pin` (pinned in an index of the old form).
 
 ## Rules for checks
 
@@ -123,3 +218,7 @@ of its hub.
 - `ssh` speaks a protocol of its own. It has OpenSSH's exit codes, messages and
   time limits, but no keys, host keys, configuration files or shared connections.
 - One processor: goroutines interleave but never run at the same instant.
+- An older version is known by what it does not say or understand, not by its code: mistakes of older
+  programs that were repaired since do not occur.
+- Of the formats that older versions saved, memory pages, `delegates.jsonl`, questions without call
+  ids, archived and favourite rows of the old index, and tool output beside the record are not made yet.

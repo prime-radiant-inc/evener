@@ -1190,6 +1190,48 @@ public struct SessionActivityScope: RawRepresentable, Codable, Hashable, Sendabl
     }
 }
 
+public struct SessionMessageDelivery: RawRepresentable, Codable, Hashable, Sendable {
+    public var rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    /// SessionMessageNextStep: the receiver is working and reads the message at
+    /// its next steering point.
+    public static let nextStep: SessionMessageDelivery = SessionMessageDelivery(rawValue: "next_step")
+    /// SessionMessageWoken: the receiver was idle and starts a turn for it.
+    public static let woken: SessionMessageDelivery = SessionMessageDelivery(rawValue: "woken")
+    /// SessionMessageWaitingForUser: a question to the receiver's user is
+    /// pending; the message joins the turn that carries the answer.
+    public static let waitingForUser: SessionMessageDelivery = SessionMessageDelivery(rawValue: "waiting_for_user")
+    /// SessionMessageStoppedByUser: the user stopped the receiver; the message
+    /// waits until they start it again.
+    public static let stoppedByUser: SessionMessageDelivery = SessionMessageDelivery(rawValue: "stopped_by_user")
+
+    /// Every value this client knows, in the order Go declares them.
+    public static let allKnown: [SessionMessageDelivery] = [
+        .nextStep,
+        .woken,
+        .waitingForUser,
+        .stoppedByUser,
+    ]
+
+    public init(from decoder: any Decoder) throws {
+        let container: any SingleValueDecodingContainer = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self.rawValue = ""
+        } else {
+            self.rawValue = try container.decode(String.self)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
+        try container.encode(self.rawValue)
+    }
+}
+
 public struct SessionSourceState: RawRepresentable, Codable, Hashable, Sendable {
     public var rawValue: String
 
@@ -1364,6 +1406,7 @@ public struct SteeringKind: RawRepresentable, Codable, Hashable, Sendable {
     public static let providerFailure: SteeringKind = SteeringKind(rawValue: "provider-failure")
     public static let humanNote: SteeringKind = SteeringKind(rawValue: "human-note")
     public static let delegateNudge: SteeringKind = SteeringKind(rawValue: "delegate-nudge")
+    public static let sessionMessage: SteeringKind = SteeringKind(rawValue: "session-message")
 
     /// Every value this client knows, in the order Go declares them.
     public static let allKnown: [SteeringKind] = [
@@ -1386,6 +1429,7 @@ public struct SteeringKind: RawRepresentable, Codable, Hashable, Sendable {
         .providerFailure,
         .humanNote,
         .delegateNudge,
+        .sessionMessage,
     ]
 
     public init(from decoder: any Decoder) throws {

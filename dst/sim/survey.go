@@ -95,74 +95,91 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 	w := r.W
 	for _, c := range w.Clients {
 		fresh, own := screens[freshOf(c)], screens[c.ID]
-		if c.ID == freshOf(c) || fresh == nil || own == nil {
+		if c.ID == freshOf(c) || fresh == nil || own == nil || !r.versions.alike(w.Clients, c.ID, freshOf(c)) {
 			continue
 		}
 		for _, region := range regionsOf(fresh, own) {
-			if strings.HasPrefix(region, "page ") { // stood open here only; "corrected" compares it with the same page opened anew
+			if standsOpen(region) || private(fresh, region) || private(own, region) {
 				continue
 			}
-			if unknown(fresh, region) || unknown(own, region) {
+			old := r.versions.lacked("meters")
+			if old && slices.Contains(meters, region) {
 				continue
 			}
-			a, b := readable(fresh[region]), readable(own[region])
-			if v := c.Look(); v != nil && !r.keepsSeen(v.Sessions) {
-				a, b = seen(a), seen(b)
+			theirs, mine := shared(fresh[region], r.client(freshOf(c)), old), shared(own[region], c, old)
+			if slices.Contains(r.versions.hub(), "seen") { // every device knows only what it showed itself
+				theirs, mine = seen(theirs), seen(mine)
 			}
-			if d := diff(a, b); d != "" {
+			if region == "overview jobs" && slices.ContainsFunc(mine, func(l string) bool { return strings.Contains(l, "(Jobs counts unknown)") }) && !slices.Equal(theirs, mine) {
+				w.known("an open Android phone does not learn the number of jobs again after another helper has started", fmt.Sprintf("%s, chat %d", c.ID, chat.Slot))
+				counts := func(l string) bool { return jobCount.MatchString(l) }
+				theirs, mine = slices.DeleteFunc(slices.Clone(theirs), counts), slices.DeleteFunc(slices.Clone(mine), counts)
+			}
+			if d := diff(theirs, mine); d != "" {
+				for _, x := range []*Client{r.client(freshOf(c)), c} {
+					w.K.Trace.Note(x.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(screens[x.ID][region], " / ")))
+				}
+				if region == "corrected" {
+					d = fmt.Sprintf("%.500s", strings.Join(own[region], "; "))
+				}
 				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
 			}
 		}
 	}
 }
 
-// unknown reports whether a client says itself that a region depends on what
+// private reports whether a client says itself that a region depends on what
 // only this device has.
-func unknown(screen map[string][]string, region string) bool {
+func private(screen map[string][]string, region string) bool {
 	lines, named := screen[region]
 	return named && lines == nil
 }
 
-// contextUse is a reading that an open client takes only when it reads the
-// whole session, so it lags behind.
-var contextUse = regexp.MustCompile(`^(meter \(Context: |div \d+% [\d.]+K? / |session-details-context ).*`)
+// contextUse is how much of the model's window was used last. An open client
+// learns it with the status of the session (docs/product/session-activity.md),
+// but a status without meters, from an older version, leaves it as it was.
+var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens used, )\d+( percent)|\d+%( [\d.]+K?)( / [\d.]+K)`)
 
-// noteSaved is the line under the shared note. It tells the device that saved
-// the note so, and every other one what saving would do.
-var noteSaved = regexp.MustCompile(`^(note-status:(saved|wakesAgent)\b.*|(was |now )?div (Saved|Saving will wake the agent\.))$`)
-
-func readable(lines []string) []string {
-	var out []string
-	for _, l := range lines {
-		if noteSaved.MatchString(l) {
-			continue
-		}
-		out = append(out, contextUse.ReplaceAllStringFunc(l, func(l string) string { return strings.Map(noDigit, l) }))
-	}
-	return out
-}
-
-func noDigit(c rune) rune {
-	if c >= '0' && c <= '9' || c == '.' || c == 'K' {
-		return -1
-	}
-	return c
-}
-
-// unreadLine is what only an unread session has, and in "corrected" the title
-// that lost the mark.
-var unreadLine = regexp.MustCompile(`^((was |now )?rail-row-unread-label|(was |now )rail-row-title)`)
+// meters are the pages that show those figures together with tokens and times.
+var meters = []string{"overview about", "overview session info"}
 
 // seen takes the marks of unread sessions out of a list.
 func seen(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		if !unreadLine.MatchString(l) {
+		if !strings.HasPrefix(l, "rail-row-unread-label") {
 			out = append(out, strings.ReplaceAll(l, "[unread]", ""))
 		}
 	}
 	return out
 }
+
+// shared is what a client's screen shows that others can know of. The old ones
+// among them do not say how much of the model's window is used.
+func shared(lines []string, c *Client, old bool) []string {
+	lines = slices.Clone(lines)
+	for i, l := range lines {
+		if old {
+			lines[i] = contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}")
+		}
+	}
+	if failure := c.failedTurn(); failure != "" {
+		lines = slices.DeleteFunc(lines, func(l string) bool { return l == "div "+failure })
+	}
+	return lines
+}
+
+// failedTurn is the warning that a web page shows about the conversation in
+// front because its last turn failed.
+func (c *Client) failedTurn() string {
+	if v := c.Look(); c.Host.Kind == "web" && v != nil && v.Open != nil && v.Open.Status == "systemError" {
+		return v.Open.Error
+	}
+	return ""
+}
+
+// jobCount matches the lines of a phone's Jobs page that say how many there are.
+var jobCount = regexp.MustCompile(`^\S+ (Jobs · (\d+|…)|\(Jobs counts unknown\) .*|\((All|Running|Done), (\d+|…)\)|\(\d+ running, \d+ done\))$`)
 
 func regionsOf(screens ...map[string][]string) []string {
 	var out []string

@@ -189,7 +189,6 @@ type TaskStore struct {
 	path                  string
 	now                   func() time.Time
 	fs                    afero.Fs
-	syncDir               func(dir string) error
 	loadErr               error
 }
 
@@ -210,7 +209,6 @@ func NewTaskStore(stateDir, sessionID string) *TaskStore {
 		path:             filepath.Join(stateDir, "tasks", sessionID+".json"),
 		now:              time.Now,
 		fs:               afero.NewOsFs(),
-		syncDir:          fsatomic.SyncDir,
 	}
 }
 
@@ -269,16 +267,12 @@ func (s *TaskStore) stamp() *time.Time {
 	return &t
 }
 
-// Load reads the task list from disk. If the file does not exist, the store
-// starts empty. A zero-length file loads the same way: a save always writes a
-// JSON value, so such a file is what a power cut leaves of unsynced contents,
-// and it holds no list that fencing the store could preserve.
+// Load reads the task list from disk. If the file does not exist, the store starts empty.
 func (s *TaskStore) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	data, err := afero.ReadFile(s.fs, s.path)
-	if os.IsNotExist(err) || (err == nil && len(data) == 0) {
+	if os.IsNotExist(err) {
 		s.tasks = nil
 		s.nextID = 1
 		s.loadErr = nil
@@ -346,11 +340,8 @@ func (s *TaskStore) save() error {
 
 // saveTasks writes a supplied task snapshot atomically without changing the
 // in-memory store. It lets a combined mutation persist its fully validated
-// staged state before committing that state under the data lock.
-//
-// On the real filesystem the save is durable: a power cut leaves the old list
-// or the new one, never an empty file. An injected filesystem has no crash to
-// survive and only gets the atomic replacement.
+// staged state before committing that state under the data lock. The snapshot
+// is on disk when it returns; a refused one leaves the file as it was.
 func (s *TaskStore) saveTasks(tasks []Task) error {
 	dir := filepath.Dir(s.path)
 	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
@@ -362,26 +353,26 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 		return fmt.Errorf("marshal tasks: %w", err)
 	}
 
-	if _, onDisk := s.fs.(*afero.OsFs); onDisk {
-		// ErrPublished means the new list is already in place. Reporting that as
-		// a failed save would leave memory behind the file and invite a retry
-		// that adds the same tasks twice.
-		err := fsatomic.WriteWithDirSync(s.path, data, 0o644, s.syncDir)
-		if err != nil && !errors.Is(err, fsatomic.ErrPublished) {
-			return fmt.Errorf("write tasks: %w", err)
-		}
+	previous, err := afero.ReadFile(s.fs, s.path)
+	first := os.IsNotExist(err)
+	if err != nil && !first {
+		return fmt.Errorf("read saved tasks: %w", err)
+	}
+	err = fsatomic.WriteFS(s.fs, s.path, data, 0o644)
+	published := err == nil || errors.Is(err, fsatomic.ErrPublished)
+	if err == nil && first {
+		// The name of a new directory is part of the first save.
+		err = fsatomic.SyncDirFS(s.fs, filepath.Dir(dir))
+	}
+	if err == nil {
 		return nil
 	}
-
-	tmp := s.path + ".tmp"
-	if err := afero.WriteFile(s.fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp: %w", err)
+	if published && first {
+		_ = s.fs.Remove(s.path)
+	} else if published {
+		_ = fsatomic.WriteFS(s.fs, s.path, previous, 0o644)
 	}
-	if err := s.fs.Rename(tmp, s.path); err != nil {
-		_ = s.fs.Remove(tmp)
-		return fmt.Errorf("rename: %w", err)
-	}
-	return nil
+	return fmt.Errorf("save tasks: %w", err)
 }
 
 // cloneTasksForReturn returns a deep, non-nil copy of a store-owned task list.

@@ -347,10 +347,11 @@ func applyEvent(r *JobRecord, e Event) {
 	// terminal write is final (no later event reopens it, and only an end that
 	// was seen replaces one that nobody saw), and within one terminal
 	// generation the notification state climbs not_armed -> pending ->
-	// delivered and never falls back. These are the reducer's load-bearing monotonicity guarantees;
-	// asserting them at the mutation point traps a regression here rather than at
-	// some distant reader. The condition re-reads r after the switch, so it is
-	// guarded out of production builds along with the no-op Hold.
+	// delivered and never falls back. These are the reducer's load-bearing
+	// monotonicity guarantees; asserting them at the mutation point traps a
+	// regression here rather than at some distant reader. The condition re-reads
+	// r after the switch, so it is guarded out of production builds along with
+	// the no-op Hold.
 	if invariant.Enabled {
 		prevStatus, prevLost, prevGen := r.Status, r.Reason == reasonRuntimeLost, r.TerminalGen
 		prevNotify := notifyRank(r.NotifyState)
@@ -403,7 +404,6 @@ func applyEvent(r *JobRecord, e Event) {
 			}
 			r.NotifyState = NotifyNotArmed
 			r.NotificationProvenance = nil
-			r.StructuredResultReason = ""
 		}
 		// The event says the run is over, so the status it carries must state what
 		// the end was. A nonterminal status here is a malformed finish: the record

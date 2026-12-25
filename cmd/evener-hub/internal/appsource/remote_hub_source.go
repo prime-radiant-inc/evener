@@ -662,10 +662,11 @@ func (s *RemoteHubSource) ReadThreadMetadata(ctx context.Context, rawRef string)
 }
 
 // stripRemoteSubscription removes the controller's subscription intent from a
-// plain remote read. A remote subscription is created by SubscribeThread and by
-// nothing else: it is the controller relay that owns the attach — it holds the
-// returned channel open, re-attaches it through its recovery path, and retires
-// it with thread/unsubscribe when the relay ends (remote_hub_subscription.go).
+// plain remote read. A remote subscription is created by SubscribeThread, renewed
+// by its pump, and requested by nothing else: it is the controller relay that
+// owns the attach — it holds the returned channel open, re-attaches it through
+// its recovery path, and retires it with thread/unsubscribe when the relay ends
+// (remote_hub_subscription.go).
 // A read that forwarded Subscribe would make the remote hub register a second,
 // persistent subscription nothing on this side owns or can retire: an orphan
 // that outlives the read. ReplaceSubscription is stripped for a sharper reason —
@@ -864,8 +865,6 @@ type remoteItemPagingState struct {
 	// Retaining the merged window lets the hub's size packer mint a continuation
 	// from identity AND lets any boundary observed under identity be replayed
 	// locally, instead of failing ValidateCursorBoundary against the tail alone.
-	// Each item and turn is held at the newest version observed
-	// (remoteMergeCandidates).
 	candidates []appitempaging.TranscriptItemCandidate
 	// spans records the runs of retained candidates the window observed without a
 	// hole, oldest first and maximally merged. A forward page that resumes above
@@ -992,25 +991,18 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 	unlock := s.itemPagingLocks.lock(key)
 	defer unlock()
 	state, hasState := s.itemPaging.peek(key)
-	// A complete page's continuation is answered from the retained window alone,
-	// so it never resolves a client: a host that disconnected after the page was
-	// read keeps its retained page continuable (#8069).
-	if params.Cursor != "" && hasState && state.complete {
-		if err := ctx.Err(); err != nil {
-			return ItemCandidateResult{}, err
-		}
-		// The view's own limit applies: the retained window bounds the page, and
-		// there is no connection here to ask for the peer's legacy cap.
-		itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
-		if err != nil {
-			return ItemCandidateResult{}, err
-		}
-		return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, itemLimit)
-	}
+	// A complete window can answer its own continuations, but only as of the
+	// moment it was read: a recorded item or turn can still gain a result, a
+	// status or a version. The remote hub is asked first, and the window answers
+	// when it cannot, so a detached host keeps its retained page continuable.
+	complete := params.Cursor != "" && hasState && state.complete
 	// Everything below forwards to the remote hub, so the client is resolved here,
 	// immediately before the request that needs it.
 	client, err := s.clientForCall(ctx)
 	if err != nil {
+		if complete && ctx.Err() == nil {
+			return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, params.ItemLimit)
+		}
 		return ItemCandidateResult{}, err
 	}
 	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
@@ -1062,13 +1054,23 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 	// the caller's boundary may be newer than the retained page boundary; the
 	// retained remote cursor is rebased onto the caller's boundary before it is
 	// replayed against the remote hub.
-	native, err := appitempaging.RebaseCursor(state.native, before)
-	if err != nil {
-		return ItemCandidateResult{}, err
+	// A complete window has no remote cursor left, so the boundary itself is sent.
+	native := ""
+	if complete {
+		remote.Cursor = ""
+		remote.Before = &before
+	} else {
+		native, err = appitempaging.RebaseCursor(state.native, before)
+		if err != nil {
+			return ItemCandidateResult{}, err
+		}
+		remote.Cursor = native
 	}
-	remote.Cursor = native
 	candidates, next, history, err := s.remoteItemPage(ctx, client, remote)
 	if err != nil {
+		if complete && ctx.Err() == nil && remoteCannotReadBefore(err) {
+			return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, params.ItemLimit)
+		}
 		return ItemCandidateResult{}, err
 	}
 	// A remote hub is a separate process, possibly a different version: its
@@ -1483,9 +1485,10 @@ func validateRemotePageCursor(next string, candidates []appitempaging.Transcript
 // boundary the same way, before the caller retains either the returned cursor or
 // the page:
 //
-//   - the returned cursor must carry the identity of the cursor that was sent and
-//     canonically name this page (validateRemotePageCursor), so a remote answering
-//     from another incarnation, or handing back a page it already served, cannot
+//   - the returned cursor must carry the identity of the cursor that was sent, if
+//     one was (request is empty when only the boundary was sent), and canonically
+//     name this page (validateRemotePageCursor), so a remote answering from
+//     another incarnation, or handing back a page it already served, cannot
 //     rotate or re-cache the retained window under a live controller cursor;
 //   - the page must make strict backward progress past the boundary the remote was
 //     asked to continue from. Items the remote re-reports at or above that boundary
@@ -1497,7 +1500,7 @@ func validateRemoteContinuationPage(
 	before appwire.ThreadItemPosition,
 	candidates []appitempaging.TranscriptItemCandidate,
 ) ([]appitempaging.TranscriptItemCandidate, error) {
-	if next != "" && len(candidates) > 0 {
+	if request != "" && next != "" && len(candidates) > 0 {
 		boundary := candidates[0].Position
 		requestCanonical, err := appitempaging.RebaseCursor(request, boundary)
 		if err != nil {
@@ -1521,12 +1524,19 @@ func validateRemoteContinuationPage(
 	return older, nil
 }
 
+// remoteCannotReadBefore reports a failure that leaves a complete window the only
+// answer to its own continuation: the host is unreachable, or its hub predates
+// the before field and refuses a request that names no cursor.
+func remoteCannotReadBefore(err error) bool {
+	wire, ok := errors.AsType[appwire.WireError](err)
+	return ok && (wire.Code == appwire.CodeUnavailable || wire.Code == appwire.CodeInvalidParams)
+}
+
 // continueCompleteRemoteItemPage answers a continuation of a page the remote hub
-// returned in full. No older remote page exists, so the retained candidate
-// snapshot is re-served locally before the caller's boundary, exactly as the
-// local daemon source does for a complete snapshot. The remote hub is not
-// called; the same identity and snapshot keep further continuations answerable.
-// Only the window's provably contiguous prefix is served: a boundary above an
+// returned in full, when the remote hub cannot be asked for it. No older remote
+// page exists, so the retained candidate snapshot is re-served locally before
+// the caller's boundary; the same identity and snapshot keep further
+// continuations answerable. Only the window's provably contiguous prefix is served: a boundary above an
 // unobserved span would have to include items this source never fetched, and
 // with the remote cursor exhausted the honest answer is a stale cursor rather
 // than a page that silently omits the middle.
@@ -1650,13 +1660,11 @@ func (s *RemoteHubSource) remoteItemPageIdentity(key string, candidates []appite
 // between the two pages that were never returned. Items are keyed by position:
 // an item-mode projection positions every item uniquely, and a replacement at an
 // observed position must be recognized rather than silently appended at the same
-// boundary.
-//
-// The window is an observation, and an item or its turn can still have been
-// running when it was observed. The merge therefore keeps the newest version of
-// each, whichever side carries it: a page can arrive after a newer one, so arrival
-// order proves nothing. At equal versions, which is every version from a peer that
-// sends none, the retained observation stays.
+// boundary. The same item observed again replaces the retained copy, because its
+// contents and its turn can change after it was first read; a page read before
+// the retained copy names a lower item or turn version and does not. Every item of
+// a turn carries the turn's newest observed copy, whichever page brought it: a page
+// that reaches only some of a turn's items still settles the turn for the others.
 //
 // Whether a forward page that merely *may* have skipped items is contiguous is not
 // decided here: the caller records the observed runs
@@ -1674,22 +1682,21 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 	if len(retained) == 0 {
 		return append([]appitempaging.TranscriptItemCandidate(nil), observed...), true
 	}
-	merged := append([]appitempaging.TranscriptItemCandidate(nil), retained...)
 	byPosition := make(map[appwire.ThreadItemPosition]int, len(retained))
-	for index, candidate := range merged {
+	for index, candidate := range retained {
 		byPosition[candidate.Position] = index
 	}
+	merged := append([]appitempaging.TranscriptItemCandidate(nil), retained...)
 	overlap := false
 	for _, candidate := range observed {
 		if index, ok := byPosition[candidate.Position]; ok {
 			if transcriptItemFingerprint(merged[index]) != transcriptItemFingerprint(candidate) {
 				return nil, false
 			}
-			overlap = true
-			if candidate.Item.Version > merged[index].Item.Version {
-				merged[index].Item = candidate.Item
-				merged[index].Model = candidate.Model
+			if candidate.Item.Version >= merged[index].Item.Version && candidate.Turn.Version >= merged[index].Turn.Version {
+				merged[index] = candidate
 			}
+			overlap = true
 			continue
 		}
 		byPosition[candidate.Position] = len(merged)
@@ -1705,32 +1712,21 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 			return nil, false
 		}
 	}
-	slices.SortFunc(merged, func(a, b appitempaging.TranscriptItemCandidate) int {
-		return appitempaging.ComparePosition(a.Position, b.Position)
-	})
-	remoteApplyNewestTurns(merged, retained, observed)
-	return merged, true
-}
-
-// remoteApplyNewestTurns gives every candidate the newest observed version of its
-// turn. Each candidate carries its own copy of the turn, so a turn that settled
-// after part of it was retained is settled on every item, not only on the items
-// the newer page returned. A replaced copy drops the turn's item list: the
-// candidate's own Item is the retained payload, and the list would hold another
-// page's payload where the byte bound does not count it.
-func remoteApplyNewestTurns(merged, retained, observed []appitempaging.TranscriptItemCandidate) {
-	newest := make(map[string]appwire.Turn)
-	for _, candidate := range slices.Concat(retained, observed) {
-		if turn, ok := newest[candidate.TurnID]; !ok || candidate.Turn.Version > turn.Version {
-			newest[candidate.TurnID] = candidate.Turn
+	turns := make(map[string]appwire.Turn)
+	for _, page := range [][]appitempaging.TranscriptItemCandidate{retained, observed} {
+		for _, candidate := range page {
+			if newest, ok := turns[candidate.TurnID]; !ok || candidate.Turn.Version >= newest.Version {
+				turns[candidate.TurnID] = candidate.Turn
+			}
 		}
 	}
 	for index := range merged {
-		if turn := newest[merged[index].TurnID]; turn.Version > merged[index].Turn.Version {
-			turn.Items = nil
-			merged[index].Turn = turn
-		}
+		merged[index].Turn = turns[merged[index].TurnID]
 	}
+	slices.SortFunc(merged, func(a, b appitempaging.TranscriptItemCandidate) int {
+		return appitempaging.ComparePosition(a.Position, b.Position)
+	})
+	return merged, true
 }
 
 // remotePositionsAdjacent reports whether newer is the immediate dense

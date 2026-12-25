@@ -570,13 +570,13 @@ func (s *acpMCPService) routeDelegateSendToACP(arguments json.RawMessage) bool {
 	if !s.policy.delegationEver {
 		return false
 	}
-	if isManagerDelegateSendCall(arguments) && s.hasFullTool(s.fullHost.Load(), "delegate_send") {
+	if isHubDelegateSendCall(arguments) && s.hasFullTool(s.fullHost.Load(), "delegate_send") {
 		return false
 	}
 	return true
 }
 
-func isManagerDelegateSendCall(raw json.RawMessage) bool {
+func isHubDelegateSendCall(raw json.RawMessage) bool {
 	args, err := toolArguments(raw)
 	if err != nil {
 		return false
@@ -605,7 +605,7 @@ func appendACPMCPDelegationTools(tools []reviewmcp.Tool) []reviewmcp.Tool {
 		if idx, dup := existing[dt.Name]; dup {
 			if dt.Name == "delegate_send" {
 				merged := tools[idx]
-				merged.Description = strings.TrimSpace(merged.Description) + " For ACP child delegates, pass child_id and message (or use to + input_mode for Manager-managed sessions)."
+				merged.Description = strings.TrimSpace(merged.Description) + " For ACP child delegates, pass child_id and message instead of to."
 				if mergedSchema, ok := merged.InputSchema.(map[string]any); ok {
 					if schemaMap, ok := mergedSchema["properties"].(map[string]any); ok {
 						props := make(map[string]any, len(schemaMap)+3)

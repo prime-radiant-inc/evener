@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -810,12 +810,18 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
+				// The journal commits a delegate before its child's transcript
+				// exists, so a child that never had one owes no attention beyond
+				// the journal's. Nor does one whose transcript has no complete
+				// header: the header is its first record. Any other missing or
+				// unreadable transcript leaves the attention unknown. The child is
+				// judged before the read, so one that starts in between is not
+				// mistaken for a lost one.
+				hadTranscript := delegateChildHadTranscript(stateDir, childSessionID, aggregate)
 				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
-				if errors.Is(err, fs.ErrNotExist) {
-					rows[id] = captureLostTranscriptDelegate(aggregate)
-					continue
-				}
-				if err != nil {
+				neverRecorded := errors.Is(err, transcript.ErrMissingHeader) ||
+					errors.Is(err, os.ErrNotExist) && !hadTranscript
+				if err != nil && !neverRecorded {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
 				for _, attentionID := range fold.pendingIDs() {
@@ -835,20 +841,21 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 	return rows, diagnostics, nil
 }
 
-// captureLostTranscriptDelegate projects a delegate whose child transcript does
-// not exist: it holds no attention, and an idle one reads as the closed,
-// non-resumable resource that restoring the root records
-// (missingDelegateRestoreInputs). A run the journal still has open may belong
-// to a child that is only now being constructed, so it keeps its journal state.
-func captureLostTranscriptDelegate(aggregate *delegatestore.Aggregate) delegateSnapshot {
-	lost := *aggregate
-	lost.NeedsAttention = false
-	if lost.Phase == delegatestore.PhaseIdle {
-		lost.Phase = delegatestore.PhaseClosed
-		lost.Resumable = false
-		lost.NotResumableReason = notResumableMissingChildTranscript
+// delegateChildHadTranscript reports whether a delegate's child counts as
+// having had a transcript. A child reports only after its input is recorded
+// there, and its metadata is saved after its transcript is created. A child
+// whose transcript could not be created is saved too, but its first input is
+// then refused and nothing of it runs. Metadata that cannot be looked at counts
+// as saved.
+func delegateChildHadTranscript(stateDir, childSessionID string, aggregate *delegatestore.Aggregate) bool {
+	if packet := aggregate.LatestPacket; packet != nil && packet.Kind == delegatestore.PacketReported {
+		return true
 	}
-	return captureDelegateSnapshot(&lost)
+	if outcome := aggregate.LatestOutcome; aggregate.Generation == 1 && outcome != nil && outcome.Reason == delegateInputPersistFailed {
+		return false
+	}
+	_, err := os.Stat(schema.SessionMetaPath(stateDir, childSessionID))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func activityRootIDFromMeta(sessionID string, meta schema.SessionMeta) string {

@@ -53,6 +53,7 @@ import {
 	liveAskQuestions,
 	makeTranscriptDisplayConfig,
 	MEMORY_CONTEXT_EVENT_KIND,
+	isAgentSteer,
 	isParentSteer,
 	MEMORY_CONTEXT_LABEL,
 	type MemoryContextObservation,
@@ -289,9 +290,9 @@ export type MobileTimelineItem =
 				id: string;
 				origin: NoticeOrigin;
 				steeringKind?: string;
-				// A steering notice from the session's parent agent: a message in
-				// the conversation, not daemon steering.
-				fromParent?: true;
+				// A steering notice from the session's parent agent or another
+				// session: a message in the conversation, not daemon steering.
+				fromAgent?: true;
 				eventKind?: string;
 				exitCode?: number;
 				family: NoticeFamily;
@@ -490,7 +491,7 @@ function rowForItem(it: ItemModel, context: ProjectedRowContext): MobileTimeline
 		return {
 			kind: "assistant",
 			id: it.id,
-			markdown: itemMarkdown(it),
+			markdown: arrivedText(it),
 			streaming: isActiveItem(it, context.turnStatus),
 			...identity,
 		};
@@ -631,10 +632,12 @@ function itemIdentity(it: ItemModel): {
 	};
 }
 
-// A live item's pendingText is its whole accumulated text, not a tail after
-// `text`.
-function itemMarkdown(it: ItemModel): string {
-	return it.pendingText ? pendingTextJoined(it.pendingText) : it.text;
+/** An item's text as far as it has arrived. A live item holds all of it in
+ * pendingText, and the same text in `text`, so the two are not added up. */
+export function arrivedText(it: ItemModel): string {
+	if (!it.pendingText) return it.text;
+	const pending = pendingTextJoined(it.pendingText);
+	return it.status === "inProgress" ? pending : it.text + pending;
 }
 
 // A reasoning row's detail: its text, and how long the thought took. The wire
@@ -892,7 +895,7 @@ function steeringNotice(it: ItemModel): Extract<MobileTimelineItem, { kind: "not
 			id: it.id,
 			origin: "steering",
 			steeringKind: it.steeringKind,
-			fromParent: true,
+			fromAgent: true,
 			family: "informational",
 			tone: "info",
 			text: it.text,
@@ -907,6 +910,7 @@ function steeringNotice(it: ItemModel): Extract<MobileTimelineItem, { kind: "not
 		steeringKind: it.steeringKind,
 		family: "informational" as const,
 		tone: "info" as const,
+		...(isAgentSteer(it.source) ? { fromAgent: true as const } : {}),
 	};
 	if (notifications) return { ...common, text: it.text, notifications };
 	return { ...common, text: stripSystemReminder(it.text), label: steeringLabel(it.steeringKind, it.source) };

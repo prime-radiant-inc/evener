@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/envctx"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -33,7 +34,7 @@ var sessionMetaFS = afero.NewOsFs()
 var ErrInvalidSessionID = errors.New("invalid session id")
 
 // sessionIDMaxLen bounds an ID so that the longest name derived from it,
-// <id>.meta.json.tmp, stays well inside the 255-byte filename limit.
+// <id>.meta.json.tmp-<number>, stays well inside the 255-byte filename limit.
 const sessionIDMaxLen = 128
 
 // windowsReservedSessionIDs are the DOS device names Windows resolves no matter
@@ -214,6 +215,12 @@ type SessionMeta struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	DivergenceTurn  int    `json:"divergence_turn,omitempty"`
 	ForkLabel       string `json:"fork_label,omitempty"`
+	// WorkspaceRef is the conversation ref this session answers for when that is
+	// not its own ID. A thread/clear replacement keeps the ref of the session it
+	// replaced, and records it here so that a restarted daemon serves the same
+	// conversation and a hub without a daemon still finds its current session.
+	// Empty means the session answers for its own ref.
+	WorkspaceRef string `json:"workspace_ref,omitempty"`
 	// IsSubagent is true on sessions spawned as a subagent (i.e. the session
 	// has a parent spawn). Written by the spawn path at session initialisation.
 	IsSubagent bool `json:"is_subagent,omitempty"`
@@ -574,7 +581,9 @@ func SessionsDirListable(fs afero.Fs, dir string) bool {
 }
 
 // SaveSessionMeta writes a SessionMeta to <dir>/sessions/<id>.meta.json using
-// atomic rename and compact JSON (no indentation).
+// atomic rename and compact JSON (no indentation). After a power cut the file
+// holds the last save or the one before it, whole. A save over a file that
+// cannot be read is refused and leaves the file as it is.
 func SaveSessionMeta(dir string, meta SessionMeta) error {
 	return SaveSessionMetaWithFS(sessionMetaFS, dir, meta)
 }
@@ -800,17 +809,20 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 	} else if exists {
 		return ErrSessionDeleted
 	}
+	created := false
 	previous, err := loadSessionMetaFS(fs, dir, meta.ID)
-	if err == nil {
+	switch {
+	case err == nil:
 		meta.ObservedBy = stableUnion(previous.ObservedBy, meta.ObservedBy)
 		if previous.Revision == math.MaxUint64 {
 			return fmt.Errorf("session meta revision overflow for %s", meta.ID)
 		}
 		meta.Revision = previous.Revision + 1
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else {
+	case errors.Is(err, os.ErrNotExist):
 		meta.Revision = 1
+		created = true
+	default:
+		return err
 	}
 
 	data, err := marshalSessionMeta(meta)
@@ -818,17 +830,21 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 
-	target := SessionMetaPath(dir, meta.ID)
-	tmp := target + ".tmp"
-
-	if err := afero.WriteFile(fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp file: %w", err)
+	path := SessionMetaPath(dir, meta.ID)
+	err = fsatomic.WriteFS(fs, path, data, 0o644)
+	if err == nil && created {
+		// The name of a new sessions directory is part of the first save.
+		if syncErr := fsatomic.SyncDirFS(fs, filepath.Dir(filepath.Dir(path))); syncErr != nil {
+			err = fmt.Errorf("%w: %w", fsatomic.ErrPublished, syncErr)
+		}
 	}
-	if err := fs.Rename(tmp, target); err != nil {
-		_ = fs.Remove(tmp)
-		return fmt.Errorf("rename temp to target: %w", err)
+	// A save whose directory entry is not confirmed can only be lost to the one
+	// it replaced, which is whole. The first save has none to fall back on, and
+	// a session without the file is not found again.
+	if errors.Is(err, fsatomic.ErrPublished) && !created {
+		return nil
 	}
-	return nil
+	return err
 }
 
 func stableUnion(existing, added []string) []string {

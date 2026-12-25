@@ -187,6 +187,13 @@ needs no ask paging or fence. `needsResponse` can describe a legacy or remote
 `awaiting` frame without either pending fact; it does not make the row
 actionable.
 
+An ordinary session has a narrower read: `job_list` with `peers` lists the
+other top-level sessions running on its hub. It leaves out exited and crashed
+sessions and the caller itself, searches the text its rows show, and pages by
+process start time, newest first. A page holds at most 25 rows and drops whole
+rows to stay inside the tool result limit. Like Manager discovery it opens no
+activity rows and marks nothing seen.
+
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.
 Appending an ask or restarting the same pending set can deliver another
@@ -540,8 +547,9 @@ so the status that ends a turn brings that turn's figures and the one that
 starts a turn brings the start of its work clock. An ordinary turn costs no
 extra frame. When the figures move with no turn running, because a turn's last
 events arrive after its status, or because of a compaction or a model change,
-the daemon sends the resting status once more to carry them. A session watch on
-status does not deliver such a repeat, because the status itself did not change.
+the daemon sends the resting status once more to carry them. A session watch
+does not deliver such a repeat, nor a waiting question a second time with it,
+because nothing changed since the watch's last status or snapshot.
 
 While a turn runs, an open client keeps the figures from its start, and they
 settle when it ends. A frame without `meters`, from an older daemon or for a
@@ -769,6 +777,17 @@ thread of each live ancestor subagent, so an open subagent conversation keeps it
 rows current. A released ancestor gets no live updates; its next thread read
 lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
+
+A delegate is recorded before its own transcript exists, so a process lost in
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. A saved thread read still lists that delegate, with
+only the attention the delegate journal queues, and the conversation stays
+readable. A transcript that has its header but cannot be read, or one that is
+gone although the delegate reported or its session was saved, fails the read:
+its attention is unknown, not absent. A delegate whose first input was refused
+ran nothing and counts as never having had a transcript. The next daemon start
+closes a delegate that has no transcript or header as not resumable and keeps
+the session.
 
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
@@ -1014,12 +1033,7 @@ read can acquire membership while obtaining its rich response. Membership
 acquisition and final release are ordered. A reader that waits on another's
 first read shares its failure, unless the source refused only the outline view or
 held snapshot that read asked for: that says nothing about the session, so the
-waiting reader subscribes for itself or joins the owner's next read. A failure
-that arrives after a newer read subscribed is ignored. A refused subscription
-says nothing about the summary or lists it kept from being read: when any owner's
-read later subscribes, the activity store asks once more for each one it
-observes, and for a closed list when it next opens. A list or summary that the
-hub itself refused is not asked for again by a subscription. On a
+waiting reader subscribes for itself or joins the owner's next read. On a
 same-thread resync, session and subtree activity owners share one pending
 metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
