@@ -676,6 +676,13 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
 			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
+			// No daemon is there to list what still waits, but what a replaced
+			// session accepted ended with that session.
+			if (servedWithoutDaemon(response))
+				await this.#dispatcher.retireReplacedInstanceAcceptedCopies(
+					lease.targetKey,
+					response.thread.evener.instanceId ?? response.thread.id,
+				);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			if (servedWithoutDaemon(response) && !resumeRequired) {
 				// No later read can tell what became of a request here: only a
