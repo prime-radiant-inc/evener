@@ -193,13 +193,9 @@ export interface LiveConversationService extends ConversationService {
 	readProjection(ref: string, heldSnapshot?: SnapshotIdentity): Promise<ConversationReadProjection>;
 }
 
-/** A read of the session closed the binding this catalog read belongs to, or
- * has not opened one yet. It says nothing about the hub: the binding a later
- * read opens can ask again. */
-export class ModelCatalogUnboundError extends Error {}
-
 export interface ConversationModelCatalog {
-	/** Rejects with ModelCatalogUnboundError when no one binding spans the read. */
+	/** Rejects when the service is at another session by the time the list
+	 * arrives, or the session's harness or directory changed. */
 	models(): Promise<ModelListResponse>;
 }
 
@@ -595,7 +591,7 @@ export function createConversationService<ReadLease = unknown>(
 	function beginOpen(threadRef: string, catchUp = false): number {
 		opening = {
 			ref: threadRef,
-			threadId: ref === threadRef ? threadId : null,
+			threadId: ref === threadRef && !replacedElsewhere ? threadId : null,
 			pushed: null,
 		};
 		// Starting a read invalidates the prior epoch, so a stale answer installs
@@ -1024,13 +1020,14 @@ export function createConversationService<ReadLease = unknown>(
 		},
 
 		async models() {
-			if (ref === null || !modelScope) throw new ModelCatalogUnboundError("No model catalog scope is available.");
-			const epoch = openEpoch;
+			if (ref === null || !modelScope) throw new Error("No model catalog scope is available.");
+			const threadRef = ref;
 			const scope = modelScope;
 			const catalog = await client.request("model/list", { ...scope });
-			// A catch-up read that was already out can move the session elsewhere.
-			if (epoch !== openEpoch || modelScope?.harness !== scope.harness || modelScope?.cwd !== scope.cwd)
-				throw new ModelCatalogUnboundError("The conversation changed while loading models.");
+			// The list depends on the harness and the directory alone, so a read of
+			// the session meanwhile takes nothing from it unless it finds either moved.
+			if (ref !== threadRef || modelScope?.harness !== scope.harness || modelScope?.cwd !== scope.cwd)
+				throw new Error("The conversation changed while loading models.");
 			return catalog;
 		},
 

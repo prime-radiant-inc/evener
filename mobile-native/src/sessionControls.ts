@@ -4,11 +4,10 @@ import type { HarnessDiagnosticReport } from "@evener/appwire-client";
 import type { ModelListResponse } from "@evener/appwire-client";
 import { effortOptionLevels, sessionEffortLevels } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
-import {
-	type ConversationModelCatalog,
-	type ConversationRecoveryActions,
-	type ConversationService,
-	ModelCatalogUnboundError,
+import type {
+	ConversationModelCatalog,
+	ConversationRecoveryActions,
+	ConversationService,
 } from "./conversation/services/conversation";
 
 type Operation =
@@ -270,10 +269,6 @@ export interface ControlsState {
 	notice: string | null;
 	catalog: ModelListResponse | null;
 	loadingModels: boolean;
-	/** The last load answered a binding the session has moved on from, so its
-	 * reply was dropped and the binding it has next still owes the read. A read
-	 * the hub refused owes nothing: that is its answer. */
-	catalogOwed: boolean;
 	modelError: string | null;
 	/** The value each setting was written for and no publication has
 	 * established yet. The session's projection still shows the value from
@@ -298,7 +293,6 @@ export class SessionControls {
 		notice: null,
 		catalog: null,
 		loadingModels: false,
-		catalogOwed: false,
 		modelError: null,
 		unread: { model: null, vision: null },
 	};
@@ -473,8 +467,8 @@ export class SessionControls {
 	/** Reads the model catalog. The catalog it has stays until the new one
 	 * lands, so a model's name never falls back to its id mid-read; a failed
 	 * read clears it, so the picker offers no stale choices. A read the
-	 * binding moved on from still ends the load and leaves it owed, so the
-	 * screen asks again once the session has a binding that can answer. */
+	 * binding moved on from still ends the load, so the next one reads again
+	 * rather than waiting on it forever. */
 	async loadModels() {
 		// A catalog read is the read the picker is made of, not an action the
 		// reader starts and not a thing anyone is told: it belongs to the live
@@ -484,23 +478,21 @@ export class SessionControls {
 		if (this.disposed || !this.isCurrent("destination") || this.state.loadingModels || this.state.pending) return;
 		// A load is the newest read: a refresh still out answers older.
 		this.catalogReads++;
-		this.publish({ loadingModels: true, catalogOwed: false, modelError: null });
+		this.publish({ loadingModels: true, modelError: null });
 		try {
 			const catalog = await this.service.models();
 			if (this.disposed) return;
-			this.publish(
-				this.isCurrent("destination") ? { catalog, loadingModels: false } : { loadingModels: false, catalogOwed: true },
-			);
+			this.publish(this.isCurrent("destination") ? { catalog, loadingModels: false } : { loadingModels: false });
 		} catch (error) {
 			if (this.disposed) return;
 			this.publish(
-				this.isCurrent("destination") && !(error instanceof ModelCatalogUnboundError)
+				this.isCurrent("destination")
 					? {
 							catalog: null,
 							loadingModels: false,
 							modelError: error instanceof Error ? error.message : "Could not load models.",
 						}
-					: { loadingModels: false, catalogOwed: true },
+					: { loadingModels: false },
 			);
 		}
 		if (this.refreshAfterLoad) {
