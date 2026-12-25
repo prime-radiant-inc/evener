@@ -14,11 +14,12 @@ import (
 // directories in it included.
 type PowerLossFs struct {
 	afero.Fs
+	root  string
 	files map[string]*powerLossInode
 	// names holds, for each synced directory, the files it named then.
 	names map[string]map[string]*powerLossInode
-	// unnamed holds the directories no sync of their parent has covered yet.
-	unnamed map[string]bool
+	// dirs holds the directories a sync of their parent has covered.
+	dirs map[string]bool
 }
 
 type powerLossInode struct{ synced []byte }
@@ -36,33 +37,12 @@ func NewPowerLossFs(dir string) (*PowerLossFs, error) {
 		return nil, err
 	}
 	return &PowerLossFs{
-		Fs:      base,
-		files:   map[string]*powerLossInode{},
-		names:   map[string]map[string]*powerLossInode{},
-		unnamed: map[string]bool{},
+		Fs:    base,
+		root:  filepath.Clean(dir),
+		files: map[string]*powerLossInode{},
+		names: map[string]map[string]*powerLossInode{},
+		dirs:  map[string]bool{},
 	}, nil
-}
-
-// MkdirAll creates directories whose names no sync covers yet.
-func (f *PowerLossFs) MkdirAll(name string, perm os.FileMode) error {
-	made := []string{}
-	for dir := filepath.Clean(name); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		exists, err := afero.DirExists(f.Fs, dir)
-		if err != nil {
-			return err
-		}
-		if exists {
-			break
-		}
-		made = append(made, dir)
-	}
-	if err := f.Fs.MkdirAll(name, perm); err != nil {
-		return err
-	}
-	for _, dir := range made {
-		f.unnamed[dir] = true
-	}
-	return nil
 }
 
 func (f *PowerLossFs) opened(file afero.File, err error) (afero.File, error) {
@@ -108,16 +88,21 @@ func (f *powerLossFile) Sync() error {
 		return err
 	}
 	if info.IsDir() {
+		dir := filepath.Clean(f.Name())
+		entries, err := afero.ReadDir(f.fs.Fs, dir)
+		if err != nil {
+			return err
+		}
 		named := map[string]*powerLossInode{}
-		for path, inode := range f.fs.files {
-			if filepath.Dir(path) == filepath.Clean(f.Name()) {
-				named[path] = inode
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			if entry.IsDir() {
+				f.fs.dirs[path] = true
+			} else {
+				named[path] = f.fs.files[path]
 			}
 		}
-		f.fs.names[filepath.Clean(f.Name())] = named
-		maps.DeleteFunc(f.fs.unnamed, func(dir string, _ bool) bool {
-			return filepath.Dir(dir) == filepath.Clean(f.Name())
-		})
+		f.fs.names[dir] = named
 		return nil
 	}
 	data, err := afero.ReadFile(f.fs.Fs, f.Name())
@@ -128,16 +113,14 @@ func (f *powerLossFile) Sync() error {
 	return nil
 }
 
-// AfterPowerLoss returns the two filesystems a cut can leave: one where every
-// rename had reached the disk, and one where only the synced directory entries
-// had.
-func (f *PowerLossFs) AfterPowerLoss() (namesKept, namesLost afero.Fs, err error) {
+// AfterPowerLoss returns the two filesystems a cut can leave, by what became of
+// the names: "names kept" where every rename had reached the disk, and "names
+// lost" where only the synced directory entries had.
+func (f *PowerLossFs) AfterPowerLoss() map[string]afero.Fs {
 	image := func(files map[string]*powerLossInode) afero.Fs {
 		fs := afero.NewMemMapFs()
 		for path, inode := range files {
-			if writeErr := afero.WriteFile(fs, path, inode.synced, 0o644); writeErr != nil {
-				err = writeErr
-			}
+			_ = afero.WriteFile(fs, path, inode.synced, 0o644) // memory refuses no write
 		}
 		return fs
 	}
@@ -147,14 +130,14 @@ func (f *PowerLossFs) AfterPowerLoss() (namesKept, namesLost afero.Fs, err error
 			maps.Copy(named, files)
 		}
 	}
-	return image(f.files), image(named), err
+	return map[string]afero.Fs{"names kept": image(f.files), "names lost": image(named)}
 }
 
 // reachable reports whether a sync covered the name of dir and of every
-// directory above it.
+// directory between it and the root.
 func (f *PowerLossFs) reachable(dir string) bool {
-	for ; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if f.unnamed[dir] {
+	for ; dir != f.root; dir = filepath.Dir(dir) {
+		if !f.dirs[dir] {
 			return false
 		}
 	}

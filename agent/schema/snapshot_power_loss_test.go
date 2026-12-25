@@ -27,11 +27,7 @@ func TestSavedSessionMetaOutlivesAPowerCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved = append(saved, name)
-		namesKept, namesLost, err := fs.AfterPowerLoss()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for cut, after := range map[string]afero.Fs{"names kept": namesKept, "names lost": namesLost} {
+		for cut, after := range fs.AfterPowerLoss() {
 			meta, err := LoadSessionMetaWithFS(after, dir, powerLossSessionID)
 			if err != nil {
 				t.Fatalf("after the %s save, %s: %v", name, cut, err)

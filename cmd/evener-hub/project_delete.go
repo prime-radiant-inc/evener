@@ -1159,7 +1159,7 @@ func removeProjectSessionStoreFiles(storeDir, sessionID string) error {
 	}
 	name := sessionID + ".json"
 	for _, entry := range entries {
-		if entry.Name() != name && !strings.HasPrefix(entry.Name(), name+".tmp-") {
+		if entry.Name() != name && !strings.HasPrefix(entry.Name(), name+".tmp") {
 			continue
 		}
 		if err := removeProjectSessionFile(filepath.Join(storeDir, entry.Name())); err != nil && !os.IsNotExist(err) {

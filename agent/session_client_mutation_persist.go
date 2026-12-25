@@ -226,6 +226,15 @@ func forgetRunningTurnNoOneOwns(snapshot *clientMutationSnapshot) {
 	snapshot.ActiveTurnID = ""
 }
 
+// save writes next in place of the saved snapshot and reports whether it did.
+func (s *clientMutationStore) save(next clientMutationSnapshot, kind clientMutationWriteKind) (published bool, err error) {
+	published, err = saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, kind, s.faults)
+	if published && !s.dirNamed && s.stateDir != "" {
+		s.dirNamed = fsatomic.SyncDirFS(s.fs, s.stateDir) == nil
+	}
+	return published, err
+}
+
 func saveClientMutationSnapshotFS(
 	fs afero.Fs,
 	stateDir string,
@@ -233,7 +242,7 @@ func saveClientMutationSnapshotFS(
 	snapshot clientMutationSnapshot,
 	kind clientMutationWriteKind,
 	faults clientMutationFaults,
-) (renamed bool, err error) {
+) (published bool, err error) {
 	if stateDir == "" {
 		return true, nil
 	}
@@ -250,50 +259,17 @@ func saveClientMutationSnapshotFS(
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("create client mutations dir: %w", err)
 	}
-	_, statErr := fs.Stat(path)
-	first := errors.Is(statErr, os.ErrNotExist)
-	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return false, fmt.Errorf("create temp client mutation snapshot: %w", err)
-	}
-	tempPath := temp.Name()
-	defer func() {
-		if temp != nil {
-			_ = temp.Close()
-		}
-		if !renamed {
-			_ = fs.Remove(tempPath)
-		}
-	}()
-
-	if _, err := temp.Write(data); err != nil {
-		return false, fmt.Errorf("write temp client mutation snapshot: %w", err)
-	}
-	if err := temp.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
-		return false, fmt.Errorf("sync temp client mutation snapshot: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return false, fmt.Errorf("close temp client mutation snapshot: %w", err)
-	}
-	temp = nil
-
 	if kind == clientMutationWriteEffect && faults.BeforeEffectSnapshotRename != nil {
 		if err := faults.BeforeEffectSnapshotRename(); err != nil {
 			return false, err
 		}
 	}
-	if err := fs.Rename(tempPath, path); err != nil {
-		return false, fmt.Errorf("rename client mutation snapshot: %w", err)
-	}
-	renamed = true
 	// A snapshot whose directory entry is not confirmed can be lost to the one
 	// it replaced, or altogether when it is the session's first, which has none
 	// to fall back on. The next save confirms the entry. Memory and file agree
 	// meanwhile, so the save stands.
-	_ = fsatomic.SyncDirFS(fs, dir)
-	if first {
-		// The name of a new directory is part of the first save.
-		_ = fsatomic.SyncDirFS(fs, filepath.Dir(dir))
+	if err := fsatomic.WriteFS(fs, path, data, 0o600); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return false, fmt.Errorf("save client mutation snapshot: %w", err)
 	}
 	if kind == clientMutationWriteEffect && faults.AfterEffectSnapshotRename != nil {
 		if err := faults.AfterEffectSnapshotRename(); err != nil {
