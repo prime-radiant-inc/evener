@@ -1511,9 +1511,10 @@ test("persistent journal failures wait for periodic recovery between attempts", 
         // registration (the minting wrapper cleared each at its mint), so
         // the bound needs no notification channel.
         expect(rows).toHaveLength(2);
-        expect(rows[0]?.state).toBe("superseded");
-        expect(rows[0]?.attempted).toBe(true);
-        expect(rows.at(-1)?.state).toBe("blockedUnknown");
+        // The live row holds the message's place in the ref's order.
+        expect(rows[0]?.state).toBe("blockedUnknown");
+        expect(rows.at(-1)?.state).toBe("superseded");
+        expect(rows.at(-1)?.attempted).toBe(true);
         expect(rows.every((row) => row.payload.clientMutationId === "persistent-journal")).toBe(true);
       }
       if (attempt < 3) {

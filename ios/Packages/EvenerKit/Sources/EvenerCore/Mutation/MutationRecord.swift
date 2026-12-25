@@ -96,6 +96,11 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         }
     }
 
+    var isClear: Bool {
+        if case .clear = self { return true }
+        return false
+    }
+
     /// Whether a receipt for this mutation may name queue entries the
     /// transition itself consumed. The field means "consumed by this
     /// transition", so any other mutation's copy settles nothing.

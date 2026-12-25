@@ -5,6 +5,7 @@ import {
   blurHumanNote,
   editHumanNote,
   focusHumanNote,
+  type HumanNoteDraft,
   syncHumanNote,
   unmountHumanNote,
   useHumanNoteDraft,
@@ -20,6 +21,18 @@ import { PanelSection } from "./PanelSection";
  * expanding shows a blank paragraph. */
 export function hasNoteText(text: string): boolean {
   return text.trim() !== "";
+}
+
+/** What a session that can't take notes shows as your note: words that differ
+ * from the saved note, and why they are unsaved, else the saved note. A draft
+ * emptied of words has nothing to read, so the saved note stays. The collapsed
+ * summary and the expanded body both read this, so they agree. */
+export function readOnlyHumanNote(
+  draft: HumanNoteDraft | undefined,
+  savedNote: string,
+): { text: string; error: string | null } {
+  if (!draft?.dirty || draft.text === savedNote) return { text: savedNote, error: null };
+  return { text: hasNoteText(draft.text) ? draft.text : savedNote, error: draft.error };
 }
 
 export interface NotesPanelBodyProps {
@@ -101,7 +114,8 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
   // body entirely. After the hooks above (Rules of Hooks).
   if (!canReadSharedNotes(model)) return null;
 
-  const hasContent = hasNoteText(model.humanNote) || hasNoteText(model.agentNote);
+  const readOnly = readOnlyHumanNote(state, model.humanNote);
+  const hasContent = hasNoteText(readOnly.text) || hasNoteText(model.agentNote);
 
   return (
     <div data-testid="shared-notes-section">
@@ -124,10 +138,13 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
             </div>
             <HumanStatus saving={saving} saved={saved} error={error} idleWake={idleWake} />
           </div>
-        ) : hasNoteText(model.humanNote) ? (
-          <p className={CLASS.prose} data-testid="shared-notes-human">
-            {model.humanNote}
-          </p>
+        ) : hasNoteText(readOnly.text) ? (
+          <div className={CLASS.editorGroup}>
+            <p className={CLASS.prose} data-testid="shared-notes-human">
+              {readOnly.text}
+            </p>
+            <HumanStatus saving={false} saved={false} error={readOnly.error} idleWake={false} />
+          </div>
         ) : null}
       </PanelSection>
       {(hasNoteText(model.agentNote) || live) && (

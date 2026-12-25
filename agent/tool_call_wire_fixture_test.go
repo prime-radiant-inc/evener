@@ -867,7 +867,7 @@ func TestToolCallWireFixtures(t *testing.T) {
 			}
 			return toolWireRepoRelocated(repo, text)
 		}),
-	}, "the AppWire package and mobile-native tests that read it")
+	}, "the AppWire package, frontend and iPhone tests that read it")
 }
 
 // toolWireRelocated rewrites every machine-specific spelling, wherever it

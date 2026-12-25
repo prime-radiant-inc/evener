@@ -388,6 +388,46 @@ public struct PendingMutation: Codable, Hashable, Sendable {
     }
 }
 
+public struct PendingMutationsChangedParams: Codable, Hashable, Sendable {
+    public var threadId: String
+    public var ref: String
+    public var pendingMutations: [PendingMutation]
+
+    public init(
+        threadId: String = "",
+        ref: String = "",
+        pendingMutations: [PendingMutation] = []
+    ) {
+        self.threadId = threadId
+        self.ref = ref
+        self.pendingMutations = pendingMutations
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case threadId
+        case ref
+        case pendingMutations
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = PendingMutationsChangedParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.threadId = try container.decodeIfPresent(String.self, forKey: .threadId) ?? ""
+        self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.pendingMutations = try container.decodeIfPresent([PendingMutation].self, forKey: .pendingMutations) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.threadId, forKey: .threadId)
+        try container.encode(self.ref, forKey: .ref)
+        try container.encode(self.pendingMutations, forKey: .pendingMutations)
+    }
+}
+
 public struct PendingQuestion: Codable, Hashable, Sendable {
     public var question: String
     public var options: [String]

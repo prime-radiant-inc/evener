@@ -360,26 +360,56 @@ function priorUnresolvedAttempts(record: { unresolvedAttempts?: number; attempte
 // reads and writes under one transaction.
 const ENQUEUE_STORES = [OUTBOX_STORE, OPTIMISTIC_STORE, RECOVERY_STORE, SEQUENCE_STORE];
 
-// The outbox's own storage failures: an open the database refused or that
-// another tab's older schema blocked, or a connection superseded mid-open.
-// Callers tell storage failing from a rejected record by this brand (and by
-// IndexedDB's own DOMException names), never by message.
+// The DOMException names IndexedDB uses when storage itself refuses: a full
+// origin, a browser that denies this origin storage, a schema version another
+// tab moved, a connection closed under the transaction, a transaction the
+// browser aborted, an internal failure. Names that judge the record written
+// (DataError, DataCloneError, ConstraintError: its key, its payload, a
+// duplicate id) or that only this code's own bugs raise (NotFoundError for a
+// missing store, TransactionInactiveError for a request on a finished
+// transaction) are absent on purpose. An AbortError cannot stand in for a
+// record judgment: the outbox adapter races a transaction's body against its
+// completion, so a body that throws rejects with its own error before the
+// abort it causes is reported, and IDBConnection rejects an open whose schema
+// upgrade threw with IDBUpgradeError, not the abort.
+const STORAGE_REFUSAL_NAMES: ReadonlySet<string> = new Set([
+  "QuotaExceededError",
+  "SecurityError",
+  "VersionError",
+  "InvalidStateError",
+  "UnknownError",
+  "AbortError",
+]);
+
+// Whether IndexedDB raised this error because storage refused. Matched by name
+// because DOMExceptions from another realm fail instanceof.
+export function isStorageRefusal(error: unknown): boolean {
+  const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
+  return typeof name === "string" && STORAGE_REFUSAL_NAMES.has(name);
+}
+
+// The outbox's storage failed: an open the database refused or that another
+// tab's older schema blocked, a connection superseded mid-open, or a read or
+// write the browser refused. Callers tell storage failing from a rejected
+// record by this brand, never by message.
+//
+// The one neutral message is what a person reads. The same error covers reads,
+// Stop, cancel, and enqueue writes, so the sentence must read after any action
+// headline ("Send failed: ...", "Stop failed: ...") and name neither a draft
+// nor a cause. What the browser or this adapter said is the `cause`.
 export class MutationStorageError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(cause?: unknown) {
+    super("It didn't go through. Try again.", { cause });
     this.name = "MutationStorageError";
   }
 }
 
-// The one neutral message for a transaction that timed out. The same error
-// covers reads, Stop, cancel, and enqueue writes, so the sentence must read
-// after any action headline ("Send failed: ...", "Stop failed: ...") and name
-// neither a draft nor a cause. It is a bare retryable detail, never a gate - a
-// stuck open is not remembered, so every later operation still attempts the
-// open and a send after the open recovers succeeds.
+// An open or a transaction that timed out. It is a bare retryable detail, never
+// a gate - a stuck open is not remembered, so every later operation still
+// attempts the open and a send after the open recovers succeeds.
 export class MutationStorageTimeoutError extends MutationStorageError {
   constructor() {
-    super("It didn't go through. Try again.");
+    super();
     this.name = "MutationStorageTimeoutError";
   }
 }
@@ -534,10 +564,10 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       waitMs: STORAGE_WAIT_MS,
       upgrade: (database) => this.#upgrade(database),
       errors: {
-        open: () => new MutationStorageError("Unable to open mutation outbox"),
-        superseded: () => new MutationStorageError("Mutation outbox connection was closed"),
+        open: () => new MutationStorageError(new Error("Unable to open mutation outbox")),
+        superseded: () => new MutationStorageError(new Error("Mutation outbox connection was closed")),
         timeout: () => new MutationStorageTimeoutError(),
-        blocked: () => new MutationStorageError("Mutation outbox upgrade is blocked"),
+        blocked: () => new MutationStorageError(new Error("Mutation outbox upgrade is blocked")),
       },
       reportDiagnostic: (path, active) => this.#reportOpenDiagnostic(path, active),
     });
@@ -1459,8 +1489,8 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
 
   // The settle-time retirement ruling: a settled note save is the note's
   // truth, and an OLDER blockedUnknown note row on the same target is stale
-  // work that a later reconcile could still re-queue as a fresh row at the
-  // ref's tail - dispatching the older text AFTER the newer save landed. The
+  // work that a later reconcile could still re-queue as a fresh row -
+  // dispatching the older text AFTER the newer save landed. The
   // mint's own ordering guard only sees newer saves that are still queued or
   // waiting; a newer save that already settled is invisible to it. Retire the
   // older row to terminal "superseded" here, in the settlement's own write:
@@ -1847,11 +1877,9 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
           continue;
         }
         // A note save is per-session state, not FIFO work: a newer save for
-        // the same note that is already queued or waiting carries the truth,
-        // and a mint queues at the ref's TAIL - minting THIS older row
-        // behind it would dispatch the stale note text after the newer save
-        // and overwrite it. The older row settles superseded without minting;
-        // the newer save is the note's one live send.
+        // the same note that is already queued or waiting carries the truth.
+        // The older row settles superseded without minting; the newer save
+        // is the note's one live send.
         if (record.method === "notes/human/set" && (await this.#newerNoteSaveWaiting(transaction, record))) {
           await requestResult(store.put({ ...record, state: "superseded" }));
           retiredIds.push(record.clientMutationId);
@@ -1865,8 +1893,13 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         // bring. The fresh row inherits the predecessor's wire id (the row
         // is delivery-uncertain: the daemon may already have applied it,
         // and a re-submission under the inherited id replays rather than
-        // double-applies), and queues at the ref's tail.
-        await requestResult(store.put({ ...record, state: "superseded" }));
+        // double-applies), and takes over the predecessor's place in the
+        // ref's order: rows written later stay behind it, still parked or
+        // never attempted. A sequence names one row per ref, so the
+        // predecessor, which no longer dispatches, moves to a new one before
+        // the fresh row is added.
+        const retiredSequence = await this.#allocateSequence(transaction, targetRef);
+        await requestResult(store.put({ ...record, state: "superseded", intentSequence: retiredSequence }));
         retiredIds.push(record.clientMutationId);
         const fresh = await this.#mintFreshRow(
           transaction,
@@ -1875,7 +1908,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
             stopEpoch: targetStopEpoch,
             displayedStopEpoch,
             bornCanceled: false,
-            preserveOriginClientId: true,
+            automaticReopen: true,
           },
           retiredIds,
         );
@@ -2675,7 +2708,13 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     operation: MutationOutboxOperation | undefined,
     body: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> {
-    return trackProjectionWork(this.#runTransaction(stores, mode, operation, body));
+    return trackProjectionWork(
+      this.#runTransaction(stores, mode, operation, body).catch((error: unknown) => {
+        // Every caller may show what it rejects with, so storage's refusal
+        // leaves here as the outbox's own error, not the browser's.
+        throw isStorageRefusal(error) ? new MutationStorageError(error) : error;
+      }),
+    );
   }
 
   async #runTransaction<T>(
@@ -2832,7 +2871,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   }
 
   // The enqueue shape every mint shares (mintRetryFromRow and the
-  // reconcile's innocent re-queue): a sequence at the ref's tail, a fresh
+  // reconcile's innocent re-queue): a place in the ref's order, a fresh
   // storage key asserted absent from all three active stores, both stop
   // epochs read in the caller's own transaction and stamped as this row's
   // birth captures - immutable for its whole life - the composition's
@@ -2852,16 +2891,21 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       stopEpoch: number;
       displayedStopEpoch: number | undefined;
       bornCanceled: boolean;
-      // The automatic requeue (reconciliation's proven-absent mint) can run
-      // in ANY tab, and the fresh row must keep the SENDER's provenance or
-      // the sender's recordSubmittedHere never claims it and its own
-      // Send/Queue routing mis-routes behind the send. An explicit Retry
-      // press is a user-chosen actor and stamps the pressing tab.
-      preserveOriginClientId?: boolean;
+      // Reconciliation's proven-absent mint. It can run in ANY tab, and the
+      // fresh row must keep the SENDER's provenance or the sender's
+      // recordSubmittedHere never claims it and its own Send/Queue routing
+      // mis-routes behind the send. No person moved the message either, so
+      // the row keeps the source's sequence, which the caller has freed, and
+      // the creation time pending rows are ordered by. An explicit Retry
+      // press is a user-chosen actor: it stamps the pressing tab and queues
+      // at the ref's tail.
+      automaticReopen?: boolean;
     },
     retiredIds: string[],
   ): Promise<MutationOutboxRecord> {
-    const intentSequence = await this.#allocateSequence(transaction, source.targetRef);
+    const intentSequence = fresh.automaticReopen
+      ? source.intentSequence
+      : await this.#allocateSequence(transaction, source.targetRef);
     const clientMutationId = this.#createMutationId();
     await this.#assertMutationIdAvailable(transaction, clientMutationId);
     // The payload id IS the uncertainty marker, decided by
@@ -2882,10 +2926,9 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         clientMutationId: inheritWireId ? inheritedWireId : clientMutationId,
       },
       clientMutationId,
-      originClientId: fresh.preserveOriginClientId ? (source.originClientId ?? ownClientId()) : ownClientId(),
+      originClientId: fresh.automaticReopen ? (source.originClientId ?? ownClientId()) : ownClientId(),
       intentSequence,
-
-      createdAt: this.#now(),
+      createdAt: fresh.automaticReopen ? source.createdAt : this.#now(),
       state: fresh.bornCanceled ? "canceled" : "submitting",
       attempted: false,
       stopEpochAtEnqueue: fresh.stopEpoch,

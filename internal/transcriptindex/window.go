@@ -398,7 +398,7 @@ func (x *Index) rank(position appwire.ThreadItemPosition, flush []appitempaging.
 	}
 	slot, found, err := x.findItem(position)
 	if err != nil {
-		return 0, x.fail(err)
+		return 0, err
 	}
 	if !found {
 		return 0, appwire.TranscriptItemCursorStale()
@@ -1402,6 +1402,9 @@ func (x *Index) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitemp
 			}
 			seen[position] = true
 			rank, err := x.rank(position, flush)
+			if errors.Is(err, errCorrupt) {
+				return err
+			}
 			if err != nil {
 				missing = append(missing, position)
 				continue
