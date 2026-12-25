@@ -19,11 +19,15 @@ extension ThreadStore: MutationThreadSource {
     }
 
     public var provisionalTarget: MutationTarget? {
-        // No read has landed for a history the hub is failing, and none will
-        // for one it never serves, so nothing could settle a message.
+        // No read settles a message while the hub fails the history, or ever
+        // for one it never serves.
         guard readFailure?.permanent != true, model?.history?.failed == nil,
-              readFailure?.errorInfo != ErrorInfo.transcriptHistoryFailed.rawValue else { return nil }
+              !historyUnreadable else { return nil }
         return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
+    }
+
+    public var historyUnreadable: Bool {
+        readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue
     }
 
     public func reread() async throws -> ThreadHistoryReadResponse {
