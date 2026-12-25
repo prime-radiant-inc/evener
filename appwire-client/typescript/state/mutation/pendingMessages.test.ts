@@ -1244,6 +1244,23 @@ test("a retargeted Stop-canceled row stays visible under the displayed ref", () 
   expect(rows[0]).toMatchObject({ id: "m1", ref: "ref_a", state: "canceled", text: "hello" });
 });
 
+test.each([
+  ["before", 1],
+  ["after", 3],
+])("a reopened send's row carries the live record when its retired copy sorts %s it", (_order, retiredSequence) => {
+  const retired = local("m_wire", "turn/start", "hello", { state: "superseded", intentSequence: retiredSequence });
+  const live = local("m_live", "turn/start", "hello", {
+    state: "blockedUnknown",
+    intentSequence: 2,
+    payload: { ref: "ref_a", input: textInput("hello"), clientMutationId: "m_wire" },
+  });
+  const outbox = [retired, live].sort((left, right) => left.intentSequence - right.intentSequence);
+  const rows = project({ outbox });
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ id: "m_wire", state: "uncertain", intentSequence: 2 });
+  expect(rows[0]?.outbox?.clientMutationId).toBe("m_live");
+});
+
 test("a Retry-minted row is suppressed by its wire id", () => {
   const record = local("fresh", "turn/start", "hello", {
     payload: { ref: "ref_a", input: textInput("hello"), clientMutationId: "m1" },
@@ -1879,4 +1896,25 @@ test("a refused promote's still-queued row previews from the recovery staging it
   });
   expect(rows[0]?.outbox).toBeUndefined();
   expect(rows[0]?.optimistic).toBeUndefined();
+});
+
+test("a shut-down session's unrun start and queued message both read as held", () => {
+  const pendingMutations = [
+    pending("m-queue", "turn/queue", "queued", { queueEntryIds: ["q1"] }),
+    pending("m-start", "turn/start", "accepted"),
+  ];
+  const queue = {
+    depth: 1,
+    revision: 3,
+    ids: ["q1"],
+    clientMutationIds: ["m-queue"],
+    texts: ["queued"],
+    preview: ["queued"],
+  };
+  const states = (type: string) =>
+    Object.fromEntries(
+      project({ model: threadModel({ status: { type }, queue, pendingMutations }) }).map((row) => [row.id, row.state]),
+    );
+  expect(states("notLoaded")).toEqual({ "m-queue": "held", "m-start": "held" });
+  expect(states("active")).toEqual({ "m-queue": "queued", "m-start": "sending" });
 });

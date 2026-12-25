@@ -34,9 +34,9 @@ func TestDelegateReportBindingMayChangeDuringAChildTurn(t *testing.T) {
 }
 
 // A report whose binding was read just before the child was bound to its next run
-// still names the old run, so it cannot change what the new run shows.
+// still names the old run, so it cannot change what the new run shows. Not
+// parallel: the fixture shortens the close budget of the whole process.
 func TestDelegateReportFromAnEarlierBindingLeavesTheNewRunAlone(t *testing.T) {
-	t.Parallel()
 	f := newWedgedDelegateFixture(t, "dlg_rebound")
 	c := f.root.delegateController
 	bindDelegateActivityToOwner(f.child, c, f.lease, f.root)

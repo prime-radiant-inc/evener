@@ -620,6 +620,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// here, so the switch applies now and its marker is persisted before
 		// the process can retire. Between-turn picks are the loop site above's.
 		s.applyPendingModelSwitch()
+		// A delegate delivery put aside while this input ran waits the same
+		// way when the input ended without reaching a completed turn's
+		// boundary, which is where one is taken.
+		s.takeDeferredDelegateDeliveries()
 	}()
 
 	// A test-only seam: fail the turn before its user entry is recorded, the
@@ -1107,9 +1111,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// Idle transition: clear the in-turn flag and kick a goal that was set in the
 		// turn-tail window (after the gate's store read) so it is not stranded until
 		// the next user message (spec §7). No-op when no fresh goal is pending.
-		if err := s.flushPendingDelegateDeliveries(); err != nil {
-			s.emit(events.WarningData{Message: "delegate delivery retry at processing boundary failed: " + err.Error()})
-		}
+		s.flushDelegateDeliveriesAtBoundary()
 		// A hook-stopped input arms no goal: the idle kick would queue the very
 		// continuation that runs without the stopping hook and sends the stopped
 		// prompt to the model. Settling still clears the in-turn flag below.

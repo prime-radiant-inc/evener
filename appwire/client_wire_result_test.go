@@ -95,7 +95,7 @@ func TestDecodeFrameBoundFallsBackOnAmbiguousEnvelope(t *testing.T) {
 	nullable := `{"id":1,"result":null,"pad":"` + pad + `"}`
 
 	var plain Message
-	if err := decodeFrame(&plain, []byte(repeated)); err != nil {
+	if err := plain.UnmarshalJSON([]byte(repeated)); err != nil {
 		t.Fatalf("ordinary decode of a repeated result: %v", err)
 	}
 	var storage ThreadReadResponse

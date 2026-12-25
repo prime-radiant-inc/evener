@@ -1302,6 +1302,9 @@ export interface OutlineCommitInput {
   response: ThreadReadResponse;
   /** The cut sent to the hub; its delta only covers changes after this point. */
   heldSnapshotLength?: number;
+  /** The model kept its held rows, complete to the read's cut, and the read's
+   * window supplies an older cursor in place of a refused one. */
+  renewsOlderCursor?: boolean;
   fence?: CacheFence;
   /** Cache lookup started with the read; its row supplies the fence and durable paging state. */
   pendingOpen?: Promise<OutlineOpen | undefined>;
@@ -1422,7 +1425,17 @@ async function commitOutlineReadNow(
     (tryCurrentTranscriptCachePort()?.readOutlineWindow
       ? validatedWindow(disk)
       : !disk.items.some((row) => itemIsIdentityOnly(row.item)));
-  const merge = deltaOnly || mergesWindow;
+  // The durable range can reach below the rows the model holds, so a read that
+  // only renews its cursor merges too.
+  const renewsCursor =
+    !deltaOnly &&
+    input.renewsOlderCursor === true &&
+    session.cacheWritten &&
+    !session.paused &&
+    session.storedAuthority.bootGeneration === authority.bootGeneration &&
+    session.storedAuthority.epoch === authority.epoch &&
+    session.storedAuthority.incarnation === authority.incarnation;
+  const merge = deltaOnly || mergesWindow || renewsCursor;
   // A merged same-cut row already holds the history below this window, so it
   // keeps its own completeness and older cursor; any other read states its own.
   const keepsPaging = mergesWindow && input.response.olderCursor !== undefined;
@@ -1650,7 +1663,9 @@ async function writeOlderOutlinePage(
     }
     return "applied";
   }
-  const nextOldest = earliestPosition(items.map((row) => row.item)) ?? session.oldest;
+  // A cursor that stands above the stored edge pages through stored rows first.
+  const pageOldest = earliestPosition(items.map((row) => row.item));
+  const nextOldest = pageOldest && comparePositions(pageOldest, session.oldest) < 0 ? pageOldest : session.oldest;
   const nextHeader =
     session.header === undefined
       ? undefined
@@ -1705,8 +1720,10 @@ export async function readOlderPage(
     return pending.result;
   }
   // Saved history and post-Clear gap requests page from display positions.
-  // Neither may consume or advance the durable live cursor.
-  const outline = itemsView === "outline" && !before && cursor && session?.client === client ? session : undefined;
+  // Neither may consume or advance the durable live cursor. A position at the
+  // durable edge continues that range.
+  const atEdge = !before || comparePositions(before, session?.oldest) === 0;
+  const outline = itemsView === "outline" && atEdge && cursor && session?.client === client ? session : undefined;
   if (outline && cursor) {
     if (!readerStillOwns && outline.prefetchedOlder.has(cursor)) return;
     if (

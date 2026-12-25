@@ -480,6 +480,33 @@ func TestServeACPInputStopParksQueueAndSteeringUntilFreshTurn(t *testing.T) {
 	p.awaitItem("steering", "user", "parked steer")
 }
 
+// A start behind a message a Stop parked waits with it. Cancelling that message
+// leaves nothing ahead of the start, so it runs without another request.
+func TestServeACPInputStartParkedByAStopRunsOnceNothingIsAhead(t *testing.T) {
+	p := newInputPeer(t)
+	if _, err := p.start("start-stop", "hold"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitPrompts("hold")
+	if _, err := p.queue("queue-parked", "parked queue"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.start("start-parked", "parked start"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.interrupt("stop-1"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitIdle()
+	p.awaitPrompts("hold")
+	p.awaitPendingMutation("start-parked", true)
+
+	if _, err := p.cancelQueued("cancel-1", 0, p.awaitQueue(1, "parked queue").IDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitPrompts("hold", "parked start")
+}
+
 func (p *inputPeer) awaitPendingMutation(id string, want bool) {
 	p.t.Helper()
 	testwait.Until(p.t, "pending mutation "+id, func() bool {

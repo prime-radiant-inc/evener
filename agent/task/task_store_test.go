@@ -1342,3 +1342,108 @@ func TestPopulateFromTemplates_PersistsEffortAndInsert(t *testing.T) {
 		t.Fatalf("reloaded tasks differ from populated tasks\n got: %+v\nwant: %+v", reloaded, got)
 	}
 }
+
+func TestHasCycle(t *testing.T) {
+	for name, tc := range map[string]struct {
+		graph map[int][]int
+		want  bool
+	}{
+		"empty":                    {map[int][]int{}, false},
+		"chain":                    {map[int][]int{1: {2}, 2: {3}, 3: nil}, false},
+		"diamond shares a target":  {map[int][]int{1: {2, 3}, 2: {3}, 3: {}}, false},
+		"self loop":                {map[int][]int{1: {1}}, true},
+		"two tasks":                {map[int][]int{1: {2}, 2: {1}}, true},
+		"three tasks":              {map[int][]int{1: {2}, 2: {3}, 3: {1}}, true},
+		"cycle beside a clean one": {map[int][]int{1: {2}, 2: nil, 3: {4}, 4: {3}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := hasCycle(tc.graph); got != tc.want {
+				t.Fatalf("hasCycle(%v) = %v, want %v", tc.graph, got, tc.want)
+			}
+		})
+	}
+}
+
+// validateDependencies judges deps against the committed tasks plus the
+// pending batch, with the validated task's own entry replaced by deps.
+func TestValidateDependencies(t *testing.T) {
+	for name, tc := range map[string]struct {
+		committed []Task
+		pending   []Task
+		taskID    int
+		deps      []int
+		wantErr   bool
+	}{
+		"no dependencies":                    {taskID: 1},
+		"depends on a committed task":        {committed: []Task{{ID: 1}}, taskID: 2, deps: []int{1}},
+		"depends on a pending task":          {pending: []Task{{ID: 1}}, taskID: 2, deps: []int{1}},
+		"depends on itself":                  {committed: []Task{{ID: 1}}, taskID: 1, deps: []int{1}, wantErr: true},
+		"depends on an unknown task":         {committed: []Task{{ID: 1}}, taskID: 2, deps: []int{9}, wantErr: true},
+		"closes a cycle through committed":   {committed: []Task{{ID: 1, DependsOn: []int{2}}, {ID: 2}}, taskID: 2, deps: []int{1}, wantErr: true},
+		"closes a cycle through pending":     {pending: []Task{{ID: 1, DependsOn: []int{2}}}, taskID: 2, deps: []int{1}, wantErr: true},
+		"replaces a committed entry":         {committed: []Task{{ID: 1, DependsOn: []int{2}}, {ID: 2, DependsOn: []int{1}}}, taskID: 1},
+		"replaces a pending entry":           {pending: []Task{{ID: 1, DependsOn: []int{2}}, {ID: 2, DependsOn: []int{1}}}, taskID: 1},
+		"committed and pending share a task": {committed: []Task{{ID: 1}}, pending: []Task{{ID: 2, DependsOn: []int{1}}}, taskID: 3, deps: []int{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestStore(t)
+			s.tasks = tc.committed
+			err := s.validateDependencies(tc.taskID, tc.deps, tc.pending)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateDependencies(%d, %v) = %v, want error: %v", tc.taskID, tc.deps, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// A task whose timestamp JSON cannot represent fails the save: the mutation
+// reports it and neither memory nor the saved file changes.
+func TestTaskStore_UnmarshalableTimestampFailsTheSave(t *testing.T) {
+	unrepresentable := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	s := newSessionStore(dir, "s")
+	added, err := s.Append([]TaskInput{{Description: "kept"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.View()
+	saved, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.SetClock(func() time.Time { return unrepresentable })
+	if _, err := s.Append([]TaskInput{{Description: "lost"}}); err == nil {
+		t.Fatal("Append saved a timestamp JSON cannot represent")
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone}}); err == nil {
+		t.Fatal("Update saved a timestamp JSON cannot represent")
+	}
+	if got := s.View(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("tasks after failed saves = %+v, want %+v", got, before)
+	}
+	if got, err := os.ReadFile(s.path); err != nil || !bytes.Equal(got, saved) {
+		t.Fatalf("saved file after failed saves = %q, %v, want it unchanged", got, err)
+	}
+}
+
+// The apply loop re-checks each update's task even though validation proved it
+// present, so a task that vanishes between two updates in one batch is an
+// error rather than a silently dropped update. The clock runs once per applied
+// update, which lets the test remove the second task after the first applies.
+func TestUpdateLocked_TaskVanishingMidBatchIsAnError(t *testing.T) {
+	s := newTestStore(t)
+	s.tasks = []Task{{ID: 1, Status: TaskOpen}, {ID: 2, Status: TaskOpen}}
+	s.nextID = 3
+	s.SetClock(func() time.Time {
+		s.tasks = s.tasks[:1]
+		return time.Unix(1_700_000_100, 0).UTC()
+	})
+
+	s.mu.Lock()
+	_, err := s.updateLocked([]TaskUpdate{{ID: 1, Status: TaskDone}, {ID: 2, Status: TaskCancelled}})
+	s.mu.Unlock()
+	if err == nil {
+		t.Fatal("updateLocked accepted a task that disappeared during application")
+	}
+}

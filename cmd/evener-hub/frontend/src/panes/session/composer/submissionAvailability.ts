@@ -4,7 +4,7 @@ import type { ResumeOnlySignals } from "../../../stores/recoveryFence";
 /** Presentation only: liveControls remains the browser's admission owner. */
 export function composerAvailability(
   target: Parameters<typeof sendQueueDecisionFor>[0],
-  pendingSend: boolean,
+  pendingSend: Parameters<typeof sendQueueDecisionFor>[1],
   restartObligated: boolean,
   signals: ResumeOnlySignals,
 ): { canSend: boolean; canQueue: boolean } {

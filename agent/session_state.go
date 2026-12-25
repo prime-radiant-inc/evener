@@ -491,6 +491,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		ParentSessionID:          parentID,
 		DivergenceTurn:           divergence,
 		ForkLabel:                s.fork.label,
+		WorkspaceRef:             s.workspaceRef,
 		IsSubagent:               isSubagent,
 		MemorySaveUnavailable:    memorySaveUnavailable,
 		DisplayHTMLAvailable:     displayHTMLAvailable,

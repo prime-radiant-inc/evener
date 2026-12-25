@@ -182,7 +182,8 @@ export interface MutationOutboxStorage<A extends MutationAttachmentRef = Mutatio
   // returned row is what dispatches, or the canceled verdict a crossed Stop
   // made of it) so a host can transfer each re-queued row's in-memory
   // delivery registration synchronously, before any background read
-  // re-computes it.
+  // re-computes it. A re-queued record keeps its place in its target's order:
+  // no person moved it, so records written later stay behind it.
   restoreProvenAbsent(targetRef: string, authoritativeIds: ReadonlySet<string>): Promise<MutationOutboxRecord[]>;
   // Retires an UNEDITED refused promote recovery whose queue entry an
   // authoritative response proves SETTLED: delivered (a recorded item's own
