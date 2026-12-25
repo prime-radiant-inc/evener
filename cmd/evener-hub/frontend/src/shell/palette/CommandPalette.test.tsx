@@ -20,8 +20,11 @@ import "../../panes/sessionPanels";
 import type {
   ItemModel,
   NavigationSessionSummary,
+  SearchHit,
   SearchResponse,
   SearchResult,
+  SearchSnippetPart,
+  ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
   TurnModel,
@@ -1668,6 +1671,58 @@ describe("remote search results", () => {
     expect(live?.textContent).toContain("frobnitz worker");
     // The matched substring is wrapped in <mark> (§2.3 highlighting).
     expect(within(live as HTMLElement).getByText("frobnitz").tagName).toBe("MARK");
+  });
+
+  test("lists sessions found by message text once each, with a snippet", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const part = (text: string, match = false): SearchSnippetPart => ({ text, match });
+    const position: ThreadItemPosition = { entry: 0, item: 1 };
+    const hits: SearchHit[] = [{ transcriptKey: "k1", position, snippet: [part("ran "), part("search party", true)] }];
+    const result = (ref: string, title: string, hits?: SearchHit[]): SearchResult => ({
+      id: ref,
+      ref,
+      title,
+      project: "proj",
+      state: "ended",
+      age: "1d",
+      hits,
+    });
+    scriptSearch({
+      live: [],
+      past: [result("local:p1", "Planner one", hits)],
+      inSessions: [
+        result("local:m2", "Quiet helper"),
+        result("local:p1", "Planner one", hits),
+        result("local:m1", "Old notes", hits),
+      ],
+    });
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "frobnitz");
+
+    await waitFor(() => expect(paletteSection("messages")).not.toBeNull());
+    // The message rows come after the Past rows, and a session already listed
+    // as a live or past row gets no second row.
+    expect(paletteSection("past")?.compareDocumentPosition(paletteSection("messages") as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    const rows = paletteRowsOfKind("message");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Quiet helper");
+    expect(rows[1]?.textContent).toContain("Old notes");
+    const plannerRows = screen.getAllByRole("option").filter((row) => row.textContent?.includes("Planner one"));
+    expect(plannerRows).toHaveLength(1);
+    expect(within(plannerRows[0] as HTMLElement).getByText("search party").tagName).toBe("MARK");
+    expect(within(rows[1] as HTMLElement).getByText("search party").tagName).toBe("MARK");
+
+    await user.click(rows[1] as HTMLElement);
+
+    await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:m1")}`));
   });
 
   // --- grouped subagent hits ---

@@ -107,6 +107,14 @@
   color: var(--ink-low);
 }
 
+/* A row's title and, under it, the message snippet the hub sent. */
+.body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .title {
   composes: truncate from "../../styles/text.module.css";
   flex: 1 1 auto;

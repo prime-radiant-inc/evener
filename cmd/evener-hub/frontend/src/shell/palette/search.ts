@@ -10,12 +10,16 @@
 //     <mark> without dangerouslySetInnerHTML - React escapes for us, so the
 //     legacy's escapeHtml has no successor here.
 
+//   - messageMatchRows / messageSnippets: the "Found in messages" section,
+//     the sessions the hub matched by message text that have no live or
+//     past row, one row per session in the hub's order.
 import {
   type AppwireClientLike,
   findIndexIn,
   findNeedle,
   type ItemModel,
   type SearchResponse,
+  type SearchResult,
   type ThreadModel,
   type TranscriptDisplayConfigV1,
 } from "@evener/appwire-client";
@@ -131,4 +135,27 @@ export function highlightParts(text: string, query: string): HighlightPart[] {
     { text: text.slice(i, i + needle.length), mark: true },
     { text: text.slice(i + needle.length), mark: false },
   ];
+}
+
+// The hub's message matches that have no live or past row, in the hub's order.
+// A session already listed as live or past keeps that one row, so a message
+// match never adds a second row for it.
+export function messageMatchRows(resp: SearchResponse | null | undefined, listed: ReadonlySet<string>): SearchResult[] {
+  return (resp?.inSessions ?? []).filter((result) => !listed.has(result.ref));
+}
+
+// The newest hit's snippet for each session the hub matched by message text,
+// keyed by session ref. The hub returns a session's hits newest first; a
+// session without hits has no snippet.
+export function messageSnippets(resp: SearchResponse | null | undefined): Map<string, HighlightPart[]> {
+  const snippets = new Map<string, HighlightPart[]>();
+  for (const result of resp?.inSessions ?? []) {
+    const newest = result.hits?.[0];
+    if (!newest) continue;
+    snippets.set(
+      result.ref,
+      newest.snippet.map((part) => ({ text: part.text, mark: part.match === true })),
+    );
+  }
+  return snippets;
 }
