@@ -84,6 +84,7 @@
     "sendQueueGate.ts",
     "sessionErrors.ts",
     "sessionFacts.ts",
+    "sessionTitle.ts",
     "stableDelegate.ts",
     "delegateDetails.ts",
     "docContent.ts",

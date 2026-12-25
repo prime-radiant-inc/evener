@@ -1,4 +1,4 @@
-import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
+import { canWriteSharedNotes, sessionHosts, sessionTitle } from "@evener/appwire-client";
 import { isValidTranscriptRef, qualifySessionRef } from "@evener/appwire-client";
 import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
@@ -1050,7 +1050,7 @@ function ConversationScreenView({
 				navigation.navigate("SessionDeletion", {
 					hubId: route.params.hubId,
 					ref: route.params.ref,
-					title: current.name || route.params.title,
+					title: route.params.title,
 				});
 				return;
 			}
@@ -1487,10 +1487,17 @@ function ConversationScreenView({
 		canShutDown,
 		canStop,
 	]);
-	const currentName = snapshot.conversation?.name;
+	// The route's title belongs to the conversation that had the ref when the
+	// title was set. A Clear gives the ref to another one, and the title ends.
+	const titledThread = conversation?.threadId;
+	const [titled, setTitled] = useState({ title: route.params.title, threadId: titledThread });
+	if (titled.title !== route.params.title || (!titled.threadId && titledThread))
+		setTitled({ title: route.params.title, threadId: titledThread });
+	const titleEnded = titled.threadId && titledThread && titled.threadId !== titledThread;
+	const currentTitle = sessionTitle(conversation?.name, fleetRow?.title, titleEnded ? undefined : route.params.title);
 	useEffect(() => {
-		if (currentName && currentName !== route.params.title) navigation.setParams({ title: currentName });
-	}, [navigation, currentName, route.params.title]);
+		if (currentTitle && currentTitle !== route.params.title) navigation.setParams({ title: currentTitle });
+	}, [navigation, currentTitle, route.params.title]);
 	// The conversation's rows are already level-correct: the store projected
 	// them at displayConfig (D24-6's seam routing), so the presentation layer
 	// only reshapes (member unrolling, attachment adjacency) and computes the
@@ -3699,7 +3706,7 @@ function ConversationScreenView({
 		>
 			{sessionMenuOpen ? (
 				<SessionMenu
-					title={conversation?.name || route.params.title}
+					title={currentTitle ?? route.params.title}
 					hubName={activeProfile?.name ?? "Hub"}
 					menu={menuFacts}
 					deletionAvailable={deletionAvailable}
