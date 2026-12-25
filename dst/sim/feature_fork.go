@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // forks: a person goes back to an earlier message and says something else
@@ -37,17 +38,34 @@ var _ = Register(&Feature{
 // fork goes back to the message that is s.N before the last one on the screen
 // of c, and sends s.Text there.
 func (r *Runner) fork(c *Client, s Step) {
-	from := r.Chats[r.onScreen(c, 0)]
-	if from == nil {
-		return
-	}
-	var rows []Row
-	for _, x := range c.Look().Open.Rows {
-		if (x.Kind == "user" || x.Kind == "steering") && len(markersIn(x.Text)) > 0 {
-			rows = append(rows, x)
+	if c != nil && r.onScreen(c, 0) == 0 {
+		for _, x := range slices.Backward(r.chats()) {
+			if x.ID != "" {
+				r.act(c, map[string]any{"do": "open", "session": r.refOf(x)})
+				break
+			}
 		}
 	}
+	var from *Chat
+	var rows []Row
+	look := -1
+	r.W.Run(5*time.Second, func() bool { // a person waits for the conversation to appear
+		if c == nil || !c.Running() || c.did == look {
+			return c == nil || !c.Running()
+		}
+		look, rows = c.did, nil
+		if from = r.Chats[r.onScreen(c, 0)]; from == nil {
+			return false
+		}
+		for _, x := range c.Look().Open.Rows {
+			if (x.Kind == "user" || x.Kind == "steering") && len(markersIn(x.Text)) > 0 {
+				rows = append(rows, x)
+			}
+		}
+		return len(rows) > 0
+	})
 	if len(rows) == 0 {
+		r.W.K.Trace.Note(s.On, "act", fmt.Sprintf("fork taken=false nothing to fork in %+v", from))
 		return
 	}
 	at := rows[max(0, len(rows)-1-s.N)]
