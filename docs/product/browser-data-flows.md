@@ -166,6 +166,12 @@ whether the hub replaced a daemon that was retiring. The hub does not subscribe
 on a client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
+That holds for a session of the hub's own machine. For a session of a remote
+host the resync brings the client a fresh read, which reaches the host as a
+snapshot. The hub's own [subscription at the host](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+stays on the saved history, so the new daemon's frames arrive only after the
+hub's relay attaches to the host again.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
