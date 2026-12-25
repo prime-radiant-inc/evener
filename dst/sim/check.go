@@ -191,7 +191,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 		order := slices.Clone(w.Clients)
 		slices.Reverse(order) // the unused ones come first
 		for _, x := range order {
-			id, unused := x.ID, x.ID == freshOf(x)
+			id, unused, web := x.ID, x.ID == freshOf(x), x.Host.Kind == "web"
 			v := views[id]
 			if v == nil || v.Open == nil || v.Open.Ref != r.refOf(c) {
 				w.fault("disagree", fmt.Sprintf("%s does not show chat %d after opening it", id, c.Slot))
@@ -222,6 +222,9 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
 			for _, x := range p.Pending {
+				if x.State == "uncertain" && web && len(x.Controls) > 0 && r.stoppedAfter(c, markerOf(x.Text)) {
+					continue // docs/product/message-recovery.md: the Stop wins, and the person decides about it
+				}
 				if x.State == "uncertain" && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
