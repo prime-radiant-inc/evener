@@ -267,6 +267,10 @@ for the background queue.
    [snapshot of the occupied slots](../internals/evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   An answer of whole rows, as a daemon without outline history sends it, names
+   only its latest page. Updates that arrived during the read still refresh the
+   older rows the page holds. A read that fails or is replaced leaves them to the
+   next one. Row versions decide, so no row returns to an older state.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
    stops at the first matching item for a single update. A second lookup in
    the same turn builds an identity index for the rest of the merge. Display
@@ -370,12 +374,19 @@ for the background queue.
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates
-  retries. Acceptance transfers queue ownership to the daemon, and
+  retries. Acceptance transfers queue ownership to the daemon, A read marked
+  `waitingInputUnknown` replaces neither the queue nor the pending input the store
+  holds. and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
+  An accepted message that an authoritative page of rows does not name, such as
+  one filled by a long turn's tool calls, is settled by the daemon journal's
+  answer. The store asks once until the outbox or the named messages change.
+  A row that left the queue stays drawn until the transcript names it or a later
+  authoritative page of rows lists it as neither queued nor pending.
   A late read cannot discard a newer local commit. Reconnect reconciles
   pending refs before dispatch.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
@@ -384,6 +395,10 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
+  An interrupt with no answer settles when an unsent message waits behind it and
+  a read's serving facts establish that
+  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
+  With nothing behind it, it stays and goes out again on the next live read.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A fork without an answer keeps its `clientMutationId` in page
@@ -412,7 +427,7 @@ for the background queue.
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
-| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
+| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation; a save [another tab settled](../web-ui/shared-notes.md) ends when the shared outbox no longer holds it and the session's note has arrived. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
 ## Documents, browser storage and other clients
 

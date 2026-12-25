@@ -404,6 +404,32 @@ func TestSession_BudgetExhaustionLeavesActiveGoalUnchanged(t *testing.T) {
 	})
 }
 
+func TestSession_ToolRoundBudgetExhaustionEndsInputWithTurnFailed(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	responder := func(llm.Request) llm.Response {
+		calls++
+		return nonterminalBudgetResponse(fmt.Sprintf("tool-end-%d", calls), "partial tool-round output")
+	}
+	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 1}, responder)
+	seen, stop := captureEvents(sess)
+	t.Cleanup(stop)
+
+	_, err := sess.ProcessInput(context.Background(), "use tools", nil)
+	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, 1, true)
+	stop()
+
+	var reasons []string
+	for _, ev := range *seen {
+		if d, ok := ev.Data.(events.SessionEndData); ok && d.State != string(SessionClosed) {
+			reasons = append(reasons, d.Reason)
+		}
+	}
+	if len(reasons) != 1 || reasons[0] != "turn_failed" {
+		t.Fatalf("input-boundary SessionEnd reasons = %q, want exactly [turn_failed]", reasons)
+	}
+}
+
 func TestSession_GoalRoundCapExitIsNotToolBudgetExhaustion(t *testing.T) {
 	t.Parallel()
 	for _, configured := range []int{-1, goal.GoalTurnMaxRounds, 200} {

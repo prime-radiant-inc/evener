@@ -99,6 +99,32 @@ type shellResult struct {
 	settle func(keep bool) string
 }
 
+// shellNotStarted is the result of a command Evener could not start. Its text is
+// all that tells the model and the person why.
+func shellNotStarted(err error) shellResult {
+	return shellStartFailure(fmt.Sprintf("shell start failed: %v", err))
+}
+
+// shellNotRecorded settles run, whose start commitDelayedShell could not record
+// for err, and is its result. The command is not kept, but what it did stands.
+func (jm *jobManager) shellNotRecorded(run *runningJob, err error) shellResult {
+	if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
+		go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
+	} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
+		jm.discardDelayedShell(run)
+	}
+	return shellStartFailure(fmt.Sprintf("The command started, but Evener could not record its job and stopped it: %v\nIt may already have changed something: check before you run it again.", err))
+}
+
+func shellStartFailure(text string) shellResult {
+	return shellResult{
+		Type:   string(jobstore.JobShell),
+		Status: string(jobstore.StatusFailed),
+		Reason: "start_failed",
+		Output: text,
+	}
+}
+
 type shellWaitResult struct {
 	exitCode   int
 	signalName string
@@ -179,14 +205,14 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	if ctx != nil {
 		select {
 		case <-ctx.Done():
-			return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+			return shellNotStarted(ctx.Err())
 		default:
 		}
 	}
 
 	run, err := jm.newDelayedShell(args)
 	if err != nil {
-		return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+		return shellNotStarted(err)
 	}
 
 	startCtx, detachStartCtx := newStartOnlyContext(ctx)
@@ -194,12 +220,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	detachStartCtx()
 	if err != nil {
 		jm.discardDelayedShell(run)
-		return shellResult{
-			Type:   string(jobstore.JobShell),
-			Status: string(jobstore.StatusFailed),
-			Reason: "start_failed",
-			Output: fmt.Sprintf("shell start failed: %v", err),
-		}
+		return shellNotStarted(err)
 	}
 
 	jm.setShellSignal(run, handle.Signal)
@@ -238,12 +259,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	if args.Background {
 		if err := jm.commitDelayedShell(run); err != nil {
 			handle.Signal()
-			if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-				go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-			} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-				jm.discardDelayedShell(run)
-			}
-			return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+			return jm.shellNotRecorded(run, err)
 		}
 		jm.armLongRunningReminder()
 		go jm.finalizeShellWhenDone(run, waitCh, &runtimeTimedOut)
@@ -335,12 +351,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		jm.mu.Unlock()
 		if err := jm.commitDelayedShell(run); err != nil {
 			handle.Signal()
-			if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-				go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-			} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-				jm.discardDelayedShell(run)
-			}
-			return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+			return jm.shellNotRecorded(run, err)
 		}
 		output, total, truncated, _ := tailOutput(run.output, shellDefaultTailBytes)
 		jm.armLongRunningReminder()
@@ -478,12 +489,7 @@ func (c *startOnlyContext) detachStart() {
 func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait shellWaitResult) shellResult {
 	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, true, wait.err)
 	if err := jm.commitDelayedShell(run); err != nil {
-		if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-			go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-		} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-			jm.discardDelayedShell(run)
-		}
-		return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+		return jm.shellNotRecorded(run, err)
 	}
 	output, total, truncated, _ := tailOutput(run.output, shellDefaultTailBytes)
 	dropped := run.output.RetainedStart()
@@ -532,6 +538,13 @@ func clampShellBlockTimeoutMS(timeoutMS int) int {
 }
 
 func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
+	if args.Background {
+		// A background command owes its record as soon as it runs, so a journal
+		// that cannot take one keeps the command from running at all.
+		if err := jm.appendEvents(nil); err != nil {
+			return nil, err
+		}
+	}
 	startedAt := jm.now()
 	jobID, outputPath, output, err := jm.createJobOutput()
 	if err != nil {
