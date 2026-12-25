@@ -6709,6 +6709,7 @@ async function publishAndReconcileThreadHydration(
           published.status.type === "restartRequired" ||
           published.status.type === "notLoaded"
         ) {
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
             if (record.state === "submitting")
