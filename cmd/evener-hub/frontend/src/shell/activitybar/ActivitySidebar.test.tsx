@@ -376,7 +376,8 @@ test("the Overview slides in by its own width and leaves again", async () => {
   installFocusedScope(ref);
   mount(true);
   act(() => activitySidebarStore.getState().openWith("agents"));
-  const aside = await screen.findByTestId("activity-sidebar");
+  // Read in the same turn: the next animation frame has already moved it.
+  const aside = screen.getByTestId("activity-sidebar");
   expect(aside.style.transform).toMatch(/translateX\(100%\)/);
   act(() => activitySidebarStore.getState().close());
   await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());

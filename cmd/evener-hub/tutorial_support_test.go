@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -19,6 +20,31 @@ import (
 // tutorialProviderConfig keeps provider discovery inside the owned HTTP boundary.
 func tutorialProviderConfig(baseURL string) string {
 	return fmt.Sprintf("default = \"fake\"\n[providers.fake]\nbase = \"openai-compatible\"\nbase_url = %q\napi_key = \"fakellm-not-a-secret\"\n[providers.ollama]\nbase_url = %q\n[providers.ollama.models.\"*\"]\ndisabled = true\n", baseURL, baseURL)
+}
+
+// walkSessionFiles visits every file under root whose name ends in suffix. It
+// never descends into transcript-index generations: they are derived sidecars,
+// removed and replaced while the daemon is live.
+func walkSessionFiles(root, suffix string, visit func(path string, data []byte) error) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if strings.Contains(d.Name(), schema.SessionTranscriptSuffix+".index") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), suffix) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return visit(path, data)
+	})
 }
 
 func writeTutorialCommandRecords(path string, records []commandRecord) error {

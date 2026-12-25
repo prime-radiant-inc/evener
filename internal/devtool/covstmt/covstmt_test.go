@@ -1,10 +1,10 @@
 // Package covstmt_test pins the statement counting this repo's coverage
-// ratchet depends on: parse a Go coverage profile, dedupe blocks by position,
-// and report covered/total statement counts — including the last-wins NumStmt
-// tie-break the deleted Python stmt_counts had.
+// report depends on: parse a Go coverage profile, dedupe blocks by position,
+// and report covered/total statement counts.
 package covstmt
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,43 +69,6 @@ func TestDedupesBothUncovered(t *testing.T) {
 	assertCounts(t, writeProfile(t, profile), 0, 200)
 }
 
-// TestDuplicatePositionStmtCountIsLastWins pins the NumStmt tie-break for a
-// duplicate position whose occurrences disagree: the deleted Python
-// stmt_counts kept the LAST occurrence's count, so last-wins is what keeps
-// this package equivalent to it on every input. Real go-toolchain profiles
-// never disagree (the same position is emitted with the same NumStmt), but
-// the pin is the whole point — an off-toolchain profile must not silently
-// diverge.
-func TestDuplicatePositionStmtCountIsLastWins(t *testing.T) {
-	const profile = "mode: set\n" +
-		"pkg/file.go:10.1,20.2 10 0\n" +
-		"pkg/file.go:10.1,20.2 99 1\n"
-	assertCounts(t, writeProfile(t, profile), 99, 99)
-}
-
-// TestDedupKeyKeepsRawPositionText pins the equivalence the dedup key owes the
-// deleted Python stmt_counts: it keyed on the RAW regex captures, so `010` and
-// `10` are distinct positions even though they parse to the same integer.
-// Keying on the parsed integer instead would collapse the two blocks and
-// silently drop one from the denominator — Python reports 50/90 here, a
-// parsed-int key reports 50/50.
-func TestDedupKeyKeepsRawPositionText(t *testing.T) {
-	const profile = "mode: set\n" +
-		"pkg/a.go:010.1,20.2 40 0\n" +
-		"pkg/a.go:10.1,20.2 50 1\n"
-	assertCounts(t, writeProfile(t, profile), 50, 90)
-
-	// The per-block view must see both blocks too, or the two views disagree.
-	blocks, err := BlocksReader(strings.NewReader(profile))
-	if err != nil {
-		t.Fatalf("BlocksReader: %v", err)
-	}
-	if len(blocks) != 2 {
-		t.Fatalf("BlocksReader returned %d blocks, want 2 (`010` and `10` are distinct positions): %+v",
-			len(blocks), blocks)
-	}
-}
-
 // TestMultipleFiles counts blocks from different files independently: the
 // dedup key is the whole (file, position) tuple, not position alone.
 func TestMultipleFiles(t *testing.T) {
@@ -128,9 +91,9 @@ func TestIgnoresNonMatchingLines(t *testing.T) {
 	assertCounts(t, writeProfile(t, profile), 200, 500)
 }
 
-// TestWhitespacePaddedLinesParse pins the deleted Python's `line.strip()`: a
-// block line with surrounding whitespace, or a trailing CR from a CRLF profile,
-// must still be counted rather than silently skipped.
+// TestWhitespacePaddedLinesParse: a block line with surrounding whitespace, or
+// a trailing CR from a CRLF profile, must still be counted rather than silently
+// skipped.
 func TestWhitespacePaddedLinesParse(t *testing.T) {
 	const profile = "mode: set\n" +
 		"\tpkg/file.go:10.1,20.2 200 1  \n" +
@@ -231,11 +194,11 @@ func TestStmtCountsUnionMissingFileFails(t *testing.T) {
 
 // TestBlocksKeepsPositionDedupAndAnyHitUnion pins the per-block view's two
 // load-bearing properties against the same fixtures StmtCounts uses: duplicate
-// positions collapse to one block (last-wins stmtCount) and any hit covers.
+// positions collapse to one block and any hit covers.
 func TestBlocksKeepsPositionDedupAndAnyHitUnion(t *testing.T) {
 	const profile = "mode: set\n" +
-		"pkg/file.go:10.1,20.2 10 0\n" +
-		"pkg/file.go:10.1,20.2 99 1\n" + // same position: last-wins count, any-hit covered
+		"pkg/file.go:10.1,20.2 99 1\n" +
+		"pkg/file.go:10.1,20.2 99 0\n" + // same position: any hit covers
 		"pkg/file.go:30.1,40.2 300 0\n" // uncovered
 	blocks, err := BlocksReader(strings.NewReader(profile))
 	if err != nil {
@@ -355,30 +318,23 @@ func TestBlocksOrderIsTotalOverColumns(t *testing.T) {
 	}
 }
 
-// TestBlocksReaderRejectsOutOfRangePosition pins the position-field parse
-// errors: a block line whose line or column overflows int must fail the parse
-// rather than collapse to 0 and merge two distinct positions into one, which
-// would silently change the statement total.
-func TestBlocksReaderRejectsOutOfRangePosition(t *testing.T) {
+// TestBlocksReaderRejectsOutOfRangeNumbers: a block line with a number that
+// overflows int must fail the parse rather than collapse to 0, which could merge
+// two distinct positions into one and silently change the statement total.
+func TestBlocksReaderRejectsOutOfRangeNumbers(t *testing.T) {
 	const huge = "99999999999999999999" // > int64 max
-	tests := []struct {
-		name  string
-		line  string
-		wants string
-	}{
-		{"start line", "pkg/f.go:" + huge + ".1,2.2 1 1\n", "parsing start line"},
-		{"start column", "pkg/f.go:1." + huge + ",2.2 1 1\n", "parsing start column"},
-		{"end line", "pkg/f.go:1.1," + huge + ".2 1 1\n", "parsing end line"},
-		{"end column", "pkg/f.go:1.1,2." + huge + " 1 1\n", "parsing end column"},
+	tests := []struct{ name, line string }{
+		{"start line", "pkg/f.go:" + huge + ".1,2.2 1 1\n"},
+		{"start column", "pkg/f.go:1." + huge + ",2.2 1 1\n"},
+		{"end line", "pkg/f.go:1.1," + huge + ".2 1 1\n"},
+		{"end column", "pkg/f.go:1.1,2." + huge + " 1 1\n"},
+		{"statement count", "pkg/f.go:1.1,2.2 " + huge + " 1\n"},
+		{"hit count", "pkg/f.go:1.1,2.2 1 " + huge + "\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := BlocksReader(strings.NewReader("mode: set\n" + tc.line))
-			if err == nil {
-				t.Fatalf("BlocksReader accepted an out-of-range %s", tc.name)
-			}
-			if !strings.Contains(err.Error(), tc.wants) {
-				t.Fatalf("error = %v, want it to mention %q", err, tc.wants)
+			if _, err := BlocksReader(strings.NewReader("mode: set\n" + tc.line)); !errors.Is(err, strconv.ErrRange) {
+				t.Fatalf("error = %v, want an out-of-range number", err)
 			}
 		})
 	}

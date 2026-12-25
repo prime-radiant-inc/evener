@@ -12,13 +12,13 @@ Changing the listen address, setting `public_url` or putting a proxy in front, s
 | --- | --- |
 | `evener hub [--config PATH] [--addr HOST:PORT] [--evener PATH] [--wait-lock DURATION]` | Starts the hub. `--evener` selects the binary for session processes (default: `evener` on `PATH`). |
 | `evener hub endpoint --json [--config PATH] [--addr HOST:PORT]` | Reports `stopped`, `starting`, `running` or `unavailable`, the config path, and the bound address. Starts nothing and reads no credential. |
-| `evener hub login-url [--config PATH]` | Prints the private sign-in link. Anyone who has it can sign in. |
+| `evener hub login-url [--config PATH]` | Asks the running hub for a private sign-in link and prints it. The link signs in one browser, once, within ten minutes; until then anyone who has it can use it. |
 | `evener hub restart [--config PATH] [--addr HOST:PORT] [--timeout DURATION]` | Execs the binary at the hub's launch path in place and waits for the new process. Session processes keep running. |
-| `evener hub attach --stdio [--config PATH] [--hub-url http://127.0.0.1:PORT]` | Run on the hub's machine. Carries AppWire messages between the running hub's loopback listener and stdin/stdout, one JSON message per line. It never starts a hub. A controller runs it over SSH. |
+| `evener hub attach --stdio [--config PATH] [--hub-url http://127.0.0.1:PORT]` | Run on the hub's machine. Carries AppWire messages between the running hub and stdin/stdout, one JSON message per line. It never starts a hub. A controller runs it over SSH. |
 
-Run `endpoint`, `login-url` and `restart` as the service user with the service's config path and XDG environment, or they select a different hub.
+Run `endpoint`, `login-url` and `restart` as the service user with the service's config path and XDG environment, or they select a different hub. These commands and `attach` reach the hub over `<hub_state_root>/hub.sock`, or its TCP listener when there is no socket to reach.
 
-`evener hub restart` needs a loopback origin. For a hub bound only to a private network address, the user restarts it from **Settings → Hub**.
+`evener hub restart` and `attach` need a hub with a loopback origin, even when the socket exists. For a hub bound only to a private network address, `attach` is refused and the user restarts it from **Settings → Hub**.
 
 ## Listener and origins
 
@@ -26,7 +26,9 @@ The listener is chosen in this order: `--addr`, `EVENER_HUB_LISTEN_ADDR`, `addr`
 
 `public_url` is the origin the hub advertises in sign-in links and pairing invitations: `http://host[:port]` or `https://host[:port]`, with no path, query or credentials. It changes neither the listener nor TLS. The hub serves plain HTTP and its cookie is not marked `Secure`, so a TLS proxy has to add `Secure`, proxy WebSockets, and keep `/auth/` paths out of public access logs.
 
-Every route needs the hub token except `/auth/<token>`, `/api/health`, `/api/device-pairing` and the app icons. Scripts send `Authorization: Bearer <token>`. `mobile_base_url` and `EVENER_HUB_ADDR` are retired and refused: use `public_url` and `EVENER_HUB_LISTEN_ADDR` (server) or `EVENER_HUB_URL` (client).
+Every route needs a signed-in browser's cookie, a paired device's secret or the hub token, except `/auth/` links, `/api/health`, `/api/device-pairing` and the app icons. `/auth/code/<code>` is the single-use sign-in link. `/auth/<secret>` takes the secret of a signed-in browser or paired device, or the hub token. Scripts send `Authorization: Bearer <token>`. `mobile_base_url` and `EVENER_HUB_ADDR` are retired and refused: use `public_url` and `EVENER_HUB_LISTEN_ADDR` (server) or `EVENER_HUB_URL` (client).
+
+**Settings → Clients** lists signed-in browsers and paired devices, each with **Sign out**. Each phone or other device gets its own secret when it pairs, never the hub token. An unused pairing secret stops working after 30 days. Signing out does not cut off anything that holds the hub token, such as scripts and phones paired with an older version, which are not in the list; replacing the token does, and signs out every browser and device.
 
 ## Files
 
@@ -35,10 +37,12 @@ State root: `$XDG_STATE_HOME/evener`, or `~/.local/state/evener`. Config root: `
 | Path | Holds |
 | --- | --- |
 | `<hub_state_root>/auth-token` | The hub token. Created with mode `0600` if missing. An existing file's mode is not repaired. Read once at startup. |
+| `<hub_state_root>/browser-sessions.json` | Signed-in browsers and paired devices, with a hash of each one's secret. |
+| `<hub_state_root>/hub.sock` | Socket for commands on the hub's machine. Removed when the hub stops. |
 | `<hub_state_root>/hub.lock` | One hub per state root. Never delete it to clear a lock error. |
 | `<hub_state_root>/schedules/` | Scheduled jobs. |
 | `<hub_state_root>/attached-hosts/state.json` | Remote hosts to reconnect at startup. |
-| `<state root>/run/` | One rendezvous file and log per live session process. The files contain tokens. |
+| `<state root>/run/` | One rendezvous file, socket and log per live session process. The rendezvous files contain tokens. |
 | `<state root>/projects/*` | Saved sessions and project state. |
 | `<state root>/index.db` | Archive, favorite, pin and seen marks. `index.db.session-search.db` beside it can be rebuilt. |
 | `<config root>/AGENTS.md` | The user's standing instructions, loaded by new sessions. |
@@ -65,7 +69,7 @@ api_log = false
 | `addr` | `"127.0.0.1:9180"` | Listener. |
 | `public_url` | unset | Advertised origin. |
 | `hub_name` | hostname without `.local` | Name shown to clients, up to 64 characters. |
-| `hub_state_root` | state root | Token, lock, schedules, host records. |
+| `hub_state_root` | state root | Token, sign-ins, lock, schedules, host records. |
 | `run_dir` | `<state root>/run` | Rendezvous files and session logs. |
 | `state_glob` | `<state root>/projects/*` | Where saved sessions are indexed from. A relative glob matches from the hub's working directory. |
 | `past_index_db` | `<state root>/index.db` | Past-session index. |
@@ -74,7 +78,7 @@ api_log = false
 | `spawn_timeout` | `"30s"` | Time allowed for a session process to start. |
 | `daemon_idle_timeout` | `"1h"` | Idle retirement of session processes. `"0s"` disables it. Applies to processes started afterward. |
 | `daemon_nice` | `0` | Niceness `0` to `19` for session processes and the commands they run. |
-| `peer_messaging` | `true` | Whether sessions on this hub can message each other and see each other's name, project, status, tasks and whiteboard. Applies to every session when the hub restarts. |
+| `peer_messaging` | `true` | Whether sessions on this hub, and on hubs connected to it, can message each other and see each other's name, project, status, tasks and whiteboard. Both hubs must have it on. Applies to every session when the hub restarts. |
 | `resume_killed_sessions_on_boot` | `false` | At boot, resume sessions whose processes died with the previous hub. An unattended resume can repeat a tool call that already had an effect, so this is the user's choice. |
 | `api_log` | `false` | Record full provider requests and responses for new sessions. Grows fast and contains private content. A launch setting that sets `api_log` wins. |
 | `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |

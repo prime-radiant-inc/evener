@@ -18,6 +18,11 @@ func TestResolveUnknownInstanceNamesTheAvailableOnes(t *testing.T) {
 	if _, err := Resolve(r, "anthropic/"); err == nil || !strings.Contains(err.Error(), "empty model reference") {
 		t.Fatalf("an empty model half is a bad reference, got %v", err)
 	}
+	for _, ref := range []string{"", "   ", "missing/model"} {
+		if got, err := Resolve(r, ref); got != nil || err == nil {
+			t.Fatalf("Resolve(%q) = %v, %v; want no profile and an error", ref, got, err)
+		}
+	}
 	// A bare model resolves on the default instance, so the ref the CLI
 	// rejects the registry still accepts.
 	p, err := Resolve(r, "claude-opus-5")

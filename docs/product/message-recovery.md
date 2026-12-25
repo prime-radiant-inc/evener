@@ -26,6 +26,12 @@ Controls follow that ownership, not the preview text or connection status.
 - A Stop that got no answer settles by itself once an unsent message waits
   behind it and the hub establishes that no daemon runs its session; see
   [A Stop whose session has no daemon](#a-stop-whose-session-has-no-daemon).
+- A repeated Clear gets the receipt of the first, also after its daemon
+  restarted, and never clears twice. The receipts are in
+  `thread-clear-journal.json`, which the daemons of a project share: each
+  changes only the records of the ref it serves, under a file lock.
+- Once a Clear has settled, the iPhone offers a message that a Stop held before it
+  with Edit instead of **Send now**, because its conversation is gone.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
@@ -76,7 +82,13 @@ Opening a retained conversation starts its queued read or reuses the read
 already in flight. Once the pane reconciles with the current connection,
 its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
-still waits for the connection-wide check.
+still waits for the connection-wide check. An accepted copy's check that fails
+while the connection stays up is asked again on the next recovery scan or
+resync, at first at once and then up to a minute apart, also after the session
+has ended. A saved session's copy is only asked about, never sent again; a hub
+that cannot answer such a question leaves the check to be repeated. For a live
+session the first resync after each reconnect repeats an answered check, and
+later resyncs do not.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -164,7 +176,6 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
-
 ## Editing a message in the daemon's queue
 
 The daemon decides whether an edit comes in time. A message that has begun runs,
@@ -190,6 +201,32 @@ and a copy of it in the composer would run a second time. In the browser:
   known: its row says that delivery is uncertain and offers Copy and Dismiss.
 - A Stop holds only a request that never went out. One that did goes again after
   the Stop, since it starts no turn, and the Stop does not wait for its answer.
+
+## Input a stopped session still holds
+
+A daemon can stop after it accepted a message and before it recorded it. The
+message then exists only in the session's mutation journal, and a client's own
+copy is already settled by the acceptance. The hub's saved read reports it: when
+no daemon runs the session, `pendingMutations` and `queue` carry what the
+journal holds and the transcript does not.
+
+- The answer is the one a resume would give. The hub and the restoring daemon
+  settle the journal against the transcript with the same code, so recorded,
+  failed and Stop-ended input is not reported, and a claim that never ran waits
+  again. Reading saves nothing and starts nothing.
+- A running daemon is the only authority over its input. The hub reports the
+  journal only while its roster establishes that no daemon owns the session.
+- A journal that is missing, torn or from another version reports no input. The
+  read still serves the history.
+- The browser's rows show this input as waiting for the next turn,
+  whichever client sent it, once per mutation ID. The recorded message replaces
+  the row after a resume. Queue rows offer no Edit, Remove or Steer now until
+  then, because changing the queue takes the daemon.
+- The iPhone shows such a queue in the transcript as going with the next turn,
+  and offers no action on it.
+- The composer stays usable. A client whose own message is held queues the next
+  one, which resumes the session and keeps their order. Where a face offers an
+  explicit resume, held input never blocks it: nothing else would carry it.
 
 ## A Clear among a client's messages
 
@@ -251,6 +288,13 @@ rows recorded before a resume rewrote the conversation ref do not follow the
 resumed conversation, and keystrokes typed inside a crash window are
 best-effort.
 
+What the browser's storage refuses in this outbox, such as a send behind a waiting
+message, a Stop, a Clear or a queue action, is reported in the app's words, never
+the browser's (`MutationStorageError` in
+[mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+keeps the browser's error as its cause). A refused send keeps its draft. A hub's
+refusal keeps the hub's own text.
+
 ### Browser seat and selection ownership
 
 A conversation seat exists as pane identity: placement mints a fresh seat for
@@ -281,6 +325,11 @@ is missing. The Send press captures its Stop barrier before asynchronous draft
 persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
 it. Storage failure retains recoverable content and reports the failure.
 
+A Stop that is refused because no turn runs (`turnNotRunning`) or because no
+daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
+left to do, so every client settles it and shows nothing. A Stop refused for any
+other reason stays visible as a refused Stop.
+
 ## iPhone workspace
 
 The Swift client persists the draft for each hub and conversation on the phone.
@@ -308,6 +357,20 @@ working agent, or resume). A message written against an instance that has
 since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
+
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
+
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
+
+When the settle read finds that the session was deleted, or that its history
+failed for good, no later read can send or settle what the phone still has for
+it. Every such message then waits with the refused ones, whether it was unsent,
+sent without an answer, or accepted and not yet recorded. One that had gone out
+keeps its uncertain delivery.
 
 The share extension saves text, links, photos and files to the App Group.
 If another sheet is open, the destination chooser waits until the reader
@@ -349,143 +412,6 @@ stopped by then, the message resumes it like any other.
 
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
-
-## Android development client
-
-The following SQLite and native screen contracts apply to the deferred Android
-client.
-
-The transcript ghosts and Queue sheet share the same eligible local messages,
-including offline waiting messages and messages held by Stop. Edit appends to
-current work; Remove deletes only the selected durable identity. Local Edit
-waits for a loaded, saved, non-submitting draft and completed image encoding.
-Remove does not require an empty or ready composer. Queue-sheet Edit closes the
-sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery.
-
-The native screen passes the complete composition through online, offline and
-command submission: text, image bytes and names, selections, mentions and exact
-recovery source IDs. Image-only and selection-only work can be sent. Existing
-slash-command attachment routing is unchanged. When the leading built-in
-invocation is itself a selected skill or command mention, the complete
-composition routes as a message. A selection elsewhere in the composition does
-not change a leading `/queue` or other built-in command route.
-Accepted daemon queue editing
-remains text-only; delivery-uncertain Discard and rejected recovery keep their
-separate controls and restrictions.
-
-Drafts and mutations live in separate SQLite databases. An Edit first claims the
-source as durable editing recovery, then saves its ID beside the draft. Reopening
-the screen reacquires any unowned editing sources, including a claim interrupted
-before draft save. A source is hidden only when saved draft ownership represents
-that exact ID. If the initial append save fails, the prior draft has no source ID,
-so the retained source stays visible and recoverable. If a later typing save fails,
-the last saved draft still owns its source IDs; those sources stay hidden from
-Discard while Retry saving preserves the captured composition. Restored image
-capacity can also complete a pending append. Recovery never sends automatically.
-
-Replacing a recovered draft with a goal command parks the previous composition —
-its text, images and recovery source IDs — in the native draft record instead of
-re-appending it, so reconciliation leaves the goal composition alone and `/goal`
-still routes as a built-in command. The park appears as a draft ghost: Edit
-restores it whole once the composer is empty, and Discard clears it and releases
-its source IDs. Inserting an image reconciles mentions against the resulting
-text: a label the insertion splits loses its mention and canonical selection,
-while a label before or after the insertion keeps its shifted offset.
-
-An identity-changing resume never carries the composer draft or its recovery
-ownership to the resumed ref. Its text, image bytes, skill and command
-selections, editing recovery source IDs, `unconfirmed` composition, capture
-token, and recovery resend acknowledgements all stay with the retired session.
-The replacement screen opens on the resumed ref with no retained draft and
-cannot restore the retired composition. Only the admitted message rows the
-resume is answering move; a resumed destination that already holds work is left
-untouched.
-
-Browser and native outboxes share one receipt-settlement rule from the AppWire
-package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receipt
-keeps an accepted copy of an input-bearing turn and of a note save until
-authoritative state describes it, a receipt-only control keeps none, and a
-recovery row a composer has edited outlives settlement.
-
-An ordinary native submit stores its full `unconfirmed` composition with a local
-capture token. If enqueue commits but draft confirmation fails, that token also
-remains on the local mutation row, tying the row to that uncertainty copy. Before
-Edit or Remove, the native coordinator proves the exact queued row and current
-target identity. A retained editing row must also match the current thread and
-instance identity before it is cleared or appended. The coordinator clears only
-an `unconfirmed` record with the same token, then uses the existing guarded
-Edit/Remove or appends the retained source to the latest draft. The token proves
-local ownership, not daemon admission. Missing or different tokens, including
-older records without token metadata, stay manual and do not block an unrelated
-valid action. If persisting a matching clear fails, the action is blocked and the
-row remains its owner. Remove does not require an otherwise ready composer. The
-built-in completion marker remains evidence of a successful non-message command,
-not message admission.
-
-```mermaid
-flowchart LR
-  Capture[Store uncertain composition with local token] --> Row[Durable local row carries token]
-  Row --> Proof[Prove exact row and current target identity]
-  Proof --> Clear[Persist clear for matching token only]
-  Clear --> Action[Existing guarded Edit or Remove]
-  Action --> Owner[Retained recovery or removed row]
-```
-
-```mermaid
-flowchart LR
-  Source[Retained editing source] --> Capture[Draft captures source IDs]
-  Capture -->|Explicit Send| Receipt[Mutation transaction consumes exact sources and records receipt]
-  Receipt --> Confirm[Draft confirms captured work and persists acknowledgment marker]
-  Confirm --> Ack[Mutation store acknowledges receipt]
-  Ack --> Clear[Draft removes acknowledgment marker]
-```
-
-`queuedMessageControls.ts` reconciles these checkpoints after admission, reopen
-and storage repair. Receipt proof must match the captured IDs; a missing outbox
-row alone proves nothing. Unconsumed captured work returns beside newer typing
-for an explicit Send. Failed acknowledgment exposes Retry without sending again.
-
-Native built-in commands use a separate completion checkpoint. A successful
-non-message command such as `/compact`, `/goal`, `/model`, `/clear`, `/aside`,
-reasoning, shutdown, interrupt, a local command, or an argless queue drain clears
-the edited command and records its exact recovered source IDs before cleanup.
-Cleanup deletes only those IDs and never invokes the command again. Until cleanup
-finishes, the completion marker keeps those rows out of Discard and prevents
-automatic restoration. A cleanup failure stays visible with Retry; newer draft
-text remains usable and is not cleared. A failed command keeps the command and
-its recovered sources. `/steer` and `/queue` carry real message input through the
-ordinary outbox and settle recovery only on the matching resend receipt. Clearing
-the goal with `clear=true` sends `/goal` without consuming the unrelated current
-draft or its recovery ownership.
-
-The browser retries failed empty-source cleanup on its existing serialized
-queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
-when the source is disposed, replaced, edited, or cleanup succeeds. Native cleanup
-uses the screen's explicit Retry after storage failure. Both clients keep command
-execution separate from cleanup, but neither can promise exactly-once external
-RPC effects if the process or storage is lost before any successful local
-completion evidence can persist.
-
-For offline screen recreation, `screens.tsx` stores only the last observed
-matching-ref, connected/open `{threadId, instanceId}` in existing device Storage
-under `queued-message-identity:v1:` plus the composite hub/ref key. Reads, writes
-and null-client registration belong to effects. A current matching conversation
-supersedes this cache. The cache is local Edit/Remove authority only: it does not
-restore a conversation, enable Send, acquire transport or grant capabilities.
-Invalid or failed storage remains visible through Retry; a failed write is not
-durable success. No selected outbox row supplies this identity.
-
-Older native records may retain wire image bytes but lack their original composer
-image-reference associations. Edit preserves their stored prose, including literal
-and gapped `[image N]` references, and assigns attachments noncolliding markers.
-The existing toast asks the user to check references before sending. It cannot
-reconstruct an association that was never stored.
-
-[C06 rejected-image recovery](friction.md#c06-rejected-image-message-recovery)
-remains deferred. These controls do not establish the cause of a reported
-screenshot duplicate; only a reproduced identity/projection case can establish
-that cause.
 
 ## A Stop whose session has no daemon
 
@@ -563,6 +489,11 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   `appwire-client/typescript/state/mutation/pendingMessages.ts` and
   `panes/session/pending/PendingMessageStack.tsx`. Presentation filtering does
   not change submission routing.
+- Input a stopped session holds: `ReadPersistedClientMutationProjection` in
+  [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
+  stamped on the saved read by `stampUnfinishedInput` in
+  [`cmd/evener-hub/app_threadread.go`](../../cmd/evener-hub/app_threadread.go).
+  Its check compares the projection with a restored session at each crash point.
 - Pane lifetime and durable recovery owner: `composer/sourceState.ts`.
 - Controls: `transcript/messages/PendingRowStack.tsx` (the transcript's
   pending rows) and `composer/Composer.tsx`, joined by the restore seam
@@ -572,29 +503,11 @@ as [described above](#a-stop-whose-session-has-no-daemon).
 - End-to-end component checks: `composer/Composer.queuedMessages.test.tsx`, using
   the real composer, stores and IndexedDB adapter with external transport and
   browser-platform seams.
-- Native integration and cached local identity: `mobile-native/src/screens.tsx`.
-- Native conversation store: `conversation/state/conversation.ts`; its durable
-  pending-row binding is `conversation/state/pendingMutations.ts` and its deferred
-  reread after a mutation settles is `conversation/state/trailingReread.ts`.
-  The screen's composer draft, handoff retry and staged images are
-  `session/useComposerDraft.ts`.
-- Native mutation authority: `nativeMutationRuntime.ts` and
-  `mutationOutboxStorage.ts`; draft ownership and bytes: `draftDocument.ts` and
-  `draftRepository.ts`; separate-store coordination: `queuedMessageControls.ts`;
-  successful non-message built-ins use `submitBuiltinCommand` and durable
-  completion markers, while `/steer` and `/queue` retain receipt settlement.
-- Native acquisition and projections: `useNativeMutationRecovery.ts`,
-  `MutationRecoveryPanel.tsx` and `session/ghosts.ts`; surfaces:
-  `session/GhostRows.tsx` and `QueueSheet.tsx`.
-- Native checks: `queuedMessageControls.render.test.tsx` renders the production
-  screen and persisted component journeys; `useNativeMutationRecovery.render.test.tsx`
-  checks effect-only acquisition/registration. Other native paths in this list
-  are relative to `mobile-native/src/`.
 
 Paths beginning with `composer/` are under
 `cmd/evener-hub/frontend/src/panes/session/`. Browser recovery consolidates one
-durable owner; native drafts retain exact source IDs across separate stores.
+durable owner.
 
-See [S03 and S11](subsystems.md), the [native guide](../../mobile-native/README.md),
+See [S03 and S11](subsystems.md), the [iPhone app guide](../../ios/README.md),
 the [web guide](../web-ui/README.md) and the historical
 [Stop/outbox design](../design/stop-cancellation-outbox.md).

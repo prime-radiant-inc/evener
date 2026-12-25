@@ -17,7 +17,7 @@ import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { mayHaveRunInQueue } from "./mutationOutbox";
-import { MutationOutboxIndexedDB, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
+import { MutationOutboxIndexedDB, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
@@ -1522,7 +1522,7 @@ test("a refused write behind an undelivered durable send fails and preserves onl
   vi.spyOn(IDBObjectStore.prototype, "add").mockImplementationOnce(() => {
     throw new DOMException("storage full", "QuotaExceededError");
   });
-  await expect(threadsStore.getState().send("ref_a", "not saved")).rejects.toThrow("storage full");
+  await expect(threadsStore.getState().send("ref_a", "not saved")).rejects.toBeInstanceOf(MutationStorageError);
   expect(await storage.listOutbox()).toHaveLength(1);
   threadsStore.getState().releaseThread("ref_a");
   expect(threadsStore.getState().threads.has("ref_a")).toBe(true);

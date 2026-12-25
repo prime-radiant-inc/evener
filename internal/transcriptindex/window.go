@@ -79,11 +79,7 @@ func (x *Index) latestExecutionTurnID() (string, error) {
 	if err != nil || !found {
 		return "", err
 	}
-	id, err := x.strings.get(record.ID)
-	if err != nil {
-		return "", err
-	}
-	return string(id), nil
+	return x.strings.text(record.ID)
 }
 
 // latestExecutionRecord validates the one-based locator and invokes read once
@@ -398,7 +394,7 @@ func (x *Index) rank(position appwire.ThreadItemPosition, flush []appitempaging.
 	}
 	slot, found, err := x.findItem(position)
 	if err != nil {
-		return 0, x.fail(err)
+		return 0, err
 	}
 	if !found {
 		return 0, appwire.TranscriptItemCursorStale()
@@ -894,6 +890,30 @@ func (r *reader) entry(offset int64, length uint32) (*schema.Turn, error) {
 	return entry, nil
 }
 
+// middle returns the contributors between record's opener and its completer, in
+// file order.
+func (x *Index) middle(record itemRecord) ([]contributor, error) {
+	data, err := x.strings.get(record.Middle)
+	if err != nil {
+		return nil, err
+	}
+	contributors, err := decodeContributors(data)
+	if err != nil {
+		return nil, err
+	}
+	last := record.Opener.Ordinal
+	for _, c := range contributors {
+		if c.Ordinal <= last {
+			return nil, fmt.Errorf("%w: contributors out of order", errCorrupt)
+		}
+		if err := validatePersistedPos(x.meta, posOf(c)); err != nil {
+			return nil, err
+		}
+		last = c.Ordinal
+	}
+	return contributors, nil
+}
+
 // readEntry reads and decodes the entry line of length bytes at offset.
 func (x *Index) readEntry(offset int64, length uint32) (*schema.Turn, error) {
 	line := make([]byte, length)
@@ -921,15 +941,15 @@ func (r *reader) turn(slot uint32) (stampedTurn, error) {
 		return stampedTurn{}, err
 	}
 	record := decodeTurn(buf)
-	id, err := r.x.strings.get(record.ID)
+	id, err := r.x.strings.text(record.ID)
 	if err != nil {
 		return stampedTurn{}, err
 	}
-	model, err := r.x.strings.get(record.Model)
+	model, err := r.x.strings.text(record.Model)
 	if err != nil {
 		return stampedTurn{}, err
 	}
-	turn := appwire.Turn{ID: string(id), ItemsView: appwire.TurnItemsViewFull, Status: appwire.TurnStatusCompleted, Version: record.Version}
+	turn := appwire.Turn{ID: id, ItemsView: appwire.TurnItemsViewFull, Status: appwire.TurnStatusCompleted, Version: record.Version}
 	switch record.Status {
 	case statusFailed:
 		turn.Status = appwire.TurnStatusFailed
@@ -964,7 +984,7 @@ func (r *reader) turn(slot uint32) (stampedTurn, error) {
 		CacheReadTokens: &cacheRead,
 		TotalTokens:     int(record.Usage[3]),
 	})
-	stamped := stampedTurn{turn: turn, model: string(model), count: record.ItemCount}
+	stamped := stampedTurn{turn: turn, model: model, count: record.ItemCount}
 	r.turns[slot] = stamped
 	return stamped, nil
 }
@@ -975,17 +995,12 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 	if record.Flags&itemUnreadable != 0 {
 		return r.unreadable(record, turnID)
 	}
-	callID := ""
-	if record.Call.Len > 0 {
-		call, err := r.x.strings.get(record.Call)
-		if err != nil {
-			return appwire.ThreadItem{}, err
-		}
-		callID = string(call)
+	callID, err := r.x.strings.text(record.Call)
+	if err != nil {
+		return appwire.ThreadItem{}, err
 	}
 	var items []appwire.ThreadItem
 	var parts []int
-	var err error
 	if record.Context.Len > 0 {
 		items, parts, err = r.projectWithContext(record, turnID)
 	} else {
@@ -1004,6 +1019,11 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 		return appwire.ThreadItem{}, fmt.Errorf("%w: entry %d projects no item at part %d", errCorrupt, record.Entry-1, record.Part)
 	}
 	item := items[at]
+	if keepsOwnCallID(item) && item.CallID != callID {
+		// No result would match the stored id: a finished call would go on
+		// running.
+		return appwire.ThreadItem{}, fmt.Errorf("%w: entry %d holds another call id at part %d", errCorrupt, record.Entry-1, record.Part)
+	}
 	openerID, openerRoundID := item.ID, item.RoundID
 	if callID != "" {
 		opener, err := r.entry(record.Opener.Offset, record.Opener.Length)
@@ -1016,11 +1036,7 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 		if !identity {
 			item = foldCall(item, items[at+1:], callID)
 		}
-		later, err := r.x.strings.get(record.Middle)
-		if err != nil {
-			return appwire.ThreadItem{}, err
-		}
-		contributors, err := decodeContributors(later)
+		contributors, err := r.x.middle(record)
 		if err != nil {
 			return appwire.ThreadItem{}, err
 		}
@@ -1029,6 +1045,7 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 		}
 		var echoes []appwire.ThreadItem
 		var completedAtEntry uint64
+		cutOff := false
 		for _, c := range contributors {
 			entry, err := r.entry(c.Offset, c.Length)
 			if err != nil {
@@ -1080,9 +1097,10 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 				continue
 			}
 			switch entry.Kind {
-			case schema.TurnCompletion:
-				// The execution completed with no results for the call:
+			case schema.TurnCompletion, schema.TurnReopen:
+				// The execution's run ended with no results for the call:
 				// the call was interrupted (builder.interruptAwaitedCalls).
+				cutOff = true
 				item.Status = appwire.TurnStatusInterrupted
 				continue
 			case schema.TurnTool, schema.TurnToolResults:
@@ -1093,6 +1111,11 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 				return appwire.ThreadItem{}, err
 			}
 			item = foldCall(item, items, callID)
+			if cutOff {
+				// A result recorded once the run had ended says why the call
+				// has no outcome of its own. It does not change how it ended.
+				item.Status = appwire.TurnStatusInterrupted
+			}
 		}
 		if len(echoes) > 0 {
 			winner := echoes[0]
@@ -1156,11 +1179,11 @@ func (r *reader) project(c contributor, callID, turnID string) ([]appwire.Thread
 	}
 	seed := map[string]string{}
 	if key.named {
-		name, err := r.x.strings.get(c.Name)
+		name, err := r.x.strings.text(c.Name)
 		if err != nil {
 			return nil, nil, err
 		}
-		seed[callID] = string(name)
+		seed[callID] = name
 	}
 	items, parts := apptranscript.ProjectEntryParts(turnID, int(c.Ordinal)+1, *entry, &apptranscript.ToolCallRegistry{Names: seed}, apptranscript.AddressedImageProjector, apptranscript.ToolResultOutputImages)
 	r.projections[key] = projection{items: items, parts: parts}
@@ -1188,15 +1211,18 @@ func (r *reader) projectWithContext(record itemRecord, turnID string) ([]appwire
 	}
 	reg := apptranscript.NewToolCallRegistry()
 	for _, ce := range context {
+		if err := validatePersistedPos(r.x.meta, posOf(ce.contributor)); err != nil {
+			return nil, nil, err
+		}
 		entry, err := r.entry(ce.Offset, ce.Length)
 		if err != nil {
 			return nil, nil, err
 		}
-		turnIDBytes, err := r.x.strings.get(ce.TurnID)
+		contextTurnID, err := r.x.strings.text(ce.TurnID)
 		if err != nil {
 			return nil, nil, err
 		}
-		apptranscript.ProjectEntryParts(string(turnIDBytes), int(ce.Ordinal)+1, *entry, reg, nil, apptranscript.ToolResultOutputImages)
+		apptranscript.ProjectEntryParts(contextTurnID, int(ce.Ordinal)+1, *entry, reg, nil, apptranscript.ToolResultOutputImages)
 	}
 	entry, err := r.entry(record.Opener.Offset, record.Opener.Length)
 	if err != nil {
@@ -1402,6 +1428,9 @@ func (x *Index) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitemp
 			}
 			seen[position] = true
 			rank, err := x.rank(position, flush)
+			if errors.Is(err, errCorrupt) {
+				return err
+			}
 			if err != nil {
 				missing = append(missing, position)
 				continue

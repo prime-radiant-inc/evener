@@ -152,9 +152,11 @@ func TestDelegateRestoreLeavesTheHandedEnvironmentUnnamed(t *testing.T) {
 	cfg := artifactRestoreConfig(t, t.TempDir())
 	cfg.spawn.parentSessionID = artifactRestoreMeta(t).ID
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	if sess, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), env, meta, cfg); err == nil {
-		t.Cleanup(sess.Close)
+	sess, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), env, meta, cfg)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
 	}
+	t.Cleanup(sess.Close)
 	if root, session := env.ScratchIdentity(); root != "" {
 		t.Errorf("a delegate restore named the environment it was handed (%s/%s)", root, session)
 	}
@@ -454,9 +456,11 @@ func TestDelegateResumedAsRootReopensItsScratchInItsRootsTree(t *testing.T) {
 	meta.IsSubagent = true
 	meta.JobTreeRootSessionID = rootID
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	if sess, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), env, meta, artifactRestoreConfig(t, t.TempDir())); err == nil {
-		t.Cleanup(sess.Close)
+	sess, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), env, meta, artifactRestoreConfig(t, t.TempDir()))
+	if err != nil {
+		t.Fatalf("restore: %v", err)
 	}
+	t.Cleanup(sess.Close)
 	if root, session := env.ScratchIdentity(); root != rootID || session != meta.ID {
 		t.Errorf("delegate resumed as a root named its scratch %s/%s, want %s/%s", root, session, rootID, meta.ID)
 	}
@@ -482,9 +486,11 @@ func TestDelegateResumedAsRootKeepsItsTreeAcrossResumes(t *testing.T) {
 	}
 
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	if second, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), env, saved, artifactRestoreConfig(t, t.TempDir())); err == nil {
-		t.Cleanup(second.Close)
+	second, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), env, saved, artifactRestoreConfig(t, t.TempDir()))
+	if err != nil {
+		t.Fatalf("restore: %v", err)
 	}
+	t.Cleanup(second.Close)
 	if root, _ := env.ScratchIdentity(); root != rootID {
 		t.Errorf("second resume named its scratch tree %q, want %q", root, rootID)
 	}

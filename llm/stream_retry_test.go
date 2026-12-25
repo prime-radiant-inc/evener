@@ -14,7 +14,7 @@ func fastPolicy(maxRetries int) RetryPolicy {
 }
 
 func TestRetryStream_SucceedsFirstAttempt(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -29,7 +29,7 @@ func TestRetryStream_SucceedsFirstAttempt(t *testing.T) {
 }
 
 func TestRetryStream_RetriesRetryableThenSucceeds(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -47,7 +47,7 @@ func TestRetryStream_RetriesRetryableThenSucceeds(t *testing.T) {
 }
 
 func TestRetryStream_ExhaustsBudget(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(4), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -62,7 +62,7 @@ func TestRetryStream_ExhaustsBudget(t *testing.T) {
 }
 
 func TestRetryStream_DoesNotRetryPermanent(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -77,7 +77,7 @@ func TestRetryStream_DoesNotRetryPermanent(t *testing.T) {
 }
 
 func TestRetryStream_PartialOutputBlocksRetryByDefault(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -92,7 +92,7 @@ func TestRetryStream_PartialOutputBlocksRetryByDefault(t *testing.T) {
 }
 
 func TestRetryStream_RetryAfterPartialResetsAndRetries(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	resets := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{
@@ -119,7 +119,7 @@ func TestRetryStream_RetryAfterPartialResetsAndRetries(t *testing.T) {
 }
 
 func TestRetryStream_StopsOnContextCancel(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
 	err := RetryStream(ctx, RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
@@ -374,5 +374,110 @@ func TestRetryStreamWallBudgetExhaustion(t *testing.T) {
 				t.Fatalf("calls = %d slept = %d, want 1 and no sleep", calls, slept)
 			}
 		})
+	}
+}
+
+func TestRetryStream_CanceledContextSkipsAttempt(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	err := RetryStream(ctx, RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		calls++
+		return AttemptReport{}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v, want context.Canceled", err)
+	}
+	if calls != 0 {
+		t.Fatalf("calls=%d, want 0 (attempt must not run on a canceled context)", calls)
+	}
+}
+
+// A cancellation during the last allowed attempt is reported as a cancellation,
+// not as the transient error the attempt happened to return.
+func TestRetryStream_CancelDuringLastAttemptReturnsCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	err := RetryStream(ctx, RetryStreamOptions{Policy: fastPolicy(0), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		cancel()
+		return AttemptReport{}, NewStreamError("openai", "truncated", nil)
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v, want context.Canceled", err)
+	}
+}
+
+func TestRetryStream_NegativeMaxRetriesMeansNoRetries(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(-3), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		calls++
+		return AttemptReport{}, NewStreamError("openai", "truncated", nil)
+	})
+	if err == nil {
+		t.Fatal("expected the attempt error")
+	}
+	if calls != 1 {
+		t.Fatalf("calls=%d, want 1", calls)
+	}
+}
+
+func TestRetryStream_OnRetryRunsOncePerRetry(t *testing.T) {
+	t.Parallel()
+	var attemptsSeen []int
+	policy := fastPolicy(5)
+	policy.OnRetry = func(_ error, attempt int, _ time.Duration) { attemptsSeen = append(attemptsSeen, attempt) }
+	calls := 0
+	err := RetryStream(context.Background(), RetryStreamOptions{Policy: policy, Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		calls++
+		if calls < 3 {
+			return AttemptReport{}, NewStreamError("openai", "truncated", nil)
+		}
+		return AttemptReport{}, nil
+	})
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if len(attemptsSeen) != 2 || attemptsSeen[0] != 1 || attemptsSeen[1] != 2 {
+		t.Fatalf("OnRetry attempts=%v, want [1 2]", attemptsSeen)
+	}
+}
+
+func TestRetryStream_ReturnsSleepError(t *testing.T) {
+	t.Parallel()
+	sleepErr := errors.New("sleep interrupted")
+	calls := 0
+	err := RetryStream(context.Background(), RetryStreamOptions{
+		Policy: fastPolicy(5),
+		Sleep:  func(context.Context, time.Duration) error { return sleepErr },
+	}, func(context.Context) (AttemptReport, error) {
+		calls++
+		return AttemptReport{}, NewStreamError("openai", "truncated", nil)
+	})
+	if !errors.Is(err, sleepErr) {
+		t.Fatalf("err=%v, want the sleep error", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls=%d, want 1 (no attempt after a failed sleep)", calls)
+	}
+}
+
+func TestRetryStream_RetryAfterAboveMaxDelayStopsRetries(t *testing.T) {
+	t.Parallel()
+	retryAfter := 2 * time.Second
+	limited := ErrorFromHTTPStatus("openai", 429, "slow down", nil, &retryAfter)
+	policy := fastPolicy(5)
+	policy.MaxDelay = time.Second
+	calls := 0
+	err := RetryStream(context.Background(), RetryStreamOptions{Policy: policy, Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		calls++
+		return AttemptReport{}, limited
+	})
+	if !errors.Is(err, limited) {
+		t.Fatalf("err=%v, want the rate limit error", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls=%d, want 1", calls)
 	}
 }

@@ -130,11 +130,11 @@ func (x *Index) turnSlotOf(id string) (uint64, bool, error) {
 		if err != nil {
 			return false, err
 		}
-		name, err := x.strings.get(record.ID)
+		name, err := x.strings.text(record.ID)
 		if err != nil {
 			return false, err
 		}
-		if string(name) != id {
+		if name != id {
 			return false, nil
 		}
 		found, ok = slot, true
@@ -194,11 +194,11 @@ func (x *Index) recordTurnSlot(id string, slot uint64) error {
 				if err != nil {
 					return err
 				}
-				name, err := x.strings.get(record.ID)
+				name, err := x.strings.text(record.ID)
 				if err != nil {
 					return err
 				}
-				if string(name) == id {
+				if name == id {
 					return t.writeBucket(index, uint32(slot))
 				}
 			}
@@ -236,11 +236,11 @@ func (x *Index) extendTurnSlots(from uint64) error {
 		if err != nil {
 			return err
 		}
-		id, err := x.strings.get(record.ID)
+		id, err := x.strings.text(record.ID)
 		if err != nil {
 			return err
 		}
-		if err := x.recordTurnSlot(string(id), slot); err != nil {
+		if err := x.recordTurnSlot(id, slot); err != nil {
 			return x.buildTurnSlots()
 		}
 	}

@@ -12,11 +12,6 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-var (
-	bwrapEvalSymlinks = filepath.EvalSymlinks
-	bwrapStat         = os.Stat
-)
-
 // buildBwrapArgv turns a ResolvedPolicy into the bubblewrap flag vector (the
 // arguments AFTER the bwrap binary and BEFORE the "--" that precedes the real
 // command). It implements the spec's flat-roots model: a read baseline (`--ro-bind
@@ -265,7 +260,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 		// one: the carve-out and the config directory above it are read-only
 		// or masked for every sandboxed process, and the next spawn's check
 		// refuses the swapped root.
-		resolved, err := bwrapEvalSymlinks(r)
+		resolved, err := filepath.EvalSymlinks(r)
 		if err != nil || !rp.CarveOutResolvesTo(r, resolved) {
 			continue
 		}
@@ -331,14 +326,14 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 // that reaches it. A path that does not exist (or a broken symlink) needs no mask
 // — there is nothing to hide. seen dedups masks that resolve to the same target.
 func maskInvisible(a *[]string, seen map[string]bool, path string) {
-	resolved, err := bwrapEvalSymlinks(path)
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return
 	}
 	if seen[resolved] {
 		return
 	}
-	fi, err := bwrapStat(resolved)
+	fi, err := os.Stat(resolved)
 	if err != nil {
 		return
 	}
@@ -498,7 +493,7 @@ func gitDirsUnder(root string, budget int) ([]string, bool) {
 				p := filepath.Join(dir, e.Name())
 				switch {
 				case isGitName(e.Name()) && e.Type()&os.ModeSymlink != 0:
-					target, terr := bwrapEvalSymlinks(p)
+					target, terr := filepath.EvalSymlinks(p)
 					if terr != nil || !identifier.PathUnder(target, root) {
 						_ = f.Close()
 						return found, false
