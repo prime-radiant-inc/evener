@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -32,6 +33,9 @@ var _ = Register(&Feature{
 				s.Mode = fmt.Sprintf("defer %d", g.r.n(3))
 			case 2:
 				s.Mode, s.Text = fmt.Sprintf("edit %d", g.r.n(3)), g.text()
+			}
+			if g.r.one(50) {
+				s.For = int64(g.r.in(500, 8000))
 			}
 			return s, true
 		}},
@@ -72,14 +76,16 @@ var _ = Register(&Feature{
 
 // copying is a copy that was asked for.
 type copying struct {
-	born time.Duration // when it was asked for
 	Step
 	from   int         // the conversation that it is made of
 	before string      // the message that it is made up to; "" for a copy of the whole
 	typed  *Submission // the text that the client itself sends there
 	by     *Client     // who presses for it
 	at     int64
-	params string // what the peer asks the hub for; "" for a client's own request
+	made   time.Duration // when the hub was asked for it
+	params string        // what the peer asks the hub for; "" for a client's own request
+	got    string        // the session that the hub answered with
+	failed bool          // the client has no control for it
 }
 
 // copyFor finds the copy that somebody asked the hub for. A person who turned
@@ -97,7 +103,8 @@ func (r *Runner) copyFor(from ask) *copying {
 
 // fork makes a second conversation of the one on the screen: all of it, or
 // what comes before one of the last messages of the person. That one is then
-// written anew there, or not.
+// written anew there, or not. If nothing has come of it after the time that For
+// says, the person asks once more.
 func (r *Runner) fork(c *Client, s Step) {
 	if c == nil || !c.Running() {
 		return
@@ -108,6 +115,11 @@ func (r *Runner) fork(c *Client, s Step) {
 	}
 	mode, back, _ := strings.Cut(s.Mode, " ")
 	n, _ := strconv.Atoi(back)
+	if slices.ContainsFunc(r.copies[r.refOf(from)], func(x *copying) bool {
+		return x.by == c && x.got == "" && !x.failed && (x.typed != nil || s.Text != "") && r.W.Now().Microseconds()-x.at < 10e6
+	}) {
+		return // whoever wants to write in the copy waits until it is there
+	}
 	asked := &copying{Step: s, from: from.Slot, by: c, at: r.W.Now().Microseconds()}
 	r.copies[r.refOf(from)] = append(r.copies[r.refOf(from)], asked)
 	params := map[string]any{"ref": r.refOf(from)}
@@ -145,17 +157,31 @@ func (r *Runner) fork(c *Client, s Step) {
 			asked.typed.Taken, r.tookBy[asked.typed.Marker] = true, c
 		case taken:
 		case lacks(action, why):
-			asked.typed = nil
+			asked.typed, asked.failed = nil, true
 			r.forkPoint(from, asked.before, func(key string) {
 				params["sourceItemKey"], params["deferInput"] = key, true
 				send()
 			})
-		default:
-			asked.typed = nil
 		}
 	}
-	if taken, why := r.actThen(c, action, ended); why != "pending" {
-		ended(taken, why)
+	press := func() {
+		if taken, why := r.actThen(c, action, ended); why != "pending" {
+			ended(taken, why)
+		}
+	}
+	press()
+	if p := c.Proc; s.For > 0 && !r.versions.lacked("forks") {
+		// The copy opens by itself. Whoever still sees the old conversation asks for it again.
+		r.W.After(ms2(int(s.For)), func() {
+			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.left[c] > asked.at ||
+				asked.got != "" && c.Host.Kind == "web" { // a wide page shows the new conversation beside the old one
+				return
+			}
+			if !slices.Contains(r.copies[r.refOf(from)], asked) { // the hub had answered, and the answer was lost
+				r.copies[r.refOf(from)] = append(r.copies[r.refOf(from)], asked)
+			}
+			press()
+		})
 	}
 }
 
@@ -193,7 +219,11 @@ func (r *Runner) offered(chat *Chat, marker string) bool {
 	if chat != nil && chat.copying != nil && chat.copying.before == marker {
 		return true
 	}
-	return chat != nil && chat.From != nil && slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == marker && x.Chat != chat.Slot })
+	copied := chat != nil && chat.From != nil
+	for _, old := range r.Chats { // the box outlasts a Clear
+		copied = copied || chat != nil && old.Of == chat.Slot && old.From != nil
+	}
+	return copied && slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == marker && x.Chat != chat.Slot })
 }
 
 // replied learns from an answer of the hub which conversations there are now.
@@ -207,7 +237,9 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 	if json.Unmarshal(result, &m) != nil {
 		return
 	}
-	r.W.unsure = slices.DeleteFunc(r.W.unsure, func(x ask) bool { return x == from })
+	r.W.unsure = slices.DeleteFunc(r.W.unsure, func(x ask) bool {
+		return x == from || x.method == "thread/clear" && from.method == x.method && from.thread == x.thread && x.at <= from.at // asked again
+	})
 	asked, source := time.Duration(from.at)*time.Microsecond, r.chatOf(from.thread)
 	for _, c := range r.chats() {
 		if slices.Contains(m.Deleted, c.ID) {
@@ -225,19 +257,25 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source, 0})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)
 		if source == nil || s == nil {
 			return
 		}
-		s.born = asked
+		if s.got != "" { // the same request again
+			if s.got != m.Thread.ID && !r.versions.lacked("forks") {
+				r.W.fault("repeated", fmt.Sprintf("the fork of chat %d that %s asked for again is another session", source.Slot, from.client))
+			}
+			return
+		}
+		s.got, s.made = m.Thread.ID, asked
 		first := ""
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
 		}
-		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host, Cut: source.Cut}
+		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host, Cut: source.Cut, past: source.past}
 		if s.typed != nil {
 			r.Sent = append(r.Sent, s.typed)
 		}
@@ -247,14 +285,30 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		}
 		old := *source
 		old.Slot, old.Of, old.Gone, old.Born = 1000+len(r.Chats), source.Slot, "cleared", asked
+		for _, x := range r.recitals {
+			if x.chat == source {
+				x.chat = &old
+			}
+		}
+		if old.Ref != "" { // it had taken the address over; its own name is all that is left to it
+			old.Ref = cmp.Or(old.Host, "local") + ":" + old.ID
+		}
 		r.Chats[old.Slot] = &old
-		for _, c := range r.Chats { // copies were made of what is now the old conversation
+		for _, c := range r.chats() { // copies were made of what it was
 			if c.From == source {
 				c.From = &old
 			}
 		}
 		source.Ref = r.refOf(source)
 		source.ID, source.File, source.From, source.Cut = m.Thread.ID, r.recordOf(m.Thread.ID), nil, false
+	}
+}
+
+// told hears a later answer about a conversation that was asked to be cleared.
+func (r *Runner) told(lost ask, result json.RawMessage) {
+	var now final
+	if chat := r.chatOf(lost.thread); chat != nil && json.Unmarshal(result, &now) == nil && now.Thread.ID != "" && now.Thread.ID != chat.ID && slices.Contains(r.W.unsure, lost) {
+		r.replied(lost, []byte(`{"thread":{"id":"`+now.Thread.ID+`"}}`))
 	}
 }
 
@@ -339,10 +393,6 @@ func inherit(rec, source *Record) {
 	}
 }
 
-// old reports whether a conversation has the settings of a time before the run,
-// itself or from what it is a copy of.
-func (c *Chat) old() bool { return c != nil && (c.past || c.From.old()) }
-
 // checkCopy compares a copy with what it was made of: it begins with the same
 // entries, and has the messages that came before the point.
 func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
@@ -363,7 +413,7 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	for _, e := range source.Entries {
 		if e.Kind == "USER_INPUT" {
 			if whole {
-				if e.At.After(Epoch.Add(c.copying.born - 2*time.Second)) {
+				if e.At.After(Epoch.Add(c.copying.made - 2*time.Second)) {
 					break
 				}
 			} else if slices.Contains(markersIn(e.Text), c.copying.before) {
@@ -379,6 +429,32 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	}
 	if d := diff(want, got); d != "" {
 		r.W.fault("disagree", fmt.Sprintf("chat %d is a copy of chat %d: %s\n before the point %v\n in the copy %v", c.Slot, c.From.Slot, d, want, got))
+	}
+}
+
+// undone finds conversations that are what they were before a Clear again. What
+// follows from that in one of them is no other fault.
+func (r *Runner) undone() {
+	for _, old := range r.chats() {
+		c := r.Chats[old.Of]
+		if old.Gone != "cleared" || c == nil || c.Gone != "" {
+			continue
+		}
+		var now final
+		if !r.ask("thread/read", map[string]any{"ref": r.refOf(c), "includeTurns": false}, &now) || now.Thread.ID != old.ID {
+			continue
+		}
+		r.W.fault("disagree", fmt.Sprintf("chat %d is again what it was before the Clear at %v", c.Slot, old.Born))
+		old.ID, c.ID = c.ID, old.ID
+		old.File, c.File = c.File, old.File
+		old.From, c.From = c.From, old.From
+		old.Cut, c.Cut = c.Cut, old.Cut
+		c.undone = true
+		for _, x := range r.chats() {
+			if x.From == old {
+				x.From = c
+			}
+		}
 	}
 }
 

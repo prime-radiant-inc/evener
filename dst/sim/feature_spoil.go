@@ -71,7 +71,16 @@ func plainKind(kind string) string {
 }
 
 // pickSaved picks one of the files of a kind, or of any kind if there is none.
+// A name after a slash asks for that very file of the kind.
 func pickSaved(files map[string][]string, kind string, n int) (string, string) {
+	if of, name, named := strings.Cut(kind, "/"); named {
+		for _, path := range files[of] {
+			if filepath.Base(path) == name {
+				return plainKind(of), path
+			}
+		}
+		return "", ""
+	}
 	if len(files[kind]) == 0 {
 		kind = plainKind(kind)
 	}
@@ -130,10 +139,11 @@ var reopened = map[string]bool{"helper meta": true, "helper attention": false, "
 func (r *Runner) hide(files map[string][]string, s Step) {
 	kind, path := pickSaved(files, s.Text, s.N)
 	if path == "" {
+		r.due(s, "there was no such file to damage")
 		return
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+r.W.K.Short(path))
-	r.badFiles("bad file", s, kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO})
+	r.badFiles("bad file", s, &kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO})
 }
 
 // spoil damages a file the way a failing disk or a careless hand does.
@@ -150,6 +160,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 	}
 	kind, path := pickSaved(files, s.Text, s.N)
 	if path == "" {
+		r.due(s, "there was no such file to damage")
 		return
 	}
 	if kind == "helper record" {

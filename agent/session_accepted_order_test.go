@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -408,6 +409,100 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 
 		runServeProbes(t, sess)
 		assertTurnsSaid(t, sess, []string{"queued"}, []string{"steer"})
+	})
+}
+
+// A start that waits is a message that waits: steering the queue takes it along
+// in its place, unless it has a turn of its own to open.
+func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
+	t.Parallel()
+	const all = "before\n\nstart\n\nbetween\n\nsteer"
+	sendAll := func(t *testing.T, sess *Session) {
+		t.Helper()
+		queueOneMutation(t, sess, "cm-before", "before")
+		startMutation(t, sess, "start")
+		queueOneMutation(t, sess, "cm-between", "between")
+		receipt := drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+		if want := []string{"cm-before", "cm-start", "cm-between"}; !slices.Equal(receipt.ConsumedClientMutationIDs, want) {
+			t.Errorf("the drain reports %q as taken, want %q", receipt.ConsumedClientMutationIDs, want)
+		}
+	}
+
+	t.Run("after the last model call of the turn that runs", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			sendAll(t, sess)
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running"}, []string{all})
+		said := messagesByTurn(t, sess)[1][0]
+		if want := []string{"client:cm-before", "client:cm-between", "client:cm-drain", "client:cm-start"}; !slices.Equal(said.ConversationInputIDs, want) {
+			t.Fatalf("the steered words name the messages %q, want %q", said.ConversationInputIDs, want)
+		}
+	})
+
+	t.Run("into the turn that runs", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			sendAll(t, sess)
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call-1", Name: "missing_tool", Arguments: []byte(`{}`)})
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running", all})
+	})
+
+	t.Run("a start with nothing ahead of it", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		startMutation(t, sess, "start")
+		queueOneMutation(t, sess, "cm-after", "after")
+		drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"start", "after\n\nsteer"})
+	})
+
+	t.Run("a start no turn runs ahead of", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		sendAll(t, sess)
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{all})
+	})
+
+	t.Run("the reply to a question", func(t *testing.T) {
+		t.Parallel()
+		reply := sysmsg.AnswersMarker + "\nyes"
+		sess := newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		})
+		asked := false
+		sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
+			if asked {
+				return
+			}
+			asked = true
+			if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "cm-reply",
+				Input:            []appwire.InputItem{{Type: "text", Text: reply}},
+			}); err != nil {
+				t.Errorf("answer: %v", err)
+			}
+			queueOneMutation(t, s, "cm-after", "after")
+			drainMutation(t, s, s.clientMutations.snapshot().QueueRevision, "steer")
+		}
+		startMutation(t, sess, "asks")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"asks"}, []string{reply, "after\n\nsteer"})
 	})
 }
 

@@ -288,7 +288,6 @@ func TestWriterWithoutAnIntervalHasNoBackgroundSync(t *testing.T) {
 	})
 }
 
-
 // Writers that share a file each settle their own debt: closing one neither
 // takes the other's pending sync nor leaves its own behind.
 func TestSharedFileWritersKeepTheirOwnPendingSync(t *testing.T) {

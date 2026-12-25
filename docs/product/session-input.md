@@ -135,13 +135,16 @@ for the next daemon, and neither the queue nor a goal waits for it.
 Drain and promote act on the queue as it is when they arrive, so a turn that
 takes a message at that moment sends neither back to the person. A drain steers
 every message that still waits, whatever revision of the queue the client saw. A
-promote steers the message it names, wherever that stands now. A message a turn
-or another request took first is not sent twice, and no other message is steered
-in its place: a drain or promote that finds nothing left is applied with nothing
-to do and releases no hold. A drain is refused when the queue the client saw was
-empty and it brings no words of its own, and a promote when it names a message
-this session never queued. Cancel is refused when the message no longer stands
-where the client saw it.
+start that waits is such a message: the drain takes it along in the place it was
+accepted in, and the receipt names it among the consumed ones. Two starts keep
+their own turn: the one that runs next anyway, whose prompt the drained words
+follow, and the reply to a question. A promote steers the message it names,
+wherever that stands now. A message a turn or another request took first is not
+sent twice, and no other message is steered in its place: a drain or promote
+that finds nothing left is applied with nothing to do and releases no hold. A
+drain is refused when the queue the client saw was empty and it brings no words
+of its own, and a promote when it names a message this session never queued.
+Cancel is refused when the message no longer stands where the client saw it.
 
 Accepted input needs no further message to run. When a daemon crashes with some
 of it left, the hub
@@ -164,7 +167,9 @@ harness failure. An admitted Stop keeps durable ownership until it completes eve
 if the requesting client disconnects, so a retry reports the recorded receipt as
 replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
-prompt of a failed turn is never replayed automatically. ACP task reminders and
+prompt of a failed turn is never replayed automatically. A helper that still has
+news to take waits for the person too: while a hold stands, the retry that would
+bring it the news does not wake the session. ACP task reminders and
 human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.

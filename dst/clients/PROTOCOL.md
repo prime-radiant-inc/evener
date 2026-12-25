@@ -20,6 +20,7 @@ runs backwards for a client. Fields marked * are optional.
 | `reset` | `seed` | forget every client and every storage profile; reseed randomness |
 | `boot` | `client`, `profile`, `now`, `url`, `token`*, `options`* | start a fresh client instance (new page load / new app launch). `profile` names durable storage (IndexedDB, localStorage, SQLite, files, keychain) that survives kills. Several clients may share one profile (browser tabs); a phone profile runs one app at a time. |
 | `kill` | `client`, `mode` | `crash`: the instance vanishes; only committed storage survives, an open transaction does not. `close`: orderly page close / app termination (pagehide etc. fire first). Its sockets get no `ws.close` effect: the simulator drops them. |
+| `hits` | | web and Android only: how often each place ran that `dstbuild -marks` marked, since the last `reset` |
 | `arm` | `client`, `crashAfterTasks`* or `crashAfterSteps`* | the next request to `client` crashes it after that many tasks (0 = before the first), or right after that many steps (from 1). A step is one thing that leaves the client: a network effect, a storage write, a committed transaction. Steps reach states inside one task, such as a message committed to the outbox whose draft is not yet cleared. Without a count, disarms. |
 | `advance` | `client`, `now` | set the clock to `now` and run every timer due |
 | `visibility` | `client`, `state` | `hidden`, `visible`, `frozen` (a frozen client runs nothing until visible), `offline`, `online`. A phone app in the background keeps its sockets but no timers or frames, and `offline`/`online` tell it nothing: it learns from its socket. |
@@ -45,7 +46,7 @@ plus, when they apply:
 | `tasks`, `steps` | how many tasks and steps the request ran: the ranges of useful `crashAfterTasks` and `crashAfterSteps` values for the same request |
 | `crashed` | the armed crash happened; the client is gone and `result` is absent |
 | `wake` | `{client: ms}`: other clients of the same profile that now have work (a storage event, a broadcast, a lock); send them `advance` |
-| `acts` | `[{act, taken, reason?}]`: ends of actions that had answered `pending` |
+| `acts` | `[{act, taken, reason?, ref?}]`: ends of actions that had answered `pending`; `ref` is the conversation on screen at that moment |
 
 `effects`, in the order the client caused them:
 `{"t":"ws.connect","conn","url","protocols","token"?}`, `{"t":"ws.send","conn","data"}`,
@@ -72,10 +73,13 @@ On a web page it first waits for the dialog that the last one answered, or close
 
 `{"do":"start","text","images":[{"name","bytes"}],"host","cwd","model"}` start a session with a first message; without
 `text` it presses Start for what the form already holds. `host` is the machine to run on, `local` for the hub's own; an
-offline one is refused
+offline one is refused. A form that opens with other words, left there by an earlier start, is refused too: "the form holds an
+earlier message"
 `{"do":"open","session":ref}` open a session; `{"do":"leave"}` go back
+`{"do":"form"}` open the new-session form as it stands (web and Expo)
 `{"do":"send","text","images","mode":"auto|queue|steer"}` compose and submit in the open session. `auto` and `queue` press the one
 Send control, which queues while a turn runs; `steer` presses Steer.
+`{"do":"latest"}` (web) go back to the end of the open session, with the button the page offers to a reader further up
 `{"do":"draft","text","images"}` compose without sending
 `{"do":"stop","session"?}` press Stop, or for a session that is not open choose it in its menu in the list
 `{"do":"answer","answers":[label | [labels] | {"text"}]}` answer the pending questions in order (or an object by
@@ -89,6 +93,7 @@ without a `session`
 `{"do":"unpin","session"?}`; `{"do":"favorite","project","on"?}` keep a project, by its key, at the top of the list, with
 `on:false` no longer
 `{"do":"press","testid" | "label"}` press any other visible control; while the phone shows a dialog, one of its buttons
+(`"strip":true` on the web: the one in the status strip over the page)
 `{"do":"visit","page","more":n?}` open one of the `pages` of `hello` and leave it open: a tab of the Overview, Schedules, a
 Settings section, the shared notes, the list of sessions. With `more` it then goes `n` rounds of opening what is folded and
 loading what the page holds back, and leaves that open too
@@ -182,7 +187,10 @@ the agents and jobs of a session do. The phone's `alerts` are the warnings that 
 `rows` + `pending` is exactly what the transcript renders, in render order, computed with the
 client's own selectors/projections - never recomputed by the harness. `offScreen` marks rows the virtual list
 holds but has not mounted and, on the phone, the `moreQueued` pending ones past the first few, which its list only counts
-and shows on a page of their own; the actions on a pending row work on them too. `partial` marks those whose body the client leaves out until a reader opens them. A pending row's
+and shows on a page of their own; the actions on a pending row work on them too. A web page draws the waiting messages and
+the open questions below its last row, so not while the reader is further up: until then `pending` has the messages that
+the app keeps, with `offScreen`, and `askOffScreen` says that questions wait there. One that is still `offScreen` after
+`latest` is not shown. `partial` marks those whose body the client leaves out until a reader opens them. A pending row's
 `kind` and `caption` are the client's own; `state` is common to all kinds: `held` is a message the client says will wait
 for the next turn, or until the person sends it again. An image is named by the first 16 hex digits
 of the SHA-256 of its bytes, which is also how the hub's image addresses begin. Once the client has asked for one, that

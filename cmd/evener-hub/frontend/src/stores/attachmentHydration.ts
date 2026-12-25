@@ -53,6 +53,12 @@ function sha512Hex(bytes: Uint8Array): string {
   return Array.from(nacl.hash(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** SHA-512 of a string, for a caller that must recognize a composition again
+ * without keeping a second copy of its text. */
+export function computeTextDigest(text: string): string {
+  return sha512Hex(Uint8Array.from(new TextEncoder().encode(text)));
+}
+
 // The durable record's attachment stages one Blob under a presentation id. The
 // payload beside it names that id in metadata; hydration is the one place the
 // two meet again, because the bytes never travel with the payload.

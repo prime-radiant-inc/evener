@@ -1000,12 +1000,12 @@ at most one index repair makes every later read work. A
 record whose sync waits for the writer's interval is synced when the interval
 ends, although nothing follows it: a tool that runs for minutes does not leave
 the answer before it exposed to a power loss. A disk that refuses that sync is
-reported once and asked again, at a growing distance, until the debt is settled. A compaction is one write:
-its markers, the copies of the turns it keeps and its steering are recorded
-together or not at all. One that a crash cut off inside a line is not recorded:
-readers leave its complete lines out too, and the next resume takes them out of
-the file and goes on from before the compaction, so every message it would have
-kept is still there. A
+reported once and asked again, at a growing distance, until the debt is settled.
+A compaction is one write: its markers, the copies of the turns it keeps and its
+steering are recorded together or not at all. One that a crash cut off inside a
+line is not recorded: readers leave its complete lines out too, and the next
+resume takes them out of the file and goes on from before the compaction, so
+every message it would have kept is still there. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
 history. A served session fails closed — one diagnostic,

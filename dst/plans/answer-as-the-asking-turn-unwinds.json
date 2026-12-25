@@ -1,0 +1,45 @@
+{
+ "guards": "^refused",
+ "seed": 5,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 10,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m0 [say]"
+  },
+  {
+   "at": 2500,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [ask] [say]"
+  },
+  {
+   "at": 2501,
+   "do": "answer",
+   "on": "program",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "from": "said",
+    "op": 2,
+    "file": "transcript.jsonl$",
+    "after": true,
+    "for": 1200,
+    "limit": 5000,
+    "locks": 8
+   }
+  }
+ ],
+ "uses": [
+  "program"
+ ]
+}

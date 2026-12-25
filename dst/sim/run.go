@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -56,7 +57,8 @@ type Chat struct {
 	Of      int            // the conversation that this was, before it was cleared
 	Gone    string         // cleared or deleted: no client can open it
 	Born    time.Duration  // when somebody asked for the copy or to clear it, or when it was gone
-	past    bool           // it began under an older version, with the settings of then
+	undone  bool           // a crash undid a Clear, and what was done to the new conversation is out of reach
+	past    bool           // it, or what it is a copy of, began under an older version, with the settings of then
 	copying *copying       // what it was copied by
 
 	instead  int     // the chat whose unfinished start the person finished in place of this one
@@ -74,26 +76,29 @@ type Runner struct {
 	Chats    map[int]*Chat
 	links    map[string]*kernel.Link
 	restores []*restore
+	dues     []*due
 	Restarts int
 	Did      map[string]int // how often a step was carried out
 	Phases   []Phase
 	Film     *Film
 	Ends     []End
-	cuts     []cut                                   // when the power went
-	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
-	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
-	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
-	noise    *Noise                                  // counts while the runner listens
-	answered map[string]time.Duration                // by client and batch: when a question was answered
-	settling bool                                    // the disturbances are over
-	leaving  *kernel.Proc                            // the hub that was last asked to end
-	vanished time.Duration                           // when connections last led nowhere
-	inForm   map[string]string                       // message → client whose new-session form still holds it
-	tookBy   map[string]*Client                      // by marker: the client that last took it
+	cuts     []cut                       // when the power went
+	acting   map[string]func(end ActEnd) // actions a client has yet to finish
+	editing  map[*Client]bool            // who has a waiting message on the way back to the box
+	unsure   map[string]bool             // by marker: messages opened for editing that may still wait in the queue, as the client said
+	noise    *Noise                      // counts while the runner listens
+	answered map[string]time.Duration    // by client and batch: when a question was answered
+	settling bool                        // the disturbances are over
+	leaving  *kernel.Proc                // the hub that was last asked to end
+	vanished time.Duration               // when connections last led nowhere
+	inForm   map[string]string           // message → client whose new-session form still holds it
+	left     map[*Client]int64           // when the person last opened a conversation or left one
+	tookBy   map[string]*Client          // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
 	without  string                // the account that some daemon may not know
 	excuses  []*regexp.Regexp      // complaints that are true because of what the plan did
+	more     map[*Client]unfolded  // how much more of the last page it opened a client has unfolded
 	retries  bool                  // the person tries once more if this does not work
 	copies   map[string][]*copying // by source: copies that nobody has confirmed
 	peer     *Client               // a program that talks to the hub by itself
@@ -146,6 +151,32 @@ func (r *Runner) later(name string, d int64, f func()) {
 	})
 }
 
+// due is something that a step counts on: that its fault strikes somebody, that
+// the moment it waits for comes.
+type due struct {
+	step   Step
+	missed string
+	came   bool
+}
+
+// due notes what a step counts on, and what it means if that never happens. The
+// caller calls came when it does.
+func (r *Runner) due(s Step, otherwise string) (came func()) {
+	x := &due{step: s, missed: otherwise}
+	r.dues = append(r.dues, x)
+	return func() { x.came = true }
+}
+
+// checkDues has a plan that guards against something fail when one of its steps
+// came to nothing: it goes past what it is kept for, and shows nothing.
+func (r *Runner) checkDues() {
+	for _, x := range r.dues {
+		if r.Plan.Guards != "" && !x.came {
+			r.W.fault("harness", fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
+		}
+	}
+}
+
 func (r *Runner) heal() {
 	for i := 0; i < len(r.restores); i++ { // what is undone may leave more to undo
 		if x := r.restores[i]; !x.done {
@@ -184,16 +215,24 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	if r.Film != nil {
 		r.film(r.Film)
 	}
-	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
+	r.acting, r.editing, r.more = map[string]func(ActEnd){}, map[*Client]bool{}, map[*Client]unfolded{}
 	r.tookBy = map[string]*Client{}
+	r.left = map[*Client]int64{}
 	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}
 	r.copies = map[string][]*copying{}
 	w.OnReply = r.replied
-	w.OnAct = func(id string, taken bool, why string) {
+	w.OnTold = r.told
+	w.Serves = func(ref string) string {
+		if c := r.chatOf(ref); c != nil {
+			return c.ID
+		}
+		return ref[strings.LastIndex(ref, ":")+1:]
+	}
+	w.OnAct = func(id string, end ActEnd) {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)
-			f(taken, why)
+			f(end)
 		}
 	}
 	if err := w.StartProvider(); err != nil {
@@ -285,6 +324,10 @@ func (r *Runner) watch() {
 				}
 				c.ID, c.File = m[1], path
 				c.runsIn(p)
+				if c.Host != "" && !r.W.remote(p) {
+					r.W.fault("disagree", fmt.Sprintf("chat %d was asked for on %s and runs on the machine of the hub", c.Slot, c.Host))
+					c.Host = ""
+				}
 				return
 			}
 		}
@@ -316,6 +359,9 @@ func (c *Chat) runsIn(p *kernel.Proc) {
 func (c *Chat) unborn() bool { return c.File == "" && c.ID == c.early }
 
 func markerOf(text string) string {
+	if m := markersIn(text); len(m) > 0 { // a picture may be named in front of it
+		return m[0]
+	}
 	m, _, _ := strings.Cut(text, " ")
 	return m
 }
@@ -324,16 +370,25 @@ func markerOf(text string) string {
 func (r *Runner) onScreen(c *Client, planned int) int {
 	if c != nil {
 		if v := c.Look(); v != nil && v.Open != nil {
-			for _, x := range r.Chats {
-				if x.ID != "" && x.Gone == "" && v.Open.Ref == r.refOf(x) {
-					return x.Slot
+			for _, x := range r.chats() { // the client has just begun it, and no record names it yet
+				if x.ID == "" && x.Gone == "" && x.First != "" && r.tookBy[x.First] == c {
+					planned = x.Slot
 				}
 			}
-			for _, x := range r.chats() { // it may have been deleted elsewhere
-				if x.ID != "" && x.Gone == "deleted" && v.Open.Ref == r.refOf(x) {
-					return x.Slot
-				}
-			}
+			return r.slotOf(v.Open.Ref, planned)
+		}
+	}
+	return planned
+}
+
+// slotOf is the conversation with this address, or planned if none.
+func (r *Runner) slotOf(ref string, planned int) int {
+	if x := r.chatOf(ref); x != nil {
+		return x.Slot
+	}
+	for _, x := range r.chats() { // it may have been deleted elsewhere
+		if x.ID != "" && x.Gone == "deleted" && ref == r.refOf(x) {
+			return x.Slot
 		}
 	}
 	return planned
@@ -352,6 +407,9 @@ func (r *Runner) Do(s Step) {
 	if c != nil && (s.Do == "send" || s.Do == "edit") { // the box is taken until the edited text is in it and sent again
 		w.Run(5*time.Second, func() bool { return !r.editing[c] })
 	}
+	if c != nil && (s.Do == "open" || s.Do == "leave") {
+		r.left[c] = w.Now().Microseconds()
+	}
 	switch s.Do {
 	case "send", "stop", "edit", "remove": // these go to whatever is on the screen
 		s.Chat = r.onScreen(c, s.Chat)
@@ -365,11 +423,9 @@ func (r *Runner) Do(s Step) {
 	case "start":
 		r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: s.Host}
 		form := map[string]any{"do": "start", "text": s.Text, "cwd": w.path("home/work")}
-		if w.Far != nil {
-			form["host"], form["cwd"] = cmp.Or(s.Host, "local"), filepath.Join(w.Root, s.Host, "home/work")
-		}
+		maps.Copy(form, w.machineOf(s.Host))
 		// These forms ask for a model only by refusing to start.
-		if c != nil && (c.Host.Kind == "expo" || c.Host.Kind == "web" && s.Host != "") {
+		if c != nil && c.Host.Kind == "expo" {
 			form["model"] = "sim/sim-1"
 		}
 		r.submit(c, s, form)
@@ -413,9 +469,11 @@ func (r *Runner) Do(s Step) {
 	case "remove", "edit":
 		r.pending(c, s)
 	case "kill":
+		came := r.due(s, "nothing was there to be killed")
 		if s.On == "hub" {
-			r.stopHub(s, func(p *kernel.Proc) { w.K.Kill(p, "killed by the plan") })
-		} else if chat != nil && chat.Daemon != nil {
+			r.stopHub(s, func(p *kernel.Proc) { came(); w.K.Kill(p, "killed by the plan") })
+		} else if chat != nil && chat.Daemon != nil && !chat.Daemon.Exited {
+			came()
 			w.K.Kill(chat.Daemon, "killed by the plan")
 		}
 	case "term":
@@ -428,8 +486,11 @@ func (r *Runner) Do(s Step) {
 			r.stopHub(s, func(p *kernel.Proc) { r.arm(p, s, at) })
 		} else if chat != nil && chat.Daemon != nil && !chat.Daemon.Exited {
 			r.arm(chat.Daemon, s, at)
+		} else {
+			r.due(s, "nothing was there to crash")
 		}
 	case "fail": // one write and what follows it on the same file
+		came := r.due(s, "the program did not write so often")
 		p := w.Hub
 		if s.On == "daemon" {
 			if p = nil; chat != nil {
@@ -440,9 +501,10 @@ func (r *Runner) Do(s Step) {
 			break
 		}
 		errno := map[string]syscall.Errno{"space": syscall.ENOSPC}[s.Mode]
-		p.FailAt(&kernel.Failure{Op: s.N, File: s.Text, Errno: cmp.Or(errno, syscall.EIO), For: ms2(int(s.For)), Begin: func() {
+		p.FailAt(&kernel.Failure{Op: s.N, File: s.Text, Line: s.Line, Errno: cmp.Or(errno, syscall.EIO), For: ms2(int(s.For)), Begin: func() {
 			r.disturb("bad file").to = w.Now() + ms2(int(s.For))
 			r.came++
+			came()
 		}})
 	case "restart":
 		_, _ = w.K.Start(kernel.Spec{Label: "restarter", Exe: w.path("bin/evener"), Argv: []string{w.path("bin/evener"), "hub", "restart"},
@@ -481,7 +543,7 @@ func (r *Runner) Do(s Step) {
 			})
 		}
 	case "full":
-		w.K.Disk.FullAfter = int64(s.N)
+		w.K.Disk.FullAfter, w.K.Disk.Short = int64(s.N), r.due(s, "nobody missed the room")
 		r.later("full disk", s.For, func() { w.K.Disk.Full, w.K.Disk.FullAfter = false, -1 })
 	case "slowdisk":
 		w.K.Disk.SyncDelay = ms2(s.N)
@@ -500,7 +562,7 @@ func (r *Runner) Do(s Step) {
 func (r *Runner) pressStop(c *Client, chat *Chat, action map[string]any, tries int) {
 	stopped := func(taken bool, _ string) {
 		if taken && chat != nil {
-			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat, 0})
+			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat})
 		}
 	}
 	for {
@@ -525,7 +587,13 @@ var faultSteps = map[string]bool{
 }
 
 func (r *Runner) arm(p *kernel.Proc, s Step, at kernel.CrashPoint) {
-	p.Then(func() { r.came += btoi(p.Crashed) })
+	came := r.due(s, "the program did not write so often")
+	p.Then(func() {
+		if p.Crashed {
+			r.came++
+			came()
+		}
+	})
 	if s.Text != "" {
 		p.CrashAtFile(s.Text, s.N, at)
 		return
@@ -592,7 +660,7 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 	if pending != "" {
 		why = "pending"
 		if done != nil {
-			r.acting[pending] = done
+			r.acting[pending] = func(end ActEnd) { done(end.Taken, end.Reason) }
 		}
 	}
 	r.W.K.Trace.Note(c.ID, "act", fmt.Sprintf("%v taken=%v %s", action["do"], taken, why))
@@ -602,6 +670,15 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 	return taken, why
 }
 
+// startLeft reports whether a start of this client has made no session, so that
+// its form may still hold the message although it is not in front.
+func (r *Runner) startLeft(c *Client) bool {
+	return slices.ContainsFunc(r.Sent, func(x *Submission) bool {
+		chat := r.Chats[x.Chat]
+		return x.Client == c.ID && x.Taken && x.Withdrawn == "" && chat != nil && chat.ID == "" && chat.First == x.Marker
+	})
+}
+
 func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	x := &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.Chat, Mode: s.Mode, At: r.W.Now().Microseconds(), text: s.Text}
 	attach(action, s.Text)
@@ -609,6 +686,9 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	if c == nil || !c.Running() {
 		x.Why = "the client is not running"
 		return
+	}
+	if v := c.Look(); action["do"] == "start" && v != nil && v.Starting == nil && r.startLeft(c) {
+		r.act(c, map[string]any{"do": "form"})
 	}
 	if held := r.pressAgain(c, action["do"] == "start", x.Marker); held != "" {
 		x.Why = "the box still holds " + held
@@ -640,6 +720,21 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		x.Taken, x.Why = taken, why
 		if chat != nil {
 			chat.starting = nil
+			// The form was closed before and opened again with what an earlier
+			// start had left in it. The person sees that and starts it first.
+			if why == "the form holds an earlier message" && tries > 1 && c.Running() && c.Boot == x.boot {
+				if held := r.pressAgain(c, true, x.Marker); held != "" {
+					x.Why = "the box still holds " + held
+					for _, y := range r.Sent {
+						if y.Marker == held {
+							chat.instead = y.Chat
+						}
+					}
+				} else {
+					r.press(c, x, action, tries-1)
+				}
+				return
+			}
 			if taken {
 				chat.opening = c
 			}
@@ -663,11 +758,14 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 	}
 	if pending != "" {
 		x.Why = "the form never became ready"
-		r.acting[pending] = func(taken bool, why string) {
-			if !x.starting && why != "abandoned" { // the screen may have changed before the press, and it changes after an abandoned one
+		r.acting[pending] = func(end ActEnd) {
+			if x.starting {
+			} else if end.Ref != "" { // the screen may have changed before the press
+				x.Chat = r.slotOf(end.Ref, x.Chat)
+			} else if end.Reason != "abandoned" { // a phone does not say what it showed, and that changes after an abandoned press
 				x.Chat = r.onScreen(c, x.Chat)
 			}
-			note(taken, why)
+			note(end.Taken, end.Reason)
 		}
 		if chat != nil {
 			chat.starting = c
@@ -675,6 +773,19 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		return
 	}
 	note(taken, why)
+}
+
+// machineOf is what a person chooses in the form of a new session that shall
+// run on a machine, when there is more than one.
+func (w *World) machineOf(host string) map[string]any {
+	if w.Far == nil {
+		return nil
+	}
+	form := map[string]any{"host": cmp.Or(host, "local"), "cwd": filepath.Join(w.Root, host, "home/work")}
+	if host != "" { // the form forgets the model with the machine, and asks for one only by refusing to start
+		form["model"] = "sim/sim-1"
+	}
+	return form
 }
 
 // pressAgain sends the text that an earlier send left in the box, as the
@@ -725,11 +836,16 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 			}
 		}
 	}
-	do := "send"
-	if starting {
-		do = "start"
+	press := map[string]any{"do": "send"}
+	if starting { // the form may have turned to another machine meanwhile
+		press["do"] = "start"
+		for _, chat := range r.Chats {
+			if chat.First == held {
+				maps.Copy(press, r.W.machineOf(chat.Host))
+			}
+		}
 	}
-	r.act(c, map[string]any{"do": do})
+	r.act(c, press)
 	r.W.Run(100*time.Millisecond, nil)
 	again := left()
 	for _, x := range r.Sent {
@@ -794,6 +910,7 @@ type PaneState struct {
 	CanStop    bool   `json:"canStop"`
 	HasOlder   bool   `json:"hasOlder"`
 	OlderError string `json:"olderError"`
+	AskBelow   bool   `json:"askOffScreen"` // a question waits at the end of the conversation, which is not in sight
 	Questions  []struct {
 		Batch     string `json:"batch"`
 		Sending   bool   `json:"sending"`
@@ -818,6 +935,7 @@ type Row struct {
 	Call     string   `json:"call"`
 	Tool     string   `json:"tool"`
 	Partial  bool     `json:"partial"` // the body loads when a reader opens the row
+	Unseen   bool     `json:"offScreen"`
 }
 
 // Look reads what a client shows.
@@ -852,6 +970,10 @@ func (r *Runner) answer(c *Client, pick int) bool {
 		return false
 	}
 	v := c.Look()
+	if v != nil && v.Open != nil && v.Open.AskBelow {
+		r.act(c, map[string]any{"do": "latest"})
+		v = c.Look()
+	}
 	if v == nil || v.Open == nil || len(v.Open.Questions) == 0 {
 		return false
 	}
@@ -897,7 +1019,9 @@ func (r *Runner) pending(c *Client, s Step) {
 		}
 		delete(r.unsure, was)
 		r.withdraw(was, how)
-		if s.Do == "edit" {
+		// The text went back to the box of its own conversation, where a
+		// person who has opened another one meanwhile finds it later.
+		if now := c.Look(); s.Do == "edit" && now != nil && now.Open != nil && now.Open.Ref == v.Open.Ref {
 			r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 		}
 	}
@@ -945,9 +1069,9 @@ func (r *Runner) withdraw(marker, how string) {
 }
 
 // asks waits until the client shows a question, but no longer than limit.
-func (r *Runner) asks(c *Client, limit time.Duration) {
+func (r *Runner) asks(c *Client, limit time.Duration) bool {
 	seen := -1
-	r.W.Run(limit, func() bool {
+	return r.W.Run(limit, func() bool {
 		if c == nil || c.did == seen {
 			return c == nil
 		}
@@ -993,30 +1117,41 @@ func (r *Runner) begun(s Step) time.Duration {
 // returns how long that took. A process that is gone may be on its way back.
 func (r *Runner) await(s Step) time.Duration {
 	w, start := r.W, time.Now()
-	limit := ms2(int(s.When.Limit))
+	limit, came := ms2(int(s.When.Limit)), r.due(s, "the moment that it waits for never came")
+	until := func(limit time.Duration, stop func() bool) {
+		if w.Run(limit, stop) && s.When.Op == 0 {
+			came()
+		}
+	}
 	if c := r.client(s.When.On); c != nil {
 		if s.When.Ask {
-			r.asks(c, limit)
+			if r.asks(c, limit) {
+				came()
+			}
 			return time.Since(start)
 		}
 		from := c.frames
-		w.Run(limit, func() bool { return c.frames >= from+s.When.Op })
+		if w.Run(limit, func() bool { return c.frames >= from+s.When.Op }) {
+			came()
+		}
 		return time.Since(start)
 	}
 	if s.When.At != "" {
-		r.turned(s, limit)
+		if r.turned(s, limit) {
+			came()
+		}
 		return time.Since(start)
 	}
 	if s.When.From != "" {
 		n := r.moments(s.When.From, s.Chat)
-		w.Run(limit, func() bool { return r.moments(s.When.From, s.Chat) > n+s.When.Skip })
+		until(limit, func() bool { return r.moments(s.When.From, s.Chat) > n+s.When.Skip })
 		if s.When.Op == 0 {
 			w.Run(ms2(int(s.When.For)), nil)
 			return time.Since(start)
 		}
 	}
 	if s.When.Owed > 0 {
-		w.Run(limit, func() bool { return r.owed(s.Chat) >= s.When.Owed })
+		until(limit, func() bool { return r.owed(s.Chat) >= s.When.Owed })
 		if s.When.Op == 0 {
 			w.Run(min(ms2(int(s.When.For)), max(limit-time.Since(start), 0)), nil)
 			return time.Since(start)
@@ -1040,14 +1175,17 @@ func (r *Runner) await(s Step) time.Duration {
 	}
 	met := false
 	p.HoldAt(&kernel.Hold{
-		Op: s.When.Op, File: s.When.File, Quiet: ms2(int(s.When.Quiet)), After: s.When.After, For: ms2(int(s.When.For)),
-		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true; r.came++ },
+		Op: s.When.Op, File: s.When.File, Line: s.When.Line, Quiet: ms2(int(s.When.Quiet)), After: s.When.After, For: ms2(int(s.When.For)),
+		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true; r.came++; came() },
 	})
 	w.Run(limit-time.Since(start), func() bool { return (met && s.When.Locks == 0) || simrt.Stalled() != nil })
 	p.HoldAt(nil)
 	if s.When.Locks > 0 {
 		w.K.Trace.Note("plan", "stall", where(simrt.Stalled()))
-		r.came += btoi(simrt.Stalled() != nil)
+		if simrt.Stalled() != nil {
+			r.came++
+			came()
+		}
 		simrt.Stall(0, 0, 0, 0)
 	}
 	return time.Since(start)

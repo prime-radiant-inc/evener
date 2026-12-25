@@ -30,8 +30,10 @@ const resumeDecodeFixtureEntries = 400
 // The scan before this change parsed every entry twice (a boundary read, then
 // DecodeEntry's whole-record decode), so it counted just under twice these
 // bytes. The assertion is one parse's worth plus the records' framing.
+//
+// The counter belongs to the process, so this test must not run in parallel:
+// the decodes of a test beside it would count as this scan's.
 func TestResumeDecodesEachEntryOnce(t *testing.T) {
-	t.Parallel()
 	path, entryBytes, headerBytes := writeResumeDecodeFixture(t)
 
 	before := resumeDecodedEntryBytes.Load()

@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // The globals React Native has. What only a browser has stays undefined for the app, as on a phone.
 const GLOBALS = (
   "Date Math performance setTimeout setInterval clearTimeout clearInterval requestAnimationFrame cancelAnimationFrame requestIdleCallback cancelIdleCallback " +
-  "queueMicrotask Request Response Headers fetch Blob File FormData FileReader URL AbortSignal WeakRef FinalizationRegistry structuredClone console"
+  "queueMicrotask Request Response Headers fetch Blob File FormData FileReader URL AbortSignal WeakRef FinalizationRegistry structuredClone console dstHit"
 ).split(" ");
 const PAGE = { head: "", body: "" };
 const HUB_ID = "hub-1";

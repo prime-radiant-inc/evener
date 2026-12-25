@@ -43,7 +43,7 @@ var _ = Register(&Feature{
 		},
 		"end": func(r *Runner, c *Client, s Step) {
 			if chat := r.Chats[s.Chat]; chat != nil && chat.ID != "" && c != nil && c.Running() {
-				r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "closed", chat, 0})
+				r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "closed", chat})
 			}
 			r.wish(c, s, map[string]any{}, "thread/shutdown", map[string]any{"ref": nil})
 		},
@@ -82,21 +82,21 @@ func (r *Runner) checkPlace(c *Chat) {
 		r.W.fault("refused", fmt.Sprintf("the hub does not say where chat %d stands", c.Slot))
 		return
 	}
-	// The hub does not sync these marks: a power cut may take the last ones.
-	taken := func(d *Decision) bool {
-		return d != nil && slices.ContainsFunc(r.cuts, func(x cut) bool {
+	forgotten := func(d *Decision, what string) {
+		if slices.ContainsFunc(r.cuts, func(x cut) bool {
 			since := time.Duration(x.at)*time.Microsecond - d.At
 			return x.host == "" && since >= 0 && since < time.Minute
-		})
-	}
-	if taken(archived) || taken(section) {
-		return
+		}) {
+			r.W.known("between syncs", what) // the hub does not sync these marks
+			return
+		}
+		r.W.fault("forgotten", what)
 	}
 	if archived != nil && (archived.Value == "true") != (at.Data.Place.Tier == "archived") {
-		r.W.fault("forgotten", fmt.Sprintf("chat %d was archived=%s by %s at %v, but it stands under %q", c.Slot, archived.Value, archived.Client, archived.At, at.Data.Place.Tier))
+		forgotten(archived, fmt.Sprintf("chat %d was archived=%s by %s at %v, but it stands under %q", c.Slot, archived.Value, archived.Client, archived.At, at.Data.Place.Tier))
 	}
 	if section != nil && (section.Value != "") != (at.Data.Place.Section != "") {
-		r.W.fault("forgotten", fmt.Sprintf("chat %d was pinned to %q by %s at %v, but it stands in section %q", c.Slot, section.Value, section.Client, section.At, at.Data.Place.Section))
+		forgotten(section, fmt.Sprintf("chat %d was pinned to %q by %s at %v, but it stands in section %q", c.Slot, section.Value, section.Client, section.At, at.Data.Place.Section))
 	}
 }
 

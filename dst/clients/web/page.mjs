@@ -50,6 +50,12 @@ export function propsAbove(el, test) {
   for (const { memoizedProps: p } of lineage(el)) if (p !== null && typeof p === "object" && test(p)) return p;
   return null;
 }
+// The first value satisfying `test` that a component at or above `el` keeps in its hooks.
+export function stateAbove(el, test) {
+  for (const { memoizedState } of lineage(el))
+    for (let hook = memoizedState; hook !== null && typeof hook === "object" && "next" in hook; hook = hook.next) if (test(hook.memoizedState)) return hook.memoizedState;
+  return null;
+}
 // The first component below the React root element whose props satisfy `test`, in tree order.
 export function propsBelow(rootEl, test) {
   const key = Object.keys(rootEl).find((k) => k.startsWith("__reactContainer$"));
