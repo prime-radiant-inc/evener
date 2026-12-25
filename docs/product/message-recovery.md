@@ -211,9 +211,14 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   edited last. With a folder it opens that folder's form.
 - A link that brings its own text replaces the text on screen. The saved form it
   replaces keeps its record and opens in a later page.
-- A host that is offline sends the form back to this hub, as on an open page. The
-  record keeps the chosen host until the person changes the text, the model or the
-  host, or presses Start.
+- A form whose Start has no answer yet keeps the host and the folder of that start
+  while the host is away, on an open page and after a reload. Start waits for the
+  host to come back and then repeats the same request under its id. The form does
+  not go to another host by itself, because the host may have made the session. When
+  the person chooses another host or folder, Start makes a new session.
+- For any other form, a host that is offline sends the form back to this hub, as on
+  an open page. The record keeps the chosen host until the person changes the text,
+  the model or the host, or presses Start.
 - Tabs do not follow each other's typing. When two tabs change the same form, each
   message keeps a record of its own. A tab with an untouched copy of a form that
   another tab starts takes over the id, so Start there opens the same session. It
