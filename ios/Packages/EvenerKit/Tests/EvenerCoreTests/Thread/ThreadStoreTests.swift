@@ -825,6 +825,42 @@ struct ThreadStoreTests {
         #expect(transcript.pending.shown.isEmpty)
     }
 
+    /// While no daemon runs the session the hub may be unable to tell what
+    /// waits. That answer empties nothing; the next one that can tell decides.
+    @Test(arguments: [true, false])
+    func aReadThatCannotTellWhatWaitsLeavesTheWaitingMessageOnScreen(versioned: Bool) async throws {
+        var answers: [(inout EvenerThread) -> Void] = [
+            {
+                $0.queue = QueueState(depth: 1, revision: 4, ids: ["queue_1"], clientMutationIds: ["later"], texts: ["later"])
+                $0.pendingMutations = [
+                    PendingMutation(
+                        clientMutationId: "later", method: "turn/queue", input: [InputItem(type: "text", text: "later")],
+                        executionState: "accepted", queueEntryIds: ["queue_1"])
+                ]
+            },
+            { $0.waitingInputUnknown = true },
+            { $0.queue = QueueState(revision: 5) },
+        ]
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1)], requestGeneration: request?.requestGeneration ?? 0)
+            if !versioned { answer.snapshot = nil }
+            answers.removeFirst()(&answer.thread.evener)
+            return answer
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { [] }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "unknown-place")
+        for (read, shown) in [["later"], ["later"], []].enumerated() {
+            if read > 0 { stores.receive(.notification(K.resync())) }
+            await settled(handle.store, reads: read + 1)
+            transcript.project()
+            #expect(transcript.pending.shown.map(\.text) == shown)
+        }
+    }
+
     // MARK: Older pages
 
     @Test func aNoticePassageRestoresToTheSameSourceAfterPrependingOlderNotices() async throws {
