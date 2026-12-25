@@ -101,7 +101,9 @@ harness failure. An admitted Stop keeps durable ownership until it completes eve
 if the requesting client disconnects, so a retry reports the recorded receipt as
 replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
-prompt of a failed turn is never replayed automatically. ACP task reminders and
+prompt of a failed turn is never replayed automatically. A helper that still has
+news to take waits for the person too: while a hold stands, the retry that would
+bring it the news does not wake the session. ACP task reminders and
 human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
