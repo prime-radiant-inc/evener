@@ -168,7 +168,7 @@ func unfinishedInputRuns(snapshot *clientMutationSnapshot) bool {
 		return true
 	}
 	for _, pending := range snapshot.PendingExecutions {
-		if isClaimableStartPending(pending) {
+		if isClaimableStartPending(pending) && !startParked(snapshot, pending) {
 			return true
 		}
 	}
