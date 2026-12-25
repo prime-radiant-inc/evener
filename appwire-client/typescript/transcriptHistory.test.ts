@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { decodeHistoryServingResponse } from "./historyServing";
+import { decodeHistoryServingResponse, type HistoryServingFacts } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { applyNotification } from "./reducer";
 import { itemAt, turnAt } from "./testing/modelAccessors";
@@ -562,6 +562,64 @@ for (const path of ["wire", "hydrated"] as const) {
     expect(held.servingFacts?.servedFrom).toBe("live-daemon");
   });
 }
+
+// The daemon was killed while the second call ran, so history still holds it open.
+function cutOffRead(status: string, facts: HistoryServingFacts = {}, epoch = 1): ThreadReadResponse {
+  const call = (id: string, status: string, entry: number) => ({
+    id,
+    turnId: "turn_1",
+    type: "commandExecution",
+    toolName: "shell",
+    callId: id,
+    status,
+    version: entry,
+    transcriptKey: `entry:${entry}`,
+    position: { entry, item: 0 },
+  });
+  return {
+    ...historyRead(),
+    epoch,
+    requestGeneration: epoch,
+    thread: testThread({
+      status: { type: status },
+      turns: [
+        {
+          id: "turn_1",
+          status: "inProgress",
+          version: 1,
+          itemsView: "full",
+          items: [call("call_done", "completed", 1), call("call_cut", "inProgress", 2)],
+        },
+      ] as Turn[],
+    }),
+    ...facts,
+  } as ThreadReadResponse;
+}
+
+const callStatuses = (turns: readonly TurnModel[] | undefined) =>
+  Object.fromEntries((turns ?? []).flatMap((turn) => turn.items.map((item) => [item.id, item.status])));
+const RECORDED = { call_done: "completed", call_cut: "inProgress" };
+
+for (const entryPoint of ["a fresh client", "an open client"] as const) {
+  test(`${entryPoint} reads a call as interrupted once no daemon can finish it`, () => {
+    const cold = cutOffRead("notLoaded", { servedFrom: "saved-index", asOf: "2026-11-08T00:00:00Z" }, 2);
+    const running = hydrateThread(cutOffRead("active"), "ref_t", 1000);
+    expect(callStatuses(running.turns)).toEqual(RECORDED);
+    const model =
+      entryPoint === "a fresh client" ? hydrateThread(cold, "ref_t", 1000) : applyReadResponse(running, cold, 1001);
+
+    expect(callStatuses(model.turns)).toEqual({ call_done: "completed", call_cut: "interrupted" });
+    // Only the display settles: history keeps what was recorded, and a daemon
+    // that comes back shows the call as its own records have it.
+    expect(callStatuses(model.history?.turns)).toEqual(RECORDED);
+    expect(callStatuses(applyReadResponse(model, cutOffRead("active", {}, 3), 1002).turns)).toEqual(RECORDED);
+  });
+}
+
+test("a saved read that stands in for an unanswered daemon leaves its running call open", () => {
+  const facts = { servedFrom: "saved-index", fallbackReason: "live-read-failed", asOf: "2026-11-08T00:00:00Z" };
+  expect(callStatuses(hydrateThread(cutOffRead("notLoaded", facts), "ref_t", 1000).turns)).toEqual(RECORDED);
+});
 
 const WAITING = {
   queue: { revision: 4, depth: 1, texts: ["later"], ids: ["queue_1"], clientMutationIds: ["m-later"] },
