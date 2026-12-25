@@ -27,6 +27,8 @@ Controls follow that ownership, not the preview text or connection status.
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
   changes only the records of the ref it serves, under a file lock.
+- Once a Clear has settled, the iPhone offers a message that a Stop held before it
+  with Edit instead of **Send now**, because its conversation is gone.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
@@ -169,6 +171,27 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+## A Clear among a client's messages
+
+The browser and the iPhone send a Clear from the same durable line as the
+messages, so the messages behind it wait for its outcome.
+
+- A session that runs a turn, holds a queue or waits for an answer does not
+  offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
+  not to be retried. It leaves the line as a refused control and the messages
+  behind it go out, also the answer that the session waits for. The person
+  presses Clear again when it is offered.
+- While the session is still being resumed there is no refusal: the Clear is
+  offered until a daemon answers it. A session whose daemon is on its way out
+  refuses it to be retried automatically.
+- A hub that refuses with `actionUnavailable` and names neither the mutation nor
+  an outcome ends the Clear as well, because a hub checks the action before it
+  does anything. For another mutation such an answer settles nothing: a hub also
+  withholds a note save from a session that is closing.
+- A Clear offered again after its answer was lost finds another instance behind
+  the ref than the one it names. The hub then leaves the answer to the daemon's
+  journal, whatever the new conversation offers.
+
 ## Transactions and races
 
 The press captures the durable row and Stop epoch together. Storage revalidates
@@ -187,6 +210,13 @@ including its images. Two bounds match the platform's existing behavior:
 rows recorded before a resume rewrote the conversation ref do not follow the
 resumed conversation, and keystrokes typed inside a crash window are
 best-effort.
+
+What the browser's storage refuses in this outbox, such as a send behind a waiting
+message, a Stop, a Clear or a queue action, is reported in the app's words, never
+the browser's (`MutationStorageError` in
+[mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+keeps the browser's error as its cause). A refused send keeps its draft. A hub's
+refusal keeps the hub's own text.
 
 ### Browser seat and selection ownership
 
@@ -245,6 +275,12 @@ working agent, or resume). A message written against an instance that has
 since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
+
+When the settle read finds that the session was deleted, or that its history
+failed for good, no later read can send or settle what the phone still has for
+it. Every such message then waits with the refused ones, whether it was unsent,
+sent without an answer, or accepted and not yet recorded. One that had gone out
+keeps its uncertain delivery.
 
 The share extension saves text, links, photos and files to the App Group.
 If another sheet is open, the destination chooser waits until the reader

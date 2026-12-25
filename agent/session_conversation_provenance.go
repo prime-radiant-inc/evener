@@ -29,10 +29,10 @@ type conversationState struct {
 	inputs             []string
 	frontiers          []schema.ConversationFrontier
 	// retractedFrontierID names a frontier node in frontiers whose durable
-	// carrier was retracted: a fold whose transcript commit was withheld
+	// carrier was not recorded: a fold whose transcript commit was withheld
 	// minted the node and keeps it in the chain — the in-memory fold's live
 	// marker references it for the folded inputs' coverage — but the frontier
-	// ID and covered inputs rolled back, so no later record chains onto it.
+	// ID and covered inputs did not advance, so no later record chains onto it.
 	// The next node a record actually carries takes its place in the chain and
 	// inherits its live references (replaceRetractedFrontierLocked). Empty on
 	// every durable rebuild: a resume replays the pre-compaction transcript,
@@ -143,6 +143,23 @@ func (s *Session) replaceRetractedFrontierLocked(newID string) {
 			s.history[j].ConversationCoverageRef = newID
 		}
 	}
+}
+
+// retainRetractedFrontierLocked keeps node, the frontier node of a fold whose
+// transcript commit was not recorded, as a live-only head of the chain. The
+// frontier ID and the covered inputs stay as they were, so no later record
+// chains onto a node a resume never finds, but the fold stands in memory and its
+// live marker references the node for the folded inputs' coverage. A nil node
+// changes nothing: a head an earlier fold retained is still referenced. Callers
+// hold s.mu.
+func (s *Session) retainRetractedFrontierLocked(node *schema.ConversationFrontier) {
+	if node == nil {
+		return
+	}
+	s.conversation.revision++
+	s.conversation.frontiers = append(s.conversation.frontiers, *node)
+	s.replaceRetractedFrontierLocked(node.ID)
+	s.conversation.retractedFrontierID = node.ID
 }
 
 // ConversationProvenance samples only in-memory published state. A revision

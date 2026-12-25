@@ -18,7 +18,13 @@
 // app supplies. No clock, no timer, no DOM.
 import type { AppwireClientLike } from "../../clientLike";
 import { inputHasFileItems, inputHasImageItems } from "../../composerInput";
-import { isMethodNotFound, mutationErrorData, refusedBeforeRunning, WireError } from "../../errors";
+import {
+  isMethodNotFound,
+  mutationErrorData,
+  refusedAsUnavailable,
+  refusedBeforeRunning,
+  WireError,
+} from "../../errors";
 import {
   RETRY_SAFE_MUTATION_METHODS as GENERATED_RETRY_SAFE_MUTATION_METHODS,
   type InputItem,
@@ -589,8 +595,13 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         // — an identical retry can never succeed. Retaining "submitting"
         // here turned one malformed intent at the FIFO head into a
         // permanently parked thread. Recovery preserves the text
-        // and surfaces the failure; the FIFO advances.
-        if (data?.clientMutationId === undefined && refusedBeforeRunning(error)) {
+        // and surfaces the failure; the FIFO advances. A Clear that the hub
+        // finds unavailable is terminal in the same way: what keeps it out,
+        // such as a question to the person, can need the work queued behind it.
+        if (
+          data?.clientMutationId === undefined &&
+          (refusedBeforeRunning(error) || (record.method === "thread/clear" && refusedAsUnavailable(error)))
+        ) {
           // The refusal never reached the daemon - the hub refused the
           // request's shape before any execution, so the daemon journaled
           // nothing for the wire and an outstanding attempt of the same wire

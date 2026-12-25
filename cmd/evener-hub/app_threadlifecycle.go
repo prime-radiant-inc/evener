@@ -1561,6 +1561,21 @@ func resumeOwnership(cfg hubcore.WebConfig, requestedID, requestedRefID string) 
 	return current, slices.Compact(aliases), nil
 }
 
+// clearedInto names the session a thread/clear moved the conversation id opened
+// to, as the replacement's own metadata records it, or "" when a ref with id
+// stands for the session itself (PastIndex.RefSession). It is the one answer left once no daemon serves the conversation:
+// the rendezvous marker leaves with the daemon, and this hub's redirects leave
+// with the hub.
+func clearedInto(cfg hubcore.WebConfig, id string) string {
+	if cfg.Past == nil {
+		return ""
+	}
+	if current := cfg.Past.RefSession(id); current != id {
+		return current
+	}
+	return ""
+}
+
 // Each completed group can lead to a newer group after daemon clear. Keep every
 // hop's ownership aliases so one reservation covers the complete resolved path.
 func resumeOwnershipStep(cfg hubcore.WebConfig, requestedID string) (string, []string, error) {
@@ -1611,8 +1626,18 @@ func resumeOwnershipStep(cfg hubcore.WebConfig, requestedID string) (string, []s
 		}
 		target, found = current, true
 	}
-	if !found && resolvedTarget != "" {
-		target, found = resolvedTarget, true
+	// A clear after the last completed resume moved the conversation past the
+	// session that resume settled on. Resuming any session it left, a replaced
+	// replacement included, would take the conversation back from the newest.
+	if !found {
+		if cfg.Past != nil {
+			if current := cfg.Past.CurrentSession(requestedID); current != requestedID {
+				target = current
+			}
+		}
+		if target = cmp.Or(target, resolvedTarget); target != "" {
+			found = true
+		}
 	}
 	if !found {
 		if len(aliases) > 1 {
@@ -2492,7 +2517,8 @@ func forkTargetFromRendezvous(cfg hubcore.WebConfig, threadID string) (string, e
 }
 
 // forkRedirectSessionID is what a thread no live daemon owns resolves to: the
-// session a recovery redirected it onto, else the thread itself. A completed
+// session a recovery redirected it onto, the one a thread/clear moved the
+// conversation to, else the thread itself. A completed
 // explicit resume records that redirect and never clears it
 // (ResumeLocks.RecordResolvedSession), so an alias whose daemon has since
 // stopped still names the session the resume settled on. Both resolvers end
@@ -2524,12 +2550,12 @@ func forkTargetFromRendezvous(cfg hubcore.WebConfig, threadID string) (string, e
 // target's own fence until that resume completes.
 func forkRedirectSessionID(cfg hubcore.WebConfig, threadID string) string {
 	if cfg.ResumeLocks == nil {
-		return threadID
+		return cmp.Or(clearedInto(cfg, threadID), threadID)
 	}
 	current := threadID
 	seen := map[string]bool{current: true}
 	for {
-		next := cfg.ResumeLocks.RecoveryState(current).ResumeSessionID
+		next := cmp.Or(cfg.ResumeLocks.RecoveryState(current).ResumeSessionID, clearedInto(cfg, current))
 		if next == "" {
 			next = cfg.ResumeLocks.ResolvedSessionID(current)
 			if next != "" && cfg.ResumeLocks.RecoveryEnded(next) {

@@ -150,7 +150,9 @@ rebuild a failed projection, so deduplicate concurrent recovery and pace
 expensive rebuilds as well as network retries. Restore missing content and clear
 the error on success. Classify persistent source damage separately; preserving
 its diagnostic need not prohibit a later appropriate health check or justify
-discarding the recorded history. Implementation remains pending.
+discarding the recorded history. The Swift iPhone client implements this for an
+open conversation's [latest read](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadStore.swift);
+implementation remains pending elsewhere.
 
 **Acceptance.** Fail an already-open transcript read, repair its backing
 condition, and leave the session idle. Content recovers without reopening or

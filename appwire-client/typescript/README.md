@@ -113,11 +113,14 @@ file-reference contract described below. The hub overview store,
 `request`-only client port; it holds the fetch-once settings-overview read
 both apps' hub settings render from. The archived list store,
 `createArchivedListStore(client)`, is the same triple plus store-bound
-actions (`refresh`, `loadMore`, `refreshLoaded`, `reset`) over a
+actions (`refresh`, `loadMore`, `refreshLoaded`, `invalidated`, `reset`) over a
 `request`-only port: each opened project's archived sessions from
 `evener/archived/list`, paged by cursor and refreshed in place (a refresh
 sends the list's revision and keeps its rows when the hub answers
 unchanged); the host resets it when its connection is replaced or recovers.
+`invalidated(targets)` marks the lists of the projects a navigation
+invalidation names `stale` without reading them; the host refreshes the stale
+lists it shows.
 The scoped host read store, `createScopedHostReadStore()`, is the debounced
 read about one host and project behind the New session plugin preview and the
 web slash catalog: `start(inputs)` begins a read and returns its cancel,
