@@ -600,7 +600,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// the watch outbox) untouched, so it redelivers once the boundary drains
 	// after the user's reply. A reply whose turn fails, or which a hook stops,
 	// drains nothing, so the refused wake is kept (notifyWakeRefused) and sent
-	// again behind it. EntryUserInput is always accepted — it is how the
+	// again behind it, or behind the next input when the hook kept the reply
+	// itself from the model. EntryUserInput is always accepted — it is how the
 	// reply resolves awaiting (spec §5.2); the steering carrier enters as
 	// queued user input for the same reason a queued message does: the
 	// steering it carries is the user speaking, not an autonomous wake, so it
@@ -1066,8 +1067,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// News for a delegate takes no turn of this session, so it goes out here
 		// rather than through a notification input: that one waits behind a goal
 		// for as long as the goal keeps this input going, and its wake may have
-		// been turned away already. A notification input passed it on itself.
-		if ranKind != EntryNotification && action != runNotification && !awaiting && !hookStoppedInput && !steeringParked && s.delegateAttentionWakeOwed() {
+		// been turned away already. A notification input passed it on itself. A
+		// hook that stopped this input does not hold it back either.
+		if ranKind != EntryNotification && action != runNotification && !awaiting && !steeringParked && s.delegateAttentionWakeOwed() {
 			s.drivePendingDelegateAttention()
 		}
 
@@ -1212,11 +1214,11 @@ func (s *Session) takeRefusedNotificationWake() bool {
 }
 
 // resendRefusedNotificationWake sends a kept wake again while its work is still
-// owed. Each refusal buys at most one resend and the notification turn it
-// starts keeps none, so a provider that fails every request is not asked in a
-// loop.
+// owed, and keeps it while a stopped prompt holds that work back. Each refusal
+// buys at most one resend and the notification turn it starts keeps none, so a
+// provider that fails every request is not asked in a loop.
 func (s *Session) resendRefusedNotificationWake() {
-	if s.takeRefusedNotificationWake() && s.notificationWakeOwed() {
+	if s.notificationWakeOwed() && s.takeRefusedNotificationWake() {
 		s.notify()
 	}
 }

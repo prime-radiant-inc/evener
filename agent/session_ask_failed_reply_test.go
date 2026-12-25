@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
 )
 
@@ -22,9 +24,10 @@ type failedReplySession struct {
 
 func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
 	t.Helper()
+	noted := func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") }
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
-	}, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })
+	}, noted, noted)
 	client := llm.NewClient()
 	client.Register(adapter)
 	f := &failedReplySession{}
@@ -189,5 +192,65 @@ func TestCancelledReplySendsNoNotificationWake(t *testing.T) {
 	}
 	if got := f.peekNotifications(); got != 1 {
 		t.Fatalf("owed notifications = %d, want 1", got)
+	}
+}
+
+// A reply that a hook kept from the model holds back the notice whose wake the
+// question refused, because the model would read that reply in the notice's turn.
+// The session rests, and the notice goes out with the next input, or behind it
+// when that one fails. A reply the model did read holds nothing back.
+func TestReplyAHookStoppedResendsTheRefusedWakeOnlyIfTheModelReadIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		hook            plugin.HookEvent
+		held, nextFails bool
+	}{
+		{name: "kept from the model", hook: plugin.HookUserPromptSubmit, held: true},
+		{name: "kept from the model, and the next input fails", hook: plugin.HookUserPromptSubmit, held: true, nextFails: true},
+		{name: "stopped behind the model's answer", hook: plugin.HookStop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 && tc.nextFails {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			f.finishJob(t, "job_a")
+			runner := hooks.NewRunner(nil, "")
+			runner.Add(tc.hook, plugin.RegisteredHook{
+				Matcher: "*", Type: "command", Timeout: 5,
+				Command: `printf '%s' '{"continue":false,"stopReason":"enough"}'`,
+			})
+			f.hookRunner = runner
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped reply: %v", err)
+			}
+			f.hookRunner = nil
+			if tc.held {
+				if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+					t.Fatalf("behind the stopped reply: %d model calls and %d wakes, want 1 and none", calls, wakes)
+				}
+				if state := f.WireState(); state != string(SessionIdle) {
+					t.Errorf("state = %q while nothing moves the session, want it at rest", state)
+				}
+				if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); (err != nil) != tc.nextFails {
+					t.Fatalf("the next input ended with %v", err)
+				}
+			}
+			if !tc.held || tc.nextFails {
+				if err := f.serveWake(t); err != nil {
+					t.Fatalf("notification turn: %v", err)
+				}
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
 	}
 }
