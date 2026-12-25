@@ -147,6 +147,13 @@ to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
 full window.
+The hub returns that refusal even when the first read could not route the
+session and only a roster refresh found its owner. For a subscribing read, any
+other error that owner answers with, such as an index it is rebuilding, reaches
+the client too, which then reads the full view or retries and keeps its
+subscription. A read without a subscription falls back to saved history on
+those errors. Saved history also answers when that owner disappears before the
+retry or no daemon serves the session.
 
 ## Manager bounded transcript reads
 

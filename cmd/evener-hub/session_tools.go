@@ -1655,6 +1655,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
+						// A refusal from the discovered owner is judged as a first
+						// read's would be: that owner is serving the session.
+						if isLiveOwnerAnswer(err) {
+							allowPast = false
+						}
 					}
 					if ctx.Err() != nil {
 						if read != nil {
