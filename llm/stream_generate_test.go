@@ -81,7 +81,7 @@ func newScriptedStreamClient(scripts ...func(ctx context.Context, req Request) (
 }
 
 func TestStreamGenerate_RejectsPromptAndMessagesTogether(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	c.Register(&scriptedStreamAdapter{name: "openai"})
 	prompt := "hi"
@@ -100,7 +100,7 @@ func TestStreamGenerate_RejectsPromptAndMessagesTogether(t *testing.T) {
 }
 
 func TestStreamGenerate_TimeoutPerStep_EmitsRequestTimeoutError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &scriptedStreamAdapter{
 		name: "openai",
@@ -157,7 +157,7 @@ func TestStreamGenerate_TimeoutPerStep_EmitsRequestTimeoutError(t *testing.T) {
 }
 
 func TestStreamGenerate_TimeoutTotal_EmitsRequestTimeoutError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &scriptedStreamAdapter{
 		name: "openai",
@@ -214,7 +214,7 @@ func TestStreamGenerate_TimeoutTotal_EmitsRequestTimeoutError(t *testing.T) {
 }
 
 func TestStreamGenerate_SimpleStreaming_YieldsDeltasAndFinish(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	fin := Response{Provider: "openai", Model: "m", Message: Assistant("Hello"), Finish: FinishReason{Reason: "stop"}}
 	c, _ := newScriptedStreamClient(replayEvents(
 		StreamEvent{Type: StreamEventStreamStart},
@@ -276,7 +276,7 @@ func TestStreamGenerate_SimpleStreaming_YieldsDeltasAndFinish(t *testing.T) {
 }
 
 func TestStreamGenerate_ToolLoop_EmitsStepFinishAndContinues(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	call := ToolCallData{ID: "c1", Name: "t1", Arguments: json.RawMessage(`{"x":1}`), Type: "function"}
 	step1Resp := Response{
 		Provider: "openai",
@@ -393,7 +393,7 @@ func TestStreamGenerate_ToolLoop_EmitsStepFinishAndContinues(t *testing.T) {
 }
 
 func TestStreamGenerate_PassiveToolCall_StopsWithoutStepFinish(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	call := ToolCallData{ID: "c1", Name: "t1", Arguments: json.RawMessage(`{}`), Type: "function"}
 	resp := Response{
 		Provider: "openai",
@@ -456,7 +456,7 @@ func TestStreamGenerate_PassiveToolCall_StopsWithoutStepFinish(t *testing.T) {
 }
 
 func TestStreamGenerate_DoesNotRetryAfterPartialDataDelivered(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c, a := newScriptedStreamClient(replayEvents(
 		StreamEvent{Type: StreamEventStreamStart},
 		StreamEvent{Type: StreamEventTextStart, TextID: "text_1"},
@@ -516,7 +516,7 @@ func TestStreamGenerate_DoesNotRetryAfterPartialDataDelivered(t *testing.T) {
 // StreamGenerate loop retries the full open+consume cycle with exponential
 // backoff — matching the Codex run_with_retry pattern.
 func TestStreamGenerate_RetriesStreamTruncation(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	var sleepCalls []time.Duration
 	sleepMu := sync.Mutex{}
@@ -635,7 +635,7 @@ func TestStreamGenerate_RetriesStreamTruncation(t *testing.T) {
 }
 
 func TestStreamGenerate_RetriesErrorEventWithoutForwardingAttemptError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	a := &scriptedStreamAdapter{
 		name: "openai",
 		scripts: []func(ctx context.Context, req Request) (Stream, error){
@@ -725,7 +725,7 @@ func TestStreamGenerate_RetriesErrorEventWithoutForwardingAttemptError(t *testin
 // text has been delivered to the caller, a subsequent stream truncation is
 // surfaced immediately — no retry, no second attempt.
 func TestStreamGenerate_TruncationAfterPartialOutput_NoRetry(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &scriptedStreamAdapter{
 		name: "openai",
@@ -797,7 +797,7 @@ func TestStreamGenerate_TruncationAfterPartialOutput_NoRetry(t *testing.T) {
 }
 
 func TestStreamGenerate_Cancellation_EmitsAbortError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	c := NewClient()
 	a := &scriptedStreamAdapter{
 		name: "openai",
@@ -862,7 +862,7 @@ func TestStreamGenerate_Cancellation_EmitsAbortError(t *testing.T) {
 }
 
 func TestStreamResult_TextStream_FiltersToTextDeltasOnly(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	fin := Response{Provider: "openai", Model: "m", Message: Assistant("Hello"), Finish: FinishReason{Reason: "stop"}}
 	c, _ := newScriptedStreamClient(replayEvents(
 		StreamEvent{Type: StreamEventStreamStart},
@@ -1052,7 +1052,7 @@ func TestStreamResult_TextStream_CloseUnblocksIdleForwarder(t *testing.T) {
 }
 
 func TestStreamGenerate_AdapterTimeout_FlowsToRequest(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	fin := Response{Provider: "openai", Model: "m", Message: Assistant("ok"), Finish: FinishReason{Reason: "stop"}}
 	c, a := newScriptedStreamClient(replayEvents(
 		StreamEvent{Type: StreamEventStreamStart},
@@ -1101,7 +1101,7 @@ func TestStreamGenerate_AdapterTimeout_FlowsToRequest(t *testing.T) {
 }
 
 func TestStreamGenerate_ToolCallsWithStopFinish_DoesNotExecute(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	// Model returns tool call content parts BUT with finish_reason="stop" (not "tool_calls").
 	// Per spec section 5.6, tools should NOT be executed; response should be returned as-is.
 	executed := false
@@ -1197,7 +1197,7 @@ func TestStreamGenerate_ToolCallsWithStopFinish_DoesNotExecute(t *testing.T) {
 }
 
 func TestStreamGenerate_WebSearch_PropagatedToRequest(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	fin := Response{Provider: "openai", Model: "m", Message: Assistant("searched"), Finish: FinishReason{Reason: "stop"}}
 	c, a := newScriptedStreamClient(replayEvents(
 		StreamEvent{Type: StreamEventStreamStart},
@@ -1246,7 +1246,7 @@ func TestStreamGenerate_WebSearch_PropagatedToRequest(t *testing.T) {
 }
 
 func TestStreamGenerate_TotalUsage_AggregatesAcrossSteps(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	// Two-step tool loop: step 1 (tool call) + step 2 (final response).
 	// Verify TotalUsage aggregates across both steps and Steps() returns both.
 	call := ToolCallData{ID: "c1", Name: "t1", Arguments: json.RawMessage(`{}`), Type: "function"}
@@ -1367,7 +1367,7 @@ func TestStreamGenerate_TotalUsage_AggregatesAcrossSteps(t *testing.T) {
 }
 
 func TestStreamGenerate_StopWhen_TerminatesToolLoopEarly(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay and FuzzStreamGenerateCoverage call this test directly with a shared t.
+	t.Parallel()
 	// Setup: 3 scripted rounds. StopWhen fires after 2 tool rounds.
 	// Round 1: tool call -> execute -> StopWhen([step1]) = false
 	// Round 2: tool call -> execute -> StopWhen([step1,step2]) = true -> STOP

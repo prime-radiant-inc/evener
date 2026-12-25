@@ -14,7 +14,7 @@ func fastPolicy(maxRetries int) RetryPolicy {
 }
 
 func TestRetryStream_SucceedsFirstAttempt(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -29,7 +29,7 @@ func TestRetryStream_SucceedsFirstAttempt(t *testing.T) {
 }
 
 func TestRetryStream_RetriesRetryableThenSucceeds(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -47,7 +47,7 @@ func TestRetryStream_RetriesRetryableThenSucceeds(t *testing.T) {
 }
 
 func TestRetryStream_ExhaustsBudget(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(4), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -62,7 +62,7 @@ func TestRetryStream_ExhaustsBudget(t *testing.T) {
 }
 
 func TestRetryStream_DoesNotRetryPermanent(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -77,7 +77,7 @@ func TestRetryStream_DoesNotRetryPermanent(t *testing.T) {
 }
 
 func TestRetryStream_PartialOutputBlocksRetryByDefault(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
 		calls++
@@ -92,7 +92,7 @@ func TestRetryStream_PartialOutputBlocksRetryByDefault(t *testing.T) {
 }
 
 func TestRetryStream_RetryAfterPartialResetsAndRetries(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	calls := 0
 	resets := 0
 	err := RetryStream(context.Background(), RetryStreamOptions{
@@ -119,7 +119,7 @@ func TestRetryStream_RetryAfterPartialResetsAndRetries(t *testing.T) {
 }
 
 func TestRetryStream_StopsOnContextCancel(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
 	err := RetryStream(ctx, RetryStreamOptions{Policy: fastPolicy(5), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
