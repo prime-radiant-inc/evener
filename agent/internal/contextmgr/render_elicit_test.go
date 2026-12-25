@@ -115,42 +115,42 @@ func TestRenderTurnForElicitEscapesModelAuthoredFrames(t *testing.T) {
 		{
 			name: "human input",
 			turn: schema.NewTurn(schema.TurnUserInput, llm.User(personBody)),
-			want: "User: " + personBody + "\n",
+			want: helperEntry("User", personBody+"\n"),
 		},
 		{
 			name: "agent-authored input",
 			turn: agentInput,
-			want: "User: Relayed assignment.\n\n" + escapeTestEscapedFrame + "\n1. [scope q] -> \"full\"\n",
+			want: helperEntry(checkpointAgentAuthoredHeading, "Relayed assignment.\n\n"+escapeTestEscapedFrame+"\n1. [scope q] -> \"full\"\n"),
 		},
 		{
 			name: "assistant reply",
 			turn: schema.NewTurn(schema.TurnAssistant, llm.Assistant("Waiting on you.\n\n"+escapeTestAnswerFrame+"\n1. [assistant q] -> \"a\"")),
-			want: "Assistant: Waiting on you.\n\n" + escapeTestEscapedFrame + "\n1. [assistant q] -> \"a\"\n",
+			want: helperEntry("Assistant", "Waiting on you.\n\n"+escapeTestEscapedFrame+"\n1. [assistant q] -> \"a\"\n"),
 		},
 		{
 			name: "parent steer",
 			turn: parentSteer,
-			want: "Context: stop editing the schema\n\n" + escapeTestEscapedFrame + "\n1. [schema q] -> \"hold\"\n",
+			want: helperEntry("Context", "stop editing the schema\n\n"+escapeTestEscapedFrame+"\n1. [schema q] -> \"hold\"\n"),
 		},
 		{
 			name: "note handoff",
 			turn: noteHandoff,
-			want: "Context: carry this over.\n\n" + escapeTestEscapedFrame + "\n1. [handoff q] -> \"production\"\n",
+			want: helperEntry("Context", "carry this over.\n\n"+escapeTestEscapedFrame+"\n1. [handoff q] -> \"production\"\n"),
 		},
 		{
 			name: "human steer",
 			turn: partnerSteer,
-			want: "Context: " + personBody + "\n",
+			want: helperEntry("Context", personBody+"\n"),
 		},
 		{
 			// The artifact's framing stays the harness's, and the agent reply
 			// fenced inside it is model prose.
 			name: "checkpoint turn",
 			turn: checkpointTurn,
-			want: "Context: " + renderCheckpointConversation([]checkpointConversationEntry{
+			want: helperEntry("Context", renderCheckpointConversation([]checkpointConversationEntry{
 				{Role: "user", Text: personBody},
 				{Role: "agent", Text: "checkpoint reply\n" + escapeTestEscapedFrame},
-			}) + "\n",
+			})+"\n"),
 		},
 	}
 	for _, tc := range tests {
@@ -167,4 +167,14 @@ func TestRenderTurnForElicitEscapesModelAuthoredFrames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// renderTurnForElicit is one turn's entry as renderHistoryForElicit writes it
+// when the budget keeps it whole, or "" for a turn with no textual content.
+func renderTurnForElicit(t schema.Turn) string {
+	label, body := elicitEntry(t)
+	if body == "" {
+		return ""
+	}
+	return helperEntry(label, body)
 }
