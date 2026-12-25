@@ -907,7 +907,9 @@ type RestoreSessionConfig struct {
 	// parentMemoryProjectID is a delegate's binding (spawn names its parent):
 	// the live parent's, replacing whatever the delegate saved.
 	parentMemoryProjectID string
-	StateDir              string
+	// PeerMessaging is the hub's current switch; see SessionConfig.
+	PeerMessaging bool
+	StateDir      string
 	// MCPOAuthStoreRoot is the restorer's host-local MCP OAuth credential store
 	// root; runtime-only, replacing whatever the snapshot could not carry.
 	MCPOAuthStoreRoot string
@@ -1024,6 +1026,10 @@ type RestoreSessionConfig struct {
 	// ApproveProjectMCP carries SessionConfig.ApproveProjectMCP, which a persisted
 	// snapshot cannot hold.
 	ApproveProjectMCP mcpconfig.ProjectApproval
+
+	// UserMCPConfigFiles are MCP config files the user names for this launch. The
+	// session keeps its saved files; one that is also here is the user's own.
+	UserMCPConfigFiles []string
 
 	// ForceRealIO carries through to the restored Session's SessionConfig.
 	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
@@ -1156,6 +1162,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
+	cfg.PeerMessaging = restoreCfg.PeerMessaging
 	cfg.Project = restoreCfg.Project
 	cfg.ResolveProfile = restoreCfg.ResolveProfile
 	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership
@@ -1193,6 +1200,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
 	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
 	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
+	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles)
 	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
 		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
 	}
@@ -3212,7 +3220,7 @@ func (s *Session) initMCP() error {
 	env := s.currentEnv()
 	sandboxed := s.mcpProjectLayerIsSandboxedWithoutLaunchTrust(env)
 	configs, reach, configEvidence, cfgWarnings, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		env, s.cfg.MCPConfigFiles, s.cfg.MCPInline,
+		env, s.cfg.mcpConfigFiles(env), s.cfg.MCPInline,
 		s.cfg.StartupMCPProjectEvidence, sandboxed,
 		s.mcpHostNetworkDisabled(env), s.cfg.ApproveProjectMCP)
 	if err != nil {

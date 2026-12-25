@@ -48,7 +48,9 @@ import (
 // sandbox="restricted" (which re-derives these roots live), and read whatever you
 // named. A project-declared MCP server still CONNECTS normally — it just cannot
 // hand itself filesystem roots. Its program must already be reachable (inside the
-// worktree, or under a system root).
+// worktree, or under a system root). A file in the project that its launch settings
+// name (cfg.ProjectMCPConfigFiles) counts only while the user's approval matches its
+// content, so editing it withdraws its roots instead of moving them.
 //
 // Every candidate is then filtered by infraGuard, which refuses shared,
 // multi-tenant locations — see sandbox.RootGuard for the exact rule.
@@ -78,7 +80,7 @@ func SessionInfraRoots(cfg SessionConfig, env execenv.ExecutionEnvironment) []st
 	}
 
 	// Errors are deliberately dropped: initMCP re-runs discovery and reports them.
-	servers, _, _ := mcpconfig.DiscoverTrusted(cfg.MCPConfigFiles, cfg.MCPInline)
+	servers, _, _ := mcpconfig.DiscoverTrusted(cfg.mcpConfigFiles(env), cfg.MCPInline, cfg.ApproveProjectMCP)
 	for _, srv := range servers {
 		if srv.Type != "" && srv.Type != "stdio" {
 			continue // remote servers spawn no local program

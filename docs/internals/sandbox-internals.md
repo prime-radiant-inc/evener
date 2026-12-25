@@ -391,39 +391,52 @@ file tool nor a spawned process can read them:
   `$XDG_CONFIG_HOME` moves Evener's config root, `$XDG_CONFIG_HOME/evener` is
   masked as well, since hub configuration and credentials live wherever that root
   is; removing `~/.config/evener` from the denylist removes both, and removing the
-  relocated root removes that one. A masked path reached through a symlink is
+  relocated root removes that one. `providers.toml` and `credentials.toml` stay
+  masked either way (below). A masked path reached through a symlink is
   masked at its real location too, so neither spelling reads it.
 - **Pseudo-filesystems and runtime sockets**: `/proc`, `/sys`, `/dev/fd`,
   `/dev/mem`, `/run/user`, and the well-known privileged daemon control sockets
   (`/run/docker.sock`, `/var/run/docker.sock`, `/run/podman/podman.sock`,
   `/run/containerd/containerd.sock`, `/run/dbus/system_bus_socket`).
 
-**Evener's state-root credentials are masked wherever the root lives.** The
-state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's
-`auth-token` and `browser-sessions.json`, provider OAuth records under `auth/`,
-secrets in `run/`, and MCP OAuth credentials under `mcp-oauth/`. Every sandboxed
-mode masks those five paths in both layers, and any credential path reached through a symlink is
-masked at its real location too. A hub-spawned session also masks `auth-token`,
-`browser-sessions.json`, `auth/`, `run/`, and `mcp-oauth/` under its hub-selected `hub_state_root`: the
-hub stamps `EVENER_HUB_STATE_ROOT` and its pre-overlay MCP OAuth store root
-`EVENER_MCP_OAUTH_STORE_ROOT` into the child environment so both stay masked
-even when a launch layer overrides `XDG_STATE_HOME` or places `hub_state_root`
-elsewhere. Standalone CLI sessions mask their own state root (including
-`<state-dir>/mcp-oauth` when `--state-dir` is used), so a separate
-`hub_state_root` is outside that mask, and `run_dir` is independent of both and
-can place rendezvous credentials outside either mask. Provider and MCP OAuth
-records follow the host's XDG-derived state root, not `hub_state_root`. The rest
-of the state root, including managed delegate worktrees under `projects/`, stays
-subject to the session's normal sandbox grants. Check the effective policy for
-those paths.
+**Evener's own credentials are masked wherever they live.** The packages that
+write them name them through constants in
+[`envvars/userdirs/credentials.go`](../../envvars/userdirs/credentials.go), and
+the host probe collects `HostFacts.EvenerSecretPaths` from the same file for
+every root the daemon resolves:
+
+- Under each state root, `StateCredentialPaths`: the hub's `auth-token`,
+  `browser-sessions.json` and `endpoint-fingerprint.key`, provider OAuth records
+  in `auth/`, daemon tokens and sockets in `run/` and MCP OAuth credentials in
+  `mcp-oauth/`. A session covers its own root
+  (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) and, when the hub spawned it,
+  the hub's `hub_state_root`, which arrives as `EVENER_HUB_STATE_ROOT`.
+- The MCP OAuth store roots in `EVENER_MCP_OAUTH_STORE_ROOT` and in the session's
+  configuration (`<state-dir>/mcp-oauth` with `--state-dir`).
+- `ProviderCredentialPaths`: `providers.toml` and `credentials.toml` as
+  `EVENER_PROVIDERS_CONFIG` and `EVENER_CREDENTIALS_CONFIG` place them in the
+  session's own environment, plus the private `retained-providers-*` copies the
+  probe finds beside `providers.toml`.
+
+A run directory of its own (`--run-dir`, `EVENER_RUN_DIR`) is masked whole too.
+`Resolve` adds the whole list in one loop, in both layers, at each path as
+named and where its symlinks lead. The rest of a state root, including managed
+delegate worktrees under `projects/`, stays subject to the session's normal
+sandbox grants. A standalone CLI session builds its list from its own
+environment, not from `hub.toml`.
 
 On Linux, bubblewrap only masks paths that exist on disk at spawn time, so
-Evener pre-creates an absent active MCP OAuth store root with owner-only
-permissions before starting the sandbox. This prevents a later OAuth login from
-creating a directory readable inside an already-running sandbox. Evener refuses
-startup if a masked MCP OAuth store root is a broken symlink. Inactive fallback
-store roots are created best-effort when writable and still fail startup on a
-broken symlink.
+Evener first creates the absent `auth/`, `run/` and `mcp-oauth/` directories and
+the run directory with owner-only permissions, following a broken symlink to
+where it leads. Then a later login does not create a directory readable inside
+an already-running sandbox. Creation is best effort: a directory Evener cannot
+create holds no credential, its path stays masked, and each spawn looks again.
+
+`doctor_evener` reads state in the daemon process. Its default root is the
+session's own. An explicit `state_dir` is resolved through its symlinks, and so
+is each session file beneath it, including those of sibling buckets the command
+would search. If the file tools could not read any one of those locations, the
+call is refused with their denial.
 
 Masking `/proc` is load-bearing: without it a `read_file("/proc/<evener-pid>/environ")`
 would leak Evener's own environment, including the provider API key. On Linux, masking the
@@ -833,7 +846,9 @@ The grant is tightly bounded:
   roots: a project-declared MCP server hands itself no roots either way, and
   whether it connects at all is the [connection policy](#hooks-and-mcp-under-a-sandbox)
   above, which withholds the network exception from entries the launch did not
-  authorize.
+  authorize. A file in the project that an approved launch file names in
+  `mcp_configs` contributes roots only while its content is approved, so an edit
+  withdraws them.
 - **Adds read and exec access, not write access.** Existing write permissions
   remain: a hook directory already under a writable root, such as the worktree
   in `workspace-write`, stays writable.

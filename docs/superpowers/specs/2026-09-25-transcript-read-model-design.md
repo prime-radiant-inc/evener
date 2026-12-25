@@ -685,6 +685,9 @@ calls is recorded (`agent/session_model_call.go:994-996`).
   never goes backwards: the server keeps each closed history's last epoch by
   thread ID (`server/thread_histories.go`), and the recreated history starts
   at least at that epoch, for the life of the boot generation.
+  A history created while its predecessor is still closing, as when a delegate
+  is resumed at once, announces nothing until the predecessor has stopped, so a
+  thread's updates come from one history at a time, in order.
 
 **Persisted instead of ephemeral.**
 - These become presentational entries: `tool_repair`, `goal_ended`,

@@ -1396,6 +1396,10 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 			Lease:     lease,
 			Host:      host,
 		})
+		// run_code tears its cell down when the cell ends. The spawned child has
+		// nobody else to take its result, so without this the session's close
+		// would wait for that delivery until the stop's share of its budget is spent.
+		root.codeAgents.TeardownCell(tripwireCtx(t), "cell-post-spawn")
 		if !res.HookStopped {
 			t.Fatalf("expected cell res.HookStopped=true after delegate PostToolUse continue:false, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
 		}

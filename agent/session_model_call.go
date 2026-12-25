@@ -197,7 +197,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// Read beside the list itself: the request sends this list, so its generation
 	// is the one the provider's input count covers.
 	toolDefsGen := s.toolDefsGen
-	t.ToolDefs = time.Since(tToolDefsStart)
+	t.ToolDefs = s.since(tToolDefsStart)
 	// The task override applies to this round only; s.cfg.ReasoningEffort keeps
 	// the session's configured effort so it is restored when the task ends.
 	reasoningEffort = effectiveReasoningEffort(strings.TrimSpace(s.cfg.ReasoningEffort), effortOverride)
@@ -210,7 +210,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// its own name, so SystemPrompt takes the remainder: the windows nest, so
 	// the remainder is never negative, and the two together cover the phase
 	// exactly once.
-	t.SystemPrompt = time.Since(tPhaseStart) - t.ToolDefs
+	t.SystemPrompt = s.since(tPhaseStart) - t.ToolDefs
 
 	// --- Phase: ContextMgmt ---
 	tPhaseStart = s.sclock().Now()
@@ -222,7 +222,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.repairOrphanedToolResults(ctx, "before model request")
 	baselineSynced := s.foldHistoryBeforeRequest(ctx, round, len(sys))
 
-	t.ContextMgmt = time.Since(tPhaseStart)
+	t.ContextMgmt = s.since(tPhaseStart)
 
 	// --- Phase: HistoryExpand ---
 	tPhaseStart = s.sclock().Now()
@@ -471,7 +471,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		history = expandHistory(historyTurns, scope)
 	}
 
-	t.HistoryExpand = time.Since(tPhaseStart)
+	t.HistoryExpand = s.since(tPhaseStart)
 
 	// --- Phase: RequestBuild ---
 	tPhaseStart = s.sclock().Now()
@@ -680,7 +680,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// actually carries.
 	s.stagePresentedAttentionCoverage(ctx, presentedTurns, deltaTurns)
 	s.stageConversationInputsWithCoverage(presentedTurns, historyCoverage)
-	t.RequestBuild = time.Since(tPhaseStart)
+	t.RequestBuild = s.since(tPhaseStart)
 	return profile, sys, history, req, fullHistory, reasoningEffort, nil
 }
 

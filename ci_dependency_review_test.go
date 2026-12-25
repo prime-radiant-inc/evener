@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,6 +92,87 @@ func TestCIDependencyReviewComparesNothingOutsideAPullRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A dispatch of a branch that has no pull request can be compared with the base
+// it was given, but nobody can have acknowledged its dependency changes: the
+// comparison must run with that said, so a changed module graph still fails.
+func TestCIDependencyReviewDispatchWithoutAPullRequestComparesUnacknowledged(t *testing.T) {
+	repo, base, _ := dependencyReviewCheckout(t)
+
+	outputs, err := runDependencyReviewDispatch(t, repo, base)
+	if err != nil {
+		t.Fatalf("the dispatch step refused a base with no pull request: %v", err)
+	}
+	args := runDependencyReviewCompare(t, repo, dependencyReviewCompareScript(t), map[string]string{
+		"EVENT_NAME":    "workflow_dispatch",
+		"PR_BASE_REF":   "",
+		"DISPATCH_BASE": outputs["base"],
+		"ACKNOWLEDGED":  outputs["acknowledged"],
+	})
+
+	if got, _ := flagValue(args, "--base"); got != base {
+		t.Errorf("--base = %q, want the dispatched base %s", got, base)
+	}
+	if !slices.Contains(args, "--acknowledged=false") {
+		t.Errorf("the compare step's arguments %v do not say the change is unacknowledged", args)
+	}
+}
+
+// With neither a base input nor a pull request there is nothing to compare
+// with, so the step must fail rather than let the job pass uncompared.
+func TestCIDependencyReviewDispatchWithoutABaseOrPullRequestFails(t *testing.T) {
+	repo, _, _ := dependencyReviewCheckout(t)
+
+	outputs, err := runDependencyReviewDispatch(t, repo, "")
+	if err == nil {
+		t.Fatalf("the dispatch step passed with nothing to compare against, outputs %v", outputs)
+	}
+	if len(outputs) != 0 {
+		t.Errorf("the failed dispatch step still set outputs %v", outputs)
+	}
+}
+
+// runDependencyReviewDispatch runs the step that resolves a dispatch's base and
+// acknowledgement, for a branch gh finds no pull request for and with the
+// acknowledged input off. It returns the step's outputs.
+func runDependencyReviewDispatch(t *testing.T, repo, base string) (map[string]string, error) {
+	t.Helper()
+	script := ""
+	for _, step := range readWorkflow(t, ".github/workflows/ci.yml").Jobs["go-dependency-review"].Steps {
+		if step.ID == "dispatch" {
+			script = step.Run
+		}
+	}
+	if script == "" {
+		t.Fatal("go-dependency-review has no dispatch step")
+	}
+	shim := t.TempDir()
+	writeTestFile(t, filepath.Join(shim, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	output := filepath.Join(shim, "output")
+	writeTestFile(t, output, nil, 0o644)
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = repo
+	cmd.Env = append(gittest.Env(),
+		"PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GITHUB_OUTPUT="+output,
+		"GITHUB_REPOSITORY=example/repo",
+		"HEAD_REF=no-pull-request",
+		"BASE_INPUT="+base,
+		"ACK_INPUT=false",
+	)
+	out, runErr := cmd.CombinedOutput()
+	t.Logf("dispatch step output:\n%s", out)
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read the step's outputs: %v", err)
+	}
+	outputs := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		name, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+		outputs[name] = value
+	}
+	return outputs, runErr
 }
 
 // dependencyReviewCompareScript returns the run script of the step that

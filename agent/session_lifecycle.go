@@ -1813,7 +1813,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		resp := modelResp.Response
 
-		timings.LLMCall = time.Since(tPhaseStart)
+		timings.LLMCall = s.since(tPhaseStart)
 
 		if err == nil {
 			// A speculative document strip whose retry succeeded was the fix:
@@ -2036,7 +2036,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if resp.Finish.Reason == llm.FinishReasonPauseTurn {
 			round-- // Don't count pause_turn as a tool round.
 			serverContinuations++
-			timings.TotalRound = time.Since(roundStart)
+			timings.TotalRound = s.since(roundStart)
 			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
 			s.emit(timings)
 			if serverContinuations >= maxServerContinuations {
@@ -2077,7 +2077,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if steerErr != nil {
 				return "", progressed, steerErr
 			}
-			timings.TotalRound = time.Since(roundStart)
+			timings.TotalRound = s.since(roundStart)
 			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
 			s.emit(timings)
 			if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
@@ -2117,7 +2117,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return "", progressed, ferr
 			}
 			round-- // Don't count empty/bare-text retries as tool rounds.
-			timings.TotalRound = time.Since(roundStart)
+			timings.TotalRound = s.since(roundStart)
 			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
 			s.emit(timings)
 			continue
@@ -2174,7 +2174,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			s.hasMutated.Store(true)
 		}
 
-		timings.ToolExec = time.Since(tPhaseStart)
+		timings.ToolExec = s.since(tPhaseStart)
 
 		// --- Phase: Persistence ---
 		tPhaseStart = s.sclock().Now()
@@ -2183,7 +2183,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, persistErr
 		}
 
-		timings.Persistence = time.Since(tPhaseStart)
+		timings.Persistence = s.since(tPhaseStart)
 
 		// PostToolBatch hooks, fired before injectPostToolSteering so their
 		// additionalContext is queued when that function's injectDrainedSteering
@@ -2237,7 +2237,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, afterErr
 		}
 
-		timings.AfterAction = time.Since(tPhaseStart)
+		timings.AfterAction = s.since(tPhaseStart)
 
 		// Evaluate post-tool context usage (including persisted tool outputs and
 		// any completed task_list seam in this batch) before injectPostToolSteering
@@ -2261,7 +2261,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.applyPendingForceCompact(ctx)
 
 		// Emit round timings before checking result delivery.
-		timings.TotalRound = time.Since(roundStart)
+		timings.TotalRound = s.since(roundStart)
 		timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall - timings.ToolExec - timings.Persistence - timings.AfterAction
 		s.emit(timings)
 
@@ -2392,7 +2392,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		}
 		return nil
 	}
-	pending := s.clientMutations.snapshot().PendingExecutions[queuedIdentity.ClientMutationID]
+	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 	if pending.Method == clientMutationMethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
 			return fmt.Errorf("return claimed client start: %w", err)
@@ -2643,7 +2643,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 		}
-		pending := s.clientMutations.snapshot().PendingExecutions[queuedIdentity.ClientMutationID]
+		pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 		// A start or queued input whose attachment bytes vanished from the
 		// scratch fails here, before any turn records the missing path, and the
 		// mutation is retired instead of being returned to the queue to fail

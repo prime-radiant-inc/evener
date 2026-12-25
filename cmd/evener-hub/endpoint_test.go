@@ -39,7 +39,7 @@ func endpointTestRoot(t *testing.T) (string, string) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "EVENER_") && key != "EVENER_HOST_TEMP_BASES" && key != liveStackWarmEnv {
+		if strings.HasPrefix(key, "EVENER_") && key != "EVENER_HOST_TEMP_BASES" && key != "EVENER_OFFLINE" && key != liveStackWarmEnv {
 			t.Setenv(key, "")
 			_ = os.Unsetenv(key)
 		}

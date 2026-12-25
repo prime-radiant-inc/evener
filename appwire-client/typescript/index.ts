@@ -763,6 +763,7 @@ export {
   stableDelegateDisplayStatus,
 } from "./stableDelegate";
 export {
+  isAgentSteer,
   isParentSteer,
   isSuppressedSteeringKind,
   type LabelledSteeringKind,
@@ -780,6 +781,7 @@ export {
   type NotificationTone,
   type ParsedNotification,
   parseSteeringNotifications,
+  qualifySessionRef,
   type SteeringFragment,
   steeringNotificationFragments,
   stripSystemReminder,

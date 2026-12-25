@@ -1257,30 +1257,15 @@ func TestServeACPDelegationInterruptSignalsParentBeforeChildDrain(t *testing.T) 
 			_ = os.WriteFile(filepath.Join(childDir, "cancel-release"), nil, 0o600)
 		}
 	}()
-	// The child answers its cancel only once the test releases it, so the
-	// parent turn can settle here only by the interrupt signalling it first.
-	settled := func() bool {
-		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
-			Ref:          entry.WorkspaceRef,
-			IncludeTurns: true,
-			ItemsView:    string(appwire.TurnItemsViewFull),
-		})
-		if err != nil {
-			return false
-		}
-		for _, row := range page.Thread.Turns {
-			if row.ID == held.Turn.ID {
-				return row.Status != appwire.TurnStatusInProgress
-			}
-		}
-		return false
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for !settled() {
-		if time.Now().After(deadline) {
-			t.Fatal("the parent turn stayed in progress while the interrupt drained its child")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// A connection holds its reads behind a mutation until the mutation answers,
+	// so only another connection can see the turn while the child is draining.
+	f.waitTurnSettled(connectOwner(t, entry), entry, held.Turn)
+	// The drain journals the child's end before it returns, so an interrupt that
+	// drained first has already ended this run. The child itself answers its
+	// cancel only once the test releases it.
+	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
+	if finished := journalEventsOfKind(events, child.ChildID, "delegate_run_finished"); len(finished) != 0 {
+		t.Fatal("the interrupt drained its child before it signalled the parent turn")
 	}
 	if err := os.WriteFile(filepath.Join(childDir, "cancel-release"), nil, 0o600); err != nil {
 		t.Fatalf("release the child cancel: %v", err)

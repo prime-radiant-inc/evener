@@ -56,7 +56,7 @@ func TestExplicitRenamePreservesPublishedPaths(t *testing.T) {
 }
 
 func TestExplicitRenameBackPreservesBothNamespaces(t *testing.T) {
-	f := newPublishedRevisionFixture(t, false)
+	f := newPublishedRevisionFixture(t)
 	ctx := context.Background()
 	if _, err := f.manager.EditMarketplace(ctx, "acme", "other", nil); err != nil {
 		t.Fatal(err)
@@ -117,42 +117,28 @@ func TestExplicitRenameIntoCacheOnlyNamePreservesPackages(t *testing.T) {
 }
 
 func TestExplicitNameReusePublishesImmutableInstall(t *testing.T) {
-	for _, unversioned := range []bool{false, true} {
-		name := "versioned"
-		if unversioned {
-			name = "unversioned-differing-bytes"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newPublishedRevisionFixture(t, unversioned)
-			ctx := context.Background()
-			if _, err := f.manager.EditMarketplace(ctx, "acme", "other", nil); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.manager.EditMarketplace(ctx, "other", "acme", nil); err != nil {
-				t.Fatal(err)
-			}
-			want := f.tree.files["resource.txt"]
-			if unversioned {
-				want = []byte("different bytes at the same unknown revision")
-				if err := os.WriteFile(filepath.Join(f.source, "resource.txt"), want, 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			entry, err := f.manager.Install(ctx, "widget", "acme")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if entry.GitCommitSha != f.entry.GitCommitSha || entry.InstallPath == f.entry.InstallPath {
-				t.Fatalf("same revision reused published path: %+v", entry)
-			}
-			f.assertIntact(t)
-			got, err := os.ReadFile(filepath.Join(entry.InstallPath, "resource.txt"))
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("fresh publication bytes = %q, %v", got, err)
-			}
-			f.assertRegistryTarget(t, entry)
-		})
+	f := newPublishedRevisionFixture(t)
+	ctx := context.Background()
+	if _, err := f.manager.EditMarketplace(ctx, "acme", "other", nil); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := f.manager.EditMarketplace(ctx, "other", "acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	want := f.tree.files["resource.txt"]
+	entry, err := f.manager.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.GitCommitSha != f.entry.GitCommitSha || entry.InstallPath == f.entry.InstallPath {
+		t.Fatalf("same revision reused published path: %+v", entry)
+	}
+	f.assertIntact(t)
+	got, err := os.ReadFile(filepath.Join(entry.InstallPath, "resource.txt"))
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("fresh publication bytes = %q, %v", got, err)
+	}
+	f.assertRegistryTarget(t, entry)
 }
 
 // Catalog fallback metadata can change materialized bytes without changing the

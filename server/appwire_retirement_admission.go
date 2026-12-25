@@ -49,6 +49,7 @@ var daemonRetirementAccessKinds = map[string]string{
 	appwire.MethodEvenerJobsStop:                 "mutation",
 	appwire.MethodNotesHumanSet:                  "mutation",
 	appwire.MethodUrlsRemove:                     "mutation",
+	appwire.MethodEvenerSessionMessage:           "mutation",
 	appwire.MethodThreadShutdown:                 "control",
 	appwire.MethodEvenerDaemonStatus:             "control",
 	appwire.MethodEvenerDaemonRetire:             "control",

@@ -595,6 +595,9 @@ func (s *Session) rebuildToolDefsCache() {
 				td = s.sessionReadFileDefinition()
 			case "memory_read":
 				td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
+			case "job_list", "delegate_send":
+				// Registration also decides whether the schema offers peers.
+				td = s.reg.Get(td.Name).Definition
 			default:
 				// Registration builds descriptions that name the session's result
 				// tool; the profile's copy names the default.

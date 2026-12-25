@@ -390,6 +390,10 @@ held history, also when a read or an older page is merged while they show: only
 the overlay ends them, so a row merged into the history would stand beside the
 recorded one for good.
 
+Recording an entry also drops the live fragments the daemon has yet to publish
+for it. A reply recorded before its first fragment is published has no live
+preview, and readers see it once, from `history/updated`.
+
 The browser applies every `overlay/delta` as it arrives. For a Live session
 held only in the background, each fragment updates the in-memory reply or
 tool output. The first reader of the display turns gets all the fragments

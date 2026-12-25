@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,93 +34,76 @@ func (m *Manager) bundledPublishingDir() string {
 	return filepath.Join(m.Root, publishingDirName, bundledDirName)
 }
 
-// auditPluginContent walks a prepared plugin tree and refuses any Git metadata
-// or link into it. It does not follow symlinks.
-func auditPluginContent(dir string) error {
-	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+// auditPluginContent walks a prepared plugin tree, refuses any Git metadata in
+// it, and is the authority on which links a published plugin keeps: a link
+// that does not resolve inside dir, through every link on the way, is removed
+// and its path relative to dir reported. It does not follow symlinks.
+func auditPluginContent(dir string) (dropped []string, err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if path != dir && isGitName(info.Name()) {
 			return fmt.Errorf("plugin content contains Git metadata at %s", relForDiagnostic(dir, path))
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			reachesGit, err := symlinkReachesGit(dir, path)
-			if err != nil {
-				return err
-			}
-			if reachesGit {
-				return fmt.Errorf("plugin content link %s reaches Git metadata", relForDiagnostic(dir, path))
-			}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return nil
 		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if _, statErr := root.Stat(rel); statErr == nil {
+			return nil
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		dropped = append(dropped, rel)
 		return nil
 	})
+	return dropped, err
 }
 
-func symlinkReachesGit(root, path string) (bool, error) {
-	target, err := readLinkTarget(path)
-	if err != nil {
-		return false, err
+// warnDroppedLinks names the links auditPluginContent removed from a plugin
+// revision that has just been installed. Every install and update path reports
+// through it: on the terminal for the CLI, in the hub's log for the hub.
+func (m *Manager) warnDroppedLinks(key string, dropped []string) {
+	if len(dropped) == 0 {
+		return
 	}
-	if targetTouchesGit(root, target) {
-		return true, nil
+	quoted := make([]string, len(dropped))
+	for i, rel := range dropped {
+		quoted[i] = strconv.Quote(filepath.ToSlash(rel))
 	}
+	_, _ = fmt.Fprintf(m.stderr(), "warning: %s: skipped links that do not resolve inside the plugin: %s\n", key, strings.Join(quoted, ", "))
+}
+
+// resolveInside resolves path through every link and reports the result when
+// it lies inside root and outside Git metadata.
+func resolveInside(root, path string) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(path)
-	return err == nil && targetTouchesGit(resolvedOrSelf(root), resolved), nil
-}
-
-// readLinkTarget returns the path a symlink names, resolved against the
-// link's own directory but not through any further links.
-func readLinkTarget(path string) (string, error) {
-	target, err := os.Readlink(path)
 	if err != nil {
-		return "", err
+		return "", false
 	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
 	}
-	return target, nil
-}
-
-func resolvedOrSelf(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return path
-}
-
-// targetTouchesGit reports whether target reaches a .git entry relative to the
-// content root. Components shared with sourceRoot are namespace, not metadata:
-// a marketplace or plugin may legitimately be named .git, and an ordinary link
-// inside it must not be refused because of that ancestor.
-func targetTouchesGit(sourceRoot, target string) bool {
-	root := filepath.Clean(sourceRoot)
-	target = filepath.Clean(target)
-	if rel, under := pathUnder(root, target); under {
-		return hasGitComponent(rel)
-	}
-	rootParts := pathComponents(root)
-	targetParts := pathComponents(target)
-	common := 0
-	for common < len(rootParts) && common < len(targetParts) && rootParts[common] == targetParts[common] {
-		common++
-	}
-	if common >= len(targetParts) {
-		return false
-	}
-	return hasGitComponent(strings.Join(targetParts[common:], "/"))
-}
-
-func pathComponents(path string) []string {
-	volume := filepath.VolumeName(path)
-	rest := strings.TrimPrefix(filepath.Clean(path), volume)
-	return append([]string{volume}, strings.Split(strings.Trim(rest, string(filepath.Separator)), string(filepath.Separator))...)
+	rel, under := pathUnder(resolvedRoot, resolved)
+	return resolved, under && !hasGitComponent(rel)
 }
 
 // auditBundledPayload refuses an embedded payload carrying Git metadata before
-// it can be renamed into the content root.
+// it can be renamed into the content root. An embedded tree carries no links.
 func auditBundledPayload(dir string) error {
-	return auditPluginContent(dir)
+	_, err := auditPluginContent(dir)
+	return err
 }
 
 func relForDiagnostic(root, path string) string {

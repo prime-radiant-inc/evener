@@ -461,6 +461,7 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	wantConfig.AgentName = "frozen-reviewer"
 	wantConfig.ReasoningEffort = "low"
 	wantConfig.MCPConfigFiles = nil
+	wantConfig.ProjectMCPConfigFiles = nil
 	wantConfig.MCPInline = nil
 	wantConfig.Sandbox = "read-only"
 	wantConfig.SandboxNet = new(true)

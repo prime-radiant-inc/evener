@@ -95,14 +95,11 @@ func coverageFetchSources(t *testing.T) {
 	if sha, err := fetchPluginSource(ctx, Source{Kind: SourceGitSubdir, Path: "sub"}, "", dst); err != nil || sha != "sha" {
 		t.Fatalf("sparse fetch = %q, %v", sha, err)
 	}
-	sourceStat = func(string) (os.FileInfo, error) { return nil, boom }
+	// A sparse clone that did not check out the folder leaves nothing to copy.
+	sourceSparseClone = func(context.Context, string, string, string, string, string) error { return nil }
 	if _, err := fetchPluginSource(ctx, Source{Kind: SourceGitSubdir, Path: "sub"}, "", filepath.Join(t.TempDir(), "dst")); err == nil {
 		t.Fatal("sparse copy failure accepted")
 	}
-	if _, err := fetchPluginSource(ctx, Source{Kind: SourceDirectory, Path: "x"}, "", "y"); err == nil {
-		t.Fatal("directory failure accepted")
-	}
-	sourceStat = os.Stat
 	if _, err := fetchPluginSource(ctx, Source{Kind: "bad"}, "", ""); err == nil {
 		t.Fatal("bad source accepted")
 	}
@@ -114,11 +111,11 @@ func coverageCopyTreeErrors(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(file, t.TempDir()); err == nil {
+	if err := copyTree(root, file, t.TempDir()); err == nil {
 		t.Fatal("file source accepted")
 	}
 	// A destination root that is a regular file cannot receive the tree.
-	if err := copyTree(root, file); err == nil {
+	if err := copyTree(root, root, file); err == nil {
 		t.Fatal("destination file accepted as a directory")
 	}
 	// A directory already sitting where a file belongs cannot be overwritten.
@@ -126,16 +123,24 @@ func coverageCopyTreeErrors(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dst, "file"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(root, dst); err == nil {
+	if err := copyTree(root, root, dst); err == nil {
 		t.Fatal("directory over a file accepted")
 	}
-	// A link that resolves nowhere cannot be dereferenced into a file.
+	// A source outside the repository root is not copied at all.
+	if err := copyTree(t.TempDir(), root, t.TempDir()); err == nil {
+		t.Fatal("source outside its repository accepted")
+	}
+	// A link that resolves nowhere is copied as a link, and the audit drops it.
 	dangling := t.TempDir()
 	if err := os.Symlink(filepath.Join(dangling, "missing"), filepath.Join(dangling, "link")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
-	if err := copyTree(dangling, t.TempDir()); err == nil {
-		t.Fatal("dangling link accepted")
+	copied := filepath.Join(t.TempDir(), "copied")
+	if err := copyTree(dangling, dangling, copied); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := auditPluginContent(copied); err != nil || len(dropped) != 1 {
+		t.Fatalf("dangling link audit dropped %v, %v", dropped, err)
 	}
 }
 

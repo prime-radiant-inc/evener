@@ -47,6 +47,9 @@ type webE2EServerInfo struct {
 	WorkDir   string `json:"work_dir"`
 	NotesFile string `json:"notes_file"`
 	Model     string `json:"model"`
+	// FinishURL takes the POST that finishes the replies the scripted
+	// provider holds open for a test to read live.
+	FinishURL string `json:"finish_url"`
 }
 
 type webE2EOptions struct {
@@ -165,6 +168,7 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 			WorkDir:   workDir,
 			NotesFile: notesFile,
 			Model:     e2eFakeModel,
+			FinishURL: provider.FinishHeldURL(),
 		}); err != nil {
 			return err
 		}
@@ -321,6 +325,7 @@ func answerE2EModelCall(call *fakellm.Call, notesFile string) {
 		if strings.Contains(text, e2eNotesSentinel) {
 			reply += " " + e2eNotesSentinel
 		}
+		call.HoldFinish()
 		respondCommunicate(call, reply)
 		return
 	}

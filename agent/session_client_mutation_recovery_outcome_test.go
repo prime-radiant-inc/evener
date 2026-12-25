@@ -14,7 +14,7 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	acceptHeadlessStart(t, store, "start-fenced", "work", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -86,7 +86,7 @@ func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	acceptHeadlessStart(t, store, "start-completed", "work", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -139,7 +139,7 @@ func TestHeadlessRecoveryStartOutcomeSurvivesReplayUntilAcknowledged(t *testing.
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	acceptHeadlessStart(t, store, "start-unrecorded", "unrecorded work", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}

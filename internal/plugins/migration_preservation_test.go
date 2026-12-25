@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // These snapshots are independent of registry rekeying: superseded revisions
@@ -653,7 +655,7 @@ func TestAutomaticMigrationRecoveryRetainsUnreadableOwnership(t *testing.T) {
 			plantRenameMarker(t, m, "a/b", "a-b")
 			unreadable := filepath.Join(m.cacheDir(), "a-b")
 			if failure == "directory-source" {
-				unreadable = t.TempDir()
+				unreadable = testfs.CanonicalTempDir(t)
 				mk, err := m.loadMarketplaces()
 				if err != nil {
 					t.Fatal(err)

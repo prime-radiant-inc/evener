@@ -535,6 +535,39 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 	}
 }
 
+const (
+	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<session-notification>`; answer one by sending to its `from`."
+	peerRefDescription  = "session ref (`local:...`) from `job_list` with `peers`, or a notification's `from`"
+)
+
+// WithPeerRecipient adds the hub's other sessions as recipients of a
+// delegate_send definition.
+func WithPeerRecipient(def llm.ToolDefinition) llm.ToolDefinition {
+	def.Description += " " + peerSendDescription
+	def.Parameters = CloneSchemaMap(def.Parameters)
+	properties := def.Parameters["properties"].(map[string]any)
+	properties["to"] = map[string]any{"type": "string", "description": "Child by `dlg_...` ID, or a " + peerRefDescription + "."}
+	properties["max_wait_ms"].(map[string]any)["description"] = "Children only. " + properties["max_wait_ms"].(map[string]any)["description"].(string)
+	return def
+}
+
+// DefPeerSend defines delegate_send for a session without native delegates.
+func DefPeerSend() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Name:        "delegate_send",
+		Description: peerSendDescription,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"to":      map[string]any{"type": "string", "description": "A " + peerRefDescription + "."},
+				"content": map[string]any{"type": "string", "description": "Content."},
+			},
+			"required": []string{"to", "content"},
+		},
+	}
+}
+
 // DefModelList exposes a bounded read-only view of a startup-frozen model
 // snapshot. Cursor values are opaque and snapshot-authenticated by the agent.
 // Paging never re-enumerates a provider, so the description names the
@@ -696,6 +729,23 @@ func DefJobListNamed(resultTool string) llm.ToolDefinition {
 			"required": []any{},
 		},
 	}
+}
+
+// WithPeerListing adds the argument that lists the hub's other sessions to a
+// job_list definition.
+func WithPeerListing(def llm.ToolDefinition) llm.ToolDefinition {
+	def.Description += " Pass `peers` alone to list this hub's other running sessions and what each says it is working on; check it before changing shared work such as a branch, a pull request, or files outside your worktree."
+	def.Parameters = CloneSchemaMap(def.Parameters)
+	def.Parameters["properties"].(map[string]any)["peers"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"search": map[string]any{"type": "string", "description": "Case-insensitive text to find in a session's name, project, directory, branch, task or whiteboard."},
+			"cursor": map[string]any{"type": "string", "description": "`nextCursor` from the previous page."},
+		},
+		"description": "List other running sessions (`{}` for all).",
+	}
+	return def
 }
 
 func DefJobStop() llm.ToolDefinition {

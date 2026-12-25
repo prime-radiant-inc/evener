@@ -390,3 +390,16 @@ func TestBuildWebKeepsThePersonalAgentsDocOnTheUserConfigRoot(t *testing.T) {
 		}
 	})
 }
+
+// A running command's sandbox masks only files that exist, so the hub's key is
+// there before the hub starts any session.
+func TestLoadProvidersCreatesTheEndpointFingerprintKey(t *testing.T) {
+	r, _ := envCaptureRuntime(t, "")
+	info, err := os.Stat(filepath.Join(r.hubReg.Get().StateRoot(), endpointFingerprintKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("key mode = %04o, want owner-only", info.Mode().Perm())
+	}
+}

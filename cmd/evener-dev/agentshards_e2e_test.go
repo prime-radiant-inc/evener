@@ -1156,6 +1156,144 @@ func TestHubShardsBuildsTheLiveStackBinariesOnce(t *testing.T) {
 	}
 }
 
+// goBesideWrapper is goWrapper with a `go` that lets a test build finish only
+// once the prebuild has started, so a run that holds the prebuild back fails.
+// It drops -race before building: the fixture needs no race runtime.
+func goBesideWrapper(t *testing.T) (dir, logPath string) {
+	t.Helper()
+	dir, logPath = goWrapper(t)
+	recordingGo := filepath.Join(dir, "recording-go")
+	if err := os.Rename(filepath.Join(dir, "go"), recordingGo); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+if [ "$1 $2" = "test -c" ]; then
+	tries=0
+	until grep -q '^build ' ` + shellquote.Literal(logPath) + ` 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 300 ] || { echo "the prebuild never started" >&2; exit 1; }
+		sleep 0.1
+	done
+fi
+for arg; do
+	shift
+	[ "$arg" = -race ] || set -- "$@" "$arg"
+done
+exec ` + shellquote.Literal(recordingGo) + ` "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, logPath
+}
+
+// The agent package's sandbox tests run a static cmd/evener, which every shard
+// process holding one would compile again. agent-shards builds it once, beside
+// the test binary it shares no compiled package with, and hands it to them all.
+// A cmd/evener that does not build is those tests' failure to report, not the
+// whole package's.
+func TestAgentShardsBuildTheStaticBinaryOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the go wrapper this test counts through is a POSIX shell script")
+	}
+	bin := buildEvenerDev(t)
+	for _, tc := range []struct{ name, body, want string }{
+		{"a binary that builds", `fmt.Print("fixture-static")`, "fixture-static"},
+		{"a binary that does not", `fmt.Print(thisSymbolDoesNotExist)`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Its cmd/evener belongs to a root module, as the repository's does.
+			workRoot := hubFixtureLiveStackRoot(t)
+			if err := os.Symlink(fixtureModule(t), filepath.Join(workRoot, "agent")); err != nil {
+				t.Fatal(err)
+			}
+			main := "package main\n\nimport \"fmt\"\n\nfunc main() { " + tc.body + " }\n"
+			if err := os.WriteFile(filepath.Join(workRoot, "cmd", "evener", "main.go"), []byte(main), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			seenDir := t.TempDir()
+			wrapperDir, goLog := goBesideWrapper(t)
+			cmd := exec.Command(bin, "dev", "agent-shards")
+			cmd.Dir = workRoot
+			cmd.Env = append(os.Environ(),
+				"TMPDIR="+t.TempDir(), "AGENT_SHARD_CACHE_DIR="+t.TempDir(),
+				"GOWORK=off", "GOENV=off", "GOFLAGS=",
+				"AGENT_SHARD_COUNT=2", "AGENT_SHARD_NO_SURVEY=1",
+				shardrun.StaticBinEnv+"=",
+				"SHARD_FIXTURE_STATIC_DIR="+seenDir,
+				"PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("agent-shards: %v\n%s", err, out)
+			}
+			data, err := os.ReadFile(goLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if builds := countBuilds(data, shardrun.PrebuiltBinTarget); builds != 1 {
+				t.Errorf("go build ./cmd/evener ran %d times, want once for the run:\n%s", builds, data)
+			}
+			if phases, _ := shardPhases(t, "agent", string(out)); phases["static-bin"] == 0 {
+				t.Errorf("no static-bin phase in the timing summary:\n%s", out)
+			}
+			seen, err := filepath.Glob(filepath.Join(seenDir, "shard.*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(seen) != 2 {
+				t.Fatalf("%d shards ran, want 2:\n%s", len(seen), out)
+			}
+			for _, path := range seen {
+				if got, err := os.ReadFile(path); err != nil || string(got) != tc.want {
+					t.Errorf("a shard's static binary printed %q (%v), want %q", got, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// Under -race the test build and the live-stack build share no compiled
+// package, so hub-shards must not hold one back for the other.
+func TestHubShardsBuildsTheLiveStackBesideARaceTestBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the go wrapper this test counts through is a POSIX shell script")
+	}
+	bin := buildEvenerDev(t)
+	workRoot := hubFixtureLiveStackRoot(t)
+	wrapperDir, goLog := goBesideWrapper(t)
+	liveDir := t.TempDir()
+	cmd := exec.Command(bin, "dev", "hub-shards", "-race")
+	cmd.Dir = workRoot
+	cmd.Env = append(os.Environ(), append(hubFixtureToolchainEnv(t),
+		"HUB_SHARD_COUNT=2",
+		"HUB_SHARD_CONCURRENCY=2",
+		"HUB_SHARD_NO_SURVEY=1",
+		"SHARD_FIXTURE_LIVE_STACK=1",
+		"SHARD_FIXTURE_LIVE_DIR="+liveDir,
+		"SHARD_FIXTURE_LIVE_EXPECT=2",
+		"PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hub-shards -race over the live-stack fixture failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(goLog)
+	if err != nil {
+		t.Fatalf("reading the go wrapper log: %v", err)
+	}
+	if builds := countBuilds(data, shardrun.PrebuiltBinTarget); builds != 1 {
+		t.Fatalf("go build ./cmd/evener ran %d times, want once for the run:\n%s", builds, data)
+	}
+	seen, err := filepath.Glob(filepath.Join(liveDir, "seen.*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("expected both fixture shards to start with the live-stack binaries, got %v:\n%s", seen, out)
+	}
+}
+
 // TestHubShardsNamesALiveStackBuildFailure keeps a broken ./cmd/evener from
 // surfacing as an opaque shard failure: the run exits nonzero at the build and
 // no fixture test runs.

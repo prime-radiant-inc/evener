@@ -128,11 +128,11 @@ func (s *Server) historyPublishers(threadID, ref, bootGeneration string) (func(a
 	loaded, _ := s.appHistories.publications.Load(threadID)
 	publication, _ := loaded.(*historyPublication)
 	publish := func(params appwire.HistoryUpdatedParams) error {
-		s.commitHistoryNotification(threadID, publication, appwire.NotifyHistoryUpdated, params)
+		s.commitHistoryNotification(threadID, bootGeneration, publication, appwire.NotifyHistoryUpdated, params)
 		return nil
 	}
 	resync := func(epoch uint64) {
-		s.commitHistoryNotification(threadID, publication, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref, BootGeneration: bootGeneration, Epoch: epoch})
+		s.commitHistoryNotification(threadID, bootGeneration, publication, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref, BootGeneration: bootGeneration, Epoch: epoch})
 	}
 	return publish, resync
 }
@@ -168,22 +168,20 @@ func (s *Server) descendantBootGenerationLocked() string {
 // commitHistoryNotification commits one notification from threadID's history
 // projection, if the thread is still served: a history detached by an
 // identity replacement may still be finishing a projection, and what it
-// publishes describes a thread nobody reads any more.
-func (s *Server) commitHistoryNotification(threadID string, publication *historyPublication, method string, params any) {
+// publishes describes a thread nobody reads any more, or a descendant the new
+// tree serves under its own boot generation. A released delegate is still
+// served, so whatever its closing history has left to say commits.
+func (s *Server) commitHistoryNotification(threadID, bootGeneration string, publication *historyPublication, method string, params any) {
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		target, served := s.historyTargetLocked(threadID)
-		if !served {
+		if !served || threadID != s.appThreadID && bootGeneration != s.descendantBootGenerationLocked() {
 			return nil
 		}
 		var notifications []appserver.SequencedNotification
 		if publication != nil {
-			h := s.appHistories.get(threadID)
-			if h == nil || h.historyPublication != publication {
-				return nil
-			}
-			next := h.conversationProvenance()
+			next := publication.conversationProvenance()
 			old := s.appEnvelope.ConversationProvenance
 			if threadID == s.appThreadID && next != nil && (old == nil || old.InstanceID != next.InstanceID || old.Revision < next.Revision) {
 				s.appEnvelope.ConversationProvenance = next

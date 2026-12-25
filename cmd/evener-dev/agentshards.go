@@ -58,7 +58,9 @@ package dev
 // hub-shards also builds ./cmd/evener once, before any child runs, and exports
 // the directory through EVENER_HUB_LIVE_STACK_BIN. cmd/evener-hub's TestMain
 // warms that same build before m.Run; without this it would build and link a
-// copy in every shard process and in the survey.
+// copy in every shard process and in the survey. agent-shards does the same for
+// the static binary the agent package's sandbox tests run, through
+// EVENER_AGENT_STATIC_BIN.
 //
 // Scratch is "<label>-test-shards.<pid>" under TMPDIR, reclaimed from dead
 // runs at startup (internal/devtool/scratch): the janitor this replaced is
@@ -111,14 +113,12 @@ type shardsConfig struct {
 	signals        <-chan os.Signal
 	// part selects the shards this run starts; the zero value runs them all.
 	part shardPart
-	// liveStack builds ./cmd/evener once, before any child runs, and exports
-	// the directory to every process through shardrun.PrebuiltBinDirEnv. The
-	// hub package's TestMain warms the same binaries otherwise, once per shard
-	// and once for the survey.
-	liveStack bool
-	// env is inherited by every child this run starts. prepareLiveStack fills
-	// it when liveStack is set; tests that build a config directly leave it
-	// empty.
+	// prebuild is the build of ./cmd/evener the package's tests share. The run
+	// makes it once, before any child starts; each shard process would make its
+	// own otherwise.
+	prebuild prebuild
+	// env is inherited by every child this run starts. prepareBinary fills it
+	// for a prebuild; tests that build a config directly leave it empty.
 	env []string
 	// jsonDir, when set (EVENER_SHARD_JSON_DIR), writes each shard's run as
 	// durable `-test.v` text under it and one package-wall row at the end, so
@@ -133,35 +133,45 @@ type shardsConfig struct {
 	slotWait func()
 }
 
+// prebuild names a build of ./cmd/evener, and its phase in the timing summary.
+type prebuild string
+
+const (
+	noPrebuild prebuild = ""
+	// liveStack is the directory of binaries cmd/evener-hub's TestMain warms.
+	liveStack prebuild = "live-stack"
+	// staticBin is the binary the agent package's tests run inside bwrap. Without
+	// cgo it shares no compiled package with a test build.
+	staticBin prebuild = "static-bin"
+)
+
 // runAgentShards and runHubShards are the subcommand entries: environment in,
 // exit code out. Each package reads its own <PREFIX>_SHARD_* variables.
 func runAgentShards(args []string) int {
-	return runPackageShards("agent", "agent", "agent", "AGENT", false, args)
+	return runPackageShards("agent", "agent", "agent", "AGENT", staticBin, args)
 }
 
 // runHubShards builds from the repository root, the module cmd/evener-hub
 // belongs to, so path-valued build flags resolve where the gate's root-module
-// go test resolves them; the shards still run in the package directory. It also
-// owns the live-stack prebuild: the hub tests share ./cmd/evener, and a module
-// without that package (the shard fixtures) has no live stack to build.
+// go test resolves them; the shards still run in the package directory.
 func runHubShards(args []string) int {
-	liveStack := false
-	if info, err := os.Stat(filepath.Join("cmd", "evener")); err == nil && info.IsDir() {
-		liveStack = true
-	}
 	return runPackageShards("hub", ".", filepath.Join("cmd", "evener-hub"), "HUB", liveStack, args)
 }
 
 // runCLIShards shards cmd/evener, the CLI's ~340 mostly-serial serve and run
 // lifecycle tests, the same way.
 func runCLIShards(args []string) int {
-	return runPackageShards("cli", ".", filepath.Join("cmd", "evener"), "CLI", false, args)
+	return runPackageShards("cli", ".", filepath.Join("cmd", "evener"), "CLI", noPrebuild, args)
 }
 
 // runPackageShards shards the package in pkgDir, building it from moduleDir
 // (its module's root; both relative to the repository root), naming it label
-// in its output and reading envPrefix_SHARD_* for its settings.
-func runPackageShards(label, moduleDir, pkgDir, envPrefix string, liveStack bool, args []string) int {
+// in its output and reading envPrefix_SHARD_* for its settings. A module without
+// cmd/evener (the shard fixtures) has nothing to prebuild.
+func runPackageShards(label, moduleDir, pkgDir, envPrefix string, shared prebuild, args []string) int {
+	if info, err := os.Stat(filepath.Join("cmd", "evener")); err != nil || !info.IsDir() {
+		shared = noPrebuild
+	}
 	env := func(name string) string { return envPrefix + "_SHARD_" + name }
 	count, err := envPositiveInt(env("COUNT"), 4)
 	if err != nil {
@@ -215,7 +225,7 @@ func runPackageShards(label, moduleDir, pkgDir, envPrefix string, liveStack bool
 		stdout:         os.Stdout,
 		stderr:         os.Stderr,
 		signals:        signals,
-		liveStack:      liveStack,
+		prebuild:       shared,
 		jsonDir:        os.Getenv("EVENER_SHARD_JSON_DIR"),
 		jsonPackage:    os.Getenv("EVENER_SHARD_JSON_PACKAGE"),
 	})
@@ -494,6 +504,18 @@ func runShards(cfg shardsConfig) int {
 		return 1
 	}
 	buildArgs = append(buildArgs, "-o", build, buildTarget)
+	// A test build that shares no compiled package with the prebuild spends most
+	// of its time in one compile that uses one core, so the two run side by side.
+	// The live stack shares them with a plain test build, so it follows that and
+	// finds them cached.
+	binary := func() binaryBuild { return cfg.timedBinary(in, logdir) }
+	if cfg.prebuild == staticBin || cfg.prebuild == liveStack && slices.Contains(parsed.build, "-race") {
+		started := make(chan binaryBuild, 1)
+		go func() { started <- cfg.timedBinary(in, logdir) }()
+		binary = sync.OnceValue(func() binaryBuild { return <-started })
+		// A failed test build returns early; its sibling must not outlive the run.
+		defer binary()
+	}
 	buildStart := time.Now()
 	if err = cfg.runToLog(in, buildLog, buildDir, "go", buildArgs...); err != nil {
 		if code := in.exitCode(); code != 0 {
@@ -509,18 +531,21 @@ func runShards(cfg shardsConfig) int {
 	buildSeconds := time.Since(buildStart).Seconds()
 
 	phases := []phaseTime{{"build", buildSeconds}}
-	if cfg.liveStack {
-		liveStackStart := time.Now()
-		env, err := cfg.prepareLiveStack(in, logdir)
-		phases = append(phases, phaseTime{"live-stack", time.Since(liveStackStart).Seconds()})
-		if err != nil {
+	if cfg.prebuild != noPrebuild {
+		built := binary()
+		phases = append(phases, phaseTime{string(cfg.prebuild), built.seconds})
+		if err := built.err; err != nil {
 			if code := in.exitCode(); code != 0 {
 				return code
 			}
 			_, _ = fmt.Fprintf(cfg.stderr, "%s-shards: %v\n", cfg.label, err)
-			return 1
+			// The few agent tests that run the binary build it themselves and
+			// report this failure; the rest still run.
+			if cfg.prebuild != staticBin {
+				return 1
+			}
 		}
-		cfg.env = env
+		cfg.env = built.env
 	}
 
 	// The test set's identity keys the survey cache; the same listing also
@@ -1076,23 +1101,45 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// prepareLiveStack builds ./cmd/evener once for the whole run and returns the
-// environment that hands the directory to every child. The hub package's
-// TestMain warms these binaries before m.Run, so without this build each shard
-// and the survey pay for their own compile. An outer runner's directory wins
-// over building another copy.
-func (cfg shardsConfig) prepareLiveStack(in *interrupter, logdir string) ([]string, error) {
-	if dir := os.Getenv(shardrun.PrebuiltBinDirEnv); dir != "" {
+// binaryBuild is what one prepareBinary returned and its wall seconds.
+type binaryBuild struct {
+	env     []string
+	err     error
+	seconds float64
+}
+
+func (cfg shardsConfig) timedBinary(in *interrupter, logdir string) binaryBuild {
+	start := time.Now()
+	env, err := cfg.prepareBinary(in, logdir)
+	return binaryBuild{env, err, time.Since(start).Seconds()}
+}
+
+// prepareBinary makes the run's prebuild and returns the environment that hands
+// it to every child. An outer runner's live-stack directory wins over building
+// another copy.
+func (cfg shardsConfig) prepareBinary(in *interrupter, logdir string) ([]string, error) {
+	if cfg.prebuild == liveStack && os.Getenv(shardrun.PrebuiltBinDirEnv) != "" {
 		return []string{shardrun.PrebuiltBinWarmEnv + "=1"}, nil
 	}
-	dir := filepath.Join(logdir, "live-stack-bin")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("build live-stack binaries: %w", err)
+	dir, err := filepath.Abs(filepath.Join(logdir, string(cfg.prebuild)))
+	if err != nil {
+		return nil, fmt.Errorf("build %s: %w", cfg.prebuild, err)
 	}
-	buildLog := filepath.Join(logdir, "live-stack-build.log")
-	if err := cfg.runToLog(in, buildLog, cfg.moduleDir, "go", "build", "-o", filepath.Join(dir, shardrun.PrebuiltBinName), shardrun.PrebuiltBinTarget); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("build %s: %w", cfg.prebuild, err)
+	}
+	bin := filepath.Join(dir, shardrun.PrebuiltBinName)
+	build := []string{"go", "build", "-o", bin, shardrun.PrebuiltBinTarget}
+	if cfg.prebuild == staticBin {
+		build = append([]string{"env", "CGO_ENABLED=0"}, build...)
+	}
+	buildLog := filepath.Join(logdir, string(cfg.prebuild)+"-build.log")
+	if err := cfg.runToLog(in, buildLog, ".", build[0], build[1:]...); err != nil {
 		data, _ := os.ReadFile(buildLog)
-		return nil, fmt.Errorf("build live-stack binaries: %w\n%s", err, data)
+		return nil, fmt.Errorf("build %s: %w\n%s", cfg.prebuild, err, data)
+	}
+	if cfg.prebuild == staticBin {
+		return []string{shardrun.StaticBinEnv + "=" + bin}, nil
 	}
 	return []string{
 		shardrun.PrebuiltBinDirEnv + "=" + dir,

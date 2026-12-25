@@ -152,7 +152,7 @@ func (s *Session) ConversationProvenance() *appwire.ConversationProvenanceState 
 	for {
 		var journal clientMutationSnapshot
 		if s.clientMutations != nil {
-			journal = s.clientMutations.snapshot()
+			journal = s.clientMutations.committed()
 		}
 		state := s.conversationSnapshot(journal)
 		if s.clientMutations == nil {
@@ -187,7 +187,7 @@ func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.
 		}
 	}
 	for id, pending := range journal.PendingExecutions {
-		if len(pending.Input) > 0 && len(journal.Journal[id].ConversationInputIDs) == 0 {
+		if pending.Method != clientMutationMethodSessionMessage && len(pending.Input) > 0 && len(journal.Journal[id].ConversationInputIDs) == 0 {
 			state.Authoritative = false
 		}
 	}

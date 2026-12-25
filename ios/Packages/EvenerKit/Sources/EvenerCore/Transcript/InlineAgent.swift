@@ -1,11 +1,14 @@
 import AppWireTypes
 import Foundation
 
-/// A child conversation identified by a delegate tool or a daemon notification.
+/// A conversation a tool call or a daemon notification names: a child's, or
+/// another session's that messages went to or came from.
 public struct InlineAgent: Hashable, Identifiable, Sendable {
     public enum Target: Hashable, Sendable {
         case transcript(String)
         case delegateID(String)
+        /// Another session, which is no agent of this one.
+        case session(String)
     }
     public let target: Target
     /// What a list of agents calls it: its name, else its description, else
@@ -14,6 +17,11 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
     /// `name` is the agent's description, because the app holds no name for it.
     var isNamedByDescription = false
     public var id: String { target.id }
+    /// Whether it is another session rather than an agent of this one.
+    public var isSession: Bool {
+        if case .session = target { return true }
+        return false
+    }
     var ref: String? {
         if case .transcript(let ref) = target { return ref }
         return nil
@@ -35,7 +43,7 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
 extension InlineAgent.Target {
     var id: String {
         switch self {
-        case .transcript(let ref), .delegateID(let ref): ref
+        case .transcript(let ref), .delegateID(let ref), .session(let ref): ref
         }
     }
 
@@ -46,6 +54,7 @@ extension InlineAgent.Target {
             switch self {
             case .transcript(let ref): entry.childRef == ref
             case .delegateID(let id): entry.delegateId == id
+            case .session: false
             }
         }
         return entries.count == 1 ? entries.first : nil
@@ -155,6 +164,7 @@ struct InlineAgentResolver {
             let receipt = launch ? parseJSONObject(item.output) : nil
             let outline = item.outlineMeta?.delegate
             let arguments = parseArguments(item.argumentsJSON)
+            if let recipient = messagedSession(arguments) { return [session(recipient, name: nil)].compactMap { $0 } }
             let id = state?.string("delegate_id") ?? receipt?.string("delegate_id") ?? outline?.delegateId.nonBlank
                 ?? (launch ? nil : arguments.string("to") ?? arguments.string("target"))
             guard id?.nonBlank != nil else { return [] }
@@ -174,8 +184,17 @@ struct InlineAgentResolver {
     }
 
     func inlineAgent(for notification: SteeringNotification) -> InlineAgent? {
+        if notification.source == .session { return session(notification.transcriptRef, name: notification.name) }
         guard notification.source == .delegate else { return nil }
         return agent(id: notification.delegateId, ref: recordedChildRef(notification.transcriptRef), name: notification.name)
+    }
+
+    /// Another session on the host that recorded `recorded`, or nil for one
+    /// this conversation cannot reach.
+    private func session(_ recorded: String?, name: String?) -> InlineAgent? {
+        guard let other = recordedChildRef(recorded), isValidTranscriptRef(other), other != ref,
+              other.prefix(while: { $0 != ":" }) == ref.prefix(while: { $0 != ":" }) else { return nil }
+        return InlineAgent(target: .session(other), name: name ?? other)
     }
 
     /// A producer records its own children as local. A controller may have
@@ -221,4 +240,12 @@ struct InlineAgentResolver {
         }
         return match ?? labelled(.delegateID(id))
     }
+}
+
+/// The session a `delegate_send` call messages, as recorded; nil when it
+/// messages an agent. A Manager's send, which carries an `input_mode`, gives a
+/// session its person's input and is no message between sessions.
+func messagedSession(_ arguments: [String: JSONValue]) -> String? {
+    guard arguments["input_mode"] == nil, let to = arguments.string("to"), isValidTranscriptRef(to) else { return nil }
+    return to
 }

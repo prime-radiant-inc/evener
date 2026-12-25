@@ -164,6 +164,36 @@ func resolveBuckets(stateBase string) ([]bucket, string, error) {
 	return []bucket{{dir: stateBase, projectID: ""}}, stateBase, nil
 }
 
+// ReadPaths lists every existing file the commands could open under stateBase
+// (the files pathsFor names, for every session of every bucket), and each
+// entry beside them. A caller whose reads are confined checks these first,
+// since the commands follow symlinks (globBuckets).
+func ReadPaths(stateBase string) ([]string, error) {
+	buckets, _, err := resolveBuckets(stateBase)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, b := range buckets {
+		mutations := filepath.Join(b.dir, "mutations")
+		stores, _ := os.ReadDir(mutations)
+		for _, store := range stores {
+			paths = append(paths, filepath.Join(mutations, store.Name()))
+		}
+		entries, _ := os.ReadDir(schema.SessionsDir(b.dir))
+		for _, entry := range entries {
+			paths = append(paths, filepath.Join(schema.SessionsDir(b.dir), entry.Name()))
+			inside := pathsFor(b, entry.Name())
+			for _, journal := range []string{inside.JobsPath, inside.DelegatesPath} {
+				if fileExists(journal) {
+					paths = append(paths, journal)
+				}
+			}
+		}
+	}
+	return paths, nil
+}
+
 // globBuckets enumerates the bucket directories under a projects dir. Every
 // directory is a bucket: bucket identity is the actual directory name, and
 // filtering on identifier.ValidateProjectID would hide a legacy- or

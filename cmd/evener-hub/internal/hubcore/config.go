@@ -69,6 +69,7 @@ type WebConfig struct {
 	RunDir                    string                   // run directory where rendezvous files live
 	SpawnTimeout              time.Duration            // how long the Hub waits for a spawned daemon to report ready; surfaced in settings
 	DaemonIdleTimeout         time.Duration            // configured idle-retirement deadline the Hub passes to spawned daemons; surfaced in settings
+	PeerMessaging             bool                     // whether sessions on this hub may list and message each other
 	PastIndexPath             string                   // path to the searchable past-index mirror, for display in settings
 	Roster                    *Roster
 	Past                      *PastIndex

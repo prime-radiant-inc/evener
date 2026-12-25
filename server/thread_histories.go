@@ -30,6 +30,10 @@ type threadHistories struct {
 	// thread/clear replaces the served root, whose new session is another
 	// thread). It holds one number per thread the process ever served.
 	lastEpoch map[string]uint64
+	// lastDone is, for each detached thread, the done channel of the history
+	// detached last: the thread's next history announces nothing before it
+	// closes, so one history at a time speaks for a thread, in order.
+	lastDone map[string]<-chan struct{}
 	// unclosed counts the histories created here whose close has not
 	// finished, detached ones included: a replace or release closes what it
 	// detached on its own goroutine, and close waits for those as well
@@ -48,6 +52,7 @@ func newThreadHistories(cacheCapacity, budgetBytes int) *threadHistories {
 		cache:     transcriptindex.NewCache(cacheCapacity),
 		budget:    appoverlay.NewBudget(budgetBytes),
 		lastEpoch: map[string]uint64{},
+		lastDone:  map[string]<-chan struct{}{},
 	}
 }
 
@@ -148,6 +153,7 @@ func (r *threadHistories) ensureLocked(
 		recordedLength: recordedLength,
 		epoch:          epoch,
 		bootGeneration: bootGeneration,
+		after:          r.lastDone[threadID],
 		onClosed:       r.unclosed.Done,
 	})
 	// Counted once it exists (construction panics on a missing boot
@@ -197,7 +203,8 @@ func (r *threadHistories) detach(threadID string) *threadHistory {
 
 // detachLocked removes threadID's history and retires it: it takes no more
 // entries and recovers no more (its epoch is final), and a history recreated
-// for the thread starts at that epoch. Callers hold r.mu.
+// for the thread starts at that epoch, once this one has closed. Callers hold
+// r.mu and close what they detached.
 func (r *threadHistories) detachLocked(threadID string) *threadHistory {
 	loaded, ok := r.threads.LoadAndDelete(threadID)
 	if !ok {
@@ -205,6 +212,7 @@ func (r *threadHistories) detachLocked(threadID string) *threadHistory {
 	}
 	h := loaded.(*threadHistory)
 	r.lastEpoch[threadID] = max(r.lastEpoch[threadID], h.retire())
+	r.lastDone[threadID] = h.done
 	r.publications.CompareAndDelete(threadID, h.historyPublication)
 	return h
 }
