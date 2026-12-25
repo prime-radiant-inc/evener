@@ -126,6 +126,7 @@ const same = (a, b) => letters(b).includes(letters(a));
 function clocks(el, text) {
   if (AGO.test(text) || el.getAttribute("data-testid") === "rail-row-time") return el.getAttribute("title") === null ? "<ago>" : `<${el.getAttribute("title")}>`;
   if (SENT.test(text) && el.closest("[data-testid=pending-row-stack]") !== null) return text.replace(SENT, "");
+  if (el.getAttribute("data-testid") === "subagent-stats" && el.getAttribute("data-kind") === "running") text = text.replace(/\d+[smhd](?:\d+[smh])?$/, "<elapsed>");
   return text.replace(RUNNING, elapsed);
 }
 

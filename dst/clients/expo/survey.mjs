@@ -21,9 +21,14 @@ const SINCE = new RegExp(`, (?:now|${SPOKEN})$`);
 // How long an agent has been running, or how long ago it ended, on its row in the transcript.
 const AGENT = new RegExp(`(, (?:running|done|failed|stopped) · )${SHORT}(?=,|$)`);
 
+const BARE = new RegExp(`^(?:now|${SHORT})$`);
+const STATE = new RegExp(`^(\\w+ · )${SHORT}$`);
+
 function clocks(el, text) {
   // That it was this phone which asked an agent to stop is known to this phone alone.
   if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>").replace(/(, Stopped) at your request(?=,|$)/, "$1");
+  if (el.type === "Text" && BARE.test(text)) return "<ago>";
+  if (idOf(el) === "subagent-row-state") text = text.replace(STATE, "$1<elapsed>");
   // What counts as unread starts with this phone's first launch.
   if (isRow(el) || idOf(el) === "idle-fold") text = text.replace(/, unread(?: sessions inside)?(?=,|$)/, "");
   return text.replace(AGO, "<ago>").replace(RUNNING, "$1<elapsed>");
@@ -57,9 +62,10 @@ export function lines(root, skip = () => false) {
       const text = squeeze(el.type === "Text" || el.type === "Markdown" ? textOf(el) : "");
       if (DRAFT[place]?.test(label ?? text)) return;
       // What a control says about itself its own texts need not say again.
-      const line = text !== "" && label === undefined && says(said, text) ? null : lineOf(el, text, place);
+      // Clocks count as said: a time under a minute reads the same in a label and beside it, a longer one does not.
+      const line = text !== "" && label === undefined && says(said, clocks(el, text)) ? null : lineOf(el, text, place);
       if (line !== null) out.push(line);
-      if (label !== undefined) said = `${said} ${label}`;
+      if (label !== undefined) said = `${said} ${clocks(el, squeeze(label))}`;
       if (el.type === "Text" || el.type === "Markdown") return;
     }
     for (const child of el.children ?? []) visit(child, said, place);
