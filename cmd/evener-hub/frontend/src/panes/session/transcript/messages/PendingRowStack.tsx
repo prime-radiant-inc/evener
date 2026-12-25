@@ -13,6 +13,7 @@ import {
   type ItemImage,
   type ItemModel,
   isTurnActive,
+  SHUT_DOWN_STATUSES,
   sessionActionError,
 } from "@evener/appwire-client";
 import type { PendingMessage } from "@evener/appwire-client/state/mutation";
@@ -405,6 +406,9 @@ export function PendingRowStack({
   );
 
   const turnActive = isTurnActive(model?.status.type ?? "");
+  // The queue of a session that shut down waits in its files: changing it takes
+  // the runtime that a message to the session starts.
+  const queueAtRest = SHUT_DOWN_STATUSES.has(model?.status.type ?? "");
 
   // The recovery fence, re-read live at the press (the same render-vs-press
   // rule every queue press follows): the hub refuses the queue's verbs for
@@ -412,7 +416,8 @@ export function PendingRowStack({
   // handlers below; guardSteerPress adds the live-controls refusal check
   // the Steer-now press carries.
   const guardQueuePress = (): boolean => {
-    if (pressLocalRecoveryFenced(sessionRef)) {
+    const liveStatus = threadsStore.getState().threads.get(sessionRef)?.status.type ?? "";
+    if (pressLocalRecoveryFenced(sessionRef) || SHUT_DOWN_STATUSES.has(liveStatus)) {
       toasts.push("error", QUEUE_ACTIONS_RECOVERY_FENCED_REASON);
       return true;
     }
@@ -755,8 +760,9 @@ export function PendingRowStack({
       (fullText ?? "").trim() === "" &&
       (entrySkillNames?.length ?? 0) === 0 &&
       (entryCommandNames?.length ?? 0) === 0;
-    const editDisabledReason =
-      carriesImages && carriesFiles
+    const editDisabledReason = queueAtRest
+      ? QUEUE_ACTIONS_RECOVERY_FENCED_REASON
+      : carriesImages && carriesFiles
         ? "Editing can't take the attachments back - remove the message and re-attach them instead"
         : carriesFiles
           ? "Editing can't take the file back - remove the message and re-attach it instead"
@@ -803,7 +809,7 @@ export function PendingRowStack({
             label="Edit message"
             icon={GLYPH_EDIT}
             size="sm"
-            disabled={!hasTexts || imageOnly || carriesAttachments || busy}
+            disabled={!hasTexts || imageOnly || carriesAttachments || queueAtRest || busy}
             disabledReason={editDisabledReason}
             onClick={() => {
               if (entryId !== undefined && fullText !== undefined) {
@@ -825,7 +831,8 @@ export function PendingRowStack({
           icon={GLYPH_REMOVE}
           variant="danger"
           size="sm"
-          disabled={busy}
+          disabled={queueAtRest || busy}
+          disabledReason={queueAtRest ? QUEUE_ACTIONS_RECOVERY_FENCED_REASON : ""}
           onClick={() => {
             if (entryId !== undefined) void handleCancel(index, entryId);
           }}

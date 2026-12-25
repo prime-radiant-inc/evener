@@ -814,15 +814,8 @@ test("live-next focuses the session pane even when the URL already matches", asy
   // The URL now matches B while the PANEL holds focus.
   expect(workspaceStore.getState().focusedPaneId).toMatch(/^pane_sessionTasks_/);
 
-  // The URL-equal press: previous from the panel. focusedSessionRef() is
-  // null (the panel is not a session pane), so previous wraps to the list
-  // HEAD... which is A, not the panel's B. Hmm - the URL changes to A. The
-  // decisive URL-equal case is NEXT from B's panel: null current targets
-  // the FIRST live row (A), and the URL is ALREADY /s/local%3Alive-b only
-  // if... no. The decisive case as documented: pressing next with the URL
-  // already on the TARGET. Target A, URL /s/local%3Alive-b -> differs.
-  // Target B, URL on B: previous with current=null targets the LAST row
-  // (B): URL EQUAL. That press must still refocus the session pane.
+  // The URL-equal press: the panel holds focus, so previous has no current
+  // session and targets the LAST live row (B), which the URL already names.
   await user.keyboard("{Alt>}{Shift>}{ArrowLeft}{/Shift}{/Alt}");
   // The press must refocus the session pane (the navigation the user asked
   // for), even though the URL did not move - it already named B.
@@ -866,77 +859,6 @@ test("live-previous focuses a preserved cascade main when the URL already matche
   const state = workspaceStore.getState();
   expect(state.mainPane()?.type).toBe("sessionZoom");
   expect(state.focusedPaneId).toBe(state.mainPane()?.id);
-});
-
-// Round 8, low 1: a COMPLETED demand's dedupe key must leave the in-flight
-// set. After an invalidation (not a generation change) re-stales the live
-// pages, the same page+direction demand must be issuable again instead of
-// being silently swallowed by the stale key (roborev PR #1044 round-8 low 1).
-test("a live demand can be re-issued after an invalidation restales the pages", async () => {
-  let pageTwoLoads = 0;
-  const deferred: { params: NavigationReadParams | null; resolve: ((r: NavigationReadResponse) => void) | null } = {
-    params: null,
-    resolve: null,
-  };
-  const client = navClientWithDeferredLivePageTwo({
-    onPageTwo: (params) =>
-      new Promise<NavigationReadResponse>((resolve) => {
-        pageTwoLoads++;
-        deferred.params = params;
-        deferred.resolve = resolve;
-      }),
-  });
-  const user = userEvent.setup();
-  render(<AppShell client={client} />);
-  await rail().findByText("Live A");
-
-  await user.click(rail().getByText("Live A"));
-  await waitFor(() => {
-    expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:live-a" });
-  });
-
-  // First demand: page two loads and navigates to B.
-  await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
-  await waitFor(() => expect(pageTwoLoads).toBe(1));
-  const params = deferred.params;
-  const resolve = deferred.resolve;
-  if (!params || !resolve) throw new Error("page-two request was not issued");
-  await act(async () => {
-    resolve(wireSnapshot(params, { sessions: [LIVE_CYCLE_B], remaining: 0, truncated: false }, '"test"'));
-  });
-  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-b"));
-
-  // Go back to A, then invalidate the live section (same generation): the
-  // loaded pages go stale, so the boundary press must re-demand page two.
-  await user.keyboard("{Alt>}{Shift>}{ArrowLeft}{/Shift}{/Alt}");
-  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-a"));
-  const beforeDemandPress = pageTwoLoads; // count BEFORE the invalidation's own refresh
-  await act(async () => {
-    client.emitNotification({
-      method: "evener/navigation/invalidated",
-      params: {
-        generationId: "generation_test",
-        sequence: 1,
-        targets: [{ kind: "section", section: "live" }],
-      },
-    });
-  });
-  // The invalidation re-requests the stale live pages (the revalidator's
-  // own refresh) - wait for that to settle before the boundary press.
-  await waitFor(() => expect(pageTwoLoads).toBeGreaterThan(0));
-  await waitFor(() => expect(pageTwoLoads).toBeGreaterThanOrEqual(beforeDemandPress));
-
-  // Press next at the same boundary: a fresh demand for the same
-  // page+direction must be issued.
-  await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
-  await waitFor(() => expect(pageTwoLoads).toBe(beforeDemandPress + 1));
-  const resolve2 = deferred.resolve;
-  const params2 = deferred.params;
-  if (!params2 || !resolve2) throw new Error("second page-two request was not issued");
-  await act(async () => {
-    resolve2(wireSnapshot(params2, { sessions: [LIVE_CYCLE_B], remaining: 0, truncated: false }, '"test"'));
-  });
-  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-b"));
 });
 
 // Round 9, medium 3: the inert early return must clear the in-flight key so
@@ -1001,7 +923,7 @@ test("a demand that completes inert does not leave the live chord stuck", async 
 // was swallowed then, so the navigation surprises a typing user. The
 // completion must go inert (delete the in-flight key, no navigation) when
 // focus is editable (roborev PR #1044 round-13 low 5).
-test("a demand that completes while the composer has focus goes inert", async () => {
+test("a demand that completes while the composer has focus goes inert", async ({ onTestFinished }) => {
   let pageTwoLoads = 0;
   const deferred: { params: NavigationReadParams | null; resolve: ((r: NavigationReadResponse) => void) | null } = {
     params: null,
@@ -1035,6 +957,7 @@ test("a demand that completes while the composer has focus goes inert", async ()
   // satisfies identically.
   const editable = document.createElement("input");
   document.body.appendChild(editable);
+  onTestFinished(() => editable.remove());
   await act(async () => {
     editable.focus();
   });

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -217,31 +218,37 @@ func mainWithDeps(deps mainDeps) {
 		return
 	}
 
-	var cpuStop func()
+	// Both profilers write their data when stopped, and deps.exit is os.Exit,
+	// which skips deferred calls. Every exit from here on goes through exit.
+	var profileStops []func()
+	stopProfiles := func() {
+		for _, stop := range slices.Backward(profileStops) {
+			stop()
+		}
+		profileStops = nil
+	}
+	defer stopProfiles()
+	exit := func(code int) {
+		stopProfiles()
+		deps.exit(code)
+	}
 	if *flags.cpuProfile != "" {
 		stop, err := deps.startCPU(*flags.cpuProfile)
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.stderr, "evener: %v\n", err)
-			deps.exit(1)
+			exit(1)
 			return
 		}
-		cpuStop = stop
+		profileStops = append(profileStops, stop)
 	}
-	var traceStop func()
 	if *flags.traceFile != "" {
 		stop, err := deps.startTrace(*flags.traceFile)
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.stderr, "evener: %v\n", err)
-			deps.exit(1)
+			exit(1)
 			return
 		}
-		traceStop = stop
-	}
-	if cpuStop != nil {
-		defer cpuStop()
-	}
-	if traceStop != nil {
-		defer traceStop()
+		profileStops = append(profileStops, stop)
 	}
 
 	isResume := *flags.resume != "" || *flags.resumeWith != "" || *flags.resumeLast || *flags.listSessions
@@ -255,12 +262,12 @@ func mainWithDeps(deps mainDeps) {
 		} else {
 			fs.Usage()
 		}
-		deps.exit(1)
+		exit(1)
 		return
 	}
 	if *flags.runTimeout < 0 {
 		_, _ = fmt.Fprintf(deps.stderr, "evener: invalid --timeout %s: must be non-negative\n", flags.runTimeout.String())
-		deps.exit(2)
+		exit(2)
 		return
 	}
 
@@ -328,7 +335,7 @@ func mainWithDeps(deps mainDeps) {
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.stderr, "evener: %v\n", err)
 		cancel()
-		deps.exit(1)
+		exit(1)
 		return
 	}
 }

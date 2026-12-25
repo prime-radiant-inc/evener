@@ -1884,15 +1884,10 @@ func TestUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
 	}
 }
 
-// TestUpdateMetaConcurrentWithRebuildIsRaceFree pins the fix for a latent
-// data race: Rebuild publishes i.all and then, AFTER releasing the lock,
-// keeps reading that same slice's backing array for its slow
-// publishFTS/rootFingerprint work. UpdateMeta used to mutate i.all's
-// backing array in place (re-slicing append for removal, append+copy for
-// insert), so a concurrent UpdateMeta could write into the very array an
-// in-flight, unlocked Rebuild was still reading. This test has no
-// assertions of its own — under `go test -race` the race detector is the
-// failure mode.
+// TestUpdateMetaConcurrentWithRebuildIsRaceFree pins that UpdateMeta never
+// writes into a slice a rebuild published: the rebuild keeps reading it after it
+// releases the lock. The race detector is what catches such a write. Every run
+// also checks that overlapping them fails no rebuild and loses no session.
 func TestUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
@@ -1914,7 +1909,9 @@ func TestUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range iterations {
-			_, _ = idx.RebuildContext(context.Background())
+			if _, err := idx.RebuildContext(context.Background()); err != nil {
+				t.Errorf("RebuildContext: %v", err)
+			}
 		}
 	}()
 	go func() {
@@ -1930,6 +1927,9 @@ func TestUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+	if all := idx.All(); len(all) != 2 || all[0].Row().ID == all[1].Row().ID {
+		t.Fatalf("index holds %d rows, want each of the two sessions once", len(all))
+	}
 }
 
 func TestPastIndex_RecentModels_DedupesGlobalRecencyLastN(t *testing.T) {

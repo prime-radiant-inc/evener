@@ -33,6 +33,10 @@ extension ThreadStore: MutationThreadSource {
     public func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {
         readFailureObserver = observer
     }
+
+    public func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {
+        readObserver = observer
+    }
 }
 
 /// What a session's live thread says is waiting for the person.
@@ -118,7 +122,11 @@ public final class SessionScope {
             ref: ref, runtime: context.mutations, source: thread, persistence: context.persistence,
             draftKey: "draft.\(hubID).\(ref)")
         self.composer = composer
-        questions = QuestionStore(source: thread) { [composer] text in try composer.sendText(text) }
+        let questions = QuestionStore(source: thread) { [composer] text in
+            try composer.sendText(text).clientMutationId
+        }
+        self.questions = questions
+        composer.onTakenBack = { [weak questions] id in questions?.takeBack(id) }
         approvals = ApprovalStore(ref: ref, source: thread, transport: context.mutations.transport)
         acpPermissions = AcpPermissionStore(ref: ref, source: thread, transport: context.mutations.transport)
         transcript = SessionTranscript(
@@ -127,7 +135,7 @@ public final class SessionScope {
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
         // The read that settles this session's mutations is the one the
         // conversation folds.
-        context.mutations.attach(thread, to: ref)
+        context.mutations.attach(thread, to: ref) { [weak questions] id in questions?.takeBack(id) }
         checkpointRead = Task { [weak self] in
             guard let saved = await cached.value, !Task.isCancelled, let self,
                   !closed, thread.model == nil, thread.readFailure?.targetDeleted != true else { return }
@@ -235,10 +243,12 @@ public final class SessionScope {
         try verify(file)
     }
 
-    /// The session's name: the thread's once read, the Board row's before.
+    /// The session's name: the thread's once it has one, the Board row's before.
     public var title: String {
-        if let name = thread.model?.name, !name.isEmpty { return name }
-        return boardRow?.title.nonEmpty ?? transcript.savedCheckpoint?.title ?? ""
+        let name = thread.model?.name
+        if let name, !name.isEmpty, !SessionTitle.isStandIn(name) { return name }
+        guard let saved = transcript.savedCheckpoint else { return SessionTitle.best(name, boardRow?.title) }
+        return SessionTitle.best(boardRow?.title(of: saved.sessionID), saved.title)
     }
 
     /// A fork can also have a parent ref. It does not belong to the
@@ -463,7 +473,7 @@ public final class SessionScope {
             return
         }
         guard var record = thread.conversationCheckpoint else { return }
-        if record.title.isEmpty, let title = boardRow?.title { record.title = title }
+        record.takeTitle(from: boardRow)
         guard record != lastCheckpoint else { return }
         lastCheckpoint = record
         checkpointWrite?.cancel()
@@ -534,6 +544,7 @@ struct SessionScopeContext {
     let display: TranscriptDisplayStore
     let threads: ThreadStores
     let mutations: MutationRuntime
+    let forks: UnansweredForks
     let persistence: any Persistence
     let cache: ConversationCache
     let cacheAccess: ConversationCache.Access

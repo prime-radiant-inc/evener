@@ -6,6 +6,7 @@ import {
   mergeTailTurns,
   readDisposition,
   readWindowBounds,
+  withHeldWaitingInput,
 } from "@evener/appwire-client";
 import { createBrowserBroadcastChannel } from "./browserBroadcastChannel";
 import { createVersionedChannel, makeSourceId, type VersionedChannelMessage } from "./versionedChannel";
@@ -193,7 +194,7 @@ export function applyCacheGapRule(
   // pages re-fetch rather than risk a hole (the spec's accepted cost).
   const current = live ?? base;
   const newest = newestItemPosition(current.history?.turns ?? held.turns);
-  const replaced = hydrateThread(response, ref, now);
+  const replaced = withHeldWaitingInput(hydrateThread(response, ref, now), base);
   if (newest === undefined || bounds.end === undefined || comparePositions(newest, bounds.end) <= 0) {
     return replaced; // the response covers everything folded so far
   }

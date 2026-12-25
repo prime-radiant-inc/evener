@@ -1574,14 +1574,14 @@ test.each([
     type: "session",
     savedTitle: "Saved neighbor",
     recoveredTitle: "Recovered name",
-    unnamedTitle: "",
+    unnamedTitle: "ref_saved_neighbor",
     changedTitle: "ref_changed",
   },
   {
     type: "transcript",
     savedTitle: "Saved neighbor",
     recoveredTitle: "Recovered name",
-    unnamedTitle: "",
+    unnamedTitle: "ref_saved_neighbor",
     changedTitle: "ref_changed",
   },
   {

@@ -394,15 +394,13 @@ type probeSystem interface {
 
 type hostProbeSystem struct{}
 
-var probeUserHomeDir = userdirs.HomeDir
-
 func (hostProbeSystem) goos() string { return runtime.GOOS }
 
 func (hostProbeSystem) getenv(name string) string { return os.Getenv(name) }
 
 func (hostProbeSystem) environ() []string { return os.Environ() }
 
-func (hostProbeSystem) userHomeDir() (string, error) { return probeUserHomeDir() }
+func (hostProbeSystem) userHomeDir() (string, error) { return userdirs.HomeDir() }
 
 func (hostProbeSystem) loginHomeDir() (string, error) {
 	u, err := user.Current()

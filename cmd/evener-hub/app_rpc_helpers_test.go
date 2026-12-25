@@ -530,6 +530,10 @@ func rosterOverRunDir(t *testing.T, runDir string) *hubcore.Roster {
 	return roster
 }
 
+// errCallbackCheckFailed ends a scripted callback whose check failed. Callbacks run
+// on server goroutines, where t.Fatal would strand the caller without an answer.
+var errCallbackCheckFailed = errors.New("a check in a scripted callback failed")
+
 func newHubRPCTestServerWithWeb(t *testing.T, cfg hubcore.WebConfig) (*httptest.Server, *WebServer) {
 	t.Helper()
 	if cfg.Roster == nil && cfg.RunDir != "" {

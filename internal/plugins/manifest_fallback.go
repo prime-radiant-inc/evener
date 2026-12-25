@@ -12,15 +12,6 @@ import (
 	agentplugin "primeradiant.com/evener/agent/plugin"
 )
 
-var (
-	manifestStat          = os.Stat
-	manifestReadFile      = readMetadataFile
-	manifestMarshal       = json.Marshal
-	manifestMarshalIndent = json.MarshalIndent
-	manifestMkdirAll      = (*os.Root).MkdirAll
-	manifestWriteFile     = (*os.Root).WriteFile
-)
-
 // hasPluginManifest reports whether dir already has a plugin.json under
 // either recognized manifest directory — the same two paths
 // agent/plugin.Load tries (.claude-plugin/ first, .codex-plugin/ as
@@ -28,7 +19,7 @@ var (
 // this stays in lock-step with Load's own fallback order.
 func hasPluginManifest(dir string) bool {
 	for _, mf := range []string{".claude-plugin", ".codex-plugin"} {
-		if _, err := manifestStat(filepath.Join(dir, mf, "plugin.json")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, mf, "plugin.json")); err == nil {
 			return true
 		}
 	}
@@ -96,7 +87,7 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 		Hooks:       cp.Hooks,
 		MCPServers:  mcpServers,
 	}
-	data, err := manifestMarshalIndent(manifest, "", "  ")
+	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
@@ -110,10 +101,10 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := manifestMkdirAll(root, ".claude-plugin", 0o755); err != nil {
+	if err := root.MkdirAll(".claude-plugin", 0o755); err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
-	if err := manifestWriteFile(root, filepath.Join(".claude-plugin", "plugin.json"), data, 0o644); err != nil {
+	if err := root.WriteFile(filepath.Join(".claude-plugin", "plugin.json"), data, 0o644); err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
 	return note, nil
@@ -143,10 +134,10 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 // The wired command is `node ${CLAUDE_PLUGIN_ROOT}/<bin path>`; Load() expands
 // the root placeholder to the installed plugin dir.
 func detectNPMBinServer(dir, pluginName string) (servers json.RawMessage, note string) {
-	if _, err := manifestStat(filepath.Join(dir, ".mcp.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, ".mcp.json")); err == nil {
 		return nil, "" // Load() picks up the plugin's own .mcp.json
 	}
-	data, err := manifestReadFile(filepath.Join(dir, "package.json"))
+	data, err := readMetadataFile(filepath.Join(dir, "package.json"))
 	if err != nil {
 		return nil, "" // not an npm repo
 	}
@@ -193,7 +184,7 @@ func detectNPMBinServer(dir, pluginName string) (servers json.RawMessage, note s
 		"command": "node",
 		"args":    []string{"${CLAUDE_PLUGIN_ROOT}/" + filepath.ToSlash(rel)},
 	}
-	out, err := manifestMarshal(map[string]any{binName: entry})
+	out, err := json.Marshal(map[string]any{binName: entry})
 	if err != nil {
 		return nil, "" // cannot happen for this shape; fail safe by not wiring
 	}
