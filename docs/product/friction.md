@@ -551,7 +551,9 @@ the caller's ref and instance and the target's ref, instance and generation.
 Resync re-reads authoritative state; replacement or exhausted recovery ends the
 watch with re-registration guidance. Runtime restart also ends a continuing watch
 with an explicit re-registration notice, even after prior event delivery. This
-does not restore ordinary watches or repeating timers.
+does not restore ordinary watches or repeating timers. The ordinary release of a
+resting delegate's runtime does not end a timer the delegate armed for itself, so
+for such a timer the restart of the daemon is what remains of this case.
 
 **Evidence.** [newJobManagerWithStoreOpen](../../agent/jobs.go) and
 [clearUnrestoredActiveWatches](../../agent/jobs.go) clear all active records;

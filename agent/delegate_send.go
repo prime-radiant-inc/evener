@@ -636,7 +636,7 @@ func (runtime delegateRuntime) stableSendFailureOutcomeAfterDispatch(ctx context
 		// Nobody waits for a report the journal has yet to take: it reaches the
 		// owner as a notification once a retry settles the start.
 		runtime.owner.delegateController.withdrawInlineWaiter(started.lease.delegateID, started.lease.generation, waiter)
-		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay, nil)
+		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
 		return delegateSendOutcome{result: result}
 	}
 	if waiter == nil || result.Action == "recovery_required" {

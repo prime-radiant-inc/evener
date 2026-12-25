@@ -4,6 +4,7 @@ package valueexpr
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,9 +14,24 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/execsupport/shellquote"
 )
+
+// passedDeadline is a run's deadline that passes when its channel closes.
+type passedDeadline struct {
+	context.Context
+	passed <-chan struct{}
+}
+
+func (d passedDeadline) Done() <-chan struct{} { return d.passed }
+
+func (d passedDeadline) Err() error {
+	select {
+	case <-d.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
 
 // The command timeout must be a hard bound even when a descendant escapes
 // the process group and keeps the captured pipes open: the group SIGKILL
@@ -35,7 +51,6 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 	// the escape actually happened: an earlier revision marked the process
 	// with `exec -a`, which dash does not support, so the descendant died
 	// at spawn and the test passed without exercising the drain at all.
-	dir := t.TempDir()
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -54,71 +69,24 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 			exec.Command("kill", "-9", escapeePID).Run()
 		}
 	})
-	commandTimeout = 500 * time.Millisecond
-
-	// The deadline includes shell startup. Keep evidence if it fires before
-	// the escapee reports its pid, without changing that required assertion.
-	stages := filepath.Join(dir, "startup.pids")
-	stderr := filepath.Join(dir, "startup.stderr")
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		for _, tool := range []string{"sh", "setsid", "sleep"} {
-			path, err := exec.LookPath(tool)
-			t.Logf("fixture tool %s: path=%q err=%v", tool, path, err)
-		}
-		for _, path := range []string{stderr, stages} {
-			data, err := os.ReadFile(path)
-			t.Logf("fixture %s: data=%q err=%v", filepath.Base(path), data, err)
-		}
-		data, _ := os.ReadFile(stages)
-		if escapeePID != "" {
-			data = append(data, []byte("\nescapee "+escapeePID)...)
-		}
-		for line := range strings.SplitSeq(string(data), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) != 2 {
-				continue
-			}
-			pid, err := strconv.Atoi(fields[1])
-			if err != nil || pid <= 0 {
-				continue
-			}
-			status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
-			t.Logf("fixture %s pid=%d: proc read err=%v", fields[0], pid, err)
-			for field := range strings.SplitSeq(string(status), "\n") {
-				if strings.HasPrefix(field, "State:") || strings.HasPrefix(field, "PPid:") ||
-					strings.HasPrefix(field, "NSpgid:") || strings.HasPrefix(field, "NSsid:") {
-					t.Logf("fixture pid=%d %s", pid, field)
-				}
-			}
-		}
-	})
-	inner := `printf 'escaped %s\n' "$$" >> ` + shellquote.Literal(stages) + `; sleep 10 & echo $! > /dev/fd/` + strconv.Itoa(int(readyW.Fd()))
-	// Builtins add no processes. Only this known fixture's stderr is saved,
-	// and stdout remains captured and inherited by the escaped descendant.
-	command := `{ printf 'shell %s\n' "$$" >> ` + shellquote.Literal(stages) + `; setsid sh -c ` + shellquote.Literal(inner) +
-		` & printf 'launcher %s\n' "$!" >> ` + shellquote.Literal(stages) + `; exec sleep 30; } 2> ` + shellquote.Literal(stderr)
+	command := `setsid sh -c 'sleep 10 & echo $! > /dev/fd/` + strconv.Itoa(int(readyW.Fd())) + `' & exec sleep 30`
 	ready := make(chan struct{})
 	var report string
 	var reportErr error
+	var deadline time.Time
 	go func() {
 		line, err := bufio.NewReader(readyR).ReadString('\n')
-		report, reportErr = strings.TrimSpace(line), err
+		report, reportErr, deadline = strings.TrimSpace(line), err, time.Now()
 		close(ready)
 	}()
-	start := time.Now()
+	// The deadline passes once the descendant has escaped: one that passes
+	// while the shells still start kills the group with the descendant in it.
+	commandContext = func() (context.Context, context.CancelFunc) {
+		return passedDeadline{context.Background(), ready}, func() {}
+	}
+	drainGrace = 500 * time.Millisecond
 	_, err = evaluate(command, nil)
-	if err == nil {
-		t.Fatal("evaluate returned nil; want the timeout error")
-	}
-	if cmdErr, ok := errors.AsType[*CommandError](err); !ok || !cmdErr.Timeout {
-		t.Fatalf("err = %v; want the command timeout", err)
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("evaluate blocked %v; the timeout is not a hard bound", elapsed)
-	}
+	returned := time.Now()
 	// The escapee held the captured stdout until the drain closed it, and
 	// its ten seconds still run: it must exist and have outlived the run's
 	// group kill, or the scenario above never materialized.
@@ -130,6 +98,15 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 		t.Fatalf("the escaped descendant never reported its pid (%v); the scenario did not run", reportErr)
 	}
 	escapeePID = report
+	if err == nil {
+		t.Fatal("evaluate returned nil; want the timeout error")
+	}
+	if cmdErr, ok := errors.AsType[*CommandError](err); !ok || !cmdErr.Timeout {
+		t.Fatalf("err = %v; want the command timeout", err)
+	}
+	if elapsed := returned.Sub(deadline); elapsed > 5*time.Second {
+		t.Fatalf("evaluate blocked %v; the timeout is not a hard bound", elapsed)
+	}
 	if exec.Command("kill", "-0", escapeePID).Run() != nil {
 		t.Fatalf("the escaped descendant (pid %s) did not outlive the run's group kill", escapeePID)
 	}

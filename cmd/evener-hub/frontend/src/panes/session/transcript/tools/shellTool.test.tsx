@@ -1110,6 +1110,124 @@ test("a body opened after settlement still shows the final tail", async () => {
   expect(screen.getByRole("button", { name: "Open job log" })).toBeTruthy();
 });
 
+// Opens the body of a job the activity list already states as settled, so no
+// live tick can repeat its read.
+async function openSettledBody() {
+  const peer = await connectedPeer();
+  const Body = toolRendererFor("shell").body;
+  if (Body === undefined) throw new Error("shell descriptor has no body");
+  const job: ActivityJob = {
+    jobId: BG_JOB_ID,
+    ownerSessionId: "s",
+    ownerRef: "local:s",
+    type: "shell",
+    status: "completed",
+    terminal: true,
+    background: true,
+    hasOutput: true,
+    description: "run the lane",
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    endedAt: new Date().toISOString(),
+    exitCode: 0,
+    outputBytes: 190,
+  };
+  const { entities } = singleShellJobEntityView(job, "s");
+  const view = render(
+    <EntityViewsProvider entities={entities} ownerRef="local:s">
+      <Body item={backgroundedItem()} live={false} sessionRef="local:s" />
+    </EntityViewsProvider>,
+  );
+  const reads = () => peer.requests("evener/jobs/output");
+  // Advances the clock until the read after the current ones goes out, and
+  // returns how long that took.
+  const pauseBeforeNextRead = async () => {
+    const before = reads().length;
+    const from = Date.now();
+    while (reads().length === before && Date.now() - from < 60_000) {
+      await act(() => vi.advanceTimersByTimeAsync(100));
+    }
+    expect(reads()).toHaveLength(before + 1);
+    return Date.now() - from;
+  };
+  const failLatest = async (code: number, data: unknown) => {
+    const request = reads().at(-1);
+    if (request === undefined) throw new Error("no output read to fail");
+    peer.fail(request, "refused", data, code);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+  };
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(reads()).toHaveLength(1);
+  return { peer, view, job, reads, pauseBeforeNextRead, failLatest };
+}
+
+const QUEUE_FULL = {
+  evenerErrorInfo: "connectionBackpressure",
+  cause: "queueSaturated",
+  mutationOutcome: "notAccepted",
+  retryDisposition: "none",
+};
+
+test("a settled row's failed output read repeats with growing pauses until it lands", async () => {
+  vi.useFakeTimers();
+  try {
+    const { peer, view, job, reads, pauseBeforeNextRead, failLatest } = await openSettledBody();
+    await failLatest(-32014, QUEUE_FULL);
+    const firstPause = await pauseBeforeNextRead();
+    await failLatest(-32014, QUEUE_FULL);
+    const secondPause = await pauseBeforeNextRead();
+    expect(firstPause).toBeGreaterThan(0);
+    expect(secondPause).toBeGreaterThan(firstPause);
+
+    const landed = reads().at(-1);
+    if (landed === undefined) throw new Error("no output read to answer");
+    peer.reply(landed, {
+      offsetBytes: 0,
+      bytesReturned: 190,
+      totalBytes: 190,
+      retainedStartBytes: 0,
+      encoding: "utf8",
+      data: TAIL_DATA,
+      job,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(view.container.textContent).toContain("[trial 3/5] arm=A task=git-bisect running…");
+
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(reads()).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closing a settled row stops repeating its failed output read", async () => {
+  vi.useFakeTimers();
+  try {
+    const { view, reads, failLatest } = await openSettledBody();
+    await failLatest(-32014, QUEUE_FULL);
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(reads()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ["an unknown job", -32602, { evenerErrorInfo: "invalidParams" }],
+  ["a hub without the method", -32601, { evenerErrorInfo: "methodNotFound" }],
+  ["a deleted session", -32014, { evenerErrorInfo: "actionUnavailable", mutationOutcome: "targetDeleted" }],
+])("a settled row does not repeat an output read refused for %s", async (_name, code, data) => {
+  vi.useFakeTimers();
+  try {
+    const { reads, failLatest } = await openSettledBody();
+    await failLatest(code, data);
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(reads()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a foreground row renders no standalone status line", () => {
   const d = toolRendererFor("shell");
   const StatusLine = d.statusLine;

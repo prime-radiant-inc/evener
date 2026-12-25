@@ -116,6 +116,9 @@ execution, outbox, optimistic and recovery projections are inputs to that one
 row. The shared pending-message projection owns membership and ordering; the
 browser stack supplies the current owner's controls. Queue-entry lineage joins
 a source to its consuming command while preserving the source's rendering key.
+A message the session has taken stands ahead of its queue. An accepted one that
+the queue does not list yet stands behind it, unless a message accepted later
+still waits there.
 A row leaves when recorded history supplies the same identity or input lineage,
 or on an explicit terminal dismissal. The browser's pending store tracks delivery
 even when no pane is open.
@@ -552,6 +555,22 @@ that turn's next model request rather than waiting for the turn to end. A
 completion settles as delivered once a request carrying it is sent to the provider; a turn
 that ends before then leaves it owed to one more wake without writing it twice.
 Watch frames settle when written, before the call.
+A completion that arrives while a question is open waits for the reply's turn to
+end. If that turn fails or a hook stops it, the session wakes once for it; if the
+turn that wake starts fails too, nothing wakes the session again for it. A turn
+the user stops starts no such wake. Nor does a reply that a `UserPromptSubmit` or
+`SessionStart` hook kept from the model, because the model would read it in the
+turn of that wake: the completion then waits for the user's next input, and the
+session rests meanwhile. So does one that arrives behind any prompt such a hook
+stopped, also after a restart.
+News for a delegate that is idle, such as the end of a command it started before
+the daemon went down, reaches it through the root session, which wakes the
+delegate and takes no turn of its own for it. The news goes out as soon as
+nothing holds it back: at the end of each of the root's turns, also between the
+turns of a goal, and behind the turn that answers an open question, however that
+turn ends. News a Stop holds back goes out with the user's next message, also
+after a restart. Every wake for work already owed asks the same question,
+`notificationWakeOwed` in [session state](../../agent/session_state.go).
 See [job control](../internals/job-control.md).
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on

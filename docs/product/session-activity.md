@@ -577,8 +577,9 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current job sources need no repeated probe; invalidated
-unchanged sources revalidate their file evidence without replaying records.
+an established empty source. Current job sources of a live session need no
+repeated probe; invalidated unchanged sources revalidate their file evidence
+without replaying records.
 A descendant admitted after an established source above it was opened is new:
 its journal holds nothing older, so a summary folds it from its start within the
 same budget, and an open client counts a subagent started while it watches.
@@ -587,6 +588,10 @@ does not hide the counts of the branch below it.
 Every other cold source, such as a descendant that predates that source, is
 never created or scanned merely for a badge. Source replacement or shrinkage
 retires establishment rather than rebuilding replacement history.
+A summary of a saved session checks each established job source against its file
+before it uses the source's counts, because the process that ran the session
+sends this reader no notice when it appends. A changed file is folded further
+within the same budget.
 Establishing retained child ancestry may advance the root delegate journal in
 bounded steps. Optional summary `refreshPending` identifies bounded recovery of
 established source evidence or of a new descendant's journal; its absence means
@@ -632,6 +637,10 @@ Summary `issues` identify unavailable physical sources encountered in the curren
 Watch state is `armed`, `ended` or `unknown`. A retained registration alone does
 not prove that its runtime still has an armed watch. Recorded delivery counts
 and end reasons remain useful, and retained watch history has a bounded lifetime.
+A settled delegate that holds an armed timer of its own keeps its runtime: the
+timer stays `armed` and fires on time, and the delegate still counts as settled,
+not running. Its runtime is released once the timer has ended.
+
 Releasing a settled delegate's runtime while its session continues leaves the
 watches it held `unknown` and the watch counts of their receivers unknown.
 Restoring the runtime ends those watches; it does not arm them again. Disposing
@@ -1149,7 +1158,10 @@ reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
 An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status.
+for status. While the row stays open, a failed read repeats with growing pauses
+until it lands; a refusal that no retry can clear (the job or its session is
+gone, or the request is invalid) ends the repeats. A job's hover card reads its
+tail the same way.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
