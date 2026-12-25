@@ -98,16 +98,33 @@ func TestRelaySessionListenRefusals(t *testing.T) {
 }
 
 // Read refuses a canceled caller context and a session whose own context is
-// done, without waiting for the command gate.
+// done, without waiting for the command gate. The test session's gate is empty,
+// so a Read that ignored either would wait; the deadline turns that into a
+// failure.
 func TestRelaySessionReadRefusals(t *testing.T) {
 	t.Parallel()
 	params := appwire.ThreadReadParams{Ref: "local:thread"}
+	readWithin := func(t *testing.T, ctx context.Context, lease *relaySessionLease) error {
+		t.Helper()
+		result := make(chan error, 1)
+		go func() {
+			_, err := lease.Read(ctx, params)
+			result <- err
+		}()
+		select {
+		case err := <-result:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("Read waited instead of refusing")
+			return nil
+		}
+	}
 	t.Run("canceled context", func(t *testing.T) {
 		t.Parallel()
 		lease := newRelaySessionForTest().acquire()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := lease.Read(ctx, params); !errors.Is(err, context.Canceled) {
+		if err := readWithin(t, ctx, lease); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Read error = %v, want context.Canceled", err)
 		}
 	})
@@ -116,12 +133,7 @@ func TestRelaySessionReadRefusals(t *testing.T) {
 		s := newRelaySessionForTest()
 		lease := s.acquire()
 		s.cancel()
-		// The test session's gate is empty, so a Read that ignored the session
-		// context would wait here until the deadline.
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		_, err := lease.Read(ctx, params)
-		assertSessionUnavailable(t, err, "Read on closed session")
+		assertSessionUnavailable(t, readWithin(t, t.Context(), lease), "Read on closed session")
 	})
 }
 
