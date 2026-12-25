@@ -57,8 +57,8 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	if ref == "" {
 		ref = appwire.Ref{SourceID: sourceID, ThreadID: threadID}.String()
 	}
-	pressure := envelope.ContextPressure
 	metrics := envelope.ContextMetrics
+	meters := s.metersLocked()
 	var threadDiagnostics *appwire.EvenerDiagnostics
 	if envelope.Detailed != nil {
 		threadDiagnostics = diagnostics(*envelope.Detailed)
@@ -70,14 +70,11 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	agentNote := envelope.AgentNote
 	sessionURLs := envelope.SessionURLs
 	taskAggregate := envelope.Tasks
-	workMillis := envelope.WorkMillis
-	usage := envelope.Usage
-	activeTurnStartedAt := envelope.ActiveTurnStartedAt
 	failedToolCalls := envelope.FailedToolCalls
 	askPending := envelope.PendingQuestion != nil
 	pendingQuestion := envelope.PendingQuestion
 	pendingEscalations := envelope.PendingEscalations
-	statusType := appStatus(status.State, processing)
+	statusType := s.compactingStatusLocked(appStatus(status.State, processing))
 	// A failure summary describes the failed turn the session rests on, so it
 	// shows only while the status says so: the next turn moves the status
 	// before any facet re-samples the summary (S1c). The one summary a working
@@ -140,12 +137,12 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			Profile:                status.Profile,
 			TurnCount:              status.Turns,
 			ActiveTurnID:           activeTurnID,
-			ContextPressure:        pressure,
-			ContextUsed:            metrics.Used,
-			ContextWindow:          metrics.Window,
+			ContextPressure:        meters.ContextPressure,
+			ContextUsed:            meters.ContextUsed,
+			ContextWindow:          meters.ContextWindow,
 			ContextRemaining:       metrics.Remaining,
-			ContextAssumed:         metrics.Assumed,
-			CompactionThreshold:    metrics.CompactionThreshold,
+			ContextAssumed:         meters.ContextAssumed,
+			CompactionThreshold:    meters.CompactionThreshold,
 			ContextWindowSource:    metrics.WindowSource,
 			Capabilities:           s.appCapabilitiesLocked(status.State, processing),
 			Diagnostics:            threadDiagnostics,
@@ -156,12 +153,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			HumanNote:              humanNote,
 			AgentNote:              agentNote,
 			SessionURLs:            sessionURLs,
-			Usage:                  usage,
-			// Usage accrued on the committed model; an advertised pick that
-			// has not applied must not reprice it.
-			Cost:                   appwire.EstimateCost(s.costFor(status.CommittedProfile+"/"+status.CommittedModel), usage),
-			WorkMillis:             workMillis,
-			ActiveTurnStartedAt:    activeTurnStartedAt,
+			Usage:                  meters.Usage,
+			Cost:                   meters.Cost,
+			WorkMillis:             meters.WorkMillis,
+			ActiveTurnStartedAt:    meters.ActiveTurnStartedAt,
 			FailedToolCalls:        failedToolCalls,
 			AskPending:             askPending,
 			AwaitingAnswer:         envelope.AwaitingAnswer,
@@ -493,8 +488,10 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 	// its handler and state gate to report that the action is currently safe.
 	// A client reading a status and the capabilities beside it is reading one
 	// decision, so no window can open where the two describe different threads.
-	status := appStatus(state, processing)
-	active := status == appwire.ThreadStatusActive
+	status := s.compactingStatusLocked(appStatus(state, processing))
+	// A compaction makes the thread active, but no turn stands in the way of a
+	// message or a clear: both are taken while it runs.
+	active := status == appwire.ThreadStatusActive && (s.processing || s.appCompactingThreadID == "")
 	closed := status == appwire.ThreadStatusClosed
 	if s.acpHarness != "" {
 		live := !closed && s.appEnvelope.Failure == nil
@@ -608,6 +605,22 @@ func (s *Server) ensureAppProjectorLocked(threadID string) {
 		ref = appwire.Ref{SourceID: s.appSourceID, ThreadID: threadID}.String()
 	}
 	s.appProjector = appprojector.NewAppEventProjector(threadID, ref)
+}
+
+// compactingStatusLocked is status with the running compaction in it: a thread
+// that rests between turns is active while its session compacts at a client's
+// request, also one whose last turn ended by waiting for an answer. Only an open
+// question still shows as awaiting: a person can answer it meanwhile. Every
+// status the root publishes or serves goes through it. Callers hold s.mu.
+func (s *Server) compactingStatusLocked(status string) string {
+	if s.appCompactingThreadID == "" {
+		return status
+	}
+	awaitsMessage := status == appwire.ThreadStatusAwaiting && s.appEnvelope.PendingQuestion == nil
+	if awaitsMessage || appwire.IsRestingThreadStatus(status) {
+		return appwire.ThreadStatusActive
+	}
+	return status
 }
 
 // appStatus is the daemon's ONE answer to "what is this thread doing". The

@@ -59,6 +59,7 @@ and should not be presented as reproduced production incidents.
 | [H11](#h11-remote-bootstrap-diagnostics) | Low | First-start output is discarded when it would explain a failed connection | S07, S20, S21 |
 | [H12](#h12-dormant-host-notices) | Low | An unused disconnected host becomes a recovery notice | S03, S06, S07 |
 | [H13](#h13-wind-down-for-an-incompatible-session-daemon) | Medium | A fenced session's active work can only be moved by an immediate kill | S08 |
+| [H17](#h17-confirmed-list-changes-and-a-power-cut) | Low | A pin, archive or favorite the hub confirmed can be gone after a power cut | S02, S03, S06 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
 | [T04](#t04-read-only-directory-symlinks) | Medium (deferred) | A derived read-only delegate cannot browse an allowed target through a symlink | S12, S14 |
@@ -84,7 +85,10 @@ while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
 remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
-unsupported or offline remote hosts as `notAccepted`).
+unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
+refusal speaks only for the press it answers: after an earlier press under the
+same key whose outcome is unknown, the browser and iPhone clients keep
+the key and the start stays unconfirmed, so the next Start reuses the key.
 
 Keyed `thread/fork` uses the same store, announced by
 `features.threadForkIdempotency`. The hub records the new session's id before it
@@ -693,7 +697,7 @@ reconciles uncertain results before repeating interrupted work.
 the user to reply or clear it first. The user cannot reduce older context while
 preserving an unanswered question.
 
-**Evidence.** [Compact](../../agent/session_compaction.go#L30) checks pending asks
+**Evidence.** [Compact](../../agent/session_compaction.go#L50) checks pending asks
 before compaction, and the [explicit command
 callback](../../cmd/evener/serve_wiring.go#L59) uses that entry point. Automatic
 [context management](../../agent/internal/contextmgr/context_strategy.go#L68)
@@ -1060,6 +1064,33 @@ fallback; the question is whether the mid-flight work can be spared.
 **When discussed.** Decide the wind-down semantics (graceful signal, bounded
 grace, self-retirement) and record the accepted behavior with its acceptance
 scenario here.
+
+### H17 Confirmed list changes and a power cut
+
+**Current behavior.** The hub answers a pin, a pin section, an archive, a
+favorite or a read mark as done once the change is in the write-ahead log of
+`index.db`, without waiting for the disk. When the hub or a session dies, nothing
+is lost. When the machine loses its power, or the operating system crashes, the
+changes since the last checkpoint can be gone although the person saw them
+confirmed. Archives, favorites, pins and read marks are stored nowhere else, so
+nothing brings them back. Session titles and messages are kept in other files
+and are not affected.
+
+**Evidence.** [`sqliteDSN`](../../cmd/evener-hub/internal/hubcore/sqlite_dsn.go)
+opens the database with `synchronous=NORMAL` and gives the reason: these are
+navigation state, and a commit is not to wait for the disk. The voice journal in
+the same package opens its database with `FULL`. The log reaches the disk with
+a checkpoint, which comes after a number of written pages and not after a time,
+so on a quiet hub the loss can go back much further than a second. One insert
+measured on a cloud machine took 0.01 ms with `NORMAL` and 0.19 ms with `FULL`
+(median of 200; 1 ms at the 95th percentile). Other disks can be much slower.
+
+**Discuss.** Whether a person's own decisions (archive, favorite, pin, pin
+section) are to be on disk before the hub confirms them, while read marks, which
+the hub writes far more often, keep the cheaper commit.
+
+**When discussed.** Record which of these stores may lose a confirmed change in a
+power cut, and how much of the last time that can be.
 
 ## Agent capabilities and terminal workflow
 

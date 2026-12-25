@@ -191,6 +191,52 @@ func TestReclaimedTurn(t *testing.T) {
 	}
 }
 
+// A reopen settles the call its turn was awaiting when the process died. The
+// reopen is published to the client that already holds that call as running,
+// and no later round of the turn takes the settlement back.
+func TestReopenPublishesTheCallItsTurnWasAwaiting(t *testing.T) {
+	hx := newHistoryHarness(t)
+	const turnID = "turn_m1"
+	call := func(id string) schema.Turn {
+		turn := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+			Kind:     llm.ContentToolCall,
+			ToolCall: &llm.ToolCallData{ID: id, Name: "shell", Arguments: []byte(`{"command":"sleep"}`), Type: "function"},
+		}}})
+		turn.RoundID = "r_" + id
+		return turn
+	}
+	held := map[string]string{}
+	publish := func(turn schema.Turn) {
+		t.Helper()
+		rec := hx.recordTurn(t, inExecution(turnID, turn.Kind == schema.TurnUserInput, turn))
+		for _, update := range hx.updatesThrough(t, rec.Offset+rec.Length) {
+			for _, item := range update.Items {
+				if item.CallID != "" {
+					held[item.CallID] = item.Status
+				}
+			}
+		}
+	}
+
+	publish(schema.NewTurn(schema.TurnUserInput, llm.User("run it")))
+	publish(call("cut"))
+	if held["cut"] != appwire.TurnStatusInProgress {
+		t.Fatalf("setup: the client holds the call as %q, want it running", held["cut"])
+	}
+	publish(schema.Turn{Kind: schema.TurnReopen})
+	if held["cut"] != appwire.TurnStatusInterrupted {
+		t.Errorf("the client holds the cut-off call as %q after the reopen, want interrupted", held["cut"])
+	}
+	publish(call("next"))
+	if held["next"] != appwire.TurnStatusInProgress {
+		t.Errorf("the client holds the next round's call as %q, want it running", held["next"])
+	}
+	publish(schema.Turn{Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted, CompletedAt: time.Now().UTC()}})
+	if held["cut"] != appwire.TurnStatusInterrupted {
+		t.Errorf("the client holds the cut-off call as %q after the turn completed, want interrupted", held["cut"])
+	}
+}
+
 func findTurn(t *testing.T, read appwire.ThreadReadResponse, turnID string) appwire.Turn {
 	t.Helper()
 	for _, turn := range read.Thread.Turns {

@@ -73,16 +73,20 @@ func TestStoreRejectsWritesThatComeUpShort(t *testing.T) {
 }
 
 // When the rollback fails at both of its steps, the error carries the original
-// failure and the store refuses further work rather than append onto a journal
-// whose tail it could not restore.
-func TestStoreRollbackThatFailsTwiceMakesStoreUnusable(t *testing.T) {
+// failure, and the next append takes the rollback up again before it adds to the
+// journal.
+func TestStoreRollbackThatFailsTwiceIsTakenUpAgain(t *testing.T) {
 	s := faultStore(t, planFaultAt(2, 3, 4)) // the write, then the rollback's truncate and seek
 	err := s.Append(Event{Kind: EventJobStarted, JobID: "job_A"})
 	if !errors.Is(err, fault.ErrInjected) {
 		t.Fatalf("append = %v, want the injected error", err)
 	}
-	if err := s.Append(Event{Kind: EventJobStarted, JobID: "job_B"}); !errors.Is(err, fault.ErrInjected) {
-		t.Fatalf("append on the unusable store = %v, want the original failure", err)
+	if err := s.Append(Event{Kind: EventJobStarted, JobID: "job_B"}); err != nil {
+		t.Fatalf("append once the faults have passed: %v", err)
+	}
+	events, err := s.LoadEvents()
+	if err != nil || len(events) != 1 || events[0].JobID != "job_B" || events[0].Seq != 1 {
+		t.Fatalf("events = %+v, %v; want only the second event at seq 1", events, err)
 	}
 }
 

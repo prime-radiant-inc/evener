@@ -318,7 +318,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		// claimable start ordering.
 		startIDs := make([]string, 0, 1)
 		for id, pending := range snapshot.PendingExecutions {
-			if pending.Method != clientMutationMethodStart || pending.ExecutionState != "accepted" {
+			if pending.Method != clientMutationMethodStart || pending.ExecutionState != "accepted" || startParked(snapshot, pending) {
 				continue
 			}
 			startIDs = append(startIDs, id)
@@ -565,7 +565,7 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 			return nil
 		}
 		if sessionIsQuiesced(sample.Running, snapshot.ActiveTurnID) {
-			rejectClientMutation(record, appwire.Conflict("session is not processing"))
+			rejectClientMutation(record, appwire.TurnNotRunning())
 			return nil
 		}
 		target := snapshot.ActiveTurnID
