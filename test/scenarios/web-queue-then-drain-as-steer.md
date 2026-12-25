@@ -148,13 +148,14 @@ rm -rf "$tmpdir"
   just that row into the running turn
   (`transcript/messages/PendingRowStack.tsx:554-570`). Both are valid
   presses; do not assert that only one of them works.
-- **The drain is a CAS on two things.** `expectedTurnId` and
-  `expectedQueueRevision` are both preconditions
-  (`agent/session_client_mutation_queue.go:384-403`): a turn that ended gives
-  `Conflict("turn is not active")`, a queue that changed underneath gives
-  `Conflict("queue revision changed")`, and an empty queue with no composer
-  input gives `Conflict("queue is empty")`. A drain that fails this way is a
-  race, not a regression — retry from a fresh snapshot before filing.
+- **The drain takes what waits when it arrives**
+  (`agent/session_client_mutation_input.go#prepareDrainAsSteerInput`). A turn
+  that ended, or took the head message, in the same moment does not refuse it:
+  the rest is steered, and nothing is sent twice. A drain that finds the queue
+  emptied on the way is applied with nothing to do; count what landed in the
+  transcript before reading that as a lost message. Only a drain of a queue the
+  client already saw empty, with no composer input, gives
+  `Conflict("queue is empty")`.
 - **A partial drain is its own error code.** `appwire.ErrorQueuedDrainPartial`
   reports that some entries drained and some did not. If you
   see a partial, count what actually landed in the transcript rather than
