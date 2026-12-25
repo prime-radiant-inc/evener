@@ -119,6 +119,7 @@ type ActEnd struct {
 	Act    any    `json:"act"`
 	Taken  bool   `json:"taken"`
 	Reason string `json:"reason"`
+	Ref    string `json:"ref"` // the conversation on screen at the end
 }
 
 func (h *Host) call(req map[string]any) (*Reply, error) {
@@ -297,7 +298,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	}
 	for _, a := range r.Acts {
 		if c.w.OnAct != nil {
-			c.w.OnAct(c.actKey(a.Act), a.Taken, a.Reason)
+			c.w.OnAct(c.actKey(a.Act), a)
 		}
 	}
 	for _, e := range r.Effects {

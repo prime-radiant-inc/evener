@@ -44,7 +44,7 @@ type World struct {
 
 	Clients []*Client
 	Ran     []*Execution
-	OnAct   func(id string, taken bool, why string) // an action finished late
+	OnAct   func(id string, end ActEnd) // an action finished late
 	OnStill func()                                  // called when nothing is left to do at an instant
 	saved   int                                     // writes to session records
 	frames  int                                     // messages clients sent

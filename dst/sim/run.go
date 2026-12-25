@@ -60,7 +60,7 @@ type Runner struct {
 	Restarts int
 	Film     *Film
 	Ends     []End
-	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
+	acting   map[string]func(end ActEnd) // actions a client has yet to finish
 	pulled   map[string]bool                         // by marker: Edit was pressed and could not be finished
 	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
 	noise    *Noise                                  // counts while the runner listens
@@ -140,10 +140,10 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	r.tookBy = map[string]*Client{}
 	r.pulled = map[string]bool{}
 	r.answered = map[string]time.Duration{}
-	w.OnAct = func(id string, taken bool, why string) {
+	w.OnAct = func(id string, end ActEnd) {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)
-			f(taken, why)
+			f(end)
 		}
 	}
 	if r.Plan.Settings != "" {
@@ -241,11 +241,17 @@ func markerOf(text string) string {
 func (r *Runner) onScreen(c *Client, planned int) int {
 	if c != nil {
 		if v := c.Look(); v != nil && v.Open != nil {
-			for _, x := range r.Chats {
-				if x.ID != "" && v.Open.Ref == r.refOf(x) {
-					return x.Slot
-				}
-			}
+			return r.chatOf(v.Open.Ref, planned)
+		}
+	}
+	return planned
+}
+
+// chatOf is the conversation with this ref, or planned if none.
+func (r *Runner) chatOf(ref string, planned int) int {
+	for _, x := range r.Chats {
+		if x.ID != "" && ref == r.refOf(x) {
+			return x.Slot
 		}
 	}
 	return planned
@@ -453,7 +459,7 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 	if pending != "" {
 		why = "pending"
 		if done != nil {
-			r.acting[pending] = done
+			r.acting[pending] = func(end ActEnd) { done(end.Taken, end.Reason) }
 		}
 	}
 	r.W.K.Trace.Note(c.ID, "act", fmt.Sprintf("%v taken=%v %s", action["do"], taken, why))
@@ -489,11 +495,11 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	}
 	if pending != "" {
 		x.Why = "the form never became ready"
-		r.acting[pending] = func(taken bool, why string) {
+		r.acting[pending] = func(end ActEnd) {
 			if !x.starting { // the screen may have changed before the press
-				x.Chat = r.onScreen(c, x.Chat)
+				x.Chat = r.chatOf(end.Ref, x.Chat)
 			}
-			note(taken, why)
+			note(end.Taken, end.Reason)
 		}
 		return
 	}

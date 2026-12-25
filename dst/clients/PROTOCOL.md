@@ -45,7 +45,7 @@ plus, when they apply:
 | `tasks`, `steps` | how many tasks and steps the request ran: the ranges of useful `crashAfterTasks` and `crashAfterSteps` values for the same request |
 | `crashed` | the armed crash happened; the client is gone and `result` is absent |
 | `wake` | `{client: ms}`: other clients of the same profile that now have work (a storage event, a broadcast, a lock); send them `advance` |
-| `acts` | `[{act, taken, reason?}]`: ends of actions that had answered `pending` |
+| `acts` | `[{act, taken, reason?, ref?}]`: ends of actions that had answered `pending`; `ref` is the conversation on screen at that moment |
 
 `effects`, in the order the client caused them:
 `{"t":"ws.connect","conn","url","protocols","token"?}`, `{"t":"ws.send","conn","data"}`,
