@@ -884,6 +884,13 @@ public final class ComposerStore {
         try runtime.discardUndelivered(clientMutationId, on: ref)
     }
 
+    /// "Send now" on a Clear that got no answer. False when it is no longer
+    /// waiting for the person.
+    @discardableResult
+    public func sendUnansweredClear(_ clientMutationId: String) throws -> Bool {
+        try runtime.releaseUnansweredClear(clientMutationId, on: ref)
+    }
+
     /// Drops a message the hub refused.
     public func discardRefused(_ clientMutationId: String) throws {
         try runtime.store.discardRecovery(clientMutationId, targetRef: ref)

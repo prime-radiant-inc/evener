@@ -226,7 +226,9 @@ has died, no daemon can answer, and only one of those messages would start one.
   then recovered like any other when the session next runs, and a new Stop ends
   it.
 - Only a Stop settles this way. A message, a Clear or a note save asks for
-  something that is still to be done, so it stays delivery-uncertain.
+  something that is still to be done, so it stays delivery-uncertain. A Clear
+  leaves the line; see
+  [A Clear among a client's messages](#a-clear-among-a-clients-messages).
 
 ## A Clear among a client's messages
 
@@ -246,6 +248,15 @@ for it directly, and nothing queues behind it.
   an outcome ends the Clear as well, because a hub checks the action before it
   does anything. For another mutation such an answer settles nothing: a hub also
   withholds a note save from a session that is closing.
+- A Clear that went out and got no answer is offered again under its own id while
+  its session is live, and the daemon's journal answers for the first one. When
+  a read shows that the session is `notLoaded`, only a message behind the Clear
+  would start it, so the Clear leaves the line and the messages go out. It
+  stays as a row marked as not confirmed, and nothing sends it again by itself.
+  The person retries it, under the same id, or discards it.
+- Such a Clear keeps its place while a read cannot tell that the session has
+  stopped: a failed one, saved history that stands in for a failed live read, or
+  a session whose daemon must be restarted.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.
