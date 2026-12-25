@@ -163,7 +163,8 @@ func (r *Runner) fork(c *Client, s Step) {
 	if p := c.Proc; s.For > 0 && !r.versions.lacked("forks") {
 		// The copy opens by itself. Whoever still sees the old conversation asks for it again.
 		r.W.After(ms2(int(s.For)), func() {
-			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.turned[c] > asked.at {
+			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.turned[c] > asked.at ||
+				asked.got != "" && c.Host.Kind == "web" { // a wide page shows the new conversation beside the old one
 				return
 			}
 			if !slices.Contains(r.copies[r.refOf(from)], asked) { // the hub had answered, and the answer was lost
