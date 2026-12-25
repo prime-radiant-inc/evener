@@ -364,10 +364,19 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 		}
 	}
 	var saved, seen []string
+	// Of a message over 16 KiB, a list of rows holds only the beginning. Words
+	// that were steered in together make one message.
+	clipped := map[string]bool{}
 	for _, e := range rec.Entries {
 		switch e.Kind {
 		case "USER_INPUT", "STEERING":
-			saved = append(saved, markersIn(e.Text)...)
+			marks := markersIn(e.Text)
+			saved = append(saved, marks...)
+			if len(e.Text) > 16<<10 {
+				for _, m := range marks[len(markersIn(e.Text[:16<<10])):] {
+					clipped[m] = true
+				}
+			}
 		case "ASSISTANT":
 			// What the model says counts as said once it is marked as given
 			// to the person or the call that says it has its result. An older
@@ -395,6 +404,7 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 			}
 		}
 	}
+	saved = slices.DeleteFunc(saved, func(m string) bool { return clipped[m] && !slices.Contains(seen, m) })
 	if d := diff(saved, seen); d != "" {
 		r.W.fault("disagree", fmt.Sprintf("chat %d on disk and in a fresh client: %s\n disk %v\n shown %v", c.Slot, d, saved, seen))
 	}

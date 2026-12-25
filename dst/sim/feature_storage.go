@@ -20,7 +20,11 @@ var _ = Register(&Feature{
 				return Step{}, false
 			}
 			r, id, chat := g.r, g.p.Clients[c].ID, g.open[c]
-			g.add(Step{Do: "storage", On: id, Mode: r.pick("quota", "quota", "abort-next-tx", "open"), For: int64(r.in(3000, 60000))})
+			fails := Step{Do: "storage", On: id, Mode: r.pick("quota", "quota", "abort-next-tx", "open"), For: int64(r.in(3000, 60000))}
+			if fails.Mode == "open" && g.p.Clients[c].Kind == "ios" { // it opens no database
+				fails.Mode = "quota"
+			}
+			g.add(fails)
 			g.at += int64(r.in(0, 500))
 			g.send(c, chat, r.pick("", "", "queue", "steer"))
 			s := Step{Do: "cut", On: id, Chat: chat, Mode: r.pick("reset", "silent"), For: int64(r.in(1, 1500))}
