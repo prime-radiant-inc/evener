@@ -634,10 +634,10 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		}
 	}
 	slices.SortFunc(pending, func(a, b jobstore.WatchSendState) int {
-		if c := cmp.Compare(a.DeliveryID, b.DeliveryID); c != 0 {
+		if c := compareWatchSendState(&a, &b); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.UpdateSeq, b.UpdateSeq)
+		return cmp.Compare(a.DeliveryID, b.DeliveryID)
 	})
 	for _, state := range exactUnacknowledgedStableWatchSends(eventsLog) {
 		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}
