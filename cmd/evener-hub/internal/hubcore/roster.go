@@ -564,10 +564,11 @@ func (r *Roster) SetOnFenceEnded(fn func(was LiveEntry)) {
 	r.mu.Unlock()
 }
 
-// fenced reports whether the entry's daemon speaks another protocol. A claim
-// parked unresolved carries no status, only the protocol its file names.
+// fenced reports whether the entry's daemon speaks another protocol, or did
+// until it died. A claim parked unresolved carries no status, only the protocol
+// its file names.
 func (e LiveEntry) fenced() bool {
-	return !e.Crashed && (e.Status == appwire.ThreadStatusRestartRequired || e.Protocol != "" && e.Protocol != appwire.ProtocolVersion)
+	return e.Status == appwire.ThreadStatusRestartRequired || e.Protocol != "" && e.Protocol != appwire.ProtocolVersion
 }
 
 // Refresh re-scans the rendezvous dir and updates the in-memory roster.
@@ -829,7 +830,7 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 		if had && (prev.Status != cur.Status || prev.probedName != cur.probedName || cur.LastTurnEndedAt.After(prev.LastTurnEndedAt)) {
 			publication.statusChanges = append(publication.statusChanges, id)
 		}
-		if had && prev.fenced() && !cur.Crashed && !cur.fenced() {
+		if had && !prev.Crashed && prev.fenced() && !cur.Crashed && !cur.fenced() {
 			publication.fenceEnded = append(publication.fenceEnded, CloneLiveEntry(prev))
 		}
 	}
