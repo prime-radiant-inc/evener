@@ -519,6 +519,14 @@ overlays can update an admitted row's status or output length, but cannot establ
 eligibility. The clients consume the same filtered pages and counts without
 reconstructing eligibility from notifications or navigation.
 
+A session's journal also holds copies of the jobs its delegates ran. Pages and
+counts attribute each job to the session its record names; a record naming none
+belongs to the journal's session. Session scope excludes the copies. Subtree
+scope shows each job once, from its owner's journal, and falls back to the copy
+only when no owner journal it read holds the job. A fallback row's
+`ownerSessionId` names the session that ran the job, while its `ownerRef` names
+the session whose copy answers detail and output reads.
+
 Complete diagnostic job history and direct saved output and job transcript reads
 remain available. Activity reads neither change historical journals nor infer
 background evidence from transcripts. Filtering precedes page admission; excluded
