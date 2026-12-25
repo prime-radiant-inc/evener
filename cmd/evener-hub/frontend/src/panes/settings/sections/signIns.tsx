@@ -60,7 +60,7 @@ export function SignInsCard() {
     }
   }
 
-  const pendingName = pending?.current ? "this browser" : describeUserAgent(pending?.userAgent ?? "");
+  const pendingName = pending === null || pending.current ? "this browser" : signInName(pending);
   return (
     <Card>
       <h3 className={HEADING}>Signed-in browsers and devices</h3>
@@ -90,7 +90,7 @@ export function SignInsCard() {
         {load.kind === "ready" && (
           <ul className={CLASS.signIns}>
             {load.signIns.map((entry) => {
-              const name = describeUserAgent(entry.userAgent);
+              const name = signInName(entry);
               return (
                 <li key={entry.id}>
                   <ListRow
@@ -163,9 +163,14 @@ const DEVICES: readonly [RegExp, string][] = [
   [/okhttp\//, "Android"],
 ];
 
+/** The name the user approved a device under, exactly as they saw it, or a short
+ * one for whatever else signed in. */
+function signInName({ name, userAgent }: SignInEntry): string {
+  return name || describeUserAgent(userAgent);
+}
+
 /** A short name for the client and device in a user agent, or the user agent
- * itself when neither is recognized: a device approved by its comparison code is
- * listed under the name it gave. */
+ * itself when neither is recognized. */
 export function describeUserAgent(userAgent: string): string {
   const client = CLIENTS.find(([pattern]) => pattern.test(userAgent))?.[1];
   const device = DEVICES.find(([pattern]) => pattern.test(userAgent))?.[1];

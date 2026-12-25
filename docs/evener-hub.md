@@ -32,7 +32,7 @@ That doesn't test your model provider. To set one up, see [Connect a model](conn
 
 Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link lets in whoever opens it, so don't paste one into chats, tickets or logs.
 
-The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code and the **This hub** link under **Settings → Clients** don't contain it, but they sign in whoever uses them, so don't share or screenshot them. Unused, they stop working after ten minutes. Pairing by sound or by invitation is different: a device gets access only after you approve it.
+The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code and the **This hub** link under **Settings → Clients** don't contain it, but they sign in whoever uses them, so don't share or screenshot them. Unused, they stop working after 30 days. Pairing by sound or by invitation is different: a device gets access only after you approve it.
 
 ## Reach it from another device
 

@@ -1,6 +1,6 @@
 import type { AppwireClientLike } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
-import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { Component, lazy, type ReactNode, Suspense, useState } from "react";
 import { useClient } from "../../../shell/clientContext";
 import {
   detectInstallPlatform,
@@ -9,7 +9,6 @@ import {
   useInstallOffer,
 } from "../../../shell/installPrompt";
 import { usePaneDocument } from "../../../shell/paneDocument";
-import { connectionStore } from "../../../stores/connection";
 import surfaceStyles from "../../../styles/surface.module.css";
 import { Button, Card, CopyButton, EmptyState, InlineNotice, PropertyList, Skeleton } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -68,11 +67,6 @@ class QRChunkBoundary extends Component<{ children: ReactNode; fallback?: ReactN
   }
 }
 
-// An unused link or pairing code stops working after ten minutes, so the ones on
-// screen are replaced before that. The old ones still work for the last minute,
-// for someone already copying or scanning.
-const LINK_REFRESH_MS = 9 * 60_000;
-
 /** A link that signs in whoever opens it. One with an expiry works once;
  * one without keeps working after its first use, as one sign-in. */
 type HubLink = { authURL: string; origin: string; expiresAt?: number };
@@ -103,19 +97,6 @@ export function ClientsSection() {
     },
     [client, linkRequest],
   );
-  useEffect(() => {
-    if (state.kind === "loading") return;
-    const request = () => setLinkRequest((n) => n + 1);
-    const timer = state.kind === "ready" ? setTimeout(request, LINK_REFRESH_MS) : undefined;
-    // A restarted hub no longer knows the unused links it gave out.
-    const unsubscribe = connectionStore.subscribe((now, before) => {
-      if (now.state === "ready" && before.state !== "ready") request();
-    });
-    return () => {
-      clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [state]);
 
   // Setup wins over the pending lookup: sound pairing does not need the
   // link, and the form falls back to this browser's origin.
@@ -256,7 +237,7 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
           </span>
         )}
         {expiresAt === undefined
-          ? "Keep it private. It stops working after ten minutes unless someone signs in with it. After that it works until you sign them out below, so make a new link for each browser or device."
+          ? "Keep it private. It works until you sign out the browser or device that used it, so make a new link for each one. If nobody uses it, it stops working after 30 days."
           : `Keep it private. It signs in one browser and stops working at ${LINK_EXPIRY.format(expiresAt)}.`}
       </p>
     </Card>

@@ -31,10 +31,10 @@ flowchart LR
   hub restart or once the browser that made it is signed out. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
   links from older hubs sign in directly every time. A link shown for phone
   pairing holds [a secret made for one device](../../cmd/evener-hub/internal/hubedge/device_secret.go)
-  instead: unused, it stops working after ten minutes, and its first use starts
-  that device's sign-in, which every later use of the link shares. The cookie holds a random secret of
-  that browser's own, never the hub token, and lasts a year from its last
-  request. The hub keeps [each signed-in browser and paired device](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  instead. Its first use starts that device's sign-in, which every later use of
+  the link shares. Unused, it works for 30 days, unless the browser that made it
+  is signed out first. The cookie holds a random secret of that browser's own,
+  never the hub token, and lasts a year from its last request. The hub keeps [each signed-in browser and paired device](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
   secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
   survives hub restarts and upgrades. Replacing the hub token signs every
   browser and device out. A cookie that still holds the hub token is swapped for a
@@ -393,8 +393,8 @@ for the background queue.
   demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
   Clients section makes two links with `evener/mobile/pairing`, one to copy and
-  one for the QR code, so each device has its own sign-in. It replaces them
-  every nine minutes and when the hub reconnects.
+  one for the QR code, so each device has its own sign-in. It makes them once
+  each time it opens, and again for **New link**.
   When they are unavailable it makes a single-use link with
   `evener/signIn/createLink`. Its [signed-in browsers and devices](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
   come from `evener/signIn/list` on open and after each change.

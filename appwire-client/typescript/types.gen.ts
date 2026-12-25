@@ -5723,8 +5723,12 @@ export interface SignInEntry {
    */
   id: string;
   /**
-   * UserAgent is what the client called itself when it signed in, or when its
-   * user approved it.
+   * Name is what a paired device was called when its user approved it. It is
+   * empty for any other sign-in.
+   */
+  name?: string;
+  /**
+   * UserAgent is what the client called itself when it signed in.
    */
   userAgent: string;
   /**

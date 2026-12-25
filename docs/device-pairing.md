@@ -10,7 +10,7 @@ The client generates an ephemeral X25519 key, computes and displays the comparis
 
 Closing setup cancels an untouched pending invitation. After approval is submitted, closing leaves the invitation retrievable until expiry, so a lost acknowledgement doesn't revoke an approval. The cancel method still withdraws the invitation, but the approved device stays in the Hub's list of sign-ins until someone signs it out.
 
-Each paired device gets a credential of its own, never the Hub's token. Approval creates it, so a device can save it and first connect later. It works until someone [signs the device out](evener-hub.md#cut-off-a-lost-browser), which also closes its connections, until the Hub's token is replaced, or until the device goes unused for a year. Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a credential a device already has. Devices paired by an older Hub hold the shared token. They keep working, and [replacing the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) is the only way to cut one off.
+Each paired device gets a credential of its own, never the Hub's token. Approval creates it, and a device has 30 days to connect with it for the first time, across Hub restarts. After that it works until someone [signs the device out](evener-hub.md#cut-off-a-lost-browser), which also closes its connections, until the Hub's token is replaced, or until the device goes unused for a year. Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a credential a device already has. Devices paired by an older Hub hold the shared token. They keep working, and [replacing the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) is the only way to cut one off.
 
 The envelope protects credential delivery, not later AppWire traffic. HTTP over Tailscale relies on the tailnet for transport encryption; direct HTTPS uses platform certificate validation. Don't infer trust from the sound: the operator compares the Hub shown on the device, and the code, before approving.
 
@@ -66,7 +66,7 @@ A device must:
 
 ## Direct pairing link
 
-`evener/mobile/pairing` returns `authUrl`, `<origin>/auth/<secret>`, without an invitation or a comparison. The secret is a new device credential, sent as `Authorization: Bearer <secret>` on `/rpc` and every other Hub route. If nothing uses it within ten minutes, or the client that asked for it is signed out first, or the Hub restarts, it stops working. Its first use makes it permanent. Every use of one link shares one sign-in, so ask for a new link for each device. The device must reach the Hub in that time: one that only saves the link is refused when it connects later, and needs a new one.
+`evener/mobile/pairing` returns `authUrl`, `<origin>/auth/<secret>`, without an invitation or a comparison. The secret is a new device credential, sent as `Authorization: Bearer <secret>` on `/rpc` and every other Hub route. A device can save it and first connect later: unused, it works for 30 days, across Hub restarts, unless the client that asked for it is signed out first. Its first use makes it permanent. Every use of one link shares one sign-in, so ask for a new link for each device.
 
 ## Comparison code
 

@@ -28,10 +28,10 @@ import (
 // sign-in links it prints carry a single-use code instead (sign_in_code.go).
 // A pairing link carries a secret made for one device (device_secret.go). A link
 // holding the token itself, as older bookmarks and installed apps do, keeps
-// working: the /auth/<token> handler validates the token. Either way the hub sets a httpOnly + SameSite=Lax cookie, named
-// per-hub (cookieName) so hubs sharing a host don't clobber each other's
-// cookie. The cookie holds a random secret of that browser's own
-// (BrowserSessions), never the token.
+// working: the /auth/<token> handler validates the token. Either way the hub
+// sets a httpOnly + SameSite=Lax cookie, named per-hub (cookieName) so hubs
+// sharing a host don't clobber each other's cookie. The cookie holds a random
+// secret of that browser's own (BrowserSessions), never the token.
 // Every subsequent request must carry the cookie, or an "Authorization: Bearer"
 // header with a paired device's secret or, for scripted clients and phones
 // paired by an older hub, the token itself.
@@ -256,10 +256,10 @@ func setAuthCookie(w http.ResponseWriter, token, secret string) {
 // path after the prefix is the credential — matching the existing /s/ and
 // /thread/ prefix-route convention), signs the browser in, and redirects
 // to /. The credential is the hub token, a device secret, or the secret of a
-// signed-in browser whose session an installed app shares (SignInPath). It lives in the path, not
-// a query parameter, because the iOS system QR-code scanner truncates a scanned
-// URL's query string before handoff to Safari, silently dropping a query-string
-// credential.
+// signed-in browser whose session an installed app shares (SignInPath). It lives
+// in the path, not a query parameter, because the iOS system QR-code scanner
+// truncates a scanned URL's query string before handoff to Safari, silently
+// dropping a query-string credential.
 func HandleAuth(sessions *BrowserSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		presented := strings.TrimPrefix(r.URL.Path, "/auth/")

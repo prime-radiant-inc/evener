@@ -227,8 +227,8 @@ func TestInvitationPairingGivesOneRevocableSecret(t *testing.T) {
 		t.Fatal("the approved device was refused")
 	}
 	entry := currentSignIn(t, device)
-	if entry.UserAgent != "mobile" {
-		t.Fatalf("listed as %q, want the name shown when it was approved", entry.UserAgent)
+	if entry.Name != "mobile" {
+		t.Fatalf("listed as %q, want the name shown when it was approved", entry.Name)
 	}
 	requireRevocationCutsOff(t, issuer, device, server.URL, entry.ID, credential)
 }

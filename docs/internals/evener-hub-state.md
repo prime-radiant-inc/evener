@@ -70,7 +70,7 @@ or paste private files into diagnostics.
 | Entry under the selected hub root | Treatment |
 | --- | --- |
 | `auth-token` | Preserve exact bytes and private access modes, do not rotate it. |
-| `browser-sessions.json` | Preserve with `auth-token`. It holds a hash of the secret of each signed-in browser and paired device. Without it, browsers sign in again, devices pair again and apps installed from them are added again. |
+| `browser-sessions.json` | Preserve with `auth-token`. It holds a hash of the secret of each signed-in browser and paired device, and of each pairing link not yet used. Without it, browsers sign in again, devices pair again and apps installed from them are added again. |
 | `deletions/state.json` | Preserve durable deletion fences. |
 | `recovery/state.json` | Preserve session/exit/alias recovery authority, including paths. |
 | `creations/state.json` | Preserve durable `thread/start` idempotency state (`clientMutationId` outcomes and Turn 1 mutation keys). |

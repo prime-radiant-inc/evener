@@ -20,10 +20,6 @@ public final class ClientPairing {
     private let session: HubSession
     private var revision = 0
 
-    /// An unused link stops working after ten minutes. The one it replaces still
-    /// works for the last minute, for someone already scanning.
-    private static let linkRenewal: Duration = .seconds(9 * 60)
-
     public init(session: HubSession) { self.session = session }
 
     public func discover(origin: String) async -> HubOrigin? {
@@ -44,23 +40,6 @@ public final class ClientPairing {
             sharedLink = link
             return link == nil ? nil : session.hub.origin
         }
-    }
-
-    /// Replaces the links on screen before they stop working, and when the hub
-    /// comes back, because a restarted hub forgets the unused ones. Runs until
-    /// its task is cancelled.
-    public func keepLinksWorking(origin: String) async {
-        let shown = session.generation
-        let generations = session.generations()
-        async let reconnects: Void = {
-            for await generation in generations where generation != shown { await renewLinks(origin: origin) }
-        }()
-        while (try? await session.clock.sleep(for: Self.linkRenewal)) != nil { await renewLinks(origin: origin) }
-        await reconnects
-    }
-
-    private func renewLinks(origin: String) async {
-        if directLink != nil { _ = await discover(origin: origin) }
     }
 
     private func manifestSignInLink() async -> String? {

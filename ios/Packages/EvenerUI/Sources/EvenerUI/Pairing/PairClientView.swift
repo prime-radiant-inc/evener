@@ -95,7 +95,6 @@ struct PairClientView: View {
         .navigationTitle("Pair another client")
         .navigationBarTitleDisplayMode(.inline)
         .task { await discover() }
-        .task { await pairing.keepLinksWorking(origin: hub.hub.origin.serialized) }
         .task(id: pairing.issued?.invitation) {
             while !Task.isCancelled && pairing.canRefresh {
                 await pairing.refresh()

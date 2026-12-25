@@ -61,6 +61,14 @@ test("marks only the browser it runs in", async () => {
   expect(row("phone").getAttribute("aria-current")).toBeNull();
 });
 
+test("shows a device under the name its user approved, unchanged", async () => {
+  const name = "Kitchen Linux box";
+  signIns = [here, { id: "device", name, userAgent: "okhttp/4.12.0", createdAt: 1, lastUsedAt: 2 }];
+  renderCard();
+  await waitFor(() => row("device"));
+  expect(within(row("device")).getByText(name)).toBeTruthy();
+});
+
 test("signs another browser out only after a confirmation, then reads the list again", async () => {
   const reload = vi.spyOn(pageReload, "reloadPage").mockImplementation(() => {});
   const revoked: string[] = [];
@@ -136,7 +144,6 @@ test.each([
   ],
   ["Evener/412 CFNetwork/3860.200.71 Darwin/25.1.0", ["iPhone"]],
   ["okhttp/4.12.0", ["Android"]],
-  ["Playdate", ["Playdate"]],
   ["curl/8.7.1", ["curl/8.7.1"]],
 ])("names the browser and device in %s", (userAgent, parts) => {
   const name = describeUserAgent(userAgent);

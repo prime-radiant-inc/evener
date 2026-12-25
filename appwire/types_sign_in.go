@@ -4,8 +4,10 @@ package appwire
 type SignInEntry struct {
 	// ID names the sign-in for evener/signIn/revoke. It grants no access.
 	ID string `json:"id"`
-	// UserAgent is what the client called itself when it signed in, or when its
-	// user approved it.
+	// Name is what a paired device was called when its user approved it. It is
+	// empty for any other sign-in.
+	Name string `json:"name,omitempty"`
+	// UserAgent is what the client called itself when it signed in.
 	UserAgent string `json:"userAgent"`
 	// CreatedAt is Unix milliseconds.
 	CreatedAt int64 `json:"createdAt"`
