@@ -220,9 +220,12 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   an open page. The record keeps the chosen host until the person changes the text,
   the model or the host, or presses Start.
 - Tabs do not follow each other's typing. When two tabs change the same form, each
-  message keeps a record of its own. A tab with an untouched copy of a form that
-  another tab starts takes over the id, so Start there opens the same session. It
-  does not save its copy again once the other tab started or emptied the form.
+  message keeps a record of its own. An open tab whose form another tab writes
+  over saves its message again under a new id. A closed tab leaves only the changed
+  form, and so does a tab that the browser suspended before the change and then
+  threw away. A tab with an untouched copy of a form that another tab starts takes
+  over the id, so Start there opens the same session. It does not save its copy
+  again once the other tab started or emptied the form.
 - Storage that refuses costs only the saving: the form works from memory, and the
   next change tries again. When the bytes of an attachment were not saved, the
   form opens with its reference, and Start waits until the person takes the
