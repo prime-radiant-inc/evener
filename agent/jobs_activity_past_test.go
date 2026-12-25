@@ -1057,6 +1057,27 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 	}
 }
 
+// appendPastDelegateEvents adds events to a root's delegate journal.
+func appendPastDelegateEvents(t *testing.T, stateDir, rootSessionID string, events ...delegatestore.Event) {
+	t.Helper()
+	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	if err != nil {
+		t.Fatalf("open delegate journal: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	existing, err := store.Load()
+	if err != nil {
+		t.Fatalf("load delegate journal: %v", err)
+	}
+	state, err := delegatestore.Fold(existing)
+	if err != nil {
+		t.Fatalf("fold delegate journal: %v", err)
+	}
+	if _, _, err := store.AppendBatch(state, events); err != nil {
+		t.Fatalf("append delegate events: %v", err)
+	}
+}
+
 func savePastActivityMeta(t *testing.T, stateDir, sessionID, name string) {
 	t.Helper()
 	savePastActivityMetaWithTreeRevision(t, stateDir, sessionID, name, "", 0)
@@ -2440,25 +2461,19 @@ func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
 		return attention
 	}
 
-	t.Run("nothing queued", func(t *testing.T) {
-		t.Parallel()
-		got := load(t, seed(t))
-		want := map[string]bool{absentRow: false, siblingRow: true}
-		if !maps.Equal(got, want) {
-			t.Fatalf("needs attention by delegate = %v, want %v", got, want)
-		}
-	})
-
-	for name, content := range map[string]string{
-		"empty transcript":             "",
-		"header cut short":             `{"kind":"header","format_vers`,
-		"blank line, header cut short": "\n" + `{"kind":"header"`,
+	for name, content := range map[string][]byte{
+		"no transcript":                nil,
+		"empty transcript":             {},
+		"header cut short":             []byte(`{"kind":"header","format_vers`),
+		"blank line, header cut short": []byte("\n" + `{"kind":"header"`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			stateDir := seed(t)
-			if err := os.WriteFile(transcriptPath(stateDir, absentID), []byte(content), 0o600); err != nil {
-				t.Fatalf("write child transcript: %v", err)
+			if content != nil {
+				if err := os.WriteFile(transcriptPath(stateDir, absentID), content, 0o600); err != nil {
+					t.Fatalf("write child transcript: %v", err)
+				}
 			}
 			got := load(t, stateDir)
 			want := map[string]bool{absentRow: false, siblingRow: true}
@@ -2491,22 +2506,7 @@ func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
 	t.Run("journal still queues attention", func(t *testing.T) {
 		t.Parallel()
 		stateDir := seed(t)
-		store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"))
-		if err != nil {
-			t.Fatalf("open journal: %v", err)
-		}
-		defer func() { _ = store.Close() }()
-		existing, err := store.Load()
-		if err != nil {
-			t.Fatalf("load journal: %v", err)
-		}
-		state, err := delegatestore.Fold(existing)
-		if err != nil {
-			t.Fatalf("fold journal: %v", err)
-		}
-		if _, _, err := store.AppendBatch(state, []delegatestore.Event{attentionQueuedEvent(absentRow, attentionID, true)}); err != nil {
-			t.Fatalf("queue attention: %v", err)
-		}
+		appendPastDelegateEvents(t, stateDir, rootID, attentionQueuedEvent(absentRow, attentionID, true))
 		if got := load(t, stateDir); !got[absentRow] {
 			t.Fatalf("needs attention by delegate = %v, want the queued row raised", got)
 		}
@@ -2526,8 +2526,8 @@ func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
 
 // A child that reported or was saved had a transcript, so a missing one is lost
 // and its attention unknown: the read fails. A first run that ended before the
-// child was saved, or whose input was refused because the transcript could not
-// be created, leaves nothing to lose.
+// child was saved leaves nothing to lose, and neither do runs whose inputs were
+// all refused because the transcript could not be created.
 func TestLoadSessionDelegateStatus_LostTranscript(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2535,34 +2535,50 @@ func TestLoadSessionDelegateStatus_LostTranscript(t *testing.T) {
 		childID = "childattnlost"
 		rowID   = "dlg_attnlost"
 	)
-	finished := func(status delegatestore.OutcomeStatus, reason string, disposition delegatestore.RunDisposition, packet delegatestore.PacketKind) delegatestore.Event {
+	started := func(generation uint64) delegatestore.Event {
+		trigger := delegatestore.TriggerInitial
+		if generation > 1 {
+			trigger = delegatestore.TriggerOwnerInput
+		}
+		return delegateControllerRunStartedEvent(rowID, generation, trigger, time.Unix(10, 0).UTC())
+	}
+	finished := func(generation uint64, status delegatestore.OutcomeStatus, reason string, disposition delegatestore.RunDisposition, packet delegatestore.PacketKind) delegatestore.Event {
 		return delegatestore.Event{
 			Kind:       delegatestore.EventDelegateRunFinished,
 			DelegateID: rowID,
 			RunFinished: &delegatestore.RunFinished{
-				Generation:  1,
+				Generation:  generation,
 				Outcome:     delegatestore.Outcome{Status: status, Reason: reason, EndedAt: time.Unix(15, 0).UTC()},
 				Disposition: disposition,
-				DeliveryID:  rowID + "/delivery/1",
+				DeliveryID:  fmt.Sprintf("%s/delivery/%d", rowID, generation),
 				Packet:      &delegatestore.TerminalPacket{Kind: packet, Message: json.RawMessage(`"ended"`)},
 			},
 		}
 	}
-	firstRun := delegateControllerRunStartedEvent(rowID, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC())
-	reported := finished(delegatestore.OutcomeCompleted, "", delegatestore.DispositionReported, delegatestore.PacketReported)
-	failed := finished(delegatestore.OutcomeFailed, "runtime_lost", delegatestore.DispositionTerminalError, delegatestore.PacketTerminalError)
-	refused := finished(delegatestore.OutcomeFailed, delegateInputPersistFailed, delegatestore.DispositionTerminalError, delegatestore.PacketTerminalError)
+	reported := func(generation uint64) delegatestore.Event {
+		return finished(generation, delegatestore.OutcomeCompleted, "", delegatestore.DispositionReported, delegatestore.PacketReported)
+	}
+	failed := func(generation uint64) delegatestore.Event {
+		return finished(generation, delegatestore.OutcomeFailed, "runtime_lost", delegatestore.DispositionTerminalError, delegatestore.PacketTerminalError)
+	}
+	refused := func(generation uint64) delegatestore.Event {
+		return finished(generation, delegatestore.OutcomeFailed, delegatestore.ReasonInputPersistFailed, delegatestore.DispositionTerminalError, delegatestore.PacketTerminalError)
+	}
 	tests := []struct {
 		name      string
 		events    []delegatestore.Event
 		saved     bool
 		wantError bool
 	}{
-		{name: "first run open, child never saved", events: []delegatestore.Event{firstRun}},
-		{name: "first run failed, child never saved", events: []delegatestore.Event{firstRun, failed}},
-		{name: "child saved", events: []delegatestore.Event{firstRun}, saved: true, wantError: true},
-		{name: "child reported", events: []delegatestore.Event{firstRun, reported}, wantError: true},
-		{name: "first input refused, child saved", events: []delegatestore.Event{firstRun, refused}, saved: true},
+		{name: "first run open, child never saved", events: []delegatestore.Event{started(1)}},
+		{name: "first run failed, child never saved", events: []delegatestore.Event{started(1), failed(1)}},
+		{name: "child saved", events: []delegatestore.Event{started(1)}, saved: true, wantError: true},
+		{name: "child reported", events: []delegatestore.Event{started(1), reported(1)}, wantError: true},
+		{name: "first input refused, child saved", events: []delegatestore.Event{started(1), refused(1)}, saved: true},
+		{name: "both inputs refused, child saved", events: []delegatestore.Event{started(1), refused(1), started(2), refused(2)}, saved: true},
+		{name: "second input taken, child saved", events: []delegatestore.Event{started(1), refused(1), started(2), failed(2)}, saved: true, wantError: true},
+		{name: "second input refused, child saved", events: []delegatestore.Event{started(1), failed(1), started(2), refused(2)}, saved: true, wantError: true},
+		{name: "second run open, child saved", events: []delegatestore.Event{started(1), refused(1), started(2)}, saved: true, wantError: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2575,22 +2591,7 @@ func TestLoadSessionDelegateStatus_LostTranscript(t *testing.T) {
 			if tt.saved {
 				savePastActivityMeta(t, stateDir, childID, "lost")
 			}
-			store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"))
-			if err != nil {
-				t.Fatalf("open journal: %v", err)
-			}
-			defer func() { _ = store.Close() }()
-			existing, err := store.Load()
-			if err != nil {
-				t.Fatalf("load journal: %v", err)
-			}
-			state, err := delegatestore.Fold(existing)
-			if err != nil {
-				t.Fatalf("fold journal: %v", err)
-			}
-			if _, _, err := store.AppendBatch(state, tt.events); err != nil {
-				t.Fatalf("append runs: %v", err)
-			}
+			appendPastDelegateEvents(t, stateDir, rootID, tt.events...)
 			rows, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
 			if tt.wantError {
 				if err == nil {
@@ -2640,22 +2641,7 @@ func TestLoadHistoricalStableActivityWithAttention_JournalResolutionWinsOverTran
 		if err := writer.Close(); err != nil {
 			t.Fatalf("close child transcript: %v", err)
 		}
-		store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"))
-		if err != nil {
-			t.Fatalf("open journal: %v", err)
-		}
-		defer func() { _ = store.Close() }()
-		existing, err := store.Load()
-		if err != nil {
-			t.Fatalf("load journal: %v", err)
-		}
-		state, err := delegatestore.Fold(existing)
-		if err != nil {
-			t.Fatalf("fold journal: %v", err)
-		}
-		if _, _, err := store.AppendBatch(state, journal); err != nil {
-			t.Fatalf("seed journal: %v", err)
-		}
+		appendPastDelegateEvents(t, stateDir, rootID, journal...)
 		rows, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
 		if err != nil {
 			t.Fatalf("load historical activity: %v", err)

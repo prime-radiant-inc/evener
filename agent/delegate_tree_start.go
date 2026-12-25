@@ -959,12 +959,8 @@ func (c *delegateTreeController) beginRuntimeBoundary(lease delegateLease) error
 	return err
 }
 
-// delegateInputPersistFailed is the outcome reason of a generation whose input
-// never reached the child's transcript, so none of it ran.
-const delegateInputPersistFailed = "input_persist_failed"
-
 func (c *delegateTreeController) startInputFailureBatch(lease delegateLease, failure delegateFinish) (delegatestore.Event, delegatestore.Event) {
-	failure = normalizeDelegateStartFailure(failure, delegateInputPersistFailed, "input persistence failed", c.now())
+	failure = normalizeDelegateStartFailure(failure, delegatestore.ReasonInputPersistFailed, "input persistence failed", c.now())
 	return terminalFinishBatch(lease, failure.outcome, failure.reason, failure.endedAt, *failure.packet)
 }
 
