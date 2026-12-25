@@ -99,7 +99,6 @@ import {
   canRemoveQueuedMessage,
   DIRECT_FALLBACK_METHODS,
   deliveredSourceIds,
-  effectiveWireId,
   type MutationDiscoveryReason,
   MutationDispatcher,
   neverLeftClient,

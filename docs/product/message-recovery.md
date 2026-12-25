@@ -342,10 +342,6 @@ Each authoritative read of an open conversation on the iPhone also retires the
 copies accepted before that read started which it does not name. A read of only
 the changed rows counts the rows the phone holds as named.
 
-Each authoritative read of an open conversation on the iPhone also retires the
-copies accepted before that read started which it does not name. A read of only
-the changed rows counts the rows the phone holds as named.
-
 When the settle read finds that the session was deleted, or that its history
 failed for good, no later read can send or settle what the phone still has for
 it. Every such message then waits with the refused ones, whether it was unsent,
