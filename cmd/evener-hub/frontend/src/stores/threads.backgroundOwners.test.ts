@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { outlineSessionForTests, setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { nextRealTask } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
@@ -221,7 +221,7 @@ describe("background thread claims", () => {
     ).toContain("alpha");
     // The background write is issued a task after its read publishes; let it
     // land so adoption opens the warm cache rather than racing the write.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(outlineSessionForTests("local:one")?.cacheWritten).toBe(true));
     await settleEntryTranscriptForTests("local:one");
     const readsBeforeAdoption = fake.calls.filter((call) => call.method === "thread/read").length;
     const subscribedReads = membershipReads(fake);

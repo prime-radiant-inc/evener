@@ -1,7 +1,7 @@
 import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../../widgets/virtuallist";
@@ -211,6 +211,9 @@ function nestedScroller(port: HTMLElement, metrics: ScrollMetrics): HTMLElement 
   const inner = document.createElement("div");
   inner.style.overflowY = "auto";
   port.appendChild(inner);
+  // An element outside the document has no computed style.
+  document.body.append(port);
+  onTestFinished(() => port.remove());
   definePort(inner, metrics);
   return inner;
 }

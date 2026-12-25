@@ -468,7 +468,7 @@ func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string
 		case "urls_add", "urls_remove":
 			return true
 		}
-		if !memoryNamespaceUnavailable(s.cfg) && slices.Contains(nativeMemoryToolNames, canonicalName) {
+		if !memoryNamespaceUnavailable(&s.cfg) && slices.Contains(nativeMemoryToolNames, canonicalName) {
 			return true
 		}
 	}

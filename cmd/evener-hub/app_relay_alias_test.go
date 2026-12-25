@@ -566,77 +566,41 @@ func awaitLiveHubSubscriptions(t *testing.T, server *appserver.Server, want int)
 
 func aliasDeltaCountUntilBarrier(t *testing.T, client *appwire.Client, delta string) int {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	count := 0
-	for {
-		select {
-		case notification, ok := <-client.Notifications():
-			if !ok {
-				t.Fatal("client notification stream closed before barrier")
+	for _, notification := range notificationsUntilBarrier(t, client) {
+		if notification.Method == appwire.NotifyOverlayDelta {
+			var params appwire.OverlayDeltaParams
+			if json.Unmarshal(notification.Params, &params) == nil && params.Delta == delta {
+				count++
 			}
-			if notification.Method == "test/alias-barrier" {
-				return count
-			}
-			if notification.Method == appwire.NotifyOverlayDelta {
-				var params appwire.OverlayDeltaParams
-				if json.Unmarshal(notification.Params, &params) == nil && params.Delta == delta {
-					count++
-				}
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for alias delivery barrier")
 		}
 	}
+	return count
 }
 
 func aliasMethodCountUntilBarrier(t *testing.T, client *appwire.Client, method string) int {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	count := 0
-	for {
-		select {
-		case notification, ok := <-client.Notifications():
-			if !ok {
-				t.Fatal("client notification stream closed before barrier")
-			}
-			if notification.Method == "test/alias-barrier" {
-				return count
-			}
-			if notification.Method == method {
-				count++
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for alias delivery barrier")
+	for _, notification := range notificationsUntilBarrier(t, client) {
+		if notification.Method == method {
+			count++
 		}
 	}
+	return count
 }
 
 func aliasCompletedItemsUntilBarrier(t *testing.T, client *appwire.Client, itemID string) []appwire.ThreadItem {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	var items []appwire.ThreadItem
-	for {
-		select {
-		case notification, ok := <-client.Notifications():
-			if !ok {
-				t.Fatal("client notification stream closed before barrier")
+	for _, notification := range notificationsUntilBarrier(t, client) {
+		if notification.Method == appwire.NotifyOverlayUpserted {
+			var params appwire.OverlayUpsertedParams
+			if json.Unmarshal(notification.Params, &params) == nil && params.Item.Item.ID == itemID && params.Item.Item.Status == appwire.TurnStatusCompleted {
+				items = append(items, params.Item.Item)
 			}
-			if notification.Method == "test/alias-barrier" {
-				return items
-			}
-			if notification.Method == appwire.NotifyOverlayUpserted {
-				var params appwire.OverlayUpsertedParams
-				if json.Unmarshal(notification.Params, &params) == nil && params.Item.Item.ID == itemID && params.Item.Item.Status == appwire.TurnStatusCompleted {
-					items = append(items, params.Item.Item)
-				}
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for alias delivery barrier")
 		}
 	}
+	return items
 }
 
 // overlayToolNotification is the overlay/upserted a daemon publishes for a

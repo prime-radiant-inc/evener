@@ -525,6 +525,55 @@ func TestEnvFrameRecorderStateRoot(t *testing.T) {
 	}
 }
 
+// Recording is best-effort: a state root whose recording file cannot be created
+// leaves recording off instead of failing startup.
+func TestEnvFrameRecorderIsOffWhenTheFileCannotBeCreated(t *testing.T) {
+	t.Setenv(envvars.EVENERRecordAppwire.Name, "1")
+	notADirectory := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADirectory, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envvars.XDGStateHome.Name, notADirectory)
+	if rec := newEnvFrameRecorder(); rec != nil {
+		_ = rec.Close()
+		t.Fatal("recorder created under a state root that is a file")
+	}
+}
+
+// A response whose result cannot be re-encoded for the caller fails the request
+// and leaves no pending entry behind.
+func TestClientRequestReportsAResultItCannotDecode(t *testing.T) {
+	transport := newMemoryTransport()
+	client := NewClient(transport)
+	ctx := t.Context()
+	client.Start(ctx)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
+		errCh <- err
+	}()
+
+	written := <-transport.writes
+	transport.reads <- ResponseMessage(written.Request.ID, make(chan int))
+
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected an error for a result that cannot be decoded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not fail")
+	}
+
+	client.pendingMu.Lock()
+	n := len(client.pending)
+	client.pendingMu.Unlock()
+	if n != 0 {
+		t.Fatalf("pending entries left=%d, want 0", n)
+	}
+}
+
 // A live FrameRecorder writes one JSONL line per recorded frame; a nil recorder
 // is a safe no-op on every method.
 func TestFrameRecorderRoundTrip(t *testing.T) {
