@@ -482,10 +482,10 @@ func TestSessionExecutionStartClearsTheReportedIntent(t *testing.T) {
 	)
 	sess := f.parent
 	var reported []string
-	sess.cfg.spawn.parentDelegateID = "dlg_report_target"
-	sess.cfg.spawn.parentJobIntent = func(_, intent string) {
-		reported = append(reported, intent)
-	}
+	sess.parentReports.Store(&parentReportBinding{
+		activity: func(string) {},
+		intent:   func(intent string) { reported = append(reported, intent) },
+	})
 
 	if _, err := sess.ProcessInput(context.Background(), "do the reading", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -499,32 +499,21 @@ func TestSessionExecutionStartClearsTheReportedIntent(t *testing.T) {
 	}
 }
 
-// TestNoteParentJobIntentGuards mirrors noteParentJobActivity's own guards: a
-// nil session, a missing callback, and a session without a parent delegate id
-// all report nothing.
+// A nil session and one with no parent report nothing, and a bound one reports
+// the line it was given.
 func TestNoteParentJobIntentGuards(t *testing.T) {
 	var s *Session
 	s.noteParentJobIntent("stated") // must not panic
-
-	called := false
 	bound := newTestSession(t)
-	bound.cfg.spawn.parentDelegateID = "dlg_parent"
-	bound.cfg.spawn.parentJobIntent = func(id, intent string) {
-		if id != "dlg_parent" || intent != "stated" {
-			t.Errorf("parentJobIntent called with id=%q intent=%q", id, intent)
-		}
-		called = true
-	}
-	bound.noteParentJobIntent("stated")
-	if !called {
-		t.Fatal("parentJobIntent callback should have been called")
-	}
+	bound.noteParentJobIntent("before any binding") // must not panic
 
-	called = false
-	unparented := newTestSession(t)
-	unparented.cfg.spawn.parentJobIntent = func(string, string) { called = true }
-	unparented.noteParentJobIntent("stated")
-	if called {
-		t.Fatal("parentJobIntent should not be called without parentDelegateID")
+	var got []string
+	bound.parentReports.Store(&parentReportBinding{
+		activity: func(string) { t.Error("an intent reached the activity channel") },
+		intent:   func(intent string) { got = append(got, intent) },
+	})
+	bound.noteParentJobIntent("stated")
+	if !slices.Equal(got, []string{"stated"}) {
+		t.Fatalf("reported intents = %q, want the stated one", got)
 	}
 }

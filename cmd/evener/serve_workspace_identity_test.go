@@ -86,12 +86,11 @@ func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
 	if err := runServeWithDeps(resumeArgs, resume); err != nil {
 		t.Fatalf("restart cleared session: %v", err)
 	}
-	newRef := "local:" + obs.newSessionID
-	if preparedRef != newRef {
-		t.Fatalf("restart prepared boot ref = %q, want current session ref %q", preparedRef, newRef)
+	if preparedRef != wantRef {
+		t.Fatalf("restart prepared boot ref = %q, want stable %q", preparedRef, wantRef)
 	}
-	if restartedPublicRef != newRef {
-		t.Fatalf("restarted public ref = %q, want current session ref %q", restartedPublicRef, newRef)
+	if restartedPublicRef != wantRef {
+		t.Fatalf("restarted public ref = %q, want stable %q", restartedPublicRef, wantRef)
 	}
 	meta, err = schema.LoadSessionMeta(args[7], obs.newSessionID)
 	if err != nil {
@@ -226,7 +225,7 @@ func TestLegacyMetadataResumePreparesCurrentSessionReference(t *testing.T) {
 	}
 }
 
-func TestLegacyClearKeepsLiveAliasAndRestartUsesCurrentSessionRef(t *testing.T) {
+func TestLegacyClearKeepsTheConversationRefAcrossRestart(t *testing.T) {
 	stateDir := t.TempDir()
 	const originalSessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	seedResumableSession(t, stateDir, originalSessionID, originalSessionID)
@@ -321,9 +320,8 @@ func TestLegacyClearKeepsLiveAliasAndRestartUsesCurrentSessionRef(t *testing.T) 
 	if err := runServeWithDeps(restartArgs, restartDeps); err != nil {
 		t.Fatalf("restart cleared legacy session: %v", err)
 	}
-	newRef := "local:" + replacementID
-	if restartPreparedRef != newRef || restartPublicRef != newRef {
-		t.Fatalf("restarted prepared/public refs = %q/%q, want current session ref %q", restartPreparedRef, restartPublicRef, newRef)
+	if restartPreparedRef != wantRef || restartPublicRef != wantRef {
+		t.Fatalf("restarted prepared/public refs = %q/%q, want the cleared conversation's %q", restartPreparedRef, restartPublicRef, wantRef)
 	}
 	if restartPublicInstanceID != replacementID {
 		t.Fatalf("restarted public instance ID = %q, want replacement %q", restartPublicInstanceID, replacementID)

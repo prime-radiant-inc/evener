@@ -48,11 +48,6 @@ func parseObject(schema *jsonschema.Schema, text, validationText string) (any, e
 	return out, nil
 }
 
-var (
-	streamGenerateObjectStartMu sync.RWMutex
-	streamGenerateObjectStart   = StreamGenerate
-)
-
 // GenerateObject calls Generate with a json_schema response format derived from
 // opts.Schema, strips any markdown code fence from the result text, parses it as
 // JSON, and validates it against the schema. It returns an error if the schema is
@@ -143,9 +138,7 @@ func StreamGenerateObject(ctx context.Context, opts GenerateObjectOptions) (*Str
 
 	ro := opts.generateOptions()
 
-	streamGenerateObjectStartMu.RLock()
-	inner, err := streamGenerateObjectStart(ctx, ro)
-	streamGenerateObjectStartMu.RUnlock()
+	inner, err := StreamGenerate(ctx, ro)
 	if err != nil {
 		return nil, err
 	}

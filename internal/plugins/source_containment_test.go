@@ -469,6 +469,95 @@ func TestCopyTreeReportsMissingSource(t *testing.T) {
 	}
 }
 
+// TestCopyTreeRefusesASourceItMayNotCopyFrom pins copyTree's own check, which
+// holds even when the caller's path check let a source through: only a real
+// directory that resolves inside the repository is copied, and a refusal
+// creates nothing at the destination.
+func TestCopyTreeRefusesASourceItMayNotCopyFrom(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		source func(t *testing.T, root string) string
+	}{
+		{"a file", func(t *testing.T, root string) string {
+			path := filepath.Join(root, "plugin.txt")
+			writeTestFile(t, path, "x")
+			return path
+		}},
+		{"a directory outside the repository", func(t *testing.T, root string) string {
+			_, outside := writeOutsideSentinel(t)
+			return outside
+		}},
+		{"a link to a directory outside the repository", func(t *testing.T, root string) string {
+			_, outside := writeOutsideSentinel(t)
+			link := filepath.Join(root, "plugins", "widget")
+			mustSymlink(t, outside, link)
+			return link
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dst := filepath.Join(t.TempDir(), "copied")
+			if err := copyTree(root, test.source(t, root), dst); err == nil {
+				t.Fatal("copyTree accepted a source it may not copy from")
+			}
+			assertNoEntry(t, dst)
+		})
+	}
+}
+
+// TestCopyTreeFailsOnADestinationItCannotUse pins that a copy never replaces
+// what is already at the destination: a destination that is a file cannot
+// receive a tree, and a directory sitting where a file belongs is not
+// overwritten.
+func TestCopyTreeFailsOnADestinationItCannotUse(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "file"), "from the source")
+
+	asFile := filepath.Join(t.TempDir(), "dst")
+	writeTestFile(t, asFile, "was here")
+	if err := copyTree(root, root, asFile); err == nil {
+		t.Fatal("a destination that is a file was accepted as a directory")
+	}
+	if got, err := os.ReadFile(asFile); err != nil || string(got) != "was here" {
+		t.Fatalf("the destination file changed: %q, %v", got, err)
+	}
+
+	dst := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dst, "file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTree(root, root, dst); err == nil {
+		t.Fatal("a directory where a file belongs was overwritten")
+	}
+	if info, err := os.Lstat(filepath.Join(dst, "file")); err != nil || !info.IsDir() {
+		t.Fatalf("the directory at the destination was replaced: %v, %v", info, err)
+	}
+}
+
+// TestCopyTreeKeepsALinkToNowhereAsALinkAndTheAuditDropsIt pins that a link
+// whose target does not exist is never followed or given content: it is
+// copied as the link it is, and the audit that follows removes it.
+func TestCopyTreeKeepsALinkToNowhereAsALinkAndTheAuditDropsIt(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	mustSymlink(t, filepath.Join(src, "missing"), filepath.Join(src, "link"))
+	dst := filepath.Join(t.TempDir(), "copied")
+	if err := copyTree(src, src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(filepath.Join(dst, "link")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link to nowhere was not copied as a link: %v, %v", info, err)
+	}
+	dropped, err := auditPluginContent(dst)
+	if err != nil || len(dropped) != 1 || dropped[0] != "link" {
+		t.Fatalf("audit dropped %v, %v; want the link to nowhere", dropped, err)
+	}
+	assertNoEntry(t, filepath.Join(dst, "link"))
+}
+
 // TestResolveCatalogSourceKeepsFetchedPathsInTheirRepository pins the check on
 // its own: Git refuses many of these paths too, so an install that fails does
 // not show which of the two refused it.

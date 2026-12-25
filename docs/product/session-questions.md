@@ -73,9 +73,38 @@ takes such a frame as a reason for one read of the session when the status
 changes to `awaiting`, or changes while the page still shows a wait and the
 session has not shut down. The read brings the question, or takes away one
 answered on another device. A restated status, and a frame that carries
-`askPending`, cause no read. The native clients read again when a turn settles:
-that read brings the question the turn asked, and takes away an answered one
+`askPending`, cause no read. The iPhone reads again when a turn settles: that
+read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.
+
+## An answer that is taken back
+
+A client stops offering a question once its answer is in the outbox, before
+the session has it. In the browser, Edit or Remove on an answer
+that provably never left the client offers the question again on the same
+screen, with the choices it carried, while the session still waits for it.
+The browser hides its composer while a question waits and keeps the text in the
+draft.
+
+An answer that the hub refuses for good offers its question again in the same
+way on the web and the iPhone. The refusal is final when the daemon
+recorded it, or when the refused attempt is the only one the answer ever had.
+The live list of pending questions decides here too: a question that somebody
+answered on another device does not return.
+
+- The refused text stays where refused messages stay, and goes out again only
+  when the person sends it from there. A new answer is a message of its own.
+- A refusal the hub asks to retry, an unknown outcome, and a refusal while
+  another attempt may still land all keep the message as the answer.
+- The browser page that gave an answer offers its question again only for what
+  happens in that page. When another open tab takes the answer back or meets the
+  refusal, the first page shows the question after it is loaded again.
+- The iPhone app lets a person drop an unsent message only when a Stop holds it;
+  the same rule applies there.
+- An answer that was attempted, or whose delivery is uncertain, stays the
+  answer when its row goes away: it may already have settled the question.
+- An answer a Stop holds is still the person's to send, so its question returns
+  only when the held row is taken back. The browser's Retry keeps it the answer.
 
 ## Fenced answers and complete pending-call reads
 

@@ -305,7 +305,7 @@ func TestTestMainSkipsTheWarmWhenTheWholeTestIsSkipped(t *testing.T) {
 }
 
 // probeLiveStackDirEnv marks the re-executed child of
-// TestTestMainUsesTheExportedLiveStackDirectory. It is not EVENER_* for the
+// TestTestMainExportedLiveStackDirectory. It is not EVENER_* for the
 // reason at liveStackProbeEnv.
 const probeLiveStackDirEnv = "HUB_PROBE_LIVE_STACK_DIR"
 
@@ -315,7 +315,7 @@ const probeLiveStackDirEnv = "HUB_PROBE_LIVE_STACK_DIR"
 // clear the environment the way many tests do.
 func TestLiveStackBinariesUseTheExportedDirectory(t *testing.T) {
 	if os.Getenv(probeLiveStackDirEnv) != "1" {
-		t.Skip("re-executed helper for TestTestMainUsesTheExportedLiveStackDirectory")
+		t.Skip("re-executed helper for TestTestMainExportedLiveStackDirectory")
 	}
 	want := os.Getenv(liveStackBinEnv)
 	if want == "" {
@@ -338,25 +338,35 @@ func TestLiveStackBinariesUseTheExportedDirectory(t *testing.T) {
 	}
 }
 
-func TestTestMainUsesTheExportedLiveStackDirectory(t *testing.T) {
+// TestTestMainExportedLiveStackDirectory re-executes the two child probes with
+// a directory exported by "the parent": each must see TestMain's bound copy, not
+// build its own.
+func TestTestMainExportedLiveStackDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the exported-binary probe is a POSIX shell script")
 	}
-	dir := t.TempDir()
-	probe := "#!/bin/sh\necho exported-live-stack\n"
-	if err := os.WriteFile(filepath.Join(dir, "evener"), []byte(probe), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, err := reexecSelf(t, "^TestLiveStackBinariesUseTheExportedDirectory$",
-		liveStackWarmEnv+"=",
-		liveStackBinEnv+"="+dir,
-		probeLiveStackDirEnv+"=1",
-		// Without the bound directory this process has no toolchain to build
-		// one with, so a regression fails fast instead of building a second copy.
-		"PATH="+t.TempDir(),
-	)
-	if err != nil {
-		t.Fatalf("the exported live-stack directory did not reach the test: %v\n%s", err, out)
+	for _, tc := range []struct{ name, child string }{
+		{"used by liveStackBinaries", "TestLiveStackBinariesUseTheExportedDirectory"},
+		{"bound before tests clear the environment", "TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			probe := "#!/bin/sh\necho exported-live-stack\n"
+			if err := os.WriteFile(filepath.Join(dir, "evener"), []byte(probe), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := reexecSelf(t, "^"+tc.child+"$",
+				liveStackWarmEnv+"=",
+				liveStackBinEnv+"="+dir,
+				probeLiveStackDirEnv+"=1",
+				// Without the bound directory this process has no toolchain to build
+				// one with, so a regression fails fast instead of building a second copy.
+				"PATH="+t.TempDir(),
+			)
+			if err != nil {
+				t.Fatalf("the exported live-stack directory did not reach %s: %v\n%s", tc.child, err, out)
+			}
+		})
 	}
 }
 
@@ -367,7 +377,7 @@ func TestTestMainUsesTheExportedLiveStackDirectory(t *testing.T) {
 // that waited for liveStackBinaries to bind would leave the state empty.
 func TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment(t *testing.T) {
 	if os.Getenv(probeLiveStackDirEnv) != "1" {
-		t.Skip("re-executed helper for TestTestMainBindsTheExportedLiveStackDirectory")
+		t.Skip("re-executed helper for TestTestMainExportedLiveStackDirectory")
 	}
 	want := os.Getenv(liveStackBinEnv)
 	if want == "" {
@@ -384,26 +394,6 @@ func TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "exported-live-stack" {
 		t.Fatalf("bound binary printed %q", got)
-	}
-}
-
-func TestTestMainBindsTheExportedLiveStackDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the bound-binary probe is a POSIX shell script")
-	}
-	dir := t.TempDir()
-	probe := "#!/bin/sh\necho exported-live-stack\n"
-	if err := os.WriteFile(filepath.Join(dir, "evener"), []byte(probe), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, err := reexecSelf(t, "^TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment$",
-		liveStackWarmEnv+"=",
-		liveStackBinEnv+"="+dir,
-		probeLiveStackDirEnv+"=1",
-		"PATH="+t.TempDir(),
-	)
-	if err != nil {
-		t.Fatalf("TestMain did not bind the exported live-stack directory early: %v\n%s", err, out)
 	}
 }
 

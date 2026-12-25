@@ -325,6 +325,10 @@ func (r *hubRelay) startAcknowledgedFanout(
 		processPending := func() {
 			captureRouteChange()
 			kept := pendingDeliveries[:0]
+			// A route can bind while this pass runs. Once one frame waits for
+			// a route, every later frame for that route waits with it, so
+			// none overtakes it. The binding wakes the next pass.
+			waiting := map[string]bool{}
 			for _, pending := range pendingDeliveries {
 				if pending.delivery.DaemonGone {
 					if serveDaemonGone(&pending) {
@@ -332,9 +336,17 @@ func (r *hubRelay) startAcknowledgedFanout(
 					}
 					continue
 				}
+				if waiting[pending.routingKey] {
+					kept = append(kept, pending)
+					continue
+				}
 				targets, wait := lookupTargets(pending.routingKey, pending.routing)
 				if wait {
+					waiting[pending.routingKey] = true
 					kept = append(kept, pending)
+					if observe := observeHubRelayPendingKept.Load(); observe != nil {
+						(*observe)()
+					}
 					continue
 				}
 				publishDelivery(pending.delivery, targets)

@@ -148,3 +148,32 @@ func TestMCPReconnectNoticeIsInformational(t *testing.T) {
 		t.Fatalf("MCP notices: recovery=%d failure=%d, want one informational recovery and one actionable startup failure", recoveryCount, failureCount)
 	}
 }
+
+// TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce pins that the
+// diagnostics collected during construction (plugin loads, hook warnings, MCP
+// warnings) ride the stream once: a second envelope does not replay them.
+func TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.pendingPluginEvents = []events.PluginLoadedData{{Name: "pending-plugin"}}
+	s.pendingHookWarnings = []events.WarningData{{Message: "pending-hook-warning"}}
+	s.pendingMCPWarnings = []events.WarningData{{Message: "pending-mcp-warning"}}
+
+	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
+	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
+
+	flushed := map[string]int{}
+	for _, ev := range mcpWarningFlushDrainAll(t, s) {
+		switch data := ev.Data.(type) {
+		case events.PluginLoadedData:
+			flushed[data.Name]++
+		case events.WarningData:
+			flushed[data.Message]++
+		}
+	}
+	for _, key := range []string{"pending-plugin", "pending-hook-warning", "pending-mcp-warning"} {
+		if flushed[key] != 1 {
+			t.Errorf("%s emitted %d times, want once", key, flushed[key])
+		}
+	}
+}

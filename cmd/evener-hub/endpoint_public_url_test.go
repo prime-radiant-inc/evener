@@ -105,7 +105,7 @@ func TestPublicURLSharedByStartupAndPairing(t *testing.T) {
 }
 
 func TestInvitationOverrideWinsPublicURL(t *testing.T) {
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: publicationToken, PublicURL: "https://hub.example.test:9443"})
+	p := newDevicePairings(hubcore.WebConfig{PublicURL: "https://hub.example.test:9443"}, pairingUnused)
 	invite, err := p.create(appwire.DevicePairingCreateParams{Origin: "http://192.0.2.20:9180"})
 	if err != nil || invite.Origin != "http://192.0.2.20:9180" {
 		t.Fatalf("explicit invitation: %+v, %v", invite, err)

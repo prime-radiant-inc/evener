@@ -134,3 +134,30 @@ func TestRunUpgrade_InvalidFlag(t *testing.T) {
 		t.Fatalf("stdout = %q, want empty", got)
 	}
 }
+
+// An upgrade whose release cannot be downloaded fails, reports no success and
+// installs nothing.
+func TestRunUpgradeReportsAFailedDownload(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	prefix := filepath.Join(t.TempDir(), ".local")
+	var stdout, stderr bytes.Buffer
+
+	err := runUpgrade([]string{
+		"--repo-url", server.URL,
+		"--prefix", prefix,
+		"--goos", "linux",
+		"--goarch", "amd64",
+		"snapshot",
+	}, &stdout, &stderr)
+
+	if err == nil {
+		t.Fatal("runUpgrade succeeded although the release could not be downloaded")
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("a failed upgrade reported on stdout: %q", stdout.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(prefix, "share")); !os.IsNotExist(statErr) {
+		t.Fatalf("a failed upgrade installed files under the prefix: stat error = %v", statErr)
+	}
+}

@@ -61,6 +61,23 @@ func TestKind_Timeout_NonHTTP(t *testing.T) {
 	}
 }
 
+// Every kind has its own name for logs; a kind added without one would fall
+// through to the unknown name.
+func TestErrorKindStringNamesEveryKindDistinctly(t *testing.T) {
+	t.Parallel()
+	seen := map[string]llm.ErrorKind{}
+	for k := llm.KindUnknown; k <= llm.KindServer; k++ {
+		name := k.String()
+		if other, dup := seen[name]; dup {
+			t.Errorf("kinds %d and %d share the name %q", other, k, name)
+		}
+		seen[name] = k
+	}
+	if got, want := (llm.KindServer + 1).String(), llm.KindUnknown.String(); got != want {
+		t.Errorf("an out-of-range kind is named %q, want the unknown name %q", got, want)
+	}
+}
+
 // TestKind_NilAndForeign verifies the safe defaults.
 func TestKind_NilAndForeign(t *testing.T) {
 	t.Parallel()

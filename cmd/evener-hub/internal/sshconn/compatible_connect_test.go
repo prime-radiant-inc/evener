@@ -31,7 +31,7 @@ func compatibleConnectManager(t *testing.T, fr *fakeRunner, opts Options) (*Mana
 	run := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		command := strings.Join(argv, " ")
-		if strings.Contains(command, "cat >") || strings.Contains(command, "systemctl restart") || strings.Contains(command, "nohup") || strings.Contains(command, "install.sh") || strings.Contains(command, "kill -") {
+		if strings.Contains(command, "cat >") || strings.Contains(command, "nohup") || strings.Contains(command, "install.sh") {
 			effects.writes++
 		}
 		return run(ctx, argv, stdin)
@@ -311,12 +311,8 @@ func TestEnsureAncientDiskAndRunningHubUpgrades(t *testing.T) {
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		out, err := run(ctx, argv, stdin)
 		if err == nil {
-			joined := strings.Join(argv, " ")
-			switch {
-			case strings.Contains(joined, "cat >"):
+			if classifyRemote(argv) == opBinaryInstall {
 				diskProtocol, diskVersion, diskSchema = appwire.ProtocolVersion, "controller-build", 1
-			case strings.Contains(joined, "systemctl restart"):
-				runningVersion = "controller-build"
 			}
 		}
 		return out, err
@@ -416,13 +412,6 @@ func TestPendingDeploymentDoesNotOverwriteNewerDisk(t *testing.T) {
 	}, func(int) ([]byte, error) {
 		return nil, errors.New("no listener")
 	})
-	run := fr.runFn
-	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		if strings.Contains(strings.Join(argv, " "), "lsof -ti :9180") {
-			return []byte(noListenerMarker), nil
-		}
-		return run(ctx, argv, stdin)
-	}
 	m, effects := compatibleConnectManager(t, fr, Options{controllerVersionOverride: "controller-build", BuildBinary: writeStageBinary})
 	host, _ := m.reg.Get("alpha")
 	m.mu.Lock()
