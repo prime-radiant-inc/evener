@@ -48,6 +48,12 @@ its record and rebuild when the record is older, without a change of the saved f
 measure the load of 10,000 entries before and after. Not checked: whether every record
 says how new it is.
 
+## Two messages that leave the queue at once (no plan)
+
+When an earlier message of this phone and a later one of another client leave the queue
+together, `PendingRows` shows the later one first until the session names their turn or
+steer. Seen in a throwaway test, never in a run.
+
 ## Older plans
 
 `clear-drops-what-stop-held` needs new steps, because Clear is not on offer at that
