@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -563,19 +562,6 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(completion("turn_m18", schema.TurnCompleted, 50, 10)),
 	}
 
-	// An older program died while lg2 and lg3 ran. lg3's arguments are long
-	// enough for a stored outline.
-	legacyCutOff := []fixtureLine{
-		entryLine(user("legacy crash mid-call")),
-		entryLine(assistant(call("lg2", "shell", `{"cmd":"sleep"}`), call("lg3", "shell", `{"cmd":"`+strings.Repeat("x", 4<<10)+`"}`), call("lg4", "read_file", `{}`))),
-		entryLine(results(result("lg4", "read_file", "partial results"))),
-		entryLine(user("legacy question after a restart")),
-		entryLine(assistant(call("lg5", "shell", `{"cmd":"sleep"}`))),
-		entryLine(opens("turn_m27", execution, user("new question"))),
-		entryLine(inTurn("turn_m27", assistant(text("new answer")))),
-		entryLine(completion("turn_m27", schema.TurnCompleted, 99, 10)),
-	}
-
 	question := inTurn("turn_m19", user("fold me"))
 	answer := inTurn("turn_m19", withUsage(assistant(text("original answer"), call("fc1", "read_file", `{}`)), 2, 2, 0, 4))
 	answered := inTurn("turn_m19", results(result("fc1", "read_file", "original result")))
@@ -674,7 +660,6 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		{name: "failed execution and retry", header: header, lines: failedRetry},
 		{name: "open and reclaimed", header: header, lines: reclaimed},
 		{name: "legacy prefix", header: header, lines: legacyPrefix},
-		{name: "legacy calls cut off", header: header, lines: legacyCutOff},
 		{name: "fold copies", header: header, lines: folds},
 		{name: "communicate echoes", header: header, lines: echoes},
 		{name: "notices", header: header, lines: notices},

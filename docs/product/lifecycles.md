@@ -109,8 +109,8 @@ calls the turn was still awaiting, however many rounds follow. The transcript
 [index](../../internal/transcriptindex/build.go) and
 [whole-file reader](../../internal/apptranscript/logical_turn.go) derive this
 from the recorded entries, so older transcripts read the same way. A legacy
-entry names no turn: the program that wrote it no longer runs, so a call it left
-without a result reads `interrupted` whether or not the session has run since.
+entry names no turn, and a daemon that writes such entries may still be running
+the call, so history leaves a legacy call without a result `inProgress`.
 
 The [model](../../agent/history_repair.go) hears the same: its request answers
 the call with an error saying that the output was never recorded and that the

@@ -416,9 +416,6 @@ func groupedAppTurnProjection(acc *logicalTurnAccumulator, header transcript.Hea
 			items = runItems[group.turnID][i]
 		} else {
 			items = mergeGroupedItems(group.items)
-			for j := range items {
-				InterruptLegacyCall(&items[j])
-			}
 		}
 		if len(items) == 0 {
 			continue
@@ -798,15 +795,6 @@ func StampGroupedTurn(turn *appwire.Turn, entries []schema.Turn) {
 // items of the same call: every commandExecution item that carries a call id.
 func MergesByCallID(item appwire.ThreadItem) bool {
 	return item.Type == "commandExecution" && item.CallID != ""
-}
-
-// InterruptLegacyCall settles a command of a legacy group that no result in the
-// group answered. Every program that still runs stamps the entries it writes,
-// so the process that would have answered the call is gone.
-func InterruptLegacyCall(item *appwire.ThreadItem) {
-	if MergesByCallID(*item) && item.Status == appwire.TurnStatusInProgress {
-		item.Status = appwire.TurnStatusInterrupted
-	}
 }
 
 // mergeGroupedItems folds a group's items into one item per call id: a later

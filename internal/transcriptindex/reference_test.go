@@ -346,13 +346,6 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		turn.Items = s.items
 		if s.legacy {
 			apptranscript.StampGroupedTurn(&turn, s.entries)
-			// The program that wrote a legacy entry is gone, and with it
-			// every result its group does not hold.
-			for j := range turn.Items {
-				if item := &turn.Items[j]; item.Type == "commandExecution" && item.CallID != "" && item.Status == appwire.TurnStatusInProgress {
-					item.Status = appwire.TurnStatusInterrupted
-				}
-			}
 		} else {
 			switch {
 			case !s.execution:

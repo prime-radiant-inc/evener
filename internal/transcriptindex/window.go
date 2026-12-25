@@ -1112,9 +1112,6 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 			item.CallID, item.Observation = winner.CallID, winner.Observation
 		}
 		finishCommandFold(&item, openerID, openerRoundID, identity, completedAtEntry)
-		if !identity {
-			apptranscript.InterruptLegacyCall(&item)
-		}
 	}
 	if item.ConversationProvenance != nil {
 		stampConversationProvenance(&item)

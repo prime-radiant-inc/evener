@@ -297,7 +297,6 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 		outlineItem := item
 		if merges {
 			outlineItem = foldCall(item, items[i+1:], item.CallID)
-			apptranscript.InterruptLegacyCall(&outlineItem)
 		}
 		var context strRef
 		if callID, ok := b.resultContextTarget(entry, item, seed); ok {

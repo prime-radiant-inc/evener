@@ -452,52 +452,6 @@ func TestCallsAReopenedTurnWasAwaitingAreInterrupted(t *testing.T) {
 	}
 }
 
-// An entry without a turn identity was written by an older program that no
-// longer runs, so a call it left without a result is over. Every read says so,
-// whether or not the session has run since.
-func TestCallsAnOlderProgramLeftUnansweredAreInterrupted(t *testing.T) {
-	const ranSince = 3 // entries of the turn a later program ran
-	want := map[string]string{
-		"lg2": appwire.TurnStatusInterrupted,
-		"lg3": appwire.TurnStatusInterrupted,
-		"lg4": appwire.TurnStatusCompleted,
-		"lg5": appwire.TurnStatusInterrupted,
-	}
-	fx := newFormatFixture(t, "legacy calls cut off")
-	for _, lines := range [][]fixtureLine{fx.lines[:len(fx.lines)-ranSince], fx.lines} {
-		fx.lines = lines
-		x := openIndex(t, writeFixture(t, fx), t.TempDir())
-		latest, err := x.Latest(appwire.TranscriptItemPageLimit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		outline, err := x.Outline(10, 1<<20)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reads := map[string][]appwire.ThreadItem{}
-		for _, turn := range fullReadTurns(t, fx) {
-			reads["full"] = append(reads["full"], turn.Items...)
-		}
-		for name, candidates := range map[string][]appitempaging.TranscriptItemCandidate{"indexed": latest.Candidates, "outline": outline.Candidates} {
-			for _, candidate := range candidates {
-				reads[name] = append(reads[name], candidate.Item)
-			}
-		}
-		for name, items := range reads {
-			got := map[string]string{}
-			for _, item := range items {
-				if item.CallID != "" {
-					got[item.CallID] = item.Status
-				}
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("%s read of %d entries: call statuses = %v, want %v", name, len(lines), got, want)
-			}
-		}
-	}
-}
-
 // An interrupted completion is transcript-only, so it joins no group, but it
 // still belongs to its turn: the full read must fold it into the stamped
 // turn's status exactly as the index does, or a crashed execution renders
