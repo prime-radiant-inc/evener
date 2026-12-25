@@ -275,9 +275,9 @@ find $HOME/.local/state/evener/projects -name "$SID*" -delete
 
 - **Interrupt wiring** (kata `k7t8`) — **confirmed still fixed; this step is
   a regression guard, not a repro.** `cmd/evener/serve.go` runs each turn under
-  a per-turn `context.WithCancel(ctx)` and hands the cancel to the bridge's
-  mutation runner for the duration of the turn, which is what `turn/interrupt`
-  cancels. `capabilities.interrupt` advertises harness support: it follows the
+  a per-turn `context.WithCancel(ctx)` (`:1051`) and hands the cancel to the
+  bridge's mutation runner for the duration of the turn (`:1060`, `:1078`,
+  `:1099`), which is what `turn/interrupt` cancels. `capabilities.interrupt` advertises harness support: it follows the
   turn/interrupt handler installed at startup, so a wired idle daemon reports it
   with no turn running.
 - **Interrupt semantics** (kata `0ax1`, fixed). A successful
