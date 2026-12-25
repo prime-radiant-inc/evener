@@ -871,7 +871,7 @@ test("a storage-fallback direct send is claimed as this client's on the authorit
   expect(entries).toEqual([
     expect.objectContaining({ id: clientMutationId, source: "authoritative", fromThisClient: true }),
   ]);
-  expect(ownPendingSend(entries)).toBe(true);
+  expect(ownPendingSend(entries)).toBe("sending");
   const model = threadsStore.getState().threads.get("ref_a");
   expect(model).toBeDefined();
   expect(

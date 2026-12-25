@@ -25,13 +25,13 @@ function gate(
   statusType: string,
   send: boolean,
   queue: boolean,
-  hasPendingSend: PendingSend,
+  pendingSend: PendingSend,
   connected: boolean,
   recovery: SendQueueRecovery,
   policy: SendQueuePolicy,
 ): SendQueueDecision {
   const capabilities: SendQueueCapabilities = { send, queue };
-  return sendQueueGate({ statusType, capabilities, hasPendingSend, connected, recovery, policy });
+  return sendQueueGate({ statusType, capabilities, pendingSend, connected, recovery, policy });
 }
 
 function action(
@@ -43,7 +43,7 @@ function action(
   recovery: SendQueueRecovery,
   policy: SendQueuePolicy,
 ): SendQueueAction {
-  return gate(statusType, send, queue, hasPendingSend, connected, recovery, policy).action;
+  return gate(statusType, send, queue, hasPendingSend ? "sending" : "none", connected, recovery, policy).action;
 }
 
 // Status classes collapse the statuses no branch distinguishes (§5 "Method and
@@ -917,7 +917,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "restartRequired",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -928,7 +928,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "restartRequired",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "blocked" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -939,7 +939,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "restartRequired",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "send-resumes" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -950,7 +950,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "restartRequired",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "folded-resume" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -961,7 +961,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "restartRequired",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -973,7 +973,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "blocked" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -984,7 +984,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "blocked" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -996,7 +996,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: false,
-    pending: true,
+    pending: "sending",
     connected: true,
     recovery: { kind: "send-resumes" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1007,7 +1007,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "send-resumes" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1019,7 +1019,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: true,
     queue: true,
-    pending: true,
+    pending: "sending",
     connected: true,
     recovery: { kind: "folded-resume" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1030,7 +1030,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "folded-resume" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1041,7 +1041,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "folded-resume" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1053,7 +1053,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1064,7 +1064,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1076,7 +1076,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: true,
     queue: true,
-    pending: true,
+    pending: "sending",
     connected: true,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1087,7 +1087,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: true,
     queue: false,
-    pending: true,
+    pending: "sending",
     connected: true,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1098,7 +1098,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "futureStatus",
     send: true,
     queue: false,
-    pending: true,
+    pending: "sending",
     connected: true,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1109,7 +1109,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: true,
     queue: true,
-    pending: true,
+    pending: "sending",
     connected: false,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1156,7 +1156,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "notLoaded",
     send: true,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1167,7 +1167,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "closed",
     send: false,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1179,7 +1179,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1190,7 +1190,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: true,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1201,7 +1201,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "futureStatus",
     send: true,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: false,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1213,7 +1213,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1225,7 +1225,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "ended",
     send: true,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1236,7 +1236,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "ended",
     send: true,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1247,7 +1247,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "notLoaded",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1258,7 +1258,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "notLoaded",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1270,7 +1270,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: true,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1281,7 +1281,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1292,7 +1292,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "idle",
     send: false,
     queue: true,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: BROWSER_SEND_QUEUE_POLICY,
@@ -1303,7 +1303,7 @@ const TRANSITIONS: readonly TransitionRow[] = [
     statusType: "active",
     send: false,
     queue: false,
-    pending: false,
+    pending: "none",
     connected: true,
     recovery: { kind: "none" },
     policy: NATIVE_SEND_QUEUE_POLICY,
@@ -1331,7 +1331,7 @@ describe("precedence transitions (§3)", () => {
     ["explicit-resume", true],
     ["explicit-resume", false],
   ] as const)("restartRequired answers none for recovery %s, connected %s", (kind, connected) => {
-    expect(gate("restartRequired", true, true, false, connected, { kind }, NATIVE_SEND_QUEUE_POLICY)).toEqual({
+    expect(gate("restartRequired", true, true, "none", connected, { kind }, NATIVE_SEND_QUEUE_POLICY)).toEqual({
       action: "none",
       reason: "restart-required",
     });
@@ -1354,8 +1354,8 @@ describe("client policy constants (§3)", () => {
   });
 
   test("the same shut-down session answers send under one policy and resume under the other", () => {
-    const browser = gate("closed", true, false, false, true, { kind: "none" }, BROWSER_SEND_QUEUE_POLICY);
-    const native = gate("closed", true, false, false, true, { kind: "none" }, NATIVE_SEND_QUEUE_POLICY);
+    const browser = gate("closed", true, false, "none", true, { kind: "none" }, BROWSER_SEND_QUEUE_POLICY);
+    const native = gate("closed", true, false, "none", true, { kind: "none" }, NATIVE_SEND_QUEUE_POLICY);
     expect(browser).toEqual({ action: "send", reason: "shut-down-send" });
     expect(native).toEqual({ action: "resume", reason: "resume" });
   });
@@ -1421,7 +1421,7 @@ describe("the two unreachable restartRequired + browser recovery pairs (§3, §5
   // so no real snapshot reaches this pair.
   test("restartRequired + folded-resume with no pending send answers none", () => {
     expect(
-      gate("restartRequired", true, true, false, true, { kind: "folded-resume" }, BROWSER_SEND_QUEUE_POLICY),
+      gate("restartRequired", true, true, "none", true, { kind: "folded-resume" }, BROWSER_SEND_QUEUE_POLICY),
     ).toEqual({ action: "none", reason: "restart-required" });
   });
 
@@ -1429,7 +1429,7 @@ describe("the two unreachable restartRequired + browser recovery pairs (§3, §5
   // isSendResumes explicitly excludes restartRequired (threads.ts:4419).
   test("restartRequired + send-resumes answers none", () => {
     expect(
-      gate("restartRequired", true, true, false, true, { kind: "send-resumes" }, BROWSER_SEND_QUEUE_POLICY),
+      gate("restartRequired", true, true, "none", true, { kind: "send-resumes" }, BROWSER_SEND_QUEUE_POLICY),
     ).toEqual({ action: "none", reason: "restart-required" });
   });
 });

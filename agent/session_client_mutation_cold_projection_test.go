@@ -47,6 +47,23 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 	record := func(sess *Session, claimed queuedInput) error {
 		return sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false)
 	}
+	// failStart lets an accepted start fail and the process die at boundary of
+	// recording that failure.
+	failStart := func(t *testing.T, sess *Session, boundary string) {
+		t.Helper()
+		acceptStart(t, sess)
+		claimed := claim(t, sess)
+		sess.clientMutationPreAppendFailure = func(schema.Turn) error { return errors.New("append failed") }
+		sess.clientMutationFailureRecoveryFault = func(reached string) error {
+			if reached == boundary {
+				return errors.New("crash")
+			}
+			return nil
+		}
+		if err := record(sess, claimed); err == nil {
+			t.Fatal("acceptUserInput succeeded, want the crash")
+		}
+	}
 	// setState puts one execution back to a state an earlier write left, for a
 	// crash between the transcript append and the store's own mark.
 	setState := func(t *testing.T, sess *Session, id, state string) {
@@ -101,18 +118,10 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 			}
 		}, nil},
 		{"start failed, failure not recorded", func(t *testing.T, sess *Session) {
-			acceptStart(t, sess)
-			claimed := claim(t, sess)
-			sess.clientMutationPreAppendFailure = func(schema.Turn) error { return errors.New("append failed") }
-			sess.clientMutationFailureRecoveryFault = func(boundary string) error {
-				if boundary == "after_user" {
-					return errors.New("crash")
-				}
-				return nil
-			}
-			if err := record(sess, claimed); err == nil {
-				t.Fatal("acceptUserInput succeeded, want the crash")
-			}
+			failStart(t, sess, "after_user")
+		}, nil},
+		{"start failed, nothing recorded", func(t *testing.T, sess *Session) {
+			failStart(t, sess, "before_user")
 		}, nil},
 		{"steer not recorded", func(t *testing.T, sess *Session) {
 			setTestClientMutationActiveTurn(t, sess, "turn_running")

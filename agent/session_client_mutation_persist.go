@@ -153,10 +153,11 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
 		return appwire.QueueState{}, nil, err
 	}
-	// A failed input keeps its execution until its failure is recorded too.
+	// A failed input keeps its execution until its failure is recorded too. A
+	// resume records the failure and never runs the input.
 	maps.DeleteFunc(snapshot.PendingExecutions, func(id string, pending appwire.PendingMutation) bool {
 		turnID, ok := incorporated[id]
-		return ok && turnID == pending.TurnID
+		return pending.ExecutionState == "failureRecording" || ok && turnID == pending.TurnID
 	})
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, nil

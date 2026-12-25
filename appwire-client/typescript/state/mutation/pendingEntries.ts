@@ -202,14 +202,14 @@ export function queueEntryAt(
 // The answer is "held" when every such send waits in a session that shut down
 // before running it. It still comes first, so a message behind it queues; but
 // it is not on its way, so it is not the send that resumes the session.
-export type PendingSend = boolean | "held";
+export type PendingSend = "none" | "held" | "sending";
 
 export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | undefined): PendingSend {
   const ahead = (entries ?? []).filter(
     (entry) => (entry.method === "send" || entry.source === "outbox") && isOwnUnsettledEntry(entry),
   );
-  if (ahead.length === 0) return false;
-  return ahead.every((entry) => entry.state === "held") ? "held" : true;
+  if (ahead.length === 0) return "none";
+  return ahead.every((entry) => entry.state === "held") ? "held" : "sending";
 }
 
 // The provenance/state half of "this client has input the session has not
