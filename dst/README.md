@@ -51,7 +51,7 @@ end in `kept/log/<client>.screen<chat>.json`, daemon logs in
 end), `-results FILE` (one JSON line per run), `-limit 60s`, `-root DIR` (a
 directory of its own for each simulator that runs at the same time), `-with a,b` (these
 features in every generated plan, besides what the seed chooses; `-with eyes` has somebody
-look at every client all along, which no seed chooses by itself), `-cpuprofile FILE` or
+look at every client all along, as a part of the seeds has anyway), `-cpuprofile FILE` or
 `DIR` (a profile of the run, or one per run; a profiled run takes another course).
 
 A result line says what the run cost: `cpu_ms` is the processor time of the

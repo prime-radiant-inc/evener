@@ -160,8 +160,13 @@ func Generate(seed uint64, kinds Kinds) Plan {
 			p.Uses = append(p.Uses, f.Name)
 		}
 	}
+	looked := 25 // of a hundred seeds: it takes time, and finds the most where people keep a list open
+	if slices.Contains(p.Uses, "pages") || slices.Contains(p.Uses, "crowd") {
+		looked = 75
+	}
+	looks := rng(mix(seed ^ 0xe7e5))
 	for _, f := range features {
-		if f.Asked && (slices.Contains(only, f.Name) || slices.Contains(with, f.Name)) {
+		if f.Asked && (slices.Contains(only, f.Name) || slices.Contains(with, f.Name) || f == eyes && len(only) == 0 && looks.one(looked)) {
 			p.Uses = append(p.Uses, f.Name)
 		}
 	}
