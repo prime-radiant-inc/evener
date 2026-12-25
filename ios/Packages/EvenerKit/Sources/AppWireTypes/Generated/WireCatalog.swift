@@ -266,7 +266,7 @@ extension WireMethod where Params == TurnPromoteQueuedAsSteerParams, Result == T
 }
 
 extension WireMethod where Params == TurnCancelQueuedParams, Result == TurnCancelQueuedResponse {
-    /// Removes one queued message by index so it is never consumed (cancel; also the removal half of edit-and-recompose).
+    /// Removes one queued message, found by its entry id wherever it stands in the queue, so it is never consumed (cancel; also the removal half of edit-and-recompose).
     public static var turnCancelQueued: WireMethod<TurnCancelQueuedParams, TurnCancelQueuedResponse> { WireMethod<TurnCancelQueuedParams, TurnCancelQueuedResponse>("turn/cancelQueued") }
 }
 

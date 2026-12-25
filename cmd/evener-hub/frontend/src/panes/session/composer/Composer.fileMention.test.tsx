@@ -15,10 +15,15 @@ import { pastePngInto, selectEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
-import { installCanvasStubs, mountComposerWithHandle, testThread, textarea } from "./composerTestUtils";
+import {
+  installCanvasStubs,
+  mountComposerWithHandle,
+  openedComposition,
+  testThread,
+  textarea,
+} from "./composerTestUtils";
 import { readComposerDraft, readComposerDraftSnapshot, writeComposerDraft } from "./draft";
 import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
-import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
 beforeAll(async () => {
@@ -365,9 +370,8 @@ test("inserted @path round-trips through draft persistence, queued-message Edit,
 
   // Edit queued message carrying @cmd/main.go preserves the plain-text mention.
   await user.click(screen.getByRole("button", { name: "Edit message" }));
-  await flushPendingTurnsProjectionForTests();
-  expect(editor.textContent).toContain("review @cmd/main.go");
-  expect(readComposerDraft(ref).text).toContain("review @cmd/main.go");
+  await waitFor(() => expect(editor.textContent).toContain("review @cmd/main.go"));
+  expect((await openedComposition(ref)).text).toContain("review @cmd/main.go");
 
   // Also confirm plain @path draft survives remount intact alongside skill atoms.
   installCanvasStubs();

@@ -438,7 +438,11 @@ for the background queue.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
   check (`evener/mutation/status`). [Recovery](message-recovery.md) compares
   uncertain rows with history. An unchanged Retry reuses the identity. Edits
-  live in IndexedDB with the recovered attachments. Sending edited text
+  live in IndexedDB with the recovered attachments. An edit of a message in the
+  daemon's queue commits its text with the cancellation and
+  [shows it once the daemon let the message go](message-recovery.md#editing-a-message-in-the-daemons-queue).
+  A cancellation with no answer stays open until a daemon answers it, and lets
+  later messages pass where no daemon runs. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
   A Clear with no answer from a stopped session moves to a recovery row that
