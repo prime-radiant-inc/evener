@@ -460,8 +460,9 @@ func TestReRootAndControlPolicyRefuseAnUnclassifiableTarget(t *testing.T) {
 // session's scratch directory; a nil wrapper stays nil; a non-enforcing policy
 // is refused.
 func TestWrapperReRootAndWithPolicyKeepBinaryAndScratch(t *testing.T) {
-	_, laneA, laneB := twoLinkedLanes(t)
-	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapFacts(t.TempDir()), laneA)
+	t.Parallel()
+	laneA, laneB := clean(t.TempDir()), clean(t.TempDir())
+	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), laneA)
 	const scratch = "/tmp/evener-session"
 	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), scratch)
 	if err != nil {
