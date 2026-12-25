@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -137,19 +138,85 @@ func prepareDrainAsSteerInput(
 // nameConversationInputs records which messages the words of an accepted
 // mutation come from: its own, and those of the queued messages it reserves.
 func nameConversationInputs(snapshot *clientMutationSnapshot, record *clientMutationRecord, hasInput bool) {
+	var reserved []clientMutationQueueEntry
+	if record.Method == clientMutationMethodDrain || record.Method == clientMutationMethodPromote {
+		reserved, _ = takeClientMutationQueueEntries(snapshot.InputQueue, record.StableQueueEntryIDs)
+	}
+	nameConversationInputsOf(snapshot, record, reserved, hasInput)
+}
+
+func nameConversationInputsOf(snapshot *clientMutationSnapshot, record *clientMutationRecord, sources []clientMutationQueueEntry, hasInput bool) {
 	var ids []string
 	if hasInput {
 		ids = append(ids, "client:"+record.ClientMutationID)
 	}
-	if record.Method == clientMutationMethodDrain || record.Method == clientMutationMethodPromote {
-		for _, entry := range snapshot.InputQueue {
-			if slices.Contains(record.StableQueueEntryIDs, entry.ID) {
-				ids = append(ids, snapshot.Journal[entry.ClientMutationID].ConversationInputIDs...)
-			}
-		}
+	for _, source := range sources {
+		ids = append(ids, snapshot.Journal[source.ClientMutationID].ConversationInputIDs...)
 	}
 	slices.Sort(ids)
 	record.ConversationInputIDs = slices.Compact(ids)
+}
+
+// takeWaitingStarts takes the starts that wait out of the snapshot and returns
+// the messages a drain steers: queued, with those starts between them in the
+// order they were accepted. A start that waits is a message that waits, and one
+// left behind would run after words accepted later.
+//
+// Three kinds of start keep their own turn: the one that runs next anyway, whose
+// prompt the drained words follow; the reply to a question, which settles that
+// question alone; and the one with a voice presentation, which is evidence about
+// its own words alone. So does one whose id carries no place in the order of
+// acceptance.
+func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutationQueueEntry) []clientMutationQueueEntry {
+	place := func(id string) (uint64, bool) {
+		return clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
+	}
+	var starts []string
+	ahead := slices.DeleteFunc(slices.Clone(snapshot.SteeringOrder), func(id string) bool {
+		return snapshot.PendingExecutions[id].ExecutionState != "accepted" || !isSentSteering(snapshot.PendingExecutions[id].Method)
+	})
+	ahead = append(ahead, clientMutationQueueClientMutationIDs(queued)...)
+	for id, pending := range snapshot.PendingExecutions {
+		if _, ordered := place(id); ordered && pending.Method == clientMutationMethodStart && pending.ExecutionState == "accepted" {
+			starts = append(starts, id)
+		}
+	}
+	slices.SortFunc(starts, func(a, b string) int {
+		first, _ := place(a)
+		second, _ := place(b)
+		return cmp.Compare(first, second)
+	})
+	messages := slices.Clone(queued)
+	for i, id := range starts {
+		start, _ := place(id)
+		runsNext := i == 0 && activeSlotFree(snapshot) && !slices.ContainsFunc(ahead, func(other string) bool {
+			sequence, ordered := place(other)
+			return ordered && sequence < start
+		})
+		pending, record := snapshot.PendingExecutions[id], snapshot.Journal[id]
+		spoken := slices.ContainsFunc(pending.Input, func(item appwire.InputItem) bool { return item.VoicePresentation != nil })
+		if runsNext || spoken || answersQuestion(appwire.TurnStartParams{Input: pending.Input, ExpectedAskRevision: record.Preconditions.ExpectedAskRevision}) {
+			continue
+		}
+		index := slices.IndexFunc(messages, func(entry clientMutationQueueEntry) bool {
+			sequence, ordered := place(entry.ClientMutationID)
+			return !ordered || sequence > start
+		})
+		if index < 0 {
+			index = len(messages)
+		}
+		messages = slices.Insert(messages, index, clientMutationQueueEntry{
+			Actor:            record.Actor,
+			ClientMutationID: id,
+			Input:            pending.Input,
+			Files:            record.Files,
+		})
+		delete(snapshot.PendingExecutions, id)
+		if snapshot.ActiveTurnID == pending.TurnID {
+			snapshot.ActiveTurnID = ""
+		}
+	}
+	return messages
 }
 
 // settleWithoutTurn ends a mutation that leaves nothing for a turn to run.
@@ -179,7 +246,6 @@ func applyDrainAsSteerInput(
 		// A drain cut off between its reservation and this effect: the messages
 		// that ran in the meantime are not said twice.
 		record.StableQueueEntryIDs = clientMutationQueueIDs(entries)
-		nameConversationInputs(snapshot, record, len(params.Input) > 0)
 	}
 	if len(entries) == 0 && len(params.Input) == 0 {
 		record.StableTurnID = ""
@@ -192,6 +258,8 @@ func applyDrainAsSteerInput(
 	// Draining is a user-initiated run, so the parked steer is released too
 	// (issue #174).
 	snapshot.SteeringHeld = false
+	entries = takeWaitingStarts(snapshot, entries)
+	nameConversationInputsOf(snapshot, record, entries, len(params.Input) > 0)
 	carrySelectedCommandPreparations(snapshot, record, entries)
 	carryAskCaptures(snapshot, record, entries, len(params.Input) > 0)
 	for _, entry := range entries {

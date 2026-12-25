@@ -113,6 +113,11 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
+The hub's list of pin sections decides which sections exist. Once every page of
+that list has been read, the store drops the rows it holds for a section the
+list leaves out and no longer asks for them. A list that failed, was not read or
+has more pages says nothing about the sections it does not name, so their rows
+are kept.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
 pins, archives and deletions with hub replies and invalidations. A successful
 session archive reply confirms the write. An empty target list does not mean
@@ -124,6 +129,11 @@ deadline covers confirmation, even if new broadcasts restart individual
 reads. A deferred, failed or timed-out refresh releases the temporary hide
 and leaves the cache alone. The sidebar can catch up on a later invalidation
 or reconnect without repeating the write.
+
+The rail shows a confirmed change, such as a new pin, before its refresh lands.
+If the refresh fails, the change stays shown until the hub's lists it affects
+have been read again. Then the rail shows what the hub answers, even when the
+hub no longer has the change.
 
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
@@ -181,6 +191,22 @@ Requests that need a relay another request is starting wait for it. When that
 request is withdrawn, its client leaves, or a deletion refuses it before it
 subscribes, they start the relay themselves; only a refusal by the source reaches
 all of them.
+
+A client that opens a stopped session subscribes to saved history, which no
+daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
+whether for somebody's message, setting or goal, for a schedule or after a hub
+start, it sends every subscriber `evener/thread/resync`, and the client's
+re-read subscribes it to the new daemon. It does not matter whether the client
+that asked for the daemon lost its connection before the daemon was ready, or
+whether the hub replaced a daemon that was retiring. The hub does not subscribe
+on a client's behalf, because a daemon takes a subscription for somebody who can
+answer an approval.
+
+That holds for a session of the hub's own machine. For a session of a remote
+host the resync brings the client a fresh read, which reaches the host as a
+snapshot. The hub's own [subscription at the host](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+stays on the saved history, so the new daemon's frames arrive only after the
+hub's relay attaches to the host again.
 
 A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
@@ -295,8 +321,9 @@ for the background queue.
    open, the body is asked for again after pauses that grow from 1 to 30 seconds,
    and at once when the connection comes back. Closing the row or the
    conversation ends that. A position the hub reports missing is not asked for
-   again unless the row gets a newer version. Each session sends at most two
-   reads of 64 bodies at a time.
+   again unless the row gets a newer version. An open tool, thought, scaffold or
+   memory row then says that the step is no longer in the transcript, until a
+   body arrives. Each session sends at most two reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.

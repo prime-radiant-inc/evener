@@ -171,6 +171,30 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+## Input a stopped session still holds
+
+A daemon can stop after it accepted a message and before it recorded it. The
+message then exists only in the session's mutation journal, and a client's own
+copy is already settled by the acceptance. The hub's saved read reports it: when
+no daemon runs the session, `pendingMutations` and `queue` carry what the
+journal holds and the transcript does not.
+
+- The answer is the one a resume would give. The hub and the restoring daemon
+  settle the journal against the transcript with the same code, so recorded,
+  failed and Stop-ended input is not reported, and a claim that never ran waits
+  again. Reading saves nothing and starts nothing.
+- A running daemon is the only authority over its input. The hub reports the
+  journal only while its roster establishes that no daemon owns the session.
+- A journal that is missing, torn or from another version reports no input. The
+  read still serves the history.
+- The browser's rows show this input as waiting for the next turn,
+  whichever client sent it, once per mutation ID. The recorded message replaces
+  the row after a resume. Queue rows offer no Edit, Remove or Steer now until
+  then, because changing the queue takes the daemon.
+- The composer stays usable. A client whose own message is held queues the next
+  one, which resumes the session and keeps their order. Where a face offers an
+  explicit resume, held input never blocks it: nothing else would carry it.
+
 ## A Clear among a client's messages
 
 The browser and the iPhone send a Clear from the same durable line as the
@@ -339,6 +363,11 @@ machine and no answer came back.
   `appwire-client/typescript/state/mutation/pendingMessages.ts` and
   `panes/session/pending/PendingMessageStack.tsx`. Presentation filtering does
   not change submission routing.
+- Input a stopped session holds: `ReadPersistedClientMutationProjection` in
+  [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
+  stamped on the saved read by `stampUnfinishedInput` in
+  [`cmd/evener-hub/app_threadread.go`](../../cmd/evener-hub/app_threadread.go).
+  Its check compares the projection with a restored session at each crash point.
 - Pane lifetime and durable recovery owner: `composer/sourceState.ts`.
 - Controls: `transcript/messages/PendingRowStack.tsx` (the transcript's
   pending rows) and `composer/Composer.tsx`, joined by the restore seam
