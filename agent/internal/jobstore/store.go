@@ -31,6 +31,9 @@ type Store struct {
 	fs   afero.Fs
 	f    afero.File
 	seq  int64
+	// writer is the journal's entry in journalWriters, nil for a store that no
+	// other caller can find.
+	writer *journalWriter
 	// unusable is sticky after an append error whose rollback could not
 	// establish the previous durable prefix. The journal bytes are then
 	// uncertain, so no operation may acknowledge or consume more state until
@@ -182,7 +185,15 @@ type fileCursor struct {
 // Open opens (creating if needed) the jobs.jsonl at path and recovers the next
 // sequence number from any existing content.
 func Open(path string) (*Store, error) {
-	return openFs(afero.NewOsFs(), path)
+	writer := writerOf(path)
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	s, err := openFs(afero.NewOsFs(), path)
+	if err != nil {
+		return nil, err
+	}
+	s.writer, writer.store = writer, s
+	return s, nil
 }
 
 // OpenNoSync opens a store with per-append fsync disabled for deterministic
@@ -1767,6 +1778,10 @@ func (s *Store) rollbackAppendLocked(startOffset int64) error {
 
 // Close closes the underlying file.
 func (s *Store) Close() error {
+	if s.writer != nil {
+		s.writer.mu.Lock()
+		defer s.writer.mu.Unlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -1776,6 +1791,9 @@ func (s *Store) Close() error {
 		return fmt.Errorf("jobstore: close %s: %w", s.path, err)
 	}
 	s.closed = true
+	if s.writer != nil && s.writer.store == s {
+		s.writer.store = nil
+	}
 	// Release the cached folds; a closed store can no longer be loaded.
 	s.resetCursorLocked()
 	return nil
