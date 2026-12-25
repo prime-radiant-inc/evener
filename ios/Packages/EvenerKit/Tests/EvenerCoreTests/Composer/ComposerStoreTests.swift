@@ -1,3 +1,4 @@
+import AppWire
 import AppWireTypes
 import Foundation
 import Testing
@@ -357,6 +358,30 @@ struct ComposerStoreTests {
         #expect(composer.heldByStop.map(\.clientMutationId) == [queued.clientMutationId])
     }
 
+    /// Its request names no turn, so the phone remembers which one it showed.
+    @Test func aStopWithNoAnswerGoesAgainForTheTurnThatRan() async throws {
+        source.thread = threadModel(status: ThreadStatusValue.active)
+        source.thread?.runningTurnId = "turn-1"
+        let (composer, runtime) = try makeComposer()
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var read = historyRead(status: ThreadStatusValue.active)
+            read.thread.evener.activeTurnId = "turn-1"
+            return read
+        }
+        connection.handlers["turn/interrupt"] = { _ in throw HubConnectionError.connectionLost }
+        let stop = try composer.stop()
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId)?.attempted == true })
+        // A fixed pump: what the press itself started ends here.
+        _ = await settled { false }
+        let sent = connection.calls(to: .turnInterrupt).count
+
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
+        #expect(connection.calls(to: .turnInterrupt).count == sent + 1)
+    }
+
     @Test func steerGoesAsASteerOrAsADrainFencedOnTheQueueRevision() throws {
         source.thread = threadModel(status: ThreadStatusValue.active)
         let (composer, _) = try makeComposer()
@@ -454,7 +479,7 @@ struct ComposerStoreTests {
         try composer.setText("wait")
         let intent = try composer.send()
         #expect(await settled { gate.arrivals == 1 })
-        _ = try runtime.stop(target)
+        _ = try runtime.stop(target, runningTurnId: nil)
         gate.open()
         #expect(await settled { runtime.heldByStop(for: target.ref).contains { $0.wireId == intent.wireId } })
         #expect(connection.calls(to: .turnStart).isEmpty)
