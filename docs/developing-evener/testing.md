@@ -584,8 +584,8 @@ the host lacks it. On an unrestricted host nothing skips; on a sandboxed host th
 infeasible tests skip individually instead of failing into a denied bind.
 
 `ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the non-fuzz
-`Test`/`Example` name filter. The runner excludes the explicitly fuzz-owned
-sanity functions; their deterministic replay, and all other fuzz coverage, is
+`Test`/`Example` name filter. The runner excludes the rapid
+sequence and schema tests; their deterministic replay, and all other fuzz coverage, is
 owned and run by `make fuzz`. Ordinary `make test` keeps the root wave in short
 mode unless `ROOT_FULL=1` is set.
 
