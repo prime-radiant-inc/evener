@@ -219,6 +219,8 @@ const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, tes
 
 // Without a text it presses Start for what the form already holds.
 async function start(phone, { text, images = [], host, cwd, model }) {
+  // The form that is starting a session closes when that is done.
+  await phone.until(() => prompt(phone) === null || button(phone.screen, "Start") !== null, PATIENCE);
   if (prompt(phone) === null) {
     if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
     const control = find(phone.screen, testId("new-session"));
