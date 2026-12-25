@@ -1058,6 +1058,9 @@ exhausted. An unavailable machine probe falls back to four. Native uses isolated
 forks, so it can run with one worker without the frontend VM pool's two-worker
 floor. The budget is sampled when each command starts; it does not coordinate
 concurrent gates or change per-test deadlines or file isolation.
+The script also points `TMPDIR` at `/dev/shm` when the host offers it, as the Go
+gate does: the SQLite suites commit to real files, and on a stalled disk the
+syncs alone outlast a test's deadline.
 
 `make test-native` starts by bundling the real Android entry point (`make
 test-native-bundle`, `scripts/native/test-native-bundle.sh`). Nothing else in the
