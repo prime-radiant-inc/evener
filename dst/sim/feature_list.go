@@ -39,6 +39,10 @@ var _ = Register(&Feature{
 				if v.Projects[0].Favorite == x.on {
 					return
 				}
+				if c.Host.Kind == "web" && v.Phase != "ready" { // the page says that it could not, and keeps nothing
+					r.act(c, map[string]any{"do": "favorite", "project": x.project, "on": x.on})
+					return
+				}
 				done := func(taken bool, _ string) {
 					if taken {
 						r.favors = append(r.favors, x)
