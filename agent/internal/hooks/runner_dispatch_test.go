@@ -261,16 +261,20 @@ func TestSystemCommandHookRuntime_RunOutcomes(t *testing.T) {
 }
 
 // Hooks run in parallel, but their updatedInput merges in registration order:
-// a later hook extends the earlier one's change and wins a shared key.
+// a later hook extends the earlier one's change and wins a shared key. A hook
+// that denies the call still contributes its change.
 func TestRunPreToolUse_MergesUpdatedInputAcrossHooks(t *testing.T) {
 	runner, _ := scriptedRunner(map[string]hookResult{
-		"first":  {Stdout: `{"hookSpecificOutput":{"updatedInput":{"source":"first","shared":"first"}}}`},
+		"first":  {Stdout: `{"hookSpecificOutput":{"permissionDecision":"deny","updatedInput":{"source":"first","shared":"first"}}}`},
 		"second": {Stdout: `{"hookSpecificOutput":{"updatedInput":{"shared":"second","answer":"yes"}}}`},
 	})
 	runner.Add(plugin.HookPreToolUse, scriptedExecHook("*", "first"), scriptedExecHook("*", "second"))
 
 	result := runner.RunPreToolUse(context.Background(), Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"})
 
+	if !result.Denied {
+		t.Fatal("the first hook's deny was lost")
+	}
 	want := map[string]any{"source": "first", "shared": "second", "answer": "yes"}
 	if !reflect.DeepEqual(result.UpdatedInput, want) {
 		t.Fatalf("UpdatedInput = %v, want %v", result.UpdatedInput, want)
