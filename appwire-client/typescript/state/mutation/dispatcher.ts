@@ -37,6 +37,7 @@ import {
 } from "../../types.gen";
 import { PENDING_TURN_METHODS } from "./composerMethods";
 import { isClientReady, type MutationOutboxStorage } from "./outbox";
+import { neverLeftClient } from "./queuedMessages";
 import { effectiveWireId, type MutationAttachmentRef, type MutationOutboxRecord, type MutationRecord } from "./records";
 
 // A hydrator's failure, classified by whether the same record can ever be
@@ -529,8 +530,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
             // attempt, and let a later ready/discovery event try again.
             return false;
           }
-          const wireDeliveryUncertain =
-            current.attempted !== false || effectiveWireId(current) !== current.clientMutationId;
+          const wireDeliveryUncertain = !neverLeftClient(current);
           const message = error.message.trim();
           await this.#storage.transferToRecovery(
             current.clientMutationId,
