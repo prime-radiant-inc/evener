@@ -31,11 +31,12 @@ type devicePairings struct {
 	mu      sync.Mutex
 	entries map[string]*devicePairingEntry
 	cfg     hubcore.WebConfig
+	pair    func(client string) (secret string, err error)
 	now     func() time.Time
 }
 
-func newDevicePairings(cfg hubcore.WebConfig) *devicePairings {
-	return &devicePairings{entries: make(map[string]*devicePairingEntry), cfg: cfg, now: time.Now}
+func newDevicePairings(cfg hubcore.WebConfig, pair func(client string) (string, error)) *devicePairings {
+	return &devicePairings{entries: make(map[string]*devicePairingEntry), cfg: cfg, pair: pair, now: time.Now}
 }
 func (p *devicePairings) prune() {
 	for key, entry := range p.entries {
@@ -66,9 +67,6 @@ func (p *devicePairings) create(params appwire.DevicePairingCreateParams) (appwi
 	host := stored.Hostname()
 	if len(host) == 0 || len(host) > 255 || strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.:-") != "" {
 		return appwire.DevicePairingInvitation{}, appwire.InvalidParams("choose a reachable Hub origin")
-	}
-	if len(p.cfg.AuthToken) == 0 || len(p.cfg.AuthToken) > 511 || strings.IndexFunc(p.cfg.AuthToken, func(c rune) bool { return c < '!' || c > '~' }) >= 0 {
-		return appwire.DevicePairingInvitation{}, appwire.Conflict("pairing requires a Hub credential of 1–511 non-space printable ASCII characters")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -120,22 +118,26 @@ func (p *devicePairings) approve(params appwire.DevicePairingApproveParams) (app
 	if entry.approvedKey != "" {
 		return pairingStatus(entry), nil
 	}
-	comparison := ""
+	var approved appwire.DevicePairingClaim
 	for _, claim := range entry.claims {
 		if claim.PublicKey == params.PublicKey {
-			comparison = claim.Comparison
+			approved = claim
 			break
 		}
 	}
-	if comparison == "" {
+	if approved.Comparison == "" {
 		return pairingStatus(entry), appwire.InvalidParams("unknown device claim")
 	}
 	for _, claim := range entry.claims {
-		if claim.PublicKey != params.PublicKey && claim.Comparison == comparison {
+		if claim.PublicKey != params.PublicKey && claim.Comparison == approved.Comparison {
 			return pairingStatus(entry), appwire.Conflict("ambiguous device fingerprints; create a new invitation")
 		}
 	}
-	envelope, err := sealDeviceCredential(entry.invitation, params.PublicKey, p.cfg.AuthToken)
+	credential, err := p.pair(approved.Client)
+	if err != nil {
+		return pairingStatus(entry), err
+	}
+	envelope, err := sealDeviceCredential(entry.invitation, params.PublicKey, credential)
 	if err != nil {
 		return pairingStatus(entry), err
 	}

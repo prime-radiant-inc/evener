@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -277,5 +279,104 @@ func TestHoldNamerParksTheNamerReply(t *testing.T) {
 				t.Fatal("the held namer request never returned")
 			}
 		})
+	}
+}
+
+// Tests branch on Contains, so a false answer has to mean the text is absent.
+func TestCallContainsReportsOnlyTextTheRequestCarries(t *testing.T) {
+	call := &Call{
+		Body: map[string]any{
+			"messages": []any{
+				map[string]any{"role": "user", "content": "hello world"},
+			},
+		},
+	}
+	if !call.Contains("world") {
+		t.Fatalf("Contains('world') should be true")
+	}
+	if call.Contains("missing") {
+		t.Fatalf("Contains('missing') should be false")
+	}
+}
+
+func TestNextOnClosedServerReturnsAnError(t *testing.T) {
+	srv, err := NewOn("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	_, err = srv.Next(nil)
+	if err == nil {
+		t.Fatalf("Next on closed server should error")
+	}
+}
+
+func TestNextStopsWaitingWhenDoneIsClosed(t *testing.T) {
+	srv, err := NewOn("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	done := make(chan struct{})
+	close(done)
+	_, err = srv.Next(done)
+	if err == nil {
+		t.Fatalf("Next with closed done should error")
+	}
+}
+
+func TestASecondAnswerToACallIsDropped(t *testing.T) {
+	c := &Call{reply: make(chan reply, 1)}
+	c.RespondText("first")
+	first, ok := <-c.reply
+	wantFirst := reply{text: "first"}
+	if !ok || !reflect.DeepEqual(first, wantFirst) {
+		t.Fatalf("first reply = %#v, %v; want %#v, true", first, ok, wantFirst)
+	}
+	c.RespondText("second")
+	if second, ok := <-c.reply; ok {
+		t.Fatalf("second RespondText published another reply: %#v", second)
+	}
+}
+
+// Tests match on Texts lines such as "user: <prompt>", and assert a line is
+// absent, so every message must appear once as "<role>: <text>" whichever
+// content shape it carries.
+func TestCallTextsListsEachMessageAsRoleAndText(t *testing.T) {
+	call := &Call{
+		Body: map[string]any{
+			"messages": []any{
+				map[string]any{"role": "user", "content": "hello"},
+				map[string]any{"role": "assistant", "content": []any{
+					map[string]any{"type": "text", "text": "hi there"},
+				}},
+				"not a map",
+			},
+		},
+	}
+	want := []string{"user: hello", "assistant: hi there"}
+	if got := call.Texts(); !slices.Equal(got, want) {
+		t.Fatalf("Texts() = %q, want %q", got, want)
+	}
+}
+
+// The id is the handle that tells two sessions apart, so it must be the id of
+// the most recent tool call in the replayed conversation.
+func TestPreviousToolCallIDIsTheNewestIDInTheConversation(t *testing.T) {
+	call := &Call{
+		Body: map[string]any{
+			"messages": []any{
+				map[string]any{"role": "assistant", "tool_calls": []any{
+					map[string]any{"id": "call-1", "type": "function"},
+				}},
+				map[string]any{"role": "tool", "tool_call_id": "call-1"},
+				map[string]any{"role": "assistant", "tool_calls": []any{
+					map[string]any{"id": "call-2", "type": "function"},
+				}},
+			},
+		},
+	}
+	if got := call.PreviousToolCallID(); got != "call-2" {
+		t.Fatalf("PreviousToolCallID() = %q, want call-2", got)
 	}
 }

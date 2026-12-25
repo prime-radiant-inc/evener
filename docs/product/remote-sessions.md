@@ -37,6 +37,45 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
 
+A fork of a remote session carries the client's `clientMutationId` to the owning
+hub when that hub announces `threadForkIdempotency`, so asking again after a lost
+answer returns the fork it already made. An older owning hub receives the fork
+without the id and makes a session for every request.
+
+## Messages between hosts
+
+Sessions on a controller and on a host connected to it can list and
+[message](session-input.md#messages-from-other-sessions) each other, in both
+directions. A session asks its own hub, which asks the hub at the other end of
+the bridge.
+
+The controller opens the bridge and identifies itself, then either hub can send
+requests over it. The controller answers a host's hub for two operations only:
+listing sessions and messaging one. Each hub answers for its own sessions, so
+two hosts of the same controller cannot reach each other through it. A slow
+listing or a message that resumes a session does not hold other requests on the
+bridge.
+
+| Reader | Session it reads about | Ref |
+| --- | --- | --- |
+| Session on the controller | On the host | `<host name>:<id>` |
+| Session on the host | On the controller | `<controller hub ID>:<id>` |
+
+Two hubs can each be a host of the other. While a hub's own bridge to the other
+is up, it lists and names that hub once, by host name. When only the other hub's
+bridge is up, it goes by hub ID and the host is listed as unreachable. A ref
+under the hub ID works while the other hub's bridge is up. Hubs recognize each
+other by the ID each reports when a bridge opens. That ID never renames a
+configured host or changes where its messages go, and an ID that two hosts report
+matches neither. A host entry that leads back to the same hub is ignored.
+
+The receiving hub takes the first part of a sender's ref from the connection and
+never from the message. For a controller, that part rests on the hub ID it
+reports, which is not proof of identity. `peer_messaging` must be on at both
+ends. A listing names the hosts it could not reach and still returns the rest. A
+message to a host that is not connected is refused. When the bridge drops before
+the answer arrives, the sender is told the message may have been delivered.
+
 ## Changing models
 
 The web and native iOS model choosers and their `/model` commands list the models on the
@@ -89,9 +128,12 @@ filesystem.
 
 The host's hub owns session recovery. The controller reports the host
 unavailable when the SSH channel is gone and re-reads the session after
-reconnection. A forwarded mutation whose response is lost is reported as
-outcome unknown rather than retried blindly, because the controller cannot tell
-whether the host applied it.
+reconnection. A mutation the controller could not forward, because the channel
+was gone before it was sent, is refused as not accepted with automatic retry,
+so clients [keep the message and send it later](message-recovery.md#while-the-sessions-machine-is-away).
+A forwarded mutation whose response is lost is reported as outcome unknown
+rather than retried blindly, because the controller cannot tell whether the
+host applied it.
 
 A page the controller has already read in full is served from its retained
 window, so continuing that page keeps working while the host is detached; only

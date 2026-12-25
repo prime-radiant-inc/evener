@@ -728,7 +728,7 @@ func TestADelegateUsedAgainAnnouncesItsFirstEntries(t *testing.T) {
 				// use records nothing more: its first entry goes out by itself.
 				previous.serial.Lock()
 				srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
-				if !closes && !liveEndWaits(srv.appHistories.get("child")) {
+				if !closes && !srv.appHistories.get("child").publishAfterRecorded(func() {}) {
 					t.Error("what follows the run's first entry does not wait for it")
 				}
 				if use == 2 {
@@ -752,15 +752,6 @@ func TestADelegateUsedAgainAnnouncesItsFirstEntries(t *testing.T) {
 			}
 		})
 	}
-}
-
-// liveEndWaits reports whether the end of a live reply, sent now, would wait for
-// a recorded entry that h has yet to publish.
-func liveEndWaits(h *threadHistory) bool {
-	h.mu.Lock()
-	recorded := h.recordedLength
-	h.mu.Unlock()
-	return h.deferRoundEnd(recorded, func() {})
 }
 
 func turnTexts(turns []appwire.Turn) []string {

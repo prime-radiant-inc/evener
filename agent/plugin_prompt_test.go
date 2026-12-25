@@ -226,3 +226,40 @@ func TestAvailableAgentsSectionSuppressedWhenDelegationSurfaceUnavailable(t *tes
 		t.Fatalf("available agents should be hidden when the delegation surface is incomplete, got %+v", got)
 	}
 }
+
+// A session launched as a plugin-provided agent takes that agent's trimmed
+// system prompt as its role prompt. A built-in agent, an unknown agent, a
+// blank prompt and an explicit role override leave the role alone.
+func TestApplyAgentRolePromptOverride(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"custom":  {PluginName: "fixture", SystemPrompt: " role prompt "},
+		"blank":   {PluginName: "fixture", SystemPrompt: "  "},
+		"builtin": {PluginName: "builtin", SystemPrompt: "bundled prompt"},
+	}
+	cases := []struct {
+		name     string
+		agent    string
+		existing string
+		want     string
+	}{
+		{"plugin agent prompt is trimmed", "custom", "", "role prompt"},
+		{"blank plugin agent prompt", "blank", "", ""},
+		{"built-in agent", "builtin", "", ""},
+		{"unknown agent", "missing", "", ""},
+		{"no agent", "", "", ""},
+		{"explicit override wins", "custom", "explicit", "explicit"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Session{pluginAgents: agents}
+			s.cfg.AgentName = tc.agent
+			s.cfg.spawn.rolePromptOverride = tc.existing
+			s.applyAgentRolePromptOverride()
+			if got := s.cfg.spawn.rolePromptOverride; got != tc.want {
+				t.Fatalf("role prompt override = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

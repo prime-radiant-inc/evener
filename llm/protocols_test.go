@@ -2,7 +2,9 @@ package llm
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/llm/registry"
@@ -28,6 +30,23 @@ func (stubProtocol) CountTokens(context.Context, Request, registry.Resolved) (in
 	return 0, ErrInputTokenCountUnsupported
 }
 
+var testRegistrations atomic.Uint64
+
+// uniqueTestID returns an id no other registration in this process holds. The
+// protocol and authenticator registries refuse a repeated id and never forget
+// one, so a fixed id would fail the second run of a test under -count.
+func uniqueTestID(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, testRegistrations.Add(1))
+}
+
+// registerTestProtocol registers the protocol build makes around a stub that
+// carries a fresh id, and returns that id.
+func registerTestProtocol(build func(stubProtocol) Protocol) string {
+	id := uniqueTestID("test-proto")
+	RegisterProtocol(build(stubProtocol{id: id}))
+	return id
+}
+
 type stubAuth struct{}
 
 func (stubAuth) Apply(context.Context, *http.Request, registry.Resolved) error { return nil }
@@ -40,10 +59,10 @@ func (stubPreparer) PrepareRequest(context.Context, *http.Request, map[string]an
 func (stubPreparer) RequiresStreamingComplete() bool { return true }
 
 func TestRegisterProtocolAndLookup(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
-	RegisterProtocol(stubProtocol{id: "test-proto-lookup"})
-	p, ok := ProtocolFor("test-proto-lookup")
-	if !ok || p.ID() != "test-proto-lookup" {
+	t.Parallel()
+	id := registerTestProtocol(func(id stubProtocol) Protocol { return id })
+	p, ok := ProtocolFor(id)
+	if !ok || p.ID() != id {
 		t.Fatalf("ProtocolFor = %v, %v", p, ok)
 	}
 	if _, ok := ProtocolFor("test-proto-missing"); ok {
@@ -52,30 +71,31 @@ func TestRegisterProtocolAndLookup(t *testing.T) {
 }
 
 func TestRegisterProtocolRejectsDuplicatesAndEmptyIDs(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
-	RegisterProtocol(stubProtocol{id: "test-proto-dup"})
-	assertPanics(t, "duplicate", func() { RegisterProtocol(stubProtocol{id: "test-proto-dup"}) })
+	t.Parallel()
+	id := registerTestProtocol(func(id stubProtocol) Protocol { return id })
+	assertPanics(t, "duplicate", func() { RegisterProtocol(stubProtocol{id: id}) })
 	assertPanics(t, "empty id", func() { RegisterProtocol(stubProtocol{}) })
 }
 
 func TestRegisterAuthenticatorAndPreparer(t *testing.T) {
-	// Not parallel: RegisterAuthenticator adds to llm's package-wide authenticators registry (no unregister, so entries persist for the process).
-	RegisterAuthenticator("test-auth-plain", stubAuth{})
-	RegisterAuthenticator("test-auth-preparer", stubPreparer{})
-	if _, ok := AuthenticatorFor("test-auth-plain"); !ok {
+	t.Parallel()
+	plain, preparer := uniqueTestID("test-auth"), uniqueTestID("test-auth")
+	RegisterAuthenticator(plain, stubAuth{})
+	RegisterAuthenticator(preparer, stubPreparer{})
+	if _, ok := AuthenticatorFor(plain); !ok {
 		t.Fatal("plain authenticator not found")
 	}
-	if _, ok := RequestPreparerFor("test-auth-plain"); ok {
+	if _, ok := RequestPreparerFor(plain); ok {
 		t.Fatal("plain authenticator must not be a preparer")
 	}
-	prep, ok := RequestPreparerFor("test-auth-preparer")
+	prep, ok := RequestPreparerFor(preparer)
 	if !ok || !prep.RequiresStreamingComplete() {
 		t.Fatalf("preparer lookup = %v, %v", prep, ok)
 	}
 	if _, ok := AuthenticatorFor("test-auth-missing"); ok {
 		t.Fatal("unknown scheme must not resolve")
 	}
-	assertPanics(t, "duplicate scheme", func() { RegisterAuthenticator("test-auth-plain", stubAuth{}) })
+	assertPanics(t, "duplicate scheme", func() { RegisterAuthenticator(plain, stubAuth{}) })
 	assertPanics(t, "empty scheme", func() { RegisterAuthenticator("", stubAuth{}) })
 }
 

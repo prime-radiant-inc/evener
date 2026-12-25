@@ -25,191 +25,60 @@ func TestTaskPatchPreservesFullyCancelledOutcome(t *testing.T) {
 	}
 }
 
-// Steer advertises harness support, not a turn in flight: the daemon accepts
-// turn/drainAsSteer and turn/promoteQueuedAsSteer with nothing running (they
-// release a queue a Stop parked), and clients apply the status themselves for
-// turn/steer. Only a closed thread withholds it (#1363).
-func TestAppCapabilities_SteerAdvertisesHarnessSupport(t *testing.T) {
+// Steer, Interrupt and Queue say what the harness can do, whatever the thread
+// is doing: each follows the registered handler its RPC dispatches through, and
+// only a closed thread withholds them. Clients apply the status themselves.
+func TestAppCapabilities_SteerInterruptAndQueueFollowTheirHandlers(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name       string
+	// Each handler is wired alone in turn, so a capability that reads another
+	// one's handler fails.
+	wirings := []struct {
+		name string
+		wire RetrySafeTurnFunctions
+		want appwire.ThreadCapabilities
+	}{
+		{"none", RetrySafeTurnFunctions{}, appwire.ThreadCapabilities{}},
+		{"steer", RetrySafeTurnFunctions{
+			Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+				return appwire.TurnSteerResponse{}, nil
+			},
+		}, appwire.ThreadCapabilities{Steer: true}},
+		{"interrupt", RetrySafeTurnFunctions{
+			Interrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+				return appwire.TurnInterruptResponse{}, nil
+			},
+		}, appwire.ThreadCapabilities{Interrupt: true}},
+		{"queue", RetrySafeTurnFunctions{
+			Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
+				return appwire.TurnQueueResponse{}, nil
+			},
+		}, appwire.ThreadCapabilities{Queue: true}},
+	}
+	states := []struct {
 		state      string
 		processing bool
-		stale      bool
-		setSteer   bool
-		wantSteer  bool
 	}{
-		{"processing with steer handler", "active", true, false, true, true},
-		{"stale projected active turn with steer handler", "idle", false, true, true, true},
-		{"idle with steer handler", "idle", false, false, true, true},
-		{"awaiting with steer handler", "awaiting", false, false, true, true},
-		{"closed with steer handler", "closed", false, false, true, false},
-		{"processing without steer handler", "active", true, false, false, false},
-		{"idle without steer handler", "idle", false, false, false, false},
+		{appwire.ThreadStatusActive, true},
+		{appwire.ThreadStatusIdle, false},
+		{appwire.ThreadStatusAwaiting, false},
+		{appwire.ThreadStatusClosed, false},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := NewServer(ServerConfig{})
-			if tc.setSteer {
-				wireRetrySafeCapabilities(s)
-			}
-			if tc.stale {
-				s.appActiveTurnID = "turn_stale"
-			}
-			got := s.appCapabilities(tc.state, tc.processing)
-			if got.Steer != tc.wantSteer {
-				t.Fatalf("Steer = %v, want %v", got.Steer, tc.wantSteer)
-			}
-		})
-	}
-}
-
-// The capability has to describe what the handlers can actually do, and both
-// turn/queue and turn/steer dispatch through the retry-safe callbacks. A server
-// wired only through those must therefore advertise the actions, or clients
-// suppress an action a harness would have taken (#1375 review).
-func TestAppCapabilities_AdvertisesTheRetrySafeRegistrations(t *testing.T) {
-	t.Parallel()
-	s := NewServer(ServerConfig{})
-	s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			return appwire.TurnQueueResponse{}, nil
-		},
-		Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			return appwire.TurnSteerResponse{}, nil
-		},
-	})
-	caps := s.appCapabilities(appwire.ThreadStatusIdle, false)
-	if !caps.Queue {
-		t.Fatalf("Queue = false while handleAppTurnQueue can dispatch: %+v", caps)
-	}
-	if !caps.Steer {
-		t.Fatalf("Steer = false while handleAppTurnSteer can dispatch: %+v", caps)
-	}
-	// Closed still withholds both, as the daemon does.
-	closed := s.appCapabilities(appwire.ThreadStatusClosed, false)
-	if closed.Queue || closed.Steer {
-		t.Fatalf("closed thread advertised queue/steer: %+v", closed)
-	}
-}
-
-// The mirror of the case above: turn/steer, turn/queue and turn/interrupt
-// dispatch through the retry-safe callbacks alone, so a server that has only
-// armed a per-turn cancel would answer Unavailable and must not advertise them.
-func TestAppCapabilities_NothingAdvertisedWithoutRetrySafeRegistrations(t *testing.T) {
-	t.Parallel()
-	s := NewServer(ServerConfig{})
-	s.SetCancelFunc(func() {})
-	caps := s.appCapabilities(appwire.ThreadStatusIdle, false)
-	if caps.Steer || caps.Queue || caps.Interrupt {
-		t.Fatalf("unregistered turn actions advertised: %+v", caps)
-	}
-}
-
-// Interrupt must be advertised from the durable wiring a daemon has at startup,
-// not from the per-turn cancel it arms later. A fresh idle daemon installs its
-// authoritative turn/interrupt handler during setup, so its first thread/read
-// has to say interrupt:true; deriving the bit from the armed cancel alone
-// understated the harness until the first turn finished (#1375 review).
-func TestAppCapabilities_InterruptWiredByTheStartupHandler(t *testing.T) {
-	t.Parallel()
-	s := NewServer(ServerConfig{})
-	s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Interrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-			return appwire.TurnInterruptResponse{}, nil
-		},
-	})
-	if s.cancelFunc != nil {
-		t.Fatal("precondition: no cancel is armed before the first turn")
-	}
-	if caps := s.appCapabilities(appwire.ThreadStatusIdle, false); !caps.Interrupt {
-		t.Fatalf("idle daemon with its turn/interrupt handler wired advertised interrupt=false: %+v", caps)
-	}
-	// Closed still withholds it, and a daemon without the handler still reports
-	// it unsupported.
-	if caps := s.appCapabilities(appwire.ThreadStatusClosed, false); caps.Interrupt {
-		t.Fatalf("closed thread advertised interrupt: %+v", caps)
-	}
-	unwired := NewServer(ServerConfig{})
-	unwired.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{})
-	if caps := unwired.appCapabilities(appwire.ThreadStatusIdle, false); caps.Interrupt {
-		t.Fatalf("daemon without a turn/interrupt handler advertised interrupt: %+v", caps)
-	}
-}
-
-// Interrupt and Queue advertise harness support, exactly as Steer does: a
-// wired interrupt handler or queue seam means "this harness can stop a turn"
-// and "this harness can queue work", not "a turn is running right now". Clients
-// apply the status themselves; only a closed thread withholds either. Folding
-// `active` in left one struct carrying two semantics, so every client had to
-// know which flags were pre-gated (#1375).
-func TestAppCapabilities_InterruptAndQueueAdvertiseHarnessSupport(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name           string
-		state          string
-		processing     bool
-		interruptWired bool
-		queueWired     bool
-		wantInterrupt  bool
-		wantQueue      bool
-	}{
-		// interruptWired and queueWired vary independently: a swap of the two
-		// seams (Interrupt reading the queue callback, Queue reading the
-		// interrupt handler) has to fail here, not pass on a case where both are
-		// true together.
-		{"processing, both wired", "active", true, true, true, true, true},
-		{"idle, both wired", "idle", false, true, true, true, true},
-		{"awaiting, both wired", "awaiting", false, true, true, true, true},
-		{"closed, both wired", "closed", false, true, true, false, false},
-		{"processing, only interrupt wired", "active", true, true, false, true, false},
-		{"processing, only queue wired", "active", true, false, true, false, true},
-		{"idle, only interrupt wired", "idle", false, true, false, true, false},
-		{"idle, only queue wired", "idle", false, false, true, false, true},
-		{"processing, unwired", "active", true, false, false, false, false},
-		{"idle, unwired", "idle", false, false, false, false, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := NewServer(ServerConfig{})
-			// One registration, because SetRetrySafeTurnFunctions replaces the
-			// whole set: two calls would leave only the second seam wired.
-			functions := RetrySafeTurnFunctions{}
-			if tc.interruptWired {
-				functions.Interrupt = func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-					return appwire.TurnInterruptResponse{}, nil
+	for _, wiring := range wirings {
+		for _, at := range states {
+			t.Run(wiring.name+" wired, "+at.state, func(t *testing.T) {
+				s := NewServer(ServerConfig{})
+				s.SetRetrySafeTurnFunctions(wiring.wire)
+				want := wiring.want
+				if at.state == appwire.ThreadStatusClosed {
+					want = appwire.ThreadCapabilities{}
 				}
-			}
-			if tc.queueWired {
-				functions.Queue = func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-					return appwire.TurnQueueResponse{}, nil
+				got := s.appCapabilities(at.state, at.processing)
+				if got.Steer != want.Steer || got.Interrupt != want.Interrupt || got.Queue != want.Queue {
+					t.Fatalf("steer=%v interrupt=%v queue=%v, want %v, %v, %v",
+						got.Steer, got.Interrupt, got.Queue, want.Steer, want.Interrupt, want.Queue)
 				}
-			}
-			s.SetRetrySafeTurnFunctions(functions)
-			got := s.appCapabilities(tc.state, tc.processing)
-			if got.Interrupt != tc.wantInterrupt {
-				t.Fatalf("Interrupt = %v, want %v (harness support, closed withholds)", got.Interrupt, tc.wantInterrupt)
-			}
-			if got.Queue != tc.wantQueue {
-				t.Fatalf("Queue = %v, want %v (harness support, closed withholds)", got.Queue, tc.wantQueue)
-			}
-		})
-	}
-}
-
-// An armed cancel is not evidence the RPC can interrupt: handleAppTurnInterrupt
-// dispatches through the retry-safe handler alone and answers Unavailable when
-// there is none, so a cancel-only harness must not advertise Stop (#1375
-// review).
-func TestAppCapabilities_ArmedCancelDoesNotAdvertiseInterrupt(t *testing.T) {
-	t.Parallel()
-	s := NewServer(ServerConfig{})
-	s.SetCancelFunc(func() {})
-	if s.cancelFunc == nil {
-		t.Fatal("precondition: the cancel is armed")
-	}
-	if caps := s.appCapabilities(appwire.ThreadStatusIdle, false); caps.Interrupt {
-		t.Fatalf("cancel-only harness advertised interrupt: %+v", caps)
+			})
+		}
 	}
 }
 
@@ -272,7 +141,6 @@ func TestAppStatusAndCapabilitiesAreOneDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewServer(ServerConfig{})
 			wireRetrySafeCapabilities(s)
-			s.SetCancelFunc(func() {})
 
 			status := appStatus(tc.state, tc.processing)
 			caps := s.appCapabilities(tc.state, tc.processing)
@@ -281,7 +149,7 @@ func TestAppStatusAndCapabilitiesAreOneDecision(t *testing.T) {
 			// Steer, Interrupt and Queue advertise harness support, withheld
 			// only by closed: they do not follow `working`. The harness is
 			// wired for all three (see
-			// TestAppCapabilities_InterruptAndQueueAdvertiseHarnessSupport), so
+			// TestAppCapabilities_SteerInterruptAndQueueFollowTheirHandlers), so
 			// the guard reads the same rule the comment claims.
 			wantHarnessSupport := status != appwire.ThreadStatusClosed
 			if caps.Steer != wantHarnessSupport {
@@ -299,52 +167,6 @@ func TestAppStatusAndCapabilitiesAreOneDecision(t *testing.T) {
 				t.Fatalf("status=%q (working=%v) but send=%v, want %v", status, working, caps.Send, wantSend)
 			}
 		})
-	}
-}
-
-// TestAppCapabilities_StopIsOfferedWheneverSteerIs is the invariant behind kata
-// 5gdv: the set this daemon publishes must never say "a turn is running, and it
-// cannot be stopped".
-//
-// Steer is harness support (steerAvailable && !closed; the client applies the
-// status, #1363), so on its own it says nothing about a running turn. The
-// forbidden shape is narrower: for an ACTIVE status, steer=true beside
-// interrupt=false. Interrupt used to come from the ambient cancelFunc, which the
-// session loop arms and clears once per turn, and cmd/evener/serve.go's drain
-// path (nextTurnCtx) published processing BEFORE arming it, where the other two
-// arming sites do it the other way round. In that window the set said steer=true
-// interrupt=false for an active thread -- and a composer applying it draws Steer
-// and Send with no Stop, which is the shape Jesse reported.
-//
-// Interrupt now advertises harness support (the retry-safe interrupt handler
-// installed at startup, #1375), so on a harness that stops turns at all it is
-// true for every status but closed and the disagreement is unrepresentable
-// rather than merely unlikely. That matters because the set is PUSHED: a client
-// keeps it until the next status change, so a frame stamped inside the window
-// used to take Stop away for the whole turn that follows.
-//
-// The fixtures wire the retry-safe seams, which is what the capabilities read;
-// leaving them unwired would leave steer and interrupt both false and make the
-// guard below vacuous.
-//
-// The state below is the drain path's, in its own order.
-func TestAppCapabilities_StopIsOfferedWheneverSteerIs(t *testing.T) {
-	t.Parallel()
-	s := NewServer(ServerConfig{})
-	wireRetrySafeCapabilities(s)
-	s.SetCancelFunc(func() {})
-
-	// End of a turn: the loop clears processing and the cancel together.
-	s.SetProcessing(false)
-	s.SetCancelFunc(nil)
-
-	// Start of the next one, as nextTurnCtx ordered it: processing first, cancel
-	// after. Everything between these two calls is the window.
-	s.SetProcessing(true)
-
-	got := s.appCapabilities(string(appwire.ThreadStatusActive), true)
-	if got.Steer && !got.Interrupt {
-		t.Fatal("the daemon published steer=true interrupt=false: it told a client a turn is running and cannot be stopped, and the client keeps that set until the status changes again")
 	}
 }
 

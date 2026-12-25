@@ -15,11 +15,11 @@ import (
 	"strings"
 )
 
-// FuzzTestSkip is the regex matching fuzz-designated Test* functions excluded
-// from the regular deterministic gate. Native Fuzz* targets are already
-// excluded by -run; these names cover rapid/sequence fuzz tests and
-// structured-generator reachability proofs that remain under make fuzz.
-var FuzzTestSkip = `(SeqFuzz|SchemaFuzz|Structured.*Reach|LifecycleAdapter|ToolArgsAdapter|SeqAdapter|TurnPagingEquivalenceSanity|WireTypeRegistryCoverage|LineWindowExtractorsSanity|WriteListRoundTrip|LaunchConfigThreeStateRoundTrip|DifferentialSanity|StreamVsNonStreamSanity|FuzzBuildEnforces)`
+// FuzzTestSkip is the regex matching the rapid sequence and schema tests, which
+// the regular deterministic gate leaves to make fuzz. Native Fuzz* targets are
+// already excluded by -run. It matches bare names: no check runs a test it
+// catches that make fuzz does not run.
+var FuzzTestSkip = `(SeqFuzz|SchemaFuzz)`
 
 // TestRun is the regex for which tests the gate runs. The gate runs ordinary
 // Test/Example functions only; without this filter `go test` also executes
@@ -71,9 +71,8 @@ func ShellLib() string {
 # than no ratchet: the number moves for reasons no one can attribute, and the
 # floor ends up blessed against a surface no gate reproduces.
 
-# Fuzz-designated Test* functions are not part of the regular gate. Native Fuzz*
-# targets are already excluded by -run; these names cover rapid/sequence fuzz
-# tests and structured-generator reachability proofs that remain under make fuzz.
+# The rapid sequence and schema tests are left to make fuzz. Native Fuzz* targets
+# are already excluded by -run.
 `)
 	fmt.Fprintf(&b, "GATE_FUZZ_TEST_SKIP='%s'\n\n", FuzzTestSkip)
 	b.WriteString(`# The gate runs ordinary Test/Example functions only. Without this filter

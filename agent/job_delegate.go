@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -276,12 +275,8 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if err != nil {
 		return nil
 	}
-	aheadOut, err := run("-C", lanePath, "rev-list", "--count", sidecar.BaseSHA+".."+headSHA)
-	if err != nil {
-		return nil
-	}
-	ahead, err := strconv.Atoi(strings.TrimSpace(aheadOut))
-	if err != nil {
+	ahead, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
+	if !ok {
 		return nil
 	}
 	return &delegateWorktreeReport{

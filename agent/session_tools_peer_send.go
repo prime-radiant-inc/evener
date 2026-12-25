@@ -61,7 +61,11 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		case <-rebound:
 		case <-timer.C:
 		}
-		response, err = client.Invoke(ctx, request)
+		// Only a receipt settles the first attempt. A refusal describes the
+		// receiver now, not when the first copy reached it.
+		if retried, again := client.Invoke(ctx, request); again == nil {
+			response, err = retried, nil
+		}
 	}
 	if err != nil {
 		if definiteRefusal(err) {

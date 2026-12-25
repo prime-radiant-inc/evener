@@ -374,6 +374,8 @@ export {
   stepMatch,
   textMatchesFind,
 } from "./findInSession";
+export type { ForkParent, ForkRequestClient } from "./forkRequests";
+export { forkRefusedForGood, supportsForkIdempotency, UnansweredForks } from "./forkRequests";
 export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
@@ -619,6 +621,7 @@ export type {
   ItemModel,
   ModelRetryState,
   OlderFrontier,
+  OlderGap,
   OutlineCacheWrite,
   OutlineWriteMode,
   ThreadDiagnostics,
@@ -723,6 +726,7 @@ export { approvalWaiting, attentionNeedsYou, attentionState, normalizeWireState 
 export { isActionUnavailable, isThreadNotFound } from "./sessionErrors";
 export type { SessionHost } from "./sessionFacts";
 export { accessFacts, hostIdOf, loadedPluginNames, sessionHosts, sessionToolNames } from "./sessionFacts";
+export { isStandInTitle, sessionTitle } from "./sessionTitle";
 export type { SettingsHubGeneration } from "./settingsHubGeneration";
 export { createSettingsHubGeneration } from "./settingsHubGeneration";
 export { canReadSharedNotes, canWriteSharedNotes } from "./sharedNotesAvailability";
@@ -1088,10 +1092,13 @@ export {
   mergeTranscriptTurnVersioned,
   olderFrontierOf,
   olderHistoryExhausted,
+  olderPageBefore,
+  oldestConnectedPosition,
   prependOlderTurns,
   pruneBackgroundHistoryBodies,
   readDisposition,
   readWindowBounds,
+  refuseOlderCursor,
   withDisplay,
   withOlderFrontier,
   withoutEphemeralFlushRows,
