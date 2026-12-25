@@ -21,6 +21,9 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"power": func(r *Runner, _ *Client, s Step) {
 			w := r.W
+			if w.Off {
+				return // there is no power to lose
+			}
 			for _, c := range w.Clients {
 				r.links[c.ID].Down = true
 			}
