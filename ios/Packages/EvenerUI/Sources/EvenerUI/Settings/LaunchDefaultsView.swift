@@ -200,10 +200,17 @@ struct LaunchFieldEditor: View {
         self.original = original
         self.save = save
         _inherit = State(initialValue: original == nil)
-        let seed = original ?? inherited
+        let seed = Self.seed(option, original: original, inherited: inherited)
         let specs = (try? seed?.decode([MCPServerSpec].self)) ?? []
         _servers = State(initialValue: specs.map { ServerDraft(spec: $0) })
         _text = State(initialValue: Self.input(seed))
+    }
+
+    /// The value editing starts from. Path lists add up across layers, so the host
+    /// supplies the inherited paths itself. Sending them back would make the project's
+    /// files count as the person's own.
+    static func seed(_ option: LaunchOption, original: JSONValue?, inherited: JSONValue?) -> JSONValue? {
+        original ?? (option.kind == "pathList" ? nil : inherited)
     }
 
     private static func input(_ value: JSONValue?) -> String {
