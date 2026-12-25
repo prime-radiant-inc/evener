@@ -206,7 +206,7 @@ func reboot(r *Runner, _ *Client, s Step) {
 	w.Provider.active -= w.Provider.away
 	w.Provider.away = 0
 	f.PowerOff(s.Mode == "lazy", nil)
-	r.files.startOver(f.Machine)
+	r.tookBack(f.Machine)
 	r.later("reboot", s.For, func() {
 		f.PowerOn()
 		if err := f.Boot(); err != nil {

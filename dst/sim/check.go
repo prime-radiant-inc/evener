@@ -582,11 +582,14 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
 	for _, d := range r.Ends {
-		from := c.At
-		if d.Why == "stopped" { // pressed a moment before the model was asked
+		from, until := c.At, c.Ended+3e5
+		switch d.Why {
+		case "stopped": // pressed a moment before the model was asked
 			from -= 1e6
+		case "unsynced":
+			until = c.Ended + unsynced.Microseconds()
 		}
-		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+3e5 {
+		if d.Session == c.Session && d.At >= from && d.At <= until {
 			return true
 		}
 	}

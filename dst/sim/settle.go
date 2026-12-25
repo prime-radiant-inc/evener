@@ -123,10 +123,11 @@ func (r *Runner) retryFirst() {
 }
 
 // wake sends one more message to every conversation whose daemon died, which
-// starts it again and must finish what it had accepted.
+// starts it again and must finish what it had accepted. The address of a cleared
+// one belongs to its successor.
 func (r *Runner) wake() {
 	for _, chat := range r.chats() {
-		if chat.ID == "" || chat.Daemon == nil || !chat.Daemon.Exited {
+		if chat.ID == "" || chat.Gone == "cleared" || chat.Daemon == nil || !chat.Daemon.Exited {
 			continue
 		}
 		r.oneMore(chat, 900+chat.Slot)

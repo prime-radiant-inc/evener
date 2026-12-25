@@ -28,7 +28,7 @@ var _ = Register(&Feature{
 			w.K.First().PowerOff(s.Mode == "lazy", func(p *kernel.Proc) bool {
 				return p.Label == "provider" || slices.ContainsFunc(w.Clients, func(c *Client) bool { return c.Proc == p })
 			})
-			r.files.startOver(w.K.First())
+			r.tookBack(w.K.First())
 			r.later("power", s.For, func() {
 				w.Off = false
 				w.K.First().PowerOn()
