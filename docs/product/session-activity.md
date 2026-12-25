@@ -579,6 +579,8 @@ repeated probe; invalidated unchanged sources revalidate their file evidence wit
 A descendant admitted after an established source above it was opened is new:
 its journal holds nothing older, so a summary folds it from its start within the
 same budget, and an open client counts a subagent started while it watches.
+Any source above it can establish this, so opening a new descendant's own list
+does not hide the counts of the branch below it.
 Every other cold source, such as a descendant that predates that source, is
 never created or scanned merely for a badge. Source replacement or shrinkage
 retires establishment rather than rebuilding replacement history.
