@@ -112,6 +112,7 @@ func (r *Runner) Check() {
 	r.checkCommands(records)
 	r.checkMemory()
 	r.checkRequests(records)
+	r.checkCutTurns(records)
 	r.checkDeliveries(records)
 	r.checkWork(true)
 	r.checkInsistence()
