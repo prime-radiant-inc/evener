@@ -376,6 +376,10 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+Recording an entry also drops the live fragments the daemon has yet to publish
+for it. A reply recorded before its first fragment is published has no live
+preview, and readers see it once, from `history/updated`.
+
 The browser applies every `overlay/delta` as it arrives. For a Live session
 held only in the background, each fragment updates the in-memory reply or
 tool output. The first reader of the display turns gets all the fragments
