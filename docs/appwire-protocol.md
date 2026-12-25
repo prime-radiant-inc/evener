@@ -400,7 +400,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |
 | `thread/vision-model/changed` | [ThreadVisionModelChangedParams](#threadvisionmodelchangedparams) | The session's vision side-channel routing changed mid-session (thread/vision-model/set). |
-| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures. |
+| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns. |
 | `evener/thread/modelRetry` | [ThreadModelRetryParams](#threadmodelretryparams) | A model call failed with a retryable error and will be retried after a wait. Ephemeral liveness state, not a thread item. |
 | `evener/job/started` | [EvenerJobParams](#evenerjobparams) | A background job started. |
 | `evener/job/finished` | [EvenerJobParams](#evenerjobparams) | A background job finished; the job carries status/reason/exitCode/output. |
