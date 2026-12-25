@@ -1,0 +1,107 @@
+name: Coverage
+
+# A nightly report, outside every required check: nothing here can block a pull
+# request or the merge queue. Each measuring job uploads what it ran, and one
+# job gathers the results into a table in its run summary and a commit status
+# named "coverage". A module whose tests fail shows no number, and neither the
+# run nor the status turns red for it: ci.yml is where a failing test is red.
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: measure / ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: root
+            modules: .
+          - part: agent
+            modules: agent
+          - part: small
+            modules: llm auth envvars invariant identifier execsupport
+          - part: web
+            modules: web
+    runs-on: ubuntu-24.04
+    # Deadman, about three times the slowest part.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      - name: Prepare enforcing sandbox for root tests
+        if: matrix.part == 'root'
+        uses: ./.github/actions/enforcing-sandbox
+
+      - name: Install the frontend
+        if: matrix.part == 'web'
+        run: make web-preflight
+
+      # The runner is this job's alone; see the same setting in ci.yml. The web
+      # part leaves two cores to vitest's own process, which collects coverage
+      # from the workers while tests with a time limit run.
+      - name: Measure
+        env:
+          LOAD_AWARE_LOAD1: ${{ matrix.part == 'web' && '2' || '0' }}
+          MODULES: ${{ matrix.modules }}
+        run: |
+          scripts/coverage/coverage-floor.sh --measure "$RUNNER_TEMP/coverage" --modules "$MODULES" ||
+            echo "::warning::this part's tests did not all pass, so its areas have no number"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-${{ matrix.part }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 30
+
+  report:
+    needs: [measure]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+          merge-multiple: true
+
+      - name: Report
+        run: |
+          scripts/coverage/coverage-floor.sh --report "$RUNNER_TEMP/coverage" \
+            --status-line "$RUNNER_TEMP/status-line" >"$RUNNER_TEMP/table" ||
+            echo "::warning::some areas have no number; the table says why"
+          { echo '```'; cat "$RUNNER_TEMP/table"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Post the numbers as a commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          numbers="$(cat "$RUNNER_TEMP/status-line")"
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
+            -f state=success -f context=coverage -f target_url="$RUN_URL" \
+            -f description="$numbers"

@@ -144,7 +144,7 @@ describe("ConversationStore", () => {
 		});
 
 		it("leaves the status to the status frame on turn/completed", async () => {
-			const { store } = await openedStore(makeConversation({ status: { type: "active" } }));
+			const { store } = await openedStore(makeConversation({ status: { type: "active" } }, true));
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [{ id: "t1", itemsView: "default", status: "running" }],
@@ -164,6 +164,7 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.status)).toEqual(["completed"]);
 			// A completed turn is followed by its status frame (idle at session end,
 			// active at an inline boundary); this frame leaves the status alone.
 			expect(store.getState().conversation?.status.type).toBe("active");
@@ -174,7 +175,7 @@ describe("ConversationStore", () => {
 		// the SDK derives from the store's status never blink (the web's and
 		// TUI's #1330).
 		it("keeps steer and stop through an inline turn boundary", async () => {
-			const { store } = await openedStore(makeConversation({ status: { type: "active" }, activeTurnId: "t1" }));
+			const { store } = await openedStore(makeConversation({ status: { type: "active" }, activeTurnId: "t1" }, true));
 			const frames: AnyNotification[] = [
 				{
 					method: "history/updated",
@@ -214,6 +215,10 @@ describe("ConversationStore", () => {
 					stop: true,
 				});
 			}
+			expect(store.getState().conversation?.turns.map((turn) => [turn.id, turn.status])).toEqual([
+				["t1", "completed"],
+				["t2", "inProgress"],
+			]);
 		});
 
 		// A genuine failure ends as turn/completed{status: "failed"} followed by
@@ -317,18 +322,21 @@ describe("ConversationStore", () => {
 		// own status frame settles idle, while one for a superseded turn is left
 		// alone.
 		it("settles idle on a failed completion's status frame, not on a superseded turn", async () => {
-			const { store } = await openedStore(makeConversation({ status: { type: "active" }, activeTurnId: undefined }));
+			const { store } = await openedStore(
+				makeConversation({ status: { type: "active" }, activeTurnId: undefined }, true),
+			);
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [{ id: "t-x", itemsView: "", status: "failed", error: { message: "boom" } }],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.status)).toEqual(["failed"]);
 			expect(store.getState().conversation?.status.type).toBe("active");
 			store.getState().applyNotification(statusChanged({ type: "idle" }));
 			expect(store.getState().conversation?.status.type).toBe("idle");
 
 			const other = new FakeConversationService();
-			other.openConv = makeConversation({ status: { type: "active" }, activeTurnId: "t2" });
+			other.openConv = makeConversation({ status: { type: "active" }, activeTurnId: "t2" }, true);
 			const store2 = createConversationStore();
 			await store2.getState().open(other, "ref-1");
 			store2.getState().applyNotification({
@@ -342,6 +350,7 @@ describe("ConversationStore", () => {
 					turns: [{ id: "t1", itemsView: "", status: "failed", error: { message: "late" } }],
 				},
 			} as AnyNotification);
+			expect(store2.getState().conversation?.turns.map((turn) => turn.status)).toEqual(["failed"]);
 			expect(store2.getState().conversation?.status.type).toBe("active");
 			expect(store2.getState().conversation?.activeTurnId).toBe("t2");
 		});
@@ -368,9 +377,7 @@ describe("ConversationStore", () => {
 
 		it("does not merge a completed turn's usage into the cumulative conversation usage", async () => {
 			const service = new FakeConversationService();
-			service.openConv = makeConversation({
-				usage: { totalTokens: 500, inputTokens: 300 },
-			});
+			service.openConv = makeConversation({ usage: { totalTokens: 500, inputTokens: 300 } }, true);
 			const store = createConversationStore();
 			await store.getState().open(service, "ref-1");
 			// Two turns complete, each carrying its own (much smaller) per-turn
@@ -400,6 +407,7 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.id)).toEqual(["t1", "t2"]);
 			expect(store.getState().conversation?.usage?.totalTokens).toBe(500);
 			expect(store.getState().conversation?.usage?.inputTokens).toBe(300);
 		});
@@ -504,20 +512,6 @@ describe("ConversationStore", () => {
 									images: [{ src: "https://hub.test/folded" }],
 								},
 							],
-						},
-					],
-					items: [
-						{
-							kind: "user",
-							id: "wire-old",
-							transcriptKey: "stable-message",
-							text: "old",
-						},
-						{
-							kind: "attachments",
-							id: "wire-old:attachments",
-							sourceTranscriptKey: "stable-message",
-							items: [{ id: "image", src: "https://hub.test/stale" }],
 						},
 					],
 				},
@@ -808,7 +802,7 @@ describe("ConversationStore", () => {
 		// duplicate of the keyed member beside it.
 		it("keeps a paged cluster's keyless member when the snapshot catches the keyed one", async () => {
 			const service = new FakeConversationService();
-			service.readProjectionResult = makeReadProjectionResult(runningTurnThread());
+			service.readProjectionResult = makeReadProjectionResult(runningTurnThread(), ALL_TRUE_CAPS, true);
 			const store = createConversationStore();
 			await store.getState().openProjected(service, "ref-1");
 
@@ -847,6 +841,8 @@ describe("ConversationStore", () => {
 						output: "authoritative",
 					} as ThreadItem,
 				]),
+				ALL_TRUE_CAPS,
+				true,
 			);
 			await store.getState().rehydrate(service);
 
@@ -864,6 +860,7 @@ describe("ConversationStore", () => {
 					items: [{ ...{ type: "userMessage", id: "u-later", turnId: "t1", text: "later" } }],
 				}),
 			);
+			expect(rowById(store, "u-later")).toBeDefined();
 			expect(
 				rows(store).some(
 					(row) => row.kind === "activity" && row.members?.some((member) => member.id === "unkeyed-second"),
@@ -1187,31 +1184,26 @@ describe("ConversationStore", () => {
 
 		it("preserves existing attachments when item/completed for the same user message carries no images field", async () => {
 			const service = new FakeConversationService();
-			service.openConv = makeConversation({
-				turns: [
-					{
-						id: "t1",
-						status: "inProgress",
-						items: [
-							{
-								id: "msg-1",
-								turnId: "t1",
-								type: "userMessage",
-								text: "hello",
-								images: [{ src: "https://hub.test/image" }],
-							},
-						],
-					},
-				],
-				items: [
-					{ kind: "user", id: "msg-1", text: "hello" },
-					{
-						kind: "attachments",
-						id: "msg-1:attachments",
-						items: [{ id: "image", src: "https://hub.test/image" }],
-					},
-				],
-			});
+			service.openConv = makeConversation(
+				{
+					turns: [
+						{
+							id: "t1",
+							status: "inProgress",
+							items: [
+								{
+									id: "msg-1",
+									turnId: "t1",
+									type: "userMessage",
+									text: "hello",
+									images: [{ src: "https://hub.test/image" }],
+								},
+							],
+						},
+					],
+				},
+				true,
+			);
 			const store = createConversationStore();
 			await store.getState().open(service, "ref-1");
 			store.getState().applyNotification(
@@ -1221,7 +1213,7 @@ describe("ConversationStore", () => {
 							...{
 								type: "userMessage",
 								id: "msg-1",
-								text: "hello",
+								text: "hello, settled",
 								status: "completed",
 								// No images field: an absent input-image list means "unchanged",
 								// not "removed" (the same rule the package reducer's
@@ -1232,6 +1224,7 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
+			expect(rowById(store, "msg-1")).toMatchObject({ text: "hello, settled" });
 			const items = store.getState().conversation?.items ?? [];
 			expect(
 				items.find(

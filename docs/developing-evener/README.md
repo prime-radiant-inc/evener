@@ -17,8 +17,8 @@ Keep those references current when changing the behavior they describe.
 - **[linting.md](linting.md)** — the static checks that gate merges without
   running tests: formatting, generated-output freshness, compile floors, and
   the repo secret scan.
-- **[coverage.md](coverage.md)** — why a default-gate coverage number is two
-  tracks, not one, and what it does and doesn't mean.
+- **[coverage.md](coverage.md)** — `make coverage` and its row per area, the
+  nightly numbers, and what a number does and doesn't mean.
 - **[fuzzing.md](fuzzing.md)** — the front door to evener's fuzzing toolkit:
   the `testing.F`/`rapid.Check` targets, coverage, gating, and regression
   promotion.

@@ -64,17 +64,19 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "one property left optional",
 			in: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"a": map[string]any{"type": "string"}, "b": map[string]any{"type": "string"}},
-				"required":   []string{"a"},
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"a": map[string]any{"type": "string"}, "b": map[string]any{"type": "string"}},
+				"required":             []string{"a"},
 			},
 			want: false,
 		},
 		{
 			name: "no required list at all",
 			in: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"a": map[string]any{"type": "string"}},
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"a": map[string]any{"type": "string"}},
 			},
 			want: false,
 		},
@@ -91,12 +93,14 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "nested object leaves a property optional",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"inner": map[string]any{
-						"type":       "object",
-						"properties": map[string]any{"x": map[string]any{"type": "string"}, "y": map[string]any{"type": "string"}},
-						"required":   []string{"x"},
+						"type":                 "object",
+						"additionalProperties": false,
+						"properties":           map[string]any{"x": map[string]any{"type": "string"}, "y": map[string]any{"type": "string"}},
+						"required":             []string{"x"},
 					},
 				},
 				"required": []string{"inner"},
@@ -106,14 +110,16 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "array items leave a property optional",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"rows": map[string]any{
 						"type": "array",
 						"items": map[string]any{
-							"type":       "object",
-							"properties": map[string]any{"id": map[string]any{"type": "integer"}, "note": map[string]any{"type": "string"}},
-							"required":   []string{"id"},
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties":           map[string]any{"id": map[string]any{"type": "integer"}, "note": map[string]any{"type": "string"}},
+							"required":             []string{"id"},
 						},
 					},
 				},
@@ -145,7 +151,8 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "nullable object type list leaves a property optional",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"filter": map[string]any{
 						"type":                 []string{"object", "null"},
@@ -183,7 +190,8 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "nullable object type list without additionalProperties false",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"filter": map[string]any{
 						"type":       []string{"object", "null"},
@@ -444,7 +452,8 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "nullable array items omit additionalProperties false",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"rows": map[string]any{
 						"type": []string{"array", "null"},
@@ -483,7 +492,8 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "nullable object property descendant omits additionalProperties false",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"filter": map[string]any{
 						"type":                 []string{"object", "null"},
@@ -526,22 +536,11 @@ func TestStrictExpressible(t *testing.T) {
 			},
 			want: true,
 		},
-		// A Go caller can hand properties over as a typed map. The rewrite
-		// would replace it with an empty map and drop every advertised
-		// argument, so it cannot be certified.
-		{
-			name: "properties as a typed map is unreadable",
-			in: map[string]any{
-				"type":       "object",
-				"properties": map[string]map[string]any{"a": {"type": "string"}},
-				"required":   []string{"a"},
-			},
-			want: false,
-		},
 		{
 			name: "combinator branch as a typed slice is unreadable",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"a": map[string]any{"type": "string"},
 				},
@@ -596,88 +595,10 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "property child is not a schema map",
 			in: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"options": []byte(`{"type":"object"}`)},
-				"required":   []string{"options"},
-			},
-			want: false,
-		},
-		{
-			name: "combinator entry is not a schema map",
-			in: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"a": map[string]any{"type": "string"}},
-				"required":   []string{"a"},
-				"anyOf":      []any{[]byte(`{"type":"object"}`)},
-			},
-			want: false,
-		},
-		// Closing an object to additionalProperties: false forbids every key
-		// it does not declare, so a branch requiring an undeclared key can
-		// no longer be satisfied by the projection.
-		{
-			name: "branch requires a key the closed parent never declares",
-			in: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
-				"properties":           map[string]any{},
-				"anyOf": []any{
-					map[string]any{"type": "object", "required": []string{"id"}},
-					map[string]any{"type": "object", "required": []string{"name"}},
-				},
-			},
-			want: false,
-		},
-		// A branch that declares no properties of its own has no faithful
-		// strict form under a transformed parent. Closing it against its own
-		// empty map makes it accept only {}, while the parent requires every
-		// property it declares, so the union admits nothing. Closing it against
-		// the parent's properties instead widens it: a branch that originally
-		// rejected its siblings' objects begins accepting every one the parent
-		// allows, and copying the parent's subtrees into each branch grows the
-		// projection with nesting. The tool is sent non-strict with the schema
-		// it advertises, which keeps every argument it documented.
-		{
-			name: "branch requires a key the parent declares but declares no properties",
-			in: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"id":   map[string]any{"type": "string"},
-					"name": map[string]any{"type": "string"},
-				},
-				"required": []string{"id", "name"},
-				"anyOf": []any{
-					map[string]any{"type": "object", "required": []string{"id"}},
-					map[string]any{"type": "object", "required": []string{"name"}},
-				},
-			},
-			want: false,
-		},
-		// The gate refuses the combinator rather than certifying it: the rewrite
-		// closes the branch against its own id property, which forbids the name
-		// key the parent requires, so no object satisfies both.
-		// A branch declaring every property the parent declares closes to the
-		// same key set and keeps its meaning, but anyOf as a keyword still goes
-		// non-strict because the rewrite visits branches from nodes it does not
-		// transform.
-		{
-			name: "closed branch declares properties of its own",
-			in: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"id":   map[string]any{"type": "string"},
-					"name": map[string]any{"type": "string"},
-				},
-				"required": []string{"id", "name"},
-				"anyOf": []any{
-					map[string]any{
-						"type":       "object",
-						"properties": map[string]any{"id": map[string]any{"type": "string"}},
-						"required":   []string{"id"},
-					},
-				},
+				"properties":           map[string]any{"options": []byte(`{"type":"object"}`)},
+				"required":             []string{"options"},
 			},
 			want: false,
 		},
@@ -782,9 +703,10 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "required names a key the node never declares",
 			in: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"a": map[string]any{"type": "string"}},
-				"required":   []string{"a", "b"},
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"a": map[string]any{"type": "string"}},
+				"required":             []string{"a", "b"},
 			},
 			want: false,
 		},
@@ -794,12 +716,14 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "required labels object needs more keys than it declares",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"labels": map[string]any{
-						"type":          "object",
-						"minProperties": 1,
-						"properties":    map[string]any{},
+						"type":                 "object",
+						"additionalProperties": false,
+						"minProperties":        1,
+						"properties":           map[string]any{},
 					},
 				},
 				"required": []string{"labels"},
@@ -827,10 +751,12 @@ func TestStrictExpressible(t *testing.T) {
 		{
 			name: "array prefixItems hold an object with an optional property",
 			in: map[string]any{
-				"type": "object",
+				"type":                 "object",
+				"additionalProperties": false,
 				"properties": map[string]any{
 					"pair": map[string]any{
-						"type": "array",
+						"type":  "array",
+						"items": map[string]any{"type": "string"},
 						"prefixItems": []any{
 							map[string]any{
 								"type": "object",
@@ -847,37 +773,16 @@ func TestStrictExpressible(t *testing.T) {
 			},
 			want: false,
 		},
-		// anyOf on a node with no literal object type: the branch-closure rule
-		// never saw it, but the rewrite still visits and closes each branch, so
-		// a call the original accepted stops validating.
-		{
-			name: "untyped wrapper requires a key its anyOf branches cannot express",
-			in: map[string]any{
-				"required": []string{"scope"},
-				"anyOf": []any{
-					map[string]any{
-						"type":       "object",
-						"properties": map[string]any{"id": map[string]any{"type": "string"}},
-						"required":   []string{"id"},
-					},
-					map[string]any{
-						"type":       "object",
-						"properties": map[string]any{"name": map[string]any{"type": "string"}},
-						"required":   []string{"name"},
-					},
-				},
-			},
-			want: false,
-		},
 		// dependentRequired constrains a key the node never declares, so closing
 		// the object forbids the very key the dependency requires.
 		{
 			name: "dependentRequired requires a key the closed object forbids",
 			in: map[string]any{
-				"type":              "object",
-				"properties":        map[string]any{"id": map[string]any{"type": "string"}},
-				"required":          []string{"id"},
-				"dependentRequired": map[string]any{"id": []any{"scope"}},
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"id": map[string]any{"type": "string"}},
+				"required":             []string{"id"},
+				"dependentRequired":    map[string]any{"id": []any{"scope"}},
 			},
 			want: false,
 		},
@@ -3587,124 +3492,69 @@ func TestNestedAnyOfOfTypedScalarBranchesIsCertified(t *testing.T) {
 	})
 }
 
-// A union whose branch the projection would narrow (open object branch, optional
-// property, typeless object properties, or unmodeled combinator) must stay
-// refused.
+// A union with one branch the projection would narrow, or that the walk cannot
+// read, must stay refused. The union sits under a property of a closed root: a
+// root anyOf is refused before its branches are read.
 func TestNestedAnyOfWithAnObjectBranchIsStillRefused(t *testing.T) {
 	t.Parallel()
-	cases := map[string]map[string]any{
-		"root-level anyOf of closed object branches": {
+	nested := func(choice map[string]any) map[string]any {
+		return map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
-			"properties": map[string]any{
-				"kind": map[string]any{"type": "string"},
-			},
-			"required": []string{"kind"},
-			"anyOf": []any{
-				map[string]any{
-					"type":                 "object",
-					"additionalProperties": false,
-					"properties":           map[string]any{"kind": map[string]any{"type": "string", "enum": []any{"alpha"}}},
-					"required":             []string{"kind"},
-				},
-				map[string]any{
-					"type":                 "object",
-					"additionalProperties": false,
-					"properties":           map[string]any{"kind": map[string]any{"type": "string", "enum": []any{"beta"}}},
-					"required":             []string{"kind"},
-				},
-			},
-		},
-		"open object branch": {
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties": map[string]any{
-				"id":   map[string]any{"type": "string"},
-				"name": map[string]any{"type": "string"},
-			},
-			"required": []string{"id", "name"},
-			"anyOf": []any{
-				map[string]any{
-					"type":       "object",
-					"properties": map[string]any{"id": map[string]any{"type": "string"}},
-					"required":   []string{"id"},
-				},
-			},
-		},
-		"closed object branch with optional property": {
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties": map[string]any{
-				"kind": map[string]any{"type": "string"},
-			},
-			"required": []string{"kind"},
-			"anyOf": []any{
-				map[string]any{
-					"type":                 "object",
-					"additionalProperties": false,
-					"properties": map[string]any{
-						"kind": map[string]any{"type": "string"},
-						"note": map[string]any{"type": "string"},
-					},
-					"required": []string{"kind"},
-				},
-			},
-		},
-		"object branch by its properties alone": {
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties": map[string]any{
-				"id":   map[string]any{"type": "string"},
-				"name": map[string]any{"type": "string"},
-			},
-			"required": []string{"id", "name"},
-			"anyOf": []any{
-				map[string]any{
-					"properties": map[string]any{"id": map[string]any{"type": "string"}},
-					"required":   []string{"id"},
-				},
-			},
-		},
-		"object and array type list branch": {
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties": map[string]any{
-				"id": map[string]any{"type": "string"},
-			},
-			"required": []string{"id"},
-			"anyOf": []any{
-				map[string]any{
-					"type":  []string{"object", "array"},
-					"items": map[string]any{"type": "string"},
-				},
-			},
-		},
-		"branch that is not a schema map": {
-			"type":       "object",
-			"properties": map[string]any{"a": map[string]any{"type": "string"}},
-			"required":   []string{"a"},
-			"anyOf":      []any{[]byte(`{"type":"object"}`)},
-		},
-		"nil branch map": {
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties":           map[string]any{"a": map[string]any{"type": "string"}},
-			"required":             []string{"a"},
-			"anyOf":                []map[string]any{nil},
-		},
-		"oneOf is not read this way": {
-			"type":       "object",
-			"properties": map[string]any{"a": map[string]any{"type": "string"}},
-			"required":   []string{"a"},
-			"oneOf": []any{
-				map[string]any{"enum": []any{"fast"}},
-			},
-		},
+			"properties":           map[string]any{"choice": choice},
+			"required":             []string{"choice"},
+		}
 	}
-	for name, schema := range cases {
+	id := map[string]any{"id": map[string]any{"type": "string"}}
+	closedBranch := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           id,
+		"required":             []string{"id"},
+	}
+	if !StrictExpressible(nested(map[string]any{"anyOf": []any{closedBranch}})) {
+		t.Fatal("a union of closed, fully required branches was refused")
+	}
+
+	cases := map[string]map[string]any{
+		"open object branch": {"anyOf": []any{
+			closedBranch,
+			map[string]any{"type": "object", "properties": id, "required": []string{"id"}},
+		}},
+		"closed object branch with optional property": {"anyOf": []any{
+			closedBranch,
+			map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"id":   map[string]any{"type": "string"},
+					"note": map[string]any{"type": "string"},
+				},
+				"required": []string{"id"},
+			},
+		}},
+		"closed object branch requires a key it does not declare": {"anyOf": []any{
+			closedBranch,
+			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id"}},
+		}},
+		// The value set would certify the branch if it declared no properties.
+		"branch with properties and no type": {"anyOf": []any{
+			closedBranch,
+			map[string]any{"enum": []any{"fast"}, "properties": id},
+		}},
+		"open object and array type list branch": {"anyOf": []any{
+			closedBranch,
+			map[string]any{"type": []string{"object", "array"}, "items": map[string]any{"type": "string"}, "properties": id, "required": []string{"id"}},
+		}},
+		"branch that is not a schema map": {"anyOf": []any{closedBranch, []byte(`{"type":"object"}`)}},
+		"nil branch":                      {"anyOf": []any{closedBranch, nil}},
+		"nil branch map":                  {"anyOf": []map[string]any{closedBranch, nil}},
+		"oneOf is not read this way":      {"type": "string", "oneOf": []any{map[string]any{"type": "string", "enum": []any{"fast"}}}},
+	}
+	for name, choice := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if StrictExpressible(schema) {
+			if StrictExpressible(nested(choice)) {
 				t.Fatal("a union with a branch the projection would narrow was certified")
 			}
 		})

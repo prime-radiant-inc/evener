@@ -8,9 +8,9 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-// fuzzScenarioStatusProber_KeepsTheLastMessage: the probe keeps the opening of
+// TestStatusProber_KeepsTheLastMessage: the probe keeps the opening of
 // the listed root's last agent message, a Finished row's why line (S1d).
-func fuzzScenarioStatusProber_KeepsTheLastMessage(t *testing.T) {
+func TestStatusProber_KeepsTheLastMessage(t *testing.T) {
 	const message = "Three layouts are ready for review. I recommend B."
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "th_finished",
@@ -22,10 +22,10 @@ func fuzzScenarioStatusProber_KeepsTheLastMessage(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_FingerprintMovesWhenOnlyTheLastMessageMoves: a row shows
+// TestRoster_FingerprintMovesWhenOnlyTheLastMessageMoves: a row shows
 // the opening of its session's last agent message, which can move while the
 // status and the turn end hold still (S1d).
-func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheLastMessageMoves(t *testing.T) {
+func TestRoster_FingerprintMovesWhenOnlyTheLastMessageMoves(t *testing.T) {
 	ended := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	entry := func(message string) map[string]LiveEntry {
 		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusIdle, LastTurnEndedAt: ended, LastMessage: message}}
@@ -35,12 +35,12 @@ func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheLastMessageMoves(t *testing.T
 	}
 }
 
-// fuzzScenarioBuildTree_RowsCarryTheirOwnSessionsLastMessage: a live session's
+// TestBuildTree_RowsCarryTheirOwnSessionsLastMessage: a live session's
 // rows carry its daemon's last message, which outranks the meta the past index
 // may still hold; an ended session's rows carry its meta's; a meta-less live
 // leaf carries its entry's; and a subagent row carries none, so a coordinator's
 // row says what the coordinator said (S1d).
-func fuzzScenarioBuildTree_RowsCarryTheirOwnSessionsLastMessage(t *testing.T) {
+func TestBuildTree_RowsCarryTheirOwnSessionsLastMessage(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01LIVE", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, LastMessage: "An older message.", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},

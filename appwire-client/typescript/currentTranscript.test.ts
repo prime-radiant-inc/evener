@@ -880,7 +880,7 @@ describe("current transcript checkpoints", () => {
     expect(threadModelFromCurrentState(decoded).history?.deferredPages).toEqual([page]);
   });
 
-  it("does not leak unknown schema-owned fields from nested overlay items", () => {
+  it("rejects a checkpoint whose overlay item carries an unknown schema-owned field", () => {
     const encoded = currentTranscriptState(
       hydrateThread(currentRead("local:nested-unknown"), "local:nested-unknown", 10),
     );
@@ -890,11 +890,7 @@ describe("current transcript checkpoints", () => {
     if (!overlay) throw new Error("fixture overlay missing");
     (overlay.item as unknown as Record<string, unknown>).unexpected = "disk-extra";
 
-    const decoded = decodeCurrentTranscriptState(checkpoint);
-    if (!decoded) return;
-    const restored = threadModelFromCurrentState(decoded);
-
-    expect(restored.overlay?.["stream:s1:agentMessage"]?.item).not.toHaveProperty("unexpected");
+    expect(decodeCurrentTranscriptState(checkpoint)).toBeUndefined();
   });
 
   it("preserves arbitrary structured raw data in a valid overlay item", () => {

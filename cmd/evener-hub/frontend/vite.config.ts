@@ -319,17 +319,21 @@ export default defineConfig({
         "src/**/*.test.{ts,tsx}",
         "src/**/*.d.ts",
         `${appwirePackageDir}/**/*.test.{ts,tsx}`,
-        // Fixture and harness modules exist to feed tests, and scoring them
-        // measures the test rig rather than the app. The package's testing/
-        // directory holds the fake client, fake socket and stream harnesses
-        // the suites drive.
+        // Fixtures, harnesses, the setup file and its guards exist to feed
+        // tests, and scoring them measures the test rig rather than the app.
+        // They are named by the conventions they follow, so a new helper is
+        // left out without an entry here.
         `${appwirePackageDir}/fixtures/**`,
         `${appwirePackageDir}/testing/**`,
-        "src/testSetup.ts",
-        // Test rigging, and the one-line reload seam every test spies on so
-        // no test can execute it: both would only ever score 0%.
-        "src/storageTestUtils.ts",
-        "src/resizeObserverTestUtils.ts",
+        `${appwirePackageDir}/state/mutation/testing.ts`,
+        `${appwirePackageDir}/**/*TestUtils.ts`,
+        "src/**/testing/**",
+        "src/**/*TestUtils.{ts,tsx}",
+        "src/**/*.testFixture.ts",
+        "src/**/*.testSupport.ts",
+        "src/test[A-Z]*.ts",
+        // The one-line reload seam every test spies on, so no test can execute
+        // it.
         "src/shell/pageReload.ts",
         // A benchmark is not run by `vitest run`, so counting it only ever
         // reports 0% for code no test was ever meant to execute.
@@ -337,16 +341,16 @@ export default defineConfig({
         `${appwirePackageDir}/**/*.bench.ts`,
         // The dev harness, gallery, and their standalone entry points back
         // the layout/overflow/spawn guard pages, not shipped runtime - the
-        // same carve-out scripts/fuzzcov-ignore.txt grants dev-only tooling.
+        // same carve-out scripts/coverage/fuzzcov-ignore.txt grants dev-only tooling.
         "src/dev/**",
       ],
       reportsDirectory: "coverage",
-      // json-summary is what scripts/coverage/coverage-floor.sh's web row
-      // ratchets against;
+      // json-summary is what scripts/coverage/coverage-floor.sh's web and
+      // client rows read;
       // text-summary keeps the terminal readable; html is for reading a miss.
       reporter: ["text-summary", "json-summary", "html"],
-      // Report even on failure so a red suite still yields a coverage number
-      // to compare, instead of losing the whole measurement to one bad test.
+      // Report even on failure so the html report is there to read beside a
+      // red test. coverage-floor.sh prints no percentage for a failed suite.
       reportOnFailure: true,
     },
   },

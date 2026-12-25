@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -59,42 +60,37 @@ func forkSummarize(ctx context.Context, aux *singlecall.Caller, profile *provide
 }
 
 // buildSummarizePrompt renders the recent turns and the summarization
-// instruction into a single prompt string for the fast model.
+// instruction into a single prompt string for the fast model. Each turn is a
+// helper transcript entry whose text is escaped by its provenance, as the
+// compaction summarizer's history is.
 func buildSummarizePrompt(turns []schema.Turn) string {
 	var b strings.Builder
 	b.WriteString("Summarize the most recent action in this coding agent session.\n\n")
-	b.WriteString("Recent conversation:\n")
+	b.WriteString("Recent conversation:\n\n")
 
 	for _, t := range turns {
 		switch t.Kind {
 		case schema.TurnUserInput:
-			b.WriteString("User: ")
-			b.WriteString(truncate(t.Message.Text(), 500))
-			b.WriteString("\n")
+			b.WriteString(helperEntry(inputEntryLabel(isAgentAuthoredByRecord(t)), truncate(escapeHelperText(t, t.Message.Text()), 500)))
 		case schema.TurnAssistant:
-			b.WriteString("Assistant: ")
-			b.WriteString(truncate(t.Message.Text(), 500))
-			b.WriteString("\n")
+			b.WriteString(helperEntry("Assistant", truncate(escapeHelperText(t, t.Message.Text()), 500)))
 			for _, p := range t.Message.Content {
 				if p.Kind == llm.ContentToolCall && p.ToolCall != nil {
-					fmt.Fprintf(&b, "  [tool_call: %s(%s)]\n", p.ToolCall.Name, truncate(string(p.ToolCall.Arguments), 200))
+					b.WriteString(helperEntry("Tool call: "+p.ToolCall.Name, truncate(escapeHelperText(t, string(p.ToolCall.Arguments)), 200)))
 				}
 			}
 		case schema.TurnTool, schema.TurnToolResults:
 			for _, p := range t.Message.Content {
 				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-					content := fmt.Sprint(p.ToolResult.Content)
-					errTag := ""
+					label := "Tool(" + p.ToolResult.Name + ")"
 					if p.ToolResult.IsError {
-						errTag = " ERROR"
+						label += " ERROR"
 					}
-					fmt.Fprintf(&b, "Tool(%s)%s: %s\n", p.ToolResult.Name, errTag, truncate(content, 300))
+					b.WriteString(helperEntry(label, sysmsg.EscapeModelAuthoredFrames(truncate(fmt.Sprint(p.ToolResult.Content), 300))))
 				}
 			}
 		case schema.TurnSteering:
-			b.WriteString("System: ")
-			b.WriteString(truncate(t.Message.Text(), 200))
-			b.WriteString("\n")
+			b.WriteString(helperEntry("System", truncate(escapeHelperText(t, t.Message.Text()), 200)))
 		}
 	}
 

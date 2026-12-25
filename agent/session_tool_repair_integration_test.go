@@ -112,14 +112,14 @@ func TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents(t *testing.T) 
 	}
 }
 
-// TestExecTool_InvalidJSONWithValidLeadingMemberDivergesIntent is a regression
+// TestExecTool_InvalidJSONWithValidLeadingMemberHidesIntent is a regression
 // guard for finding A direction 1: invalid JSON with a valid leading member (a
 // missing comma after "intent"). Go's json.Unmarshal discards the map on any
 // syntax error (no partial population), so live does NOT show intent today --
 // which already agrees with reload (RawArguments is set, intent skipped). The
 // json.Valid gate the fix adds preserves this: it skips the unmarshal of
 // known-invalid bytes entirely, keeping the two paths semantically identical.
-func TestExecTool_InvalidJSONWithValidLeadingMemberDivergesIntent(t *testing.T) {
+func TestExecTool_InvalidJSONWithValidLeadingMemberHidesIntent(t *testing.T) {
 	// Missing comma between members: {"intent":"foo" "bar":"baz"}.
 	// json.Unmarshal stores "intent" then errors at the missing separator.
 	const originalArgs = `{"intent":"foo" "bar":"baz"}`
@@ -147,7 +147,6 @@ func TestExecTool_InvalidJSONWithValidLeadingMemberDivergesIntent(t *testing.T) 
 	}, "")
 	// The call is correctly rejected (invalid JSON is not repairable), but
 	// execTool still emits a ToolCallStart event before the PrevalErr dispatch.
-	// The divergence is in that start event's Description (intent).
 	_ = res
 	s.Close()
 

@@ -7,7 +7,7 @@
 # docs/superpowers/specs/2026-08-01-test-gate-runtime-design.md (kata b6rv).
 #
 # It measures the SAME surface ROOT_FULL=1 make test proves, reusing
-# gate-surface-lib.sh exactly like `evener dev coverage-floor`: -short on every
+# gate-surface-lib.sh exactly like `make coverage`: -short on every
 # module except root, the gate's Test/Example filter, and the fuzz-owned name
 # skip. A Go package is budgeted on its test binary's CPU time, which
 # `evener-dev test-cpu-exec` (the go test -exec wrapper) puts into the package's
@@ -24,9 +24,12 @@
 #   - Per-package budget: fail at 1.5x the checked-in CPU budget (packages),
 #     warn at 1.1x, and fail at 2.5x the wall budget (wallPackages); a row with
 #     no CPU (web) fails at 1.5x and warns at 1.1x of its wall budget. Fail
-#     limits scale by the run's median ratio when that is above 1, the CPU
-#     median for the CPU limit and the wall median for the wall limits and the
-#     named per-test ceilings below: a uniformly slow runner is not a regression.
+#     limits scale by how slow the runner was: the median ratio of the other
+#     packages it measured whole, of those budgeted above the 2s floor, when there
+#     are at least three and the median is above 1. The CPU median scales the CPU
+#     limit, the wall median the wall limits and the named per-test ceilings
+#     below. A uniformly slow runner is not a regression, and a slow runner
+#     excuses only what it measured itself.
 #   - Per-test ceiling, SEGMENTED BY TEST CLASS (testing-budget.json's
 #     perTestCeiling; ruling, 2026-10-13, issue #4601):
 #       * A test named in a class — or a subtest of one (Name/sub) — is compared
@@ -111,11 +114,12 @@
 #                                                   # measured "SUM\t<pkg>\t<secs>" /
 #                                                   # "CPU\t<pkg>\t<secs>" /
 #                                                   # "TEST\t<pkg>\t<name>\t<secs>" /
-#                                                   # "PKG\t<pkg>" rows — how a
-#                                                   # caller drives
+#                                                   # "PKG\t<pkg>" rows, one FILE
+#                                                   # per machine that measured (repeat
+#                                                   # the flag) — how a caller drives
 #                                                   # the comparison contract with
 #                                                   # fixture durations, exactly like
-#                                                   # the coverage-floor web row's reuse of the vitest report
+#                                                   # the web coverage row's reuse of the vitest report
 #
 # --check's exit policy: CI is strict (a $CI-set environment, or --strict);
 # everywhere else is warn-only (--local, or --check with $CI unset). Strict fails
@@ -124,7 +128,7 @@
 # in every mode (see above, #4601). Warn-only prints the identical
 # diagnostics, labeled, and always exits 0 except for a broken measurement. Bare
 # measurement (no --check) fails only on a broken measurement; its ratio and
-# ceiling verdicts are a report, like `evener dev coverage-floor` with neither
+# ceiling verdicts are a report, like `make coverage` with neither
 # --check nor --bless.
 #
 # The budget file is a hand-reviewed artifact: raising a package's number is an
@@ -151,7 +155,7 @@ modules_overridden=0
 check=false
 bless=false
 strict_override=""
-measured_override=""
+measured_files=()
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -163,7 +167,7 @@ while [ $# -gt 0 ]; do
 		--bless) bless=true; shift ;;
 		--strict) strict_override=1; shift ;;
 		--local) strict_override=0; shift ;;
-		--measured) measured_override="$2"; shift 2 ;;
+		--measured) measured_files+=("$2"); shift 2 ;;
 		-h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
 		*) echo "unknown flag: $1" >&2; exit 2 ;;
 	esac
@@ -171,13 +175,13 @@ done
 
 # --measured skips the producers, so nothing vouches for the packages a bless
 # would record; a rebaseline has to come from a real measurement.
-if [ -n "$measured_override" ] && $bless; then
+if [ "${#measured_files[@]}" -gt 0 ] && $bless; then
 	echo "test-timing-budget: --measured skips the measurement, so there is no package completeness to bless from; run a real measurement to rebaseline" >&2
 	exit 2
 fi
 
 # The gate's test-selection surface, shared with run-module-tests.sh and
-# `evener dev coverage-floor` so this ratchet cannot drift into measuring a
+# `make coverage` so this ratchet cannot drift into measuring a
 # surface no gate reproduces.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/gate-surface-lib.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/scratch-lib.sh"
@@ -220,10 +224,14 @@ module_short_flag() {
 
 go_measure_failed=0
 module_missing=0
-if [ -n "$measured_override" ]; then
-	[ -f "$measured_override" ] || { echo "test-timing-budget: --measured file not found: $measured_override" >&2; run_failed=1; exit 1; }
-	cp "$measured_override" "$measured"
+replay=false
+if [ "${#measured_files[@]}" -gt 0 ]; then
+	replay=true
+	for file in "${measured_files[@]}"; do
+		[ -f "$file" ] || { echo "test-timing-budget: --measured file not found: $file" >&2; run_failed=1; exit 1; }
+	done
 else
+	measured_files=("$measured")
 	for m in $modules; do
 		if [ ! -f "$repo_root/$m/go.mod" ]; then
 			echo "test-timing-budget: no module at $m, skipping" >&2
@@ -333,7 +341,7 @@ fi
 # — see the metric-marker logic in timing-compare below. It is computed here,
 # after the module loop, because that loop is what records a skipped module.
 bless_full=false
-if [ -z "$measured_override" ] && [ "$modules_overridden" -eq 0 ] && [ "$module_missing" -eq 0 ] && $web && [ -d "$web_dir" ]; then
+if ! $replay && [ "$modules_overridden" -eq 0 ] && [ "$module_missing" -eq 0 ] && $web && [ -d "$web_dir" ]; then
 	bless_full=true
 fi
 
@@ -343,7 +351,8 @@ fi
 # warn, the global no-baseline-yet warn, and the bless rewrite. It can be
 # exercised entirely through --budget/--modules/measured.tsv, with no go test or
 # vitest run involved — the fixture IS the input this step reads.
-compare=(timing-compare --measured "$measured" --budget "$budget_file")
+compare=(timing-compare --budget "$budget_file")
+for file in "${measured_files[@]}"; do compare+=(--measured "$file"); done
 $bless && compare+=(--bless)
 $check && compare+=(--check)
 $strict && compare+=(--strict)

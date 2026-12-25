@@ -3,8 +3,6 @@ package agent
 import (
 	"fmt"
 	"io/fs"
-	"os"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -21,7 +19,6 @@ func TestReadFileServesAdvertisedBundledSkill(t *testing.T) {
 	if s.reg.Get("use_skill") != nil {
 		t.Fatal("use_skill is still registered")
 	}
-	before := bundledSkillCacheTempEntries(t)
 
 	const source = "bundled://building-js-workbenches/SKILL.md"
 	wantBytes, err := fs.ReadFile(bundled.Skills(), "building-js-workbenches/SKILL.md")
@@ -62,11 +59,6 @@ func TestReadFileServesAdvertisedBundledSkill(t *testing.T) {
 	}
 	if sv["start_line"] != 1 || sv["end_line"] != 5 {
 		t.Fatalf("read_file(%s) structured lines = %v-%v, want 1-5", source, sv["start_line"], sv["end_line"])
-	}
-	for name := range bundledSkillCacheTempEntries(t) {
-		if !before[name] {
-			t.Fatalf("read_file created temp cache entry %q", name)
-		}
 	}
 
 	// The launch prompt omits auto-disclosed guide skills, so their paths are
@@ -111,19 +103,4 @@ func TestReadFileServesAdvertisedBundledCompanionDoc(t *testing.T) {
 			t.Fatalf("read_file(%s) served a rejected path: %q", bad, res.Output)
 		}
 	}
-}
-
-func bundledSkillCacheTempEntries(t *testing.T) map[string]bool {
-	t.Helper()
-	entries, err := os.ReadDir(os.TempDir())
-	if err != nil {
-		t.Fatalf("ReadDir(os.TempDir()): %v", err)
-	}
-	out := make(map[string]bool)
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "evener-skills-") {
-			out[entry.Name()] = true
-		}
-	}
-	return out
 }

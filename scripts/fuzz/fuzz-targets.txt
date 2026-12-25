@@ -216,7 +216,6 @@ native:.:./internal/apptranscript:FuzzProjectTurn
 native:.:./internal/apptranscript:FuzzDerivedTotalsMatchesIndividualScans
 native:.:./cmd/evener-hub/internal/appsource:FuzzAppSourceProgram
 native:.:./cmd/evener-hub/internal/hubcore:FuzzBuildTree
-native:.:./cmd/evener-hub/internal/hubcore:FuzzHubcoreScenarios
 native:.:./internal/plugins:FuzzSourceUnmarshalJSON
 native:.:./internal/plugins:FuzzDetectNPMBinServer
 native:.:./cmd/evener:FuzzRunFlagParse
@@ -435,7 +434,6 @@ native:agent:.:FuzzWvValidateSendTarget
 native:agent:.:FuzzWvProgressTick
 native:agent:.:FuzzWvQuietWatchdogTick
 native:agent:.:FuzzWvSelfInfluenceNotice
-native:agent:./provenance:FuzzWvSelfInfluenceDepth
 native:agent:.:FuzzLfClassifyRoundContent
 native:agent:.:FuzzLfRouteNoToolCalls
 native:agent:.:FuzzLfSelectDrainNextAction
