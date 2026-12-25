@@ -1,0 +1,45 @@
+{
+ "name": "queued-message-meets-an-ending-daemon",
+ "seed": 3171723,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 103,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 47403,
+   "do": "archive",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 47403,
+   "do": "script",
+   "chat": 1,
+   "text": "queue m13 [fail 597]",
+   "when": {
+    "on": "daemon",
+    "op": 12,
+    "quiet": 45000,
+    "for": 1302,
+    "limit": 150000
+   }
+  }
+ ],
+ "uses": [
+  "moment",
+  "pids",
+  "script",
+  "eyes"
+ ],
+ "wake": true
+}
