@@ -2106,9 +2106,9 @@ func (s *Session) resetRootAttentionRetryLocked() {
 // paced retry cancelled; until the user re-engages, nothing on this rail may
 // wake the session. Pending IDs are never dropped — they stay cached for
 // unparkRootDelegateAttention to re-arm.
-// The stable-delegate drive rail is deliberately outside this park: its
-// wakes stand down at the notification admission gate, so they cost a no-op
-// cycle, never a turn.
+// The stable-delegate drive rail stands outside this park: a single wake of it
+// stands down at the notification admission gate, and its paced retry does not
+// wake while the hold stands.
 func (s *Session) parkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	s.rootAttentionWake = false
@@ -2217,8 +2217,11 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		}
 		s.attentionMu.Unlock()
 
+		// A wake no turn may take is still an input: the session reports it to
+		// every client and saves it. Under a Stop's hold the retry only keeps
+		// its pace, and the first one after the release wakes.
 		runnable := s.delegateController != nil && s.delegateController.hasRunnableDelegateAttention()
-		if runnable {
+		if runnable && !s.rootAttentionRailParked() {
 			s.notify()
 		}
 		pending := s.delegateController != nil && s.delegateController.hasPendingDelegateAttention()
