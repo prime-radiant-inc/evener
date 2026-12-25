@@ -20,6 +20,7 @@ import type { AppwireClientLike, Thread, ThreadCapabilities, ThreadReadResponse 
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { createConversationService } from "./conversation/services/conversation";
 import { createConversationStore, type ConversationPendingSubmission } from "./conversation/state/conversation";
+import { MutationNotKeptError } from "./conversation/state/conversationMutation";
 import { DraftDocument } from "./draftDocument";
 import { DraftRepository } from "./draftRepository";
 import { createDurableSubmitter, createNativeMutationHost } from "./nativeMutationHost";
@@ -329,11 +330,10 @@ test("the durable submitter refuses while no host is live and delegates once one
 		input: [{ type: "text" as const, text: "x" }],
 	};
 	// No host: a submission must be refused, not durably accepted, because
-	// nothing would dispatch it. Calm copy (spec principle 2): it says what
-	// happened, never asks the person to reconnect - the app does that on its
-	// own - so the exact text is pinned here.
+	// nothing would dispatch it. It reads as one the phone could not keep, so
+	// its notice goes once storage works.
 	const refused = createDurableSubmitter(() => null);
-	await expect(refused.submit(request)).rejects.toThrow(new Error("Couldn't save this on the phone. Try again."));
+	await expect(refused.submit(request)).rejects.toBeInstanceOf(MutationNotKeptError);
 
 	// A live host delegates to the runtime and enqueues durably.
 	const { runtime, host, targetKey } = compose();

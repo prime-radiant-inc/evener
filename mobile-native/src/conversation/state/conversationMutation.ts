@@ -63,10 +63,10 @@ export class MutationNotSentError extends Error {
 /** What the app says when the phone could not keep a request. */
 export const NOT_KEPT_ON_PHONE = "Couldn't save this on the phone. Try again.";
 
-/** A request the phone's own storage refused. Its message is the app's; the
- * driver's error is the `cause`. */
+/** A request the phone could not keep. Its message is the app's; the driver's
+ * error, when there is one, is the `cause`. */
 export class MutationNotKeptError extends Error {
-	constructor(cause: unknown) {
+	constructor(cause?: unknown) {
 		super(NOT_KEPT_ON_PHONE, { cause });
 		this.name = "MutationNotKeptError";
 	}
