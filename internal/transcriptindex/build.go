@@ -566,6 +566,8 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 			}
 		}
 		delete(b.open, turnID)
+	}
+	if entry.Kind == schema.TurnCompletion || entry.Kind == schema.TurnReopen {
 		if err := b.interruptAwaitedCalls(summary, c); err != nil {
 			return err
 		}
@@ -728,13 +730,14 @@ func (b *builder) applyResults(slot uint64, summary turnRecord, entry *schema.Tu
 	})
 }
 
-// interruptAwaitedCalls makes an execution's completion a contributor of
+// interruptAwaitedCalls makes the end of an execution's run a contributor of
 // every call of its awaiting ASSISTANT entry that no TOOL_RESULTS completed:
-// the call's item projects as interrupted (window.go), at the completion's
-// version. That completion is the interrupted one resume records for an
-// execution a crash left open, so a reload, a restart and a daemonless read
-// all show the call interrupted rather than running forever.
-func (b *builder) interruptAwaitedCalls(summary turnRecord, completion contributor) error {
+// the call's item projects as interrupted (window.go), at the ending entry's
+// version. A completion ends a run; resume records an interrupted one for an
+// execution a crash left open. A reopen ends the run it follows, whose own
+// completion a crash may have cut off. So a reload, a restart and a daemonless
+// read all show the call interrupted rather than running forever.
+func (b *builder) interruptAwaitedCalls(summary turnRecord, end contributor) error {
 	if summary.Kind != turnKindExecution || summary.AwaitingLength == 0 {
 		return nil
 	}
@@ -760,10 +763,10 @@ func (b *builder) interruptAwaitedCalls(summary turnRecord, completion contribut
 		if err != nil {
 			return err
 		}
-		if record := decodeItem(buf); record.Completer.Length > 0 && record.Completer.Ordinal != completion.Ordinal {
+		if record := decodeItem(buf); record.Completer.Length > 0 && record.Completer.Ordinal != end.Ordinal {
 			continue
 		}
-		if err := b.addContributor(slot, completion, completion.Ordinal+1, appwire.ThreadItem{}, false); err != nil {
+		if err := b.addContributor(slot, end, end.Ordinal+1, appwire.ThreadItem{}, false); err != nil {
 			return err
 		}
 	}

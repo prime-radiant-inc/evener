@@ -59,7 +59,9 @@ const (
 	// the old plain preview.
 	// A job_send_message row's stored outline now names the agent its stripped
 	// state recorded, so a v25 outline would leave the row without one.
-	projectionID = "transcript-read-model-v26"
+	// A call its turn was awaiting when the turn reopened is stored as
+	// interrupted by the reopen, so a v26 index would leave it running.
+	projectionID = "transcript-read-model-v27"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
