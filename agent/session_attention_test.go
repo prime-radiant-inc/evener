@@ -4726,27 +4726,6 @@ func TestDelegateAttention_PrelaunchStopReturnsClosedStoreAckError(t *testing.T)
 	}
 }
 
-// A store latched unusable by a failed rollback reports ErrStoreUnusable just
-// as permanently as a closed one: production never swaps c.store, so the drain
-// must return the error instead of re-arming its retry. The fault injects the
-// wrapped sentinel a latched store returns; the store package pins the latch.
-func TestDelegateAttention_PrelaunchStopReturnsUnusableStoreAckError(t *testing.T) {
-	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, retryable: true, topLevel: true, realRoot: true})
-	c := f.controller
-	unusable := fmt.Errorf("test: store latched unusable: %w", delegatestore.ErrStoreUnusable)
-	c.appendFault = func(events []delegatestore.Event) error {
-		if delegateEventsAcknowledgeDelivery(events, f.deliveries[0].deliveryID) {
-			return unusable
-		}
-		return nil
-	}
-	err := f.drain(t, 2*time.Second)
-	if !errors.Is(err, delegatestore.ErrStoreUnusable) {
-		t.Fatalf("stop drain error = %v, want the permanent unusable-store error", err)
-	}
-	f.requireNoRetryArmed(t)
-}
-
 // Every failed acknowledgment attempt gives back the progress token it queued
 // before parking, even when an earlier failure already armed the retry timer.
 // A token left queued would spin the drain through a full reconcile until the

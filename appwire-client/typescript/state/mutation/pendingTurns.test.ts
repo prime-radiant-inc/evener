@@ -188,7 +188,7 @@ describe("createPendingTurnsStore", () => {
       expect(store.pendingTurnEntries("ref-a")).toEqual([
         expect.objectContaining({ id: "cmid-direct", source: "authoritative", fromThisClient: true, createdAt: 9876 }),
       ]);
-      expect(ownPendingSend(store.pendingTurnEntries("ref-a"))).toBe(true);
+      expect(ownPendingSend(store.pendingTurnEntries("ref-a"))).toBe("sending");
     });
 
     test("is a no-op when the id is already known", () => {
@@ -501,7 +501,7 @@ describe("createPendingTurnsStore", () => {
       expect(entries).toEqual([
         expect.objectContaining({ id: "original-1", source: "authoritative", fromThisClient: true }),
       ]);
-      expect(ownPendingSend(entries)).toBe(true);
+      expect(ownPendingSend(entries)).toBe("sending");
     });
   });
 });
