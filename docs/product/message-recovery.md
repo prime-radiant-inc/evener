@@ -383,6 +383,10 @@ that waits there counts in every tab, whichever tab wrote it.
   yet. A daemon that lists them by their ids gives no such order: there a client
   shows its own messages by when they were written, and those of other clients
   after them.
+- On the iPhone, a queue frame with a lower revision than the queue it holds
+  for the same conversation takes no message off the screen: a read overtook the
+  frame. The same holds for a frame about inputs that ended. A frame without a
+  revision, or with the revision held, is taken, and a read always replaces both.
 - An uncertain message that the browser reopens by itself after a history check
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.

@@ -1101,6 +1101,92 @@ struct ThreadStoreTests {
         })
     }
 
+    /// Frames that were on their way before the read left the session show an
+    /// older queue than the one the read brought.
+    @Test func aQueueFrameOlderThanTheReadTakesNoMessageAway() async throws {
+        let (handle, transcript, change) = await queuedSession(queue(["first"], revision: 25))
+        defer { handle.release() }
+        let asked = reads.count
+        var older = queue(["gone"], revision: 23)
+        older.imageCounts = [1]
+        for frame in [older, queue([], revision: 24)] {
+            change(frame)
+            #expect(transcript.pending.shown.map(\.clientMutationId) == ["first"])
+        }
+        // A frame that is not taken over asks for nothing to go with it.
+        for _ in 0..<50 { await Task.yield() }
+        #expect(reads.count == asked)
+
+        change(queue(["first", "second"], revision: 25))
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["first", "second"])
+        change(queue([], revision: 26))
+        #expect(transcript.pending.shown.isEmpty)
+    }
+
+    /// A daemon that numbers no queues says nothing about their order, and the
+    /// queue of a new conversation counts from its own start.
+    @Test(arguments: [(UInt(0), K.threadId), (1, "after-clear")])
+    func aQueueFrameThatCannotBeOlderIsTaken(revision: UInt, threadId: String) async throws {
+        let (handle, transcript, _) = await queuedSession(queue(["first"], revision: 25))
+        defer { handle.release() }
+        stores.receive(
+            .notification(
+                .queueChanged(
+                    ThreadQueueChangedParams(threadId: threadId, ref: K.ref, queue: queue(["second"], revision: revision)))))
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["second"])
+    }
+
+    /// The read is the session's own answer, whatever it held before.
+    @Test func aReadReplacesTheQueueWhateverItsRevision() async throws {
+        let (handle, transcript, _) = await queuedSession(queue(["first"], revision: 25))
+        defer { handle.release() }
+        let second = queue(["second"], revision: 2)
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1, status: "inProgress")], requestGeneration: request?.requestGeneration ?? 0, activeTurnId: "t1")
+            answer.thread.evener.queue = second
+            return answer
+        }
+        _ = try await handle.store.reread()
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["second"])
+    }
+
+    /// An older frame does not know yet that an input ended. Its message stays
+    /// off the screen.
+    @Test func aProvenanceFrameOlderThanTheHeldOneBringsNoRetiredMessageBack() async throws {
+        let removed = PendingMutation(
+            clientMutationId: "removed", method: "turn/start", input: [InputItem(type: "text", text: "removed")],
+            executionState: "accepted")
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1, status: "inProgress")], requestGeneration: request?.requestGeneration ?? 0, activeTurnId: "t1")
+            answer.thread.evener.pendingMutations = [removed]
+            answer.thread.evener.conversationProvenance = ConversationProvenanceState(
+                revision: 9, instanceId: "s", retiredInputs: ["client:removed"])
+            return answer
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { [] }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "provenance-place")
+        func push(revision: UInt, retired: [String]) {
+            stores.receive(
+                .notification(
+                    .provenanceChanged(
+                        ConversationProvenanceChangedParams(
+                            threadId: K.threadId, ref: K.ref,
+                            provenance: ConversationProvenanceState(revision: revision, instanceId: "s", retiredInputs: retired)))))
+            transcript.project()
+        }
+        push(revision: 8, retired: [])
+        #expect(transcript.pending.shown.isEmpty)
+        push(revision: 10, retired: [])
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["removed"])
+    }
+
     /// Records a message with the words of the first queued one.
     private func record(_ clientMutationId: String, at position: UInt = 1, in transcript: SessionTranscript) {
         stores.receive(.notification(K.updated([
