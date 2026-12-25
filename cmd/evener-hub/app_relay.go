@@ -3,11 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -237,6 +239,33 @@ func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 			ThreadID: threadID,
 			Ref:      ref,
 		})
+	}
+}
+
+// resyncUnfencedSession tells the clients that have a session or one of its
+// delegates open that no daemon of another protocol holds it any longer. They
+// read it while it was fenced, and what they read withholds every action until
+// they read again.
+func (r *hubRelay) resyncUnfencedSession(was hubcore.LiveEntry) {
+	resync := func(ref, threadID string) {
+		broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref})
+	}
+	resync(hubcore.LiveRowRef(was), was.SessionID)
+	stateDir := was.StateDir
+	if stateDir == "" && r.cfg.Past != nil {
+		if saved, ok := r.cfg.Past.Find(was.SessionID); ok {
+			stateDir = saved.StateDir
+		}
+	}
+	if stateDir == "" {
+		return
+	}
+	delegates, err := agent.SessionOwnedDelegateIDs(r.server.Lifetime(), stateDir, was.SessionID)
+	if err != nil {
+		r.log.Warn(fmt.Sprintf("readers of the delegates of %s are not told that its daemon is gone: %v", was.SessionID, err))
+	}
+	for _, id := range delegates {
+		resync(localAppRef(id), id)
 	}
 }
 
