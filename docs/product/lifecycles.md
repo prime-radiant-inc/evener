@@ -159,6 +159,12 @@ with its next write, a retry of its own, or at close. A stopped session admits
 input only after the store holds it. A daemon that dies before any of them
 settles the message on restore, from the recorded answer or completion.
 
+A model picked while a turn runs takes effect at that turn's end, and the
+session metadata names it as soon as it is accepted. A daemon that ends first
+restores the session on the picked model, and a turn that recovery reclaims
+continues on it. The metadata carries only the fallbacks the picked model can
+use. If the switch fails to apply, the metadata names the running model again.
+
 ### Job
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
