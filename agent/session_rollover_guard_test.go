@@ -218,6 +218,9 @@ func liveRolloverSSE(model, interactionID, base, suffix, tool string, args map[s
 // liveRolloverEvents is the session's event stream, drained after the turn so a
 // test can assert on the guard's diagnostic.
 type liveRolloverEvents struct {
+	// finish closes the session and returns once every event it emitted is here.
+	finish func()
+
 	mu  sync.Mutex
 	evs []events.SessionEvent
 }
@@ -229,6 +232,7 @@ func (e *liveRolloverEvents) all() []events.SessionEvent {
 }
 
 func (e *liveRolloverEvents) findWarning(code string) (string, bool) {
+	e.finish()
 	for _, ev := range e.all() {
 		if w, ok := ev.Data.(events.WarningData); ok && w.Code == code {
 			return w.Message, true
@@ -268,10 +272,11 @@ func newLiveRolloverSession(t *testing.T, dir, baseURL string) (*Session, *liveR
 			evs.mu.Unlock()
 		}
 	}()
-	t.Cleanup(func() {
+	evs.finish = sync.OnceFunc(func() {
 		sess.Close()
 		<-done
 	})
+	t.Cleanup(evs.finish)
 	return sess, evs
 }
 
