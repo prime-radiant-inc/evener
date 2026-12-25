@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -243,6 +244,13 @@ func (c *Client) answered(s *socket, data []byte) {
 		}
 		_ = json.Unmarshal(data, &x)
 		c.w.Requests[x.Params.ID] = x.Params
+	}
+	if _, rest, _ := bytes.Cut(data, []byte(`"pendingEscalations":`)); len(rest) > 0 { // who connects later reads of them
+		var open []request
+		_ = json.NewDecoder(bytes.NewReader(rest)).Decode(&open)
+		for _, x := range open {
+			c.w.Requests[x.ID] = x
+		}
 	}
 	if !strings.Contains(string(head), `"id":`) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
