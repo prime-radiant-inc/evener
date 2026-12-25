@@ -1,5 +1,5 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelListResponse, Thread, ThreadClearResponse } from "@evener/appwire-client";
 import { type ConversationClientLike, createConversationService } from "./conversation/services/conversation";
 import { createConversationStore } from "./conversation/state/conversation";
@@ -1047,6 +1047,8 @@ it("installs a clear replacement without allowing an older read to restore its t
 			});
 		const oldRead = store.getState().rehydrate(service);
 		await reading;
+		// The store reads the replacement itself once the answer is installed.
+		io.read = async () => ({ thread: structuredClone(replacement) });
 		releaseClear();
 		const response = await clear;
 		await store.getState().openProjected(service, "local:test", service.adoptClear(response));
@@ -1065,7 +1067,7 @@ it("installs a clear replacement without allowing an older read to restore its t
 			});
 			throw new Error("stop at transport");
 		};
-		await expect(service.clear()).rejects.toThrow("stop at transport");
+		await vi.waitFor(() => expect(service.clear()).rejects.toThrow("stop at transport"));
 		service.close();
 		expect(() => service.adoptClear(response)).toThrow();
 	} finally {

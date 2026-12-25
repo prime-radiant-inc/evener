@@ -78,7 +78,7 @@ func TestADamagedIndexIsRebuiltFromTheTranscript(t *testing.T) {
 			t.Parallel()
 			header, lines := fx.encode(t)
 			path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-			half := append(header, joinLines(lines[:len(lines)/2])...)
+			half := slices.Concat(header, joinLines(lines[:len(lines)/2]))
 			if err := os.WriteFile(path, half, 0o600); err != nil {
 				t.Fatal(err)
 			}
