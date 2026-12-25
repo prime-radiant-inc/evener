@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -41,6 +42,7 @@ func withSessionResume[R any](
 	}
 	resp, err := attempt()
 	if err == nil {
+		noteDelivery(cfg, ref, "", nil)
 		return resp, nil
 	}
 	if !isSessionUnavailableError(err) {
@@ -49,7 +51,17 @@ func withSessionResume[R any](
 	if ref != "" && !hubKnowsRef(cfg, ref) {
 		return resp, err
 	}
-	resumed, resumeErr := hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: ref})
+	var resumed appwire.ThreadResumeResponse
+	resume := func() (err error) {
+		resumed, err = hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: ref})
+		return err
+	}
+	var resumeErr error
+	if clientMutationID == "" {
+		resumeErr = resume()
+	} else {
+		resumeErr = resumeForWaitingMessage(ctx, cfg, ref, "", resume)
+	}
 	if resumeErr != nil {
 		var zero R
 		if clientMutationID != "" {
@@ -74,6 +86,7 @@ func withSessionResume[R any](
 	// correlateRetryFailure). Only wrap when this request actually carries an
 	// id to correlate against.
 	resp, retryErr := attempt()
+	noteDelivery(cfg, ref, "", retryErr)
 	// The resumed daemon names the id it trimmed; rewrite it back to the
 	// caller's own id before anything compares or returns it, so a canonical
 	// match is recognized and the response still carries exactly the id the
@@ -87,6 +100,49 @@ func withSessionResume[R any](
 		return zero, wrapped
 	}
 	return resp, retryErr
+}
+
+// resumeForWaitingMessage runs the resume a message needs. Clients offer a
+// refused message again every few seconds, each on its own, and a resume that
+// cannot succeed yet would start another process for every offer. After a
+// failure the offers get that failure until the session's pause is over. An
+// action a person asks for directly never waits for it.
+func resumeForWaitingMessage(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string, resume func() error) error {
+	sessionID := deletionThreadID(ref, threadID)
+	if cfg.ResumeLocks != nil {
+		// Offers that come while one resumes wait for it, so they share its
+		// failure. The key is not the session's own, which the resume locks.
+		offers := cfg.ResumeLocks.For("offers " + sessionID)
+		if err := offers.LockContext(ctx); err != nil {
+			return err
+		}
+		defer offers.Unlock()
+	}
+	if err := cfg.ResumeLocks.PausedResume(sessionID); err != nil {
+		return err
+	}
+	err := resume()
+	if err != nil && resumeMayRecover(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		cfg.ResumeLocks.PauseResume(sessionID, err)
+	}
+	return err
+}
+
+// errDaemonDiedAgain is the failure of a resume whose daemon was gone again
+// before it was of any use.
+var errDaemonDiedAgain = errors.New("the session's daemon died right after it was started")
+
+// noteDelivery records whether a daemon took a message, for the pause of its
+// session's resumes. Only a daemon that took one ends the pause. One that a
+// resume started, and that is gone before it did, counts as a failed resume.
+func noteDelivery(cfg hubcore.WebConfig, ref, threadID string, err error) {
+	sessionID := deletionThreadID(ref, threadID)
+	switch {
+	case err == nil:
+		cfg.ResumeLocks.EndResumePause(sessionID)
+	case isSessionUnavailableError(err) || isMutationOutcomeUnknownError(err):
+		cfg.ResumeLocks.PauseResume(sessionID, errDaemonDiedAgain)
+	}
 }
 
 // shutdownThreadTolerateExited runs thread/shutdown and treats an
