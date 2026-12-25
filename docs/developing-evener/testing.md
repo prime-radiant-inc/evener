@@ -1499,11 +1499,10 @@ A test that does not execute is worse than a missing test: it reports the covera
 without providing it, and the suite stays green either way. Several shapes in
 this repo produce one, and none announces itself.
 
-**Registered `check*` functions.** Several packages drive their behavioral
+**Registered `check*` functions.** `internal/launchconfig` drives its behavioral
 contracts through a fuzz entry point that replays one check selected by the fuzz
-input: `FuzzFSPathsBehaviorProgram` and friends in `cmd/evener-hub/internal/`
-(`fspaths`, `hostlock`, `hubedge`, `launchconfig`). A `check*(t *testing.T)`
-function in those packages runs **only** if it appears in its `checks :=
+input, `FuzzLaunchConfigBehaviorProgram`. A `check*(t *testing.T)` function in
+that package runs **only** if it appears in the target's `checks :=
 []func(*testing.T){…}` seed table. Write one, forget the table entry, and `go
 test` passes without ever calling it.
 
@@ -1511,7 +1510,7 @@ The reachability proxy is `golangci-lint run ./path/to/pkg/`, whose `unused`
 linter reports the unregistered check as a dead function:
 
 ```
-paths_test.go:411:6: func checkSanitizeDirPrefix_PreservesLoneTrailingDot is unused (unused)
+api_log_test.go:33:6: func checkMerge_APILog is unused (unused)
 ```
 
 `go vet` does **not** catch this. Run the linter after adding a check, and state
