@@ -1,10 +1,4 @@
-import {
-  type ComposerMention,
-  checkAttachmentCaps,
-  hasForeignHarness,
-  NO_ACTIVE_TURN,
-  sessionActionError,
-} from "@evener/appwire-client";
+import { checkAttachmentCaps, hasForeignHarness, NO_ACTIVE_TURN, sessionActionError } from "@evener/appwire-client";
 import { ownPendingSend } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { tellIPhoneHost } from "../../../shell/iPhoneHost";
@@ -14,7 +8,6 @@ import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
 import {
   hasBlockedUnknown,
   hasQueuedNonSend,
-  type InputAttachment,
   threadsStore,
   useComposerModel,
   useThreadsStore,
@@ -30,21 +23,9 @@ import {
   useComposerSubmitting,
   useRecoveryEntries,
 } from "./queue/pendingTurnsStore";
-import {
-  compositionIsEmpty,
-  mergeRecoveryComposerDraft,
-  recoveredCompositionIsEmpty,
-  recoveryComposerDraft,
-} from "./recovery/recoveryDraft";
+import { compositionIsEmpty, recoveredCompositionIsEmpty, recoveryComposerDraft } from "./recovery/recoveryDraft";
 import { sameStrings } from "./selection";
-import {
-  materializeSelectionReferences,
-  parseSkillDocument,
-  patchSelectionText,
-  serializeSkillDocument,
-  skillAtomMentions,
-  submissionMentions,
-} from "./skillDocument";
+import { materializeSelectionReferences, submissionMentions } from "./skillDocument";
 import {
   beginRecoverySubmission,
   type ComposerSourceState,
@@ -124,7 +105,6 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
   const {
     updateText,
     updateSkillNames,
-    editSkillNames,
     updateSelectionMeta,
     setActiveRecoveryId,
     setAdoptedImageRanges,
@@ -324,74 +304,6 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     updateSelectionMeta,
     attachments.items,
   ]);
-  // restoreTextToComposer implements the shared "put text back into the
-  // composer without clobbering what's already typed there" merge (parity-
-  // m5-composer.md line 101, byte-ported from renderer.js:6823-6837's own
-  // restoreTextToComposer): existing text is right-trimmed then kept, the
-  // incoming text is appended after a blank line, textEditor.write() keeps
-  // the draft in sync (mirrors the legacy synthetic `input` event) and
-  // parks the cursor at the very end, and the textarea is refocused - same
-  // as legacy's own ta.focus() call.
-  //
-  // pending stack uses this behavior when a queued entry is moved back into
-  // the composer for editing.
-  //
-  // `attachments` is accepted for signature symmetry but never restored: a
-  // queued entry's edit keeps image attachments out of the composer per
-  // parity (contracts-composer-queue-pending.md:122, parity-m5-
-  // composer.md:102) - dropped image attachments surface via pending stack's
-  // own durable queue state. `skillNames` restores the entry's selections
-  // as chips (union with the current draft's chips, deduped by name): a
-  // queued skill selection must survive the edit round-trip, not silently
-  // drop.
-  function restoreTextToComposer(
-    restoredText: string,
-    _attachments?: InputAttachment[],
-    restoredNames?: readonly string[],
-    restoredCommands?: readonly string[],
-    restoredMentions?: readonly ComposerMention[],
-  ): void {
-    const current = patchSelectionText(
-      { text: textRef.current, skillNames: skillNamesRef.current, ...selectionMetaRef.current },
-      textRef.current.trim() === "" ? "" : textRef.current.replace(/\s+$/, ""),
-    );
-    // An entry can carry a selection with no prose of its own. Its chip has to
-    // be visible in the sentence either way, so spell the reference out rather
-    // than let the restore drop what the user chose.
-    const restored = materializeSelectionReferences({
-      text: restoredText,
-      skillNames: [...(restoredNames ?? [])],
-      commandNames: [...(restoredCommands ?? [])],
-      ...(restoredMentions ? { mentions: [...restoredMentions] } : {}),
-    });
-    const merged = mergeRecoveryComposerDraft(
-      current.text,
-      [],
-      { ...restored, attachments: [], mentions: skillAtomMentions(parseSkillDocument(restored)) },
-      current.skillNames,
-      current.commandNames,
-      skillAtomMentions(parseSkillDocument(current)),
-      // What THIS composer already adopted. The shared merge scopes provenance
-      // to the side that supplied each occurrence, so passing it is what stops
-      // a dormant adoption from claiming a literal "[image N]" the edited entry
-      // happens to spell - and what keeps an adoption the person still means.
-      source.getSnapshot().adoptedImageMarkers,
-      source.getSnapshot().adoptedImageRanges,
-    );
-    const value = serializeSkillDocument(parseSkillDocument(merged));
-    const text = value.text;
-    editSkillNames(value.skillNames);
-    updateSelectionMeta(value);
-    setAdoptedImageRanges(merged.adoptedImageRanges ?? [], merged.adoptedImageMarkers ?? []);
-    // A queued entry's selections are named, not spelled out, so the value that
-    // carries them is authoritative here exactly as a recovery activation's is:
-    // without this the merge is a partial append, the references land as plain
-    // text, and the request would carry activations the user cannot see.
-    markRestore();
-    updateText(text);
-    source.editor.write(text, text.length);
-  }
-
   async function activateRecovery(record: MutationRecoveryRecord): Promise<void> {
     // The pending row's Edit press already carried this record through the
     // restore seam; the seam's own consumed-request bookkeeping serializes
@@ -824,7 +736,6 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
   // control routes the drain (decideSteerRoute), and its submit path already
   // owns the recovery-resend and busy-gate machinery the strip duplicated.
   const queueRowActions = {
-    onRestoreToComposer: restoreTextToComposer,
     onEditRecovery: activateRecovery,
   };
   return {

@@ -32,6 +32,7 @@ import {
   installCanvasStubs,
   mountComposer,
   mountComposerWithHandle,
+  openedComposition,
   REVIEW_RELEASE_CATALOG,
   readResponse,
   seedRejectedRecovery,
@@ -564,8 +565,8 @@ test.each(["same", "audit"])(
       turn: { id: "turn_1", status: "inProgress", itemsView: "" },
     }));
     await user.click(screen.getByRole("button", { name: "Edit message" }));
-    await flushPendingTurnsProjectionForTests();
-    expect(readComposerDraft(ref).mentions).toEqual(mentions);
+    await waitFor(() => expect(textarea().textContent).toBe(text));
+    expect((await openedComposition(ref)).mentions).toEqual(mentions);
     expect(textarea().querySelectorAll("[data-command-name]")).toHaveLength(1);
     expect(textarea().querySelectorAll("[data-skill-name]")).toHaveLength(name === "same" ? 1 : 0);
     await selectEditorText(textarea(), name.length + 1);
@@ -609,11 +610,10 @@ test("queue edit retains current command and skill atom locations without activa
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
   }));
   await user.click(screen.getByRole("button", { name: "Edit message" }));
-  await flushPendingTurnsProjectionForTests();
-  expect(textarea().textContent).toBe("/same and /same and /same\n\nqueued prose");
+  await waitFor(() => expect(textarea().textContent).toBe("/same and /same and /same\n\nqueued prose"));
   expect(textarea().querySelectorAll("[data-command-name]")).toHaveLength(1);
   expect(textarea().querySelectorAll("[data-skill-name]")).toHaveLength(1);
-  expect(readComposerDraft(ref).mentions).toEqual([
+  expect((await openedComposition(ref)).mentions).toEqual([
     { kind: "command", name: "same", offset: 0 },
     { kind: "skill", name: "same", offset: 10 },
   ]);
