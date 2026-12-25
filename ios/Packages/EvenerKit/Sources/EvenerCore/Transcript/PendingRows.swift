@@ -188,6 +188,16 @@ public struct PendingRows: Hashable, Sendable {
         let localIds = Set(pending.map(\.id))
         let locallyPromotedEntries = Set(pending.compactMap(\.promotedEntryId))
         var takenEntries = locallyPromotedEntries
+        // A steer this phone sent took these entries, and the session does not
+        // name it yet: until it does, their rows are the only ones with their
+        // words, on their way with the steer.
+        let named = Set(projected.map(\.clientMutationId))
+        var leaving: [String: PendingRow.State] = [:]
+        for steer in pending where !named.contains(steer.id) {
+            for entry in steer.takenEntryIds where !entry.isEmpty {
+                leaving[entry] = steer.hasTurn(statusType: statusType) ? .sending : .nextTurn
+            }
+        }
         let content = QueuedMessageInputs(projected, local: pending)
         let listed = queue.flatMap { $0.ids.count < $0.depth ? nil : Set($0.ids) }
         var own = pending
@@ -243,7 +253,7 @@ public struct PendingRows: Hashable, Sendable {
             rows.append(
                 PendingRow(
                     id: "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)",
-                    state: held ? .held : .queued,
+                    state: leaving[entryId] ?? (held ? .held : .queued),
                     text: text,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
@@ -264,6 +274,15 @@ public struct PendingRows: Hashable, Sendable {
                     attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id),
                     clientMutationId: input.id, sentHere: localIds.contains(input.id)))
         }
+        // A steer sent without words shows nothing beside the messages it took.
+        var shownEntries = Set(fromQueue.filter { !queuedInputs.contains($0.input.id) }.map(\.entry))
+        for case .queue(_, let entry) in rows.map(\.origin) { shownEntries.insert(entry) }
+        let wordless = pending.filter {
+            !named.contains($0.id) && $0.text.isEmpty && $0.attachmentCount == 0
+                && !shownEntries.isDisjoint(with: $0.takenEntryIds.filter { !$0.isEmpty })
+        }
+        let hidden = Set(wordless.map { "pending:\($0.id)" })
+        rows.removeAll { hidden.contains($0.id) }
         var queued = 0
         var shown: [PendingRow] = []
         for row in rows {
