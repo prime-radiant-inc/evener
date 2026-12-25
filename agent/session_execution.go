@@ -534,6 +534,13 @@ func (l *lastExecution) cutWakeTurn() string {
 	return l.id
 }
 
+// answered reports whether the execution's last round holds its final answer. No
+// session is there to say whether a Stop hook is configured, or what a model
+// calls its tools: the person has read the answer either way.
+func (l *lastExecution) answered() bool {
+	return l.round != nil && l.round.answer(false, func(name string) string { return name }) != nil
+}
+
 // closeAbandonedExecutions closes, interrupted, every execution left open for
 // pending work that was then retired without running it — a turn an accepted
 // Stop finalized. One that runs again meanwhile ends by itself. It tells failed

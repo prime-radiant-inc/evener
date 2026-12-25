@@ -309,10 +309,11 @@ already happened.
   down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
 - Only input that would run counts, by the
   [journal](../../agent/session_client_mutation_persist.go), and by the transcript
-  for a steer a turn had already taken. An idle session stays stopped, and so does
-  one whose waiting messages a Stop parked, one whose journal makes no sense, and
-  one with nothing but a goal to continue or a job's notice to answer. The turn of
-  such a notice [goes on](lifecycles.md#turn) once somebody opens the session.
+  for a steer that a turn had taken and not answered. An idle session stays
+  stopped, and so does one whose waiting messages a Stop parked, one whose
+  journal makes no sense, and one with nothing but a goal to continue or a job's
+  notice to answer. The turn of such a notice [goes on](lifecycles.md#turn) once
+  somebody opens the session.
 - A session that a person force-stopped, shut down, archived, cleared or deleted
   stays stopped. So does one whose Stop
   [found no daemon](#a-stop-whose-session-has-no-daemon). The hub remembers that

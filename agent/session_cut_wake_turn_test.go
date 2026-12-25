@@ -192,10 +192,16 @@ func TestATurnAWakeBeganGoesOnAfterTheDiskCutItShort(t *testing.T) {
 
 // A daemon that dies in such a turn leaves it to the next one, which finishes it
 // once: what woke the session is not recorded again and a tool that ran does not
-// run again. Only what a person sent is a reason to start that daemon.
+// run again. Only what a person sent and has no answer yet is a reason to start
+// that daemon.
 func TestATurnAWakeBeganGoesOnAfterACrash(t *testing.T) {
 	for origin, wake := range wakes {
-		for cut, behindTool := range map[string]bool{"before the model answered": false, "behind the result of its tool": true} {
+		for cut, tc := range map[string]struct{ behindTool, answered bool }{
+			"before the model answered":     {},
+			"behind the result of its tool": {behindTool: true},
+			"behind its recorded answer":    {answered: true},
+		} {
+			behindTool := tc.behindTool
 			t.Run(origin+"/"+cut, func(t *testing.T) {
 				r := newDiskRun(t)
 				w := serveWakesOf(r.Session)
@@ -204,8 +210,13 @@ func TestATurnAWakeBeganGoesOnAfterACrash(t *testing.T) {
 					r.adapter.script(toolRound(call("c1")))
 				}
 				image := filepath.Join(t.TempDir(), "crashed")
+				if tc.answered {
+					r.crashBehind(t, image, recordedKind(schema.TurnCommunicate))
+				}
 				r.adapter.script(func(context.Context) (llm.Response, error) {
-					copyCrashImage(t, r.stateDir, image)
+					if !tc.answered {
+						copyCrashImage(t, r.stateDir, image)
+					}
 					return agenttest.CommunicateResponse(true, "the answer"), nil
 				})
 				wake(t, r.Session)
@@ -217,24 +228,31 @@ func TestATurnAWakeBeganGoesOnAfterACrash(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if steered := origin == "a steer"; starts != steered || slices.Contains(input, "steer") != steered {
-					t.Errorf("input of the crashed session = %q, starts it = %t, want that only for a steer", input, starts)
+				if owed := origin == "a steer" && !tc.answered; starts != owed || slices.Contains(input, "steer") != owed {
+					t.Errorf("input of the crashed session = %q, starts it = %t, want that only for a steer without an answer", input, starts)
 				}
 				asked := 0
 				w = serveWakesOf(restoreExecutionSessionWith(t, image, r.ID(), countingAdapter(&asked)))
 				if err := w.run(t); err != nil {
 					t.Fatalf("the turn did not go on: %v", err)
 				}
-				if asked != 1 {
-					t.Errorf("%d model calls after the restart, want 1", asked)
+				asks, done := 1, 1
+				switch {
+				case tc.answered && origin == "a helper's news":
+					done = 2 // the transcript cannot tell whether the answer had read it
+				case tc.answered:
+					asks = 0
+				}
+				if asked != asks {
+					t.Errorf("%d model calls after the restart, want %d", asked, asks)
 				}
 				requireNothingOwed(t, w.Session)
 				turns := transcriptTurnsOf(t, w.Session)
-				if completed := completedTurns(turns); len(completed) != 1 {
-					t.Errorf("completed turns = %v, want one", completed)
+				if completed := completedTurns(turns); len(completed) != done {
+					t.Errorf("completed turns = %v, want %d", completed, done)
 				}
 				if origin == "a helper's news" {
-					return // it is owed until a turn has answered it, so a new turn takes it
+					return // it is owed until a turn that answered it has ended, so a new turn takes it
 				}
 				if n := countTurns(turns, recordedKind(schema.TurnSteering)); n != 1 {
 					t.Errorf("history holds what woke the session %d times, want once", n)
@@ -246,6 +264,59 @@ func TestATurnAWakeBeganGoesOnAfterACrash(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The hub ends its tries when daemon after daemon dies with the same input
+// unfinished. A turn that a steer began is such input as often as it kills its
+// daemon, and no longer once it has ended, also beside a message that waits.
+func TestASteersTurnIsTheSameUnfinishedInputAtEveryCrash(t *testing.T) {
+	r := newDiskRun(t)
+	images := t.TempDir()
+	image := func(name string, n int) string { return filepath.Join(images, name+strconv.Itoa(n)) }
+	leave := func(dir, image string) func(context.Context) (llm.Response, error) {
+		return func(context.Context) (llm.Response, error) {
+			copyCrashImage(t, dir, image)
+			return agenttest.CommunicateResponse(true, "the answer"), nil
+		}
+	}
+	requireUnfinished := func(dir string, want ...string) {
+		t.Helper()
+		input, runs, err := ReadPersistedUnfinishedInput(t.Context(), dir, r.ID())
+		if err != nil || !runs || !slices.Equal(input, want) {
+			t.Errorf("unfinished input = %q, runs = %t, err = %v, want %q to run", input, runs, err, want)
+		}
+	}
+
+	r.adapter.script(func(ctx context.Context) (llm.Response, error) {
+		acceptQueued(t, r.Session, "waiting")
+		return leave(r.stateDir, image("cut", 0))(ctx)
+	})
+	r.answers(1)
+	acceptSteer(t, r.Session, "steer")
+	w := serveWakesOf(r.Session)
+	if err := w.run(t); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	const crashes = 3
+	for n := range crashes {
+		dir := image("cut", n)
+		requireUnfinished(dir, "steer", "waiting")
+		adapter := &executionAdapter{}
+		adapter.script(leave(dir, image("cut", n+1)), leave(dir, image("ended", n)))
+		w = serveWakesOf(restoreExecutionSessionWith(t, dir, r.ID(), adapter))
+		if err := w.run(t); err != nil {
+			t.Fatalf("after crash %d the turn did not go on: %v", n+1, err)
+		}
+		requireUnfinished(image("ended", n), "waiting")
+	}
+	requireNothingOwed(t, w.Session)
+	turns := transcriptTurnsOf(t, w.Session)
+	if n := countTurns(turns, recordedKind(schema.TurnSteering)); n != 1 {
+		t.Errorf("history holds the steer %d times, want once", n)
+	}
+	if completed := completedTurns(turns); len(completed) != 2 {
+		t.Errorf("completed turns = %v, want the steer's and the message's", completed)
 	}
 }
 

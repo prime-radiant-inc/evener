@@ -199,8 +199,8 @@ without finishing a round of calls: it runs ahead of every accepted message, so
 one that ends its daemon each time would keep them waiting. Its news stays in
 history for the next turn. A turn with a steer in it has [the hub's
 bound](message-recovery.md#a-session-that-crashed-with-messages-to-run), as a
-message has. A helper's news stays owed until a turn has answered it, so a
-restart begins a new turn for it, and a restored goal [has no wake of its
+message has. A helper's news stays owed until a turn that answered it has ended,
+so a restart begins a new turn for it, and a restored goal [has no wake of its
 own](friction.md#r07-restored-goals-without-a-wake).
 
 A model picked while a turn runs takes effect at that turn's end, and the

@@ -155,24 +155,21 @@ func ReadPersistedUnfinishedInput(ctx context.Context, stateDir, sessionID strin
 	for _, entry := range snapshot.InputQueue {
 		unfinished[entry.ClientMutationID] = true
 	}
-	runs = unfinishedInputRuns(&snapshot)
-	if !runs {
-		steers, err := cutOffSteers(ctx, stateDir, sessionID, snapshot)
-		if err != nil {
-			return nil, false, err
-		}
-		for _, id := range steers {
-			unfinished[id] = true
-		}
-		runs = len(steers) != 0
+	steers, err := cutOffSteers(ctx, stateDir, sessionID, snapshot)
+	if err != nil {
+		return nil, false, err
 	}
-	return slices.Sorted(maps.Keys(unfinished)), runs, nil
+	for _, id := range steers {
+		unfinished[id] = true
+	}
+	return slices.Sorted(maps.Keys(unfinished)), len(steers) != 0 || unfinishedInputRuns(&snapshot), nil
 }
 
 // cutOffSteers names the accepted messages that steer the turn a restore would let
 // go on for them (reclaimWakeTurn). The store settles such a message once a turn
 // has taken it, so only the transcript tells, and it is read only for a session
-// that ever accepted one. Steering the daemon wrote itself is in no journal.
+// that ever accepted one. Steering the daemon wrote itself is in no journal, and a
+// turn whose answer is recorded has only its end left to do.
 func cutOffSteers(ctx context.Context, stateDir, sessionID string, snapshot clientMutationSnapshot) ([]string, error) {
 	steers := func(id string) bool {
 		switch snapshot.Journal[id].Method {
@@ -189,7 +186,7 @@ func cutOffSteers(ctx context.Context, stateDir, sessionID string, snapshot clie
 	if err := scanSavedTurns(ctx, stateDir, sessionID, last.note); err != nil {
 		return nil, err
 	}
-	if turnID := last.cutWakeTurn(); turnID == "" || stopEndsTurn(snapshot, turnID) {
+	if turnID := last.cutWakeTurn(); turnID == "" || stopEndsTurn(snapshot, turnID) || last.answered() {
 		return nil, nil
 	}
 	return slices.DeleteFunc(last.steers, func(id string) bool { return !steers(id) }), nil
