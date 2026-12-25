@@ -181,7 +181,8 @@ func TestATurnAWakeBeganGoesOnAfterTheDiskCutItShort(t *testing.T) {
 						}
 						// Restore ends the turn of a helper's news, and a turn of its own
 						// takes the news again.
-						if n := len(resultsOf(turns, "c1")); n != 1 && !(after.restart && origin == "a helper's news") {
+						takenAgain := after.restart && origin == "a helper's news"
+						if n := len(resultsOf(turns, "c1")); n != 1 && !takenAgain {
 							t.Errorf("history holds %d results of the tool, want 1", n)
 						}
 					}
@@ -537,10 +538,12 @@ func TestAPlainReplyAnswersASteerWhoseTurnWaited(t *testing.T) {
 				asked++
 				return bareTextResponse("the answer", llm.FinishReasonStop), nil
 			}
+			answers := slices.Repeat([]func(context.Context) (llm.Response, error){plain}, 4)
 			r.adapter.script(func(ctx context.Context) (llm.Response, error) {
 				r.full.Store(true)
 				return plain(ctx)
-			}, plain, plain, plain)
+			})
+			r.adapter.script(answers[1:]...)
 			acceptSteer(t, r.Session, "steer")
 			_ = w.run(t)
 			r.requireStopped(t)
@@ -548,7 +551,7 @@ func TestAPlainReplyAnswersASteerWhoseTurnWaited(t *testing.T) {
 				asked = 0
 				r.served.settle(r.Session)
 				adapter := &executionAdapter{}
-				adapter.script(plain, plain, plain, plain)
+				adapter.script(answers...)
 				w = serveWakesOf(restoreExecutionSessionWith(t, r.stateDir, r.ID(), adapter))
 			} else {
 				r.heal()

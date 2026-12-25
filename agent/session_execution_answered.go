@@ -259,15 +259,16 @@ func stopEndsTurn(snapshot clientMutationSnapshot, turnID string) bool {
 			continue
 		}
 		interrupted := record.ExecutionState == "interrupted"
-		switch _, pending := snapshot.PendingExecutions[id]; {
-		case record.Method == clientMutationMethodInterrupt:
+		switch record.Method {
+		case clientMutationMethodInterrupt:
 			stopped = stopped || interrupted
-		case record.Method == clientMutationMethodStart || record.Method == clientMutationMethodQueue:
+		case clientMutationMethodStart, clientMutationMethodQueue:
 			if interrupted {
 				return true
 			}
 			named = true
 		default:
+			_, pending := snapshot.PendingExecutions[id]
 			named = named || pending
 		}
 	}
