@@ -621,11 +621,15 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 // stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
 // message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
-	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool {
-			return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= s.At
+	ended := func(from int64) bool {
+		return slices.ContainsFunc(r.Ends, func(e End) bool {
+			return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= from
 		})
-	})
+	}
+	if at, ok := r.tookAt[marker]; ok && ended(at) { // it stood in the box as a draft
+		return true
+	}
+	return slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && ended(s.At) })
 }
 
 // parked reports whether the daemon of a session holds what waits because

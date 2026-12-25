@@ -94,6 +94,7 @@ type Runner struct {
 	inForm   map[string]string           // message → client whose new-session form still holds it
 	left     map[*Client]int64           // when the person last opened a conversation or left one
 	tookBy   map[string]*Client          // by marker: the client that last took it
+	tookAt   map[string]int64            // when a text left the box that a plan had only drafted, or that stood there again
 	files    ledger
 	spoils   []spoiled
 	without  string                // the account that some daemon may not know
@@ -216,7 +217,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 		r.film(r.Film)
 	}
 	r.acting, r.editing, r.more = map[string]func(ActEnd){}, map[*Client]bool{}, map[*Client]unfolded{}
-	r.tookBy = map[string]*Client{}
+	r.tookBy, r.tookAt = map[string]*Client{}, map[string]int64{}
 	r.left = map[*Client]int64{}
 	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}
@@ -859,7 +860,7 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	if again != "" {
 		return again
 	}
-	r.tookBy[held] = c
+	r.tookBy[held], r.tookAt[held] = c, r.W.Now().Microseconds()
 	return ""
 }
 
