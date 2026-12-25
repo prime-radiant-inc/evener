@@ -6,8 +6,14 @@ runs:
     - shell: bash
       run: |
         # A stalled mirror can outlast apt's own network timeouts.
-        sudo timeout --kill-after=10s 5m apt-get update
-        sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends bubblewrap
+        install=(sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends bubblewrap)
+        # The runner image carries package lists, and fetching fresh ones takes
+        # longer than the install. They are needed only when the mirror no longer
+        # holds the version the image's lists name.
+        "${install[@]}" || {
+          sudo timeout --kill-after=10s 5m apt-get update
+          "${install[@]}"
+        }
         # Ubuntu 24.04 restricts unprivileged user namespaces by default.
         # Enable the namespace backend, not an unsandboxed test fallback.
         sudo sysctl -w kernel.unprivileged_userns_clone=1
