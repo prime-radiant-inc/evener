@@ -56,6 +56,7 @@ type World struct {
 	began    map[string][]int64 // when they became busy
 	at       []alarm
 	full     bool // it was ended because it took too much memory
+	large    bool // it has waited until it is the only large run
 	burst    struct {
 		until time.Duration
 		from  int
@@ -295,7 +296,8 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 
 const (
 	burstLimit  = 100_000 // events in one simulated second; a busy one has a few thousand
-	memoryLimit = 1500    // MB; a run needs a few hundred
+	largeRun    = 1500    // MB; most runs need a few hundred
+	memoryLimit = 6000    // MB
 )
 
 // runaway ends a run that would not end by itself: a loop in which some time
@@ -307,12 +309,31 @@ func (w *World) runaway(busy bool) bool {
 		w.fault("spin", fmt.Sprintf("a loop never rests: more than %d events in a second", burstLimit))
 		return true
 	}
-	if w.turns++; (busy || w.turns%1024 == 0) && memoryMB() > memoryLimit {
-		w.full = true
-		w.fault("harness", fmt.Sprintf("this run used more than %d MB", memoryLimit))
-		return true
+	if w.turns++; busy || w.turns%1024 == 0 {
+		mb := memoryMB()
+		if mb > largeRun && !w.large {
+			w.large = true
+			waitForMemory()
+		}
+		if mb > memoryLimit {
+			w.full = true
+			w.fault("harness", fmt.Sprintf("this run used more than %d MB", memoryLimit))
+			return true
+		}
 	}
 	return false
+}
+
+// waitForMemory waits until no other large run is under way on this machine.
+// The run does not notice, because only real time passes. The lock lasts until
+// this process ends.
+func waitForMemory() {
+	fd, err := syscall.Open("/dev/shm/evener-dst/large", syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC, 0o644)
+	if err != nil {
+		return
+	}
+	for syscall.Flock(fd, syscall.LOCK_EX) == syscall.EINTR {
+	}
 }
 
 // memoryMB is what this process holds, simulated programs included. It does

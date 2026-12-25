@@ -196,7 +196,7 @@ const jobSize = 1 << 18
 func (s *supervisor) open(n int, o options) error {
 	s.o = o
 	if s.limit == 0 {
-		s.limit = 120e9
+		s.limit = 300e9 // a large run may have to wait for others
 	}
 	if err := os.MkdirAll(o.Root, 0o755); err != nil {
 		return err

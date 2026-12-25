@@ -51,8 +51,10 @@ course).
 
 A result line says what the run cost: `cpu_ms` is the processor time of the
 simulator, and `phases` splits it and that of the client hosts into `start`, `plan`,
-`settle` and `check`. `full` marks a run that was ended because it took too much
-memory; that depends on the machine, so such a run does not repeat exactly.
+`settle` and `check`. Nothing is freed during a run. About one in a hundred needs more
+than 1.5 GB; such runs take turns, so that `-j 4` fits into 16 GB. `full` marks a run
+that was ended because it took more than 6 GB; where that happens depends on the
+machine, so such a run does not repeat exactly.
 
 ### Very many runs
 
