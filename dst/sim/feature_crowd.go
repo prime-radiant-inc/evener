@@ -22,7 +22,7 @@ var _ = Register(&Feature{
 			}
 			g.marker++
 			g.last, g.lastBy = chat, c
-			g.add(Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: fmt.Sprintf("m%d [jobs %d %d][jobs %d %d] [say]", g.marker, r.in(26, 55), r.in(2000, 30000), r.in(26, 55), r.in(2000, 30000))})
+			g.add(Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: fmt.Sprintf("m%d [jobs %d %d][jobs %d %d] [say]", g.marker, r.in(20, 40), r.in(2000, 30000), r.in(32, 40), r.in(2000, 30000))})
 			for range r.in(1, 2) {
 				g.at += int64(r.in(500, 6000))
 				by := r.n(len(g.p.Clients))

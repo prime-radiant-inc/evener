@@ -536,7 +536,7 @@ async function transcript(s, pane) {
     await close();
     // What was opened can be so high that the rows below it were out of sight.
     const unread = () => findAll(list, "[data-index]").find((row) => !rows.has(Number(row.getAttribute("data-index"))));
-    for (let row; (last || isAtEnd(port)) && (row = unread()) !== undefined; ) {
+    for (let row; (row = unread()) !== undefined; ) {
       const index = row.getAttribute("data-index");
       const shut = await s.unfold(() => find(list, `[data-index="${index}"]`));
       rows.set(Number(index), lines(find(list, `[data-index="${index}"]`) ?? row));

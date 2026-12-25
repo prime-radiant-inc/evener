@@ -39,7 +39,9 @@ var _ = Register(&Feature{
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"visit": func(r *Runner, c *Client, s Step) {
-			r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N})
+			if _, why := r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N}); why == "" || why == "pending" {
+				r.more[c] = s.N
+			}
 		},
 	},
 })
@@ -78,7 +80,7 @@ func (g *generator) visit(c int) (Step, bool) {
 }
 
 // checkPages compares each page that stands open with the same page opened a
-// moment ago by a client that was never used.
+// moment ago by a client that was never used, with as much of it unfolded.
 func (r *Runner) checkPages() {
 	w := r.W
 	for _, c := range slices.Clone(w.Clients) {
@@ -92,7 +94,7 @@ func (r *Runner) checkPages() {
 				r.act(fresh, map[string]any{"do": "open", "session": r.refOf(chat)})
 				w.Run(3*time.Second, nil)
 			}
-			r.act(fresh, map[string]any{"do": "visit", "page": page})
+			r.act(fresh, map[string]any{"do": "visit", "page": page, "more": r.more[c]})
 			w.Run(5*time.Second, nil)
 			region := "page " + page
 			want, own := r.standing(fresh, region), r.standing(c, region)
