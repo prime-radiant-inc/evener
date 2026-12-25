@@ -9,7 +9,6 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import * as pageReload from "../../shell/pageReload";
-import { computeTextDigest } from "../../stores/attachmentHydration";
 import { connectionStore } from "../../stores/connection";
 import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";

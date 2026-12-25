@@ -356,24 +356,6 @@ function bodyFormKey(body: SavedSpawnBody): string {
   return startFormKey(body.cwd, body.fields, body.attachments);
 }
 
-/** A record as this version keeps it. One from an earlier version can hold the
- * environment, with a digest that took the variables in the order entered. */
-function currentRecord(record: SavedSpawnDraft): SavedSpawnDraft {
-  const { cwd, fields, attachments, pendingStart } = record;
-  if (!needsWithholding(record) || pendingStart?.form !== formDigest(cwd, fields, attachments)) return record;
-  return { ...record, pendingStart: { ...pendingStart, form: bodyFormKey(record) } };
-}
-
-/** Takes the settings storage never holds out of every record an earlier
- * version wrote them to. */
-function withholdSavedSettings(): void {
-  for (const record of savedDrafts()) {
-    if (!needsWithholding(record)) continue;
-    const omittedForm = holdsUnkeptSettings(record.fields) ? bodyFormKey(record) : record.omittedForm;
-    writeSavedDraft({ ...currentRecord(record), omittedForm });
-  }
-}
-
 /** What the person would lose with a record: the words, the attachments and the
  * identity of an unanswered Start. */
 function compositionKey(body: SavedSpawnBody): string {
@@ -639,9 +621,7 @@ export function selectSpawnDirectory(cwd: string): SpawnDraft {
     draft = { ...state.current, cwd };
     drafts.delete("");
   }
-  const readsStorage = draft === undefined;
-  draft ??= record ? restoreDraft(currentRecord(record)) : createDraft(cwd);
-  if (readsStorage) withholdSavedSettings();
+  draft ??= record ? restoreDraft(record) : createDraft(cwd);
   drafts.set(cwd, draft);
   spawnDraftsStore.setState({ drafts, current: draft });
   draft.saved.cwd = cwd;
