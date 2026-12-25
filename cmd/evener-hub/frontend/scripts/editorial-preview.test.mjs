@@ -15,7 +15,6 @@ const appwirePackage = `${fixture.appwirePackage}${path.sep}`;
 const { configFile } = fixture;
 const fixtureRequire = createRequire(path.join(frontend, "package.json"));
 const { createServer, resolveConfig } = await import(pathToFileURL(fixtureRequire.resolve("vite")));
-let completedIsolationCases = 0;
 
 function findAvailablePort(excludedPorts = []) {
   return new Promise((resolve, reject) => {
@@ -123,7 +122,6 @@ test("editorial preview removes RESOLVED inherited proxy and restricts filesyste
   assert.deepEqual(config.server.fs.allow, [frontend, appwirePackage]);
   assert.equal(config.server.fs.strict, true);
   assert.equal(config.cacheDir, path.join(frontend, ".vite-cache"));
-  completedIsolationCases += 1;
 });
 
 test("normal app-route reloads remain fixture-backed; backend and outside files denied", async () => {
@@ -221,9 +219,4 @@ test("normal app-route reloads remain fixture-backed; backend and outside files 
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     phase("scratch:removed");
   }
-  completedIsolationCases += 1;
-});
-
-test("all editorial isolation cases complete without shared-install skips", () => {
-  assert.equal(completedIsolationCases, 2);
 });

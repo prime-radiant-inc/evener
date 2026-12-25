@@ -110,7 +110,7 @@ struct PendingBubble: View, Equatable {
     private var symbol: String {
         switch pending.state {
         case .sending: "arrow.up.circle"
-        case .queued, .held: "clock"
+        case .queued, .nextTurn, .held: "clock"
         case .uncertain: "questionmark.circle"
         }
     }
@@ -120,6 +120,7 @@ struct PendingBubble: View, Equatable {
             switch pending.state {
             case .sending: Text("Sending", comment: "Under a message on its way to the hub.")
             case .queued: Text("Queued", comment: "Under a message waiting in the session's queue for the turn to end.")
+            case .nextTurn: Text("Delivers with the next turn", comment: "Under a message the session has while no turn runs.")
             case .held: Text("Queued · sends with the next turn", comment: "Under a queued message while the session rests.")
             case .uncertain: Text("Sent, not confirmed", comment: "Under a message that went out with no answer from the hub yet.")
             }

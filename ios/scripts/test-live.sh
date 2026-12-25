@@ -15,6 +15,9 @@ The hub never sees this Mac's real HOME, state, config or hub token, and it
 is stopped after 30 minutes whatever happens. No hub already running on
 this Mac is touched.
 
+The update check makes the hub call GitHub, so its test is skipped unless
+EVENER_UPDATE_CHECK_E2E=1 is set.
+
 Options:
   --filter PATTERN  Run only tests whose identifier matches (default:
                     "LiveTests|LiveHubTests", which is every live suite).

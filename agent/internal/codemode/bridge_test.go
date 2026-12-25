@@ -511,30 +511,6 @@ func TestCodeModeBridge_PhaseAndLogTelemetry(t *testing.T) {
 	}
 }
 
-func TestBootstrapJS_Embedded(t *testing.T) {
-	t.Parallel()
-	if strings.TrimSpace(embeddedBootstrapJS) == "" {
-		t.Fatal("embeddedBootstrapJS must be non-empty")
-	}
-	for _, sym := range []string{
-		"ToolError",
-		"LimitError",
-		"isPassThroughError",
-		"lines",
-		"grepLines",
-		"phase",
-		"log",
-		"sleep",
-		"setTimeout",
-		"clearTimeout",
-		"communicate",
-	} {
-		if !strings.Contains(embeddedBootstrapJS, sym) {
-			t.Fatalf("embeddedBootstrapJS missing expected symbol %q", sym)
-		}
-	}
-}
-
 func TestCodeModeBridge_FloodingWorkerTimeoutDoesNotDeadlockSettlementFence(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 

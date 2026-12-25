@@ -35,26 +35,6 @@ func (s *stoppedInstallation) manager(t *testing.T, opts Options) *Manager {
 		switch {
 		case strings.Contains(command, "launch-check"):
 			return json.Marshal(map[string]any{"hub_endpoint_schema": 1, "protocol": appwire.ProtocolVersion, "version": s.version, "launch_flags": s.flags})
-		case strings.Contains(command, "api/health"):
-			if !s.running {
-				return nil, errors.New("connection refused")
-			}
-			return []byte(fmt.Sprintf(`{"version":%q,"backend_git_sha":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`, s.version, s.sha)), nil
-		case strings.Contains(command, "lsof -ti :9180"):
-			if s.running {
-				return []byte("1234\n"), nil
-			}
-			return []byte(noListenerMarker), nil
-		case strings.Contains(command, "list-units"):
-			return []byte("evener-hub.service loaded inactive dead\n"), nil
-		case strings.Contains(command, "systemctl start"), strings.Contains(command, "systemctl restart"):
-			s.starts++
-			if s.interrupt && s.starts == 1 {
-				s.running = s.landed
-				return nil, errors.New("transport interrupted during start")
-			}
-			s.running = true
-			return nil, nil
 		case strings.Contains(command, "cat >"), strings.Contains(command, "evener-install.XXXXXX"):
 			s.deploys++
 			return nil, errors.New("unexpected deploy")
@@ -382,7 +362,7 @@ func TestEnsureRecoversDeploymentBeforeRestartMarker(t *testing.T) {
 }
 
 func TestEnsureStoppedMalformedContractDoesNotDeploy(t *testing.T) {
-	for _, body := range []string{`{`, `{"protocol":"evener-appwire-v7"}`, `{"version":"remote-build"}`} {
+	for _, body := range []string{`{`, `{"protocol":"` + appwire.ProtocolVersion + `"}`, `{"version":"remote-build"}`} {
 		t.Run(body, func(t *testing.T) {
 			s := &stoppedInstallation{version: "remote-build", flags: []string{"api-log"}}
 			builds := 0
