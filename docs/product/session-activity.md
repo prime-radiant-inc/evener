@@ -273,6 +273,8 @@ collapsing the card releases its share of the watch. A mounted card keeps its
 last five quotes and counts so the reader keeps their place while the watch
 reconnects on return. The parent still supplies status, and an open child
 conversation keeps its own subscription. Preview cards never start a watch.
+The count leaves out a turn that ended before it recorded anything, as a page of
+history does.
 
 On iPhone, the child transcript uses its activity alias as the compact title.
 Tapping the title reveals the conversation name and the immediate parent from
