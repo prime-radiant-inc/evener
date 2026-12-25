@@ -286,3 +286,24 @@ func TestNotesHistoryCopyKeepsUserTypedNotePrefixVerbatim(t *testing.T) {
 		t.Fatalf("note-origin steering was not stripped: %q", out[0].Message.Text())
 	}
 }
+
+// A resumed or forked session's NOTES_CONTEXT copy is still the harness's own
+// text: the model copy keeps the machinery mark the live projection gave it,
+// and the persisted turn keeps its bytes.
+func TestNotesHistoryCopyKeepsMachinery(t *testing.T) {
+	t.Parallel()
+	const payload = "<shared-notes>\nHuman: ship\x1b]0;owned\x07 it\n</shared-notes>"
+	history := []schema.Turn{{Kind: schema.TurnNotesContext, Message: llm.UserMachinery(payload)}}
+
+	out := escapeNotesHistoryTurns(history, nil)
+	parts := out[0].Message.Content
+	if len(parts) != 1 || !parts[0].Machinery {
+		t.Fatalf("notes copy parts = %+v, want one machinery text part", parts)
+	}
+	if parts[0].Text == payload {
+		t.Fatalf("notes copy kept the raw block: %q", parts[0].Text)
+	}
+	if history[0].Message.Text() != payload || !history[0].Message.Content[0].Machinery {
+		t.Fatal("notes copy modified the persisted turn")
+	}
+}

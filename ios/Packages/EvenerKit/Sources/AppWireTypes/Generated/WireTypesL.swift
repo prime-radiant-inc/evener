@@ -423,6 +423,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
     public var repo: RepoLaunchConfigStatus?
     public var local: RepoLaunchConfigStatus?
     public var mcp: RepoLaunchConfigStatus?
+    public var namedMcp: [RepoLaunchConfigStatus]
     public var diagnostics: [LaunchConfigDiagnostic]
 
     public init(
@@ -432,6 +433,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         repo: RepoLaunchConfigStatus? = nil,
         local: RepoLaunchConfigStatus? = nil,
         mcp: RepoLaunchConfigStatus? = nil,
+        namedMcp: [RepoLaunchConfigStatus] = [],
         diagnostics: [LaunchConfigDiagnostic] = []
     ) {
         self.effective = effective
@@ -440,6 +442,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         self.repo = repo
         self.local = local
         self.mcp = mcp
+        self.namedMcp = namedMcp
         self.diagnostics = diagnostics
     }
 
@@ -450,6 +453,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         case repo
         case local
         case mcp
+        case namedMcp
         case diagnostics
     }
 
@@ -465,6 +469,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         self.repo = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .repo)
         self.local = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .local)
         self.mcp = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .mcp)
+        self.namedMcp = try container.decodeIfPresent([RepoLaunchConfigStatus].self, forKey: .namedMcp) ?? []
         self.diagnostics = try container.decodeIfPresent([LaunchConfigDiagnostic].self, forKey: .diagnostics) ?? []
     }
 
@@ -476,6 +481,9 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.repo, forKey: .repo)
         try container.encodeIfPresent(self.local, forKey: .local)
         try container.encodeIfPresent(self.mcp, forKey: .mcp)
+        if !self.namedMcp.isEmpty {
+            try container.encode(self.namedMcp, forKey: .namedMcp)
+        }
         if !self.diagnostics.isEmpty {
             try container.encode(self.diagnostics, forKey: .diagnostics)
         }

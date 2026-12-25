@@ -21,6 +21,7 @@ func turnScalars(turn appwire.Turn) appwire.Turn {
 // entry boundary of the corpus, appends the rest, and requires ChangedSince to
 // return the current form of every item and turn the later entries changed.
 func TestChangedSinceReturnsWhatLaterEntriesChanged(t *testing.T) {
+	t.Parallel()
 	fx := everything()
 	header, lines := fx.encode(t)
 	for cut := range len(lines) + 1 {

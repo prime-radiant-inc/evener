@@ -456,6 +456,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	childConfig.AgentName = agentName
 	childConfig.ReasoningEffort = reasoningEffort
 	childConfig.MCPConfigFiles = nil
+	childConfig.ProjectMCPConfigFiles = nil
 	childConfig.MCPInline = nil
 	// Resolve inherited ToolMode/CodeMode after the child's final effective tool
 	// ceiling: when the ceiling or explicit role allowlist omits run_code, fall

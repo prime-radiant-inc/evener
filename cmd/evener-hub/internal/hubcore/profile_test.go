@@ -8,11 +8,11 @@ import (
 	"primeradiant.com/evener/server"
 )
 
-// fuzzScenarioStatusProber_KeepsTheRootsProfile: the probe keeps the provider
+// TestStatusProber_KeepsTheRootsProfile: the probe keeps the provider
 // instance the root's current model runs on, which a sign-in notice counts its
 // sessions by (S11). The rendezvous entry's Provider is the one the session
 // started on and goes stale after a model switch.
-func fuzzScenarioStatusProber_KeepsTheRootsProfile(t *testing.T) {
+func TestStatusProber_KeepsTheRootsProfile(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "th_profile",
 		state:     appwire.ThreadStatusIdle,

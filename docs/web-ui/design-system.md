@@ -74,6 +74,10 @@ Screen app, the iPhone shell and the on-device editor. The hub draws these
 symbols from [Lucide](https://lucide.dev) (ISC); native iOS controls use the
 corresponding SF Symbols.
 
+Import each icon from its own path, such as `lucide-react/icons/plus`. Importing
+from `lucide-react` itself makes every unit test file that reaches the icon load
+the whole set. Type-only imports from it are fine.
+
 | Action | Shape | Lucide icon | iOS symbol |
 | --- | --- | --- | --- |
 | New session, including within a project | Plus | `plus` | `plus` |

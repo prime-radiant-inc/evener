@@ -44,8 +44,8 @@ func skippedLaunchConfigWarnings(workingDir string) []events.WarningData {
 	return warnings
 }
 
-// runMCPTrust shows the project's .evener/mcp.json with its hash. Given that hash
-// it approves the file, so what is approved is what was shown.
+// runMCPTrust shows the project's MCP config files that await approval, each with
+// its hash. Given a hash it approves that file, so what is approved is what was shown.
 func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mcp trust", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -54,9 +54,10 @@ func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 	fs.Usage = func() {
 		printMCPFlagUsage(stderr, fs,
 			"evener mcp trust [--dir directory] [--approve hash]",
-			"Show this project's .evener/mcp.json. With --approve, let sessions start its\n"+
-				"servers. Each server is a command that runs with your access. If the file changes,\n"+
-				"it needs approving again.")
+			"Show this project's MCP config files that need approval: .evener/mcp.json, and any\n"+
+				"file in the project that its launch settings name. With --approve, let sessions\n"+
+				"start that file's servers. Each server is a command that runs with your access. If\n"+
+				"the file changes, it needs approving again.")
 	}
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -72,28 +73,31 @@ func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	root := delegateLaunchConfigRoot()
-	status, err := launchconfig.MCPStatus(root, target)
-	if err != nil {
-		return err
-	}
-	switch status.Trust {
-	case launchconfig.TrustAbsent:
-		return errors.New("no .evener/mcp.json in this project's Git root")
-	case launchconfig.TrustTrusted:
-		_, _ = fmt.Fprintf(stdout, "%s is already approved.\n", status.Path)
+	statuses, readErr := launchconfig.MCPStatuses(root, target)
+	if *approve != "" {
+		if err := launchconfig.ApproveMCP(root, target, *approve, time.Now()); err != nil {
+			return err
+		}
+		for _, status := range statuses {
+			if status.Hash == *approve {
+				_, _ = fmt.Fprintf(stdout, "Approved %s.\n", status.Path)
+			}
+		}
 		return nil
 	}
-	if *approve == "" {
-		dirFlag := ""
-		if *dir != "" {
-			dirFlag = " --dir " + shellquote.Literal(target)
+	if len(statuses) == 0 && readErr == nil {
+		return errors.New("no MCP config file in this project")
+	}
+	dirFlag := ""
+	if *dir != "" {
+		dirFlag = " --dir " + shellquote.Literal(target)
+	}
+	for _, status := range statuses {
+		if status.Trust == launchconfig.TrustTrusted {
+			_, _ = fmt.Fprintf(stdout, "%s is already approved.\n", status.Path)
+			continue
 		}
 		_, _ = fmt.Fprintf(stdout, "%s:\n\n%s\n\nNot approved. If you trust these servers, run:\n\n  evener mcp trust%s --approve %s\n", status.Path, status.Preview, dirFlag, status.Hash)
-		return nil
 	}
-	if err := launchconfig.ApproveMCP(root, target, *approve, time.Now()); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(stdout, "Approved %s.\n", status.Path)
-	return nil
+	return readErr
 }

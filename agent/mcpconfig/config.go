@@ -303,6 +303,8 @@ type layerReadOptions struct {
 	// check runs on the bytes that are then parsed.
 	needsApproval bool
 	approved      ProjectApproval
+	// projectDir is the project whose approvals cover the layer.
+	projectDir string
 }
 
 // layerServerAuthorization is the per-server decision for one raw entry in a
@@ -332,10 +334,36 @@ func projectServerDigests(servers map[string]json.RawMessage) map[string]string 
 	return digests
 }
 
-// ProjectApproval reports whether the user approved data as the content of the
-// project config at path. A nil ProjectApproval approves nothing: a clone can
-// ship that file, and its servers are commands.
-type ProjectApproval func(path string, data []byte) bool
+// ProjectApproval reports whether the user approved data as the content of an MCP
+// config file belonging to the project at projectDir. A nil ProjectApproval
+// approves nothing: a clone can ship that file, and its servers are commands.
+type ProjectApproval func(projectDir string, data []byte) bool
+
+// ConfigFile is an MCP config file named explicitly, by a flag or a launch
+// setting, rather than found at a layer's own path.
+type ConfigFile struct {
+	Path string
+	// ProjectDir is set when the project's own launch settings named a file in
+	// the project. Such a file is read as .evener/mcp.json is: only once
+	// approved, and without running its command expressions. Empty is a file the
+	// user chose.
+	ProjectDir string
+}
+
+// ConfigFiles pairs paths with who chose them: those also in projectFiles were
+// named by the launch settings of the project at projectDir.
+func ConfigFiles(paths, projectFiles []string, projectDir string) []ConfigFile {
+	files := make([]ConfigFile, 0, len(paths))
+	for _, path := range paths {
+		file := ConfigFile{Path: path}
+		if slices.Contains(projectFiles, path) {
+			// Never empty: that would make it a file the user chose.
+			file.ProjectDir = cmp.Or(projectDir, ".")
+		}
+		files = append(files, file)
+	}
+	return files
+}
 
 // errProjectNotApproved is a project layer the user has not approved.
 var errProjectNotApproved = errors.New("its servers were not started because you haven't approved this file; review it in the project's settings, or run `evener mcp trust`")
@@ -357,7 +385,7 @@ func readLayer(path string, opts layerReadOptions) (layerRead, error) {
 		return layerRead{}, err
 	}
 	evidence := LayerEvidence{Path: path, Digest: ConfigDigest(data), Size: int64(len(data))}
-	approved := opts.approved != nil && opts.approved(path, data)
+	approved := opts.approved != nil && opts.approved(opts.projectDir, data)
 	if opts.needsApproval && !approved {
 		return layerRead{Evidence: evidence}, errProjectNotApproved
 	}
@@ -953,7 +981,7 @@ func Merge(layers ...[]ServerConfig) []ServerConfig {
 // is returned alongside the configs actually loaded. A missing global/project
 // file is still silent, not a warning. CLI-supplied files/specs (layers 3-4)
 // are explicit user input for this invocation, so an error there stays fatal.
-func Discover(env execenv.ExecutionEnvironment, extraFiles, inlineSpecs []string, approved ProjectApproval) ([]ServerConfig, []string, error) {
+func Discover(env execenv.ExecutionEnvironment, extraFiles []ConfigFile, inlineSpecs []string, approved ProjectApproval) ([]ServerConfig, []string, error) {
 	// A session runs inside its own launched process, so the inherited
 	// process environment is the full environment for every layer, trusted
 	// or not. The project layer is loaded only when approved accepts it.
@@ -1244,12 +1272,12 @@ func layerBytesCurrent(recorded LayerEvidence, path string) bool {
 // parse failure. A session's own Discover, inside the launched process,
 // keeps the full inherited environment for the project layer. Inline specs
 // are not expanded today, matching Discover.
-func DiscoverWithLaunchEnv(env execenv.ExecutionEnvironment, extraFiles, inlineSpecs []string, launchEnv map[string]string, approved ProjectApproval) ([]ServerConfig, []string, error) {
+func DiscoverWithLaunchEnv(env execenv.ExecutionEnvironment, extraFiles []ConfigFile, inlineSpecs []string, launchEnv map[string]string, approved ProjectApproval) ([]ServerConfig, []string, error) {
 	return DiscoverWithLaunchEnvMode(env, extraFiles, inlineSpecs, launchEnv, StrictDiscovery, approved)
 }
 
 // DiscoverWithLaunchEnvMode is DiscoverWithLaunchEnv under a discovery mode.
-func DiscoverWithLaunchEnvMode(env execenv.ExecutionEnvironment, extraFiles, inlineSpecs []string, launchEnv map[string]string, mode DiscoveryMode, approved ProjectApproval) ([]ServerConfig, []string, error) {
+func DiscoverWithLaunchEnvMode(env execenv.ExecutionEnvironment, extraFiles []ConfigFile, inlineSpecs []string, launchEnv map[string]string, mode DiscoveryMode, approved ProjectApproval) ([]ServerConfig, []string, error) {
 	configs, _, _, warnings, err := discoverLayers(discoverOptions{
 		env:          env,
 		extraFiles:   extraFiles,
@@ -1273,11 +1301,16 @@ func DiscoverExplicitWithLaunchEnv(extraFiles, inlineSpecs []string, launchEnv m
 // DiscoverExplicitWithLaunchEnvMode is DiscoverExplicitWithLaunchEnv under a
 // discovery mode.
 func DiscoverExplicitWithLaunchEnvMode(extraFiles, inlineSpecs []string, launchEnv map[string]string, mode DiscoveryMode) ([]ServerConfig, error) {
-	layer, err := readExplicitLayer(launchExpansionEnv(launchEnv), extraFiles, inlineSpecs, mode)
+	layer, err := readExplicitLayer(discoverOptions{
+		extraFiles:  ConfigFiles(extraFiles, nil, ""),
+		inlineSpecs: inlineSpecs,
+		trustedEnv:  launchExpansionEnv(launchEnv),
+		mode:        mode,
+	})
 	if err != nil {
 		return nil, err
 	}
-	return Merge(layer), nil
+	return Merge(layer.configs), nil
 }
 
 // FindLogoutServer resolves one named server from the non-plugin MCP config
@@ -1289,7 +1322,7 @@ func DiscoverExplicitWithLaunchEnvMode(extraFiles, inlineSpecs []string, launchE
 //
 // inUse is false for a match that only the project's unapproved file declares.
 // Every other source, plugins included, comes before it.
-func FindLogoutServer(env execenv.ExecutionEnvironment, baseFiles, baseInline, overrideFiles, overrideInline []string, launchEnv map[string]string, target string, approved ProjectApproval) (cfg ServerConfig, found, inUse bool, err error) {
+func FindLogoutServer(env execenv.ExecutionEnvironment, baseFiles []ConfigFile, baseInline, overrideFiles, overrideInline []string, launchEnv map[string]string, target string, approved ProjectApproval) (cfg ServerConfig, found, inUse bool, err error) {
 	trustedEnv := launchExpansionEnv(launchEnv)
 	find := func(configs []ServerConfig) (ServerConfig, bool) {
 		for _, cfg := range configs {
@@ -1299,30 +1332,38 @@ func FindLogoutServer(env execenv.ExecutionEnvironment, baseFiles, baseInline, o
 		}
 		return ServerConfig{}, false
 	}
-	for _, explicit := range []struct {
-		files, inline []string
-	}{
-		{overrideFiles, overrideInline},
-		{baseFiles, baseInline},
-	} {
-		layer, err := readExplicitLayer(trustedEnv, explicit.files, explicit.inline, LogoutDiscovery)
-		if err != nil {
-			return ServerConfig{}, false, false, err
-		}
-		if cfg, ok := find(Merge(layer)); ok {
-			return cfg, true, true, nil
-		}
-	}
+	untrusted := launchOverlayOnlyEnv(launchEnv)
 	// Sessions never used an unapproved project server, so it does not shadow the
 	// user's own server of that name. It is still found when nothing else matches,
 	// so credentials stored for it can be removed.
 	var unapproved *ServerConfig
+	for _, explicit := range []struct {
+		files  []ConfigFile
+		inline []string
+	}{
+		{ConfigFiles(overrideFiles, nil, ""), overrideInline},
+		{baseFiles, baseInline},
+	} {
+		layer, err := readExplicitLayer(discoverOptions{
+			extraFiles: explicit.files, inlineSpecs: explicit.inline,
+			trustedEnv: trustedEnv, untrustedEnv: untrusted, mode: LogoutDiscovery, approved: approved,
+		})
+		if err != nil {
+			return ServerConfig{}, false, false, err
+		}
+		if cfg, ok := find(Merge(layer.configs)); ok {
+			return cfg, true, true, nil
+		}
+		if cfg, ok := find(Merge(layer.unapproved)); ok {
+			unapproved = &cfg
+		}
+	}
 	if env != nil {
-		untrusted := launchOverlayOnlyEnv(launchEnv)
 		if projPath := ProjectConfigPath(env); projPath != "" {
 			read, err := readLayer(projPath, layerReadOptions{
-				mode:     LogoutDiscovery,
-				approved: approved,
+				mode:       LogoutDiscovery,
+				approved:   approved,
+				projectDir: filepath.Dir(filepath.Dir(projPath)),
 				expand: func(s string) (string, error) {
 					return expandEnvVarsUntrustedInEnv(s, untrusted)
 				},
@@ -1335,7 +1376,9 @@ func FindLogoutServer(env execenv.ExecutionEnvironment, baseFiles, baseInline, o
 				if read.Approved {
 					return cfg, true, true, nil
 				}
-				unapproved = &cfg
+				if unapproved == nil {
+					unapproved = &cfg
+				}
 			}
 		}
 	}
@@ -1415,7 +1458,7 @@ func FindLogoutServer(env execenv.ExecutionEnvironment, baseFiles, baseInline, o
 // keep the process environment, and so do the inline specs, which are not
 // expanded at all. sandboxed=false is the ordinary session contract,
 // byte-for-byte Discover's; noNet is then ignored.
-func DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env execenv.ExecutionEnvironment, extraFiles, inlineSpecs []string, authorizedProject *LayerEvidence, sandboxed, noNet bool, approved ProjectApproval) ([]ServerConfig, CLIReachability, ConfigEvidence, []string, error) {
+func DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env execenv.ExecutionEnvironment, extraFiles []ConfigFile, inlineSpecs []string, authorizedProject *LayerEvidence, sandboxed, noNet bool, approved ProjectApproval) ([]ServerConfig, CLIReachability, ConfigEvidence, []string, error) {
 	return discoverLayers(discoverOptions{
 		env:               env,
 		extraFiles:        extraFiles,
@@ -1498,7 +1541,7 @@ func (e *LayerEvidence) authorizedServerDigest(name string) (string, bool) {
 // site that chose it.
 type discoverOptions struct {
 	env         execenv.ExecutionEnvironment
-	extraFiles  []string
+	extraFiles  []ConfigFile
 	inlineSpecs []string
 	// mode selects strict or logout OAuth-field resolution for every discovered layer.
 	mode DiscoveryMode
@@ -1651,8 +1694,6 @@ func usesNetworkTransport(cfg ServerConfig) bool {
 // need.
 func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigEvidence, []string, error) {
 	env := o.env
-	extraFiles := o.extraFiles
-	inlineSpecs := o.inlineSpecs
 	trustedEnv := o.trustedEnv
 	var layers [][]ServerConfig
 	var warnings []string
@@ -1749,6 +1790,7 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 			// Logout only finds whose stored credentials to delete, so it reads
 			// the layer without starting or trusting anything in it.
 			opts.needsApproval, opts.approved = o.mode != LogoutDiscovery, o.approved
+			opts.projectDir = filepath.Dir(filepath.Dir(projPath))
 			read, err := readLayer(projPath, opts)
 			// The repository the layer belongs to is recorded on every arm,
 			// absence included: it is what a sandboxed delegate's worktree
@@ -1807,37 +1849,76 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 	}
 
 	// Layers 3-4: CLI config files, then CLI inline specs.
-	cliLayer, err := readExplicitLayer(trustedEnv, extraFiles, inlineSpecs, o.mode)
+	cliLayer, err := readExplicitLayer(o)
 	if err != nil {
 		return nil, CLIReachability{}, ConfigEvidence{}, nil, err
 	}
-	for _, cfg := range cliLayer {
+	warnings = append(warnings, cliLayer.warnings...)
+	for _, cfg := range cliLayer.configs {
 		reach.CLIServers = append(reach.CLIServers, cfg.Name)
 	}
-	if len(cliLayer) > 0 {
-		layers = append(layers, cliLayer)
-	}
+	layers = append(layers, cliLayer.configs)
+	// See FindLogoutServer: an unapproved project server does not shadow the
+	// user's own.
+	layers = append([][]ServerConfig{cliLayer.unapproved}, layers...)
 
 	return Merge(layers...), reach, evidence, warnings, nil
 }
 
+// explicitLayer is the servers the explicitly named files and inline specs declare.
+type explicitLayer struct {
+	configs []ServerConfig
+	// unapproved are servers only an unapproved project file declares. Only
+	// LogoutDiscovery reads them.
+	unapproved []ServerConfig
+	warnings   []string
+}
+
 // readExplicitLayer loads explicit config files followed by inline specs as
-// one layer, so inline specs shadow file entries of the same name.
-func readExplicitLayer(trustedEnv valueexpr.Env, extraFiles, inlineSpecs []string, mode DiscoveryMode) ([]ServerConfig, error) {
-	var layer []ServerConfig
-	for _, path := range extraFiles {
-		configs, err := loadFileWithEnvMode(path, trustedEnv, mode)
-		if err != nil {
-			return nil, fmt.Errorf("--mcp-config %s: %w", path, err)
+// one layer, so inline specs shadow file entries of the same name. A file the
+// user named must load. One the project's launch settings named is left out with
+// a warning when it is unapproved or unusable.
+func readExplicitLayer(o discoverOptions) (explicitLayer, error) {
+	var layer explicitLayer
+	for _, file := range o.extraFiles {
+		if file.ProjectDir == "" {
+			configs, err := loadFileWithEnvMode(file.Path, o.trustedEnv, o.mode)
+			if err != nil {
+				return explicitLayer{}, fmt.Errorf("--mcp-config %s: %w", file.Path, err)
+			}
+			layer.configs = append(layer.configs, configs...)
+			continue
 		}
-		layer = append(layer, configs...)
+		read, err := readLayer(file.Path, layerReadOptions{
+			mode:          o.mode,
+			needsApproval: o.mode != LogoutDiscovery,
+			approved:      o.approved,
+			projectDir:    file.ProjectDir,
+			expand: func(s string) (string, error) {
+				return expandEnvVarsUntrustedInEnv(s, o.untrustedEnv)
+			},
+		})
+		switch {
+		case err != nil && o.mode == LogoutDiscovery && !errors.Is(err, os.ErrNotExist):
+			return explicitLayer{}, fmt.Errorf("MCP config %s: %w", file.Path, err)
+		case errors.Is(err, errProjectNotApproved):
+			// A session saved without a record of who named its files can reach here
+			// with one the user chose, which no review lists.
+			layer.warnings = append(layer.warnings, fmt.Sprintf("MCP config %s: %v. If you chose this file yourself, name it in your own settings or with --mcp-config when you resume", file.Path, err))
+		case err != nil:
+			layer.warnings = append(layer.warnings, fmt.Sprintf("MCP config %s: %v", file.Path, err))
+		case read.Approved:
+			layer.configs = append(layer.configs, read.Configs...)
+		default:
+			layer.unapproved = append(layer.unapproved, read.Configs...)
+		}
 	}
-	for _, spec := range inlineSpecs {
+	for _, spec := range o.inlineSpecs {
 		cfg, err := ParseInline(spec)
 		if err != nil {
-			return nil, fmt.Errorf("--mcp %q: %w", spec, err)
+			return explicitLayer{}, fmt.Errorf("--mcp %q: %w", spec, err)
 		}
-		layer = append(layer, cfg)
+		layer.configs = append(layer.configs, cfg)
 	}
 	return layer, nil
 }
@@ -1880,7 +1961,9 @@ func (c *CLIReachability) addOtherLayer(layer []ServerConfig) {
 // write: the global config (~/.config/evener/mcp.json; omitted entirely when
 // EVENER_NO_USER_SKILLS=1, #3487), --mcp-config files, and --mcp inline specs.
 // The per-project layer (<git root>/.evener/mcp.json) is deliberately EXCLUDED
-// because it lives inside the model's own write surface.
+// because it lives inside the model's own write surface. A file the project's
+// launch settings name counts only while approved holds for its content, so an
+// edit to it withdraws its servers.
 //
 // Use it wherever MCP config feeds a SECURITY decision rather than a connection.
 // The sandbox policy derivation (agent.SessionInfraRoots) is the case that
@@ -1889,9 +1972,9 @@ func (c *CLIReachability) addOtherLayer(layer []ServerConfig) {
 // plant .evener/mcp.json and have it grant filesystem roots would break exactly
 // that promise. Ordinary MCP startup still uses Discover — connecting to a
 // project-declared server is the feature; granting it sandbox roots is not.
-func DiscoverTrusted(extraFiles, inlineSpecs []string) ([]ServerConfig, []string, error) {
+func DiscoverTrusted(extraFiles []ConfigFile, inlineSpecs []string, approved ProjectApproval) ([]ServerConfig, []string, error) {
 	// A nil env is what suppresses the project layer; see Discover's layer 2.
-	return Discover(nil, extraFiles, inlineSpecs, nil)
+	return Discover(nil, extraFiles, inlineSpecs, approved)
 }
 
 // globalMCPConfigPathInEnv resolves the global config path the way the

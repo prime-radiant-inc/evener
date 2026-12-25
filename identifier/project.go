@@ -101,6 +101,40 @@ func ResolveProjectWith(path string, resolver Resolver) (Project, error) {
 	return ProjectFromCanonicalPath(canonical), nil
 }
 
+// PathsInProject returns the paths that lie in project: in any checkout that
+// resolves to it, or in its directory outside Git. A path counts whether it lies
+// there by name or by following links.
+func PathsInProject(project Project, paths []string) []string {
+	root, rootErr := os.Stat(project.CanonicalPath)
+	below := func(path string) bool {
+		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+			if owner, err := ResolveProject(dir); err == nil {
+				// Compared as files, so another spelling of the project's directory matches.
+				if info, err := os.Stat(owner.CanonicalPath); err == nil && rootErr == nil && os.SameFile(info, root) {
+					return true
+				}
+			}
+			if dir == filepath.Dir(dir) {
+				return false
+			}
+		}
+	}
+	var in []string
+	for _, path := range paths {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			// Unknown counts as the project's, which is the side that asks.
+			in = append(in, path)
+			continue
+		}
+		target, err := filepath.EvalSymlinks(absolute)
+		if below(absolute) || err == nil && below(target) {
+			in = append(in, path)
+		}
+	}
+	return in
+}
+
 func isNilResolver(resolver Resolver) bool {
 	if resolver == nil {
 		return true

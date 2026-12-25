@@ -7,7 +7,7 @@
 # docs/superpowers/specs/2026-08-01-test-gate-runtime-design.md (kata b6rv).
 #
 # It measures the SAME surface ROOT_FULL=1 make test proves, reusing
-# gate-surface-lib.sh exactly like `evener dev coverage-floor`: -short on every
+# gate-surface-lib.sh exactly like `make coverage`: -short on every
 # module except root, the gate's Test/Example filter, and the fuzz-owned name
 # skip. A Go package is budgeted on its test binary's CPU time, which
 # `evener-dev test-cpu-exec` (the go test -exec wrapper) puts into the package's
@@ -115,7 +115,7 @@
 #                                                   # caller drives
 #                                                   # the comparison contract with
 #                                                   # fixture durations, exactly like
-#                                                   # the coverage-floor web row's reuse of the vitest report
+#                                                   # the web coverage row's reuse of the vitest report
 #
 # --check's exit policy: CI is strict (a $CI-set environment, or --strict);
 # everywhere else is warn-only (--local, or --check with $CI unset). Strict fails
@@ -124,7 +124,7 @@
 # in every mode (see above, #4601). Warn-only prints the identical
 # diagnostics, labeled, and always exits 0 except for a broken measurement. Bare
 # measurement (no --check) fails only on a broken measurement; its ratio and
-# ceiling verdicts are a report, like `evener dev coverage-floor` with neither
+# ceiling verdicts are a report, like `make coverage` with neither
 # --check nor --bless.
 #
 # The budget file is a hand-reviewed artifact: raising a package's number is an
@@ -177,7 +177,7 @@ if [ -n "$measured_override" ] && $bless; then
 fi
 
 # The gate's test-selection surface, shared with run-module-tests.sh and
-# `evener dev coverage-floor` so this ratchet cannot drift into measuring a
+# `make coverage` so this ratchet cannot drift into measuring a
 # surface no gate reproduces.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/gate-surface-lib.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/scratch-lib.sh"
@@ -207,7 +207,7 @@ ensure_evener_dev() {
 		return 0
 	fi
 	EVENER_DEV_BIN="$work/evener-dev"
-	if ! ( cd "$repo_root" && GOWORK= GOFLAGS= go build -o "$EVENER_DEV_BIN" ./cmd/evener-dev/bin ) >"$work/evener-dev-build.log" 2>&1; then
+	if ! ( cd "$repo_root" && GOWORK= GOFLAGS= go build -o "$EVENER_DEV_BIN" ./cmd/evener-dev/gatebin ) >"$work/evener-dev-build.log" 2>&1; then
 		echo "test-timing-budget: could not build evener-dev (see $work/evener-dev-build.log)" >&2
 		run_failed=1; exit 1
 	fi

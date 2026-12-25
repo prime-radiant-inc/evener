@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -122,6 +123,32 @@ func TestHandleChatStreamNoTools(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "data:") {
 		t.Fatalf("stream body should contain SSE data: %s", rec.Body.String())
 	}
+}
+
+func TestAHeldAnswerStreamsItsContentAndFinishesOnRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Built in place: a listener's goroutine would keep the bubble busy.
+		srv := &Server{calls: make(chan *Call), closed: make(chan struct{}), held: make(chan struct{})}
+		rec := httptest.NewRecorder()
+		go srv.handleChat(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"stream":true,"tools":[{}]}`)))
+		call, err := srv.Next(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.HoldFinish()
+		call.RespondText("E2E_HELD_CONTENT")
+
+		const finished = `"finish_reason":"stop"`
+		synctest.Wait()
+		if got := rec.Body.String(); !strings.Contains(got, "E2E_HELD_CONTENT") || strings.Contains(got, finished) {
+			t.Fatalf("held stream = %s, want the content without a finish reason", got)
+		}
+		srv.finishHeld(httptest.NewRecorder(), nil)
+		synctest.Wait()
+		if got := rec.Body.String(); !strings.Contains(got, finished) {
+			t.Fatalf("stream after the finish request = %s, want a finish reason", got)
+		}
+	})
 }
 
 // TestHandleUnexpectedPath covers the catch-all 404 handler.

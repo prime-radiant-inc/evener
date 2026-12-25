@@ -2984,6 +2984,7 @@ export interface LaunchConfigResolved {
   repo?: RepoLaunchConfigStatus;
   local?: RepoLaunchConfigStatus;
   mcp?: RepoLaunchConfigStatus;
+  namedMcp?: RepoLaunchConfigStatus[];
   diagnostics?: LaunchConfigDiagnostic[];
 }
 

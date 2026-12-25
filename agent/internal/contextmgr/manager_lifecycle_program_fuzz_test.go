@@ -288,18 +288,18 @@ func cmgpCheckPureManagerHelpers(t *testing.T, token string, history []schema.Tu
 		t.Fatalf("empty turn rendered as %q", got)
 	}
 	call := cmgpCallTurn("render", "shell", `{"command":"echo `+token+`"}`)
-	if got := renderTurnForElicit(call); !strings.Contains(got, "Assistant: Tool call shell") || !strings.Contains(got, token) {
+	if got := renderTurnForElicit(call); !strings.Contains(got, "### Assistant\n\n```text\nTool call shell") || !strings.Contains(got, token) {
 		t.Fatalf("tool-call turn rendered as %q", got)
 	}
 	result := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("render", "shell", "exact "+token, false))
 	if got := renderTurnForElicit(result); !strings.Contains(got, "Tool result shell") || !strings.Contains(got, token) {
 		t.Fatalf("tool-result turn rendered as %q", got)
 	}
-	if got := renderTurnForElicit(schema.NewTurn(schema.TurnSteering, llm.User("guide "+token))); !strings.Contains(got, "Context: guide "+token) {
+	if got := renderTurnForElicit(schema.NewTurn(schema.TurnSteering, llm.User("guide "+token))); !strings.Contains(got, "### Context\n\n```text\nguide "+token) {
 		t.Fatalf("steering turn rendered as %q", got)
 	}
 
-	if parseExitCode("exit_code=4") != "4" || parseExitCode("nothing") != "?" {
+	if shellExitCode(&llm.ToolResultData{ToolState: json.RawMessage(`{"exit_code":4}`)}) != "4" || shellExitCode(nil) != "?" {
 		t.Fatal("pure helper contracts diverged")
 	}
 }
@@ -328,7 +328,7 @@ func cmgpCheckSummarizerBehavior(t *testing.T, ctx context.Context, token string
 		t.Fatalf("scripted summary result = %#v, err=%v", cmgpKinds(result), err)
 	}
 	prompt := cheap.requests[len(cheap.requests)-1].Messages[0].Text()
-	for _, want := range []string{"CALLER INSTRUCTIONS", "User: ", "Assistant: assistant evidence", "Agent Status: status", "Agent Message: message", "Tool(shell):", "System: normal steering", "Previous compaction:", "[... truncated ...]"} {
+	for _, want := range []string{"CALLER INSTRUCTIONS", "### User\n", "### Assistant\n\n```text\nassistant evidence", "### Agent Status\n\n```text\nstatus", "### Agent Reply\n\n```text\nmessage", "### Tool(shell)\n", "### System\n\n```text\nnormal steering", "### Previous compaction\n", "[... truncated ...]"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("summary prompt missing %q", want)
 		}
@@ -537,7 +537,7 @@ func cmgpCheckForkSummarize(t *testing.T, ctx context.Context, token string, pro
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("fork", "shell", strings.Repeat("r", 400), true)),
 		schema.NewTurn(schema.TurnSteering, llm.User("keep "+token)),
 	})
-	if !strings.Contains(prompt, "User: ") || !strings.Contains(prompt, "Tool(shell) ERROR") || !strings.Contains(prompt, "System: keep "+token) || !strings.Contains(prompt, "...") {
+	if !strings.Contains(prompt, "### User\n") || !strings.Contains(prompt, "### Tool(shell) ERROR\n") || !strings.Contains(prompt, "### System\n\n```text\nkeep "+token) || !strings.Contains(prompt, "...") {
 		t.Fatalf("fork prompt omitted a turn shape: %q", prompt)
 	}
 	if truncate("short", 10) != "short" || truncate("abcdef", 3) != "abc..." || StripCodeFence("```json\n{}\n```") != "{}" {
