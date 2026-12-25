@@ -204,6 +204,12 @@ including one pressed after the reconnect and before the session has been read.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it.
+- Every client shows the session's queue in the session's order, whichever
+  client wrote each message. In the browser, a message the session has already
+  taken from the queue or started stands ahead of it. A message of this client
+  that is not in the queue, such as one still being sent, uncertain or refused,
+  stands before the first message this client wrote after it, and behind the
+  whole queue when there is none.
 - An uncertain message that the browser reopens by itself after a history check
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.
