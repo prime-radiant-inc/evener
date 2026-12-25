@@ -2,52 +2,14 @@ package fuzzregistry
 
 import (
 	"reflect"
-	"strconv"
 	"testing"
 )
-
-// registryProgramScenarios is the deterministic parsing, discovery, AST, and
-// CLI scenario table. Every entry replays a fixed behavioral program with fixed
-// fixtures, so it is an ordinary table test rather than a fuzz target:
-// TestRegistryProgramScenarios runs all of them, and the fuzz estate keeps
-// replaying the table as a support row.
-func registryProgramScenarios() []func(*testing.T) {
-	return []func(*testing.T){
-		scenarioRunRegistryAllPipelineFailures, scenarioRegistryMainAndReaderWriterErrors,
-		scenarioRegistryEmitValidationFailures, scenarioCanonicalAndHelperRejections,
-		scenarioASTHelperBranches, scenarioRegistryInjectedFilesystemFailures,
-		scenarioReadWorkspaceModuleFailureMatrix, scenarioDiscoverWorkspaceMalformedFilesAndRapidIssues,
-		scenarioParseRegistry, scenarioDiscoverWorkspaceFindsNativeAndMarkedRapidTargets,
-		scenarioDiscoverWorkspaceUsesLogicalLabelForSymlinkedModule,
-		scenarioDiscoverWorkspaceRejectsSymlinkedModuleOutsideRepository,
-		scenarioDiscoverWorkspaceRejectsDuplicateResolvedModuleDirectories,
-		scenarioCheckTargetsReportsMissingNativeFuzzer, scenarioCheckTargetsReportsStalePackageRow,
-		scenarioCheckSupportTargetsValidatesPackagesAndFunctionNames,
-		scenarioCheckTargetsReportsDuplicateIdentity, scenarioCheckTargetsDistinguishesColonContainingTupleFields,
-		scenarioDiscoverWorkspaceIgnoresFuzzLikeProductionDeclaration,
-		scenarioDiscoverWorkspaceHonorsGoBuildTestFileSelection,
-		scenarioDiscoverWorkspaceRecognizesAliasedAndUnnamedNativeFuzzers,
-		scenarioDiscoverWorkspaceIgnoresMalformedNativeFuzzers,
-		scenarioDiscoverWorkspaceRejectsUnmarkedRapidTest,
-		scenarioEmitPlanSortsCoverageTargetsAndExcludesSupportTests,
-	}
-}
-
-// TestRegistryProgramScenarios replays every deterministic scenario. It replaces
-// the selector byte FuzzRegistryProgram used to carry: the scenarios are fixed
-// programs, so selecting one by fuzz byte added no input domain.
-func TestRegistryProgramScenarios(t *testing.T) {
-	for i, scenario := range registryProgramScenarios() {
-		t.Run(strconv.Itoa(i), scenario)
-	}
-}
 
 // FuzzRegistryProgram discovers native and explicitly marked rapid fuzz targets
 // from arbitrary Go test source. The payload becomes the content of the
 // workspace module's x_test.go; the oracle is the never-panic floor plus
 // determinism and a non-empty identity for every discovered target. Fixed
-// scenario coverage lives in TestRegistryProgramScenarios, not in a selector
-// byte, so fuzz bytes are a real discovery input.
+// scenarios are ordinary tests, so fuzz bytes are a real discovery input.
 func FuzzRegistryProgram(f *testing.F) {
 	for _, seed := range []string{
 		"",

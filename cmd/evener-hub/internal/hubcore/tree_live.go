@@ -80,9 +80,9 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 			}
 		}
 	}
-	for conversation, id := range conversationSessions(metas, live) {
-		if refs[id] == "" {
-			refs[id] = appwire.LocalRef(conversation).String()
+	for i := range metas {
+		if ref, ok := takenOverRef(metas[i].ID, metas[i].WorkspaceRef); ok && refs[metas[i].ID] == "" {
+			refs[metas[i].ID] = ref.String()
 		}
 	}
 	// The map holds pointers into metas, which this build owns a stable slice

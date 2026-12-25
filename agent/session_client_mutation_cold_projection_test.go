@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -87,22 +88,25 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 		name  string
 		crash func(t *testing.T, sess *Session)
 		want  []string
+		// cutOff is the message of a turn the crash cut off, or whose failure it
+		// did: it does not wait, and its turn is still to be finished.
+		cutOff []string
 	}{
-		{"nothing accepted", func(*testing.T, *Session) {}, nil},
+		{"nothing accepted", func(*testing.T, *Session) {}, nil, nil},
 		{"accepted", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			acceptQueue(t, sess)
-		}, []string{queue, start}},
+		}, []string{queue, start}, nil},
 		{"start claimed, not recorded", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			claim(t, sess)
-		}, []string{start}},
+		}, []string{start}, nil},
 		{"queued message claimed, not recorded", func(t *testing.T, sess *Session) {
 			acceptQueue(t, sess)
 			if claimed, err := sess.popQueueHeadRefusingPoison(); err != nil || claimed.ClientMutationID != queue {
 				t.Fatalf("claimed %q, err %v; want the queued message", claimed.ClientMutationID, err)
 			}
-		}, []string{queue}},
+		}, []string{queue}, nil},
 		{"start recorded, not marked", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			acceptQueue(t, sess)
@@ -110,25 +114,25 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 				t.Fatalf("acceptUserInput: %v", err)
 			}
 			setState(t, sess, start, "claimed")
-		}, []string{queue}},
+		}, []string{queue}, []string{start}},
 		{"start recorded and marked", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			if err := record(sess, claim(t, sess)); err != nil {
 				t.Fatalf("acceptUserInput: %v", err)
 			}
-		}, nil},
+		}, nil, []string{start}},
 		{"start failed, failure not recorded", func(t *testing.T, sess *Session) {
 			failStart(t, sess, "after_user")
-		}, nil},
+		}, nil, []string{start}},
 		{"start failed, nothing recorded", func(t *testing.T, sess *Session) {
 			failStart(t, sess, "before_user")
-		}, nil},
+		}, nil, []string{start}},
 		{"steer not recorded", func(t *testing.T, sess *Session) {
 			setTestClientMutationActiveTurn(t, sess, "turn_running")
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: steer, Input: text}); err != nil {
 				t.Fatalf("AcceptClientMutationSteer: %v", err)
 			}
-		}, []string{steer}},
+		}, []string{steer}, nil},
 		{"Stop accepted, not finished", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			acceptQueue(t, sess)
@@ -151,7 +155,19 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("arm the interrupt fence: %v", err)
 			}
-		}, []string{queue}},
+		}, []string{queue}, nil},
+		{"steer parked by a Stop", func(t *testing.T, sess *Session) {
+			setTestClientMutationActiveTurn(t, sess, "turn_running")
+			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: steer, Input: text}); err != nil {
+				t.Fatalf("AcceptClientMutationSteer: %v", err)
+			}
+			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				snapshot.SteeringHeld = true
+				return nil
+			}); err != nil {
+				t.Fatalf("hold the steering: %v", err)
+			}
+		}, []string{steer}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -179,14 +195,37 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 				t.Fatalf("waiting input = %q, want %q", got, tc.want)
 			}
 
+			unfinished, runs, err := ReadPersistedUnfinishedInput(t.Context(), image, sess.ID())
+			if err != nil {
+				t.Fatalf("ReadPersistedUnfinishedInput: %v", err)
+			}
+			if want := slices.Sorted(slices.Values(slices.Concat(tc.want, tc.cutOff))); !slices.Equal(unfinished, want) {
+				t.Errorf("unfinished input = %q, want %q", unfinished, want)
+			}
+
 			restored := restoreQueuePersistTestSession(t, image, sess.ID())
 			defer restored.Close()
+			if want := restored.hasRunnableClientMutationStart() || restored.hasPendingUserInputToRun(); runs != want {
+				t.Errorf("unfinished input runs = %v before the resume, %v after it", runs, want)
+			}
 			restoredQueue, restoredPending := restored.ClientMutationProjection()
 			if !reflect.DeepEqual(coldQueue, restoredQueue) {
 				t.Errorf("queue before the resume = %+v\nafter it = %+v", coldQueue, restoredQueue)
 			}
 			if len(coldPending)+len(restoredPending) > 0 && !reflect.DeepEqual(coldPending, restoredPending) {
 				t.Errorf("pending before the resume = %+v\nafter it = %+v", coldPending, restoredPending)
+			}
+
+			if !runs {
+				return
+			}
+			// A Stop a client sends again may come before the resumed session
+			// runs any of this input. None of it runs then.
+			if _, err := restored.InterruptClientMutation(t.Context(), appwire.TurnInterruptParams{ClientMutationID: "mutation-stop-again"}, func() {}); err != nil {
+				t.Fatalf("Stop after the resume: %v", err)
+			}
+			if restored.hasRunnableClientMutationStart() || restored.hasPendingUserInputToRun() {
+				t.Error("a stopped session still has input to run")
 			}
 		})
 	}

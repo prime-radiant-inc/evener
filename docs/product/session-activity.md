@@ -579,6 +579,8 @@ repeated probe; invalidated unchanged sources revalidate their file evidence wit
 A descendant admitted after an established source above it was opened is new:
 its journal holds nothing older, so a summary folds it from its start within the
 same budget, and an open client counts a subagent started while it watches.
+Any source above it can establish this, so opening a new descendant's own list
+does not hide the counts of the branch below it.
 Every other cold source, such as a descendant that predates that source, is
 never created or scanned merely for a badge. Source replacement or shrinkage
 retires establishment rather than rebuilding replacement history.
@@ -784,7 +786,7 @@ that has no complete header. A saved thread read still lists that delegate, with
 only the attention the delegate journal queues, and the conversation stays
 readable. A transcript that has its header but cannot be read, or one that is
 gone although the delegate reported or its session was saved, fails the read:
-its attention is unknown, not absent. A delegate whose first input was refused
+its attention is unknown, not absent. A delegate whose every input was refused
 ran nothing and counts as never having had a transcript. The next daemon start
 closes a delegate that has no transcript or header as not resumable and keeps
 the session.
@@ -1033,7 +1035,12 @@ read can acquire membership while obtaining its rich response. Membership
 acquisition and final release are ordered. A reader that waits on another's
 first read shares its failure, unless the source refused only the outline view or
 held snapshot that read asked for: that says nothing about the session, so the
-waiting reader subscribes for itself or joins the owner's next read. On a
+waiting reader subscribes for itself or joins the owner's next read. A failure
+that arrives after a newer read subscribed is ignored. A refused subscription
+says nothing about the summary or lists it kept from being read: when any owner's
+read later subscribes, the activity store asks once more for each one it
+observes, and for a closed list when it next opens. A list or summary that the
+hub itself refused is not asked for again by a subscription. On a
 same-thread resync, session and subtree activity owners share one pending
 metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
@@ -1136,7 +1143,10 @@ reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
 An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status.
+for status. While the row stays open, a failed read repeats with growing pauses
+until it lands; a refusal that no retry can clear (the job or its session is
+gone, or the request is invalid) ends the repeats. A job's hover card reads its
+tail the same way.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and

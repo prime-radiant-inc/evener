@@ -176,6 +176,12 @@ re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
+A session whose daemon speaks another protocol is read from saved history too,
+and that read withholds every action. When that daemon is gone, by a forced
+shutdown, an exit or a crash, or a daemon of the hub's own version serves the
+session instead, the hub sends the same resync to the readers of the session and
+of its delegates.
+
 A hub that relays a session of a remote host is a subscriber of that host's
 hub, and its clients' re-reads reach the host as snapshots. Its
 [remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
@@ -184,6 +190,12 @@ subscribed read, then passes the resync on. A resync that a daemon sent goes
 straight through, because the subscription it arrived on is intact. When the
 repeated read fails, the hub's relay attaches to the host anew and sends its
 clients a resync for that.
+
+A session of a remote host is read first and subscribed when the answer is in.
+What the host sent meanwhile is in neither the answer nor a later frame, so a
+client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
+after missing any of it gets `evener/thread/resync` as its first frame. The
+other subscribers missed nothing and get none.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
@@ -213,6 +225,9 @@ for the background queue.
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
    request, authorize a send or overwrite the answer.
+   The read that follows a refused older cursor names no snapshot either, so its
+   window brings a new cursor; it merges into the rows held in memory and in the
+   cache. See [older pages](history-content.md#older-pages-after-a-re-read).
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
    uses read-only transactions for both foreground and background lookups.
    They can overlap other readers but still wait for earlier writers. A blocked
@@ -258,7 +273,9 @@ for the background queue.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
    in memory. After commit the shared model keeps the latest 40 cached items
    and any saved prefix that only exists in memory. A pane already showing a
-   larger opening page keeps it in its own window. On remount, a live pane
+   larger opening page keeps it in its own window. A pane whose window reaches the
+   live tail takes the tail's recorded rows before they roll off, including rows
+   another tab saved first. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
    Each pane can page into the prefix at the oldest cached row. If a write fails, readers keep their
    pages. New page requests skip disk until the cache recovers from the
@@ -324,6 +341,9 @@ for the background queue.
   drain, promotion, queue cancellation, interrupt, Clear and human notes use
   this path. Only the [four ordinary send verbs](../../appwire-client/typescript/state/mutation/composerMethods.ts)
   can go directly on storage failure, subject to ordering and admission checks.
+  Send, Queue and Steer are also stored
+  [while the hub is away](message-recovery.md#the-order-of-a-clients-own-messages),
+  and the reconnect sends them.
   Send becomes a queued message while a turn runs or an earlier message of this
   browser [still waits in the outbox](message-recovery.md#the-order-of-a-clients-own-messages).
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
@@ -380,7 +400,7 @@ for the background queue.
 | [Rail rows and hover cards](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx) | A card reuses a canonical or watched model or reads metadata once without turns or a subscription. Working rows and cards [share a pulse sample](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) per ref. While visible and connected, the rail groups `evener/activity/read` by source, up to 500 refs per request, on first demand and every 10 seconds. It skips pending refs and falls back to row facts after 20 seconds without a fresh answer. Each local batch costs one [roster scan](../../cmd/evener-hub/app_activity.go). When Overview moves the rail offscreen, these reads pause while Live transcripts keep updating. |
 | [Seen marks](../../cmd/evener-hub/frontend/src/panes/session/markSeen.ts) | A session in front updates local read progress and sends the hub its seen mark for other devices. Opening or returning to the visible pane samples [motion](pulse-meter.md); a failed read leaves the turn end as evidence. New turn ends advance the mark. |
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
-| Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
+| Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. Either repeats a failed tail read with growing pauses while it stays open. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
 | Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation; a save [another tab settled](../web-ui/shared-notes.md) ends when the shared outbox no longer holds it and the session's note has arrived. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 

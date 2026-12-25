@@ -68,9 +68,10 @@ describe("what Send does (spec 8.5)", () => {
 		expect(sendAction(session("idle"), [accepted], true)).toBe("send");
 	});
 
-	it("ignores a send that Stop canceled and another client's send", () => {
+	it("ignores a send that Stop canceled and another client's accepted send", () => {
 		expect(sendAction(session("idle"), [pendingSend({ state: "canceled" })], true)).toBe("send");
-		expect(sendAction(session("idle"), [pendingSend({ fromThisClient: false })], true)).toBe("send");
+		const foreign = pendingSend({ state: "accepted", source: "authoritative", fromThisClient: false });
+		expect(sendAction(session("idle"), [foreign], true)).toBe("send");
 	});
 
 	it("resumes a fenced session instead of asking for a Resume press", () => {

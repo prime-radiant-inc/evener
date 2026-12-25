@@ -429,9 +429,6 @@ test("a recovery-fenced local session's non-send durable admissions refuse at th
   await expect(threadsStore.getState().steer(ref, "steer text")).rejects.toThrow(
     "Steer isn't available until this session is resumed",
   );
-  await expect(threadsStore.getState().queue(ref, "queued text")).rejects.toThrow(
-    "Queue isn't available until this session is resumed",
-  );
   await expect(threadsStore.getState().drainAsSteer(ref, "drain text")).rejects.toThrow(
     "Drain isn't available until this session is resumed",
   );
@@ -598,14 +595,13 @@ test("a local session with a blockedUnknown row takes the Send-resumes face and 
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   const parked = await storage.listOutbox(ref);
   expect(parked.map((record) => record.method)).toContain("turn/start");
-  // Only turn/start is carved out: every other fenced verb still refuses with
-  // its own message on the new face.
+  // A message behind the waiting ones is admitted too; the other fenced verbs
+  // still refuse on this face.
   await expect(threadsStore.getState().steer(ref, "steer text")).rejects.toThrow(
     "Steer isn't available until this session is resumed",
   );
-  await expect(threadsStore.getState().queue(ref, "queue text")).rejects.toThrow(
-    "Queue isn't available until this session is resumed",
-  );
+  await threadsStore.getState().queue(ref, "queue text");
+  expect((await storage.listOutbox(ref)).map((record) => record.composerText)).toContain("queue text");
 });
 
 // Only turn/start can resume a session. Other queued methods wait for the hub's active status.

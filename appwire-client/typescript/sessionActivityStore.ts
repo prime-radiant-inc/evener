@@ -127,6 +127,8 @@ interface ResourceRead {
   rootQueued: boolean;
   pageQueued: boolean;
   failures: number;
+  /** The last failure was the subscription's, before this resource was asked. */
+  subscriptionFailed: boolean;
   timer: unknown | null;
   cursor: string | undefined;
   epoch: string | undefined;
@@ -180,6 +182,7 @@ const resourceRead = (): ResourceRead => ({
   rootQueued: false,
   pageQueued: false,
   failures: 0,
+  subscriptionFailed: false,
   timer: null,
   cursor: undefined,
   epoch: undefined,
@@ -651,9 +654,11 @@ export class SessionActivityStore {
         return true;
       };
       const statusRevision = this.statusRevision;
+      let subscribed = false;
       try {
-        this.lease ??= acquireThreadSubscription(this.client, this.ref);
+        this.lease ??= acquireThreadSubscription(this.client, this.ref, () => this.reviveSubscriptionRefusals());
         await this.lease.ensure();
+        subscribed = true;
         if (stale() || this.client.state !== "ready") continue;
         if (resource === "summary") this.warmedCounts.clear();
         const result = await this.fetch(resource, cursor ? { cursor, limit: read.refresh?.jobLimit } : undefined);
@@ -908,6 +913,7 @@ export class SessionActivityStore {
         read.rootQueued = false;
         read.pageQueued = false;
         read.failures += 1;
+        read.subscriptionFailed = !subscribed;
         const permanent = permanentError(error);
         const update = { error, permanent, unavailable: unavailableError(error), pending: false };
         if (resource === "summary") {
@@ -922,7 +928,7 @@ export class SessionActivityStore {
         // ancestor released its runtime.
         if (permanent && resource !== "delegates") this.reconcileDelegates();
         if (!permanent) this.retry(resource, cursor ? "page" : "root");
-        else if (resource === "summary" && this.warmedCounts.size > 0) this.reviveSummary();
+        else if (subscribed && resource === "summary" && this.warmedCounts.size > 0) this.reviveSummary();
       }
     }
   }
@@ -964,6 +970,19 @@ export class SessionActivityStore {
     if (this.reads.summary.observers === 0 || requestRefused(this.state.summaryState.error)) return;
     this.change("summary", { permanent: false, pending: true });
     this.schedule("summary", 100);
+  }
+  /** A read that subscribes to the session disproves the refusal that kept
+   * resources from being asked at all, whoever sent it. Observed ones are asked
+   * now and the others when a view next observes them. A resource the hub was
+   * asked for and refused stays refused, so each subscription costs at most one
+   * attempt per resource. */
+  private reviveSubscriptionRefusals(): void {
+    for (const resource of resources) {
+      const read = this.reads[resource];
+      if (!read.subscriptionFailed || !this.readState(resource).permanent) continue;
+      this.change(resource, { error: null, unavailable: false, permanent: false });
+      if (read.observers > 0) void this.request(resource, "root");
+    }
   }
   private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();

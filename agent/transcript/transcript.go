@@ -472,11 +472,21 @@ type Writer struct {
 
 	// SyncInterval controls how often DoorBuffered and DoorDeferred Record calls invoke fsync.
 	// If 0, every Record fsyncs (default for tests).
-	// If >0, DoorBuffered and DoorDeferred only fsync when this duration has elapsed since the last sync.
+	// If >0, DoorBuffered and DoorDeferred only fsync when this duration has elapsed since the last sync,
+	// and a record they left unsynced is synced when it has, whether or not another one follows.
 	SyncInterval time.Duration
 
 	dirty    bool
 	lastSync time.Time
+	// syncTimer is the one pending background sync of a dirty writer, nil when
+	// none is due. syncRuns counts timers that may still run, so Close can wait
+	// for one that has already fired.
+	syncTimer *time.Timer
+	syncRuns  sync.WaitGroup
+	// lastSyncAttempt and syncFailures pace the background sync: failures in a
+	// row since the last success, each doubling the wait after the last attempt.
+	lastSyncAttempt time.Time
+	syncFailures    int
 
 	// poisoned records a write that stopped midway and could not be rolled
 	// back: the file's tail is the remains of a record rather than a record,
@@ -614,8 +624,11 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 	}
 	w, err := writeTranscriptHeader(fs, f, tail, header, sync)
 	if err != nil {
-		_ = f.Close() // cleanup on error path; the header error is what matters
+		// Cleanup on the error path; the header error is what matters. Readers
+		// refuse a file without its header, and take none for not created yet.
+		_ = f.Close()
 		tail.release()
+		_ = fs.Remove(path)
 		return nil, err
 	}
 	return w, nil
@@ -694,6 +707,7 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.scheduleSyncLocked()
 	if w.closed.Load() {
 		if door == DoorSynced {
 			return nil, nil, ErrWriterClosed
@@ -798,11 +812,8 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	} else {
 		w.dirty = true
 		if forceSync || w.SyncInterval == 0 || time.Since(w.lastSync) >= w.SyncInterval {
-			if syncErr := w.file.Sync(); syncErr != nil {
+			if syncErr := w.syncLocked(); syncErr != nil {
 				operation, failure = "sync transcript entry", syncErr
-			} else {
-				w.lastSync = time.Now()
-				w.dirty = false
 			}
 		}
 	}
@@ -909,15 +920,81 @@ func (w *Writer) EstablishDurability() error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.scheduleSyncLocked()
 	if w.closed.Load() {
 		return errors.New("transcript writer is closed")
 	}
-	if err := w.file.Sync(); err != nil {
+	if err := w.syncLocked(); err != nil {
 		return fmt.Errorf("sync transcript durability barrier: %w", err)
 	}
-	w.lastSync = time.Now()
+	return nil
+}
+
+// syncLocked fsyncs the file and settles the writer's debt. A failure leaves
+// the debt as it was. Callers hold w.mu.
+func (w *Writer) syncLocked() error {
+	err := w.file.Sync()
+	w.lastSyncAttempt = time.Now()
+	if err != nil {
+		w.syncFailures++
+		return err
+	}
+	w.lastSync = w.lastSyncAttempt
+	w.syncFailures = 0
 	w.dirty = false
 	return nil
+}
+
+// maxSyncBackoffShift caps the background sync's wait at 32 intervals.
+const maxSyncBackoffShift = 5
+
+// scheduleSyncLocked makes the pending background sync match the writer's debt:
+// one timer while records are unsynced, none for a writer that is clean,
+// closed, or syncs every record itself. A poisoned writer keeps its timer: the
+// whole records before the broken line are still owed their sync. Every
+// operation that can change the debt ends with it. Callers hold w.mu.
+func (w *Writer) scheduleSyncLocked() {
+	if !w.dirty || w.closed.Load() || w.SyncInterval <= 0 {
+		w.cancelSyncLocked()
+		return
+	}
+	if w.syncTimer != nil {
+		return
+	}
+	last := w.lastSync
+	if w.syncFailures > 0 {
+		last = w.lastSyncAttempt
+	}
+	wait := w.SyncInterval<<min(w.syncFailures, maxSyncBackoffShift) - time.Since(last)
+	w.syncRuns.Add(1)
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
+		defer w.syncRuns.Done()
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.syncTimer != timer {
+			return // cancelled after it fired
+		}
+		w.syncTimer = nil
+		defer w.scheduleSyncLocked()
+		// Only the first failure in a row is news: the caller that met an
+		// earlier one was told, and one warning per attempt would bury it.
+		if err := w.syncLocked(); err != nil && w.syncFailures == 1 {
+			w.queueWarningLocked(fmt.Errorf("sync transcript entries: %w", err))
+		}
+	})
+	w.syncTimer = timer
+}
+
+// cancelSyncLocked drops the pending background sync. Callers hold w.mu.
+func (w *Writer) cancelSyncLocked() {
+	if w.syncTimer == nil {
+		return
+	}
+	if w.syncTimer.Stop() {
+		w.syncRuns.Done()
+	}
+	w.syncTimer = nil
 }
 
 // Poisoned reports whether this writer has stopped accepting appends after an
@@ -1005,8 +1082,9 @@ func (w *Writer) DrainWarnings() []error {
 }
 
 // queueWarningLocked records the diagnostic of an append whose whole line
-// landed but did not sync. The append itself returned nil — the entry is a
-// record — so DrainWarnings is the only channel the sync failure has.
+// landed but did not sync, or of the background sync it was left to. The append
+// itself returned nil — the entry is a record — so DrainWarnings is the only
+// channel the sync failure has.
 func (w *Writer) queueWarningLocked(err error) {
 	w.retainedWarnings = append(w.retainedWarnings, err)
 	w.pendingWarnings.Store(int32(len(w.retainedWarnings)))
@@ -1074,7 +1152,9 @@ func (w *Writer) Close() error {
 	// Acquire mu so any in-flight Record finishes before we close.
 	w.mu.Lock()
 	w.closed.Store(true)
+	w.cancelSyncLocked()
 	w.mu.Unlock()
+	w.syncRuns.Wait() // a timer that already fired finds itself cancelled
 
 	var closeErr error
 	w.closeOnce.Do(func() {

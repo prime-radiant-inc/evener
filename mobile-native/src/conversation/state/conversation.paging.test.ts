@@ -4,7 +4,7 @@
 
 import type { ThreadItem, ThreadTurnsListResponse, Turn } from "@evener/appwire-client";
 import { sessionTokens } from "@evener/appwire-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MobileConversation, MobileTimelineItem } from "../../projectedRows";
 import type { ConversationReadProjection } from "../services/conversation";
 import { createConversationStore } from "./conversation";
@@ -1265,6 +1265,62 @@ describe("ConversationStore", () => {
 				await Promise.resolve();
 			}
 			expect(service.readProjectionCalls.length).toBeGreaterThan(readsBefore);
+		});
+
+		// Epochs count again from zero in each daemon boot, and a hub that stamps
+		// no boot generation cannot say that the boot changed.
+		describe("a saved read at a lower epoch with no boot generation", () => {
+			const versioned = (epoch: number, incarnation: string, turn: string) => {
+				const turns = [{ id: turn, status: "completed", items: [], version: 1 }];
+				return makeConversation({
+					turns,
+					history: {
+						bootGeneration: "",
+						epoch,
+						incarnation,
+						length: 1,
+						appliedGeneration: 0,
+						issuedGeneration: 0,
+						deferredPages: [],
+						turns,
+					},
+				});
+			};
+			const openCleared = async () => {
+				const service = new FakeConversationService();
+				service.readProjectionResult = readServing(versioned(1, "inc-cleared", "half"), null);
+				const store = createConversationStore();
+				await store.getState().openProjected(service, "ref-1");
+				return { service, store };
+			};
+			const turnIds = (store: Awaited<ReturnType<typeof openCleared>>["store"]) =>
+				store.getState().conversation?.history?.turns.map((turn) => turn.id);
+
+			it("replaces the held history", async () => {
+				const { service, store } = await openCleared();
+				service.readProjectionResult = readServing(versioned(0, "inc-saved", "saved"), null);
+				await store.getState().rehydrate(service);
+				expect(turnIds(store)).toEqual(["saved"]);
+			});
+
+			it("replaces an invalid history only when it was asked for after the invalidation", async () => {
+				const { service, store } = await openCleared();
+				let answer = (_: ConversationReadProjection) => {};
+				service.readProjectionBlock = new Promise((resolve) => {
+					answer = resolve;
+				});
+				const shown = new Set<string | undefined>();
+				store.subscribe(() => shown.add(turnIds(store)?.join()));
+				const resync = resyncFrame();
+				store.getState().applyNotification(resync);
+				await vi.waitFor(() => expect(service.readProjectionCalls).toHaveLength(2));
+				store.getState().applyNotification({ ...resync, params: { ...resync.params, epoch: 2 } } as typeof resync);
+				answer(readServing(versioned(0, "inc-before", "before"), null));
+				service.readProjectionBlock = null;
+				service.readProjectionResult = readServing(versioned(0, "inc-saved", "saved"), null);
+				await vi.waitFor(() => expect(turnIds(store)).toEqual(["saved"]));
+				expect(shown).toEqual(new Set(["half", "saved"]));
+			});
 		});
 
 		// RoboRev round 4 (Low): mobile's issuedGeneration never advances (it

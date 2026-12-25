@@ -50,7 +50,7 @@ func setThreadName(ctx context.Context, server *appserver.Server, cfg hubcore.We
 		if err == nil && mutation.announce != nil {
 			// Still under target ownership, so subscribers get the frames in
 			// the order the saves committed.
-			server.Broadcast(mutation.announce.Ref, appwire.NotifyThreadNameChanged, *mutation.announce)
+			broadcastLocalThread(server, mutation.announce.Ref, mutation.announce.ThreadID, appwire.NotifyThreadNameChanged, *mutation.announce)
 		}
 		return mutation, err
 	})

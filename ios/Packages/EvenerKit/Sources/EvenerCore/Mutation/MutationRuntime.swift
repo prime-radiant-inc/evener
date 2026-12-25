@@ -181,7 +181,12 @@ public final class MutationRuntime {
             store: store,
             transport: { [weak self] targetRef in self?.transport(for: targetRef) },
             cleared: { [weak self] clear, replacement in
-                if let replacement { self?.clears[clear.targetRef] = (clear.instanceId, replacement) }
+                if let replacement {
+                    self?.clears[clear.targetRef] = (clear.instanceId, replacement)
+                    // Display copies only: a write that fails leaves them for
+                    // the next settle.
+                    _ = try? self?.store.retireReplacedInstanceAccepted(by: replacement)
+                }
                 guard let source = self?.sources[clear.targetRef]?.source else { return }
                 Task { _ = try? await source.reread() }
             },
@@ -300,9 +305,13 @@ public final class MutationRuntime {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
                 try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
-            } else if let params = try? notification.params(as: .evenerThreadResync), restingStops.contains(params.ref) {
-                // The hub asks for a new read once a daemon serves the session.
-                kick(params.ref)
+            } else if let params = try? notification.params(as: .evenerThreadResync),
+                restingStops.contains(params.ref) || !store.accepted(for: params.ref).isEmpty {
+                // The hub asks for a new read once a daemon serves the session,
+                // which a resting Stop waits for. Another client's Clear arrives
+                // as a resync too, and only a settle tells whether an accepted
+                // copy still waits.
+                await settle([params.ref])
             }
         }
     }
@@ -412,6 +421,8 @@ public final class MutationRuntime {
                     try store.settleUnansweredStops(targetRef) { stop, holdsWork in
                         holdsWork || isStale(stop, by: read)
                     }
+                    try store.retireReplacedInstanceAccepted(by: MutationTarget(
+                        ref: targetRef, threadId: read.thread.id, instanceId: read.thread.evener.instanceId.nonEmpty))
                 }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)

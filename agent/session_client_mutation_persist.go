@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/afero"
@@ -118,39 +119,8 @@ func ReadPersistedClientMutationStatus(stateDir, sessionID string, ids []string)
 // It answers for a session no process runs. A running daemon is the only
 // authority over its own input, so the caller establishes the absence.
 func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessionID string) (appwire.QueueState, []appwire.PendingMutation, error) {
-	if err := schema.ValidateSessionID(sessionID); err != nil {
-		return appwire.QueueState{}, nil, err
-	}
-	snapshot, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, sessionID)
+	snapshot, incorporated, err := readSettledClientMutationSnapshot(ctx, stateDir, sessionID)
 	if err != nil {
-		return appwire.QueueState{}, nil, err
-	}
-	recorded := map[string]clientMutationTranscriptItems{}
-	for _, pending := range snapshot.PendingExecutions {
-		// Only an execution the store has not settled needs the transcript's
-		// word, and reading it costs the whole file.
-		if pending.ExecutionState != "incorporated" {
-			if recorded, err = readClientMutationTranscriptItems(ctx, stateDir, sessionID); err != nil {
-				return appwire.QueueState{}, nil, err
-			}
-			break
-		}
-	}
-	incorporated := make(map[string]string, len(recorded))
-	steeringOutcome := make(map[string]string)
-	for id, items := range recorded {
-		incorporated[id] = items.StableTurnID
-		if outcome := items.steeringOutcome(); outcome != "" {
-			steeringOutcome[id] = outcome
-		}
-	}
-	if err := reconcileClientMutationsWithTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
-		return appwire.QueueState{}, nil, err
-	}
-	// The input a Stop ended never runs, so it is not waiting. The steers and
-	// claims the transcript decides are already settled above.
-	unrecorded := func(string) string { return "" }
-	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
 		return appwire.QueueState{}, nil, err
 	}
 	// A failed input keeps its execution until its failure is recorded too. A
@@ -161,6 +131,97 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 	})
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, nil
+}
+
+// ReadPersistedUnfinishedInput reports the accepted messages a session has not
+// finished, from the files a stopped process left: those still waiting and the
+// one whose turn was cut off, by mutation ID in sorted order. runs is whether a
+// restored session would take any of them up without anyone acting; what a Stop
+// parked waits for its user.
+//
+// Like ReadPersistedClientMutationProjection, it answers for a session no
+// process runs and saves nothing.
+func ReadPersistedUnfinishedInput(ctx context.Context, stateDir, sessionID string) (ids []string, runs bool, err error) {
+	snapshot, _, err := readSettledClientMutationSnapshot(ctx, stateDir, sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	unfinished := map[string]bool{}
+	for id := range snapshot.PendingExecutions {
+		unfinished[id] = true
+	}
+	for _, entry := range snapshot.InputQueue {
+		unfinished[entry.ClientMutationID] = true
+	}
+	return slices.Sorted(maps.Keys(unfinished)), unfinishedInputRuns(&snapshot), nil
+}
+
+// unfinishedInputRuns asks the claim paths' own questions of a settled
+// snapshot: a turn to finish, a start, a queue head, or a message to steer with.
+func unfinishedInputRuns(snapshot *clientMutationSnapshot) bool {
+	if _, _, ok := activeIncorporatedQueueMutation(snapshot); ok {
+		return true
+	}
+	// Nothing of a stopped session is in flight, and its daemon runs starts.
+	steering := steeringSample{}
+	if _, ok := snapshot.queueHeadTurnID(); ok || queueHeadClaimable(snapshot, steering) {
+		return true
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if isClaimableStartPending(pending) {
+			return true
+		}
+	}
+	if !steeringCarrierRailOpen(snapshot) {
+		return false
+	}
+	// Steering the daemon wrote itself is no accepted message.
+	id, _ := claimableSteeringCarrier(snapshot, steering, false)
+	_, accepted := snapshot.PendingExecutions[id]
+	return accepted
+}
+
+// readSettledClientMutationSnapshot loads a stopped session's store and settles
+// it as a restore would: against what the transcript holds, and with an
+// accepted Stop finished. incorporated maps each mutation the transcript holds
+// to its stable turn; it is empty when no execution needed the transcript.
+func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID string) (snapshot clientMutationSnapshot, incorporated map[string]string, err error) {
+	if err := schema.ValidateSessionID(sessionID); err != nil {
+		return clientMutationSnapshot{}, nil, err
+	}
+	snapshot, err = loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, sessionID)
+	if err != nil {
+		return clientMutationSnapshot{}, nil, err
+	}
+	recorded := map[string]clientMutationTranscriptItems{}
+	for _, pending := range snapshot.PendingExecutions {
+		// Only an execution the store has not settled needs the transcript's
+		// word, and reading it costs the whole file.
+		if pending.ExecutionState != "incorporated" {
+			if recorded, err = readClientMutationTranscriptItems(ctx, stateDir, sessionID); err != nil {
+				return clientMutationSnapshot{}, nil, err
+			}
+			break
+		}
+	}
+	incorporated = make(map[string]string, len(recorded))
+	steeringOutcome := make(map[string]string)
+	for id, items := range recorded {
+		incorporated[id] = items.StableTurnID
+		if outcome := items.steeringOutcome(); outcome != "" {
+			steeringOutcome[id] = outcome
+		}
+	}
+	if err := reconcileClientMutationsWithTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
+		return clientMutationSnapshot{}, nil, err
+	}
+	// The input a Stop ended never runs, so it is not waiting. The steers and
+	// claims the transcript decides are already settled above.
+	unrecorded := func(string) string { return "" }
+	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
+		return clientMutationSnapshot{}, nil, err
+	}
+	return snapshot, incorporated, nil
 }
 
 func readClientMutationTranscriptItems(ctx context.Context, stateDir, sessionID string) (map[string]clientMutationTranscriptItems, error) {
@@ -230,6 +291,15 @@ func forgetRunningTurnNoOneOwns(snapshot *clientMutationSnapshot) {
 	snapshot.ActiveTurnID = ""
 }
 
+// save writes next in place of the saved snapshot and reports whether it did.
+func (s *clientMutationStore) save(next clientMutationSnapshot, kind clientMutationWriteKind) (published bool, err error) {
+	published, err = saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, kind, s.faults)
+	if published && !s.dirNamed && s.stateDir != "" {
+		s.dirNamed = fsatomic.SyncDirFS(s.fs, s.stateDir) == nil
+	}
+	return published, err
+}
+
 func saveClientMutationSnapshotFS(
 	fs afero.Fs,
 	stateDir string,
@@ -237,7 +307,7 @@ func saveClientMutationSnapshotFS(
 	snapshot clientMutationSnapshot,
 	kind clientMutationWriteKind,
 	faults clientMutationFaults,
-) (renamed bool, err error) {
+) (published bool, err error) {
 	if stateDir == "" {
 		return true, nil
 	}
@@ -254,50 +324,17 @@ func saveClientMutationSnapshotFS(
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("create client mutations dir: %w", err)
 	}
-	_, statErr := fs.Stat(path)
-	first := errors.Is(statErr, os.ErrNotExist)
-	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return false, fmt.Errorf("create temp client mutation snapshot: %w", err)
-	}
-	tempPath := temp.Name()
-	defer func() {
-		if temp != nil {
-			_ = temp.Close()
-		}
-		if !renamed {
-			_ = fs.Remove(tempPath)
-		}
-	}()
-
-	if _, err := temp.Write(data); err != nil {
-		return false, fmt.Errorf("write temp client mutation snapshot: %w", err)
-	}
-	if err := temp.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
-		return false, fmt.Errorf("sync temp client mutation snapshot: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return false, fmt.Errorf("close temp client mutation snapshot: %w", err)
-	}
-	temp = nil
-
 	if kind == clientMutationWriteEffect && faults.BeforeEffectSnapshotRename != nil {
 		if err := faults.BeforeEffectSnapshotRename(); err != nil {
 			return false, err
 		}
 	}
-	if err := fs.Rename(tempPath, path); err != nil {
-		return false, fmt.Errorf("rename client mutation snapshot: %w", err)
-	}
-	renamed = true
 	// A snapshot whose directory entry is not confirmed can be lost to the one
 	// it replaced, or altogether when it is the session's first, which has none
 	// to fall back on. The next save confirms the entry. Memory and file agree
 	// meanwhile, so the save stands.
-	_ = fsatomic.SyncDirFS(fs, dir)
-	if first {
-		// The name of a new directory is part of the first save.
-		_ = fsatomic.SyncDirFS(fs, filepath.Dir(dir))
+	if err := fsatomic.WriteFS(fs, path, data, 0o600); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return false, fmt.Errorf("save client mutation snapshot: %w", err)
 	}
 	if kind == clientMutationWriteEffect && faults.AfterEffectSnapshotRename != nil {
 		if err := faults.AfterEffectSnapshotRename(); err != nil {

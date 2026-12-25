@@ -3,6 +3,8 @@ package hub
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,8 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -45,6 +49,40 @@ func recordClearedInto(t *testing.T, stateDir, opened, replacement string) {
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// clearAgain saves one more replacement of the fixture's conversation, created
+// after every session before it, and refreshes the index.
+func clearAgain(t *testing.T, cfg hubcore.WebConfig, stateDir, replacement string, order int) {
+	t.Helper()
+	seedPastAnswerJournal(t, stateDir, replacement, "answer after another clear")
+	recordClearedInto(t, stateDir, coldPreClearThreadID, replacement)
+	meta, err := schema.LoadSessionMeta(stateDir, replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.CreatedAt = meta.CreatedAt.Add(time.Duration(order) * time.Minute)
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Past.Find(replacement); !ok {
+		t.Fatalf("session %s is not saved", replacement)
+	}
+}
+
+// threeTimesClearedFixture is the fixture's conversation after two more clears.
+// Every replacement kept its claim; sessions lists the conversation's sessions
+// in the order they answered for it.
+func threeTimesClearedFixture(t *testing.T) (cfg hubcore.WebConfig, sources *appsource.Registry, stateDir string, sessions []string) {
+	t.Helper()
+	cfg, sources, stateDir = clearedConversationFixture(t)
+	sessions = []string{coldPreClearThreadID, coldReplacementThreadID}
+	for order := range 2 {
+		id := identifier.MustNewSessionID()
+		clearAgain(t, cfg, stateDir, id, order+1)
+		sessions = append(sessions, id)
+	}
+	return cfg, sources, stateDir, sessions
 }
 
 func assertReplacementAnswers(t *testing.T, thread appwire.Thread) {
@@ -196,5 +234,332 @@ func TestSessionDeleteRemovesAClearedConversationWhole(t *testing.T) {
 	}
 	if left := cfg.Past.All(); len(left) != 0 {
 		t.Errorf("index still holds %d sessions of the deleted conversation", len(left))
+	}
+}
+
+// However often a conversation was cleared, it is one row, and one deletion
+// ends it with every session it ever had.
+func TestAConversationClearedThreeTimesIsOneConversation(t *testing.T) {
+	cfg, sources, stateDir, sessions := threeTimesClearedFixture(t)
+	newest := sessions[len(sessions)-1]
+	list := dispatchColdRPC[appwire.ThreadListResponse](t, cfg, sources, appwire.MethodThreadList, appwire.ThreadListParams{})
+	if len(list.Data) != 1 || list.Data[0].ID != newest || list.Data[0].Evener.Ref != localAppRef(coldPreClearThreadID) {
+		t.Errorf("thread list = %+v, want session %s alone under the conversation's ref", list.Data, newest)
+	}
+	for _, id := range sessions {
+		if got := cfg.Past.CurrentSession(id); got != newest {
+			t.Errorf("session %s is answered for by %s, want %s", id, got, newest)
+		}
+	}
+
+	cfg.Roster = hubcore.NewRosterWithEntries()
+	response := mustDeleteSession(t, NewWebServer(cfg), coldPreClearThreadID)
+	if !slices.Equal(slices.Sorted(slices.Values(response.Deleted)), slices.Sorted(slices.Values(sessions))) || len(response.Skipped) != 0 {
+		t.Errorf("delete = %+v, want every session of the conversation %q", response, sessions)
+	}
+	if left := cfg.Past.All(); len(left) != 0 {
+		t.Errorf("index still holds %d sessions of the deleted conversation", len(left))
+	}
+	for _, id := range sessions {
+		if _, err := os.Stat(schema.SessionTranscriptPath(stateDir, id)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("messages of session %s outlive the deletion: %v", id, err)
+		}
+	}
+}
+
+// A result opens the conversation its ref names. A session that was cleared has
+// no conversation of its own to open, and two results never carry one ref.
+func TestSearchFindsAClearedConversationOnlyThroughItsCurrentSession(t *testing.T) {
+	cfg, _, _, sessions := threeTimesClearedFixture(t)
+	newest := sessions[len(sessions)-1]
+	index, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	if _, err := index.Refresh(t.Context(), messageSearchSessions(cfg.Past.All())); err != nil {
+		t.Fatal(err)
+	}
+	cfg.MessageSearch = index
+	search := func(query string) appwire.SearchResponse {
+		t.Helper()
+		response, err := hubSearch(t.Context(), cfg, appwire.SearchParams{Query: query}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	if got := searchIDs(search("").Past); !slices.Equal(got, []string{newest}) {
+		t.Errorf("past results = %q, want the current session %q", got, newest)
+	}
+	// Every session of the fixture was asked the same question.
+	if got := searchIDs(search("question").InSessions); !slices.Equal(got, []string{newest}) {
+		t.Errorf("message results = %q, want the current session %q", got, newest)
+	}
+	if got := searchIDs(search("pre-clear").InSessions); len(got) != 0 {
+		t.Errorf("text from before the clear found %q, want nothing", got)
+	}
+
+	// A daemon outranks the saved record, so its conversation is the live row.
+	cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		Entry:     rendezvous.Entry{PID: 1, SourceID: appwire.LocalSourceID, SessionID: sessions[0], WorkspaceRef: localAppRef(sessions[0])},
+		SessionID: sessions[0], Status: appwire.ThreadStatusIdle,
+	})
+	served := search("")
+	if live, past := searchIDs(served.Live), searchIDs(served.Past); !slices.Equal(live, sessions[:1]) || len(past) != 0 {
+		t.Errorf("live = %q, past = %q, want the served session %q alone", live, past, sessions[0])
+	}
+}
+
+// A message names the session that accepted it. Only that session's journal can
+// say what became of it, also when the conversation has moved on since.
+func TestStatusOfAMessageFromBeforeTheClearComesFromTheSessionThatAcceptedIt(t *testing.T) {
+	cfg, sources, stateDir := clearedConversationFixture(t)
+	writeReflectedHumanNoteSnapshot(t, stateDir, coldPreClearThreadID, "before-clear", "note")
+	writeReflectedHumanNoteSnapshot(t, stateDir, coldReplacementThreadID, "after-clear", "note")
+	for name, tc := range map[string]struct{ threadID, answers string }{
+		"the session that was cleared": {coldPreClearThreadID, "before-clear"},
+		"the replacement":              {coldReplacementThreadID, "after-clear"},
+		"the conversation":             {"", "after-clear"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response, err := hubMutationStatus(t.Context(), cfg, sources, appwire.MutationStatusParams{
+				Ref: localAppRef(coldPreClearThreadID), ThreadID: tc.threadID, ClientMutationIDs: []string{"before-clear", "after-clear"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Receipts) != 1 || response.Receipts[0].ClientMutationID != tc.answers {
+				t.Errorf("receipts = %+v, want %s alone", response.Receipts, tc.answers)
+			}
+		})
+	}
+}
+
+// The Board shows the conversation by its current session's age, and so does
+// the rule that keeps messages out of archived sessions.
+func TestSessionMessageAgesAClearedConversationByItsCurrentSession(t *testing.T) {
+	cfg, sources, stateDir := clearedConversationFixture(t)
+	meta, err := schema.LoadSessionMeta(stateDir, coldReplacementThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.UpdatedAt = time.Now()
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Past.RefreshOne(coldReplacementThreadID)
+	cfg.PeerMessaging, cfg.Roster = true, hubcore.NewRosterWithEntries()
+	owner := &sessionOperations{cfg: cfg, sources: sources, resolve: func(context.Context, string) (pinSession, error) { return pinSession{}, nil }}
+	if _, err := owner.admitSessionMessage(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionMessageRequest{
+		Ref: localAppRef(coldPreClearThreadID), ClientMutationID: "m1", Text: "hello",
+	}); err != nil {
+		t.Errorf("a message to a conversation in current use was refused: %v", err)
+	}
+}
+
+// A scheduled run names its session. A clear afterwards does not change how the
+// run ended.
+func TestPollOfARunFinishedBeforeTheClearReadsItsOwnSession(t *testing.T) {
+	cfg, sources, stateDir := clearedConversationFixture(t)
+	// The replacement ran less than the session it replaced, so it has no
+	// record of the last run there.
+	replacement := identifier.MustNewSessionID()
+	now := time.Unix(1700003600, 0).UTC()
+	seedPastJournal(t, stateDir, replacement, "", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5", TurnCount: 1, WorkspaceRef: localAppRef(coldPreClearThreadID),
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+	}, schema.NewTurn(schema.TurnUserInput, llm.User("one question")))
+	if _, ok := cfg.Past.Find(replacement); !ok {
+		t.Fatal("the replacement is not saved")
+	}
+	saved := dispatchColdThreadRead(t, cfg, sources, appwire.ThreadReadParams{ThreadID: coldPreClearThreadID, IncludeTurns: true, ItemLimit: 40}).Thread.Turns
+	last := saved[len(saved)-1]
+	want, _, _ := findTurnStatus(saved, last.ID)
+	adapter := &hubScheduleAdapter{cfg: cfg, sources: sources}
+	status, err := adapter.PollTurn(t.Context(), localAppRef(coldPreClearThreadID), coldPreClearThreadID, last.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.DaemonDead || status.Status != want {
+		t.Errorf("run = %+v, want the status %q its session recorded", status, want)
+	}
+}
+
+// A ref formed from a replaced replacement's ID shows that session's history.
+// Resuming under it must not take the conversation back from the newest one.
+func TestResumeOfAReplacedReplacementStartsTheNewestSession(t *testing.T) {
+	cfg, sources, _, sessions := threeTimesClearedFixture(t)
+	cfg.ResumeLocks = hubcore.NewResumeLocks()
+	replaced, newest := sessions[1], sessions[len(sessions)-1]
+	read := dispatchColdThreadRead(t, cfg, sources, appwire.ThreadReadParams{Ref: localAppRef(replaced)}).Thread
+	if read.ID != replaced || read.Evener.Ref != localAppRef(replaced) {
+		t.Errorf("history served as session %s under %s, want %s under its own ref", read.ID, read.Evener.Ref, replaced)
+	}
+	target, _, err := resumeOwnershipStep(cfg, replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != newest {
+		t.Errorf("resume starts %s, want %s", target, newest)
+	}
+}
+
+// Two clients have an ended, cleared conversation open. What one sends starts
+// the daemon, and the other sees it without reading again.
+func TestEveryClientOfAnEndedClearedConversationSeesWhatOneSends(t *testing.T) {
+	fixture := newStoppedSessionFixture(t)
+	opened := identifier.MustNewSessionID()
+	saved, ok := fixture.cfg.Past.Find(fixture.sessionID)
+	if !ok {
+		t.Fatal("the stopped session is not saved")
+	}
+	seedPastAnswerJournal(t, saved.StateDir, opened, "pre-clear answer")
+	meta, err := schema.LoadSessionMeta(saved.StateDir, fixture.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation := localAppRef(opened)
+	meta.WorkspaceRef = conversation
+	if err := schema.SaveSessionMeta(saved.StateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fixture.cfg.Past.Find(opened); !ok {
+		t.Fatal("the cleared session is not saved")
+	}
+	fixture.cfg.Past.RefreshOne(fixture.sessionID)
+	spawner := fixture.cfg.Spawner.(*fakeRPCSpawner)
+	launch := spawner.resume
+	spawner.resume = func(ctx context.Context, request hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		entry, err := launch(ctx, request)
+		if err != nil {
+			return entry, err
+		}
+		entry.WorkspaceRef = conversation
+		writeRendezvous(t, fixture.cfg.RunDir, entry)
+		return entry, nil
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, fixture.cfg)
+	t.Cleanup(hub.Close)
+	subscribed := appwire.ThreadReadParams{Ref: conversation, Subscribe: true}
+	watcher, sender := dialHubRPCInitialized(t, hub), dialHubRPCInitialized(t, hub)
+	for _, client := range []*appwire.Client{watcher, sender} {
+		if _, err := client.ThreadRead(t.Context(), subscribed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sender.Request(t.Context(), appwire.MethodTurnStart, appwire.TurnStartParams{
+		Ref: conversation, ClientMutationID: "m1", ExpectedInstanceID: fixture.sessionID,
+		Input: []appwire.InputItem{{Type: "text", Text: "carry on"}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The sender's next read attaches the hub to the daemon's frames.
+	if _, err := sender.ThreadRead(t.Context(), subscribed); err != nil {
+		t.Fatal(err)
+	}
+
+	emit := time.NewTicker(20 * time.Millisecond)
+	defer emit.Stop()
+	deadline := time.After(5 * time.Second)
+	resynced := false
+	for {
+		select {
+		case notification := <-watcher.Notifications():
+			switch notification.Method {
+			case appwire.NotifyEvenerThreadResync:
+				resynced = true
+			case appwire.NotifyThreadReasoningEffortChanged:
+				if !resynced {
+					t.Error("the client was not told that a daemon serves the conversation again")
+				}
+				return
+			}
+		case <-emit.C:
+			fixture.daemon.Broadcast(fixture.sessionID, appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
+				ThreadID: fixture.sessionID, Ref: conversation, ReasoningEffort: "high",
+			})
+		case <-deadline:
+			t.Fatal("no frame of the conversation reached the client that did not send")
+		}
+	}
+}
+
+// A daemon can die inside a clear, after the replacement took the conversation
+// over and before anyone was told. Whoever has the conversation open is told to
+// read again and gets the replacement, although the index had not seen it yet.
+func TestClientsLearnOfAClearItsDaemonDiedIn(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
+	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	daemon := startAliasRecoveryDaemon(t, coldPreClearThreadID, coldPreClearThreadID)
+	daemon.entry.StateDir = stateDir
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, daemon.entry)
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
+	cfg := testWebConfig(t, hubcore.WebConfig{StateDir: root, Past: past, Roster: roster, RunDir: runDir})
+	hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(cfg, newHubSourceRegistry(cfg)).ServeWebSocket))
+	t.Cleanup(hub.Close)
+	roster.Refresh()
+	conversation := localAppRef(coldPreClearThreadID)
+	client := dialHubRPCInitialized(t, hub)
+	if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: conversation, Subscribe: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	seedPastAnswerJournal(t, stateDir, coldReplacementThreadID, "replacement answer")
+	recordClearedInto(t, stateDir, coldPreClearThreadID, coldReplacementThreadID)
+	moved := daemon.entry
+	moved.SessionID, moved.ThreadID = coldReplacementThreadID, coldReplacementThreadID
+	writeRendezvous(t, runDir, moved)
+	if err := daemon.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	roster.Refresh()
+
+	awaitRelayResync(t, client.Notifications(), coldPreClearThreadID, conversation, 10*time.Second)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: conversation, Subscribe: true, IncludeTurns: true, ItemLimit: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertReplacementAnswers(t, read.Thread)
+}
+
+// A client is told under the address it read with. The conversation keeps its
+// ref over a clear while the session that answers has an ID of its own, so each
+// way to name the two hears of a rename, without a daemon to announce it.
+func TestEveryReaderOfAnEndedClearedConversationHearsOfItsNewName(t *testing.T) {
+	conversation := localAppRef(coldPreClearThreadID)
+	for name, address := range map[string]appwire.ThreadReadParams{
+		"the conversation":                  {Ref: conversation},
+		"the conversation and its first ID": {Ref: conversation, ThreadID: coldPreClearThreadID},
+		"the conversation and its session":  {Ref: conversation, ThreadID: coldReplacementThreadID},
+		"the session's own ref":             {Ref: localAppRef(coldReplacementThreadID)},
+		"the session's ID without a ref":    {ThreadID: coldReplacementThreadID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cfg, sources, _ := clearedConversationFixture(t)
+			hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(testWebConfig(t, cfg), sources).ServeWebSocket))
+			t.Cleanup(hub.Close)
+			reader, renamer := dialHubRPCInitialized(t, hub), dialHubRPCInitialized(t, hub)
+			address.Subscribe = true
+			if _, err := reader.ThreadRead(ctx, address); err != nil {
+				t.Fatal(err)
+			}
+			if err := renamer.Request(ctx, appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: conversation, Name: "renamed"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := awaitThreadNameChanged(ctx, t, name, reader)
+			want := appwire.ThreadNameChangedParams{ThreadID: coldReplacementThreadID, Ref: conversation, Name: "renamed", Source: "user"}
+			if got != want {
+				t.Errorf("name change = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

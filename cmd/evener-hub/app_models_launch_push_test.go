@@ -55,7 +55,7 @@ func TestLaunchRefreshAnnouncesAChangedList(t *testing.T) {
 	if stale.Data[0].Model != "gen-1" {
 		t.Fatalf("precondition: served %q, want the stale gen-1", stale.Data[0].Model)
 	}
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 1 {
 		t.Fatalf("announced %d times after a refresh that changed the list, want once", *announced)
 	}
@@ -68,7 +68,7 @@ func TestLaunchRefreshOfAnUnchangedListStaysSilent(t *testing.T) {
 	if _, err := web.fetchLaunchModels(context.Background(), "", false); err != nil {
 		t.Fatalf("fetchLaunchModels: %v", err)
 	}
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 0 {
 		t.Fatalf("announced %d times after a refresh that changed nothing, want none", *announced)
 	}
@@ -133,7 +133,7 @@ func TestLaunchRefreshThatFailsStaysSilent(t *testing.T) {
 	if _, err := web.fetchLaunchModels(context.Background(), "", false); err != nil {
 		t.Fatalf("fetchLaunchModels: %v", err)
 	}
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 0 {
 		t.Fatalf("announced %d times after a failed refresh, want none", *announced)
 	}
@@ -162,7 +162,7 @@ func TestLaunchRefreshOfAnEvictedEntryAnnounces(t *testing.T) {
 	delete(web.launchModels.entries, "")
 	web.launchModels.mu.Unlock()
 	close(release)
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 1 {
 		t.Fatalf("announced %d times after refreshing an evicted entry, want once", *announced)
 	}

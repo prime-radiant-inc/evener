@@ -82,8 +82,11 @@ its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
 still waits for the connection-wide check. An accepted copy's check that fails
 while the connection stays up is asked again on the next recovery scan or
-resync, at first at once and then up to a minute apart; an answered check is not
-repeated by later resyncs.
+resync, at first at once and then up to a minute apart, also after the session
+has ended. A saved session's copy is only asked about, never sent again; a hub
+that cannot answer such a question leaves the check to be repeated. For a live
+session the first resync after each reconnect repeats an answered check, and
+later resyncs do not.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -120,7 +123,8 @@ target's storage-blocked fence — so a fenced target keeps Retry disabled
 exactly as its press would refuse.
 
 Every resume trigger — a composer, palette or ask-dock send on a fenced
-session, a recovery resend, the session notice's own Resume button — runs the
+session, a message the composer queues behind waiting ones there, a recovery
+resend, the session notice's own Resume button — runs the
 store's one resume sequence (`resumeSession`, whose `runResumeFencedForSend`
 in `cmd/evener-hub/frontend/src/stores/threads.ts` is the only production
 `resumeThread` caller), with one in-flight drive per ref: a press that
@@ -193,10 +197,52 @@ journal holds and the transcript does not.
   then, because changing the queue takes the daemon.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
-  explicit resume, held input never blocks it: nothing else would carry it.
+  explicit resume, held input never blocks it: the hub may have
+  [stopped trying](#a-session-that-crashed-with-messages-to-run).
 - The Swift iPhone client shows the held queue and other held input, such as a
   message that was starting a turn, in the transcript. It offers no actions on
   them.
+
+## A session that crashed with messages to run
+
+The sender of an accepted message holds a receipt and does not send it again.
+When the session's daemon dies first, the hub therefore
+[starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
+acting, and the new daemon runs the messages in their order, each once. A turn
+the crash cut off counts as such a message, and is finished as after any resume.
+It can therefore repeat a command whose effect had already happened.
+
+- Only a crash counts: the daemon's process is gone and its rendezvous file is
+  still there. A daemon that shuts down removes the file, whatever made it shut
+  down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
+- Only input that would run counts, by the
+  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
+  session stays stopped, and so does one whose waiting messages a Stop parked,
+  one whose journal cannot be read, and one with nothing but a goal to continue.
+- A session that a person force-stopped, shut down, archived, cleared or deleted
+  stays stopped. So does one whose Stop
+  [found no daemon](#a-stop-whose-session-has-no-daemon). The hub remembers that
+  Stop, and a shutdown the daemon died in, until the session is resumed or the
+  hub itself restarts. The unfinished turn then runs again. A Stop that a client
+  still [keeps](#a-stop-whose-session-has-no-daemon) ends it; after a Stop that
+  was refused, the person has to press Stop again. An ACP session waits for a
+  person's resume.
+- The start is the resume a message uses, under the same locks and
+  [pauses](#while-a-stopped-session-cannot-start). A message, a resume and the
+  hub's own start give the session one daemon between them.
+- The first try comes at once. A try that fails, or whose daemon dies again
+  before it finished a message, begins that pause, so the next ones follow after
+  1, 2, 4, 8, 16 and 30 seconds. After seven tries the session stays stopped and
+  its messages stay visible. A message that finishes, a message that arrives, or
+  a resume a person asks for gives the session all its tries again. That a
+  daemon started does not. The hub starts at most four such sessions at the same
+  time.
+- A hub that starts looks at the rendezvous files it finds, and at the sessions
+  of the dead daemons among them. It opens no other session for this. The tries
+  are counted in the hub's memory, so they begin again with it.
+- Each hub answers for the daemons of its own machine.
+- Clients learn of the start as of any resume: the session's status changes and
+  its subscribers read it again.
 
 ## The order of a client's own messages
 
@@ -206,10 +252,24 @@ arrives, whether it was written as a send, a queued message or a steer. The next
 message is therefore queued behind it even when the session reads idle. This
 covers messages written while the hub or the session's machine was away,
 including one pressed after the reconnect and before the session has been read.
+The tabs of a browser share one outbox and send it in one order, so a message
+that waits there counts in every tab, whichever tab wrote it.
 
+- In the browser, a Send, Queue or Steer pressed while the connection to the hub
+  is away goes into the outbox at once and leaves the box. Its row offers Edit
+  and Remove like any unsent message, and it goes out after the reconnect, also
+  when the page was reloaded meanwhile. A session that needs a resume is resumed
+  once the hub is back; after a reload it keeps the message until a person
+  resumes it.
+- The browser refuses such a press, and the words stay in the box, when the
+  connection has ended and does not redial, or when its storage cannot keep the
+  message. Actions that depend on what the session is doing now, such as Stop,
+  Clear, the queue actions and Retry of a failed turn, are refused while the
+  connection is away.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
-  releases it.
+  releases it. In the browser and on Android, a queued message that the session
+  accepted and does not show yet still counts as waiting.
 - Every client shows the session's queue in the session's order, whichever
   client wrote each message. In the browser, a message the session has already
   taken from the queue or started stands ahead of it. A message of this client
@@ -220,8 +280,8 @@ including one pressed after the reconnect and before the session has been read.
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
-- On the iPhone and Android, a Send on a session that needs a resume still
-  resumes it when it is queued behind waiting messages.
+- A Send on a session that needs a resume still resumes it when it is queued
+  behind waiting messages. So does a review sent from a document on Android.
 
 ## A Stop with no answer
 
@@ -251,7 +311,8 @@ timed out goes out again under its own id without a read before it.
 
 A Stop that went out and got no answer keeps its place in front of the
 client's later messages until its outcome is known. When its session's daemon
-has died, no daemon can answer, and only one of those messages would start one.
+has died, no daemon can answer, and the hub starts none for a session a person
+stopped, so only one of those messages would start one.
 
 - The browser, the iPhone and the Android client settle a Stop that has an unsent
   message behind it when a read establishes that no daemon runs the session: its
@@ -279,6 +340,10 @@ has died, no daemon can answer, and only one of those messages would start one.
   person must resume keeps its messages waiting for that.
 - The daemon may have died before it recorded a Stop that settles this way. Its
   unfinished turn then runs again ahead of the message, and a new Stop ends it.
+- A Stop also settles when it is refused because no turn
+  runs (`turnNotRunning`) or because no daemon serves the session
+  (`sessionUnavailable`, not to be retried). A Stop refused for any other reason
+  stays visible as a refused Stop.
 - Only a Stop settles this way. A message or a note save asks for something that
   is still to be done; see the next section. A Clear leaves the line; see
   [A Clear among a client's messages](#a-clear-among-a-clients-messages).
@@ -324,8 +389,10 @@ for it directly, and nothing queues behind it.
 - A session that runs a turn, holds a queue or waits for an answer does not
   offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
   not to be retried. It leaves the line as a refused control and the messages
-  behind it go out, also the answer that the session waits for. The person
-  presses Clear again when it is offered.
+  behind it go out, also the answer that the session waits for. The refusal
+  carries the daemon's reason, whether the hub or the daemon meets the work, and
+  every client shows it; the Android client puts `/clear` back into the composer.
+  The person presses Clear again when it is offered.
 - While the session is still being resumed there is no refusal: the Clear is
   offered until a daemon answers it. A session whose daemon is on its way out
   refuses it to be retried automatically.
@@ -356,6 +423,24 @@ for it directly, and nothing queues behind it.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.
+- A Clear whose session the hub cannot read is refused too, because the person
+  may have gone on by the time a retry would empty the session.
+- A refusal says nothing about an earlier attempt of the same Clear that may
+  have reached a daemon. Such a Clear stays delivery-uncertain.
+
+## When the hub checks a request before it sends it
+
+The hub reads the session before it forwards a note save, a link removal or a
+message whose input needs a capability. What this check stops was sent to no
+daemon:
+
+- When the check decides against the request, the hub refuses it by name: not
+  accepted, not to be retried.
+- When the session was resumed for the request and then cannot be read, nothing
+  is decided. The hub answers not accepted, to be retried automatically, unless
+  the read itself got a definite refusal. A message, and the browser's note
+  save, stay in the outbox and go out again. The phone clients save notes and
+  remove links directly: they show the failure and keep the note as a draft.
 
 ## While the session's machine is away
 
@@ -401,6 +486,9 @@ messages behind it, until the session starts.
   gone. The person can take the message back between two attempts: the browser
   and the Android client keep its Edit and Remove, and the iPhone offers Discard
   on touch and hold.
+- Every client that has the session open hears that a daemon serves it again, and
+  reads it anew. It does not matter who started the daemon, or whether the
+  client that did lost its connection before the daemon was ready.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
@@ -596,6 +684,22 @@ takes no input before that, so nothing typed can overwrite what was saved. The
 tries end when the draft is saved, moves to another session or goes with its
 hub. **Retry saving** and **Retry loading draft** do the same without the wait.
 
+Other small records on the phone wait out the same pauses (`useStorageRetry.ts`),
+and their warning goes with the first try that storage accepts. When the place to
+reopen after a restart cannot be saved, each try saves the screen and the hub in
+front at that moment, never the ones the first try refused.
+
+The unsaved shortcut changes of the hub settings are read again the same way, with
+or without a connection, and the unsaved detail-level changes while there is one.
+On a connection, the hub's values follow the first read that works, without **Check current shortcuts**. Changes
+stay closed until then, so no read replaces a newer edit, and what was typed in
+the shortcut editor stays there. A saved change that was read but makes no sense
+still waits for **Discard unreadable draft**.
+
+A session screen whose saved messages could not be opened or read tries again the
+same way. What the person asked for is not repeated by itself: a refused send
+keeps its draft, and a refused Discard keeps its message, until they press again.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`
@@ -618,7 +722,11 @@ Browser and native outboxes share one receipt-settlement rule from the AppWire
 package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receipt
 keeps an accepted copy of an input-bearing turn and of a note save until
 authoritative state describes it, a receipt-only control keeps none, and a
-recovery row a composer has edited outlives settlement.
+recovery row a composer has edited outlives settlement. A session that a Clear
+replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, that token also
@@ -685,8 +793,10 @@ under `queued-message-identity:v1:` plus the composite hub/ref key. Reads, write
 and null-client registration belong to effects. A current matching conversation
 supersedes this cache. The cache is local Edit/Remove authority only: it does not
 restore a conversation, enable Send, acquire transport or grant capabilities.
-Invalid or failed storage remains visible through Retry; a failed write is not
-durable success. No selected outbox row supplies this identity.
+Failed storage is tried again by itself after the drafts' pauses, and its message
+stays until a try works; Retry does the same without the wait. An invalid record
+stays visible until Retry finds a valid one. A failed write is not durable
+success. No selected outbox row supplies this identity.
 
 Older native records may retain wire image bytes but lack their original composer
 image-reference associations. Edit preserves their stored prose, including literal

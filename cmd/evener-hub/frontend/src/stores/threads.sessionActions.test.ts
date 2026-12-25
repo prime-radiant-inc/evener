@@ -1954,24 +1954,21 @@ describe("useThreadsStore.send", () => {
     });
   });
 
-  // Issue #195's RCA / PR #211's rejected transport-queuing design: a
-  // mutation whose first attempt may already be executing server-side must
-  // never blind-retry across a reconnect - it could double-fire a
-  // non-idempotent method like turn/start. Unlike the read-only actions
-  // (listJobs and siblings, gated through requireReadyClient), the mutation
-  // outbox's own enqueueMutationIntent (stores/threads.ts) checks
-  // client.state itself and rejects synchronously with no ready-wait -
-  // representative of the whole outbox family (steer/queue/interrupt/
-  // drainAsSteer/promoteQueuedAsSteer/cancelQueued all funnel through the
-  // same gate).
-  test("rejects synchronously while reconnecting, unlike the read-only actions (representative outbox mutation)", async () => {
-    const fake = connectFakeClient();
+  // A message is durable before any transport, so it waits for the connection.
+  // A control judges state this client cannot see while it is away, so it is
+  // refused at once and leaves nothing behind to act later.
+  test("a control pressed while reconnecting is refused and stores nothing", async () => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await threadsStore.getState().ensureThread("ref_a");
+    const before = fake.calls.length;
     fake.emitStateChange("reconnecting");
 
-    await expect(threadsStore.getState().send("ref_a", "hello")).rejects.toThrow(
-      /cannot enqueue mutation while reconnecting/,
-    );
-    expect(fake.calls).toHaveLength(0); // never sent
+    await expect(threadsStore.getState().interrupt("ref_a")).rejects.toBeInstanceOf(Error);
+    await expect(threadsStore.getState().drainAsSteer("ref_a", "words")).rejects.toBeInstanceOf(Error);
+    expect(await storage.listOutbox()).toEqual([]);
+    expect(fake.calls).toHaveLength(before);
   });
 });
 
@@ -2921,7 +2918,7 @@ test("a reconnect asks the journal for a saved session's retained copy", async (
 describe("a failed replay of an accepted copy", () => {
   // Every attempt to learn the copy's outcome is one status ask. The transcript
   // names no input, so nothing but the connection's own replay asks.
-  async function reconnectWithCopy(authoritative: boolean) {
+  async function reconnectWithCopy(live: boolean) {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
     onTestFinished(() => {
@@ -2940,16 +2937,16 @@ describe("a failed replay of an accepted copy", () => {
     await storage.settleApplied("m1", { retainDisplayCopy: true });
     setMutationStorageForTests(storage);
     const fake = connectMutationClient();
+    const hub = { live, answer: async (): Promise<"pending" | "reflected"> => "reflected" };
     fake.on("thread/read", (params) => {
       const ref = params.ref ?? "ref_a";
       return readResponse(ref, {
-        evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: authoritative },
+        evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: hub.live },
       });
     });
     const initialize = fake.initializeResult;
     if (!initialize) throw new Error("FakeClient has no initialize result");
     fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
-    const hub = { answer: async (): Promise<"pending" | "reflected"> => "reflected" };
     fake.on("evener/mutation/status", async (params) => {
       const projectionState = await hub.answer();
       return { receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState })) };
@@ -2987,6 +2984,21 @@ describe("a failed replay of an accepted copy", () => {
     hub.answer = async () => "reflected";
     await discover();
     expect(await settled()).toBe(true);
+  });
+
+  test("is asked again after its session ended", async () => {
+    const { fake, hub, asks, reconnect, discover, resync, settled } = await reconnectWithCopy(true);
+    hub.answer = refuse;
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    await flushIndexedDBUntil(() => false);
+    hub.live = false;
+    await resync();
+    hub.answer = async () => "reflected";
+    await discover();
+    expect(await settled()).toBe(true);
+    // A saved read proves no payload replay.
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   });
 
   test("on a resync is asked again, and an answered one is not repeated at each later resync", async () => {

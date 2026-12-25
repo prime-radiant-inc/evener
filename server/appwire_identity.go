@@ -29,6 +29,7 @@ type PreparedAppIdentity struct {
 	ref            string
 	projector      *appprojector.AppEventProjector
 	transcriptPath string
+	unwritten      bool // the transcript does not exist yet
 	recordedLength int64
 	bootGeneration string
 }
@@ -82,12 +83,14 @@ func PrepareAppIdentityForRef(sourceID, threadID, ref, transcriptPath string) (P
 		return PreparedAppIdentity{}, fmt.Errorf("app identity ref belongs to source %s, not %s", parsedRef.SourceID, sourceID)
 	}
 	path := strings.TrimSpace(transcriptPath)
+	unwritten := false
 	if path != "" {
 		header, err := transcriptHeader(path, transcript.DefaultMaxLineBytes)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			// Nothing is recorded: the thread has no history to serve.
-			path = ""
+			// Nothing is recorded: the thread has no history to serve until
+			// its session creates the file.
+			unwritten = true
 		case err != nil:
 			return PreparedAppIdentity{}, fmt.Errorf("transcript %s: %w", path, err)
 		case header.SessionID != "" && header.SessionID != threadID:
@@ -100,6 +103,7 @@ func PrepareAppIdentityForRef(sourceID, threadID, ref, transcriptPath string) (P
 		ref:            parsedRef.String(),
 		projector:      appprojector.NewAppEventProjector(threadID, parsedRef.String()),
 		transcriptPath: path,
+		unwritten:      unwritten,
 	}, nil
 }
 
@@ -167,7 +171,11 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 		s.appRef = newRef
 		s.appProjector = prepared.projector
 		var history *threadHistory
-		if prepared.transcriptPath != "" {
+		s.appUnwrittenRoot.Store(nil)
+		switch {
+		case prepared.unwritten:
+			s.appUnwrittenRoot.Store(&unwrittenRoot{threadID: prepared.threadID, ref: newRef, path: prepared.transcriptPath, bootGeneration: prepared.bootGeneration, epoch: epoch})
+		case prepared.transcriptPath != "":
 			history = s.ensureHistory(prepared.threadID, newRef, prepared.transcriptPath, prepared.recordedLength, epoch, prepared.bootGeneration)
 		}
 		oldDescendantIDs := make([]string, 0, len(s.appDescendants))
@@ -177,6 +185,7 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 		s.appDescendants = make(map[string]*appDescendantProjection)
 		s.appTaskPublications = make(map[string]taskPublicationCursor)
 		s.appActiveTurnID = ""
+		s.appCompactingThreadID = ""
 		s.appTurnEndStated = false
 		s.appPendingStableTurnID = ""
 		s.appDeferredTerminalNotifications = nil

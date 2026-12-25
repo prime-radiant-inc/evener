@@ -112,7 +112,10 @@ it("sends an interrupt that got no answer again while the turn it was pressed ag
 	const sent = calls(client, "turn/interrupt").length;
 	client.on("turn/interrupt", applied);
 	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
-	await runtime.reconcileAuthoritativeRead(lease!, await client.request("thread/read", { ref: "ref-1", includeTurns: true }));
+	await runtime.reconcileAuthoritativeRead(
+		lease!,
+		await client.request("thread/read", { ref: "ref-1", includeTurns: true }),
+	);
 	await vi.waitFor(() => expect(stops.stopping("ref-1")).toBe(false));
 	expect(calls(client, "turn/interrupt")).toHaveLength(sent + 1);
 	await runtime.stop();

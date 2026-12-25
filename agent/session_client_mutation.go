@@ -1438,7 +1438,8 @@ func (s *Session) InterruptClientMutation(
 	// those. The turn can settle between this sample and the fence; a Stop
 	// pressed as its turn ended then cancels nothing, which is the outcome it
 	// asked for.
-	sessionRunning := s.WireState() == string(SessionProcessing)
+	// A requested compaction is work to stop as well, with or without a turn.
+	sessionRunning := s.WireState() == string(SessionProcessing) || s.compactionRequested()
 	// The running execution is sampled alongside it for the same reason. Its id
 	// names the turn that is actually cancelled; the durable slot can name a
 	// reserved mutation turn that has not started (#5802).
@@ -1458,7 +1459,7 @@ func (s *Session) InterruptClientMutation(
 			return nil
 		}
 		if sessionIsQuiesced(sessionRunning, snapshot.ActiveTurnID) {
-			rejectClientMutation(record, appwire.Conflict("session is not processing"))
+			rejectClientMutation(record, appwire.TurnNotRunning())
 			return nil
 		}
 		// The fence records the durable name of the mutation this interrupt is
@@ -1554,7 +1555,11 @@ func (s *Session) InterruptClientMutation(
 		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
 	}
 	defer lookup.Lease.Release()
+	if cut := s.failedClosed.cutTurn.Load(); cut != nil {
+		cut.reply.Store(nil) // the Stop ends the turn that waits with it
+	}
 
+	s.stopRequestedCompaction()
 	if cancelAndWait != nil && !s.clientMutations.interruptCallbackCompleted(params.ClientMutationID) {
 		cancelAndWait()
 		current, terminal, err := s.clientMutations.markInterruptCallbackCompleted(lookup.Lease)
@@ -1616,6 +1621,10 @@ func (s *Session) InterruptClientMutation(
 	}
 	s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 	s.steeringMarked(recordedIDs)
+	if s.failedClosedRefusal() == nil {
+		// The turn may have been waiting to run again: nothing will end it now.
+		s.closeAbandonedExecutions(func(err error) { s.emit(events.WarningData{Message: err.Error()}) })
+	}
 	if returnedClaim {
 		// The durable queue grew a claimed-but-unrun message back. queueDepth
 		// and WireState read the process-local copy, so without this
@@ -2102,6 +2111,9 @@ type clientMutationStore struct {
 	interruptCallbacksCompleted map[string]struct{}
 	nextOwnerToken              uint64
 	faults                      clientMutationFaults
+	// dirNamed is set once a sync covered the name of the directory the
+	// snapshots are in, which the session may be the first to use.
+	dirNamed bool
 }
 
 type clientMutationLease struct {
@@ -2220,7 +2232,7 @@ func (s *clientMutationStore) executeAtomic(
 		next.Journal[request.ClientMutationID] = current
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
 		return clientMutationLookup{}, err
 	}
 	s.commitStateLocked(next)
@@ -2250,7 +2262,7 @@ func (s *clientMutationStore) executeAtomic(
 		return clientMutationLookup{}, err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}
@@ -2328,7 +2340,7 @@ func (s *clientMutationStore) reservePrepared(
 	retainClientMutationJournal(&next, time.Now())
 	record = next.Journal[request.ClientMutationID]
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
 		return clientMutationLookup{}, err
 	}
 	s.commitStateLocked(next)
@@ -2398,7 +2410,7 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}
@@ -2627,7 +2639,7 @@ func (s *clientMutationStore) mutateState(mutate func(*clientMutationSnapshot) e
 		return err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed || settled {
 		s.commitStateLocked(next)
 		s.unsaved = !renamed

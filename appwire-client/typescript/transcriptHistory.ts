@@ -1210,20 +1210,25 @@ function identityDisposition(held: HistoryState, identity: ReadIdentity): ReadDi
   return identity.length < held.length ? "discard" : "merge";
 }
 
-// Whether an identity is stale relative to held history, shared by both read
-// dispositions. The boot-generation verdict always runs first: a restarted
-// daemon's newer boot is applied even when its epoch restarts at zero, while a
-// read from an older boot is stale no matter what epoch it names. Only an
-// applied boot compares epochs; length and incarnation stay each disposition's
-// own rule.
+// Whether an identity is stale relative to held history (what an invalid
+// thread awaits, or what a live one holds), shared by both read dispositions.
+// The boot-generation verdict always runs first: a restarted daemon's newer
+// boot is applied even when its epoch restarts at zero, while a read from an
+// older boot is stale no matter what epoch it names. Only an applied boot
+// compares epochs; length and incarnation stay each disposition's own rule.
+//
+// Two absent boot generations compare equal without naming a boot, so between
+// them a lower epoch may be a restarted count. Another incarnation then is a
+// replacement, not an old read: the caller has already dropped every answer
+// that a newer request or an invalidation superseded. A push has no request to
+// order it, so classifySignal keeps ordering live updates and pages by epoch.
 function staleRead(held: HistoryState, identity: ReadIdentity): boolean {
-  if (held.invalidatedAtGeneration !== undefined) {
-    const { bootGeneration, epoch } = identity;
-    return classifySignal(held, { bootGeneration, epoch }) === "ignore";
-  }
-  const action = compareBootGeneration(held.bootGeneration, identity.bootGeneration);
-  if (action === "ignore") return true;
-  return action === "apply" && identity.epoch < held.epoch;
+  const { bootGeneration, epoch } = held.awaited ?? held;
+  const action = compareBootGeneration(bootGeneration, identity.bootGeneration);
+  if (action !== "apply") return action === "ignore";
+  if (identity.epoch >= epoch) return false;
+  const bootsNamed = bootGeneration !== "" || identity.bootGeneration !== "";
+  return bootsNamed || identity.incarnation === undefined || identity.incarnation === held.incarnation;
 }
 
 // What a latest-window response does to held history. Request generations
@@ -1440,6 +1445,13 @@ function turnModelsToFragment(turns: readonly TurnModel[]): HistoryFragment {
   };
 }
 
+interface ReadModelSignal {
+  readonly deltaOnly?: boolean;
+  readonly replacedHeldHistory?: boolean;
+  /** The read was requested after the held history was last invalidated. */
+  readonly issuedAfterInvalidation?: boolean;
+}
+
 // readDisposition for a caller with no request-generation protocol of its
 // own (see applyReadModel's doc comment: no issueLatestWindowRead, no
 // requestGeneration on the wire request, so appliedGeneration is always the
@@ -1455,12 +1467,20 @@ function turnModelsToFragment(turns: readonly TurnModel[]): HistoryFragment {
 // generation/epoch (older or equal to what invalidated it) still discards,
 // but anything else — the fresh read's own snapshot, whatever it is —
 // resolves the invalidation, since it is the only signal this caller has.
+// A lower epoch without boot generations is the one identity that needs the
+// caller's word: only a read issued after the invalidation can come from a
+// later boot than the invalidating signal. A live thread needs none, because
+// its epoch came from a read and the caller drops answers older than that one.
 function readModelDisposition(
   held: HistoryState,
   freshHistory: HistoryState | undefined,
-  readSignal?: { readonly deltaOnly?: boolean; readonly replacedHeldHistory?: boolean },
+  readSignal?: ReadModelSignal,
 ): ReadDisposition {
   if (freshHistory === undefined) return "merge";
+  if (held.invalidatedAtGeneration !== undefined && readSignal?.issuedAfterInvalidation !== true) {
+    const { bootGeneration, epoch } = freshHistory;
+    if (classifySignal(held, { bootGeneration, epoch }) === "ignore") return "discard";
+  }
   if (readSignal?.replacedHeldHistory === true) {
     // A read that replaced the held history is the authority on its window;
     // an older identity is still a response the wire disowned.
@@ -1836,7 +1856,7 @@ export function applyReadModel<M extends ThreadModel>(
   // response names only what changed and replaces nothing; a stale-snapshot
   // recovery replaces the held window. Without them a delta carrying a new
   // epoch/incarnation would replace held pages with an empty slice.
-  readSignal?: { readonly deltaOnly?: boolean; readonly replacedHeldHistory?: boolean },
+  readSignal?: ReadModelSignal,
 ): ThreadModel & ModelExtras<M> {
   const held = model.history ?? EMPTY_HISTORY;
   const freshHistory = fresh.history;

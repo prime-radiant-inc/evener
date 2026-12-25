@@ -22,7 +22,8 @@ import {
 	readDraftOutcomeWithValue,
 } from "./nativePreferenceDrafts";
 import type { NativePreferences, NativePreferencesSnapshot } from "./nativePreferences";
-import { keybindingsErrorMessage } from "./nativePreferences";
+import { keybindingsErrorMessage, storageRefused } from "./nativePreferences";
+import { type StorageState, useStorageRetry } from "./useStorageRetry";
 
 interface Preferences {
 	hubId: string | null;
@@ -175,6 +176,9 @@ export function NativePreferencesProvider({ children }: { children: ReactNode })
 	// failed probe right after switching hubs would keep showing the old
 	// hub's classification under the new hub's name.
 	const probedHubId = useRef<string | null>(null);
+	// Counts the storage retries made without a live model; each one runs the
+	// two store-free reads below again.
+	const [probe, setProbe] = useState(0);
 	useEffect(() => {
 		// Runs independently of connection state (see the field's own comment
 		// on Preferences.offlineDraftUnreadable): a cold offline start never
@@ -208,7 +212,7 @@ export function NativePreferencesProvider({ children }: { children: ReactNode })
 		probedHubId.current = hubId;
 		setOfflineStorageUnavailable(false);
 		setOfflineDraftUnreadable(outcome === "unreadable");
-	}, [hubId, state]);
+	}, [hubId, state, probe]);
 	// The one retained-snapshot patch seam: a projection lands only while
 	// that snapshot is not owned by a live, connected model of the current
 	// client (whose own publishes own the display), and only for the
@@ -237,7 +241,7 @@ export function NativePreferencesProvider({ children }: { children: ReactNode })
 		const expectedClient = bound.client;
 		const result = readDraftOutcomeWithValue(nativeKeybindingDrafts(hubId, backend), isReadableKeybindingDraft);
 		reconcileRetainedDraft(expectedClient, result);
-	}, [hubId, client, state, bound?.client]);
+	}, [hubId, client, state, bound?.client, probe]);
 	const discardUnreadableKeybindingsDraft = (): DiscardStoredDraftResult | "storageUnavailable" | null => {
 		if (!hubId) return null;
 		const storage = nativeKeybindingDrafts(hubId, backend);
@@ -364,6 +368,22 @@ export function NativePreferencesProvider({ children }: { children: ReactNode })
 		};
 	}, [client, hubId]);
 	const selected = bound?.hubId === hubId ? bound : null;
+	const connected = !!client && state === "ready" && selected?.client === client;
+	const live = connected ? selected : null;
+	let storage: StorageState = "working";
+	if (live) {
+		const domains = [live.snapshot.keybindings, live.snapshot.transcriptMobile];
+		if (domains.some(storageRefused)) storage = "refused";
+		// The hub's answer can still make the store write its draft, which a full
+		// phone refuses again.
+		else if (domains.some((domain) => domain.loading)) storage = "trying";
+	} else if (offlineStorageUnavailable || (selected && storageRefused(selected.snapshot.keybindings))) {
+		storage = "refused";
+	}
+	useStorageRetry(storage, live?.model ?? hubId, () => {
+		if (live) void live.model.retryStorage();
+		else setProbe((value) => value + 1);
+	});
 	return (
 		<Context.Provider
 			value={{
@@ -371,7 +391,7 @@ export function NativePreferencesProvider({ children }: { children: ReactNode })
 				model: selected?.client === client ? selected.model : null,
 				snapshot: selected?.snapshot ?? null,
 				config: selected?.config ?? null,
-				connected: !!client && state === "ready" && selected?.client === client,
+				connected,
 				offlineDraftUnreadable,
 				offlineStorageUnavailable,
 				discardUnreadableKeybindingsDraft,

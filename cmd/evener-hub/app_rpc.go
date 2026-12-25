@@ -93,19 +93,23 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// process groups running, so the same announcement reaps them (#4843).
 		// The reap runs off this path because it reads journals and signals process
 		// groups, and the announcement owes it no ordering; it is idempotent, so
-		// one cut short by a hub exit is finished by the next start's sweep.
+		// one cut short by a hub exit is finished by the next start's sweep. It
+		// comes before the restart, whose daemon may start jobs of its own.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
-			// From here on the saved record alone says which session answers for
-			// the conversation, so the index holds it before anyone re-reads.
 			if cfg.Past != nil {
-				cfg.Past.FindForRead(gone.SessionID)
+				indexDepartedConversation(cfg.Past, roster, gone)
 			}
 			local.AnnounceDaemonGone(gone.Entry, gone.SessionID)
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()
 			}
-			go reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+			go func() {
+				reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+				if cfg.RestartCrashed != nil {
+					cfg.RestartCrashed(gone)
+				}
+			}()
 		})
 		registry.Add(local)
 	}
@@ -127,6 +131,23 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// indexDepartedConversation makes the index current for the conversation gone
+// served. From here on the saved record alone says which session answers for it,
+// so the index holds that record before anyone re-reads. A daemon that died
+// inside a thread/clear announced no replacement; the marker it left names it.
+func indexDepartedConversation(past *hubcore.PastIndex, roster *hubcore.Roster, gone hubcore.LiveEntry) {
+	past.FindForRead(gone.SessionID)
+	ref := hubcore.LiveRowRef(gone)
+	for _, left := range roster.Listing() {
+		if left.Crashed && hubcore.LiveRowRef(left) == ref {
+			past.FindForRead(left.SessionID)
+		}
+	}
+	if conversation, err := appwire.ParseRef(ref); err == nil {
+		past.RefreshStatus(past.RootIndex().ConversationSessions(conversation.ThreadID)...)
+	}
 }
 
 // localRosterEntriesView is the local source's shared display view of the
@@ -843,6 +864,80 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	return adoptCallerMutationID(err, clientMutationID)
 }
 
+// refusedBeforeSend names clientMutationID as not accepted by err, a failure
+// the hub met before it sent the mutation to a daemon. Only the place that
+// knows nothing was sent may call it: a daemon can answer with the same code
+// and text.
+//
+// A few failures keep their own answer. A read that failed decided nothing (see
+// uncheckedError); a session without a daemon is what a resume is for; a
+// deleted target, a recovery or restart fence and a refused request shape each
+// tell the client more; and the caller's own cancellation is no mutation
+// outcome.
+func refusedBeforeSend(clientMutationID string, err error) error {
+	if _, unchecked := errors.AsType[uncheckedError](err); unchecked ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isSessionUnavailableError(err) || !resumeMayRecover(err) || isShapeRefusal(err) {
+		return unsentError{error: err, cause: err}
+	}
+	return unsentError{error: causedWireError{wire: appserver.WireError(err).NotAccepted(clientMutationID), cause: err}, cause: err}
+}
+
+// unsentError is the answer to an attempt that failed before it sent the
+// mutation. cause is the failure without what the answer says of the mutation.
+type unsentError struct {
+	error
+	cause error
+}
+
+func (e unsentError) Unwrap() error { return e.error }
+
+// provesUnsent reports whether the failure of an attempt proves that no daemon
+// got the mutation.
+func provesUnsent(err error) bool {
+	if _, unsent := errors.AsType[unsentError](err); unsent {
+		return true
+	}
+	if _, unchecked := errors.AsType[uncheckedError](err); unchecked {
+		return true
+	}
+	if _, unforwarded := appsource.MutationNeverForwarded(err); unforwarded {
+		return true
+	}
+	data, _ := typedWireErrorData(err)
+	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted
+}
+
+// retryFailure is the failure of a retry as it counts for the whole request.
+// Without proof that the attempt before it sent nothing, that attempt may have
+// been carried out and lost its answer, so a retry that failed before its own
+// send settles nothing, and only its bare cause is left.
+func retryFailure(firstUnsent bool, err error) error {
+	if firstUnsent {
+		return err
+	}
+	if unsent, ok := errors.AsType[unsentError](err); ok {
+		err = unsent.cause
+	}
+	if unchecked, ok := errors.AsType[uncheckedError](err); ok {
+		err = unchecked.error
+	}
+	return err
+}
+
+// uncheckedError is the failure of a read that a check before the send needed.
+// The check could not be made, which says nothing for or against the request.
+type uncheckedError struct{ error }
+
+func (e uncheckedError) Unwrap() error { return e.error }
+
+// refusesRead reports whether a read failed with an answer that asking again
+// would only repeat: the request, its method or its target is refused.
+func refusesRead(err error) bool {
+	wire := appserver.WireError(err)
+	return wire.Code == appwire.CodeInvalidParams || wire.Code == appwire.CodeInvalidRequest || wire.Code == appwire.CodeMethodNotFound
+}
+
 // requireClientMutationID refuses a mutation request that carries no
 // clientMutationId, which every receipt-bearing mutation correlates on.
 func requireClientMutationID(clientMutationID string) error {
@@ -989,6 +1084,14 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	// Nothing was sent when the read before it failed. The client offers the
+	// request again, unless the read would only get the same refusal.
+	if unchecked, ok := errors.AsType[uncheckedError](err); ok && resumeMayRecover(err) {
+		if refusesRead(err) {
+			return refusedBeforeSend(clientMutationID, unchecked.error)
+		}
+		return unservedMutationError(clientMutationID, err)
 	}
 	return blockedUnknownMutationError(clientMutationID, err)
 }
@@ -1514,6 +1617,9 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	if sources != nil {
 		sources.SetOnSessionResumed(relay.resyncResumedThread)
 	}
+	if cfg.Roster != nil {
+		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
@@ -1947,11 +2053,7 @@ func registerThreadHandlers(
 		if err := requireClientMutationID(params.ClientMutationID); err != nil {
 			return appwire.TurnInterruptResponse{}, err
 		}
-		resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnInterruptResponse, error) {
-			return source.InterruptTurn(ctx, params)
-		})
-		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
-		return resp, err
+		return interruptTurnControl(ctx, cfg, sources, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {

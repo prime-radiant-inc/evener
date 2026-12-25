@@ -242,7 +242,7 @@ func (s *Session) unavailableMemoryToolNames() []string {
 // decides what to keep, so a delegate keeps only read and search. Run after
 // registration, before caching definitions.
 func (s *Session) filterUnavailableMemoryTools() {
-	if memoryNamespaceUnavailable(s.cfg) {
+	if memoryNamespaceUnavailable(&s.cfg) {
 		for name := range s.reg.RegisteredNames() {
 			if strings.HasPrefix(name, "memory_") {
 				s.reg.Remove(name)
@@ -263,7 +263,8 @@ func (s *Session) filterUnavailableMemoryTools() {
 // memory_ name on exactly this condition (registerCommunicateTool), and the two
 // must not diverge. Session.memoryContextEnabled is deliberately NOT used — it
 // consults the registry, which is not yet installed while core tools register.
-func memoryNamespaceUnavailable(cfg SessionConfig) bool {
+// It takes the config by pointer for the reason interactiveRootSession does.
+func memoryNamespaceUnavailable(cfg *SessionConfig) bool {
 	return cfg.DisableMemory || cfg.MemoryStateRoot == ""
 }
 

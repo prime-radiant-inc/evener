@@ -110,8 +110,10 @@ type Config struct {
 	// ResumeKilledSessionsOnBoot resumes, at boot, every session whose daemon
 	// died with the previous hub instance — a supervised restart under
 	// systemd's default KillMode=control-group, a machine freeze or a power
-	// loss stop them mid-turn, and without this knob the sessions sit stopped
-	// until someone resumes each by hand. While the knob is on the hub records
+	// loss stop them mid-turn. Without this knob the hub restarts only the
+	// sessions that crashed with accepted input still to run (see
+	// crashRestarter), and the others sit stopped until someone resumes each
+	// by hand. While the knob is on the hub records
 	// the sessions it believes live in a durable live-set, and a boot resumes
 	// exactly the rows whose daemon it finds gone, so sessions that stopped
 	// while a hub was watching are not recorded and force-stopped sessions are
