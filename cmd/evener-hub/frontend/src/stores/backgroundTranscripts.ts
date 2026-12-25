@@ -19,13 +19,14 @@ import {
 import { acquireBackgroundThread, type BackgroundThreadLease } from "./threads";
 
 /** Every Live session ref in a navigation page, walking nested children. A
- * row qualifies only when it is a real session (`kind === "session"`) and
- * currently Live; delegates, archived and ended rows are excluded. Refs stay
+ * row qualifies only when it is a real session (`kind === "session"`),
+ * currently Live and on a host within reach, for no other can be read;
+ * delegates, archived and ended rows are excluded. Refs stay
  * opaque and client-qualified, so the same id on two hosts yields two refs. */
 export function eligibleLiveRefs(rows: readonly NavigationSessionSummary[]): Set<string> {
   const refs = new Set<string>();
   const visit = (row: NavigationSessionSummary): void => {
-    if (row.kind === "session" && row.live) refs.add(row.ref);
+    if (row.kind === "session" && row.live && !row.offline) refs.add(row.ref);
     for (const child of row.children) visit(child);
   };
   for (const row of rows) visit(row);
