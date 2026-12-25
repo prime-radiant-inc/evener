@@ -1078,7 +1078,10 @@ reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
 An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status.
+for status. While the row stays open, a failed read repeats with growing pauses
+until it lands; a refusal that no retry can clear (the job or its session is
+gone, or the request is invalid) ends the repeats. A job's hover card reads its
+tail the same way.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
