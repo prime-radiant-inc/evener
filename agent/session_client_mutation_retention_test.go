@@ -123,6 +123,10 @@ func TestClientMutationJournalDropsOnlyOldSettledRecordsBeyondTheNewest(t *testi
 	if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("retry of a retained mutation = %+v, %v, want its receipt replayed", replay.Receipt, err)
 	}
+	rerun, err := store.SetHumanNote(old[1], "the note")
+	if err != nil || rerun.Receipt.Disposition != appwire.MutationDispositionApplied {
+		t.Fatalf("retry of a dropped mutation = %+v, %v, want it applied as a new one", rerun.Receipt, err)
+	}
 }
 
 // Records journaled without a settlement time count as settled when first

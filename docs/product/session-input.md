@@ -68,7 +68,11 @@ daemon journals them.
 
 The journal decodes strictly. An Evener version that does not know a field in
 it, such as `settled_at`, refuses to open that session and leaves the file
-unchanged; a version that knows the field opens it normally.
+unchanged; a version that knows the field opens it normally. A hub that does
+not know the field also cannot read that journal from disk once the session has
+exited, so `evener/mutation/status` returns an error instead of receipts. The
+client's unconfirmed sends stay unresolved until the hub restarts on a version
+that knows the field.
 
 ## Queue, steering and Stop holds
 
