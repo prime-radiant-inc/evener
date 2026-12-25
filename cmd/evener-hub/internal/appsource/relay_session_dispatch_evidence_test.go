@@ -255,6 +255,9 @@ func TestRelaySessionRemovesListenerWhenItsContextEnds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		s.mu.Lock()
+		listener := s.listeners[s.nextListener]
+		s.mu.Unlock()
 		cancel()
 		synctest.Wait()
 		s.mu.Lock()
@@ -262,6 +265,12 @@ func TestRelaySessionRemovesListenerWhenItsContextEnds(t *testing.T) {
 		s.mu.Unlock()
 		if registered != 0 {
 			t.Fatalf("registered listeners = %d after context end, want 0", registered)
+		}
+		// A publisher waiting on this listener is released by its done signal.
+		select {
+		case <-listener.done:
+		default:
+			t.Fatal("a removed listener was not closed")
 		}
 		select {
 		case _, open := <-out:
