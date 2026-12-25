@@ -400,8 +400,8 @@ A Stop that went out and got no answer keeps its place in front of the
 client's later messages until its outcome is known. When its session's daemon
 has died, no daemon can answer, and only one of those messages would start one.
 
-- The browser, the iPhone and the Android client settle a Stop that has an unsent
-  message behind it when a read establishes that no daemon runs the session: its
+- The browser and the iPhone settle a Stop that has an unsent message behind it
+  when a read establishes that no daemon runs the session: its
   status is `notLoaded` and its
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
   the saved index without a fallback reason. The messages behind the Stop go out
