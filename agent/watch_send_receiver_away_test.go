@@ -630,3 +630,44 @@ func TestWatchSendThatWasTakenOwesOnlyItsRecord(t *testing.T) {
 		})
 	}
 }
+
+// A delegate without a runtime has no loop a wake could reach, so what it owes
+// a returned delegate is handed over from its journal.
+func TestWatchSendOfAColdSourceReachesItsReturnedReceiver(t *testing.T) {
+	for _, below := range []bool{true, false} {
+		t.Run(fmt.Sprintf("source below the receiver=%t", below), func(t *testing.T) {
+			fixture := newReturnableDelegateFixture(t)
+			oweDelegateShellReport(t, fixture)
+			parentID := ""
+			if below {
+				parentID = fixture.delegateID
+			}
+			source := addDelegateBelow(t, &fixture, "dlg_source", parentID)
+			other := addDelegateBelow(t, &fixture, "dlg_away", "")
+			var states []jobstore.WatchSendState
+			for i, receiver := range []idleDelegateRestoreInputFixture{fixture, other} {
+				state := watchSendOwedTo(receiver, receiver.delegateID, int64(i))
+				state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+				saveWatchSend(t, delegateCommandJournal(source), state)
+				states = append(states, state)
+			}
+			replaceFileForTest(t, other.transcriptPath, zeroMiddle)
+			heal := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+			clk := agenttest.NewFakeClock()
+			root := restoreWithDelegateStorage(t, fixture, clk)
+			defer root.Close()
+			heal()
+			retryDelegateStorage(clk)
+
+			requireWatchSendReceived(t, fixture, states[0], 1)
+			stored, err := jobstore.ReadEvents(delegateCommandJournal(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending := jobstore.FoldWatchSends(stored).Pending
+			if pending[states[0].Key] != nil || pending[states[1].Key] == nil {
+				t.Fatalf("the source owes %v, want only the send to the delegate that is still away", pending)
+			}
+		})
+	}
+}

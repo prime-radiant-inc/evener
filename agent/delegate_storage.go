@@ -447,8 +447,11 @@ func (s *Session) resumeRecoveredDelegate(delegateID string) error {
 	if err := s.executeDelegateMutationPlans(delegateMutationPlans{deliveries: deliveries}); err != nil {
 		return err
 	}
-	// The delegate's own restore delivers the watch frames and command
-	// completions its journal still holds.
+	if err := c.deliverColdWatchSends(returned); err != nil {
+		s.emit(warningDataFromError("deliver watch news to a delegate whose files can be read again", err))
+	}
+	// The delegate's own restore delivers the command completions its journal
+	// still holds.
 	if c.residentDelegateRuntime(delegateID) != nil {
 		return nil
 	}
