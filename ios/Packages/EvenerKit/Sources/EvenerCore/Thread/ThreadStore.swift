@@ -917,7 +917,8 @@ public final class ThreadStore {
         guard !wanted.isEmpty else { return }
         while !Task.isCancelled, !closed {
             if let bodyFetch {
-                try await bodyFetch.value
+                // Its failure belongs to the rows it asked for.
+                _ = await bodyFetch.result
                 continue
             }
             guard let model, let held = model.history, held.isLive, let incarnation = held.incarnation else {

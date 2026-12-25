@@ -828,10 +828,12 @@ shared planner; a preview replay cannot shorten complete text.
 
 The iPhone app's [transcript](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/TranscriptPresentation.swift)
 reads the omitted bodies of the rows on screen, at most 32 in one request and
-one request at a time per session. After a failed read, an open row asks again:
+one request at a time per session. After a failed read, every one of these rows
+asks again, also a folded thought and a long reply that shows its first part:
 after pauses that grow from 1 to 30 seconds, and at once when a new connection
-can read bodies. Closing the row or the conversation ends that. Other rows ask
-again on their next demand. A body the hub reports missing is not asked for
+can read bodies. That ends when the row leaves the screen, a closed row needs no
+body any more, or the conversation closes. A request that waited behind a failed
+one still goes out. A body the hub reports missing is not asked for
 again unless the row gets a newer version, and the other rows of that request
 still get theirs.
 
