@@ -60,7 +60,8 @@ async function steer(phone, { text, images }) {
   const before = new Set(ghosts(phone).map((g) => g.key));
   const result = await send(phone, { text, images });
   if (!result.taken) return result;
-  const fresh = () => ghosts(phone).find((g) => !before.has(g.key) && g.buttons.includes("steerNow"));
+  // An earlier message may get another key when the hub takes it, so the text decides too.
+  const fresh = () => ghosts(phone).find((g) => !before.has(g.key) && (text === undefined || g.text.trim() === text.trim()) && g.buttons.includes("steerNow"));
   if (!(await phone.until(() => fresh() !== undefined, PATIENCE))) return refused("the queued message offered no Steer");
   return ghostAction(phone, fresh().key, ["Steer now"]);
 }
