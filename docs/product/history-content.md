@@ -141,7 +141,11 @@ updates the answer contains and text appended to a live row that began before
 the read. Rows merge by version, so a repeated row changes nothing. Without such
 an update the answer alone stands. An answer from saved history gives no order
 against live updates and drops them. The shared rule is `notificationsPastRead`
-in the [reducer](../../appwire-client/typescript/reducer.ts).
+in the [reducer](../../appwire-client/typescript/reducer.ts), ported to the
+iPhone app's [reducer](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift).
+When the connection changes or notifications are lost during a read, rows can be
+missing between the updates and the answer, so the iPhone app folds none of them
+onto it.
 
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
