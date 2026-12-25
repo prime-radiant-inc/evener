@@ -141,7 +141,9 @@ func (r *Runner) note(c *Client, ref, text string, kind int) {
 func (r *Runner) checkNotes() {
 	for i, wrote := range r.notes {
 		if wrote.kind != typed || wrote.boot != wrote.client.Boot || slices.ContainsFunc(r.notes[i+1:], func(n *note) bool {
-			return n.chat == wrote.chat && n.client == wrote.client && (n.kind == typed || n.text == wrote.text)
+			// Tabs of one browser save from one store: either sends what was written in the other.
+			return n.chat == wrote.chat && (n.client == wrote.client && (n.kind == typed || n.text == wrote.text) ||
+				n.kind == sent && n.text == wrote.text && n.client.Profile == wrote.client.Profile)
 		}) {
 			continue
 		}
