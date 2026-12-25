@@ -19,6 +19,7 @@ import type {
 	AnyNotification,
 	AppwireClient,
 	AppwireClientLike,
+	ForkParent,
 	ThreadSubscriptionLease,
 	InputItem,
 	MethodName,
@@ -202,7 +203,9 @@ export interface ConversationGoalActions {
 }
 
 export interface ConversationForkActions {
-	forkAside(): Promise<ThreadForkResponse>;
+	/** `parent` is what the client holds of the session, which tells a repeated
+	 * request from one made after another message. */
+	forkAside(parent: ForkParent | null): Promise<ThreadForkResponse>;
 }
 
 export interface ConversationTurnForkActions {
@@ -957,10 +960,10 @@ export function createConversationService<ReadLease = unknown>(
 			return response;
 		},
 
-		async forkAside() {
+		async forkAside(parent) {
 			requireCap("forkFromTurn", "forkAside");
 			const parentRef = requireRef();
-			const response = await unansweredAsides.send(client, { ref: parentRef, aside: true }, idFactory);
+			const response = await unansweredAsides.send(client, { ref: parentRef, aside: true }, parent, idFactory);
 			const childRef = nonemptyString(response.thread?.evener?.ref, "aside session reference");
 			if (childRef === parentRef) throw new Error("The aside response did not identify a new session.");
 			return response;
