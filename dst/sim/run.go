@@ -61,13 +61,13 @@ type Runner struct {
 	Film     *Film
 	Ends     []End
 	acting   map[string]func(end ActEnd) // actions a client has yet to finish
-	pulled   map[string]bool                         // by marker: Edit was pressed and could not be finished
-	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
-	noise    *Noise                                  // counts while the runner listens
-	answered map[string]time.Duration                // by client and batch: when a question was answered
-	vanished time.Duration                           // when connections last led nowhere
-	inForm   map[string]string                       // message → client whose new-session form still holds it
-	tookBy   map[string]*Client                      // by marker: the client that last took it
+	pulled   map[string]bool             // by marker: Edit was pressed and could not be finished
+	editing  map[*Client]bool            // who has a waiting message on the way back to the box
+	noise    *Noise                      // counts while the runner listens
+	answered map[string]time.Duration    // by client and batch: when a question was answered
+	vanished time.Duration               // when connections last led nowhere
+	inForm   map[string]string           // message → client whose new-session form still holds it
+	tookBy   map[string]*Client          // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
 	lacks    map[string][]string       // what the hub and the daemons that start now are too old for
@@ -136,7 +136,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	if r.Film != nil {
 		r.film(r.Film)
 	}
-	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
+	r.acting, r.editing = map[string]func(ActEnd){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
 	r.pulled = map[string]bool{}
 	r.answered = map[string]time.Duration{}

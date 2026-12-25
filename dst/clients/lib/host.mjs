@@ -145,6 +145,12 @@ export class World {
       });
     });
   }
+  // The conversation on screen as a late action ends: by the time the caller hears of the end, the next action may
+  // have opened another one.
+  shown(realm) {
+    const ref = this.kind.view(realm)?.open?.ref;
+    return ref === undefined ? {} : { ref };
+  }
   // Clients other than the addressed one that have something to do, with the time it is due.
   wake() {
     let wake;
@@ -291,12 +297,6 @@ const OPS = {
       return outcome ?? { taken: false, pending: true, act: id };
     };
     return { realm, after };
-  },
-  // The conversation on screen as a late action ends: by the time the caller hears of the end, the next action may
-  // have opened another one.
-  shown(realm) {
-    const ref = this.kind.view(realm)?.open?.ref;
-    return ref === undefined ? {} : { ref };
   },
   view(request) {
     const realm = this.realm(request.client);
