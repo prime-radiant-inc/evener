@@ -12,9 +12,11 @@ export async function act(realm, action) {
   const page = new Page(realm);
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
-  // A dialog that an earlier action left open covers the page: a person closes it before doing anything else.
+  // A dialog that an earlier action left open covers the page: a person closes it before doing anything else. On a
+  // narrow page the overview and the list of sessions are dialogs too, and pages a person leaves open.
   const { document: doc } = page;
-  const dialog = () => find(doc, "[role=dialog], [role=alertdialog]");
+  const isPage = (el) => el.closest(PAGE) !== null || find(el, PAGE) !== null;
+  const dialog = () => find(doc, "[role=dialog], [role=alertdialog]", (el) => !isPage(el));
   if (action.do !== "press" && dialog() !== null) {
     await page.key(dialog(), "Escape");
     if (!(await realm.until(() => dialog() === null, PATIENCE))) return refused("a dialog is open");
@@ -23,6 +25,7 @@ export async function act(realm, action) {
   return run(page, action);
 }
 
+const PAGE = "[data-testid=activity-sidebar], [data-testid=rail]";
 const ACTIONS = {
   start,
   open,
