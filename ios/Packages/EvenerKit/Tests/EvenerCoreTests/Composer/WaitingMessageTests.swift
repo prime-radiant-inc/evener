@@ -128,6 +128,24 @@ struct WaitingMessageTests {
         #expect(composer.actions(for: row).isEmpty)
     }
 
+    /// The queue of a session that shut down is in its files, where only the
+    /// daemon a resume starts can change it. A press on a row drawn before the
+    /// session ended must not copy a message that still runs.
+    @Test(arguments: [ThreadStatusValue.ended, ThreadStatusValue.closed, ThreadStatusValue.notLoaded])
+    func theQueueOfAStoppedSessionOffersNothing(_ status: String) async throws {
+        let (composer, _) = try makeComposer()
+        let drawn = rows[0]
+        source.thread = working(queue: ["entry-1": "first", "entry-2": "second"], status: status)
+        for row in [drawn, rows[0]] {
+            #expect(composer.actions(for: row).isEmpty)
+            await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(row) }
+            await #expect(throws: WaitingMessageError.unavailable) { try await composer.remove(row) }
+        }
+        #expect(composer.queuedSteer == nil)
+        #expect(composer.draft.isEmpty)
+        #expect(connection.calls(to: .turnCancelQueued).isEmpty)
+    }
+
     @Test func thisPhonesOwnMessageOffersOnlyRemovalAndOnlyWhenItsDeliveryIsUnknown() throws {
         let (composer, _) = try makeComposer()
         let sending = PendingRows(
