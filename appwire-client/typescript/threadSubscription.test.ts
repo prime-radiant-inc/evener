@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
+import { WireError } from "./errors";
 import { SessionActivityStore } from "./sessionActivityStore";
 import { activityClient, activityRef, activityState, threadFixture } from "./sessionActivityTestUtils";
 import { deferred } from "./testing/deferred";
@@ -1174,6 +1175,59 @@ test("failed subscribe retries on the owner's attempt and rich reads are indepen
   await read;
   lease.release();
 });
+const invalidParams = -32602;
+for (const { evenerErrorInfo, asked } of [
+  { evenerErrorInfo: "outlineUnsupported", asked: { includeTurns: true, itemsView: "outline" } },
+  {
+    evenerErrorInfo: "transcriptItemCursorStale",
+    asked: { includeTurns: true, heldSnapshot: { incarnation: "held", length: 1 } },
+  },
+]) {
+  test(`${evenerErrorInfo} refuses only the read that asked for that transcript`, async () => {
+    const client = activityClient(),
+      refusal = deferred<ThreadReadResponse>(),
+      entered = deferred<void>();
+    client.on("thread/read", ({ itemsView, heldSnapshot }) => {
+      if (!itemsView && !heldSnapshot) return threadFixture();
+      entered.resolve();
+      return refusal.promise;
+    });
+    const transcript = acquireThreadSubscription(client, activityRef),
+      activity = acquireThreadSubscription(client, activityRef);
+    const refused = expect(transcript.read(asked)).rejects.toMatchObject({ evenerErrorInfo });
+    await entered.promise;
+    const joined = Promise.all([activity.ensure(), activity.refreshMetadata()]);
+    refusal.reject(new WireError("refused", invalidParams, { evenerErrorInfo }));
+    await refused;
+    await joined;
+    expect(activity.metadata()).not.toBeNull();
+    const subscribing = client.calls.filter(
+      ({ method, params }) => method === "thread/read" && (params as { subscribe?: boolean }).subscribe,
+    );
+    expect(subscribing).toHaveLength(2);
+    activity.release();
+    transcript.release();
+  });
+}
+for (const evenerErrorInfo of ["outlineUnsupported", undefined]) {
+  test(`a membership read refused as ${evenerErrorInfo ?? "invalid"} is final`, async () => {
+    const client = activityClient();
+    client.on("thread/read", () => {
+      throw new WireError("refused", invalidParams, { evenerErrorInfo });
+    });
+    const transcript = acquireThreadSubscription(client, activityRef),
+      activity = acquireThreadSubscription(client, activityRef);
+    const refused = expect(transcript.read({ includeTurns: true, itemsView: "outline" })).rejects.toBeInstanceOf(
+      WireError,
+    );
+    await expect(activity.ensure()).rejects.toBeInstanceOf(WireError);
+    await refused;
+    // A refusal that names no transcript view answers the joined reader too.
+    expect(callsTo(client, "thread/read")).toBe(evenerErrorInfo ? 2 : 1);
+    activity.release();
+    transcript.release();
+  });
+}
 test("reconnect fences an old subscribe result", async () => {
   const client = activityClient(),
     old = deferred<ThreadReadResponse>(),
