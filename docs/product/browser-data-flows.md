@@ -280,7 +280,8 @@ for the background queue.
    space left in the live window. When a short pane shows both ends, an upward
    gesture pages back through hidden rows. Returning to the bottom pages
    forward through hidden rows. Reads use a cursor or a supported position.
-   A stale cursor refreshes the latest window.
+   A stale cursor refreshes the latest window, and the same request goes on
+   [from the read's cursor](history-content.md#older-pages-after-a-re-read).
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins

@@ -8,14 +8,30 @@ import { historyFallback, historyReplacesWindow, historyServingFacts } from "./h
 import { isInProgressStatus } from "./itemFailure";
 import type { HistoryState, ItemModel, OlderFrontier, QuotaRetryOutputBaseline, ThreadModel, TurnModel } from "./model";
 import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
-import { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
+import {
+  earliestPosition,
+  frontierFromCursor,
+  heldOlderPaging,
+  type OlderPaging,
+  olderFrontierOf,
+  olderHistoryExhausted,
+  olderPagingAfterRead,
+  withOlderFrontier,
+} from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
 import { SHUT_DOWN_STATUSES } from "./submitRouting";
 import { parseArgs, str } from "./toolCallText";
 import { liveCodeCallRaw } from "./toolEvidence";
 
 export { comparePositions } from "./model";
-export { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
+export {
+  frontierFromCursor,
+  olderFrontierOf,
+  olderHistoryExhausted,
+  olderPageBefore,
+  refuseOlderCursor,
+  withOlderFrontier,
+} from "./olderFrontier";
 
 import {
   copyItemTextPresence,
@@ -486,17 +502,6 @@ function filterTurnItems(
 // past held history supersedes the copy held until then.
 export function withoutEphemeralFlushRows(turns: TurnModel[]): TurnModel[] {
   return filterTurnItems(turns, (item) => item.ephemeralFlush !== true, cleanItemArrays);
-}
-
-// The earliest held item's position: turns are ordered by position, but a
-// turn without items can come first, so every turn's first item counts.
-function earliestPosition(turns: readonly TurnModel[]): ThreadItemPosition | undefined {
-  let earliest: ThreadItemPosition | undefined;
-  for (const turn of turns) {
-    const position = turn.items[0]?.position;
-    if (position && (!earliest || comparePositions(position, earliest) < 0)) earliest = position;
-  }
-  return earliest;
 }
 
 // A delta answers changes against the held snapshot, so it can name rows the
@@ -1278,8 +1283,8 @@ export function applyReadResponse<M extends ThreadModel>(
   const imageSessionRoute = imageSessionRouteForSession(fields.imageSessionId ?? fields.threadId);
   const fresh = splitWireTurns(resp.thread.turns ?? [], imageSessionRoute);
   let turns: TurnModel[];
-  let olderCursor = resp.olderCursor;
-  let olderFrontier = frontier;
+  const readPaging = { olderCursor: resp.olderCursor, olderFrontier: frontier };
+  let olderPaging: OlderPaging = readPaging;
   if (disposition === "replace") {
     turns = mergeHistory([], fresh);
   } else if (disposition === "delta-merge") {
@@ -1294,8 +1299,7 @@ export function applyReadResponse<M extends ThreadModel>(
       const changes = wireFragment(resp.changes.turns, resp.changes.items, imageSessionRoute);
       turns = mergeHistory(turns, withinLoadedRange(changes, earliestPosition(turns)), false, false);
     }
-    olderCursor = model.olderCursor;
-    olderFrontier = olderFrontierOf(model);
+    olderPaging = heldOlderPaging(model);
   } else {
     const window = fragmentRange(fresh.items);
     const observed = historyReplacesWindow(resp) && historyServingFacts(resp)?.servedFrom !== undefined;
@@ -1311,25 +1315,7 @@ export function applyReadResponse<M extends ThreadModel>(
       : historyReplacesWindow(resp)
         ? dropItemsInRange(held.turns, window?.[0] ?? { entry: 0, item: 0 })
         : held.turns;
-    // Older pages the client holds keep their own cursor.
-    const oldest = earliestPosition(turns);
-    if (fallback && olderFrontierOf(model) !== "unknown" && model.olderCursor !== undefined) {
-      // A saved fallback window speaks for the saved index, never for the live
-      // continuation: a disjoint window it reaches further back with must not
-      // replace a live cursor the held history still names.
-      olderCursor = model.olderCursor;
-      olderFrontier = olderFrontierOf(model);
-    } else if (oldest && (!window || comparePositions(oldest, window[0]) < 0)) {
-      // Held older pages keep their own cursor only when they recorded a
-      // provenance. A seed's unknown frontier is not evidence of a held
-      // continuation: keeping it would leave a cursorless recovery read with
-      // an unchanged frontier, and older-demand would retry forever. Taking
-      // the response's cursor just re-merges rows already held.
-      if (olderFrontierOf(model) !== "unknown") {
-        olderCursor = model.olderCursor;
-        olderFrontier = olderFrontierOf(model);
-      }
-    }
+    olderPaging = olderPagingAfterRead(model, turns, window, readPaging, fallback);
     if (!observed)
       turns = mergeHistory(
         turns,
@@ -1408,8 +1394,8 @@ export function applyReadResponse<M extends ThreadModel>(
         ...clearedArtifacts,
         ...clearedScratch,
         ...runningTurn(resp.thread),
-        olderCursor,
-        olderFrontier,
+        olderRebase: undefined,
+        ...olderPaging,
       },
       history,
       overlayRecord(resp.overlay),
@@ -1848,8 +1834,8 @@ export function applyReadModel<M extends ThreadModel>(
   if (disposition === "discard") return publicModel<M>(model);
   const fragment = turnModelsToFragment(freshHistory?.turns ?? fresh.turns);
   let turns: TurnModel[];
-  let olderCursor = fresh.olderCursor;
-  let olderFrontier = olderFrontierOf(fresh);
+  const readPaging = { olderCursor: fresh.olderCursor, olderFrontier: olderFrontierOf(fresh) };
+  let olderPaging: OlderPaging = readPaging;
   if (disposition === "replace") {
     turns = mergeHistory([], fragment);
   } else if (disposition === "delta-merge") {
@@ -1863,8 +1849,7 @@ export function applyReadModel<M extends ThreadModel>(
       const imageSessionRoute = imageSessionRouteForSession(fresh.imageSessionId ?? fresh.threadId);
       turns = mergeHistory(turns, wireFragment(changes.turns, changes.items, imageSessionRoute), false, false);
     }
-    olderCursor = model.olderCursor;
-    olderFrontier = olderFrontierOf(model);
+    olderPaging = heldOlderPaging(model);
   } else {
     const window = fragmentRange(fragment.items);
     const observed = fresh.servingFacts && historyReplacesWindow(fresh.servingFacts);
@@ -1878,21 +1863,7 @@ export function applyReadModel<M extends ThreadModel>(
           !fragmentHasOutlineRows(fragment),
         )
       : held.turns;
-    // Older pages the client holds keep their own cursor.
-    const oldest = earliestPosition(turns);
-    if (fallback && olderFrontierOf(model) !== "unknown" && model.olderCursor !== undefined) {
-      // Same fallback rule as applyReadResponse: the saved window never
-      // replaces a live continuation the held history names.
-      olderCursor = model.olderCursor;
-      olderFrontier = olderFrontierOf(model);
-    } else if (oldest && (!window || comparePositions(oldest, window[0]) < 0)) {
-      // Same rule as applyReadResponse: only a KNOWN held frontier outlives
-      // the read's own.
-      if (olderFrontierOf(model) !== "unknown") {
-        olderCursor = model.olderCursor;
-        olderFrontier = olderFrontierOf(model);
-      }
-    }
+    olderPaging = olderPagingAfterRead(model, turns, window, readPaging, fallback);
     if (!observed)
       turns = mergeHistory(
         turns,
@@ -1983,8 +1954,8 @@ export function applyReadModel<M extends ThreadModel>(
         ...clearedArtifacts,
         ...clearedScratch,
         ...(freshRunningTurnId ? { runningTurnId: freshRunningTurnId } : {}),
-        olderCursor,
-        olderFrontier,
+        olderRebase: undefined,
+        ...olderPaging,
       },
       history,
       freshOverlay ?? {},
