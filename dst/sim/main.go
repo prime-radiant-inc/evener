@@ -144,8 +144,8 @@ func Main(evener func()) {
 		}
 	}
 	if *draw {
-		for i := range *runs {
-			b, _ := json.Marshal(Generate(*seed+uint64(i), kinds))
+		for i := range seeds.Len() {
+			b, _ := json.Marshal(Generate(seeds.At(i), kinds))
 			fmt.Println(string(b))
 		}
 		return
