@@ -1116,6 +1116,41 @@ test("a blocked delivery-uncertain row renders its submission's images", async (
   expect(rows.some((row) => row.textContent?.includes("look at this"))).toBe(true);
 });
 
+// The composer that opened such a message is gone after a reload, and in another
+// tab, so its row is the only way back to the words and pictures.
+test("a message with uncertain delivery can be opened again once the person has edited it", async () => {
+  await hydrate(connectFakeClient(), "ref_a");
+  const storage = new MutationOutboxIndexedDB();
+  const input = [
+    { type: "text", text: "look at this" },
+    { type: "image", mediaType: "image/png", data: "AQID", name: "shot.png" },
+  ];
+  const { clientMutationId } = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input },
+    attachments: [{ presentationId: "p1", marker: 1, name: "shot.png", mediaType: "image/png", blob: new Blob() }],
+    composerText: "look at this",
+    optimisticDisplay: { method: "turn/start", input },
+  });
+  await storage.markAttempted(clientMutationId);
+  await storage.markUnknown(clientMutationId, "blockedUnknown");
+  const uncertain = await storage.getOutbox(clientMutationId);
+  if (uncertain === undefined) throw new Error("the message is missing");
+  expect(await storage.editQueuedMessage(uncertain, { stopEpoch: 0 })).toBeDefined();
+  storage.close();
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+
+  render(<PendingRowStack ref="ref_a" />);
+
+  const row = (await screen.findByRole("img")).closest("li");
+  if (row === null) throw new Error("the picture stands in no row");
+  expect(within(row).getByRole("button", { name: "Edit message" })).toBeTruthy();
+  expect(within(row).queryByRole("button", { name: "Copy" })).toBeNull();
+});
+
 // A promotion's optimistic input is the row's text (the restore seam's own
 // display grammar), so when the daemon links the promotion to its queue
 // entry (a claimed promote execution carrying queueEntryIds) while the queue

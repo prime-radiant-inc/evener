@@ -171,7 +171,7 @@ import {
   type MutationRecoveryRecord,
   type MutationStopBarrier,
   type MutationStopCapture,
-  mayHaveArrived,
+  mayHaveRunInQueue,
   messagesInQueue,
   takenBackMessageId,
 } from "./mutationOutbox";
@@ -2796,7 +2796,7 @@ function takenBackMessage(ref: string, messageId: string): Promise<MutationRecov
       const asking = outbox.filter((record) => record.state !== "canceled");
       if (!message && messagesInQueue(asking, []).has(messageId)) return;
       unsubscribe();
-      resolve(message && !mayHaveArrived(message) ? message : undefined);
+      resolve(message && !mayHaveRunInQueue(message) ? message : undefined);
     };
     // A read that fails leaves the answer to the next change.
     const lookQuietly = () => void look().catch(() => {});

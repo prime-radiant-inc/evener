@@ -16,7 +16,7 @@ import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/to
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
-import { mayHaveArrived } from "./mutationOutbox";
+import { mayHaveRunInQueue } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
@@ -784,7 +784,9 @@ test("the message of an open edit may have run once another conversation replace
   expect(await edited).toBeUndefined();
   const { outbox, recovery } = await readMutationPersistence("ref_a");
   expect(outbox).toEqual([]);
-  expect(recovery.map((record) => [record.composerText, mayHaveArrived(record)])).toEqual([["queued message", true]]);
+  expect(recovery.map((record) => [record.composerText, mayHaveRunInQueue(record)])).toEqual([
+    ["queued message", true],
+  ]);
 });
 
 test("a Stop with no answer holds the message with no answer before it, once no daemon runs their session", async () => {

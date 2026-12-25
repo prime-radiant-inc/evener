@@ -474,9 +474,14 @@ interface TargetSequence {
 // reported in-flight/uncertain, not canceled. A row missing the flag entirely -
 // the pre-#936 shape, before markAttempted existed - has unknown attempt state
 // too, so it gets the same conservative treatment rather than a cancellation
-// the client cannot honor.
+// the client cannot honor. A queue cancel that repeats one with no answer has
+// not gone out itself, and still has to: only its answer frees the message.
 function isCancelableByStop(record: MutationOutboxRecord): boolean {
-  return (record.state === "submitting" || record.state === "blockedUnknown") && record.attempted === false;
+  return (
+    (record.state === "submitting" || record.state === "blockedUnknown") &&
+    record.attempted === false &&
+    !isUnansweredCancel(record)
+  );
 }
 
 // Whether a cancel may take its message out of the queue, or have done so,
@@ -490,8 +495,13 @@ function mayHaveTakenMessage(cancel: MutationOutboxRecord): boolean {
   );
 }
 
+// Whether a queue cancel has gone out and nobody has said what became of it: an
+// attempt of it got no answer, or it repeats one that got none.
 function isUnansweredCancel(row: MutationOutboxRecord): boolean {
-  return row.method === "turn/cancelQueued" && row.state === "blockedUnknown";
+  return (
+    row.method === "turn/cancelQueued" &&
+    (row.state === "blockedUnknown" || priorUnresolvedAttempts(row) > 0 || mayHaveTakenMessage(row))
+  );
 }
 
 // Stop fences the attempted send, not the interrupt that follows it. Only
@@ -505,7 +515,7 @@ function holdsDispatchPosition(row: MutationOutboxRecord): boolean {
 function dispatchHead(rows: MutationOutboxRecord[]): MutationOutboxRecord | undefined {
   const waiting = rows.filter(holdsDispatchPosition).sort((left, right) => left.intentSequence - right.intentSequence);
   const next = waiting.find((row) => !isUnansweredCancel(row));
-  return next?.method === "turn/interrupt" ? next : waiting[0];
+  return next?.method === "turn/interrupt" && next.state === "submitting" ? next : waiting[0];
 }
 
 // A silent peer can add work to an existing ref, edit a recovery in place,
@@ -838,8 +848,8 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       const records = await requestResult<MutationOutboxRecord[]>(store.getAll());
       const discarded: string[] = [];
       for (const record of records) {
-        const sentCancel = record.method === "turn/cancelQueued" && record.state !== "submitting";
-        if (record.targetRef !== targetRef || (record.state !== "canceled" && !sentCancel)) continue;
+        const unanswered = isUnansweredCancel(record);
+        if (record.targetRef !== targetRef || (record.state !== "canceled" && !unanswered)) continue;
         // The fused identity the fence uses (instanceId ?? threadId), never
         // threadId alone: a replacement can rotate the instance while
         // retaining the thread id, and the rows such a replacement obsoletes
@@ -848,7 +858,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         // what a model with no instanceId presents.
         if ((record.instanceId ?? record.threadId) !== supersededInstanceId) continue;
         await requestResult(store.delete(record.clientMutationId));
-        await this.#endEdit(transaction, record, isUnansweredCancel(record) || mayHaveTakenMessage(record));
+        await this.#endEdit(transaction, record, unanswered);
         discarded.push(record.clientMutationId);
       }
       return discarded;

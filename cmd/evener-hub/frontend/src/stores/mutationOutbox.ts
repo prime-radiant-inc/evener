@@ -38,17 +38,21 @@ export function isUnansweredClear(record: MutationRecoveryRecord): boolean {
   );
 }
 
-// Whether the message of a recovery row may have arrived: a request that named it
-// got no answer, and nothing since says what became of it.
-export function mayHaveArrived(record: MutationRecoveryRecord): boolean {
-  return record.state === "blockedUnknown" && record.recoveryReason === undefined;
-}
+const TAKEN_BACK = ":edit";
 
 // The recovery row that holds a queued message while its queue cancel, named
 // here by its wire id, asks the daemon to hand the message back for editing.
 // The id is the only tie between the two rows.
 export function takenBackMessageId(cancelWireId: string): string {
-  return `${cancelWireId}:edit`;
+  return `${cancelWireId}${TAKEN_BACK}`;
+}
+
+// Whether a recovery row is a message asked back from the daemon's queue whose
+// cancel ended without an answer. The message may have run there. A message of
+// this client's own that the person edits stays theirs to send, whatever became
+// of its delivery.
+export function mayHaveRunInQueue(record: MutationRecoveryRecord): boolean {
+  return record.state === "blockedUnknown" && record.clientMutationId.endsWith(TAKEN_BACK);
 }
 
 // The saved messages that belong to the daemon's queue: their cancel is open, or

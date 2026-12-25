@@ -34,7 +34,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
-import { isUnansweredClear, mayHaveArrived } from "../../../../stores/mutationOutbox";
+import { isUnansweredClear, mayHaveRunInQueue } from "../../../../stores/mutationOutbox";
 import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
@@ -958,7 +958,7 @@ export function PendingRowStack({
     const isControlFailure = message.interrupt === true;
     // A message whose edit ended without an answer may have run, so its words are
     // there to copy.
-    const editUnanswered = record.recoveryKind === "editing" && mayHaveArrived(record);
+    const editUnanswered = mayHaveRunInQueue(record);
     const reason = record.recoveryReason;
     if (record.recoveryKind === "orphaned") {
       // The merged projection's recovery row is built from the family's own
