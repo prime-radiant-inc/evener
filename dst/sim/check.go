@@ -222,7 +222,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
 			for _, x := range p.Pending {
-				if x.State == "uncertain" && !r.unknowable(id, markersIn(x.Text)) {
+				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
 				}
