@@ -91,7 +91,6 @@ type WebServer struct {
 	lifetime   context.Context
 	manifestFS fs.FS
 
-	frontendHash              string
 	recoveryStoreErr          error
 	deletionStoreErr          error
 	transcriptDisplayStoreErr error
@@ -204,7 +203,6 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.ProjectMapCache == nil {
 		cfg.ProjectMapCache = hubcore.NewProjectMapCache()
 	}
-	fHash, _ := frontendDistHash(distFS())
 	web := &WebServer{
 		cfg:                       cfg,
 		sources:                   sources,
@@ -214,7 +212,6 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 		launchModels:              &launchModelsCache{entries: map[string]*launchModelsEntry{}, refreshing: map[string]bool{}},
 		lifetime:                  context.Background(),
 		manifestFS:                assetsRoot(),
-		frontendHash:              fHash,
 		deletionStoreErr:          deletionStoreErr,
 		recoveryStoreErr:          recoveryStoreErr,
 		transcriptDisplayStoreErr: transcriptDisplayStoreErr,
@@ -238,9 +235,9 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	}
 	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg), historyBytes: web.cfg.NavigationCacheBytes})
 	web.navigation.deleteSession = web.sessionDelete
-	server, hostAdmin, hostManage, notices, auth, pairings, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
+	server, hostAdmin, hostManage, notices, auth, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
 	web.appRPC = server
-	web.pairings = pairings
+	web.pairings = newDevicePairings(web.cfg, web.browserSessions.PairDevice)
 	web.voice = &voiceService{web: web}
 	web.schedules = schedules
 	web.mcpAuth = mcpAuth
@@ -277,6 +274,8 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	registerProjectDeleteHandler(web.appRPC, web)
 	registerSessionDeleteHandler(web.appRPC, web.sessionDelete)
 	registerSignInHandlers(web.appRPC, web.browserSessions)
+	registerMobilePairingHandler(web.appRPC, web.cfg, web.browserSessions)
+	registerDevicePairingHandlers(web.appRPC, web.pairings)
 	if deletionStoreErr == nil && recoveryStoreErr == nil {
 		_ = web.resumeProjectDeletions()
 	}
@@ -472,12 +471,4 @@ func canonicalRouteID(id string) string {
 		return id
 	}
 	return ref.ThreadID
-}
-
-func splitProviderModel(raw string) (string, string) {
-	provider, model, ok := strings.Cut(strings.TrimSpace(raw), "/")
-	if !ok {
-		return "", strings.TrimSpace(raw)
-	}
-	return provider, model
 }

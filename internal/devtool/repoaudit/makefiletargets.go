@@ -597,8 +597,7 @@ func makefileRecipes(a *audit) map[string]string {
 // correctly, and pins the chain that reaches it.
 //
 // No `biome` binary is installed at the root (the frontend's pinned
-// @biomejs/biome lives in cmd/evener-hub/frontend/node_modules, and
-// mobile-native carries its own copy for the native tree), so `npx biome` from
+// @biomejs/biome lives in cmd/evener-hub/frontend/node_modules), so `npx biome` from
 // the repository root finds no local package and downloads the unrelated
 // `biome@0.3.3`, which ignores its arguments and exits 0 (issue #1406). A
 // root-scoped invocation therefore reports green while checking nothing.

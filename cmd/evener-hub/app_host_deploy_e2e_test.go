@@ -195,7 +195,7 @@ func runHostDeployCase(t *testing.T, provider *fakellm.Server, hubBin, version, 
 	installHash := host.sha256IfFile(installPath)
 
 	t.Cleanup(func() {
-		cleanupHostDeploy(t, host, hostDir, addr, installPath, installHash)
+		cleanupHostDeploy(t, host, hostDir, addr, installPath, installHash, hostListenerProofBudget)
 	})
 
 	// The controller's real SSH calls set private roots before remote startup,
@@ -649,9 +649,9 @@ func (h *hostSSH) prepareDeployDir(hostDir string) {
 	}
 }
 
-func cleanupHostDeploy(t *testing.T, host *hostSSH, hostDir, addr, installPath, installHash string) {
+func cleanupHostDeploy(t *testing.T, host *hostSSH, hostDir, addr, installPath, installHash string, proofBudget time.Duration) {
 	t.Helper()
-	if stopHostListener(t, host, addr, hostDir+"/"+hostDeployToml, hostDir+"/bin/evener") {
+	if stopHostListenerWithin(t, host, addr, hostDir+"/"+hostDeployToml, hostDir+"/bin/evener", proofBudget) {
 		if err := host.tryRun("rm -rf " + shellquote.RemoteWord(hostDir)); err != nil {
 			t.Errorf("remove the test-owned directory %s on host %s: %v", hostDir, host.target, err)
 		}
@@ -808,9 +808,17 @@ func stopHostListener(t *testing.T, host *hostSSH, addr, configPath, binaryPath 
 }
 
 // hostListenerProofBudget is the host fixture's default graceful-shutdown proof
-// deadline. A test whose fixture holds the hub at an exit barrier forever uses a
-// short budget instead: it asserts the refusal, not how long a real host gets.
+// deadline. A test whose fixture can never prove the shutdown uses
+// cleanupBarrierProofBudget instead: it asserts the refusal, not how long a real
+// host gets.
 const hostListenerProofBudget = 10 * time.Second
+
+// cleanupBarrierProofBudget bounds the graceful-shutdown proof in the tests
+// whose fixtures can never prove it: they hold the owned process at an exit
+// barrier, or answer every probe alike. That state is set before the proof runs,
+// so one probe iteration is the whole decision; the budget only has to outlast
+// that iteration and its wait.
+const cleanupBarrierProofBudget = 300 * time.Millisecond
 
 // stopHostListenerWithin is stopHostListener with an explicit proof budget.
 func stopHostListenerWithin(t *testing.T, host *hostSSH, addr, configPath, binaryPath string, proofBudget time.Duration) bool {

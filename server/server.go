@@ -318,7 +318,11 @@ type Server struct {
 	// appPushedFailedToolCalls is the failure count the root's last
 	// thread/status/changed carried, nil when none carried one: a running
 	// execution pushes the count when the envelope's moves past it.
-	appPushedFailedToolCalls  *int
+	appPushedFailedToolCalls *int
+	// appPushedMeters is the figures the root's last thread/status/changed
+	// carried, empty when none carried any: with no turn running, the envelope's
+	// are pushed when they move past these.
+	appPushedMeters           appwire.ThreadMeters
 	beforeAppProjectionCommit func()
 	// appDescendantTranscriptPathFunc resolves a descendant thread ID to its
 	// backing transcript file path, when the caller has one: the descendant's
@@ -349,7 +353,6 @@ type Server struct {
 	// first binding strands a Manager tool woken by SetHubClient.
 	testOnlySessionToolsPublished func(*runtimeHubClients)
 	sandboxEscalationResolveAs    func(string, bool, schema.SessionActor) error
-	cancelFunc                    context.CancelFunc
 	goalFunc                      func(objective string) (bool, error)
 	// notesHumanSetFunc is called by the appwire notes/human/set method. The
 	// callback returns the full atomic acceptance result, including its receipt.
@@ -645,22 +648,6 @@ func (s *Server) IncrementTurns() {
 	s.mu.Unlock()
 }
 
-// SetCancelFunc sets the cancel function used by turn/interrupt.
-// The session loop arms it per turn and clears it between turns, so it answers
-// "is a cancel armed right now" and nothing more durable than that.
-//
-// It is deliberately not what appCapabilities reads for Interrupt: that bit
-// follows the retry-safe handler the RPC dispatches through
-// (SetRetrySafeTurnFunctions), because a harness wired only with a cancel
-// would answer turn/interrupt with Unavailable. Reading this per-turn field
-// for the capability also published "a turn is running and cannot be stopped"
-// in the gaps between arming and publishing (kata 5gdv).
-func (s *Server) SetCancelFunc(cancel context.CancelFunc) {
-	s.mu.Lock()
-	s.cancelFunc = cancel
-	s.mu.Unlock()
-}
-
 // SetSandboxEscalationResolveFunc sets the callback that delivers a human's
 // approve/deny decision for a pending sandbox-exemption escalation (M7) to the
 // session. It is invoked by the evener/sandbox/escalation/resolve daemon handler.
@@ -892,6 +879,9 @@ func (s *Server) SetProcessing(processing bool) {
 // as the session's Session.SetExecutionStartedFunc, which runs before the
 // execution's first entry is recorded, so before any history/updated for it.
 func (s *Server) SetProcessingTurn(turnID string) {
+	// The active status carries when this turn began and what the one before it
+	// spent, whose own events may still be on their way.
+	s.refreshFacets(facetMeters)
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		s.processing = true

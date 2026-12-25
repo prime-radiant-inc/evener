@@ -165,12 +165,12 @@ func (x *Index) turnOrder(position, count int) ([]turnBoundary, error) {
 	for i := range count {
 		slot := uint64(tableStart) + uint64(i)
 		record := decodeTurn(buf[i*turnRecordSize:])
-		id, err := x.strings.get(record.ID)
+		id, err := x.strings.text(record.ID)
 		if err != nil {
 			return nil, err
 		}
 		turns = append(turns, turnBoundary{
-			id: string(id), slot: uint32(slot), indexed: true,
+			id: id, slot: uint32(slot), indexed: true,
 			first: record.FirstOrdinal + 1, version: record.Version,
 		})
 	}

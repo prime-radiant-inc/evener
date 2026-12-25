@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // This file holds sandboxFS's fd-anchored enforcement operations — everything
@@ -26,6 +27,7 @@ import (
 var (
 	secureOpenat         = unix.Openat
 	secureWrite          = unix.Write
+	secureSync           = syncFd
 	secureClose          = unix.Close
 	secureRenameat       = unix.Renameat
 	secureUnlinkat       = unix.Unlinkat
@@ -1352,6 +1354,10 @@ func browseBasePath(fd int, spelled string) string {
 // atomicWriteAt writes data to a temp file created in dirFd, then renameat's it
 // onto leaf within the SAME dirFd. On any failure the temp file is unlinked. All
 // operations use dirFd — the path is never re-resolved after the parent check.
+//
+// Contents that replace a file reach the disk before the rename does, so a power
+// cut leaves the old file or the new one, whole. A new file has no earlier work
+// to lose and is not synced.
 func atomicWriteAt(dirFd int, leaf string, data []byte, perm os.FileMode) error {
 	return atomicWriteAtMode(dirFd, leaf, data, perm, true)
 }
@@ -1374,6 +1380,14 @@ func atomicWriteAtMode(dirFd int, leaf string, data []byte, perm os.FileMode, ex
 		_ = unix.Unlinkat(dirFd, tmp, 0)
 		return werr
 	}
+	var replaced unix.Stat_t
+	if unix.Fstatat(dirFd, leaf, &replaced, unix.AT_SYMLINK_NOFOLLOW) == nil {
+		if serr := secureSync(fd); serr != nil && !fsatomic.SyncUnsupported(serr) {
+			_ = unix.Close(fd)
+			_ = unix.Unlinkat(dirFd, tmp, 0)
+			return serr
+		}
+	}
 	if cerr := secureClose(fd); cerr != nil {
 		_ = unix.Unlinkat(dirFd, tmp, 0)
 		return cerr
@@ -1383,6 +1397,18 @@ func atomicWriteAtMode(dirFd int, leaf string, data []byte, perm os.FileMode, ex
 		return rerr
 	}
 	return nil
+}
+
+// syncFd puts what fd's file holds on the device, the way os.File.Sync does on
+// each platform.
+func syncFd(fd int) error {
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(dup), "")
+	defer func() { _ = f.Close() }()
+	return f.Sync()
 }
 
 // writeAllFd writes all of data to fd, retrying short writes and EINTR.

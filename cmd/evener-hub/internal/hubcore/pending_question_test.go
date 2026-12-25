@@ -47,19 +47,13 @@ func TestRoster_FingerprintMovesWhenOnlyTheQuestionMoves(t *testing.T) {
 	}
 }
 
-// TestRoster_EntriesOwnTheirPendingQuestion: an entry never aliases the
-// probe's question, and a clone never aliases the entry's.
+// TestRoster_EntriesOwnTheirPendingQuestion: an entry never aliases the probe's question.
 func TestRoster_EntriesOwnTheirPendingQuestion(t *testing.T) {
 	question := testPendingQuestion()
 	fromProbe := liveEntryFromProbe(rendezvous.Entry{PID: 1, SessionID: "01A"}, ProbeResult{SessionID: "01A", OK: true, PendingAsk: true, PendingQuestion: question})
 	question.Options[0] = "changed by the probe"
 	if fromProbe.PendingQuestion.Options[0] != "Drop them" {
 		t.Fatal("liveEntryFromProbe aliased the probe's option labels")
-	}
-	clone := CloneLiveEntry(fromProbe)
-	clone.PendingQuestion.Options[0] = "changed by the clone"
-	if fromProbe.PendingQuestion.Options[0] != "Drop them" {
-		t.Fatal("CloneLiveEntry aliased the entry's option labels")
 	}
 }
 

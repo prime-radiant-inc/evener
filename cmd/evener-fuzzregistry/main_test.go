@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func scenarioParseRegistry(t *testing.T) {
+func TestParseRegistry(t *testing.T) {
 	got, err := ParseRegistry(strings.NewReader(strings.Join([]string{
 		"native:agent:.:FuzzTurn::turn.go",
 		"rapid:agent:./core:TestStateful",
@@ -29,7 +29,7 @@ func scenarioParseRegistry(t *testing.T) {
 	}
 }
 
-func scenarioDiscoverWorkspaceFindsNativeAndMarkedRapidTargets(t *testing.T) {
+func TestDiscoverWorkspaceFindsNativeAndMarkedRapidTargets(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse (\n\t.\n\t./agent\n)\n",
 		"go.mod":  "module example.test/root\n\ngo 1.25.0\n",
@@ -77,7 +77,7 @@ func TestStateful(t *testing.T) {
 	}
 }
 
-func scenarioDiscoverWorkspaceUsesLogicalLabelForSymlinkedModule(t *testing.T) {
+func TestDiscoverWorkspaceUsesLogicalLabelForSymlinkedModule(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse (\n\t.\n\t./alias\n)\n",
 		"go.mod":  "module example.test/root\n\ngo 1.25.0\n",
@@ -119,7 +119,7 @@ func FuzzAlias(f *testing.F) {}
 	}
 }
 
-func scenarioDiscoverWorkspaceRejectsSymlinkedModuleOutsideRepository(t *testing.T) {
+func TestDiscoverWorkspaceRejectsSymlinkedModuleOutsideRepository(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse ./alias\n",
 	})
@@ -131,7 +131,7 @@ func scenarioDiscoverWorkspaceRejectsSymlinkedModuleOutsideRepository(t *testing
 	assertErrorContains(t, err, `go.work module "./alias" is outside repository root`)
 }
 
-func scenarioDiscoverWorkspaceRejectsDuplicateResolvedModuleDirectories(t *testing.T) {
+func TestDiscoverWorkspaceRejectsDuplicateResolvedModuleDirectories(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work":       "go 1.25.0\n\nuse (\n\t./nested\n\t./alias\n)\n",
 		"nested/go.mod": "module example.test/nested\n\ngo 1.25.0\n",
@@ -142,14 +142,14 @@ func scenarioDiscoverWorkspaceRejectsDuplicateResolvedModuleDirectories(t *testi
 	assertErrorContains(t, err, `go.work lists duplicate module directory "./alias"`)
 }
 
-func scenarioCheckTargetsReportsMissingNativeFuzzer(t *testing.T) {
+func TestCheckTargetsReportsMissingNativeFuzzer(t *testing.T) {
 	registered := []Target{{Kind: "rapid", Module: "agent", Package: ".", Name: "TestStateful"}}
 	discovered := append([]Target{{Kind: "native", Module: "agent", Package: ".", Name: "FuzzTurn"}}, registered...)
 	err := CheckTargets(registered, discovered)
 	assertErrorContains(t, err, "missing registration: native:agent:.:FuzzTurn")
 }
 
-func scenarioCheckTargetsReportsStalePackageRow(t *testing.T) {
+func TestCheckTargetsReportsStalePackageRow(t *testing.T) {
 	registered := []Target{{Kind: "native", Module: "agent", Package: "./stale", Name: "FuzzTurn"}}
 	discovered := []Target{{Kind: "native", Module: "agent", Package: ".", Name: "FuzzTurn"}}
 	err := CheckTargets(registered, discovered)
@@ -157,14 +157,14 @@ func scenarioCheckTargetsReportsStalePackageRow(t *testing.T) {
 	assertErrorContains(t, err, "stale registration: native:agent:./stale:FuzzTurn")
 }
 
-// scenarioCheckSupportTargetsValidatesPackagesAndFunctionNames covers
+// TestCheckSupportTargetsValidatesPackagesAndFunctionNames covers
 // CheckSupportTargets' contract for test: rows, which discovery cannot
 // validate the way it validates fuzz/rapid targets (a support row names an
 // ordinary Test, indistinguishable from every other test in the tree
 // without already knowing its name): a row's package must exist, and one
 // of that package's _test.go files must still declare a top-level Test
 // function with the row's name. Coverage rows stay CheckTargets' business.
-func scenarioCheckSupportTargetsValidatesPackagesAndFunctionNames(t *testing.T) {
+func TestCheckSupportTargetsValidatesPackagesAndFunctionNames(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work":      "go 1.25.0\n\nuse (\n\t.\n\t./agent\n)\n",
 		"go.mod":       "module example.test/root\n\ngo 1.25.0\n",
@@ -204,13 +204,13 @@ func TestReachesDeeper(t *testing.T) {}
 	}
 }
 
-func scenarioCheckTargetsReportsDuplicateIdentity(t *testing.T) {
+func TestCheckTargetsReportsDuplicateIdentity(t *testing.T) {
 	target := Target{Kind: "native", Module: "agent", Package: ".", Name: "FuzzTurn"}
 	err := CheckTargets([]Target{target, target}, []Target{target})
 	assertErrorContains(t, err, "duplicate registered target: native:agent:.:FuzzTurn")
 }
 
-func scenarioCheckTargetsDistinguishesColonContainingTupleFields(t *testing.T) {
+func TestCheckTargetsDistinguishesColonContainingTupleFields(t *testing.T) {
 	targets := []Target{
 		{Kind: "native", Module: "agent:./internal", Package: "./tool", Name: "FuzzTurn"},
 		{Kind: "native", Module: "agent", Package: "./internal:./tool", Name: "FuzzTurn"},
@@ -221,7 +221,7 @@ func scenarioCheckTargetsDistinguishesColonContainingTupleFields(t *testing.T) {
 	}
 }
 
-func scenarioDiscoverWorkspaceIgnoresFuzzLikeProductionDeclaration(t *testing.T) {
+func TestDiscoverWorkspaceIgnoresFuzzLikeProductionDeclaration(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse .\n",
 		"go.mod":  "module example.test/root\n\ngo 1.25.0\n",
@@ -242,7 +242,7 @@ func FuzzProduction(f *testing.F) {}
 	}
 }
 
-func scenarioDiscoverWorkspaceHonorsGoBuildTestFileSelection(t *testing.T) {
+func TestDiscoverWorkspaceHonorsGoBuildTestFileSelection(t *testing.T) {
 	inactiveGOOS := "windows"
 	if build.Default.GOOS == inactiveGOOS {
 		inactiveGOOS = "linux"
@@ -297,7 +297,7 @@ func FuzzInactivePlatform(f *testing.F) {}
 	}
 }
 
-func scenarioDiscoverWorkspaceRecognizesAliasedAndUnnamedNativeFuzzers(t *testing.T) {
+func TestDiscoverWorkspaceRecognizesAliasedAndUnnamedNativeFuzzers(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse .\n",
 		"go.mod":  "module example.test/root\n\ngo 1.25.0\n",
@@ -327,7 +327,7 @@ func FuzzDirect(*F) {}
 	}
 }
 
-func scenarioDiscoverWorkspaceIgnoresMalformedNativeFuzzers(t *testing.T) {
+func TestDiscoverWorkspaceIgnoresMalformedNativeFuzzers(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse .\n",
 		"go.mod":  "module example.test/root\n\ngo 1.25.0\n",
@@ -352,7 +352,7 @@ func FuzzManyParams(f *testing.F, extra string) {}
 	}
 }
 
-func scenarioDiscoverWorkspaceRejectsUnmarkedRapidTest(t *testing.T) {
+func TestDiscoverWorkspaceRejectsUnmarkedRapidTest(t *testing.T) {
 	root := newWorkspace(t, map[string]string{
 		"go.work": "go 1.25.0\n\nuse .\n",
 		"go.mod":  "module example.test/root\n\ngo 1.25.0\n",
@@ -373,7 +373,7 @@ func TestStateful(t *testing.T) {
 	assertErrorContains(t, err, "TestStateful calls rapid.Check without // evener:fuzz rapid marker")
 }
 
-func scenarioEmitPlanSortsCoverageTargetsAndExcludesSupportTests(t *testing.T) {
+func TestEmitPlanSortsCoverageTargetsAndExcludesSupportTests(t *testing.T) {
 	var out strings.Builder
 	err := EmitPlan(&out, []Target{
 		{Kind: "test", Module: ".", Package: ".", Name: "TestSupport"},
