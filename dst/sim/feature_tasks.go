@@ -62,7 +62,15 @@ var _ = Register(&Feature{
 						for _, title := range taskTitle.FindAllString(call.State, -1) {
 							if !saved[title] {
 								saved[title] = true
-								r.W.fault("lost", fmt.Sprintf("task %s was reported as added in chat %d, but is not in the saved list", title, c.Slot))
+								what := fmt.Sprintf("task %s was reported as added in chat %d, but is not in the saved list", title, c.Slot)
+								if source := c.From; source != nil && slices.ContainsFunc(savedBy(source)["tasks"], func(f string) bool {
+									b, _ := os.ReadFile(f)
+									return strings.Contains(string(b), title)
+								}) {
+									r.W.known("a copy has no tasks", what)
+								} else {
+									r.W.fault("lost", what)
+								}
 							}
 						}
 					}
