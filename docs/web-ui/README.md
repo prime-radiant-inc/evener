@@ -72,7 +72,9 @@ notification), after any question, approval, or failure title.
 ## New session and first-run provider setup
 
 The New session form keeps its working-directory and task drafts while provider
-setup and model selection open, fail, retry and close. When the selected local
+setup and model selection open, fail, retry and close. The browser
+[saves the form](../product/message-recovery.md#the-new-session-form), so a reload
+or a later visit goes on with it. When the selected local
 host has no usable provider access, the prerequisite appears before the task
 composer and opens the existing Connect provider dialog. Remote targets name the
 missing remote setup but do not expose the controller's credential editor.

@@ -32,7 +32,7 @@ and should not be presented as reproduced production incidents.
 
 | Case | Priority | User-visible consequence | Owning subsystems |
 | --- | --- | --- | --- |
-| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
+| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped, also after a reload; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
 | [C05](#c05-queued-input-after-a-history-failure) | Medium | One failed history read moves queued messages to the refused list | S03, S10, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
@@ -79,7 +79,7 @@ and should not be presented as reproduced production incidents.
 results, finishes `spawned` partial errors without re-spawning, rolls back
 `preExecSpawnError` refusals as `notAccepted`, and marks post-exec spawn
 failures or pre-spawn crashes `uncertain` (`retryDisposition: "blocked"`).
-Browser (`pendingStart` in memory) and the iPhone app (saved with its launch
+Browser (`pendingStart` in the [saved form](message-recovery.md#the-new-session-form)) and the iPhone app (saved with its launch
 draft) reuse the key across transport drops and transient errors
 while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
@@ -87,7 +87,7 @@ remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
 unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
 refusal speaks only for the press it answers: after an earlier press under the
-same key whose outcome is unknown, the browser and iPhone clients keep
+same key whose outcome is unknown, the browser and the iPhone app keep
 the key and the start stays unconfirmed, so the next Start reuses the key.
 
 Keyed `thread/fork` uses the same store, announced by
@@ -108,17 +108,18 @@ feature a repeated fork makes another session.
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),
 [RemoteHubSource.StartThread](../../cmd/evener-hub/internal/appsource/remote_hub_mutations.go),
 [apiTreeSources](../../cmd/evener-hub/web_api_tree.go),
-browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx), and
+browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx) and
+[spawnDrafts.ts](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts), and
 iPhone [LaunchStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Launch/LaunchStore.swift). Covered by
 deterministic unit and integration tests (`creation_store_test.go`,
-`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`,
+`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`, `Spawn.savedForm.test.tsx`,
 and `LaunchStoreTests.swift`).
 
-**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged open
-browser Spawn pane or iPhone New session form against a capable hub and target
-host recovers the exact created session and Turn 1 without creating duplicates,
-and the iPhone app persists the key across app restarts until the
-draft is edited or cleared.
+**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged
+browser or iPhone New session form against a capable hub and target host
+recovers the exact created session and Turn 1 without creating duplicates. Both
+keep the key with the saved form, across a reload of the page or a restart of
+the app, until the form is edited or cleared.
 
 **Deferred.** Background auto-retry after closing the new-session form, a
 multi-draft pending-launches queue or UI, `evener/thread/start/cancel`
