@@ -11,6 +11,7 @@ import {
 
 // An answer that waits in the phone's outbox and is taken back, on the real
 // ConversationScreen over the durable runtime. Only native edges are mocked.
+import { WireError } from "@evener/appwire-client";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, expect, it, vi } from "vitest";
 import { getNativeMutationRuntime, nativeMutationTargetKey } from "./nativeMutationRuntime";
@@ -154,4 +155,89 @@ it("keeps an answer that may have gone out as the answer, and Send off while the
 	await type(tree, "another message");
 	expect(sendDisabled(tree, "Send")).toBe(true);
 	expect(hub.mutations()).toEqual([]);
+});
+
+/** The hub refuses the next message for good. `meanwhile` runs before it answers. */
+function refuseNext(
+	hub: Awaited<ReturnType<typeof mount>>["hub"],
+	cause?: string,
+	meanwhile?: (id: string) => Promise<unknown>,
+) {
+	const answer = hub.client.request.bind(hub.client) as (method: string, params: unknown) => Promise<unknown>;
+	const sent: string[] = [];
+	vi.spyOn(hub.client, "request").mockImplementation((async (method: string, params: { clientMutationId: string }) => {
+		if (method !== "turn/start") return answer(method, params);
+		sent.push(params.clientMutationId);
+		if (sent.length > 1) return answer(method, params);
+		await meanwhile?.(params.clientMutationId);
+		throw new WireError("refused", -32011, {
+			evenerErrorInfo: "conflict",
+			clientMutationId: params.clientMutationId,
+			mutationOutcome: "notAccepted",
+			retryDisposition: "none",
+			...(cause === undefined ? {} : { cause }),
+		});
+	}) as never);
+	return sent;
+}
+
+async function refusedOnce(ref: string) {
+	await act(async () => {
+		await vi.waitFor(async () => expect((await held(ref)).recovery).toHaveLength(1));
+	});
+}
+
+it.each([undefined, "journaledRejection"])(
+	"offers the question again when the hub refuses its answer for good (cause %s), and sends each answer once",
+	async (cause) => {
+		const ref = `ref-answer-refused-${cause}`;
+		const { tree, hub } = await mount(thread(ref, "awaiting", true));
+		const sent = refuseNext(hub, cause);
+		await press(tree, "Drop them");
+		await press(tree, "Send answer");
+		await refusedOnce(ref);
+		await settle();
+		expect(ghostStates(tree)).toEqual(["refused"]);
+		expect(docks(tree)).toBe(1);
+		expect(sendDisabled(tree, "Send answer")).toBeFalsy();
+
+		await press(tree, "Send answer");
+		await act(async () => {
+			await vi.waitFor(() => expect(sent).toHaveLength(2));
+		});
+		await settle();
+		expect(docks(tree)).toBe(0);
+		expect(new Set(sent).size).toBe(2);
+		expect((await held(ref)).recovery.map((row) => row.clientMutationId)).toEqual([sent[0]]);
+	},
+);
+
+it("keeps a refused answer as the answer while another attempt of it may have landed", async () => {
+	const ref = "ref-answer-refused-uncertain";
+	const { tree, hub } = await mount(thread(ref, "awaiting", true));
+	refuseNext(hub, undefined, (id) => getNativeMutationRuntime().storage.markAttempted(id));
+	await press(tree, "Drop them");
+	await press(tree, "Send answer");
+	await refusedOnce(ref);
+	await settle();
+	expect(docks(tree)).toBe(0);
+});
+
+it("does not offer a refused answer's question once the session no longer waits for it", async () => {
+	const ref = "ref-answer-refused-elsewhere";
+	const served = thread(ref, "awaiting", true);
+	const { tree, hub } = await mount(served);
+	// Somebody answers on another device while this answer is out.
+	refuseNext(hub, undefined, async () => {
+		Object.assign(served.evener as object, { askPending: false });
+		hub.notify({
+			method: "thread/status/changed",
+			params: { threadId: served.id, ref, status: { type: "idle" }, askPending: false },
+		} as never);
+	});
+	await press(tree, "Drop them");
+	await press(tree, "Send answer");
+	await refusedOnce(ref);
+	await settle();
+	expect(docks(tree)).toBe(0);
 });

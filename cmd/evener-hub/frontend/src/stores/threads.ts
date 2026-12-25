@@ -1915,8 +1915,9 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 
-// What the person did with a message that provably never left this client: took
-// it back, or, with `requeuedAs`, put it in line again under a new id.
+// What became of a message that provably did not reach its session: the person
+// took it back, the hub refused it for good, or, with `requeuedAs`, the person
+// put it in line again under a new id. It is named by the id it goes out under.
 interface UnsentMessageChange {
   clientMutationId: string;
   requeuedAs?: string;
@@ -1929,10 +1930,16 @@ export function subscribeUnsentMessages(listener: UnsentMessageListener): () => 
   return () => unsentMessageListeners.delete(listener);
 }
 
+function publishUnsentMessage(change: UnsentMessageChange): void {
+  for (const listener of unsentMessageListeners) listener(change);
+}
+
 function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
   if (!neverLeftClient(record)) return;
-  for (const listener of unsentMessageListeners)
-    listener({ clientMutationId: record.clientMutationId, ...(requeuedAs === undefined ? {} : { requeuedAs }) });
+  publishUnsentMessage({
+    clientMutationId: record.clientMutationId,
+    ...(requeuedAs === undefined ? {} : { requeuedAs }),
+  });
 }
 
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
@@ -2579,6 +2586,9 @@ function getMutationRuntime(): MutationRuntime | null {
     onTransientRefusal: (record) => {
       if (!isCurrentMutationRuntime(runtime)) return;
       markTransientMutationRefusal(runtime, record);
+    },
+    onRefused: (record) => {
+      if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {

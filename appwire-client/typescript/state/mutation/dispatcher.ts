@@ -174,6 +174,9 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // can show its message; the dispatcher itself stops the loop rather than
   // spinning on the refusal.
   onTransientRefusal?: (record: MutationOutboxRecord<A>, error: WireError) => void;
+  // Fired when the hub refused a record for good and no attempt of it can
+  // have landed or still go out. A refusal that leaves either open is silent.
+  onRefused?: (record: MutationOutboxRecord<A>) => void;
   // May be async: the clear's model publication owns the response's side
   // effects (including any best-effort cleanup the host awaits before
   // publishing), and the attempt does not settle the clear's own record
@@ -197,6 +200,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #onStorageChange: NonNullable<MutationDispatcherOptions<A>["onStorageChange"]>;
   readonly #onBlockedMutation: NonNullable<MutationDispatcherOptions<A>["onBlockedMutation"]>;
   readonly #onTransientRefusal: NonNullable<MutationDispatcherOptions<A>["onTransientRefusal"]>;
+  readonly #onRefused: NonNullable<MutationDispatcherOptions<A>["onRefused"]>;
   readonly #onClearResponse: NonNullable<MutationDispatcherOptions<A>["onClearResponse"]>;
   readonly #prepareHumanNoteResponse: NonNullable<MutationDispatcherOptions<A>["prepareHumanNoteResponse"]>;
   readonly #onHumanNoteReconciled: NonNullable<MutationDispatcherOptions<A>["onHumanNoteReconciled"]>;
@@ -220,6 +224,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     this.#onStorageChange = options.onStorageChange ?? (() => undefined);
     this.#onBlockedMutation = options.onBlockedMutation ?? (() => undefined);
     this.#onTransientRefusal = options.onTransientRefusal ?? (() => undefined);
+    this.#onRefused = options.onRefused ?? (() => undefined);
     this.#onClearResponse = options.onClearResponse ?? (() => undefined);
     this.#prepareHumanNoteResponse = options.prepareHumanNoteResponse ?? (() => () => undefined);
     this.#onHumanNoteReconciled = options.onHumanNoteReconciled ?? (() => undefined);
@@ -620,6 +625,27 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     }
   }
 
+  // Moves a refused record to recovery and reports it once nothing of it is
+  // left open: the daemon journaled the rejection, or the refused attempt is
+  // the only one its wire id ever had and no other row carries it on.
+  async #recoverRefused(
+    record: MutationOutboxRecord<A>,
+    reason: string | undefined,
+    wireDeliveryUncertain: boolean,
+  ): Promise<void> {
+    const recovery = await this.#storage.transferToRecovery(record.clientMutationId, "rejected", reason, {
+      wireDeliveryUncertain,
+    });
+    this.#onStorageChange([record.targetRef]);
+    if (!recovery) return;
+    const onlyAttempt =
+      recovery.clientMutationId === record.clientMutationId &&
+      recovery.state !== "superseded" &&
+      recovery.unresolvedAttempts === 1 &&
+      neverLeftClient(record);
+    if (!wireDeliveryUncertain || onlyAttempt) this.#onRefused(record);
+  }
+
   async #attempt(
     client: AppwireClientLike,
     record: MutationOutboxRecord<A>,
@@ -695,10 +721,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
           // nothing for the wire and an outstanding attempt of the same wire
           // can still apply. The recovery carries the uncertainty so its
           // resend inherits the wire identity and the journal replays.
-          await this.#storage.transferToRecovery(record.clientMutationId, "rejected", rejectionReason(error, data), {
-            wireDeliveryUncertain: true,
-          });
-          this.#onStorageChange([record.targetRef]);
+          await this.#recoverRefused(record, rejectionReason(error, data), true);
           return "advance";
         }
         return "stop";
@@ -762,10 +785,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         // wire, an outstanding attempt of the same wire can still apply, and
         // a fresh-id resend would double-deliver (round-6 H). Forgetting to
         // stamp is harmless now: unmarked means uncertain, inherit, replay.
-        await this.#storage.transferToRecovery(record.clientMutationId, "rejected", rejectionReason(error, data), {
-          wireDeliveryUncertain: data?.cause !== "journaledRejection",
-        });
-        this.#onStorageChange([record.targetRef]);
+        await this.#recoverRefused(record, rejectionReason(error, data), data?.cause !== "journaledRejection");
         return "advance";
       }
       if (data?.mutationOutcome === "targetDeleted") {

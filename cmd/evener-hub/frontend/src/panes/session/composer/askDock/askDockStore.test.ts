@@ -7,7 +7,7 @@ import type {
   ThreadHistoryItemsFetchResponse,
   ThreadReadResponse,
 } from "@evener/appwire-client";
-import { hydrateThread } from "@evener/appwire-client";
+import { hydrateThread, WireError } from "@evener/appwire-client";
 import { askUserArgs } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -597,13 +597,15 @@ describe("recommended default seeding", () => {
 });
 
 describe("an answer taken back from the outbox", () => {
-  // Answers the one live question while its session's messages wait: nothing
-  // leaves the outbox.
-  async function answerThatWaits() {
+  // Answers the one live question. Its session's messages wait and nothing
+  // leaves the outbox, unless `answered` says how the hub takes them.
+  async function answerThatWaits(answered?: (params: { clientMutationId: string }) => unknown) {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
-    vi.spyOn(storage, "nextDispatchable").mockResolvedValue(undefined);
+    const line = vi.spyOn(storage, "nextDispatchable");
+    if (answered === undefined) line.mockResolvedValue(undefined);
     const fake = connectReadyFakeClient();
+    if (answered !== undefined) fake.on("turn/start", (params) => answered(params as never) as never);
     // Retry acts only on a session whose read settles its messages.
     fake.on("thread/read", () => {
       const response = readResponse("ref_a");
@@ -624,7 +626,7 @@ describe("an answer taken back from the outbox", () => {
       if (!record) throw new Error("no waiting answer");
       return record;
     };
-    return { storage, batches, row };
+    return { fake, storage, batches, row, line };
   }
   const offered = (batches: AskBatch[]) => batches.flatMap((batch) => batch.questions.map((question) => question.key));
 
@@ -661,6 +663,66 @@ describe("an answer taken back from the outbox", () => {
     await storage.markAttempted(clientMutationId);
     await storage.markUnknown(clientMutationId, "blockedUnknown", { onlyAttempted: true });
     expect(await removeQueuedMutation(clientMutationId, "ref_a")).toBe(true);
+    expect(batches()).toEqual([]);
+  });
+
+  /** The hub's answer to a turn/start it refuses for good. */
+  function refusal(params: { clientMutationId: string }, cause?: string) {
+    return new WireError("refused", -32011, {
+      evenerErrorInfo: "conflict",
+      clientMutationId: params.clientMutationId,
+      mutationOutcome: "notAccepted",
+      retryDisposition: "none",
+      ...(cause === undefined ? {} : { cause }),
+    });
+  }
+  const refusedIds = async () =>
+    (await readMutationPersistence("ref_a")).recovery.map((record) => record.clientMutationId);
+
+  test.each([undefined, "journaledRejection"])(
+    "a refusal for good (cause %s) offers the question again, and each answer goes out once",
+    async (cause) => {
+      const sent: string[] = [];
+      const { batches } = await answerThatWaits((params) => {
+        sent.push(params.clientMutationId);
+        if (sent.length === 1) throw refusal(params, cause);
+        return { receipt: appliedReceipt(params.clientMutationId, "thr_ref_a") };
+      });
+      await vi.waitFor(() => expect(offered(batches())).toEqual(["call_1:0"]));
+      expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]?.resolution).toEqual({
+        kind: "option",
+        labels: ["Yes"],
+      });
+      expect(await askDockStore.sendBatch("ref_a", batches()[0]?.id ?? "")).toEqual({ outcome: "sent" });
+      await vi.waitFor(async () => {
+        expect(sent).toHaveLength(2);
+        expect((await readMutationPersistence("ref_a")).outbox).toEqual([]);
+      });
+      expect(new Set(sent).size).toBe(2);
+      expect(await refusedIds()).toEqual([sent[0]]);
+      expect(batches()).toEqual([]);
+    },
+  );
+
+  test("a refusal stays the answer while an earlier attempt may have landed", async () => {
+    const { fake, storage, batches, row, line } = await answerThatWaits();
+    const { clientMutationId } = await row();
+    await storage.markAttempted(clientMutationId);
+    fake.on("turn/start", (params) => {
+      throw refusal(params as { clientMutationId: string });
+    });
+    line.mockRestore();
+    await threadsStore.getState().send("ref_a", "next");
+    await vi.waitFor(async () => expect(await refusedIds()).toContain(clientMutationId));
+    expect(batches()).toEqual([]);
+  });
+
+  test("a refusal does not bring back a question that somebody else answered", async () => {
+    const { batches } = await answerThatWaits((params) => {
+      putThreadModel("ref_a", hydrateThread(readResponse("ref_a"), "ref_a", Date.now()));
+      throw refusal(params);
+    });
+    await vi.waitFor(async () => expect(await refusedIds()).toHaveLength(1));
     expect(batches()).toEqual([]);
   });
 });

@@ -146,7 +146,8 @@ export interface AskDockStore extends FrameworkFreeStore<AskDockState> {
   finishSend(ref: string, batchId: string, accepted: boolean, messageId?: string): void;
   /** Offer again, with the answers it gave, what an accepted send answered,
    * as far as those questions are still live. Only for a message that provably
-   * never left the client: any other may already have answered them. A message
+   * did not reach the session (it never left the client, or it was refused for
+   * good): any other may already have answered them. A message
    * that carried no answers is a no-op. */
   takeBackAnswer(messageId: string): void;
 }
