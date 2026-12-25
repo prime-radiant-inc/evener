@@ -7,6 +7,31 @@ import { ALL_TRUE_CAPS, makeThread } from "./conversationTestUtils";
 
 const ref = "local:child";
 
+/** Holds every read's answer, taken when it was asked for, until released. */
+function holdReads(client: FakeClient, hub: OlderPagesHub) {
+	const held: { asked: Promise<void>; markAsked: () => void; answer: Promise<void>; release: () => void }[] = [];
+	const slot = (index: number) => {
+		while (held.length <= index) {
+			let markAsked = () => {};
+			let release = () => {};
+			const asked = new Promise<void>((resolve) => (markAsked = resolve));
+			const answer = new Promise<void>((resolve) => (release = resolve));
+			held.push({ asked, markAsked, answer, release });
+		}
+		return held[index] as (typeof held)[number];
+	};
+	let next = 0;
+	client.on("thread/read", async (params) => {
+		const read = slot(next);
+		next += 1;
+		const response = hub.read(params);
+		read.markAsked();
+		await read.answer;
+		return response;
+	});
+	return slot;
+}
+
 async function openAgainst(count: number, pageBefore: boolean, window = 10, saved = false) {
 	const { pageBefore: _named, ...caps } = ALL_TRUE_CAPS;
 	const hub = new OlderPagesHub({
@@ -48,7 +73,7 @@ async function openAgainst(count: number, pageBefore: boolean, window = 10, save
 			expect(olderPageKey(store.getState())).not.toBe(key);
 		}
 	};
-	return { hub, service, store, shown, toTheStart, loadOlder: () => store.getState().loadOlder(service) };
+	return { hub, client, service, store, shown, toTheStart, loadOlder: () => store.getState().loadOlder(service) };
 }
 
 describe("older pages after the hub restarted", () => {
@@ -93,6 +118,71 @@ describe("older pages after the hub restarted", () => {
 		hub.restartsAfterRead = true;
 		expect((await loadOlder()).status).toBe("failed");
 		expect(store.getState().loadingOlder).toBe(false);
+	});
+
+	it("leaves a page alone whose re-read another read overtook", async () => {
+		const { hub, client, service, store, shown, loadOlder } = await openAgainst(60, true);
+		await loadOlder();
+		hub.restart();
+		const read = holdReads(client, hub);
+		const page = loadOlder();
+		await read(0).asked;
+		const newer = store.getState().rehydrate(service);
+		await read(1).asked;
+		read(0).release();
+
+		expect((await page).status).toBe("ignored");
+		expect(store.getState().error).toBeNull();
+		expect(store.getState().loadingOlder).toBe(false);
+
+		read(1).release();
+		await newer;
+		expect((await loadOlder()).status).toBe("loaded");
+		expect(shown()).toEqual(rows(31, 60));
+	});
+
+	it("leaves a page alone whose re-read was cut before a resync", async () => {
+		const { hub, client, store, loadOlder } = await openAgainst(60, true);
+		hub.restart();
+		const read = holdReads(client, hub);
+		const page = loadOlder();
+		await read(0).asked;
+		client.emitNotification({
+			method: "evener/thread/resync",
+			params: { threadId: "child", ref, bootGeneration: "1", epoch: 1 },
+		});
+		read(0).release();
+
+		expect((await page).status).toBe("ignored");
+		expect(store.getState().error).toBeNull();
+		expect(store.getState().loadingOlder).toBe(false);
+	});
+});
+
+describe("the error of an older page that failed", () => {
+	async function failOnePage() {
+		const opened = await openAgainst(60, true);
+		opened.client.on("thread/turns/list", () => {
+			throw new Error("unreachable");
+		});
+		expect((await opened.loadOlder()).status).toBe("failed");
+		opened.client.on("thread/turns/list", opened.hub.list);
+		const { error } = opened.store.getState();
+		if (error === null) throw new Error("the failed page must leave an error");
+		return { ...opened, error };
+	}
+
+	it("goes once a page loads", async () => {
+		const { store, loadOlder } = await failOnePage();
+		expect((await loadOlder()).status).toBe("loaded");
+		expect(store.getState().error).toBeNull();
+	});
+
+	it("does not take another operation's error with it, even one that reads the same", async () => {
+		const { store, loadOlder, error } = await failOnePage();
+		store.getState().publishExternalError(error, ref, store.getState().conversationGeneration);
+		expect((await loadOlder()).status).toBe("loaded");
+		expect(store.getState().error).toBe(error);
 	});
 });
 

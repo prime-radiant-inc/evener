@@ -1055,6 +1055,7 @@ describe("ghosts as the transcript's last rows", () => {
 		status: { type: "active" },
 		capabilities: { queue: true, steer: true, send: true } as ThreadCapabilities,
 		queue: { revision: 1, depth: texts.length, ids: texts.map((_, index) => `queue_${index + 1}`), texts },
+		turns: [],
 	});
 	const mine = (id: string, over: Partial<PendingTurnEntry>): PendingTurnEntry => ({
 		id,

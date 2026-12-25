@@ -32,6 +32,7 @@ import type {
 	ThreadCapabilities,
 	ThreadClearResponse,
 	ThreadForkResponse,
+	ThreadHistoryItemsFetchResponse,
 	ThreadItemPosition,
 	ThreadReadResponse,
 	ThreadTurnsListResponse,
@@ -41,6 +42,7 @@ import type {
 import {
 	acquireThreadSubscription,
 	hydrateThread,
+	isOutlineUnsupportedError,
 	isStaleCursorError,
 	isThreadNotFound,
 	mutationErrorData,
@@ -122,6 +124,9 @@ export interface ConversationServiceOptions<ReadLease = unknown> {
 	readonly onReadComplete?: (lease: ReadLease | undefined, response: ThreadReadResponse) => void | Promise<unknown>;
 }
 
+/** The most positions one request for rows may name. */
+export const MAX_ROWS_AT = 64;
+
 export interface ConversationReadProjection {
 	conversation: MobileConversation;
 	// The store applies out-of-window changes to the older pages it holds.
@@ -164,6 +169,9 @@ export interface ConversationService {
 		hasEarlierItems?: boolean;
 		hasLaterItems?: boolean;
 	}>;
+	/** The current rows at up to MAX_ROWS_AT positions of one record, or null when
+	 * the hub or the session's daemon cannot name rows by position. */
+	rowsAt(incarnation: string, positions: ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse | null>;
 	subscribeNotifications(handler: (n: AnyNotification) => void): () => void;
 	send(input: InputItem[]): Promise<MutationReceipt>;
 	queue(input: InputItem[]): Promise<MutationReceipt>;
@@ -846,6 +854,17 @@ export function createConversationService<ReadLease = unknown>(
 				hasEarlierItems: response.data.some((turn) => turn.hasEarlierItems === true),
 				hasLaterItems: response.data.some((turn) => turn.hasLaterItems === true),
 			};
+		},
+
+		async rowsAt(incarnation, positions) {
+			const threadRef = requireRef();
+			if (client.initializeResult?.features?.historyOutlineV1 !== true) return null;
+			try {
+				return await client.request("evener/thread/history/items/fetch", { ref: threadRef, incarnation, positions });
+			} catch (error) {
+				if (isOutlineUnsupportedError(error)) return null;
+				throw error;
+			}
 		},
 
 		subscribeNotifications(handler) {

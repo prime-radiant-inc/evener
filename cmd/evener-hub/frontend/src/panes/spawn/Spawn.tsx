@@ -150,7 +150,6 @@ import {
   applySpawnURL,
   carryPendingShare,
   controllerDefaultDirectory,
-  forgetStartedForm,
   holdDraftSaving,
   markModelChoice,
   namesUnansweredStart,
@@ -162,6 +161,7 @@ import {
   savedFormHoldsShare,
   selectSpawnDirectory,
   setDraftField,
+  settleStartedForm,
   shareIsPlaced,
   spawnDraftsStore,
   startFormKey,
@@ -2988,15 +2988,29 @@ function SpawnForm({
     // separate App Group copy, so one share's receipt never stands for another's.
     const placedShareIds = builtinMatch ? [] : submission.shareIds;
     for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
-    // Availability is one-shot. A newer change made while start was pending
-    // belongs to the next launch and must survive this one's cleanup.
-    if (draft.fields.getState().sessionInstances === latestSessionInstances) {
-      draft.fields.setState({ sessionInstances: null });
-    }
-    draft.fields.setState({
-      pendingStart: null,
-      omittedForm: null,
-      pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+    // Reset transient form state on success, before navigating away (floor
+    // §1.14 L186: the pending-attachment bag is cleared and the paste
+    // marker-counter reset). The spawn pane is a dockview singleton that can
+    // still be mounted behind the session pane this navigates to, so without
+    // this an already-sent prompt/image stays staged and re-sendable if the
+    // user returns to it. Sticky defaults (harness/model/cwd/access
+    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
+    // one-shot prompt/attachments reset.
+    settleStartedForm(draft, clientMutationId, () => {
+      // Availability is one-shot. A newer change made while start was pending
+      // belongs to the next launch and must survive this one's cleanup.
+      if (draft.fields.getState().sessionInstances === latestSessionInstances) {
+        draft.fields.setState({ sessionInstances: null });
+      }
+      draft.fields.setState({
+        pendingStart: null,
+        omittedForm: null,
+        pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+      });
+      if (draft.fields.getState().promptRevision === submission.revision) {
+        updatePrompt("");
+      }
+      attachments.clearSubmitted(submission.submittedMarkers);
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
@@ -3021,19 +3035,6 @@ function SpawnForm({
       // later local spawn reads.
       remoteLaunch,
     });
-    // Reset transient form state on success, before navigating away (floor
-    // §1.14 L186: the pending-attachment bag is cleared and the paste
-    // marker-counter reset). The spawn pane is a dockview singleton that can
-    // still be mounted behind the session pane this navigates to, so without
-    // this an already-sent prompt/image stays staged and re-sendable if the
-    // user returns to it. Sticky defaults (harness/model/cwd/access
-    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
-    // one-shot prompt/attachments reset.
-    if (draft.fields.getState().promptRevision === submission.revision) {
-      updatePrompt("");
-    }
-    attachments.clearSubmitted(submission.submittedMarkers);
-    if (clientMutationId) forgetStartedForm(clientMutationId);
     if (draft.fields.getState().pluginSelection === pluginSelection) {
       handlePluginSelectionChange({ mode: "default" });
     }

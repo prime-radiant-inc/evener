@@ -100,7 +100,9 @@ blocked outbox copy cannot make an executing promotion or drain editable.
 
 The browser remembers recorded client mutation IDs for the life of the page,
 even while the session's pane is closed. A pending row with a matching ID stays
-hidden after the recorded item leaves the live transcript window.
+hidden after the recorded item leaves the live transcript window. A message that
+the session's queue lists follows the transcript alone: it is hidden only while
+the transcript holds it.
 
 A **Retry** of a canceled or delivery-uncertain row mints a fresh row at the
 queue's tail and settles the predecessor terminal. The predecessor keeps its
@@ -374,6 +376,14 @@ that waits there counts in every tab, whichever tab wrote it.
   that is not in the queue, such as one still being sent, uncertain or refused,
   stands before the first message this client wrote after it, and behind the
   whole queue when there is none.
+- While a turn runs, the steers the session has accepted stand above its queue in
+  the browser and on Android, in the session's order: that turn takes them, also
+  when a queued message was accepted first. The other messages keep their places.
+- The daemon's history names a message that starts to run before its queue lets
+  go of it. The browser and Android leave such an entry out of the waiting
+  messages, and Android out of the Queue chip's count too, by the client mutation
+  ID and never by the text. An entry without an ID stays, and a message that
+  returns to the queue shows again.
 - The session also lists the other input it accepted and still holds, such as
   steers a Stop parked, in the order it accepted them, also when no daemon runs
   it. The browser shows those messages in that order, whichever client wrote

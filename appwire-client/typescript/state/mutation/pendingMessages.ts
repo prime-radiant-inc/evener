@@ -12,7 +12,7 @@
 import type { ComposerMention } from "../../composerInput";
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel } from "../../model";
-import { isQueueParked, SHUT_DOWN_STATUSES } from "../../submitRouting";
+import { isQueueParked, isTurnActive, SHUT_DOWN_STATUSES } from "../../submitRouting";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { composerVerb } from "./composerMethods";
 import {
@@ -150,7 +150,7 @@ export interface PendingMessagesInput<A extends MutationAttachmentRef = Mutation
   consumedQueueEntries?: readonly ConsumedQueueEntry[];
   model: ThreadModel | undefined;
   // Ids the client has already seen as delivered. A later bounded read that
-  // drops the item cannot resurrect the row.
+  // drops the item cannot resurrect the row, unless the queue lists the message.
   deliveredHere?: ReadonlySet<string>;
   // The transcript identity set, when the caller already computed it for the
   // same model. Avoids a second full transcript walk per projection.
@@ -672,6 +672,27 @@ function orderRows<A extends MutationAttachmentRef>(
   );
 }
 
+// A steer the session has accepted. One that is unsent, uncertain, canceled or
+// refused has another state. A drain known by its receipt alone ("delivering")
+// goes with the messages it took, which can still be rows of the queue when the
+// receipt does not name them.
+function isAcceptedSteer(row: PendingMessage): boolean {
+  if (row.method === "drain") return row.state === "steering";
+  return (
+    (row.method === "steer" || row.method === "promote") && (row.state === "steering" || row.state === "delivering")
+  );
+}
+
+// The turn that runs takes the accepted steers before the next queued message
+// gets a turn, whichever of them the session accepted first. The steers keep
+// their order, and so do all other rows.
+function steersAboveQueue<A extends MutationAttachmentRef>(rows: PendingMessage<A>[]): PendingMessage<A>[] {
+  const head = rows.findIndex((row) => row.queueIndex !== undefined && !isAcceptedSteer(row));
+  if (head < 0) return rows;
+  const behind = rows.slice(head);
+  return [...rows.slice(0, head), ...behind.filter(isAcceptedSteer), ...behind.filter((row) => !isAcceptedSteer(row))];
+}
+
 function drainFallback<A extends MutationAttachmentRef>(row: PendingMessage<A>): PendingMessage<A> {
   return row.method === "drain" && row.displayText === "" ? { ...row, displayText: "[queued messages]" } : row;
 }
@@ -1125,7 +1146,10 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const localRecord = familyRecord(local);
     const pending = mutationId ? pendingById.get(mutationId) : undefined;
     const id = mutationId ?? (entryId ? `queue:${entryId}` : `queue:${index}`);
-    if (isDelivered(id)) continue;
+    // The queue is the session's word that a message waits, so only a transcript
+    // that holds the message outweighs it. What this page saw recorded earlier
+    // does not: a message can return to the queue.
+    if (transcriptIds.has(id)) continue;
     // The steer that took the entry can be recorded before the queue without
     // the entry arrives.
     if (entryId && recordedOwnerOf({ entryId, clientMutationId: id })) continue;
@@ -1346,7 +1370,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   const own = all.filter((row) => !wordless.get(row.id)?.some((entryId) => shownEntryIds.has(entryId)));
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
-  return orderRows([...own, ...carriedRows], takenPosition, sessionPlaces(model?.pendingMutations)).map((row) => {
+  const ordered = orderRows([...own, ...carriedRows], takenPosition, sessionPlaces(model?.pendingMutations));
+  return (isTurnActive(statusType) ? steersAboveQueue(ordered) : ordered).map((row) => {
     const displayId = row.queueEntryIds.map((id) => sourceIdByEntryId.get(id)).find((id) => id !== undefined);
     return displayId ? { ...row, displayId } : row;
   });
