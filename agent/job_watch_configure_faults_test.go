@@ -83,7 +83,7 @@ func TestConfigureWatchReplacementThatCannotBeWrittenKeepsTheOldWatch(t *testing
 // While a watch install tears down the residue of an earlier watch on its key,
 // another installer can take the key. The first call then returns the watch that
 // won instead of overwriting it.
-func TestConfigureWatchReturnsTheWatchInstalledWhileItTornDownResidue(t *testing.T) {
+func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	jm.enqueue = func(jobNotification) {}
