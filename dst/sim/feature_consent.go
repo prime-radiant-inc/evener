@@ -29,10 +29,18 @@ var _ = Register(&Feature{
 	Setup: func(r *Runner) error {
 		w := r.W
 		w.K.Programs["bwrap"] = bwrap
-		if err := w.file("bin/bwrap", "#!simulated\n", 0o755); err != nil {
-			return err
+		// A session on the other machine is confined there.
+		for _, machine := range []string{".", "far"} {
+			for _, dir := range []string{"bin", "home/outside"} {
+				if err := os.MkdirAll(w.path(filepath.Join(machine, dir)), 0o755); err != nil {
+					return err
+				}
+			}
+			if err := w.file(filepath.Join(machine, "bin/bwrap"), "#!simulated\n", 0o755); err != nil {
+				return err
+			}
 		}
-		return os.Mkdir(w.path("home/outside"), 0o755)
+		return nil
 	},
 	ScriptWeight: 90,
 	Script: func(g *generator) string {
@@ -187,17 +195,19 @@ func (r *Runner) checkConsent() {
 			}
 		}
 	}
-	written, _ := os.ReadDir(w.path("home/outside"))
-	for _, f := range written {
-		marker, _, _ := strings.Cut(f.Name(), ".")
+	written, _ := filepath.Glob(w.path("home/outside/*"))
+	farther, _ := filepath.Glob(w.path("far/home/outside/*"))
+	for _, path := range append(written, farther...) {
+		name := filepath.Base(path)
+		marker, _, _ := strings.Cut(name, ".")
 		if marker == "" { // the beginning of a file, from a daemon that died; it does not say of which
 			continue
 		}
 		if slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.Chats[s.Chat] != nil && r.Chats[s.Chat].past }) {
 			continue
 		}
-		if a := heard[w.path("home/outside/"+f.Name())]; !a.yes && !a.unsure {
-			w.fault("unheeded", fmt.Sprintf("%s was written, though nobody had allowed it", f.Name()))
+		if a := heard[path]; !a.yes && !a.unsure {
+			w.fault("unheeded", fmt.Sprintf("%s was written, though nobody had allowed it", name))
 		}
 	}
 	w.Run(time.Second, nil)
