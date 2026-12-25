@@ -4,6 +4,7 @@ package valueexpr
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -17,12 +18,43 @@ import (
 	"primeradiant.com/evener/execsupport/shellquote"
 )
 
+// fixtureDeadline is a run deadline that expires when done closes, so a run
+// reaches it only once its fixture is in place, however slowly that starts.
+type fixtureDeadline struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (d fixtureDeadline) Done() <-chan struct{} { return d.done }
+
+func (d fixtureDeadline) Err() error {
+	select {
+	case <-d.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// running reports whether pid still executes. A killed process keeps its pid,
+// and answers signal 0, until its parent collects it; a container's first
+// process may take seconds to do that.
+func running(pid string) bool {
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return false
+	}
+	_, state, _ := strings.Cut(string(stat), ") ")
+	return !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X")
+}
+
 // The command timeout must be a hard bound even when a descendant escapes
 // the process group and keeps the captured pipes open: the group SIGKILL
 // reaches the direct child, but a setsid'd grandchild survives it holding
 // stdout, which would leave Wait — and a whole credential resolve or config
 // load — blocked until that grandchild exits. WaitDelay closes the pipes
-// once the budget elapses instead. The 5s bound is generous on purpose: the
+// once the drain grace elapses instead. The deadline expires on the escaped
+// descendant's own report. The 5s bound from there is generous on purpose: the
 // test pins that evaluate RETURNS, not the exact moment it returns.
 func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 	ResetForTest()
@@ -54,10 +86,9 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 			exec.Command("kill", "-9", escapeePID).Run()
 		}
 	})
-	commandTimeout = 500 * time.Millisecond
+	drainGrace = 500 * time.Millisecond
 
-	// The deadline includes shell startup. Keep evidence if it fires before
-	// the escapee reports its pid, without changing that required assertion.
+	// Keep evidence of how far the fixture got if the escapee never reports.
 	stages := filepath.Join(dir, "startup.pids")
 	stderr := filepath.Join(dir, "startup.stderr")
 	t.Cleanup(func() {
@@ -103,12 +134,15 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 	ready := make(chan struct{})
 	var report string
 	var reportErr error
+	var expired time.Time
 	go func() {
 		line, err := bufio.NewReader(readyR).ReadString('\n')
-		report, reportErr = strings.TrimSpace(line), err
+		report, reportErr, expired = strings.TrimSpace(line), err, time.Now()
 		close(ready)
 	}()
-	start := time.Now()
+	RunCommand = func(command string, env []string) (string, error) {
+		return runCommandContext(fixtureDeadline{context.Background(), ready}, command, env)
+	}
 	_, err = evaluate(command, nil)
 	if err == nil {
 		t.Fatal("evaluate returned nil; want the timeout error")
@@ -116,7 +150,7 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 	if cmdErr, ok := errors.AsType[*CommandError](err); !ok || !cmdErr.Timeout {
 		t.Fatalf("err = %v; want the command timeout", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	if elapsed := time.Since(expired); elapsed > 5*time.Second {
 		t.Fatalf("evaluate blocked %v; the timeout is not a hard bound", elapsed)
 	}
 	// The escapee held the captured stdout until the drain closed it, and
@@ -130,7 +164,7 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 		t.Fatalf("the escaped descendant never reported its pid (%v); the scenario did not run", reportErr)
 	}
 	escapeePID = report
-	if exec.Command("kill", "-0", escapeePID).Run() != nil {
+	if !running(escapeePID) {
 		t.Fatalf("the escaped descendant (pid %s) did not outlive the run's group kill", escapeePID)
 	}
 }
@@ -171,9 +205,8 @@ func TestCommandWaitBoundedByDeadlinePlusDrain(t *testing.T) {
 func TestWaitDelayKillsLingeringGroup(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	// The drain grace must sit strictly inside the run budget, or the
-	// context deadline fires first and the run reports the timeout instead.
-	commandTimeout = 800 * time.Millisecond
+	// Only the drain grace is shortened: a run that reaches its budget reports
+	// the timeout instead, and the budget includes the shell's own start.
 	drainGrace = 200 * time.Millisecond
 
 	script := filepath.Join(t.TempDir(), "linger.sh")
@@ -214,7 +247,6 @@ func TestWaitDelayKillsLingeringGroup(t *testing.T) {
 func TestWaitDelayKillsLingeringGroupOnNonzeroExit(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	commandTimeout = 800 * time.Millisecond
 	drainGrace = 200 * time.Millisecond
 
 	script := filepath.Join(t.TempDir(), "linger.sh")
@@ -251,8 +283,6 @@ func TestWaitDelayKillsLingeringGroupOnNonzeroExit(t *testing.T) {
 func TestSuccessfulRunKillsLingeringGroup(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	commandTimeout = 800 * time.Millisecond
-	drainGrace = 200 * time.Millisecond
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "linger-detached.sh")
@@ -284,8 +314,8 @@ func TestSuccessfulRunKillsLingeringGroup(t *testing.T) {
 	// The kill lands with the return; give the SIGKILL a moment to show.
 	sleeper := strings.TrimSpace(string(pid))
 	for range 20 {
-		if exec.Command("kill", "-0", sleeper).Run() != nil {
-			return // the group kill reaped it
+		if !running(sleeper) {
+			return // the group kill ended it
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

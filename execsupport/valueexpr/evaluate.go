@@ -255,6 +255,13 @@ func tokenExpiry(value string) (time.Time, bool) {
 // environment, so a caller whose effective environment overlays the process's
 // can run the command exactly where a spawned consumer would run it.
 func realRunCommand(command string, env []string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	return runCommandContext(ctx, command, env)
+}
+
+// runCommandContext is realRunCommand's run under the deadline ctx carries.
+func runCommandContext(ctx context.Context, command string, env []string) (string, error) {
 	if !procgroup.ProcessGroupsSupported {
 		// The deadline kill reaches only the direct child on this
 		// build: a descendant would survive the timeout, so the run's
@@ -263,8 +270,6 @@ func realRunCommand(command string, env []string) (string, error) {
 		// requirement, never the command.
 		return "", &CommandError{Detail: "command expressions are not supported on this platform: its processes cannot be contained to one group"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
-	defer cancel()
 	shell, flag := "sh", "-c"
 	if runtime.GOOS == "windows" {
 		shell, flag = "cmd", "/c"
