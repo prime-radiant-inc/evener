@@ -79,8 +79,11 @@ type cutTurn struct {
 	// waits is whether the turn goes on with the next wake, since no message's
 	// claim runs it. Until then the turn holds the store's active turn.
 	waits atomic.Bool
-	// kind is how that wake runs the turn.
+	// kind is how that wake enters the turn.
 	kind EntryKind
+	// steered is whether a message that steers began the turn: its rounds are
+	// those of a person's input, whatever wake it goes on with.
+	steered bool
 	// news is the delegate attention the turn was woken for, by ID. Only its
 	// answer consumes it.
 	news []string

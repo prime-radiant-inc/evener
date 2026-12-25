@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -437,4 +438,65 @@ func TestACopiedConversationDoesNotGoOnWithAWokenTurn(t *testing.T) {
 		t.Errorf("the copy asked the model %d times by itself", asked)
 	}
 	requireNothingOwed(t, child.Session)
+}
+
+// crashBehind leaves in image what a process killed right behind the first entry
+// matching last leaves.
+func (r *diskRun) crashBehind(t *testing.T, image string, last func(schema.Turn) bool) {
+	taken := false
+	r.SetTranscriptRecordedFunc(func(rec transcript.Record) {
+		if !taken && last(rec.Turn) {
+			taken = true
+			copyCrashImage(t, r.stateDir, image)
+		}
+	})
+}
+
+// The turn of a person's steer is that person's input whatever wake it goes on
+// with, so a reply in plain text answers it.
+func TestAPlainReplyAnswersASteerWhoseTurnWaited(t *testing.T) {
+	for name, restart := range map[string]bool{"the disk comes back": false, "the daemon restarts": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiskRun(t)
+			w := serveWakesOf(r.Session)
+			asked := 0
+			plain := func(context.Context) (llm.Response, error) {
+				asked++
+				return bareTextResponse("the answer", llm.FinishReasonStop), nil
+			}
+			r.adapter.script(func(ctx context.Context) (llm.Response, error) {
+				r.full.Store(true)
+				return plain(ctx)
+			}, plain, plain, plain)
+			acceptSteer(t, r.Session, "steer")
+			_ = w.run(t)
+			r.requireStopped(t)
+			if restart { // the refused reply goes with the process
+				asked = 0
+				r.served.settle(r.Session)
+				adapter := &executionAdapter{}
+				adapter.script(plain, plain, plain, plain)
+				w = serveWakesOf(restoreExecutionSessionWith(t, r.stateDir, r.ID(), adapter))
+			} else {
+				r.heal()
+			}
+			if err := w.run(t); err != nil {
+				t.Fatal(err)
+			}
+			if asked != 1 {
+				t.Errorf("the model was asked %d times, want once", asked)
+			}
+			requireNothingOwed(t, w.Session)
+			turns := transcriptTurnsOf(t, w.Session)
+			if n := countTurns(turns, recordedKind(schema.TurnAssistant)); n != 1 {
+				t.Errorf("history holds %d replies, want 1", n)
+			}
+			if n := countTurns(turns, func(turn schema.Turn) bool { return turn.AcceptedReply }); n != 1 {
+				t.Errorf("%d replies were accepted as the answer, want 1", n)
+			}
+			if completed := completedTurns(turns); len(completed) != 1 {
+				t.Errorf("completed turns = %v, want one", completed)
+			}
+		})
+	}
 }

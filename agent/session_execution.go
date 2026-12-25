@@ -434,7 +434,7 @@ func (s *Session) reclaimWakeTurn(entries iter.Seq2[int, transcript.Entry]) erro
 		return fmt.Errorf("reclaim the turn %s: %w", name, err)
 	}
 	if held {
-		cut := &cutTurn{name: name, kind: EntryNotification}
+		cut := &cutTurn{name: name, kind: EntryNotification, steered: last.steered}
 		cut.waits.Store(true)
 		s.failedClosed.cutTurn.Store(cut)
 	}
@@ -444,10 +444,12 @@ func (s *Session) reclaimWakeTurn(entries iter.Seq2[int, transcript.Entry]) erro
 // lastExecution follows a transcript, entry by entry, to the execution it ends
 // with.
 type lastExecution struct {
-	id string
-	// woken is whether a notice or a client's steer began it: one stands before
-	// any message, goal prompt and reply (begun).
-	woken, begun, open bool
+	id   string
+	open bool
+	// begun is whether it holds a message, a goal prompt or a reply. woken is
+	// whether a notice or a client's steer stands before any of these, and steered
+	// whether the first such entry is a steer.
+	begun, woken, steered bool
 	// steers are the clients' steers it holds, by mutation ID.
 	steers []string
 }
@@ -462,23 +464,29 @@ func (l *lastExecution) note(turn schema.Turn) {
 	if l.id == "" || turn.TurnID != l.id {
 		return
 	}
-	switch {
-	case turn.Kind == schema.TurnCompletion, turn.Kind == schema.TurnReopen:
-		l.open = turn.Kind == schema.TurnReopen
-	case turn.Kind == schema.TurnUserInput, turn.Kind == schema.TurnAssistant, turn.GoalContinuation != nil:
+	switch turn.Kind {
+	case schema.TurnCompletion:
+		l.open = false
+	case schema.TurnReopen:
+		l.open = true
+	case schema.TurnUserInput, schema.TurnAssistant:
 		l.begun = true
-	case turn.Kind == schema.TurnSteering:
+	case schema.TurnSteering:
 		steer := turn.ClientMutationID != ""
-		l.woken = l.woken || !l.begun && (steer || turn.SteeringKind == events.SteeringKindNotification)
+		if !l.begun && !l.woken {
+			l.woken = steer || turn.SteeringKind == events.SteeringKindNotification
+			l.steered = steer
+		}
+		l.begun = l.begun || turn.GoalContinuation != nil
 		if steer {
 			l.steers = append(l.steers, turn.ClientMutationID)
 		}
 	}
 }
 
-// cutWakeTurn names the execution when it is open and a notice or a client's
-// steer began it, "" otherwise. A goal's own turn is left out: after a restart
-// the goal waits for the person.
+// cutWakeTurn names the execution when it was cut short and a notice or a
+// client's steer began it, "" otherwise. A goal's own turn is left out: after a
+// restart the goal waits for the person.
 func (l *lastExecution) cutWakeTurn() string {
 	if _, named := clientMutationStartSequence(l.id); !named || !l.open || !l.woken {
 		return ""

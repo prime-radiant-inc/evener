@@ -1540,17 +1540,18 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// the name and releasing it; the closure reads the variable at unwind
 	// time, so this one defer covers whichever branch below does the minting.
 	var runningTurnID string
+	var waited *cutTurn
+	wake := kind
 	defer func() {
-		turn := &cutTurn{name: runningTurnID, kind: kind, news: rootAttentionIDs}
+		turn := &cutTurn{name: runningTurnID, kind: wake, steered: waited != nil && waited.steered, news: rootAttentionIDs}
 		if queuedIdentity.SteeringCarrier && s.executionRecorded(queuedIdentity.StableTurnID) {
 			// The steer is in the turn now, and no claim runs it again: a wake does.
-			turn = &cutTurn{name: queuedIdentity.StableTurnID, kind: EntryNotification}
+			turn = &cutTurn{name: queuedIdentity.StableTurnID, kind: EntryNotification, steered: true}
 		}
 		err = s.keepTurnCutByDisk(callerCtx, turn, err)
 		s.releaseRunningTurnID(runningTurnID)
 	}()
 
-	var waited *cutTurn
 	if kind == EntryNotification || kind.isContinuation() {
 		waited = s.turnToGoOn()
 	}
@@ -1665,7 +1666,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	s.beginExecution(executionName)
 
 	if waited != nil {
-		s.goOnWithTurn(runningTurnID, kind)
+		s.goOnWithTurn(waited)
 		rootAttentionAccepted = true
 	} else if kind.isContinuation() {
 		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input, kind == EntryGoalContinuation)
@@ -1773,6 +1774,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	var tracker retryTracker
 	serverContinuations := 0
 
+	if waited != nil && waited.steered {
+		kind = EntryUserInput
+	}
 	// Continuation (goal) turns clamp the per-input round cap to GoalTurnMaxRounds
 	// (spec §2b/C13); a config of <0 is "unbounded", so a bare min would be wrong.
 	goalControlsCap := goalControlsRoundCap(s.cfg.MaxToolRoundsPerInput, kind)
@@ -2131,7 +2135,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				bareQuiet = !bareReply && ((workErr == nil && drainable) ||
 					(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
 			} else if kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
-				noteAckWhileAwaiting := queuedIdentity.SteeringCarrier && !carrierAnswersAsk && s.AwaitingAnswer()
+				noteAckWhileAwaiting := (waited != nil || queuedIdentity.SteeringCarrier && !carrierAnswersAsk) && s.AwaitingAnswer()
 				bareReply = !noteAckWhileAwaiting
 				bareQuiet = noteAckWhileAwaiting
 			} else {
@@ -3003,15 +3007,15 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 // goOnWithTurn opens a turn again that waited (turnToGoOn). Nothing new begins
 // it: its news, prompt or steer is recorded already. News that came since joins at
 // a later round, and is owed a wake of its own when there is none.
-func (s *Session) goOnWithTurn(turnID string, kind EntryKind) {
+func (s *Session) goOnWithTurn(cut *cutTurn) {
 	fromReply := s.goesOnFromReply()
 	if !fromReply { // the calls of such a reply have yet to run
 		s.repairOrphanedToolResults(context.Background(), "before a turn goes on")
 	}
-	if kind == EntryNotification {
+	if cut.kind == EntryNotification && !cut.steered {
 		s.captureExecutionAwaitingAnswerOrigin()
 	}
-	s.emit(events.TurnStartedData{TurnID: turnID})
+	s.emit(events.TurnStartedData{TurnID: cut.name})
 	s.mu.Lock()
 	s.keepRefusedNotificationWakeLocked(EntryNotification)
 	s.mu.Unlock()
