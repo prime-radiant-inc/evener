@@ -185,8 +185,8 @@ all of them.
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber `evener/thread/resync`, and the client's
-re-read subscribes it to the new daemon. The hub does not subscribe on a
+start, it sends every subscriber of the session and of its delegates
+`evener/thread/resync`, and the client's re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
