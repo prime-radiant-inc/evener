@@ -113,7 +113,7 @@ function isRoutineNotificationSteeringNotice(item: MobileTimelineItem | undefine
 		item?.kind !== "notice" ||
 		item.origin !== "steering" ||
 		item.steeringKind === "human-note" ||
-		item.fromParent ||
+		item.fromAgent ||
 		isCriticalNotice(item)
 	) {
 		return false;

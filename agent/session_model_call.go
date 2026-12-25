@@ -197,7 +197,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// Read beside the list itself: the request sends this list, so its generation
 	// is the one the provider's input count covers.
 	toolDefsGen := s.toolDefsGen
-	t.ToolDefs = time.Since(tToolDefsStart)
+	t.ToolDefs = s.since(tToolDefsStart)
 	// The task override applies to this round only; s.cfg.ReasoningEffort keeps
 	// the session's configured effort so it is restored when the task ends.
 	reasoningEffort = effectiveReasoningEffort(strings.TrimSpace(s.cfg.ReasoningEffort), effortOverride)
@@ -210,7 +210,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// its own name, so SystemPrompt takes the remainder: the windows nest, so
 	// the remainder is never negative, and the two together cover the phase
 	// exactly once.
-	t.SystemPrompt = time.Since(tPhaseStart) - t.ToolDefs
+	t.SystemPrompt = s.since(tPhaseStart) - t.ToolDefs
 
 	// --- Phase: ContextMgmt ---
 	tPhaseStart = s.sclock().Now()
@@ -222,7 +222,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.repairOrphanedToolResults(ctx, "before model request")
 	baselineSynced := s.foldHistoryBeforeRequest(ctx, round, len(sys))
 
-	t.ContextMgmt = time.Since(tPhaseStart)
+	t.ContextMgmt = s.since(tPhaseStart)
 
 	// --- Phase: HistoryExpand ---
 	tPhaseStart = s.sclock().Now()
@@ -471,7 +471,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		history = expandHistory(historyTurns, scope)
 	}
 
-	t.HistoryExpand = time.Since(tPhaseStart)
+	t.HistoryExpand = s.since(tPhaseStart)
 
 	// --- Phase: RequestBuild ---
 	tPhaseStart = s.sclock().Now()
@@ -680,7 +680,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// actually carries.
 	s.stagePresentedAttentionCoverage(ctx, presentedTurns, deltaTurns)
 	s.stageConversationInputsWithCoverage(presentedTurns, historyCoverage)
-	t.RequestBuild = time.Since(tPhaseStart)
+	t.RequestBuild = s.since(tPhaseStart)
 	return profile, sys, history, req, fullHistory, reasoningEffort, nil
 }
 
@@ -3445,27 +3445,42 @@ func escapeTurnFrames(t schema.Turn, msg llm.Message) llm.Message {
 	if escape == nil {
 		return msg
 	}
-	var content []llm.ContentPart
-	for i, p := range msg.Content {
+	msg, _ = rewriteTextParts(msg, func(p llm.ContentPart) string {
 		// A machinery part is the harness's own text, whatever the turn's
 		// author: escaping it would rewrite the framing it exists to carry.
-		if p.Kind != llm.ContentText || p.Text == "" || p.Machinery {
+		if p.Machinery {
+			return p.Text
+		}
+		return escape(p.Text)
+	})
+	return msg
+}
+
+// rewriteTextParts returns msg with each non-empty text part's text replaced by
+// rewrite's, and reports whether any part changed. Only a part's text changes:
+// every other part, and each part's own fields (its machinery mark among
+// them), is kept, and the content slice is copied before the first change, so
+// msg's own parts are never written.
+func rewriteTextParts(msg llm.Message, rewrite func(llm.ContentPart) string) (llm.Message, bool) {
+	var content []llm.ContentPart
+	for i, p := range msg.Content {
+		if p.Kind != llm.ContentText || p.Text == "" {
 			continue
 		}
-		escaped := escape(p.Text)
-		if escaped == p.Text {
+		text := rewrite(p)
+		if text == p.Text {
 			continue
 		}
 		if content == nil {
 			content = slices.Clone(msg.Content)
 		}
-		content[i].Text = escaped
+		content[i].Text = text
 	}
 	if content == nil {
-		return msg
+		return msg, false
 	}
 	msg.Content = content
-	return msg
+	return msg, true
 }
 
 // stripToolResultMedia returns msg with a tool result's media bytes removed

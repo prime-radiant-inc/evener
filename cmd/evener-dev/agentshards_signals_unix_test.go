@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/internal/devtool/procgroup"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -212,6 +213,46 @@ func TestTestCPUExecPassesAHungTestsTimeoutPanicThrough(t *testing.T) {
 		t.Fatalf("parsing the wrapped stream: %v\n%s", err, out)
 	}
 	cpuRowSeconds(t, rows, "shardfixture")
+}
+
+// A run that is interrupted while it is still starting children must stop the
+// ones it registers afterwards as well as the ones it already had. Each child
+// is a real group this test started, so no other process can be signalled.
+// The child exits 0 once its stdin closes, so one the interrupter missed ends
+// cleanly instead of by SIGTERM.
+func TestInterrupterTerminatesGroupsRegisteredBeforeAndAfterTheSignal(t *testing.T) {
+	startChild := func(t *testing.T) (pgid int, finish func() *os.ProcessState) {
+		t.Helper()
+		cmd := exec.Command("cat")
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := procgroup.Start(cmd); err != nil {
+			t.Fatal(err)
+		}
+		return cmd.Process.Pid, func() *os.ProcessState {
+			_ = stdin.Close()
+			_ = cmd.Wait()
+			return cmd.ProcessState
+		}
+	}
+
+	in := &interrupter{}
+	beforePgid, finishBefore := startChild(t)
+	afterPgid, finishAfter := startChild(t)
+	in.add(beforePgid)
+	in.interrupt(syscall.SIGTERM)
+	in.add(afterPgid)
+
+	for name, state := range map[string]*os.ProcessState{
+		"registered before the signal": finishBefore(),
+		"registered after the signal":  finishAfter(),
+	} {
+		if ws := state.Sys().(syscall.WaitStatus); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+			t.Errorf("child %s ended with %v, want death by SIGTERM", name, state)
+		}
+	}
 }
 
 func TestAgentShardsSIGTERMExits143RetainsLogsReapsChildren(t *testing.T) {

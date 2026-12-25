@@ -408,9 +408,8 @@ func (s *Session) clearAskPendingForResolvingSteer(t schema.Turn) {
 // clear runs before acceptSteeringCarrierInput ever drains the steer — before
 // its turn even knows the steer's kind — so this reads the provenance from
 // the durable client-mutation journal (steeringOriginFromJournal) instead of
-// a live steeringMessage. Every steer a carrier exists for is user-sourced
-// (acceptSteeringCarrierInput's own doc: "already-accepted user steering"),
-// so only the provenance can vary. A non-carrier identity, or one with
+// a live steeringMessage. That provenance also tells the user's steer from
+// another session's message. A non-carrier identity, or one with
 // nothing to look up, answers by definition, preserving the entry clear's
 // ordinary unconditional behavior for a genuine user reply. A carrier
 // identity whose journal record is MISSING entirely (as opposed to present
@@ -422,12 +421,12 @@ func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationId
 	if !identity.SteeringCarrier || identity.ClientMutationID == "" || s.clientMutations == nil {
 		return true
 	}
-	journal := s.clientMutations.snapshot().Journal
+	journal := s.clientMutations.committed().Journal
 	if _, ok := journal[identity.ClientMutationID]; !ok {
 		return false
 	}
 	origin := steeringOriginFromJournal(journal, identity.ClientMutationID)
-	return steeringAnswersAsk(events.SteeringSourceUser, origin, "")
+	return steeringAnswersAsk(origin.source(), origin, "")
 }
 
 // steeringAnswersAsk reports whether steering carrying this source and

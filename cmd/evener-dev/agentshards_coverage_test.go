@@ -102,18 +102,6 @@ func TestInterrupterDoubleInterrupt(t *testing.T) {
 	}
 }
 
-// TestInterrupterAddAfterSignal covers the path where add is called after
-// the interrupter has already been signaled.
-func TestInterrupterAddAfterSignal(t *testing.T) {
-	in := &interrupter{}
-	in.interrupt(syscall.SIGTERM)
-	// add after signal should not append to pgids; it should try to terminate.
-	in.add(9999)
-	if len(in.pgids) != 0 {
-		t.Fatalf("pgids should be empty after add-with-signal, got %v", in.pgids)
-	}
-}
-
 // TestFileHasContentEmptyPath covers the empty-path path.
 func TestFileHasContentEmptyPath(t *testing.T) {
 	if fileHasContent("") {

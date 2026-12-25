@@ -1,0 +1,102 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
+)
+
+// registerPeerSendTool offers delegate_send to a session that has peers but no
+// native delegates.
+func registerPeerSendTool(reg *tool.Registry, s *Session) error {
+	return reg.Register(tool.RegisteredTool{
+		Definition: tool.DefPeerSend(),
+		Limit:      schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return s.sendToPeer(ctx, args)
+		},
+	})
+}
+
+// addressesPeer reports whether a delegate_send target names another session. A
+// delegate ID never parses as a session ref.
+func (s *Session) addressesPeer(target string) bool {
+	_, err := appwire.ParseRef(target)
+	return err == nil && s.peerMessagingEnabled()
+}
+
+func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, error) {
+	if n, ok := shellIntArg(args, "max_wait_ms"); ok && n != 0 {
+		return nil, appwire.InvalidParams("another session's reply arrives as its own notification; omit max_wait_ms")
+	}
+	id, err := identifier.NewClientMutationID()
+	if err != nil {
+		return nil, err
+	}
+	request := appwire.SessionOperationRequest{Message: &appwire.SessionMessageRequest{
+		Ref: stringArg(args, "to"), ClientMutationID: id, Text: stringArg(args, "content"), Provenance: s.activeCausalProvenance(),
+	}}
+	client := s.waitForHubClient(ctx, hubClientBindingWait)
+	if client == nil {
+		return nil, appwire.Unavailable("the hub is not connected to this session")
+	}
+	s.mu.Lock()
+	rebound := s.hubWatchSignal
+	s.mu.Unlock()
+	response, err := client.Invoke(ctx, request)
+	if err != nil && ctx.Err() == nil && retryablePeerSend(err) {
+		// The hub may have delivered the message before its answer was lost. The
+		// receiver drops a second copy with the same ID.
+		timer := time.NewTimer(hubClientBindingWait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-rebound:
+		case <-timer.C:
+		}
+		response, err = client.Invoke(ctx, request)
+	}
+	if err != nil {
+		if definiteRefusal(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("the message may or may not have arrived; ask before relying on it: %w", err)
+	}
+	if response.Message == nil {
+		return nil, appwire.Unavailable("the hub returned no receipt")
+	}
+	return *response.Message, nil
+}
+
+// retryablePeerSend reports whether sending the same message again could settle
+// err. The hub marks a failure that would only repeat as blocked.
+func retryablePeerSend(err error) bool {
+	if definiteRefusal(err) {
+		return false
+	}
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		return true
+	}
+	data, _ := appwire.DecodedErrorData(wire.Data)
+	return data.RetryDisposition != appwire.RetryDispositionBlocked
+}
+
+// definiteRefusal reports whether err says the message was not accepted. A lost
+// connection and an unknown outcome do not.
+func definiteRefusal(err error) bool {
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		return false
+	}
+	data, _ := appwire.DecodedErrorData(wire.Data)
+	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted ||
+		(wire.Code != appwire.CodeUnavailable && data.MutationOutcome != appwire.MutationOutcomeUnknown)
+}

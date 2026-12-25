@@ -376,6 +376,10 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+Recording an entry also drops the live fragments the daemon has yet to publish
+for it. A reply recorded before its first fragment is published has no live
+preview, and readers see it once, from `history/updated`.
+
 The browser applies every `overlay/delta` as it arrives. For a Live session
 held only in the background, each fragment updates the in-memory reply or
 tool output. The first reader of the display turns gets all the fragments
@@ -803,6 +807,14 @@ turn — inheritance proves the copy, not an agent author, so those bytes stay a
 written. Fenced code, indented code and blockquotes inside model prose are
 quoted content and keep their markers; only prose line starts are escaped.
 
+A steer counts as the person's own only when it records them as its source.
+Every other steer is the harness speaking, so its answers markers are escaped.
+The image-description steer escapes the description and path it carries where
+it builds the steer, which keeps the harness's own frames around that text as
+written. The session-orientation steer renders the
+model-written session log one line per entry. A resumed or forked session's
+notes copy keeps the machinery mark the live projection gave it.
+
 A compaction artifact is both the harness's framing and the model's text. Its own
 headings, markers and pointer lines stay as written, and so do the person's
 conversation block and the artifact's original prompt. The model's fenced bodies
@@ -813,10 +825,24 @@ checkpoint fold carries without the summary turn's closing marker is still
 recognized by the layout the renderer wrote, so folding an earlier summary does
 not turn its reply into quoted code.
 
+The checkpoint's metadata lines (written paths, tool and skill names, the code
+workspace manifest) carry model-chosen values, so a value holding a line break
+or another control character is quoted and stays on its line. A shell result's
+exit code comes from the shell tool's structured result, never from the
+command's printed output, and reads as unknown when none was recorded.
+
 The note-elicitation and summarization requests follow the same rule. They copy
 stored turns into a helper prompt, so model-authored prose there is escaped the
 same way, genuine replies and stored turns keep every byte, and the escapes do
-not change the prompt size caps.
+not change the prompt size caps. The compaction summarizer, its partner-message
+condenser, the session-log fork summarizer and the note elicitor render each
+entry as a heading over a fenced body, so a tool result, a model reply or a tool name cannot start
+an entry of its own and read as the person's message. An input an agent recorded,
+such as a delegate's assignment, reads under the agent-message heading the
+checkpoint uses, and so does a parent's steer carried among the partner
+messages the summarizer condenses. A parent steering turn rendered directly
+reads as a system or context entry. Neither ever reads as the person's entry. Tool
+results reach them with harness frames escaped as model prose is.
 
 ## Summary failure diagnostics
 

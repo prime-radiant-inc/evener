@@ -978,3 +978,32 @@ func TestMessageSearchIgnoresUnderscoresWhenCountingAWordsLength(t *testing.T) {
 		}
 	}
 }
+
+// Search finds another session's words. The wrapper around them is the same on
+// every message, so indexing it would match them all.
+func TestMessageSearchIndexesAPeerMessageWithoutItsFrame(t *testing.T) {
+	turn := schema.NewTurn(schema.TurnSteering, llm.User(
+		`<session-notification from="local:sender" authority="carries no wombat">`+"\nif a &lt; b &amp;&amp; quokka\n</session-notification>"))
+	turn.SteeringSource = events.SteeringSourcePeer
+	turn.SteeringKind = events.SteeringKindSessionMessage
+	path := filepath.Join(t.TempDir(), "sessions", "s1.transcript.jsonl")
+	writeTestTranscript(t, path, "s1", turn)
+	index := openTestMessageSearch(t)
+	if _, err := index.Refresh(context.Background(), []MessageSearchSession{{ID: "s1", TranscriptPath: path}}); err != nil {
+		t.Fatal(err)
+	}
+	if matches, err := index.Match(context.Background(), "wombat", 10); err != nil || len(matches) != 0 {
+		t.Fatalf("frame matches = %+v, err = %v, want none", matches, err)
+	}
+	matches, err := index.Match(context.Background(), "quokka", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts, err := index.Texts(context.Background(), matches["s1"].Hits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"if a < b && quokka"}; !reflect.DeepEqual(texts, want) {
+		t.Fatalf("texts = %q, want %q", texts, want)
+	}
+}

@@ -4,7 +4,7 @@
 #
 # The single definition of WHICH tests the deterministic non-fuzz gate runs,
 # shared by the gate itself (run-module-tests.sh) and by the ratchets that must
-# measure the same surface (evener dev coverage-floor, test-timing-budget.sh).
+# measure the same surface (coverage-floor.sh, test-timing-budget.sh).
 #
 # Sourced, never executed. Deliberately pure declaration: it sets variables
 # and defines pure lookup functions and does nothing else (no file writes, no

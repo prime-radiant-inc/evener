@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -104,6 +105,10 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	}
 	layers[LayerGlobal] = global
 
+	// namedMCP are the MCP config files the project's launch files name, and
+	// userMCP those the user's own settings and flags name.
+	var namedMCP []string
+	userMCP := slices.Concat(global.MCPConfigs, overrides.MCPConfigs)
 	inProject := func(path string) (string, error) { return projectFilePath(cwd, path) }
 
 	repoStatus, repo, repoDiags := loadRepoFileFS(fs, paths)
@@ -112,6 +117,7 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 		repo, repoDiags = resolvePaths(LayerRepo, repo, inProject)
 		diags = append(diags, repoDiags...)
 		layers[LayerRepo] = repo
+		namedMCP = append(namedMCP, repo.MCPConfigs...)
 	}
 
 	localStatus, local, localDiags := loadLocalFileFS(fs, paths)
@@ -128,6 +134,11 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	local, localDiags = resolvePaths(LayerProject, local, resolveLocalPath)
 	diags = append(diags, localDiags...)
 	layers[LayerProject] = local
+	if localStatus.Trust == TrustTrusted {
+		namedMCP = append(namedMCP, local.MCPConfigs...)
+	} else {
+		userMCP = append(userMCP, local.MCPConfigs...)
+	}
 
 	layers[LayerLaunch] = overrides
 
@@ -135,6 +146,9 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	resolved.Project = paths.Project
 	resolved.Repo = repoStatus
 	resolved.Local = localStatus
+	// A file the user also named is theirs.
+	namedMCP = slices.DeleteFunc(namedMCP, func(path string) bool { return slices.Contains(userMCP, path) })
+	resolved.ProjectMCPConfigs = identifier.PathsInProject(project, namedMCP)
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
 	return resolved, unusable
 }

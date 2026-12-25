@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/llm"
 )
 
@@ -49,9 +51,27 @@ func shellToolCall(id string) llm.ToolCallData {
 	return llm.ToolCallData{ID: id, Name: "exec_command", Arguments: raw, Type: "function"}
 }
 
+// steppingClock moves one step on every read, so an interval measured with two
+// reads is never empty however little work it holds. Its waits are the real
+// clock's.
+type steppingClock struct {
+	clock.Clock
+	mu      sync.Mutex
+	elapsed time.Duration
+}
+
+func (c *steppingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.elapsed += time.Millisecond
+	return time.Unix(1000, 0).Add(c.elapsed)
+}
+
 func TestRoundTimings_Emitted(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
+	clk := &steppingClock{Clock: clock.Real()}
+	started := clk.Now()
 
 	c := llm.NewClient()
 	comm := agenttest.CommunicateCall("c1", "result")
@@ -68,7 +88,7 @@ func TestRoundTimings_Emitted(t *testing.T) {
 	})
 	c.Register(f)
 
-	sess, err := agent.NewSession(c, agent.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{})
+	sess, err := agent.NewSession(c, agent.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfigWithClock(agent.SessionConfig{}, clk))
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
@@ -105,6 +125,7 @@ func TestRoundTimings_Emitted(t *testing.T) {
 		t.Fatalf("expected 2 round timings events, got %d", len(timings))
 	}
 
+	var rounds time.Duration
 	for i, rt := range timings {
 		if rt.Round != i {
 			t.Errorf("timing[%d].Round = %d, want %d", i, rt.Round, i)
@@ -112,36 +133,48 @@ func TestRoundTimings_Emitted(t *testing.T) {
 		if rt.TotalRound <= 0 {
 			t.Errorf("timing[%d].TotalRound = %v, expected > 0", i, rt.TotalRound)
 		}
-		if rt.SystemPrompt < 0 {
-			t.Errorf("timing[%d].SystemPrompt = %v, expected >= 0", i, rt.SystemPrompt)
-		}
-		// The session advertises tools, so every round hands a non-empty
-		// cached definition list into its request and must report that work.
-		if rt.ToolDefs <= 0 {
-			t.Errorf("timing[%d].ToolDefs = %v, expected > 0", i, rt.ToolDefs)
-		}
-		// Assembling the request from the expanded history is a phase of its
-		// own; a round that reached the model built one.
-		if rt.RequestBuild <= 0 {
-			t.Errorf("timing[%d].RequestBuild = %v, expected > 0", i, rt.RequestBuild)
+		rounds += rt.TotalRound
+		// Both rounds reached the model and ran a tool, so each measured every
+		// phase, those that only hand over cached work included.
+		var named time.Duration
+		for _, phase := range []struct {
+			name string
+			took time.Duration
+		}{
+			{"SystemPrompt", rt.SystemPrompt},
+			{"ContextMgmt", rt.ContextMgmt},
+			{"HistoryExpand", rt.HistoryExpand},
+			{"ToolDefs", rt.ToolDefs},
+			{"RequestBuild", rt.RequestBuild},
+			{"LLMCall", rt.LLMCall},
+			{"ToolExec", rt.ToolExec},
+			{"Persistence", rt.Persistence},
+			{"AfterAction", rt.AfterAction},
+		} {
+			// A phase that ends on another clock than it started on does not
+			// fit in its round.
+			if phase.took <= 0 || phase.took > rt.TotalRound {
+				t.Errorf("timing[%d].%s = %v, expected > 0 and at most TotalRound %v", i, phase.name, phase.took, rt.TotalRound)
+			}
+			named += phase.took
 		}
 		// LoopOverhead is the residual after every named phase, so the named
 		// phases plus it must reconstruct the round exactly. A phase that is
 		// measured but not subtracted leaves the sum apart by its own
 		// duration, which is what keeps request assembly out of the overhead.
-		named := rt.SystemPrompt + rt.ContextMgmt + rt.HistoryExpand + rt.ToolDefs + rt.RequestBuild +
-			rt.LLMCall + rt.ToolExec + rt.Persistence + rt.AfterAction
 		if got := named + rt.LoopOverhead; got != rt.TotalRound {
 			t.Errorf("timing[%d]: named phases %v + LoopOverhead %v = %v, want TotalRound %v (unaccounted %v)",
 				i, named, rt.LoopOverhead, got, rt.TotalRound, got-rt.TotalRound)
 		}
-		if rt.LLMCall <= 0 {
-			t.Errorf("timing[%d].LLMCall = %v, expected > 0", i, rt.LLMCall)
+		// Phases do not overlap, so together they fit in their round.
+		if rt.LoopOverhead < 0 {
+			t.Errorf("timing[%d].LoopOverhead = %v, expected >= 0", i, rt.LoopOverhead)
 		}
-		// ToolExec should be > 0 because we executed exec_command or communicate.
-		if rt.ToolExec <= 0 {
-			t.Errorf("timing[%d].ToolExec = %v, expected > 0", i, rt.ToolExec)
-		}
+	}
+	// Both ends of a phase come from the session's clock, so the rounds cannot
+	// outlast it.
+	if moved := clk.Now().Sub(started); rounds > moved {
+		t.Errorf("rounds took %v while the session's clock moved %v", rounds, moved)
 	}
 }
 

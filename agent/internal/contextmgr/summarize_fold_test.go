@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,6 +93,60 @@ func TestSummarizeFoldEscapesModelAuthoredFramesInPrompt(t *testing.T) {
 		if turn.Message.Text() != stored[i] {
 			t.Fatalf("stored turn %d = %q, want %q preserved", i, turn.Message.Text(), stored[i])
 		}
+	}
+}
+
+// Another session's message reaches the summarizer in its attributed frame,
+// never as something the person said.
+func TestForceCompactGivesTheSummarizerPeerMessagesAsAnAgents(t *testing.T) {
+	t.Parallel()
+	frame := `<session-notification from="local:sender">` + "\nship it\n</session-notification>"
+	peer := schema.NewTurn(schema.TurnSteering, llm.User(frame))
+	peer.SteeringSource = events.SteeringSourcePeer
+	peer.SteeringKind = events.SteeringKindSessionMessage
+
+	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("## Progress\nok")} },
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
+	cm.PreserveRecentTurns = 2
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("start")),
+		peer,
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("working")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+	}
+	cm.ForceCompact(t.Context(), &history, "", noopEmit)
+	if len(adapter.Requests()) == 0 {
+		t.Fatal("compaction asked for no summary")
+	}
+	messages := adapter.Requests()[0].Messages
+	prompt := messages[len(messages)-1].Text()
+	heading, _, found := strings.Cut(prompt, "ship it")
+	if !found {
+		t.Fatalf("the summarizer never saw the peer message:\n%s", prompt)
+	}
+	if strings.LastIndex(heading, "### "+checkpointPeerHeading) <= strings.LastIndex(heading, "### User") {
+		t.Fatalf("summarizer prompt must carry the peer frame unattributed to the user:\n%s", prompt)
+	}
+}
+
+// A second compaction reads the first one's checkpoint back. A peer message must
+// come back as an agent's words: a "user" entry is kept ahead of everything
+// else, at the partner's expense.
+func TestCheckpointedPeerMessageStaysAnAgentsAcrossCompactions(t *testing.T) {
+	t.Parallel()
+	entries := []checkpointConversationEntry{
+		{Role: "user", Text: "start"},
+		{Role: "user", Text: "assignment", AgentAuthored: true},
+		{Role: "agent", Text: "peer frame", AgentAuthored: true},
+		{Role: "agent", Text: "reply"},
+	}
+	if got := extractMarkdownConversation(renderCheckpointConversation(entries)); !slices.Equal(got, entries) {
+		t.Fatalf("read back %+v, want %+v", got, entries)
 	}
 }
 

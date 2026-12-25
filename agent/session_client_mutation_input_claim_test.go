@@ -42,7 +42,7 @@ func TestHeadlessInputStartClaimCompleteAndReplay(t *testing.T) {
 		requireWireCode(t, err, appwire.CodeConflict)
 	}
 
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v, want the accepted start", claim, ok, err)
 	}
@@ -50,7 +50,7 @@ func TestHeadlessInputStartClaimCompleteAndReplay(t *testing.T) {
 		claim.TurnID != start.Turn.ID || claim.Text != "hello" || len(claim.Steering) != 0 {
 		t.Fatalf("claim = %+v, want start-1 turn %s", claim, start.Turn.ID)
 	}
-	if _, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("second ClaimNextTurn ok=%t err=%v, want no overlapping claim", ok, err)
 	}
 
@@ -73,7 +73,7 @@ func TestHeadlessInputStartClaimCompleteAndReplay(t *testing.T) {
 	if len(pending) != 0 {
 		t.Fatalf("pending after completion = %+v, want none", pending)
 	}
-	if _, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("ClaimNextTurn after complete ok=%t err=%v, want none", ok, err)
 	}
 
@@ -121,7 +121,7 @@ func TestHeadlessInputStartRequireIdleAndQueueOrder(t *testing.T) {
 
 	// A fresh non-idle start clears the holds and runs before the queue.
 	start := acceptHeadlessStart(t, store, "start-first", "start now", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || claim.Kind != HeadlessInputStart || claim.ClientMutationID != "start-first" {
 		t.Fatalf("first claim = %+v ok=%t err=%v, want the start ahead of the queue", claim, ok, err)
 	}
@@ -135,7 +135,7 @@ func TestHeadlessInputStartRequireIdleAndQueueOrder(t *testing.T) {
 		t.Fatalf("CompleteTurn start: %v", err)
 	}
 
-	next, ok, err := store.ClaimNextTurn()
+	next, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || next.Kind != HeadlessInputQueue || next.ClientMutationID != "queue-idle" || next.Text != "queued first" {
 		t.Fatalf("queued claim = %+v ok=%t err=%v, want queue-idle next", next, ok, err)
 	}
@@ -153,7 +153,7 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 	actor := schema.SessionActor{Kind: "human"}
 
 	start := acceptHeadlessStart(t, store, "start-order", "work", false)
-	startClaim, ok, err := store.ClaimNextTurn()
+	startClaim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim start = %+v ok=%t err=%v", startClaim, ok, err)
 	}
@@ -186,14 +186,14 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 	if steer.Receipt.TurnID == "" || steer.Receipt.TurnID == start.Turn.ID {
 		t.Fatalf("steer receipt = %+v, want its own reserved turn id", steer.Receipt)
 	}
-	if _, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("claim while active ok=%t err=%v, want none", ok, err)
 	}
 	if err := store.CompleteTurn(startClaim, "terminal"); err != nil {
 		t.Fatalf("CompleteTurn start: %v", err)
 	}
 
-	first, ok, err := store.ClaimNextTurn()
+	first, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || first.Kind != HeadlessInputQueue || first.ClientMutationID != "queue-a" {
 		t.Fatalf("boundary claim = %+v ok=%t err=%v, want queue-a", first, ok, err)
 	}
@@ -218,7 +218,7 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 		t.Fatalf("CompleteTurn queue-a: %v", err)
 	}
 
-	second, ok, err := store.ClaimNextTurn()
+	second, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || second.Kind != HeadlessInputQueue || second.ClientMutationID != "queue-b" {
 		t.Fatalf("second boundary claim = %+v ok=%t err=%v, want queue-b", second, ok, err)
 	}
@@ -248,7 +248,7 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("carrier-b: %v", err)
 	}
-	carrier, ok, err := store.ClaimNextTurn()
+	carrier, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || carrier.Kind != HeadlessInputSteering {
 		t.Fatalf("carrier claim = %+v ok=%t err=%v, want a steering carrier", carrier, ok, err)
 	}
@@ -259,7 +259,7 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 		carrier.Steering[1].StableTurnID != carrierB.Receipt.TurnID {
 		t.Fatalf("carrier claim = %+v, want both pending steers in order on the head steer's turn", carrier)
 	}
-	if _, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("claim with carrier active ok=%t err=%v, want none", ok, err)
 	}
 	if err := store.IncorporateClaim(carrier); err != nil {
@@ -272,7 +272,7 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 	if err := store.CompleteTurn(carrier, "terminal"); err != nil {
 		t.Fatalf("CompleteTurn carrier: %v", err)
 	}
-	if _, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("claim after carrier complete ok=%t err=%v, want none", ok, err)
 	}
 }
@@ -283,7 +283,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	actor := schema.SessionActor{Kind: "human"}
 
 	acceptHeadlessStart(t, store, "start-stop", "long work", false)
-	active, ok, err := store.ClaimNextTurn()
+	active, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim start = %+v ok=%t err=%v", active, ok, err)
 	}
@@ -329,7 +329,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 		stop.Receipt.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("stop receipt = %+v, want applied reflected on %s", stop.Receipt, active.TurnID)
 	}
-	if _, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("claim while parked ok=%t err=%v, want none", ok, err)
 	}
 
@@ -351,7 +351,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	}, actor); err != nil {
 		t.Fatalf("fresh queue: %v", err)
 	}
-	parked, ok, err := store.ClaimNextTurn()
+	parked, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || parked.Kind != HeadlessInputQueue || parked.ClientMutationID != "queue-parked" {
 		t.Fatalf("claim after fresh input = %+v ok=%t err=%v, want the parked head first", parked, ok, err)
 	}
@@ -364,7 +364,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	if err := store.CompleteTurn(parked, "terminal"); err != nil {
 		t.Fatalf("CompleteTurn parked: %v", err)
 	}
-	next, ok, err := store.ClaimNextTurn()
+	next, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || next.ClientMutationID != "queue-fresh" {
 		t.Fatalf("next claim = %+v ok=%t err=%v, want queue-fresh", next, ok, err)
 	}

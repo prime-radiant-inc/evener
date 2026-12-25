@@ -323,7 +323,7 @@ func TestMCPResolve_PluginOnlyServerAndOverride(t *testing.T) {
 	result, err := Resolve(ctx, Inputs{
 		CWD:            workDir,
 		Env:            staticEnv{dir: workDir},
-		MCPConfigFiles: []string{configPath},
+		MCPConfigFiles: mcpconfig.ConfigFiles([]string{configPath}, nil, ""),
 		PluginManager:  mgr,
 	})
 	if err != nil {
@@ -480,7 +480,7 @@ func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOve
 		Env:            execenv.NewLocalExecutionEnvironment(projectDir),
 		LaunchEnv:      map[string]string{overVar: overLnch},
 		ApproveProject: func(string, []byte) bool { return true },
-		MCPConfigFiles: []string{explicitPath},
+		MCPConfigFiles: mcpconfig.ConfigFiles([]string{explicitPath}, nil, ""),
 		PluginManager:  mgr,
 	})
 	if err != nil {
@@ -559,7 +559,7 @@ func TestMCPResolve_UnreadablePluginRegistryKeepsExplicitMCPConfig(t *testing.T)
 	result, err := Resolve(context.Background(), Inputs{
 		CWD:            workDir,
 		Env:            staticEnv{dir: workDir},
-		MCPConfigFiles: []string{configPath},
+		MCPConfigFiles: mcpconfig.ConfigFiles([]string{configPath}, nil, ""),
 		PluginManager:  mgr,
 	})
 	if err != nil {

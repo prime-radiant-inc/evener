@@ -149,6 +149,7 @@ Dev tooling and test rigs declare these themselves.
 |---|---|---|
 | `CLAUDE_CODE_EXECUTABLE` | none | `internal/acpprofile` |
 | `CODEX_PATH` | none | `internal/acpprofile` |
+| `EVENER_AGENT_STATIC_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_HUB_LIVE_STACK_WARM` | none | `internal/devtool/shardrun` |
@@ -165,6 +166,7 @@ Dev tooling and test rigs declare these themselves.
 | `EVENER_SHARD_RUN_FILE` | [developing-evener/testing.md](../developing-evener/testing.md) | `internal/devtool/shardrun` |
 | `EVENER_WEB_VITEST_JSON` | none | `cmd/evener-dev` |
 | `GITHUB_STEP_SUMMARY` | none | `cmd/evener-go-deps` |
+| `HOST_CONFIG_PROBE_CHILD` | none | `internal/loopbackguard` |
 | `SHARDRUN_PROBE_CHILD` | none | `internal/devtool/shardrun` |
 
 ## hub.toml keys

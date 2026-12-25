@@ -1,4 +1,13 @@
-import { authenticate, expect, sendFollowUp, settledAgentMessages, startSession, test } from "./helpers";
+import {
+  authenticate,
+  expect,
+  finishHeldReplies,
+  liveAgentMessages,
+  sendFollowUp,
+  settledAgentMessages,
+  startSession,
+  test,
+} from "./helpers";
 
 test.describe("session lifecycle", () => {
   test("loads cleanly with zero console or page errors and connects to the hub", async ({ page }) => {
@@ -36,10 +45,13 @@ test.describe("session lifecycle", () => {
 
     await sendFollowUp(page, "E2E_TOOL_TRIGGER");
     await expect(page.locator('[data-tool-name="read_file"]')).toBeVisible();
-    await expect(settledAgentMessages(page).filter({ hasText: "E2E_TOOL_DONE E2E_NOTES_SENTINEL_7F3A" })).toBeVisible();
-    // The follow-up turn runs after /s/<ref> is already subscribed, so live
-    // overlay/upserted + overlay/delta frames arrive deterministically before settlement.
+    // A reply recorded before its live frames are published reaches the
+    // browser only as history, so read it live while the model holds it open.
+    await expect(liveAgentMessages(page).filter({ hasText: "E2E_TOOL_DONE E2E_NOTES_SENTINEL_7F3A" })).toBeVisible();
     expect(overlayFrames.join("")).toContain("E2E_TOOL_DONE E2E_NOTES_SENTINEL_7F3A");
+
+    await finishHeldReplies(page, info);
+    await expect(settledAgentMessages(page).filter({ hasText: "E2E_TOOL_DONE E2E_NOTES_SENTINEL_7F3A" })).toBeVisible();
   });
 
   test("persists transcript across page reload and stays interactive", async ({ page }) => {

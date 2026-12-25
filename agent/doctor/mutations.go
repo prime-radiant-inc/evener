@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -23,8 +24,10 @@ const clientMutationStoreVersion = 1
 // MutationReport is the forensic view of one session's durable client-mutation
 // store. The store journals every client mutation the daemon accepted AND every
 // one it rejected, which makes it the artifact that settles "did the user's
-// input ever reach the daemon": absence from the journal means the request never
-// arrived; presence shows exactly what happened to it.
+// input ever reach the daemon": presence shows exactly what happened to the
+// request, and absence means it never arrived or its record settled more than 30
+// days ago and has left the journal, which keeps at least the newest 1000
+// settled records.
 type MutationReport struct {
 	SessionID     string `json:"session_id"`
 	MutationsPath string `json:"mutations_path"`
@@ -205,6 +208,7 @@ type clientMutationStoreRecord struct {
 	Rejection            *clientMutationStoreRejection           `json:"rejection"`
 	Failure              json.RawMessage                         `json:"failure"`
 	AttemptGeneration    uint64                                  `json:"attempt_generation"`
+	SettledAt            time.Time                               `json:"settled_at"`
 	SteeringKind         string                                  `json:"steering_kind"`
 	CommandPreparations  []clientMutationStoreCommandPreparation `json:"command_preparations"`
 	Files                []schema.AttachedFile                   `json:"files"`

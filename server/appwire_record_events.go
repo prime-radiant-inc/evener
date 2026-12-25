@@ -279,7 +279,7 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 func (s *Server) appendOverlayNotifications(pending []pendingAppNotification, history *threadHistory, event events.SessionEvent, threadID, ref string) []pendingAppNotification {
 	for _, change := range history.overlayEvent(event) {
 		if change.AfterHistory != 0 && history.deferRoundEnd(change.AfterHistory, func() {
-			s.commitHistoryNotification(threadID, history.historyPublication, change.Method, stampAppNotificationTarget(change.Params, threadID, ref))
+			s.commitHistoryNotification(threadID, history.bootGeneration, history.historyPublication, change.Method, stampAppNotificationTarget(change.Params, threadID, ref))
 		}) {
 			continue
 		}

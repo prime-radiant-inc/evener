@@ -112,6 +112,7 @@ const (
 	MethodEvenerDaemonRetire          = "evener/daemon/retire"
 	MethodEvenerDaemonStatus          = "evener/daemon/status"
 	MethodEvenerDaemonIdleTimeoutSet  = "evener/daemon/idle-timeout/set"
+	MethodEvenerSessionMessage        = "evener/session/message"
 	MethodEvenerThreadNameSet         = "evener/thread/name/set"
 	MethodEvenerThreadTranscriptsList = "evener/thread/transcripts/list"
 	MethodEvenerThreadMetadataRead    = "evener/thread/metadata/read"

@@ -455,9 +455,7 @@ func TestACPFullModeDelegateDriverGivesChildOwnEvenerMCP(t *testing.T) {
 	argvCapture := filepath.Join(t.TempDir(), "child-argv.txt")
 	wrapper := filepath.Join(t.TempDir(), "fake-agy.sh")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argvCapture + "\nexec " + exe + " -test.run=^TestServeACPWirePeer$ -- acp-wire-peer\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatalf("write wrapper: %v", err)
-	}
+	writeExecutable(t, wrapper, script)
 	evenerState := filepath.Join(stateRoot, "evener")
 	if err := os.MkdirAll(evenerState, 0o700); err != nil {
 		t.Fatalf("mkdir evener state: %v", err)

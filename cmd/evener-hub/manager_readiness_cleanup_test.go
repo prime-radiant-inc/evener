@@ -1029,7 +1029,8 @@ func TestHostCleanupRootTestMainBoundary(t *testing.T) {
 		wantRetain bool
 	}{
 		{name: "safe cleanup removes package root"},
-		{name: "unsafe cleanup retains package root", mark: true, wantRetain: true},
+		{name: "unsafe cleanup retains package root", mark: true, fail: true, wantRetain: true},
+		{name: "unsafe cleanup in a passing run fails it", mark: true, wantRetain: true},
 		{name: "unrelated test failure still removes package root", fail: true},
 	} {
 		childRoot := ""
@@ -1045,10 +1046,11 @@ func TestHostCleanupRootTestMainBoundary(t *testing.T) {
 				liveStackWarmEnv+"=1",
 			)
 			output, runErr := cmd.CombinedOutput()
-			if tc.fail && runErr == nil {
+			wantFail := tc.fail || tc.mark
+			if wantFail && runErr == nil {
 				t.Fatalf("child test unexpectedly passed: %s", output)
 			}
-			if !tc.fail && runErr != nil {
+			if !wantFail && runErr != nil {
 				t.Fatalf("child test failed: %v\n%s", runErr, output)
 			}
 			rootBytes, err := os.ReadFile(report)
@@ -1099,21 +1101,6 @@ func TestRemoveHostFixtureAfterProof(t *testing.T) {
 			}
 		})
 	}
-}
-
-func withoutEnv(env []string, names ...string) []string {
-	blocked := make(map[string]bool, len(names))
-	for _, name := range names {
-		blocked[name] = true
-	}
-	filtered := make([]string, 0, len(env))
-	for _, entry := range env {
-		name, _, _ := strings.Cut(entry, "=")
-		if !blocked[name] {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
 }
 
 // cleanupBarrier is the parent's read side of the milestone pipe a fixture

@@ -1076,9 +1076,7 @@ func stageManagedConnector(t *testing.T, root, id, command, connector string) {
 		t.Fatal(err)
 	}
 	launcher := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", connector)
-	if err := os.WriteFile(filepath.Join(bin, command), []byte(launcher), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(bin, command), launcher)
 }
 
 // TestServeACPDelegationInstalledAdapterOpensSession qualifies every managed

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -70,24 +71,28 @@ func (cm *Manager) ElicitNote(ctx context.Context, history []schema.Turn, loaded
 	return strings.TrimSpace(resp.Text()), nil
 }
 
-// renderHistoryForElicit flattens turns into a plain-text transcript for the
-// note-elicitation prompt, capped at maxChars and keeping the MOST RECENT content
-// (it walks from the tail). Unlike the summarizer's rendering it includes
-// tool-call arguments and FULL, untruncated tool-result content: the elicitor's
-// whole job is to recover exact opaque values (tokens, IDs, hashes, paths) that
-// in a coding agent live in tool output, so per-result truncation would defeat
-// it — the maxChars budget is what bounds total size.
+// renderHistoryForElicit renders turns as the note-elicitation prompt's
+// transcript, capped at maxChars and keeping the MOST RECENT content (it walks
+// from the tail). Unlike the summarizer's rendering it includes tool-call
+// arguments and FULL, untruncated tool-result content: the elicitor's whole job
+// is to recover exact opaque values (tokens, IDs, hashes, paths) that in a
+// coding agent live in tool output, so per-result truncation would defeat it —
+// the maxChars budget is what bounds total size. The oldest entry kept is cut
+// from its body's head, so it keeps its own heading and fence; the cap is soft
+// by that entry's framing.
 func renderHistoryForElicit(history []schema.Turn, maxChars int) string {
 	var parts []string
 	total := 0
 	for _, h := range slices.Backward(history) {
-		s := renderTurnForElicit(h)
-		if s == "" {
+		label, body := elicitEntry(h)
+		if body == "" {
 			continue
 		}
+		s := helperEntry(label, body)
 		if total+len(s) > maxChars {
 			if rem := maxChars - total; rem > 0 {
-				parts = append(parts, "[... earlier history truncated ...]\n"+string(runetrim.TrimLeadingPartial([]byte(s[len(s)-rem:]))))
+				tail := string(runetrim.TrimLeadingPartial([]byte(body[len(body)-min(rem, len(body)):])))
+				parts = append(parts, "[... earlier history truncated ...]\n"+helperEntry(label, tail))
 			}
 			break
 		}
@@ -101,20 +106,22 @@ func renderHistoryForElicit(history []schema.Turn, maxChars int) string {
 	return strings.Join(parts, "")
 }
 
-// renderTurnForElicit renders one turn as labeled plain text, including tool-call
-// arguments and tool-result content — the parts that carry the exact values the
-// elicitor must preserve. Returns "" for turns with no textual content.
+// elicitEntry is the heading and body of t's entry in the note-elicitation
+// prompt, including tool-call arguments and tool-result content (the parts that
+// carry the exact values the elicitor must preserve), with an empty body for a
+// turn with no textual content.
 //
-// The rendering is a helper prompt, so the escape replay applies to model prose
-// applies here too (helperPromptEscape): a frame a model wrote in its own reply,
-// in an input an agent recorded, or in a steer an agent sent reaches the
-// elicitor escaped, and a compaction artifact's fenced bodies are read through.
-// A reply the person typed is copied as written. Only the turn's text is
-// escaped: a tool call's arguments and a tool result's content are the exact
-// values this prompt exists to recover, so they stay as they were recorded.
-func renderTurnForElicit(t schema.Turn) string {
+// The escape that replay applies to model prose applies here too
+// (escapeHelperText): a frame a model wrote in its own reply, in an input an
+// agent recorded, or in a steer an agent sent reaches the elicitor escaped, and
+// a compaction artifact's fenced bodies are read through. A reply the person
+// typed is copied as written. A tool call's arguments and a tool result's
+// content are the exact values this prompt exists to recover, so they keep
+// every byte inside the entry's fence except the harness frames escaped in
+// them as in model prose.
+func elicitEntry(t schema.Turn) (label, body string) {
 	if t.Kind == schema.TurnAttentionResolution {
-		return ""
+		return "", ""
 	}
 	var b strings.Builder
 	for _, p := range t.Message.Content {
@@ -126,26 +133,27 @@ func renderTurnForElicit(t schema.Turn) string {
 			}
 		case llm.ContentToolCall:
 			if p.ToolCall != nil {
-				fmt.Fprintf(&b, "Tool call %s(%s)\n", p.ToolCall.Name, strings.TrimSpace(string(p.ToolCall.Arguments)))
+				fmt.Fprintf(&b, "Tool call %s(%s)\n", p.ToolCall.Name, escapeHelperText(t, strings.TrimSpace(string(p.ToolCall.Arguments))))
 			}
 		case llm.ContentToolResult:
 			if p.ToolResult != nil {
-				fmt.Fprintf(&b, "Tool result %s: %s\n", p.ToolResult.Name, fmt.Sprint(p.ToolResult.Content))
+				fmt.Fprintf(&b, "Tool result %s: %s\n", p.ToolResult.Name, sysmsg.EscapeModelAuthoredFrames(fmt.Sprint(p.ToolResult.Content)))
 			}
 		}
 	}
-	body := b.String()
+	body = b.String()
 	if strings.TrimSpace(body) == "" {
-		return ""
+		return "", ""
 	}
-	label := ""
 	switch t.Kind {
 	case schema.TurnUserInput:
-		label = "User: "
+		label = inputEntryLabel(isAgentAuthoredByRecord(t))
 	case schema.TurnAssistant:
-		label = "Assistant: "
-	case schema.TurnSteering, schema.TurnCheckpoint, schema.TurnSummary:
-		label = "Context: "
+		label = "Assistant"
+	case schema.TurnTool, schema.TurnToolResults:
+		label = "Tool results"
+	default:
+		label = "Context"
 	}
-	return label + body
+	return label, body
 }

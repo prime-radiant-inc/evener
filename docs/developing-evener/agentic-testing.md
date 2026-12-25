@@ -945,10 +945,11 @@ Five forensics facts that have each closed an investigation:
   malformed JSON was the symptom of the cut, not the cause.
 - **The client-mutation journal proves delivery.** The daemon writes
   `<state-dir>/mutations/<SID>.json` recording every accepted AND
-  rejected client mutation. A mutation absent from that journal never
-  reached the daemon — which localizes a "queued reply never sent" bug
-  to the client (e.g. the web outbox) without reading a line of client
-  code.
+  rejected client mutation, and drops one only after it has been
+  settled for 30 days and 1,000 newer ones have settled. A recent
+  mutation absent from that journal never reached the daemon — which
+  localizes a "queued reply never sent" bug to the client (e.g. the web
+  outbox) without reading a line of client code.
 - **An `ASSISTANT` turn is not proof the user was answered.** When a
   provider grinds through failing attempts and evener stops early, the
   round settles whatever the model had already streamed as a normal

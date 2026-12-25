@@ -94,6 +94,9 @@ type threadHistoryConfig struct {
 	// bootGeneration is the daemon's boot generation, stamped on every
 	// history/updated.
 	bootGeneration string
+	// after, when set, is closed once the thread's previous history has
+	// announced its last entry; the new one projects nothing before that.
+	after <-chan struct{}
 	// onClosed, when set, runs once, the first time a close of the history
 	// finishes: its registry waits on it before closing the shared cache.
 	onClosed func()
@@ -248,7 +251,7 @@ func newThreadHistory(cfg threadHistoryConfig) *threadHistory {
 		h.published = publication.completeLength
 	}
 	publication.mu.Unlock()
-	go h.run()
+	go h.run(cfg.after)
 	return h
 }
 
@@ -531,10 +534,14 @@ func (h *threadHistory) beginRead() error {
 	return nil
 }
 
-// run projects each wake's recorded entries until close. A closing history
-// first projects what is recorded (finish).
-func (h *threadHistory) run() {
+// run projects each wake's recorded entries until close, starting once after
+// is closed (nil: at once). A closing history first projects what is recorded
+// (finish).
+func (h *threadHistory) run(after <-chan struct{}) {
 	defer close(h.done)
+	if after != nil {
+		<-after
+	}
 	healthy := true
 	for {
 		select {

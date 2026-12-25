@@ -40,7 +40,7 @@ func newSpawnedRoster(t *testing.T) (*Roster, rendezvous.Entry) {
 	}
 }
 
-func fuzzScenarioRoster_LoadFromDir(t *testing.T) {
+func TestRoster_LoadFromDir(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:        1001,
@@ -69,7 +69,7 @@ func fuzzScenarioRoster_LoadFromDir(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRoster_FindBySessionID(t *testing.T) {
+func TestRoster_FindBySessionID(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:     1001,
@@ -88,7 +88,7 @@ func fuzzScenarioRoster_FindBySessionID(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRosterListOrdersByStartedAtAndID(t *testing.T) {
+func TestRosterListOrdersByStartedAtAndID(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	r := NewRoster(t.TempDir(), nil)
 	r.byPID = map[int]LiveEntry{
@@ -109,7 +109,7 @@ func fuzzScenarioRosterListOrdersByStartedAtAndID(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRosterListDedupesSessionIDPreferringAppWireEntry(t *testing.T) {
+func TestRosterListDedupesSessionIDPreferringAppWireEntry(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	r := NewRoster(t.TempDir(), nil)
 	r.byPID = map[int]LiveEntry{
@@ -139,13 +139,13 @@ func fuzzScenarioRosterListDedupesSessionIDPreferringAppWireEntry(t *testing.T) 
 	}
 }
 
-// fuzzScenarioRoster_PrunesUnreachableDeadProcess covers a dead process whose
+// TestRoster_PrunesUnreachableDeadProcess covers a dead process whose
 // rendezvous file never resolved a session id (no probe ever succeeded before
 // it died) - there is nothing to attribute a crash marker to, so it is still
-// dropped entirely. Contrast with fuzzScenarioRoster_SurfacesCrashedProcessAsErrored
+// dropped entirely. Contrast with TestRoster_SurfacesCrashedProcessAsErrored
 // below, where a resolved session id turns the same "dead process, stale file"
 // situation into a retained "errored" entry instead of a silent drop.
-func fuzzScenarioRoster_PrunesUnreachableDeadProcess(t *testing.T) {
+func TestRoster_PrunesUnreachableDeadProcess(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:     1001,
@@ -159,7 +159,7 @@ func fuzzScenarioRoster_PrunesUnreachableDeadProcess(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_SurfacesCrashedProcessAsErrored is the regression test for
+// TestRoster_SurfacesCrashedProcessAsErrored is the regression test for
 // kata zm6s: a session that was genuinely live (probe succeeded, session id
 // resolved) and then had its process SIGKILLed must not silently disappear
 // from the roster the same way a gracefully-finished session does - rendezvous
@@ -170,7 +170,7 @@ func fuzzScenarioRoster_PrunesUnreachableDeadProcess(t *testing.T) {
 // error lane) rather than dropped, so BuildTree's stateFor finds it and reports
 // "errored" instead of falling back to the generic "ended" every normally-
 // completed session also reports.
-func fuzzScenarioRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
+func TestRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:       1001,
@@ -212,7 +212,7 @@ func fuzzScenarioRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_SurfacesStaleCrashOnFreshRoster proves the crash marker
+// TestRoster_SurfacesStaleCrashOnFreshRoster proves the crash marker
 // does not depend on the roster's own in-memory history: a BRAND NEW Roster
 // (as after a hub restart) that discovers an already-stale rendezvous file -
 // dead PID, resolved session id, first refresh ever - must surface it as
@@ -220,7 +220,7 @@ func fuzzScenarioRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
 // durable signal is the file itself (still on disk because the daemon never
 // got to run its graceful-shutdown Remove()), not anything the roster
 // remembered from a previous Refresh.
-func fuzzScenarioRoster_SurfacesStaleCrashOnFreshRoster(t *testing.T) {
+func TestRoster_SurfacesStaleCrashOnFreshRoster(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:       1002,
@@ -267,7 +267,7 @@ func TestRoster_FailedProbeDoesNotAdmitColdEntryWithReusedPID(t *testing.T) {
 // "flash of no sessions" bug: a live daemon that transiently fails its /status
 // probe (busy daemon / overloaded host) must stay in the roster, not blank the
 // sidebar.
-func fuzzScenarioRoster_KeepsAliveDaemonThroughProbeFailures(t *testing.T) {
+func TestRoster_KeepsAliveDaemonThroughProbeFailures(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:       1001,
@@ -309,14 +309,14 @@ func fuzzScenarioRoster_KeepsAliveDaemonThroughProbeFailures(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles pins the
+// TestRoster_GarbageCollectsStaleDeadRendezvousFiles pins the
 // reclamation half of the crash-marker contract: a dead PID's rendezvous file
 // is retained (as an "errored" entry, kata zm6s) only while its crash is
 // fresh enough to matter. Once StartedAt is more than 24h in the past, or the
 // file never resolved a session id at all (nothing to attribute a crash to),
 // Refresh unlinks the file so dead-pid files stop accumulating forever. A
 // live PID's file is never touched.
-func fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
+func TestRoster_GarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()
 	writeRendezvous(t, dir, rendezvous.Entry{
@@ -360,18 +360,14 @@ func fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
 	}
 }
 
-func TestRosterGarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
-	fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles(t)
-}
-
-func fuzzScenarioRoster_FindMissing(t *testing.T) {
+func TestRoster_FindMissing(t *testing.T) {
 	r := NewRoster(t.TempDir(), nil)
 	if _, ok := r.Find("missing"); ok {
 		t.Fatal("expected missing to return false")
 	}
 }
 
-func fuzzScenarioRoster_Watch_PicksUpNewFile(t *testing.T) {
+func TestRoster_Watch_PicksUpNewFile(t *testing.T) {
 	dir := t.TempDir()
 	r := NewRoster(dir, fakeProber{sessionID: "02wMz5Txv1C3Hut0M8GCeB"})
 
@@ -418,7 +414,7 @@ func (p *runningSubagentProber) Probe(rendezvous.Entry) ProbeResult {
 	return p.result
 }
 
-func fuzzScenarioRoster_CarriesRunningSubagentsWithoutRoutingThem(t *testing.T) {
+func TestRoster_CarriesRunningSubagentsWithoutRoutingThem(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 	prober := &runningSubagentProber{result: ProbeResult{
@@ -460,7 +456,7 @@ func (p fakeProber) Probe(rendezvous.Entry) ProbeResult {
 	return ProbeResult{SessionID: p.sessionID, Status: p.status, PendingAsk: p.pendingAsk, OK: true}
 }
 
-func fuzzScenarioRoster_CarriesPendingAskFromProber(t *testing.T) {
+func TestRoster_CarriesPendingAskFromProber(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:     1001,
@@ -475,16 +471,12 @@ func fuzzScenarioRoster_CarriesPendingAskFromProber(t *testing.T) {
 	}
 }
 
-func TestRosterRunningSubagent(t *testing.T) {
-	fuzzScenarioRoster_CarriesRunningSubagentsWithoutRoutingThem(t)
-}
-
 // The roster carries each in-process child's own projected status beside its
 // ID, so consumers can render a settled (idle) delegate without treating
 // liveness as activity. SubagentState reports ("", true) for a live child
 // whose daemon carried no state (old daemon), and ("", false) for a child no
 // live parent owns. List/Find hand out defensive copies, like the IDs slice.
-func fuzzScenarioRoster_CarriesRunningSubagentStates(t *testing.T) {
+func TestRoster_CarriesRunningSubagentStates(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 	prober := &runningSubagentProber{result: ProbeResult{
@@ -526,10 +518,6 @@ func fuzzScenarioRoster_CarriesRunningSubagentStates(t *testing.T) {
 	if again, _ := r.Find("01PARENT"); again.RunningSubagentStates["01BUSY"] != "active" {
 		t.Fatal("Find must return a defensive copy of running subagent states")
 	}
-}
-
-func TestRosterRunningSubagentStates(t *testing.T) {
-	fuzzScenarioRoster_CarriesRunningSubagentStates(t)
 }
 
 func TestRosterCarriesRunningJobsDefensively(t *testing.T) {
@@ -623,7 +611,7 @@ func TestRosterSubagentUnresolvedOwner(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
+func TestRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
 	r := NewRosterWithEntries(LiveEntry{
 		SessionID:          "parent",
 		RunningSubagentIDs: []string{"child"},
@@ -635,11 +623,7 @@ func fuzzScenarioRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
 	}
 }
 
-func TestRosterListReturnsDefensiveSubagentIDs(t *testing.T) {
-	fuzzScenarioRoster_ListReturnsDefensiveRunningIDs(t)
-}
-
-func fuzzScenarioRoster_FingerprintIncludesRunningIDs(t *testing.T) {
+func TestRoster_FingerprintIncludesRunningIDs(t *testing.T) {
 	base := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-a"}}}
 	changed := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-b"}}}
 	if rosterFingerprint(base) == rosterFingerprint(changed) {
@@ -650,8 +634,6 @@ func fuzzScenarioRoster_FingerprintIncludesRunningIDs(t *testing.T) {
 		t.Fatal("roster fingerprint must change when only crash provenance changes")
 	}
 }
-
-func TestRosterFingerprint(t *testing.T) { fuzzScenarioRoster_FingerprintIncludesRunningIDs(t) }
 
 // An unanswered ask or a blocked escalation arriving or resolving changes
 // what the hub may offer for the session — the list-row fallback folds both
@@ -1108,7 +1090,7 @@ func (p *gateProber) Probe(rendezvous.Entry) ProbeResult {
 // TestRoster_ListStaysResponsiveDuringSlowProbe is the regression test for the
 // startup/refresh hang: Refresh must probe without holding the roster lock, so
 // List() returns the last good snapshot instead of blocking on a slow probe.
-func fuzzScenarioRoster_ListStaysResponsiveDuringSlowProbe(t *testing.T) {
+func TestRoster_ListStaysResponsiveDuringSlowProbe(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:1", SessionID: "01S"})
 	started := make(chan struct{}, 1)
@@ -1157,7 +1139,7 @@ func (p *flakyProber) Probe(rendezvous.Entry) ProbeResult {
 	return ProbeResult{SessionID: p.sessionID, Status: p.status, OK: true}
 }
 
-func fuzzScenarioPreferLiveEntry(t *testing.T) {
+func TestPreferLiveEntry(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name      string
@@ -1222,7 +1204,7 @@ func fuzzScenarioPreferLiveEntry(t *testing.T) {
 	}
 }
 
-func fuzzScenarioProcessAlive(t *testing.T) {
+func TestProcessAlive(t *testing.T) {
 	if processAlive(0) {
 		t.Fatal("processAlive(0) should be false")
 	}
@@ -1252,7 +1234,7 @@ func (p *statusProber) Probe(rendezvous.Entry) ProbeResult {
 // consecutive Refresh snapshots must fire the status hook with that
 // session's id, so the hub can re-read just that session's on-disk meta
 // instead of waiting for the next full past-index rebuild.
-func fuzzScenarioRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T) {
+func TestRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 
@@ -1275,7 +1257,7 @@ func fuzzScenarioRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T)
 // a Refresh whose per-session status set is identical to the prior snapshot
 // must not fire the hook, so a targeted re-read isn't triggered on every
 // roster poll (only genuine transitions).
-func fuzzScenarioRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) {
+func TestRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 
@@ -1294,7 +1276,7 @@ func fuzzScenarioRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) 
 
 // A status transition drives PastIndex.RefreshStatus, which re-reads the
 // session's on-disk meta and bumps navigation's InputsVersion on a root change.
-func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *testing.T) {
+func TestRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *testing.T) {
 	stateRoot := t.TempDir()
 	proj := filepath.Join(stateRoot, "project-test-0123456789")
 	base := time.Unix(1_700_000_000, 0)
@@ -1348,7 +1330,7 @@ func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *test
 	}
 }
 
-func fuzzScenarioNewRosterWithEntries(t *testing.T) {
+func TestNewRosterWithEntries(t *testing.T) {
 	r := NewRosterWithEntries(
 		LiveEntry{PID: 1, Address: "127.0.0.1:1", SessionID: "01A"},
 		LiveEntry{PID: 2, Address: "127.0.0.1:2", SessionID: "01B"},

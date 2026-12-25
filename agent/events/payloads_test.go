@@ -309,6 +309,7 @@ func TestSteeringKindConstants(t *testing.T) {
 		"provider-failure":    SteeringKindProviderFailure,
 		"human-note":          SteeringKindHumanNote,
 		"delegate-nudge":      SteeringKindDelegateNudge,
+		"session-message":     SteeringKindSessionMessage,
 	}
 	for literal, got := range want {
 		if got != literal {

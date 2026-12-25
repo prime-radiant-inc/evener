@@ -16,7 +16,6 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm/registry"
@@ -315,48 +314,6 @@ func TestHubRPCThreadStartPropagatesSpawnerStderrAsHubLaunchError(t *testing.T) 
 	assertHubLaunchError(t, err)
 	if !strings.Contains(err.Error(), "plugin initialization: resolving plugin dir") {
 		t.Fatalf("error did not include daemon stderr: %v", err)
-	}
-}
-
-func TestValidateLaunchPathRejectsMissingPluginDir(t *testing.T) {
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: filepath.Join(t.TempDir(), "missing"), Kind: "dir"})
-	if resp.Valid {
-		t.Fatalf("valid=%v, want false", resp.Valid)
-	}
-	if resp.Error == "" {
-		t.Fatal("error is empty, want the reason the path is invalid")
-	}
-}
-
-func TestValidateLaunchPathAcceptsExecutableCommand(t *testing.T) {
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: "sh", Kind: "command"})
-	if !resp.Valid {
-		t.Fatalf("valid=false error=%q", resp.Error)
-	}
-	if resp.Path == "" || !filepath.IsAbs(resp.Path) {
-		t.Fatalf("resolved command path=%q, want absolute", resp.Path)
-	}
-}
-
-func TestValidateLaunchPathAcceptsMissingOutputFileWithWritableParent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trace.jsonl")
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: path, Kind: "output-file"})
-	if !resp.Valid {
-		t.Fatalf("valid=false error=%q", resp.Error)
-	}
-	if resp.Path != path {
-		t.Fatalf("path=%q, want %q", resp.Path, path)
-	}
-}
-
-func TestValidateLaunchPathRejectsOutputFileWithMissingParent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing", "trace.jsonl")
-	resp := fspaths.ValidateLaunchPath(appwire.PathValidateParams{Path: path, Kind: "output-file"})
-	if resp.Valid {
-		t.Fatalf("valid=true, want false")
-	}
-	if resp.Error == "" {
-		t.Fatal("error is empty, want the reason the path is invalid")
 	}
 }
 
