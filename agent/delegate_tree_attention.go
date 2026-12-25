@@ -219,7 +219,8 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 				delete(want, attentionID)
 				continue
 			}
-			events = append(events, attentionQueuedEvent(id, attentionID, true))
+			arrival, _ := c.attentionArrivalEventsLocked(id, attentionID)
+			events = append(events, arrival...)
 		}
 		// A pre-queue journal can also carry the legacy boolean with no rows to
 		// derive it from. The bootstrap is the one migration boundary allowed to
@@ -345,8 +346,9 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 	if c.delegateAttentionCommittedLocked(delegateID, attentionID) {
 		return false, nil, delegateUpdatePlan{}, false, nil
 	}
-	raised := c.delegateAttentionWillRaiseLocked(delegateID)
-	if _, err := c.appendLocked(attentionQueuedEvent(delegateID, attentionID, true)); err != nil {
+	arrival, wakes := c.attentionArrivalEventsLocked(delegateID, attentionID)
+	raised := wakes && c.delegateAttentionWillRaiseLocked(delegateID)
+	if _, err := c.appendLocked(arrival...); err != nil {
 		return false, nil, delegateUpdatePlan{}, false, err
 	}
 	c.resetDelegateAttentionAttemptsLocked(delegateID)
@@ -356,6 +358,22 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 	}
 	c.evidenceVersion++
 	return true, nil, plan, raised, nil
+}
+
+// attentionArrivalEventsLocked queues news as the wake of its delegate. A
+// delegate that has not run since a stop of it completed is not woken: the row
+// is queued held, what the stop held stays held, and the next run that somebody
+// starts reads them all. Callers must hold c.mu.
+func (c *delegateTreeController) attentionArrivalEventsLocked(delegateID, attentionID string) (arrival []delegatestore.Event, wakes bool) {
+	queued := attentionQueuedEvent(delegateID, attentionID, true)
+	if _, stopped := c.stopHistory.completedAt[delegateID]; !stopped {
+		return []delegatestore.Event{queued}, true
+	}
+	var none uint64
+	queued.AttentionQueued.ReleaseHoldsThrough = &none
+	// A delegate stopped before its first run has no settled generation to name.
+	generation := max(1, c.durable[delegateID].SettledGeneration())
+	return []delegatestore.Event{queued, attentionHeldEvent(delegateID, attentionID, generation)}, false
 }
 
 // attentionQueuedEvent builds the durable queue event that marks
