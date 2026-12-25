@@ -266,8 +266,9 @@ Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
 thread a client named, not to the session that answers. Whatever the hub itself
 tells the readers of a conversation, such as a resync or a new name, reaches both.
-A new name for a replacement that was cleared in turn is news to the readers of
-that session alone.
+A new name comes under the address each reader opened, because a client finds what
+it has open by that address. A new name for a replacement that was cleared in turn
+is news to the readers of that session alone.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
