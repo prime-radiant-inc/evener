@@ -91,6 +91,16 @@ func attach(action map[string]any, planned string) {
 	}
 }
 
+// inputOf is a planned message as a program sends it.
+func inputOf(planned string) []any {
+	text, pictures := attachments(planned)
+	input := []any{map[string]any{"type": "text", "text": text}}
+	for i, p := range pictures {
+		input = append(input, map[string]any{"type": "image", "name": fmt.Sprintf("picture-%d.png", i+1), "mediaType": "image/png", "data": p})
+	}
+	return input
+}
+
 var bigWork = regexp.MustCompile(`\[(?:pad|image|fill|paper|memo|order|essay) (\d+)\]`)
 
 // big: long texts, pictures, and commands and tools with a lot to say.
