@@ -294,7 +294,7 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 
 const (
 	burstLimit  = 100_000 // events in one simulated second; a busy one has a few thousand
-	memoryLimit = 1500    // MB; a run needs a few hundred
+	memoryLimit = 3000    // MB; most runs need a few hundred, one with every feature on two machines up to 2000
 )
 
 // runaway ends a run that would not end by itself: a loop in which some time

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,7 @@ type Runner struct {
 	Ends     []End
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
 	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
+	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
@@ -133,6 +135,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	}
 	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
+	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}
 	w.OnAct = func(id string, taken bool, why string) {
 		if f := r.acting[id]; f != nil {
@@ -513,6 +516,12 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	if held == "" {
 		return ""
 	}
+	// The client put this text back into the box and said that the message may
+	// still be queued. Who sees it in the conversation does not send it again.
+	if r.unsure[held] && c.shows(held) {
+		r.act(c, map[string]any{"do": "draft", "text": ""})
+		return left()
+	}
 	do := "send"
 	if starting {
 		do = "start"
@@ -616,6 +625,14 @@ func (c *Client) Look() *ViewState {
 	return v
 }
 
+// shows reports whether the open conversation holds a message, waiting or done.
+func (c *Client) shows(marker string) bool {
+	v := c.Look()
+	return v != nil && v.Open != nil && slices.ContainsFunc(slices.Concat(v.Open.Rows, v.Open.Pending), func(x Row) bool {
+		return slices.Contains(markersIn(x.Text), marker)
+	})
+}
+
 func (r *Runner) answer(c *Client, pick int) bool {
 	if c == nil {
 		return false
@@ -657,6 +674,7 @@ func (r *Runner) pending(c *Client, s Step) {
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)
 		if !taken {
+			r.unsure[was] = r.unsure[was] || s.Do == "edit"
 			return
 		}
 		r.withdraw(was, how)

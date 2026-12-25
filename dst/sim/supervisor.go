@@ -297,6 +297,10 @@ func (d noSockets) ReadDir(name string) ([]fs.DirEntry, error) {
 	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Type()&fs.ModeSocket != 0 }), err
 }
 
+func (d noSockets) ReadLink(name string) (string, error) { return fs.ReadLink(d.FS, name) }
+
+func (d noSockets) Lstat(name string) (fs.FileInfo, error) { return fs.Lstat(d.FS, name) }
+
 // ownDisk gives this run a RAM disk of its own. Every run sees it at the same
 // path, because paths end up in prompts, records and hashes.
 func ownDisk() (string, error) {
