@@ -216,6 +216,8 @@ func TestNonStatusNotificationsPassTheCloseStampUntouched(t *testing.T) {
 		Params: testRawJSON(t, map[string]any{
 			"threadId": "thread-turn",
 			"ref":      "local:thread-turn",
+			// Only the method tells this frame from a close the hub would stamp.
+			"status":   appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
 			"turns":    []appwire.Turn{{ID: "turn_5", Status: appwire.TurnStatusCompleted}},
 		}),
 	}
