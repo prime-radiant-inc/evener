@@ -16,6 +16,9 @@ var _ = Register(&Feature{
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"power": func(r *Runner, _ *Client, s Step) {
+			if r.W.Off {
+				return // there is no power to lose
+			}
 			r.switchOff(s.Mode == "lazy")
 			r.later("power", s.For, r.switchOn)
 		},

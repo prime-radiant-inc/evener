@@ -732,7 +732,11 @@ func (r *Runner) disturbed(c *Call) bool {
 				until = max(until, done)
 			}
 		}
-		if d.Session == c.Session && until >= from && d.At <= c.Ended+saving {
+		saved := c.Ended + saving
+		if d.Why == "unsynced" {
+			saved = max(saved, c.Ended+unsynced.Microseconds())
+		}
+		if d.Session == c.Session && until >= from && d.At <= saved {
 			return true
 		}
 	}
