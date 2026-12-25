@@ -4791,6 +4791,11 @@ test("a queue frame of the conversation that replaced this one starts a new queu
   expect(applyNotification(model, queueFrame(1, ["first"], "thr_after_clear"), 2000).queue?.ids).toEqual(["first"]);
 });
 
+test("the first queue frame of a model without a queue is taken", () => {
+  const model = { ...testHydrate(), queue: null };
+  expect(applyNotification(model, queueFrame(3, ["first"]), 2000).queue?.ids).toEqual(["first"]);
+});
+
 test("a queue frame without a revision is taken", () => {
   const model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
   expect(applyNotification(model, queueFrame(undefined, []), 2000).queue?.ids).toEqual([]);

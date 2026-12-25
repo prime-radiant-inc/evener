@@ -507,9 +507,7 @@ function applyNotificationToThread<M extends ThreadModel>(
       // A read can overtake the queue frames sent before it. A Clear starts a new
       // thread with a new queue, and a queue without a revision has no order.
       const older =
-        n.params.threadId === model.threadId &&
-        model.queue !== undefined &&
-        n.params.queue.revision < model.queue.revision;
+        n.params.threadId === model.threadId && model.queue !== null && n.params.queue.revision < model.queue.revision;
       return { ...model, queue: older ? model.queue : n.params.queue, lastFrameAt: now };
     }
 
