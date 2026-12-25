@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 )
 
 // These are integration tests for the manage_worktree create arm (spec §3),
@@ -130,9 +131,17 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		sharedAgentTempRoot = sharedTempRoot
 	}
+	// Application-default credentials are looked up in this process's own
+	// environment and then on the cloud host's metadata server, whatever
+	// environment a test gives its registry. A path that names no file keeps a
+	// default run off both.
+	if testHome != "" && !loopbackguard.OptedIn(os.Environ()) {
+		_ = os.Setenv(envvars.GoogleApplicationCredentials.Name, filepath.Join(testHome, "no-google-credentials.json"))
+	}
 	pinSharedHostProbeEnvironment()
 
-	code := m.Run()
+	report := loopbackguard.ForTests()
+	code := report(m.Run())
 
 	if wtBaseRepoPath != "" {
 		_ = os.RemoveAll(wtBaseRepoPath)
