@@ -66,12 +66,12 @@ func ResolveServer(configs []mcpconfig.ServerConfig, name string, requireOAuthEl
 
 // ResolveSignInServer is ResolveServer for a sign-in. When no server has that
 // name, projectAwaitsApproval tells a missing server from one that may be in the
-// project's unapproved .evener/mcp.json.
+// project's unapproved MCP config file.
 func ResolveSignInServer(configs []mcpconfig.ServerConfig, name string, projectAwaitsApproval func() bool) (mcpauth.ResolvedServer, error) {
 	if _, ok := Find(configs, name); !ok && projectAwaitsApproval() {
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not configured. This project's .evener/mcp.json isn't approved, so its servers aren't in use: review it in the project's settings, or run `evener mcp trust`",
+			Message: "MCP server is not configured. This project has an MCP config file that isn't approved, so its servers aren't in use: review it in the project's settings, or run `evener mcp trust`",
 		}
 	}
 	return ResolveServer(configs, name, true)

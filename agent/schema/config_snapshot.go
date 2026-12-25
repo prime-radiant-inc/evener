@@ -1,6 +1,9 @@
 package schema
 
-import "maps"
+import (
+	"maps"
+	"slices"
+)
 
 // ConfigSnapshot is the persisted, wire-serializable projection of an agent
 // session's configuration. It holds exactly the json-tagged fields of the
@@ -30,6 +33,7 @@ type ConfigSnapshot struct {
 	ReasoningEffort             string   `json:"reasoning_effort,omitempty"`              // reasoning-effort passthrough (minimal|low|medium|high|xhigh|max|none)
 	SkillsDirs                  []string `json:"skills_dirs,omitempty"`                   // extra directories scanned for skills
 	MCPConfigFiles              []string `json:"mcp_config_files,omitempty"`              // paths to .mcp.json files
+	ProjectMCPConfigFiles       []string `json:"project_mcp_config_files,omitzero"`       // the mcp_config_files that project launch settings named; need approval. Nil: not recorded
 	MCPInline                   []string `json:"mcp_inline,omitempty"`                    // inline MCP server specs
 	PluginDirs                  []string `json:"plugin_dirs,omitempty"`                   // directories scanned for plugins
 	SystemPromptFile            string   `json:"system_prompt_file,omitempty"`            // replacement base instruction prelude
@@ -66,6 +70,7 @@ func (s ConfigSnapshot) Clone() ConfigSnapshot {
 	}
 	clone.SkillsDirs = append([]string(nil), s.SkillsDirs...)
 	clone.MCPConfigFiles = append([]string(nil), s.MCPConfigFiles...)
+	clone.ProjectMCPConfigFiles = slices.Clone(s.ProjectMCPConfigFiles) // keeps empty distinct from nil
 	clone.MCPInline = append([]string(nil), s.MCPInline...)
 	clone.PluginDirs = append([]string(nil), s.PluginDirs...)
 	clone.SystemPromptAppend = append([]string(nil), s.SystemPromptAppend...)

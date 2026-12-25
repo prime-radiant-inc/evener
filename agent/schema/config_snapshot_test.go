@@ -12,15 +12,16 @@ func TestConfigSnapshotCloneDeepCopiesReferenceFields(t *testing.T) {
 		ToolOutputLimits: map[string]ToolOutputLimit{
 			"read_file": {MaxChars: 100, MaxLines: 10, Strategy: TruncHeadTail},
 		},
-		SkillsDirs:          []string{"skills"},
-		MCPConfigFiles:      []string{"mcp.json"},
-		MCPInline:           []string{"inline"},
-		PluginDirs:          []string{"plugins"},
-		SystemPromptAppend:  []string{"append.md"},
-		EnableLoopDetection: &loopDetection,
-		ModelFallbacks:      []string{"openai/fallback"},
-		SandboxNet:          &sandboxNet,
-		PreloadTools:        []string{"manage_worktree"},
+		SkillsDirs:            []string{"skills"},
+		MCPConfigFiles:        []string{"mcp.json"},
+		ProjectMCPConfigFiles: []string{"mcp.json"},
+		MCPInline:             []string{"inline"},
+		PluginDirs:            []string{"plugins"},
+		SystemPromptAppend:    []string{"append.md"},
+		EnableLoopDetection:   &loopDetection,
+		ModelFallbacks:        []string{"openai/fallback"},
+		SandboxNet:            &sandboxNet,
+		PreloadTools:          []string{"manage_worktree"},
 	}
 	want := original
 	want.ToolOutputLimits = map[string]ToolOutputLimit{
@@ -28,6 +29,7 @@ func TestConfigSnapshotCloneDeepCopiesReferenceFields(t *testing.T) {
 	}
 	want.SkillsDirs = append([]string(nil), original.SkillsDirs...)
 	want.MCPConfigFiles = append([]string(nil), original.MCPConfigFiles...)
+	want.ProjectMCPConfigFiles = append([]string(nil), original.ProjectMCPConfigFiles...)
 	want.MCPInline = append([]string(nil), original.MCPInline...)
 	want.PluginDirs = append([]string(nil), original.PluginDirs...)
 	want.SystemPromptAppend = append([]string(nil), original.SystemPromptAppend...)
@@ -42,6 +44,7 @@ func TestConfigSnapshotCloneDeepCopiesReferenceFields(t *testing.T) {
 	clone.ToolOutputLimits["read_file"] = ToolOutputLimit{MaxChars: 999, Strategy: TruncTail}
 	clone.SkillsDirs[0] = "mutated-skills"
 	clone.MCPConfigFiles[0] = "mutated-mcp.json"
+	clone.ProjectMCPConfigFiles[0] = "mutated-mcp.json"
 	clone.MCPInline[0] = "mutated-inline"
 	clone.PluginDirs[0] = "mutated-plugins"
 	clone.SystemPromptAppend[0] = "mutated-append.md"

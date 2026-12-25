@@ -88,7 +88,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | `providers` | `list`, `probe`, `add`: provider connections. A probe contacts the provider. |
 | `openai` | `login`, `logout`, `status`: OpenAI sign-in. |
 | `github-copilot` | `login`, `logout`, `status`: GitHub Copilot sign-in. |
-| `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json`. |
+| `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json` and the MCP config files its launch settings name. |
 | `harness` | `check <id> [--json]`: test that an ACP harness opens a session. Exits 1 if the check fails, 2 for a usage error. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
 | `doctor` | Read-only inspection of sessions, jobs, watches, schedules and harnesses. |
@@ -98,7 +98,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 
 ### `serve` options
 
-`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root` and `--manager`.
+`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root` and `--manager`.
 
 `--manager` starts the session as a [Manager](automation.md#manager-sessions). It is saved with the session and can't be turned off.
 
@@ -192,7 +192,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--skills-dir` | unset | extra skill directory (repeatable) |
 | `--mcp` | unset | MCP server, `name:command args...` (repeatable) |
 | `--mcp-config` | unset | `.mcp.json` file (repeatable) |
-| `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json` for this run without approving the file |
+| `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json`, and in the MCP config files its launch settings name, for this run without approving them |
 | `--plugin-dir` | unset | plugin directory (repeatable) |
 | `--enabled-plugins` | unset | comma-separated plugins to enable; empty selects none |
 | `--no-default-marketplaces` | off | don't add the default plugin marketplaces on first run |

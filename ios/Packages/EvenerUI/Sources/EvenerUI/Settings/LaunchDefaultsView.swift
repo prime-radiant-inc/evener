@@ -23,7 +23,7 @@ struct LaunchDefaultsView: View {
             if let project {
                 Text(verbatim: project).font(.caption.monospaced()).readingCodeSize().textSelection(.enabled)
                 ForEach(projectFiles) { file in
-                    DisclosureGroup(file.name) {
+                    DisclosureGroup(file.title(in: project)) {
                         LabeledContent("Trust", value: file.status.trust)
                         Text(verbatim: file.status.preview).font(.body.monospaced()).readingCodeSize().textSelection(.enabled)
                         if file.status.trust != "trusted" {
@@ -97,18 +97,26 @@ struct LaunchDefaultsView: View {
 
 }
 
-/// A file in the project's .evener directory that needs approval before it is used.
-private struct ProjectConfigFile: Identifiable {
+/// A configuration file in the project that needs approval before it is used.
+struct ProjectConfigFile: Identifiable {
     let name: String
     let status: RepoLaunchConfigStatus
-    var id: String { name }
+    var id: String { status.path }
+
+    /// The file's path in the project, or its whole path when it lies outside.
+    func title(in project: String) -> String {
+        let prefix = project.hasSuffix("/") ? project : project + "/"
+        return status.path.hasPrefix(prefix) ? String(status.path.dropFirst(prefix.count)) : status.path
+    }
 
     static func present(in resolved: LaunchConfigResolved) -> [ProjectConfigFile] {
-        [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]
-            .compactMap { name, status in
-                guard let status, !status.hash.isEmpty else { return nil }
-                return ProjectConfigFile(name: name, status: status)
-            }
+        let own: [(String, RepoLaunchConfigStatus?)] =
+            [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]
+        // The hash in an approval tells the MCP files apart.
+        return (own + resolved.namedMcp.map { ("mcp.json", $0) }).compactMap { name, status in
+            guard let status, !status.hash.isEmpty else { return nil }
+            return ProjectConfigFile(name: name, status: status)
+        }
     }
 }
 
@@ -192,10 +200,17 @@ struct LaunchFieldEditor: View {
         self.original = original
         self.save = save
         _inherit = State(initialValue: original == nil)
-        let seed = original ?? inherited
+        let seed = Self.seed(option, original: original, inherited: inherited)
         let specs = (try? seed?.decode([MCPServerSpec].self)) ?? []
         _servers = State(initialValue: specs.map { ServerDraft(spec: $0) })
         _text = State(initialValue: Self.input(seed))
+    }
+
+    /// The value editing starts from. Path lists add up across layers, so the host
+    /// supplies the inherited paths itself. Sending them back would make the project's
+    /// files count as the person's own.
+    static func seed(_ option: LaunchOption, original: JSONValue?, inherited: JSONValue?) -> JSONValue? {
+        original ?? (option.kind == "pathList" ? nil : inherited)
     }
 
     private static func input(_ value: JSONValue?) -> String {
