@@ -817,8 +817,7 @@ type Session struct {
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
 	// cutOffRounds holds the last round of each execution pending client work
-	// will run again, when the round has calls without a recorded result;
-	// guarded by mu. See recordCutOffResults.
+	// will run again; guarded by mu. See resumeCutOffRound.
 	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
@@ -4244,6 +4243,9 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 		return transcript.Record{}, nil
 	}
 	if err := s.recordOwedResultsLocked(); err != nil {
+		if refused, ok := errors.AsType[refusedEntryError](err); ok {
+			err = refusedEntryError{error: refused, entry: t}
+		}
 		return transcript.Record{}, err
 	}
 	return s.appendTranscriptLocked(t, door, place)
@@ -4258,6 +4260,9 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	if err != nil && writer.Poisoned() {
 		// The writer refuses everything from here: a served session stops.
 		_ = s.failClosed(errTranscriptRefusesRecords())
+	}
+	if err != nil && !rec.Recorded && !writer.Closed() && !errors.Is(err, transcript.ErrUnencodable) {
+		err = refusedEntryError{error: err, entry: t}
 	}
 	if door == transcript.DoorSynced && rec.Recorded && err == nil {
 		s.diskTookEntry()
@@ -4560,18 +4565,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		return s.appendTurnAfterTranscriptWriteLocked(
 			t,
 			func() error { return s.writeTranscriptDeferredLocked(t) },
-			func() {
-				s.history = append(s.history, t)
-				s.proseBeforeTurn = s.runProse
-				if t.Message.Text() != "" {
-					s.runProse = true
-				}
-				// The round's entry is recorded: the next model call is a new
-				// round (a pause_turn continuation, a bare-text retry, the next
-				// tool round).
-				s.roundID = ""
-				s.noteAgentMessageLocked(lastAgentText(t.Message))
-			},
+			func() { s.adoptReplyLocked(t) },
 		)
 	}()
 	s.surfaceTranscriptWarnings()
@@ -4579,6 +4573,20 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
 	return err
+}
+
+// adoptReplyLocked adds the model's recorded reply t to the live history.
+// Callers hold s.mu.
+func (s *Session) adoptReplyLocked(t schema.Turn) {
+	s.history = append(s.history, t)
+	s.proseBeforeTurn = s.runProse
+	if t.Message.Text() != "" {
+		s.runProse = true
+	}
+	// The round's entry is recorded: the next model call is a new round (a
+	// pause_turn continuation, a bare-text retry, the next tool round).
+	s.roundID = ""
+	s.noteAgentMessageLocked(lastAgentText(t.Message))
 }
 
 // maybeAutoSave persists the session metadata if StateDir is configured.

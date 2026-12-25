@@ -1849,7 +1849,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	// An execution the crashed process left open ended when it died: record
 	// it interrupted, unless recovery is about to run it again.
-	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All()) {
+	warnUnclosed := func(err error) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
+	}
+	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
 		if err := readAppended("closing crashed executions"); err != nil {
 			return nil, err
 		}
@@ -1880,7 +1883,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, fmt.Errorf("recover client mutation interrupt: %w", err)
 	}
 	// An execution left open for work the recovery just retired unrun is over.
-	closedAbandoned := s.closeAbandonedExecutions()
+	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
 	s.mu.Lock()
 	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
 	s.mu.Unlock()

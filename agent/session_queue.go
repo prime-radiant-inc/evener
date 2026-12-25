@@ -734,6 +734,10 @@ func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
 	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return false
 	}
+	if _, _, unfinished := activeIncorporatedQueueMutation(snapshot); unfinished {
+		// A queued message whose turn was cut short runs again first.
+		return false
+	}
 	head := snapshot.InputQueue[0]
 	return !clientMutationQueueEntryReserved(snapshot, head.ID) &&
 		!startWaitsAheadOf(snapshot, snapshot.Journal[head.ClientMutationID].StableTurnID)
