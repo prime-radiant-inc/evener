@@ -290,6 +290,10 @@ func TestWithResolvedReplacesFacts(t *testing.T) {
 	if kept.ContextWindowSize() != 272000 || kept.CheapModelRefString() != "gw/tiny" {
 		t.Fatalf("routing survives WithResolved: %d %q", kept.ContextWindowSize(), kept.CheapModelRefString())
 	}
+	decided := WithAllowedDecisions(p, []string{"ship", "hold"}).WithResolved(res)
+	if _, bound := communicateOutputProperties(t, decided)["decision"]; !bound || !decided.HasCommunicateOutputOverride() {
+		t.Fatal("WithResolved dropped the bound communicate decisions")
+	}
 	if (*Profile)(nil).WithResolved(res) != nil {
 		t.Fatal("nil profile stays nil")
 	}
@@ -749,6 +753,9 @@ func TestWithModelCarriesCommunicateOutputSchemaAcrossSwitches(t *testing.T) {
 			}
 			if _, ok := communicateOutputProperties(t, switched)["my_field"]; !ok {
 				t.Fatalf("WithModel(%q) dropped the bound communicate output schema", tc.model)
+			}
+			if got := WithCheapModel(base, "other/tiny").WithModel(tc.model).CheapModelRefString(); got != "other/tiny" {
+				t.Fatalf("WithModel(%q) left the configured cheap model as %q, want other/tiny", tc.model, got)
 			}
 		})
 	}
