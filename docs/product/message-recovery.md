@@ -577,7 +577,11 @@ Browser and native outboxes share one receipt-settlement rule from the AppWire
 package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receipt
 keeps an accepted copy of an input-bearing turn and of a note save until
 authoritative state describes it, a receipt-only control keeps none, and a
-recovery row a composer has edited outlives settlement.
+recovery row a composer has edited outlives settlement. A session that a Clear
+replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, that token also

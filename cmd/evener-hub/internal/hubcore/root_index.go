@@ -2,6 +2,7 @@ package hubcore
 
 import (
 	"cmp"
+	"slices"
 
 	"primeradiant.com/evener/agent/schema"
 )
@@ -32,10 +33,25 @@ func NewRootIndex(metas []schema.SessionMeta) *RootIndex {
 	return &RootIndex{subagents: subagents, nested: nested, forkChildren: forkChildren, current: conversationSessions(metas, nil)}
 }
 
-// CurrentSession names the session that answers for the conversation id opened:
-// the replacement a thread/clear recorded for it, else id itself.
+// CurrentSession names the session that answers for the conversation id
+// belongs to: the newest replacement a thread/clear recorded for it, else id
+// itself.
 func (r *RootIndex) CurrentSession(id string) string {
 	return cmp.Or(r.current[id], id)
+}
+
+// ConversationSessions names every session of the conversation id belongs to,
+// in ID order: the one that answers for it and the ones it replaced.
+func (r *RootIndex) ConversationSessions(id string) []string {
+	answering := r.CurrentSession(id)
+	sessions := []string{answering}
+	for session, current := range r.current {
+		if current == answering {
+			sessions = append(sessions, session)
+		}
+	}
+	slices.Sort(sessions)
+	return sessions
 }
 
 // IsSubagent reports whether a persisted meta marks id as a subagent.
