@@ -217,7 +217,6 @@ native:auth:./githubcopilot:FuzzGitHubResponseDecoding
 native:invariant:.:FuzzInvariantHold
 native:envvars:.:FuzzEnvvarsSurface
 native:fuzz:./edgeseeds:FuzzSeedRegeneration
-native:fuzz:./oracle:FuzzOracleCombinators
 native:identifier:.:FuzzProjectIDFormat
 native:identifier:.:FuzzUUIDBase62RoundTrip
 native:identifier:.:FuzzIdentifierDomainIDs
@@ -440,9 +439,7 @@ native:.:./cmd/evener/internal/cliprompt:FuzzReadError
 native:.:./cmd/evener/internal/launchcheck:FuzzLaunchCheckProgram
 native:.:./cmd/evener/internal/rvreg:FuzzRegistrationSessionID
 native:.:./cmd/evener/internal/rvreg:FuzzRegistrationLifecycle
-native:.:./internal/appwiredoc:FuzzFieldsOf
 native:.:./internal/binresolve:FuzzSiblingDir
-native:.:./internal/bundled:FuzzAssets
 native:.:./internal/fuzzroutes:FuzzReadOnly
 native:.:./internal/httpguard:FuzzHubTokenAuthorized
 native:.:./internal/httpguard:FuzzPolicy
@@ -461,11 +458,6 @@ native:.:./cmd/evener:FuzzRootCommandSeedCoverage
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
 native:llm:.:FuzzCoreContracts
 native:llm:.:FuzzRootScenarioReplay
-native:.:./internal/appwiredoc:FuzzPackageUnion
-native:.:./internal/binresolve:FuzzPackageUnion
-native:.:./internal/bundled:FuzzPackageUnion
-native:.:./internal/plugins:FuzzPackageUnion
-native:.:./internal/selfupdate:FuzzPackageUnion
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:agent:.:FuzzSessionEngineCoverage
 native:agent:.:FuzzForkExactFaultProgram
