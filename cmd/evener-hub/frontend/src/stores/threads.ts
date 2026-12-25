@@ -171,6 +171,7 @@ import {
   type MutationRecoveryRecord,
   type MutationStopBarrier,
   type MutationStopCapture,
+  mayHaveArrived,
   messagesInQueue,
   takenBackMessageId,
 } from "./mutationOutbox";
@@ -2784,8 +2785,9 @@ export async function readMutationPersistence(targetRef?: string): Promise<Mutat
   };
 }
 
-// Waits until a queue cancel that asked for its message back is answered, or
-// held by a Stop. The message's row appears with an acceptance alone.
+// Waits until a queue cancel that asked for its message back is answered, held
+// by a Stop, or ended with its conversation. A message that may have run stays a
+// row for the person to look at.
 function takenBackMessage(ref: string, messageId: string): Promise<MutationRecoveryRecord | undefined> {
   return new Promise((resolve) => {
     const look = async () => {
@@ -2794,7 +2796,7 @@ function takenBackMessage(ref: string, messageId: string): Promise<MutationRecov
       const asking = outbox.filter((record) => record.state !== "canceled");
       if (!message && messagesInQueue(asking, []).has(messageId)) return;
       unsubscribe();
-      resolve(message);
+      resolve(message && !mayHaveArrived(message) ? message : undefined);
     };
     // A read that fails leaves the answer to the next change.
     const lookQuietly = () => void look().catch(() => {});
@@ -6971,17 +6973,15 @@ async function publishAndReconcileThreadHydration(
           await runtime.dispatcher.settleUnansweredStops(hydration.response, true, () =>
             runtime.storage.listOutbox(ref),
           );
-          // The daemon of a conversation that replaced another says nothing about
-          // that one's queue, which has no messages left: those that an open
-          // cancel asked for no longer wait there.
+          // The daemon of a conversation that replaced another cannot answer for
+          // that one's queue. Nothing waits there any more, but whether a message
+          // that an open cancel asked for ran is not known.
           const instance = threadInstanceID(published);
-          const replaced = (await runtime.storage.listOutbox(ref)).filter(
-            (record) =>
-              record.method === "turn/cancelQueued" &&
-              record.state === "blockedUnknown" &&
-              (record.instanceId ?? record.threadId ?? instance) !== instance,
-          );
-          await runtime.dispatcher.reconcileIdentities(replaced.map((record) => record.clientMutationId));
+          const asked = (await runtime.storage.listOutbox(ref))
+            .filter((record) => record.method === "turn/cancelQueued" && record.state === "blockedUnknown")
+            .map((record) => record.instanceId ?? record.threadId);
+          for (const ended of new Set(asked))
+            if (ended !== undefined && ended !== instance) discardSupersededInstanceCanceled(ref, ended);
         } else {
           await runtime.dispatcher.settleUnansweredStops(hydration.response, false, () =>
             runtime.storage.listOutbox(ref),

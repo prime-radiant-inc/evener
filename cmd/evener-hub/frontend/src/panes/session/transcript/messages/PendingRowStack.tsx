@@ -34,7 +34,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
-import { isUnansweredClear } from "../../../../stores/mutationOutbox";
+import { isUnansweredClear, mayHaveArrived } from "../../../../stores/mutationOutbox";
 import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
@@ -956,6 +956,9 @@ export function PendingRowStack({
     // got no answer from a stopped session offers Retry as well.
     const unansweredClear = isUnansweredClear(record);
     const isControlFailure = message.interrupt === true;
+    // A message whose edit ended without an answer may have run, so its words are
+    // there to copy.
+    const editUnanswered = record.recoveryKind === "editing" && mayHaveArrived(record);
     const reason = record.recoveryReason;
     if (record.recoveryKind === "orphaned") {
       // The merged projection's recovery row is built from the family's own
@@ -983,10 +986,21 @@ export function PendingRowStack({
       <PendingRow
         key={message.displayId ?? message.id}
         item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
-        provisional={unansweredClear ? "Delivery uncertain" : reason ? `Not delivered · ${reason}` : "Not delivered"}
+        provisional={
+          unansweredClear || editUnanswered
+            ? "Delivery uncertain"
+            : reason
+              ? `Not delivered · ${reason}`
+              : "Not delivered"
+        }
         footer={
-          isControlFailure ? (
+          isControlFailure || editUnanswered ? (
             <>
+              {editUnanswered && (
+                <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
+                  Copy
+                </Button>
+              )}
               {unansweredClear && (
                 <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleRetryClear(record)}>
                   Retry

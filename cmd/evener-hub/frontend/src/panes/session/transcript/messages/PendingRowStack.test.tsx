@@ -10,7 +10,7 @@ import "../../../../testing/cloneableBlob";
 import { formatBytes, formatElapsed, type InputItem, WireError } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
@@ -794,42 +794,61 @@ test.each(
   settled.close();
 });
 
-test("an edit that nobody has answered shows the message's words to copy, not to edit", async () => {
-  const fake = connectFakeClient();
-  await hydrate(fake, "ref_a");
-  const storage = new MutationOutboxIndexedDB();
-  const input = [{ type: "text", text: "words that may still wait" }];
-  const message = {
-    targetRef: "ref_a",
-    method: "turn/queue",
-    payload: { ref: "ref_a", input },
-    attachments: [],
-    composerText: "words that may still wait",
-    optimisticDisplay: { method: "turn/queue", input },
-  };
-  const cancel = await storage.enqueueIntent(
-    {
-      ...message,
-      method: "turn/cancelQueued",
-      payload: { ref: "ref_a", index: 0, expectedEntryId: "entry_1" },
-      composerText: undefined,
-      optimisticDisplay: { method: "turn/cancelQueued" },
-    },
-    undefined,
-    message,
-  );
-  await storage.markAttempted(cancel.clientMutationId);
-  await storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
-  storage.close();
-  await refreshPendingTurnsProjection("ref_a");
-  await flushPendingTurnsProjectionForTests();
-  render(<PendingRowStack ref="ref_a" />);
+describe("the row of an edit with no answer", () => {
+  const words = "words that may still wait";
+  async function unansweredEdit() {
+    await hydrate(connectFakeClient(), "ref_a");
+    const storage = new MutationOutboxIndexedDB();
+    const input = [{ type: "text", text: words }];
+    const message = {
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/queue",
+      payload: { ref: "ref_a", input },
+      attachments: [],
+      composerText: words,
+      optimisticDisplay: { method: "turn/queue", input },
+    };
+    const cancel = await storage.enqueueIntent(
+      {
+        ...message,
+        method: "turn/cancelQueued",
+        payload: { ref: "ref_a", index: 0, expectedEntryId: "entry_1" },
+        composerText: undefined,
+        optimisticDisplay: { method: "turn/cancelQueued" },
+      },
+      undefined,
+      message,
+    );
+    await storage.markAttempted(cancel.clientMutationId);
+    await storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
+    return storage;
+  }
+  async function showRow() {
+    await refreshPendingTurnsProjection("ref_a");
+    await flushPendingTurnsProjectionForTests();
+    render(<PendingRowStack ref="ref_a" />);
+    const row = screen.getByText(words).closest("li");
+    if (row === null) throw new Error("the words stand in no row");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(within(row).queryByRole("button", { name: "Edit message" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Copy" })).toBeTruthy();
+    return within(row);
+  }
 
-  const row = screen.getByText("words that may still wait").closest("li");
-  if (row === null) throw new Error("the words stand in no row");
-  expect(within(row).getByRole("button", { name: "Copy" })).toBeTruthy();
-  expect(within(row).queryByRole("button", { name: "Edit message" })).toBeNull();
-  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  test("shows the message's words to copy, not to edit", async () => {
+    (await unansweredEdit()).close();
+    await showRow();
+  });
+
+  test("can be dismissed once its conversation has ended", async () => {
+    const storage = await unansweredEdit();
+    await storage.discardCanceledOfInstance("ref_a", "thr_ref_a");
+    fireEvent.click((await showRow()).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(await storage.listRecovery("ref_a")).toEqual([]);
+    storage.close();
+  });
 });
 
 // A Clear that got no answer may have been carried out, so the person decides:

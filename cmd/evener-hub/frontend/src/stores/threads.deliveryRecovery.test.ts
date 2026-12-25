@@ -16,6 +16,7 @@ import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/to
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { mayHaveArrived } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
@@ -753,7 +754,23 @@ test("an open edit does not keep a later message from starting a daemon", async 
   expect(sentMessages(fake)).toHaveLength(1);
 });
 
-test("an open edit gives its text back once another conversation replaced the one it was made in", async () => {
+test("a Stop does not end an open edit", async () => {
+  const { fake, asked, edited, read } = await loseEditAnswer();
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  await threadsStore.getState().interrupt("ref_a");
+  await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
+  fake.on("turn/cancelQueued", (params) => ({
+    removedText: "queued message",
+    receipt: mutationReceipt(params.clientMutationId),
+  }));
+
+  await read(readResponse("ref_a", { status: { type: "active" } }));
+
+  expect((await edited)?.composerText).toBe("queued message");
+  expect(new Set(asked()).size).toBe(1);
+});
+
+test("the message of an open edit may have run once another conversation replaced the one it was made in", async () => {
   const { fake, asked, edited, read } = await loseEditAnswer();
   fake.on("turn/cancelQueued", refuseWithoutDaemon);
   await read(savedRead());
@@ -764,7 +781,10 @@ test("an open edit gives its text back once another conversation replaced the on
   Object.assign(replacement.thread.evener, { threadId: "thr_replacement", instanceId: "thr_replacement" });
   await flushIndexedDBUntil(() => false, 60);
   await read(replacement);
-  expect((await edited)?.composerText).toBe("queued message");
+  expect(await edited).toBeUndefined();
+  const { outbox, recovery } = await readMutationPersistence("ref_a");
+  expect(outbox).toEqual([]);
+  expect(recovery.map((record) => [record.composerText, mayHaveArrived(record)])).toEqual([["queued message", true]]);
 });
 
 test("a Stop with no answer holds the message with no answer before it, once no daemon runs their session", async () => {

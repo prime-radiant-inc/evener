@@ -9,7 +9,7 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { requestResult, transactionCompletion } from "./idbConnection";
 import { setMutationClientIdentityForTests } from "./mutationClientIdentity";
-import { type MutationIntent, messagesInQueue, takenBackMessageId } from "./mutationOutbox";
+import { type MutationIntent, mayHaveArrived, messagesInQueue, takenBackMessageId } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 
 const opened: MutationOutboxIndexedDB[] = [];
@@ -1866,6 +1866,11 @@ describe("a queued message its cancel takes back for editing", () => {
     await f.storage.markAttempted(cancel.clientMutationId);
     await f.storage.transferToRecovery(cancel.clientMutationId, "rejected", "refused", { wireDeliveryUncertain: true });
   }
+  // The messages the person may only copy, because they may have run.
+  const mayHaveRun = async (f: ReturnType<typeof fixture>) =>
+    (await f.peer.listRecovery()).filter(mayHaveArrived).map((record) => record.clientMutationId);
+  const stop = (f: ReturnType<typeof fixture>) =>
+    f.storage.enqueueInterruptAndCancel({ ...cancelIntent(), method: "turn/interrupt", payload: { ref: REF } });
   async function loseAnswer(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }) {
     await f.storage.markAttempted(cancel.clientMutationId);
     await f.storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
@@ -1948,14 +1953,39 @@ describe("a queued message its cancel takes back for editing", () => {
     },
   );
 
-  test("is the person's when its session goes, whatever copies of the cancel remain", async () => {
+  test("outlives a late refusal of a cancel that goes out again", async () => {
+    const f = fixture();
+    const { cancel, messageId } = await takeBack(f);
+    await loseAnswer(f, cancel);
+    await reopen(f);
+
+    await f.storage.transferToRecovery(cancel.clientMutationId, "rejected", "refused", { wireDeliveryUncertain: true });
+
+    expect(await f.peer.getRecovery(messageId)).toBeDefined();
+    expect(await inQueue(f)).toEqual([messageId]);
+  });
+
+  test("is asked for again after a Stop, which does not wait for the answer", async () => {
+    const f = fixture();
+    const { cancel } = await takeBack(f);
+    await loseAnswer(f, cancel);
+    await stop(f);
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ method: "turn/interrupt" });
+
+    const again = await reopen(f);
+    expect(again.payload.clientMutationId).toBe(cancel.clientMutationId);
+    await loseAnswer(f, again);
+    expect(await f.peer.nextDispatchable(REF)).toMatchObject({ method: "turn/interrupt" });
+  });
+
+  test("may have run when its session goes, whatever copies of the cancel remain", async () => {
     const f = fixture();
     const { cancel, messageId } = await takeBack(f);
     await loseAnswer(f, cancel);
 
     await f.storage.transferToRecovery((await reopen(f)).clientMutationId, "orphaned");
 
-    expect(await f.peer.getRecovery(messageId)).toBeDefined();
+    expect(await mayHaveRun(f)).toEqual([messageId]);
     expect(await inQueue(f)).toEqual([]);
   });
 
@@ -2024,17 +2054,35 @@ describe("a queued message its cancel takes back for editing", () => {
     expect(await f.peer.getRecovery(messageId)).toBeUndefined();
   });
 
-  test("is the person's when a discarded cancel may have taken it out", async () => {
+  test.each(["session", "conversation"])(
+    "may have run when a held cancel with no answer ends with its %s",
+    async (end) => {
+      const f = fixture();
+      const { cancel, messageId } = await takeBack(f);
+      await loseAnswer(f, cancel);
+      await reopen(f);
+      await stop(f);
+
+      if (end === "session") await f.storage.discardCanceled(REF);
+      else await f.storage.discardCanceledOfInstance(REF, cancel.instanceId ?? cancel.threadId ?? "");
+
+      expect(await mayHaveRun(f)).toEqual([messageId]);
+      expect(await inQueue(f)).toEqual([]);
+    },
+  );
+
+  test("may have run when its conversation ends before the cancel is answered", async () => {
     const f = fixture();
     const { cancel, messageId } = await takeBack(f);
     await loseAnswer(f, cancel);
-    await reopen(f);
-    await f.storage.enqueueInterruptAndCancel({ ...cancelIntent(), method: "turn/interrupt", payload: { ref: REF } });
+    await loseAnswer(f, await reopen(f));
 
-    await f.storage.discardCanceled(REF);
+    await f.storage.discardCanceledOfInstance(REF, "another instance");
+    expect(await inQueue(f)).toEqual([messageId]);
+    await f.storage.discardCanceledOfInstance(REF, cancel.instanceId ?? cancel.threadId ?? "");
 
-    expect(await f.peer.getRecovery(messageId)).toBeDefined();
-    expect(await inQueue(f)).toEqual([]);
+    expect(await mayHaveRun(f)).toEqual([messageId]);
+    expect(await f.peer.listOutbox()).toEqual([]);
   });
 
   test("stays beside a held cancel when the session's other rows move", async () => {

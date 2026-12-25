@@ -251,8 +251,11 @@ and a copy of it in the composer would run a second time. In the browser:
   message may still wait, and its text would run a second time.
 - An open request that waits for a daemon holds no later message back, since such
   a message is what starts one. Its row shows the words to copy, not to edit.
-- With its conversation cleared or its session deleted, no queue holds the
-  message any more, so the open request ends and the text is offered.
+- With its conversation cleared, no queue holds the message any more and no
+  daemon can answer, so the open request ends. Whether the message ran is not
+  known: its row says that delivery is uncertain and offers Copy and Dismiss.
+- A Stop holds only a request that never went out. One that did goes again after
+  the Stop, since it starts no turn, and the Stop does not wait for its answer.
 
 ## Input a stopped session still holds
 

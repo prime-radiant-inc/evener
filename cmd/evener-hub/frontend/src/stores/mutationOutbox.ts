@@ -38,6 +38,12 @@ export function isUnansweredClear(record: MutationRecoveryRecord): boolean {
   );
 }
 
+// Whether the message of a recovery row may have arrived: a request that named it
+// got no answer, and nothing since says what became of it.
+export function mayHaveArrived(record: MutationRecoveryRecord): boolean {
+  return record.state === "blockedUnknown" && record.recoveryReason === undefined;
+}
+
 // The recovery row that holds a queued message while its queue cancel, named
 // here by its wire id, asks the daemon to hand the message back for editing.
 // The id is the only tie between the two rows.
