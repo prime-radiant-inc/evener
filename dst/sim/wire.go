@@ -637,6 +637,11 @@ func (r *Runner) checkWire() {
 			w.known("nobody answers", what) // the hub does not know whether the daemon still lives
 			continue
 		}
+		// The hub stopped in the middle and says nothing of the message, so the
+		// client holds it and asks again under the same name.
+		if x.Outcome == "" && x.Message == "context canceled" {
+			continue
+		}
 		if x.Info == "conflict" && r.clearedAt(x) {
 			w.known("cleared meanwhile", what)
 			continue

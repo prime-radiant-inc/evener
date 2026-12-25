@@ -333,7 +333,6 @@ export {
   mutationErrorData,
   RequestTimeoutError,
   refusedBeforeRunning,
-  refusedStopAsIdle,
   StoreMessageError,
   sessionActionError,
   sessionActionHeadline,
