@@ -277,6 +277,12 @@ A subagent that is used again adds to the history its card already shows: the
 message it was given and every later row arrive as
 [updates](history-content.md#live-message-handoff), so the turn count and the
 quotes stay complete without another read.
+A daemon that resumed a session loads a resting subagent only when there is work
+for it. Until then a card reads the subagent's saved history. When a subagent
+that somebody has open starts, its parent's update makes the hub ask the daemon
+which subagents it serves, and every reader of a newly listed one is told to
+read again. Without a relay of the parent, the hub notices at its next check of
+the daemons, at most about five seconds later.
 The count leaves out a turn that ended before it recorded anything, as a page of
 history does.
 
