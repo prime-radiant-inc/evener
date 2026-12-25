@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -670,4 +671,333 @@ func (g *scriptedWorktreeGit) porcelain() string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func (h *scriptedWorktreeSession) managedPath(name string) string {
+	return filepath.Join(h.s.currentStateDir(), "worktrees", resolvedProjectID(h.t, h.s.currentEnv(), h.root), filepath.FromSlash(name))
+}
+
+func (h *scriptedWorktreeSession) metaDir() string {
+	return metaDirForProject(filepath.Dir(h.managedPath("placeholder")))
+}
+
+func (h *scriptedWorktreeSession) addExternal(name string) string {
+	h.t.Helper()
+	path := filepath.Join(h.root, "external-"+name)
+	if h.git.entry(path) != nil {
+		return path
+	}
+	if _, exists := h.git.branches[name]; exists {
+		h.t.Fatalf("scripted external branch %q already exists", name)
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		h.t.Fatalf("create external worktree %q: %v", path, err)
+	}
+	gitDir := filepath.Join(h.root, ".git", "worktrees", "external-"+name)
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		h.t.Fatalf("create external git dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		h.t.Fatalf("write external .git pointer: %v", err)
+	}
+	h.git.branches[name] = "base-sha"
+	h.git.entries[filepath.Clean(path)] = &scriptedWorktreeEntry{
+		path: filepath.Clean(path), branch: name, head: "base-sha", managed: false,
+	}
+	return filepath.Clean(path)
+}
+
+func (h *scriptedWorktreeSession) hasRestoreEnv() bool {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.worktreeRestoreEnv != nil
+}
+
+func (h *scriptedWorktreeSession) currentState() (path string, managed bool) {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.worktreeCurrentPath, h.s.worktreeCurrentManaged
+}
+
+func (h *scriptedWorktreeSession) exitToRoot(t *testing.T) {
+	t.Helper()
+	if !h.hasRestoreEnv() {
+		h.requireAtRoot(t)
+		return
+	}
+	if _, err := h.exec(map[string]any{"operation": "exit"}); err != nil {
+		t.Fatalf("exit to root: %v", err)
+	}
+	h.requireAtRoot(t)
+}
+
+func (h *scriptedWorktreeSession) requireNoSidecar(t *testing.T, name string) {
+	t.Helper()
+	if _, err := worktree.ReadSidecar(h.metaDir(), name); !os.IsNotExist(err) {
+		t.Fatalf("sidecar %q survived an aborted create: %v", name, err)
+	}
+}
+
+func scriptedCreate(t *testing.T, h *scriptedWorktreeSession, name string) string {
+	t.Helper()
+	out, err := h.exec(map[string]any{"operation": "create", "name": name})
+	if err != nil {
+		t.Fatalf("create %q: %v", name, err)
+	}
+	path, ok := out["path"].(string)
+	if !ok || path == "" {
+		t.Fatalf("create %q path = %#v", name, out["path"])
+	}
+	if out["branch"] != name {
+		t.Fatalf("create %q branch = %#v", name, out["branch"])
+	}
+	return path
+}
+
+type worktreeFaultMergeMode uint8
+
+const (
+	worktreeFaultMerged worktreeFaultMergeMode = iota
+	worktreeFaultUnmerged
+	worktreeFaultCherry
+	worktreeFaultMergeError
+)
+
+type worktreeFaults struct {
+	git *scriptedWorktreeGit
+
+	dirty       map[string]string
+	statusErr   map[string]error
+	headErr     map[string]error
+	ahead       map[string]string
+	deleteErr   map[string]error
+	lockErr     map[string]error
+	unlockErr   map[string]error
+	removeErr   map[string]error
+	refErr      map[string]error
+	checkRefErr map[string]error
+	versionErr  error
+
+	symbolicRefErr map[string]error
+	pruneErr       error
+
+	listErr    error
+	listAppend string
+	mergeMode  worktreeFaultMergeMode
+}
+
+func newWorktreeFaultSession(t *testing.T) (*scriptedWorktreeSession, *worktreeFaults) {
+	t.Helper()
+	h := newScriptedWorktreeSession(t)
+	faults := &worktreeFaults{
+		git:         h.git,
+		dirty:       make(map[string]string),
+		statusErr:   make(map[string]error),
+		headErr:     make(map[string]error),
+		ahead:       make(map[string]string),
+		deleteErr:   make(map[string]error),
+		lockErr:     make(map[string]error),
+		unlockErr:   make(map[string]error),
+		removeErr:   make(map[string]error),
+		refErr:      make(map[string]error),
+		checkRefErr: make(map[string]error),
+
+		symbolicRefErr: make(map[string]error),
+	}
+	h.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return faults.run
+	}
+	return h, faults
+}
+
+func (f *worktreeFaults) run(args ...string) (string, error) {
+	if scriptedArgs(args, "version") && f.versionErr != nil {
+		f.record(args)
+		return "", f.versionErr
+	}
+	if len(args) == 3 && args[0] == "check-ref-format" && args[1] == "--branch" {
+		if err := f.checkRefErr[args[2]]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if scriptedArgs(args, "worktree", "list", "--porcelain") {
+		f.record(args)
+		if f.listErr != nil {
+			return "", f.listErr
+		}
+		return f.git.porcelain() + f.listAppend, nil
+	}
+	if len(args) >= 4 && args[0] == "worktree" && args[1] == "remove" {
+		path := filepath.Clean(args[len(args)-1])
+		if err := f.removeErr[path]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if scriptedArgs(args, "worktree", "prune") && f.pruneErr != nil {
+		f.record(args)
+		return "", f.pruneErr
+	}
+	if len(args) == 5 && args[0] == "worktree" && args[1] == "lock" && args[2] == "--reason" {
+		path := filepath.Clean(args[4])
+		if err := f.lockErr[path]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" {
+		path := filepath.Clean(args[2])
+		if err := f.unlockErr[path]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) == 3 && args[0] == "branch" && args[1] == "-D" {
+		if err := f.deleteErr[args[2]]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) == 3 && args[0] == "rev-parse" && args[1] == "--verify" {
+		name := strings.TrimPrefix(args[2], "refs/heads/")
+		if err := f.refErr[name]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) >= 4 && args[0] == "-C" {
+		path := filepath.Clean(args[1])
+		if len(args) == 6 && args[2] == "symbolic-ref" && args[3] == "--quiet" && args[4] == "--short" && args[5] == "HEAD" {
+			if err := f.symbolicRefErr[path]; err != nil {
+				f.record(args)
+				return "", err
+			}
+		}
+		if len(args) == 5 && args[2] == "status" && args[3] == "--porcelain=v1" && args[4] == "--untracked-files=all" {
+			if err := f.statusErr[path]; err != nil {
+				f.record(args)
+				return "", err
+			}
+			if out, ok := f.dirty[path]; ok {
+				f.record(args)
+				return out, nil
+			}
+		}
+		if len(args) == 4 && args[2] == "rev-parse" && args[3] == "HEAD" {
+			if err := f.headErr[path]; err != nil {
+				f.record(args)
+				return "", err
+			}
+		}
+		if len(args) == 5 && args[2] == "rev-list" && args[3] == "--count" {
+			if out, ok := f.ahead[path]; ok {
+				f.record(args)
+				return out, nil
+			}
+		}
+	}
+	if len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor" {
+		switch f.mergeMode {
+		case worktreeFaultUnmerged, worktreeFaultCherry:
+			f.record(args)
+			return "", &gitCmdError{code: 1, args: append([]string(nil), args...), stderr: "not an ancestor"}
+		case worktreeFaultMergeError:
+			f.record(args)
+			return "", errors.New("scripted merge-base failure")
+		default: // worktreeFaultMerged: an ancestor, the pre-bc1e4a064 unconditional
+			// answer this zero-value mode's name promises. bc1e4a064 hardened the
+			// raw scripted model to refuse this verdict outright ("no test reaches
+			// them today"), so a caller that falls through to it now gets an
+			// unmodeled-verdict error instead of the merged result this mode
+			// exists to script.
+			f.record(args)
+			return "", nil
+		}
+	}
+	if len(args) == 4 && args[0] == "cherry" {
+		switch f.mergeMode {
+		case worktreeFaultUnmerged:
+			f.record(args)
+			return "+ unmatched\n", nil
+		case worktreeFaultCherry:
+			f.record(args)
+			return "- equivalent\n", nil
+		case worktreeFaultMergeError:
+			f.record(args)
+			return "", errors.New("scripted cherry failure")
+		default: // worktreeFaultMerged: same pre-bc1e4a064 unconditional answer.
+			f.record(args)
+			return "", nil
+		}
+	}
+	return f.git.run(args...)
+}
+
+func (f *worktreeFaults) record(args []string) {
+	f.git.calls = append(f.git.calls, append([]string(nil), args...))
+}
+
+// worktreeFaultExecEnv is a fully offline ExecutionEnvironment for directly
+// exercising gitRunner's generic shell-command path. DenyEnv supplies every
+// unrelated interface method; this override records and scripts ExecCommand.
+type worktreeFaultExecEnv struct {
+	*agenttest.DenyEnv
+
+	result  execenv.ExecResult
+	err     error
+	command string
+}
+
+func (e *worktreeFaultExecEnv) ExecCommand(_ context.Context, command string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
+	e.command = command
+	return e.result, e.err
+}
+
+func worktreeFaultWriteSidecar(t *testing.T, h *scriptedWorktreeSession, name, base string, removed bool, tipAtRemoval string, old bool) {
+	t.Helper()
+	metaDir := h.metaDir()
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		t.Fatalf("mkdir sidecar metadata: %v", err)
+	}
+	sc := worktree.Sidecar{
+		Name:            name,
+		Branch:          name,
+		BaseSHA:         base,
+		MergeTarget:     "main",
+		OriginalRoot:    h.root,
+		CreatorSession:  h.s.id,
+		WorktreeRemoved: removed,
+		TipSHAAtRemoval: tipAtRemoval,
+		CreatedAt:       "2026-01-01T00:00:00Z",
+	}
+	if err := worktree.WriteSidecarExcl(metaDir, name, sc); err != nil {
+		t.Fatalf("write sidecar %q: %v", name, err)
+	}
+	if old {
+		path := filepath.Join(metaDir, worktree.EncodeSidecarName(name)+".json")
+		then := time.Now().Add(-worktree.ReconcileGrace - time.Second)
+		if err := os.Chtimes(path, then, then); err != nil {
+			t.Fatalf("age sidecar %q: %v", name, err)
+		}
+	}
+}
+
+func worktreeFaultEntries(t *testing.T, out map[string]any, key string) []map[string]any {
+	t.Helper()
+	entries, ok := out[key].([]map[string]any)
+	if !ok {
+		t.Fatalf("%s entries = %T, want []map[string]any", key, out[key])
+	}
+	return entries
+}
+
+func worktreeFaultEntryHas(entries []map[string]any, name, reasonPart string) bool {
+	for _, entry := range entries {
+		if entry["name"] != name {
+			continue
+		}
+		return reasonPart == "" || strings.Contains(fmt.Sprint(entry["reason"]), reasonPart)
+	}
+	return false
 }

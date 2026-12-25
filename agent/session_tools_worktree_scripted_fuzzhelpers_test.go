@@ -3,71 +3,11 @@
 package agent
 
 import (
-	"os"
-	"path/filepath"
 	"sort"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
 )
-
-func (h *scriptedWorktreeSession) managedPath(name string) string {
-	return filepath.Join(h.s.currentStateDir(), "worktrees", resolvedProjectID(h.t, h.s.currentEnv(), h.root), filepath.FromSlash(name))
-}
-
-func (h *scriptedWorktreeSession) metaDir() string {
-	return metaDirForProject(filepath.Dir(h.managedPath("placeholder")))
-}
-
-func (h *scriptedWorktreeSession) addExternal(name string) string {
-	h.t.Helper()
-	path := filepath.Join(h.root, "external-"+name)
-	if h.git.entry(path) != nil {
-		return path
-	}
-	if _, exists := h.git.branches[name]; exists {
-		h.t.Fatalf("scripted external branch %q already exists", name)
-	}
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		h.t.Fatalf("create external worktree %q: %v", path, err)
-	}
-	gitDir := filepath.Join(h.root, ".git", "worktrees", "external-"+name)
-	if err := os.MkdirAll(gitDir, 0o755); err != nil {
-		h.t.Fatalf("create external git dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
-		h.t.Fatalf("write external .git pointer: %v", err)
-	}
-	h.git.branches[name] = "base-sha"
-	h.git.entries[filepath.Clean(path)] = &scriptedWorktreeEntry{
-		path: filepath.Clean(path), branch: name, head: "base-sha", managed: false,
-	}
-	return filepath.Clean(path)
-}
-
-func (h *scriptedWorktreeSession) hasRestoreEnv() bool {
-	h.s.mu.Lock()
-	defer h.s.mu.Unlock()
-	return h.s.worktreeRestoreEnv != nil
-}
-
-func (h *scriptedWorktreeSession) currentState() (path string, managed bool) {
-	h.s.mu.Lock()
-	defer h.s.mu.Unlock()
-	return h.s.worktreeCurrentPath, h.s.worktreeCurrentManaged
-}
-
-func (h *scriptedWorktreeSession) exitToRoot(t *testing.T) {
-	t.Helper()
-	if !h.hasRestoreEnv() {
-		h.requireAtRoot(t)
-		return
-	}
-	if _, err := h.exec(map[string]any{"operation": "exit"}); err != nil {
-		t.Fatalf("exit to root: %v", err)
-	}
-	h.requireAtRoot(t)
-}
 
 func (h *scriptedWorktreeSession) managedEntries() []*scriptedWorktreeEntry {
 	entries := make([]*scriptedWorktreeEntry, 0, len(h.git.entries))
@@ -97,13 +37,6 @@ func (h *scriptedWorktreeSession) managedEntryByName(name string) *scriptedWorkt
 		}
 	}
 	return nil
-}
-
-func (h *scriptedWorktreeSession) requireNoSidecar(t *testing.T, name string) {
-	t.Helper()
-	if _, err := worktree.ReadSidecar(h.metaDir(), name); !os.IsNotExist(err) {
-		t.Fatalf("sidecar %q survived an aborted create: %v", name, err)
-	}
 }
 
 func (h *scriptedWorktreeSession) assertInvariants(t *testing.T) {
