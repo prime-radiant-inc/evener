@@ -115,7 +115,7 @@ func (s *Session) beginExecution(name string) {
 		// that already finished.
 		s.noteParentJobIntent("")
 	}
-	if reopen && s.turnAwaitsMessage(turnID) {
+	if reopen && s.turnAwaitsMessage(turnID, waited) {
 		// The disk may refuse the message for long, and each try is a run.
 		s.attachedTranscript().ReopenExecution(turnID)
 		return
@@ -138,14 +138,15 @@ func (s *Session) beginExecution(name string) {
 }
 
 // turnAwaitsMessage reports whether turnID is the turn of a message that the
-// transcript may not hold yet.
-func (s *Session) turnAwaitsMessage(turnID string) bool {
+// transcript may not hold yet. A turn that waited to go on is not its steer's
+// alone: it goes on, whatever became of the steer.
+func (s *Session) turnAwaitsMessage(turnID string, waited bool) bool {
 	if s.clientMutations == nil {
 		return false
 	}
 	for _, pending := range s.clientMutations.committed().PendingExecutions {
 		if pending.TurnID == turnID && pending.ExecutionState != "incorporated" &&
-			(pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
+			(!waited || pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
 			return true
 		}
 	}

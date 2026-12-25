@@ -386,8 +386,16 @@ that the probe and the wakes leave accepted messages alone until the session's
 [one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
 from a quarter of a second to five seconds until the transcript takes an entry.
 The message then runs once, ahead of those accepted after it, without a client
-or a restart. A steer the disk refused is parked instead and waits for the next
-wake; the messages accepted after it do not wait for it.
+or a restart.
+
+A steer the disk refused waits and runs the same way, ahead of the messages
+accepted after it, except that it is tried once for each wait and not again at
+once. That holds for a steer that wakes a session at rest, whose turn ends
+without a trace, and for one a running turn could not record: the turn goes on
+and tries it again between its rounds, and a turn of its own runs it afterwards.
+The session counts as working meanwhile, so a Stop can park it. A steer that
+cannot be written for another reason is parked until the next wake, and the
+messages accepted after it do not wait for it.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

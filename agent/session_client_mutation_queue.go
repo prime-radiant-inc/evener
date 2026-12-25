@@ -538,14 +538,18 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 		return queuedInput{}, err
 	}
 	if err != nil {
-		// A refused write parks the steer the way a failed append does: it
+		// A refused write parks the steer the way a refused append does: it
 		// stays accepted and queued, runnable (hasRunnableUserSteering keeps
-		// the session from resting), and nothing here arms a wake of its own
-		// -- the next external wake, attach or any accepted client mutation,
-		// claims it again. No paced retry. A closed rail or an occupied slot
-		// returns nil above.
+		// the session from resting), and the session's retry of the disk
+		// claims it again. A closed rail or an occupied slot returns nil
+		// above.
 		s.emit(events.WarningData{Message: fmt.Sprintf("claim steering carrier turn failed: %v; the steering stays queued", err)})
-		s.parkSteering()
+		// Only a steer the claim would have taken waits for the disk.
+		if carrier.SteeringCarrier {
+			s.parkSteeringForDisk()
+		} else {
+			s.parkSteering()
+		}
 		return queuedInput{}, nil
 	}
 	return carrier, nil

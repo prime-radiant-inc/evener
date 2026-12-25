@@ -224,8 +224,8 @@ func TestAskUser_AnswerLinkSteeringAdmission(t *testing.T) {
 				fs.writeFailure = errors.New("steering append failed")
 				fs.transferBeforeWriteFailure = 0
 				fs.mu.Unlock()
-				if _, _, err := sess.ProcessPendingUserInput(ctx, nil); err == nil {
-					t.Fatal("carrier append failure was not reported")
+				if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err != nil || ran {
+					t.Fatalf("carrier the disk refused: ran=%v error=%v, want it to wait", ran, err)
 				}
 				for _, turn := range answerLinkRecords(t, sess) {
 					if len(turn.AnswerToTurnIDs) != 0 {

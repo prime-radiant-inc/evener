@@ -6,9 +6,9 @@ import "sync"
 // disk refused and tries again with backoff, for as long as it is open. One
 // chain of retries (waitForDisk) serves every refusal: the stop of a session
 // whose transcript cannot record what it shows (session_fail_closed.go), a
-// client-mutation generation only memory holds (mutateSettled), accepted input
-// whose claim or entry was refused, and a message that ended without a record
-// (recordOwedClientInput).
+// client-mutation generation only memory holds (mutateSettled), accepted input,
+// steers among it, whose claim or entry was refused, and a message that ended
+// without a record (recordOwedClientInput).
 
 // diskWait is a session's chain of retries of a disk that refused a write.
 type diskWait struct {
@@ -69,7 +69,11 @@ func (s *Session) retryDisk() (again bool) {
 			return true
 		}
 	}
-	// Every wake sent before was spent on a refusal.
+	// Every wake sent before was spent on a refusal. The steers are free first:
+	// they go before what was accepted after them.
+	if s.steeringWaitsForDiskNow() {
+		s.unparkSteering()
+	}
 	s.wakeRunnableClientMutationStartAfterFence()
 	s.wakeForPendingQueuedInput()
 	s.wakeForPendingSteering()

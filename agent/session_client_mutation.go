@@ -1990,6 +1990,7 @@ func (s *Session) SetPendingUserInputWakeFunc(wake func()) {
 		// left (Session.steeringParked).
 		s.mu.Lock()
 		s.steeringParked = false
+		s.steeringWaitsForDisk = false
 		s.mu.Unlock()
 		wake()
 	}
@@ -2000,8 +2001,12 @@ func (s *Session) wakePendingUserInput() {
 	wake := s.pendingUserInputWake
 	// Every sender of this wake is an event outside the failed attempt that
 	// parked steering -- an accepted client mutation, a store write that
-	// landed -- so the wake it sends is the one the parked steer waits for.
-	s.steeringParked = false
+	// landed -- so the wake it sends is the one the parked steer waits for. A
+	// steer the disk refused waits for the disk's retry alone: until then a
+	// wake would only be spent on another refusal.
+	if !s.steeringWaitsForDisk {
+		s.steeringParked = false
+	}
 	s.mu.Unlock()
 	if wake != nil {
 		wake()

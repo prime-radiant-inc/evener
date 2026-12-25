@@ -705,8 +705,13 @@ type Session struct {
 	// notification or continuation all stand down (steeringParkedNow) -- so
 	// nothing drains it under a turn id that is not its receipt's. Guarded by
 	// mu.
-	steeringParked   bool
-	visionTurnOwners []*struct{ _ byte }
+	steeringParked bool
+	// steeringWaitsForDisk is set beside steeringParked when it was the disk
+	// that refused the attempt. The session's retry of the disk ends that park
+	// (retryDisk), not an earlier wake, and the steer keeps its place: input
+	// accepted after it waits behind it. Guarded by mu.
+	steeringWaitsForDisk bool
+	visionTurnOwners     []*struct{ _ byte }
 
 	// activeProvenance is the causal provenance carried by the input currently
 	// being processed. It is stamped onto every event the turn emits, reset to

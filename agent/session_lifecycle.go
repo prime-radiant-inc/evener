@@ -402,8 +402,8 @@ type drainInputs struct {
 	// failed attempt (Session.steeringParked): a carrier claim this ladder
 	// could not persist, most often. No autonomous turn runs behind it -- a
 	// notification or continuation would drain the steer under a turn id that
-	// is not the receipt's -- so the input settles and the next external wake
-	// carries the steer. User work (a queued message) still runs.
+	// is not the receipt's -- so the input settles and the next wake that ends
+	// the park carries the steer. User work (a queued message) still runs.
 	SteeringParked bool
 	// StartWaiting reports that an accepted turn/start is the next input to
 	// run. Only the serve loop claims a start, so this input ends and nothing
@@ -3082,7 +3082,8 @@ func (s *Session) acceptRuntimeInput(p *provenance.Causal) {
 // error when the steer's append failed: the turn is failed and the input
 // ends, the same policy a queued message whose append fails gets
 // (acceptUserInput), with the steer still accepted, parked runnable, for the
-// next external wake to carry.
+// next external wake to carry. A steer the disk refused is no failure: the turn
+// stands down, and the session's retry of the disk carries the steer.
 func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queuedClientMutationIdentity) error {
 	turnID := identity.StableTurnID
 	// A steering carrier is a top-level accept path like every sibling
@@ -3129,6 +3130,12 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 			// cancels this turn, so nothing failed.
 			return nil
 		}
+		if s.steeringWaitsForDiskNow() && s.failedClosedRefusal() == nil {
+			// The disk took nothing of the steer and may do so for long. A try
+			// that comes to nothing leaves nothing behind.
+			s.finishProcessingAtFailureBoundary(ctx)
+			return errSteeringCarrierStoodDown
+		}
 		// The steer this turn exists to carry is back in the queue: its
 		// transcript append failed. A model request now would carry nothing,
 		// and a clean completion would let the drain ladder claim the same
@@ -3164,8 +3171,8 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 }
 
 // errSteeringCarrierStoodDown is acceptSteeringCarrierInput's answer when the
-// steering it was claimed for is already gone: not a failure, a turn that has
-// nothing to do.
+// steering it was claimed for is already gone, or waits for the disk: not a
+// failure, a turn that has nothing to do.
 var errSteeringCarrierStoodDown = errors.New("steering carrier: nothing left to carry")
 
 // releaseSteeringCarrierClaim hands back the active-turn slot a steering

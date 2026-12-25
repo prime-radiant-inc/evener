@@ -190,9 +190,11 @@ func historyTurnFailure(history []schema.Turn) (schema.Turn, bool) {
 // without user input. Child activity is excluded because it is projected on
 // the child session, while its eventual notification is included once queued.
 // A start that waits behind leftover steering counts, though the steering's
-// turn has to run before it can.
+// turn has to run before it can. So does a steer that the session's retry of the
+// disk will carry, unless a Stop holds it.
 func (s *Session) sessionWorkPending() bool {
-	return s.nonMutationWorkPending() || s.hasRunnableClientMutationStart() || s.hasWakeableClientMutationStart()
+	return s.nonMutationWorkPending() || s.hasRunnableClientMutationStart() || s.hasWakeableClientMutationStart() ||
+		s.steeringWaitsForDiskNow() && s.hasRunnableUserSteering()
 }
 
 func (s *Session) nonMutationWorkPending() bool {

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -161,8 +162,9 @@ func awaitInput(t *testing.T, done <-chan error) error {
 
 // steerAppendRefusal drives the client-mutation transcript seam: while refuse
 // is set, the transcript refuses the steering turn of one client mutation --
-// a disk with room for everything but the steer -- and every other write
-// lands for real. The writer is untouched, so nothing is poisoned.
+// as one that no disk will ever take, so the session's retry of the disk does
+// not carry it -- and every other write lands for real. The writer is untouched,
+// so nothing is poisoned.
 type steerAppendRefusal struct {
 	refuse   atomic.Bool
 	refusals atomic.Int32
@@ -179,7 +181,7 @@ func refuseSteerAppends(s *Session, clientMutationID string) *steerAppendRefusal
 			if r.onRefuse != nil {
 				r.onRefuse()
 			}
-			return errors.New("injected: no space left on device")
+			return fmt.Errorf("injected: %w", transcript.ErrUnencodable)
 		}
 		return s.writeTranscriptDurableLocked(turn)
 	}
@@ -306,7 +308,7 @@ func TestSteeringCarrierAppendFailureFailsTheTurnAndTheNextRunCarriesTheSteer(t 
 	s := newTestSessionForEnvctx(t, withAdapter(adapter))
 	refusal := refuseSteerAppends(s, "cm-drain-mid-leg")
 	wakes := countingUserInputWake(s)
-	// The disk fills the moment the carrier is claimed. The wakes before this
+	// The refusal begins the moment the carrier is claimed. The wakes before this
 	// point are the drain's own acceptance-time wake.
 	s.cfg.testOnly.steeringCarrierClaimed = func(string) {
 		drainWakes(wakes)
@@ -343,11 +345,11 @@ func TestSteeringCarrierAppendFailureFailsTheTurnAndTheNextRunCarriesTheSteer(t 
 	}
 	select {
 	case <-wakes:
-		t.Fatal("the failed append armed a wake of its own: with a disk that stays full that is a loop of failed carrier turns")
+		t.Fatal("the failed append armed a wake of its own: with an entry that stays refused that is a loop of failed carrier turns")
 	default:
 	}
 
-	// The disk has room again, and the next external wake -- the attach-time
+	// The transcript takes the entry again, and the next external wake -- the attach-time
 	// wake here -- carries the steer.
 	refusal.refuse.Store(false)
 	externalWake(s, wakes)
@@ -914,7 +916,7 @@ func TestFailedSteeringSelectionWhoseRecordFailsStopsTheDrain(t *testing.T) {
 	s.clientMutationTranscriptAppend = func(turn schema.Turn) error {
 		if turn.Kind == schema.TurnFailure && turn.ClientMutationID == "steer-bad-skill" {
 			refusals.Add(1)
-			return errors.New("injected: no space left on device")
+			return fmt.Errorf("injected: %w", transcript.ErrUnencodable)
 		}
 		return s.writeTranscriptDurableLocked(turn)
 	}
@@ -1030,13 +1032,13 @@ func externalWake(s *Session, wakes chan struct{}) {
 }
 
 // TestPersistentSteeringAppendFailureRunsOneCarrierPerExternalWake (round 11,
-// M1): a steering append that fails without poisoning the writer -- ENOSPC
-// before a byte lands, so the rollback succeeds -- and keeps failing. If the
+// M1): a steering append that fails without poisoning the writer, for a reason
+// that is not the disk's, and keeps failing. If the
 // failure re-arms the wake itself, the daemon answers every wake with a
 // carrier that fails again: an unbounded loop of failed turns with no pause.
 // The contract: one carrier attempt per external wake; the failed drain parks
 // the steer, runnable, and the next external wake -- attach, or any accepted
-// client mutation -- carries it once the disk has room.
+// client mutation -- carries it once the transcript takes the entry.
 func TestPersistentSteeringAppendFailureRunsOneCarrierPerExternalWake(t *testing.T) {
 	t.Parallel()
 	adapter := newHeldLegAdapter()
@@ -1060,13 +1062,13 @@ func TestPersistentSteeringAppendFailureRunsOneCarrierPerExternalWake(t *testing
 	// as a count rather than a hang.
 	runs := runPendingInputOnEachWake(t, s, wakes, 5)
 	if runs != 0 || refusal.refusals.Load() != 1 {
-		t.Fatalf("after the failed carrier: wake-driven runs=%d append attempts=%d, want 0 and 1: a failure that re-arms its own wake loops failed turns for as long as the disk is full", runs, refusal.refusals.Load())
+		t.Fatalf("after the failed carrier: wake-driven runs=%d append attempts=%d, want 0 and 1: a failure that re-arms its own wake loops failed turns for as long as the entry is refused", runs, refusal.refusals.Load())
 	}
 	if !s.hasPendingUserSteering() || s.State() != SessionIdle {
 		t.Fatalf("queued=%v state=%q, want the steer parked runnable on an idle session", s.hasPendingUserSteering(), s.State())
 	}
 
-	// The disk has room again, and the next external wake carries the steer.
+	// The transcript takes the entry again, and the next external wake carries the steer.
 	refusal.refuse.Store(false)
 	externalWake(s, wakes)
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {
@@ -1108,7 +1110,7 @@ func TestFailedSelectionRecordParksTheSteerUntilTheNextExternalWake(t *testing.T
 	s.clientMutationTranscriptAppend = func(turn schema.Turn) error {
 		if refuse.Load() && turn.Kind == schema.TurnFailure && turn.ClientMutationID == "steer-bad-skill" {
 			refusals.Add(1)
-			return errors.New("injected: no space left on device")
+			return fmt.Errorf("injected: %w", transcript.ErrUnencodable)
 		}
 		return s.writeTranscriptDurableLocked(turn)
 	}
@@ -1134,7 +1136,7 @@ func TestFailedSelectionRecordParksTheSteerUntilTheNextExternalWake(t *testing.T
 		t.Fatalf("the failure armed %d wake(s); want none (one attempt per external wake)", runs)
 	}
 
-	// The disk has room again; the next external wake records the failure.
+	// The transcript takes the entry again; the next external wake records the failure.
 	refuse.Store(false)
 	externalWake(s, wakes)
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {
@@ -1327,16 +1329,17 @@ func TestCarrierProceedsWhenALaterSteerWasDeliveredBehindAFailedSelection(t *tes
 	}
 }
 
-// TestRefusedCarrierClaimParksTheSteerForTheNextExternalWake (round 12): the
+// TestRefusedCarrierClaimParksTheSteerUntilTheDisksRetry (round 12): the
 // claim's write of ActiveTurnID is refused by the store. The steer stays
-// accepted and queued, nothing arms a wake of its own (the same parking
-// contract as a failed append), and the next external wake -- here the
-// acceptance of an unrelated steer -- carries both.
-func TestRefusedCarrierClaimParksTheSteerForTheNextExternalWake(t *testing.T) {
+// accepted and queued, the refusal sends no wake, and neither does an
+// unrelated accepted steer spend another try on that disk. The session's one
+// retry of the disk carries both.
+func TestRefusedCarrierClaimParksTheSteerUntilTheDisksRetry(t *testing.T) {
 	t.Parallel()
 	adapter := newHeldLegAdapter()
 	close(adapter.release)
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	clk := agenttest.NewFakeClock()
+	s := newTestSessionForEnvctx(t, withAdapter(adapter), withClock(clk))
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -1364,21 +1367,29 @@ func TestRefusedCarrierClaimParksTheSteerForTheNextExternalWake(t *testing.T) {
 		t.Fatalf("the refused claim armed %d wake(s); want none", runs)
 	}
 
-	// An unrelated accepted mutation is the next external wake.
+	// An unrelated accepted mutation wakes the session, which leaves the disk
+	// alone.
 	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-second",
 		Input:            []appwire.InputItem{{Type: "text", Text: "second"}},
 	}); err != nil {
 		t.Fatalf("steer: %v", err)
 	}
+	runPendingInputOnEachWake(t, s, wakes, 5)
+	if got := len(adapter.Requests()); got != 0 {
+		t.Fatalf("provider requests = %d before the retry of the disk, want 0", got)
+	}
+
+	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Drain()
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {
-		t.Fatalf("external wake runs = %d, want 1", runs)
+		t.Fatalf("runs on the retry's wake = %d, want 1", runs)
 	}
 	if requests := adapter.Requests(); len(requests) != 1 || !requestContainsText(requests[0], "first") || !requestContainsText(requests[0], "second") {
 		t.Fatalf("provider requests = %d, want 1 carrying both steers", len(requests))
 	}
 	if s.hasPendingUserSteering() {
-		t.Fatal("steering is still queued after the external wake carried it")
+		t.Fatal("steering is still queued after the retry of the disk carried it")
 	}
 }
 
@@ -1448,7 +1459,7 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(false, "looking at the job") },
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
 	}
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	s := newTestSessionForEnvctx(t, withAdapter(adapter), withClock(agenttest.NewFakeClock()))
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -1545,7 +1556,7 @@ func TestBufferedAcceptanceWakeDoesNotRetryAFailedInlineCarrier(t *testing.T) {
 		t.Fatalf("append attempts = %d after the buffered acceptance wake, want 1: that wake was spent by the inline attempt", refusal.refusals.Load())
 	}
 
-	// The disk has room again; a genuinely external wake carries the steer.
+	// The transcript takes the entry again; a genuinely external wake carries the steer.
 	refusal.refuse.Store(false)
 	externalWake(s, wakes)
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {
@@ -1592,7 +1603,7 @@ func steeringTurnOwner(s *Session, clientMutationID string) (owner string, deliv
 func TestRefusedLadderClaimKicksNoGoalContinuation(t *testing.T) {
 	t.Parallel()
 	adapter := newHeldLegAdapter()
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	s := newTestSessionForEnvctx(t, withAdapter(adapter), withClock(agenttest.NewFakeClock()))
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -1642,7 +1653,7 @@ func TestRefusedLadderClaimHoldsADeferredContinuation(t *testing.T) {
 	t.Parallel()
 	adapter := newHeldLegAdapter()
 	adapter.holdCall = 2 // the notification turn's model call is the held one
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	s := newTestSessionForEnvctx(t, withAdapter(adapter), withClock(agenttest.NewFakeClock()))
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -1685,7 +1696,7 @@ func TestParkedSteeringRefusesADaemonNotificationTurn(t *testing.T) {
 	t.Parallel()
 	adapter := newHeldLegAdapter()
 	close(adapter.release)
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	s := newTestSessionForEnvctx(t, withAdapter(adapter), withClock(agenttest.NewFakeClock()))
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -1781,7 +1792,7 @@ func TestUserTurnWhoseDrainFailedDoesNotReclaimTheSteerInline(t *testing.T) {
 		t.Fatalf("state=%q queued=%v, want the steer parked accepted and queued", state, s.hasPendingUserSteering())
 	}
 
-	// The disk has room again; the next external wake carries the steer.
+	// The transcript takes the entry again; the next external wake carries the steer.
 	refusal.refuse.Store(false)
 	externalWake(s, wakes)
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {

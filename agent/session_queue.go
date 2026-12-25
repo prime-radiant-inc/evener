@@ -772,12 +772,13 @@ func startWaitsAheadOf(snapshot *clientMutationSnapshot, queuedTurnID string) bo
 // accepted first, and a carrier can run it now. Everything else on the steering
 // rail -- a note, another session's message, the daemon's own reminders --
 // rides in whichever turn runs next. So does a steer a failed attempt parked:
-// the messages behind it do not wait for the wake it needs. An id that carries
-// no place in the order of acceptance, from a daemon that reserved none, waits
-// for no steer.
+// the messages behind it do not wait for the wake it needs. One the disk refused
+// keeps its place, as a queued message does, since the session itself tries it
+// again. An id that carries no place in the order of acceptance, from a daemon
+// that reserved none, waits for no steer.
 func steeringWaitsAheadOf(snapshot *clientMutationSnapshot, steering steeringSample, turnID string) bool {
 	place, ordered := clientMutationStartSequence(turnID)
-	if !ordered || steering.parked || !steeringCarrierRailOpen(snapshot) {
+	if !ordered || steering.parked && !steering.waitsForDisk || !steeringCarrierRailOpen(snapshot) {
 		return false
 	}
 	return slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
@@ -1077,10 +1078,11 @@ func (s *Session) reconcileRecordedSteering() {
 }
 
 // parkSteering records a failed attempt at running pending user steering (see
-// Session.steeringParked); the next wake sender unparks.
+// Session.steeringParked) that no disk refused; the next wake sender unparks.
 func (s *Session) parkSteering() {
 	s.mu.Lock()
 	s.steeringParked = true
+	s.steeringWaitsForDisk = false
 	s.mu.Unlock()
 }
 
@@ -1089,7 +1091,37 @@ func (s *Session) parkSteering() {
 func (s *Session) unparkSteering() {
 	s.mu.Lock()
 	s.steeringParked = false
+	s.steeringWaitsForDisk = false
 	s.mu.Unlock()
+}
+
+// parkSteeringForDisk is parkSteering for an attempt that a disk refused which
+// may take it later. The caller has put the steer back in the queue: the retry
+// that ends the park wakes the session only for a queued steer.
+func (s *Session) parkSteeringForDisk() {
+	s.mu.Lock()
+	s.steeringParked = true
+	s.steeringWaitsForDisk = true
+	s.mu.Unlock()
+	s.waitForDisk()
+}
+
+// parkRefusedSteering parks the steering whose entry the transcript refused with
+// err. An entry that can never be recorded is no matter of the disk.
+func (s *Session) parkRefusedSteering(err error) {
+	if _, disk := errors.AsType[refusedEntryError](err); disk {
+		s.parkSteeringForDisk()
+		return
+	}
+	s.parkSteering()
+}
+
+// steeringWaitsForDiskNow reports whether the parked steering waits for the
+// session's retry of the disk.
+func (s *Session) steeringWaitsForDiskNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.steeringWaitsForDisk
 }
 
 // steeringParkedNow reports whether user steering is parked: a failed attempt
@@ -1105,13 +1137,15 @@ func (s *Session) steeringParkedNow() bool {
 
 // steeringSample is what the session alone knows about the work its store calls
 // accepted: the steers a turn took (steeringInFlight), whether a failed attempt
-// parked the rest (steeringParked), whether a turn waits to go on ahead of all of
+// parked the rest (steeringParked) and whether they wait for the disk
+// (steeringWaitsForDisk), whether a turn waits to go on ahead of all of
 // it (turnToGoOn), and whether nothing here claims a start. A
 // session no serve loop drives, as in `evener run --resume`, leaves a start for
 // the next daemon, so the start holds up nothing that can run now.
 type steeringSample struct {
 	inFlight      map[string]string
 	parked        bool
+	waitsForDisk  bool
 	turnWaits     bool
 	noStartRunner bool
 }
@@ -1119,7 +1153,7 @@ type steeringSample struct {
 // sampleSteering reads steeringSample under s.mu, for a caller about to decide
 // what runs next inside the store's serializer (which must never wait on s.mu).
 func (s *Session) sampleSteering() steeringSample {
-	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), turnWaits: s.turnToGoOn() != nil, noStartRunner: !s.hasStartRunner()}
+	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), waitsForDisk: s.steeringWaitsForDiskNow(), turnWaits: s.turnToGoOn() != nil, noStartRunner: !s.hasStartRunner()}
 }
 
 // hasStartRunner reports whether a serve loop claims this session's starts.
@@ -1201,8 +1235,8 @@ func (s *Session) injectDrainedSteering() (delivered bool) {
 		case steeringAppendFailed:
 			// The failed steer is back at the head of the queue; popping again
 			// would take the same steer and fail the same way inside this
-			// turn. The next external wake owns the next attempt, for this
-			// steer and for everything queued behind it.
+			// turn. The next wake (parkRefusedSteering) owns the next attempt,
+			// for this steer and for everything queued behind it.
 			return delivered
 		case steeringDelivered:
 			delivered = true
@@ -1333,15 +1367,15 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		); err != nil {
 			// The steer did not land. The store never left accepted, so ending
 			// its in-flight window puts it back in the queue, parked runnable:
-			// hasRunnableUserSteering keeps the session from resting, and the
-			// next external wake -- attach, or any accepted client mutation --
-			// carries it. Nothing here re-arms a wake: a write that keeps
-			// failing without poisoning the writer (ENOSPC before a byte
-			// lands) would otherwise loop failed carrier turns with no pause,
-			// and a paced retry is not this design's answer.
+			// hasRunnableUserSteering keeps the session from resting. What the
+			// disk refused is carried by the session's retry of the disk, which
+			// paces the tries; anything else by the next external wake --
+			// attach, or any accepted client mutation. Nothing here wakes the
+			// session itself: a write that keeps failing would loop carrier
+			// turns with no pause.
 			s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 			s.steeringLanded(msg.ClientMutationID)
-			s.parkSteering()
+			s.parkRefusedSteering(err)
 			return steeringAppendFailed
 		}
 		if err := s.finalizeIncorporatedSteering(msg.ClientMutationID); err != nil {
@@ -1482,7 +1516,7 @@ func (s *Session) recordFailedSteeringSelection(msg steeringMessage, cause error
 		s.emit(events.WarningData{Message: fmt.Sprintf("persist failed steering selection: %v", err)})
 		if msg.ClientMutationID != "" {
 			s.steeringLanded(msg.ClientMutationID)
-			s.parkSteering()
+			s.parkRefusedSteering(err)
 		} else {
 			s.mu.Lock()
 			s.steeringQueue = append([]steeringMessage{msg}, s.steeringQueue...)
