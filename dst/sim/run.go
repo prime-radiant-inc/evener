@@ -91,7 +91,7 @@ type Runner struct {
 	spoils   []spoiled
 	without  string                // the account that some daemon may not know
 	excuses  []*regexp.Regexp      // complaints that are true because of what the plan did
-	more     map[*Client]int       // how much more of the last page it opened a client has unfolded
+	more     map[*Client]unfolded  // how much more of the last page it opened a client has unfolded
 	retries  bool                  // the person tries once more if this does not work
 	copies   map[string][]*copying // by source: copies that nobody has confirmed
 	peer     *Client               // a program that talks to the hub by itself
@@ -179,7 +179,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	if r.Film != nil {
 		r.film(r.Film)
 	}
-	r.acting, r.editing, r.more = map[string]func(bool, string){}, map[*Client]bool{}, map[*Client]int{}
+	r.acting, r.editing, r.more = map[string]func(bool, string){}, map[*Client]bool{}, map[*Client]unfolded{}
 	r.tookBy = map[string]*Client{}
 	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}

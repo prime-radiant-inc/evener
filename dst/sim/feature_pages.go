@@ -40,11 +40,15 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"visit": func(r *Runner, c *Client, s Step) {
 			if _, why := r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N}); why == "" || why == "pending" {
-				r.more[c] = s.N
+				r.more[c] = unfolded{s.N, c.Boot}
 			}
 		},
 	},
 })
+
+// unfolded is how much of a page somebody unfolded, and in which start of the
+// client.
+type unfolded struct{ n, boot int }
 
 // pagesOf are the pages people look at, those of a conversation first.
 var pagesOf = map[string][2][]string{
@@ -94,7 +98,11 @@ func (r *Runner) checkPages() {
 				r.act(fresh, map[string]any{"do": "open", "session": r.refOf(chat)})
 				w.Run(3*time.Second, nil)
 			}
-			r.act(fresh, map[string]any{"do": "visit", "page": page, "more": r.more[c]})
+			more := r.more[c]
+			if more.boot != c.Boot { // a page that is loaded anew comes back folded
+				more.n = 0
+			}
+			r.act(fresh, map[string]any{"do": "visit", "page": page, "more": more.n})
 			w.Run(5*time.Second, nil)
 			region := "page " + page
 			want, own := r.standing(fresh, region), r.standing(c, region)

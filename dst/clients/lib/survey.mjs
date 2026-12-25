@@ -6,6 +6,7 @@ const BEAT = 400;
 const PATIENCE = 16_000;
 // A client may ask for more a moment after an answer came, so it is at rest once this long passed without a question.
 const LULL = 200;
+const AGAIN = 2_500;
 const LULLS = 10;
 // A client on which this many things never finish loading is not worth more of the simulation's time.
 const TOO_LATE = 6;
@@ -39,6 +40,7 @@ export class Survey {
     const found = [];
     for (const [key, method] of this.realm.asked) if (!this.given.has(key)) found.push([key, `the answer to ${method}`]);
     for (const [key, { url }] of this.realm.requests) if (!this.given.has(key)) found.push([key, `the answer to ${url}`]);
+    if (this.realm.now - this.realm.crowded < AGAIN) found.push([this.realm.crowded, "what the hub had no room for"]);
     for (const mark of this.marks()) if (!this.given.has(mark)) found.push([mark, this.say(mark)]);
     return found;
   }
