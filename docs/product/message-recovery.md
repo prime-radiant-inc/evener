@@ -120,7 +120,8 @@ target's storage-blocked fence — so a fenced target keeps Retry disabled
 exactly as its press would refuse.
 
 Every resume trigger — a composer, palette or ask-dock send on a fenced
-session, a recovery resend, the session notice's own Resume button — runs the
+session, a message the composer queues behind waiting ones there, a recovery
+resend, the session notice's own Resume button — runs the
 store's one resume sequence (`resumeSession`, whose `runResumeFencedForSend`
 in `cmd/evener-hub/frontend/src/stores/threads.ts` is the only production
 `resumeThread` caller), with one in-flight drive per ref: a press that
@@ -206,10 +207,13 @@ arrives, whether it was written as a send, a queued message or a steer. The next
 message is therefore queued behind it even when the session reads idle. This
 covers messages written while the hub or the session's machine was away,
 including one pressed after the reconnect and before the session has been read.
+The tabs of a browser share one outbox and send it in one order, so a message
+that waits there counts in every tab, whichever tab wrote it.
 
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
-  releases it.
+  releases it. In the browser and on Android, a queued message that the session
+  accepted and does not show yet still counts as waiting.
 - Every client shows the session's queue in the session's order, whichever
   client wrote each message. In the browser, a message the session has already
   taken from the queue or started stands ahead of it. A message of this client
@@ -220,8 +224,8 @@ including one pressed after the reconnect and before the session has been read.
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
-- On the iPhone and Android, a Send on a session that needs a resume still
-  resumes it when it is queued behind waiting messages.
+- A Send on a session that needs a resume still resumes it when it is queued
+  behind waiting messages.
 
 ## A Stop whose session has no daemon
 
