@@ -258,7 +258,6 @@ native:llm:.:FuzzErrorFromHTTPStatus
 native:llm:.:FuzzClassifyHTTPError
 native:llm:.:FuzzClassify
 native:llm:.:FuzzClientDispatch
-native:agent:./internal/jobstore:FuzzStorePersistence
 native:agent:./internal/jobstore:FuzzStoreFaultTolerance
 native:agent:.:FuzzMsfzCallModelWithFallback
 native:agent:.:FuzzMsfzConsumeModelStream
