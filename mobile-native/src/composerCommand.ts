@@ -9,7 +9,7 @@ import {
 	mutationErrorData,
 } from "@evener/appwire-client";
 import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
-import { ActionNotSentError } from "./conversation/services/conversation";
+import { ActionNotSentError, ModelCatalogUnboundError } from "./conversation/services/conversation";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -89,6 +89,16 @@ export class CommandArgumentError extends Error {}
  * handler that treats it differently tests for it first, as the restore in
  * submitComposerCommand does. */
 export class CommandNotSentError extends CommandArgumentError {}
+
+/** The outcome of a command's call to the session, where one that the phone
+ * refused by itself is told apart as not sent. */
+function orNotSent<T>(id: ComposerCommandSpec["id"], call: Promise<T>): Promise<T> {
+	return call.catch((error: unknown) => {
+		if (error instanceof ActionNotSentError || error instanceof ModelCatalogUnboundError)
+			throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
+		throw error;
+	});
+}
 
 /** Starts an aside and names the session it opens, for /aside and the
  * Session menu's Ask aside alike. */
@@ -236,7 +246,7 @@ export async function submitComposerCommand(
 				});
 		}
 	} else if (id === "model") {
-		const catalog = await service.models();
+		const catalog = await orNotSent(id, service.models());
 		// A catalog request must never consume text edited while it was loading,
 		// or mutate the session after its screen loses ownership.
 		if (!context.isCurrent() || document.getSnapshot().record !== record) return null;
@@ -279,11 +289,7 @@ export async function submitComposerCommand(
 			id === "steer" || id === "queue" ? document.submit.bind(document) : document.submitBuiltinCommand.bind(document);
 		await submit(async (_text, _images, captureContext) => {
 			if (!context.isCurrent()) return false;
-			await operation(captureContext).catch((error: unknown) => {
-				if (error instanceof ActionNotSentError)
-					throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
-				throw error;
-			});
+			await orNotSent(id, operation(captureContext));
 			completed = match.command.id;
 			return true;
 		});
