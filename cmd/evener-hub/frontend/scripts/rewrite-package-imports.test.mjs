@@ -77,10 +77,10 @@ test("rewrites a relative import of the package onto the package name", () => {
 });
 
 test("a symbol the package does not publish leaves every file untouched", () => {
-  // The refusal is in the LAST tree the sweep walks, behind a file in the
-  // first that rewrites cleanly. Writing as it went left that first file
-  // migrated and the run reporting "nothing was written".
-  const clean = 'import { errorText } from "../../../../../../appwire-client/typescript/errors";\nerrorText();\n';
+  // The refusal is in the last file the sweep reads, behind one that rewrites
+  // cleanly. Writing during the sweep would migrate that first file while the
+  // run reports "nothing was written".
+  const clean = 'import { errorText } from "../../../../appwire-client/typescript/errors";\nerrorText();\n';
   const refused = 'import { internalOnly } from "../../../../appwire-client/typescript/errors";\ninternalOnly();\n';
   const root = fixture({
     "cmd/evener-hub/frontend/src/app.ts": clean,

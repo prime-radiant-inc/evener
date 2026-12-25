@@ -90,8 +90,8 @@ a caller keeps the meters it already drew. The same module owns the shared
 `Quiet` and `May be stuck` thresholds.
 
 On the phone, [`ActivityPoll`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/ActivityPoll.swift)
-polls every ten seconds while the Board or a session screen is in front. The
-Board asks with no refs; a session screen asks for its one ref. A read older
+polls every ten seconds while connected and in use, and asks with no refs, so one read covers every
+session. A read older
 than two poll intervals is treated as no read at all, so a hub that reports
 ready while silently dropping reads cannot make a session look quiet or stuck
 from staleness alone. A working row with no read draws a single bar in its

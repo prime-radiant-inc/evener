@@ -245,9 +245,9 @@ not one of the `evener/thread/*` activity reads below and carries no delegate,
 job or watch rows.
 
 A working session is stuck after ten minutes without transcript motion, and
-never while one of its subagents runs. The web session pane, the phone tray and
-the phone Board all read that one rule from `@evener/appwire-client`
-(`isStuck`). The web's short quiet hint at twenty seconds is a separate, softer
+never while one of its subagents runs. The web session pane reads that rule
+from `@evener/appwire-client` (`isStuck`); the iPhone app ports it in
+[`SessionActivityRules`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/SessionActivityRules.swift). The web's short quiet hint at twenty seconds is a separate, softer
 state that is not called stuck.
 
 Transcript delegate cards and status indicators use the same
@@ -397,10 +397,9 @@ offline rules still apply. Combined banners, Needs you counts and Next
 navigation use the same Board attention membership.
 
 The browser's [`effectiveSessionState`](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx)
-and the phone's [`boardState`](../../appwire-client/typescript/state/navigation/liveAttention.ts) own
-these projections. The browser uses the shared navigation store; the phone keeps
-its existing BoardController/NavigationPages delivery and shared decoding.
-Both reuse the [shared live tally selector](../../appwire-client/typescript/state/navigation/selectors.ts).
+and the iPhone app's [Board attention rules](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift) own
+these projections. The browser uses the shared navigation store and the
+[shared live tally selector](../../appwire-client/typescript/state/navigation/selectors.ts).
 Status does not reconstruct counts from loaded child rows or acquire activity
 collection demand. Hub aggregation and domain activity authority stay independent.
 
@@ -1225,20 +1224,10 @@ questions and approvals keep their attention treatment. A list's active strip
 combines its terminal outcomes in its quiet Done segment and disappears when
 none of its rows is running.
 
-The native binding retains shared membership across disconnection and client
-replacement, passing the filtered snapshot and its adopted boot generation to
-the next store as [shared client responsibilities](#shared-client-responsibilities)
-describes; the disconnected Agents list renders that sanitized tree. Its shared
-store owns paging, retries and later-page replay; the screen owns filter,
-search, independent disclosures and visible page demand.
-A successful page that only changes a closed fold's count keeps the observed
-end demand, because the native list emits its end callback once per content
-length. Each resource's shared loading/error state gates that demand. New visible
-rows, changed content geometry or scrolling away require a fresh native edge
-observation; an unfocused screen supplies no new demand. Errors recover through
-the shared backoff, and disposal rejects delayed pages. Renderer tests exercise
-the installed native edge latch, stable qualified row identity and preserved
-view intent through recovery.
+The iPhone app's
+[`SessionActivityStore`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/SessionActivityStore.swift)
+owns paging, retries and replay from the root when a page cursor goes stale; the
+screens own filter, search and disclosure.
 Physical-device scroll geometry, safe areas, keyboard and VoiceOver behavior
 require separate qualification.
 
