@@ -158,6 +158,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			if p.CanStop || p.Status == "active" || p.Status == "running" || p.Status == "working" {
 				w.fault("stuck", fmt.Sprintf("%s shows chat %d as %s, but nothing is running", id, c.Slot, p.Status))
 			}
+			parked := r.parked(c)
 			unsure := false
 			for _, x := range p.Pending {
 				unsure = unsure || x.State == "uncertain"
@@ -169,7 +170,10 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				if m := markersIn(x.Text); c.Daemon != nil && c.Daemon.Exited && len(m) > 0 && accepted[m[0]] {
 					continue // it runs when the session is resumed
 				}
-				if x.State == "sending" || x.State == "queued" || x.State == "waiting" {
+				if (x.State == "queued" || x.State == "held") && parked {
+					continue // Stop holds it until the person writes again
+				}
+				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
 					w.fault("stuck", fmt.Sprintf("%s: message %q in chat %d is %s for ever", id, x.Text, c.Slot, x.State))
 				}
 			}
@@ -439,6 +443,24 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	c := r.Chats[chat]
 	return c != nil && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= from && e.At <= to })
+}
+
+// parked reports whether the daemon of a session holds what waits because
+// somebody pressed Stop.
+func (r *Runner) parked(c *Chat) bool {
+	for _, root := range r.W.roots() {
+		files, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/projects/*/mutations", c.ID+".json"))
+		for _, f := range files {
+			var j struct {
+				Queue    bool `json:"queue_held"`
+				Steering bool `json:"steering_held"`
+			}
+			if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &j) == nil && (j.Queue || j.Steering) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // accepted returns the messages that daemons have taken over but not finished.
