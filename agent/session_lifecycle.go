@@ -2381,7 +2381,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		}
 		return nil
 	}
-	pending, _ := s.clientMutations.pendingExecution(queuedIdentity.ClientMutationID)
+	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 	if pending.Method == clientMutationMethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
 			return fmt.Errorf("return claimed client start: %w", err)
@@ -2632,7 +2632,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 		}
-		pending, _ := s.clientMutations.pendingExecution(queuedIdentity.ClientMutationID)
+		pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 		// A start or queued input whose attachment bytes vanished from the
 		// scratch fails here, before any turn records the missing path, and the
 		// mutation is retired instead of being returned to the queue to fail

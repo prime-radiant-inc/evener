@@ -522,18 +522,14 @@ func (s *Session) carrierSteerOutcome(identity queuedClientMutationIdentity) car
 	if identity.ClientMutationID == "" || s.clientMutations == nil {
 		return carrierSteerDelivered
 	}
-	var failed, pending bool
-	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
-		failed = snapshot.Journal[identity.ClientMutationID].ExecutionState == "failed"
-		_, pending = snapshot.PendingExecutions[identity.ClientMutationID]
-	})
+	snapshot := s.clientMutations.committed()
 	s.mu.Lock()
 	recorded, inFlight := s.steeringInFlight[identity.ClientMutationID]
 	s.mu.Unlock()
-	if recorded == "failed" || failed {
+	if recorded == "failed" || snapshot.Journal[identity.ClientMutationID].ExecutionState == "failed" {
 		return carrierSteerFailed
 	}
-	if pending && (!inFlight || recorded == "") {
+	if _, pending := snapshot.PendingExecutions[identity.ClientMutationID]; pending && (!inFlight || recorded == "") {
 		return carrierSteerUndelivered
 	}
 	return carrierSteerDelivered
@@ -1692,7 +1688,7 @@ func (s *Session) clientMutationUserTranscriptIncorporated(clientMutationID, sta
 	if clientMutationID == "" || s.clientMutations == nil {
 		return false
 	}
-	pending, ok := s.clientMutations.pendingExecution(clientMutationID)
+	pending, ok := s.clientMutations.committed().PendingExecutions[clientMutationID]
 	return ok &&
 		(pending.Method == clientMutationMethodQueue || pending.Method == clientMutationMethodStart) &&
 		pending.ExecutionState == "incorporated" &&

@@ -185,7 +185,7 @@ func TestClientMutationJournalRetainsOnMutationsRefusedWhilePreparing(t *testing
 		if err := run(clientMutationRequest{ClientMutationID: name, Method: clientMutationMethodStart, Payload: payload, PayloadHash: hex.EncodeToString(sum[:])}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		record, ok := store.store.record(name)
+		record, ok := store.store.committed().Journal[name]
 		if !ok || record.SettledAt.IsZero() || len(record.Payload) != 0 || len(record.CommandPreparations) != 0 {
 			t.Errorf("%s: refused record = %+v, want it settled without its payload or prepared commands", name, record)
 		}
@@ -246,7 +246,7 @@ func TestClientMutationJournalReplaysCanceledTextOnceSettled(t *testing.T) {
 	if _, err := store.SetHumanNote("later", "a later write"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	if record, ok := store.store.record("cancel"); !ok || record.SettledAt.IsZero() {
+	if record, ok := store.store.committed().Journal["cancel"]; !ok || record.SettledAt.IsZero() {
 		t.Fatalf("cancel record = %+v, want it settled", record)
 	}
 

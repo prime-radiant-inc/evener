@@ -51,7 +51,7 @@ func wireSessionActor(actor schema.SessionActor) appwire.SessionActor {
 
 func (s *Session) clientMutationActor(id string) schema.SessionActor {
 	if id != "" && s.clientMutations != nil {
-		if record, ok := s.clientMutations.record(id); ok && record.Actor.Kind != "" {
+		if record, ok := s.clientMutations.committed().Journal[id]; ok && record.Actor.Kind != "" {
 			return record.Actor
 		}
 	}
@@ -685,11 +685,7 @@ func (s *Session) ClientMutationStatus(ids []string) []appwire.MutationReceipt {
 	if s == nil || s.clientMutations == nil || len(ids) == 0 {
 		return []appwire.MutationReceipt{}
 	}
-	var receipts []appwire.MutationReceipt
-	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
-		receipts = clientMutationReceipts(s.ID(), *snapshot, ids)
-	})
-	return receipts
+	return clientMutationReceipts(s.ID(), s.clientMutations.committed(), ids)
 }
 
 // clientMutationReceipts projects the journal's answer for each named mutation.
@@ -888,7 +884,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			return appwire.TurnStartResponse{}, err
 		}
 	}
-	if pending, ok := s.clientMutations.pendingExecution(params.ClientMutationID); ok && pending.ExecutionState == "accepted" {
+	if pending, ok := s.clientMutations.committed().PendingExecutions[params.ClientMutationID]; ok && pending.ExecutionState == "accepted" {
 		// A start admitted behind a running recovered turn is the user
 		// speaking: a call of that turn waiting out a usage limit tries once
 		// more.
@@ -1616,7 +1612,7 @@ func (s *Session) InterruptClientMutation(
 		// re-taken — a Stop retried after the user re-engaged must not
 		// re-park the rail past their live engagement, and a Stop whose
 		// steering hold outlived its queue hold still owes the rail silence.
-		if s.clientMutations.queueHeld() || s.clientMutations.steeringHeld() {
+		if snapshot := s.clientMutations.committed(); snapshot.QueueHeld || snapshot.SteeringHeld {
 			s.parkRootDelegateAttention()
 		}
 		s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
@@ -1664,7 +1660,7 @@ func (s *Session) InterruptClientMutation(
 	// cancelAndWait. A paced retry the unwound turn's failure path armed in
 	// the window before this park is cancelled by the park's generation bump.
 	s.parkRootDelegateAttention()
-	current, _ := s.clientMutations.record(params.ClientMutationID)
+	current := s.clientMutations.committed().Journal[params.ClientMutationID]
 	if current.OperationState == clientMutationOperationTerminal {
 		s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -1690,7 +1686,7 @@ func (s *Session) InterruptClientMutation(
 		*record = terminal
 		return nil
 	}); err != nil {
-		current, _ := s.clientMutations.record(params.ClientMutationID)
+		current := s.clientMutations.committed().Journal[params.ClientMutationID]
 		if current.OperationState == clientMutationOperationTerminal {
 			s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -1718,8 +1714,10 @@ func (s *Session) InterruptClientMutation(
 	// wake above serves only steering. Without this the follow-up is accepted,
 	// durably present, and never runs.
 	s.wakeRunnableClientMutationStartAfterFence()
-	settled, _ := s.clientMutations.record(params.ClientMutationID)
-	return interruptResponseFromRecord(settled, appwire.MutationDispositionApplied)
+	return interruptResponseFromRecord(
+		s.clientMutations.committed().Journal[params.ClientMutationID],
+		appwire.MutationDispositionApplied,
+	)
 }
 
 func interruptResponseFromRecord(
@@ -1849,9 +1847,7 @@ func (s *Session) recoverClientMutationInterrupt() error {
 	if s == nil || s.clientMutations == nil {
 		return nil
 	}
-	fenced := false
-	s.clientMutations.read(func(snapshot *clientMutationSnapshot) { fenced = snapshot.InterruptFence != nil })
-	if !fenced {
+	if s.clientMutations.committed().InterruptFence == nil {
 		return nil
 	}
 	recordedIDs, recorded := s.recordedSteeringAwaitingMark()
@@ -1917,7 +1913,7 @@ func (s *Session) returnUnrunStartClaim(claimed queuedInput) error {
 		s.clientMutationUserTranscriptIncorporated(claimed.ClientMutationID, claimed.StableTurnID) {
 		return nil
 	}
-	if pending, _ := s.clientMutations.pendingExecution(claimed.ClientMutationID); pending.Method == clientMutationMethodQueue {
+	if pending := s.clientMutations.committed().PendingExecutions[claimed.ClientMutationID]; pending.Method == clientMutationMethodQueue {
 		return s.completeClientMutationTurn(claimed.ClientMutationID)
 	}
 	return s.returnClaimedClientMutationStart(claimed.ClientMutationID)
@@ -2573,27 +2569,6 @@ func (s *clientMutationStore) committed() clientMutationSnapshot {
 	return s.state
 }
 
-// record returns a caller-owned copy of one committed record without cloning
-// the rest of the journal.
-func (s *clientMutationStore) record(id string) (clientMutationRecord, bool) {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	record, ok := s.state.Journal[id]
-	if !ok {
-		return clientMutationRecord{}, false
-	}
-	return cloneClientMutationRecord(record), true
-}
-
-// pendingExecution returns a caller-owned copy of one committed pending
-// execution without cloning the journal.
-func (s *clientMutationStore) pendingExecution(id string) (appwire.PendingMutation, bool) {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	pending, ok := s.state.PendingExecutions[id]
-	return clonePendingMutation(pending), ok
-}
-
 // conversationInputIDs returns caller-owned IDs from one committed record
 // without cloning the rest of the journal.
 func (s *clientMutationStore) conversationInputIDs(mutationID string) []string {
@@ -2766,18 +2741,14 @@ func cloneClientMutationSnapshot(src clientMutationSnapshot) clientMutationSnaps
 	}
 	dst.PendingExecutions = make(clientMutationPendingExecutions, len(src.PendingExecutions))
 	for id, pending := range src.PendingExecutions {
-		dst.PendingExecutions[id] = clonePendingMutation(pending)
+		pending.Input = cloneClientMutationInput(pending.Input)
+		pending.QueueEntryIDs = append([]string(nil), pending.QueueEntryIDs...)
+		dst.PendingExecutions[id] = pending
 	}
 	dst.SteeringOrder = append([]string(nil), src.SteeringOrder...)
 	dst.DaemonSteering = append([]headlessDaemonSteering(nil), src.DaemonSteering...)
 	dst.RecoveryOutcomes = append([]HeadlessRecoveredOutcome(nil), src.RecoveryOutcomes...)
 	return dst
-}
-
-func clonePendingMutation(src appwire.PendingMutation) appwire.PendingMutation {
-	src.Input = cloneClientMutationInput(src.Input)
-	src.QueueEntryIDs = append([]string(nil), src.QueueEntryIDs...)
-	return src
 }
 
 func cloneClientMutationRecord(src clientMutationRecord) clientMutationRecord {

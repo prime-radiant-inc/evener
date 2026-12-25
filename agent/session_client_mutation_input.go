@@ -654,9 +654,10 @@ func (s *HeadlessClientMutationStore) MutationStatus(ids []string) []appwire.Mut
 	if len(ids) == 0 {
 		return []appwire.MutationReceipt{}
 	}
+	snapshot := s.store.committed()
 	receipts := make([]appwire.MutationReceipt, 0, len(ids))
 	for _, id := range ids {
-		record, ok := s.store.record(id)
+		record, ok := snapshot.Journal[id]
 		if !ok {
 			continue
 		}

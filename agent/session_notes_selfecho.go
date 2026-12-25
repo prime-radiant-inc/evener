@@ -248,10 +248,7 @@ type steeringOrigin struct {
 // only the steer method is ordinary steering, whatever its id spells, and one
 // that kept no provenance at all leaves the caller's own rule to decide.
 func steeringOriginFromJournal(journal map[string]clientMutationRecord, id string) steeringOrigin {
-	return journal[id].steeringOrigin()
-}
-
-func (record clientMutationRecord) steeringOrigin() steeringOrigin {
+	record := journal[id]
 	return steeringOrigin{kind: record.SteeringKind, method: record.Method}
 }
 
