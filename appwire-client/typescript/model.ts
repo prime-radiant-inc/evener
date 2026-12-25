@@ -433,6 +433,20 @@ export function comparePositions(left: ThreadItemPosition | undefined, right: Th
  * `"unknown"` and `"none"` are sentinels the source never returns. */
 export type OlderFrontier = "unknown" | "none" | (string & {});
 
+/** Rows a read found missing between its window and older rows already held.
+ * olderCursor continues above the gap; the run of rows below it keeps its own
+ * continuation here. */
+export interface OlderGap {
+  /** The newest and the oldest row of the run held below the gap. */
+  to: ThreadItemPosition;
+  from: ThreadItemPosition;
+  /** What continues below `from`; "unknown" when nothing usable does. */
+  olderCursor: string | undefined;
+  olderFrontier: OlderFrontier;
+  /** The next gap further down. */
+  below: OlderGap | undefined;
+}
+
 export function hasForeignHarness(thread: Pick<ThreadModel, "harness">): boolean {
   return !!thread.harness && thread.harness !== "evener";
 }
@@ -588,6 +602,8 @@ export interface ThreadModel {
    * stands above it: a hub that pages from a position is asked from here, so
    * no held row is loaded again (olderPageBefore). Never saved. */
   olderRebase?: ThreadItemPosition;
+  /** The gap olderCursor pages into, while one is open. Never saved. */
+  olderGap?: OlderGap;
   lastFrameAt: number; // liveness input
   // The in-flight model-call retry, when one is pending (evener/thread/modelRetry).
   // Liveness input, and deliberately NOT a lastFrameAt restamp: the model has

@@ -490,12 +490,19 @@ cursor of its own, for the rows below its window. One rule decides which of
 the two continues, on the web and in the Expo app
 ([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
 
-- The held cursor continues while held rows reach further back than the
-  window. It points below everything held, so nothing is loaded twice.
+- The held cursor, or the held end of history, continues while held rows reach
+  further back than the window and the window's first row is one of them. It
+  points below everything held, so nothing is loaded twice.
 - The read's cursor continues when the window reaches at least as far back,
   or when a hub refused the held cursor. A hub names cursors for its own run,
   so a restart refuses every earlier one. A cursor counts as good until it is
   refused.
+- The read's cursor also continues when the window has older history but its
+  first row is not held: rows may be missing between the two. The held rows
+  stay on screen, and the client sets their own cursor or end of history
+  aside. Once a page reaches the newest row below the gap, the one set aside
+  continues again. Gaps nest, newest first. Paging by position, for a saved
+  view or for trimmed rows, starts above the newest gap.
 
 A refused page re-reads the latest window and asks again in the same scroll
 with the read's cursor. A second refusal ends the attempt; the next scroll
