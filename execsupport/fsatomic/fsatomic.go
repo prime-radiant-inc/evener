@@ -64,7 +64,8 @@ func Write(path string, data []byte, perm os.FileMode) error {
 	return WriteWithDirSync(path, data, perm, SyncDir)
 }
 
-// WriteFS is Write on the caller's filesystem.
+// WriteFS is Write on the caller's filesystem, except that perm is minus the
+// umask, as for a file the caller creates itself.
 func WriteFS[F File](fs FS[F], path string, data []byte, perm os.FileMode) error {
 	return write(fs, path, data, perm, true, func(dir string) error { return SyncDirFS(fs, dir) })
 }
@@ -74,7 +75,7 @@ func WriteFS[F File](fs FS[F], path string, data []byte, perm os.FileMode) error
 // filesystem cannot be made to fail one sync of several). A syncDir error
 // wraps ErrPublished exactly as a real sync failure does.
 func WriteWithDirSync(path string, data []byte, perm os.FileMode, syncDir func(dir string) error) error {
-	return write(osFS{}, path, data, perm, true, syncDir)
+	return write(osFS{}, path, data, perm, false, syncDir)
 }
 
 // WriteWithoutSync is Write for derived data a crash may lose because the
@@ -86,10 +87,10 @@ func WriteWithoutSync(path string, data []byte, perm os.FileMode) error {
 }
 
 // createTemp creates a file beside path that did not exist before.
-func createTemp[F File](fs FS[F], path string) (temp F, name string, err error) {
+func createTemp[F File](fs FS[F], path string, perm os.FileMode) (temp F, name string, err error) {
 	for range 10000 {
 		name = path + ".tmp-" + strconv.FormatUint(uint64(rand.Uint32()), 10)
-		temp, err = fs.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		temp, err = fs.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
 		if !errors.Is(err, os.ErrExist) {
 			break
 		}
@@ -97,9 +98,15 @@ func createTemp[F File](fs FS[F], path string) (temp F, name string, err error) 
 	return temp, name, err
 }
 
-func write[F File](fs FS[F], path string, data []byte, perm os.FileMode, durable bool, syncDir func(dir string) error) error {
+// write publishes data at path; umasked leaves perm to the process umask, and a
+// nil syncDir leaves out every sync.
+func write[F File](fs FS[F], path string, data []byte, perm os.FileMode, umasked bool, syncDir func(dir string) error) error {
 	dir := filepath.Dir(path)
-	temp, tempPath, err := createTemp(fs, path)
+	tempPerm := os.FileMode(0o600)
+	if umasked {
+		tempPerm = perm
+	}
+	temp, tempPath, err := createTemp(fs, path, tempPerm)
 	if err != nil {
 		return fmt.Errorf("create temp file for %s: %w", path, err)
 	}
@@ -113,11 +120,13 @@ func write[F File](fs FS[F], path string, data []byte, perm os.FileMode, durable
 		_ = temp.Close()
 		return fmt.Errorf("write temp file for %s: %w", path, err)
 	}
-	if err := fs.Chmod(tempPath, perm); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("chmod temp file for %s: %w", path, err)
+	if !umasked {
+		if err := fs.Chmod(tempPath, perm); err != nil {
+			_ = temp.Close()
+			return fmt.Errorf("chmod temp file for %s: %w", path, err)
+		}
 	}
-	if durable {
+	if syncDir != nil {
 		if err := temp.Sync(); err != nil && !SyncUnsupported(err) {
 			_ = temp.Close()
 			return fmt.Errorf("sync temp file for %s: %w", path, err)
@@ -130,7 +139,7 @@ func write[F File](fs FS[F], path string, data []byte, perm os.FileMode, durable
 		return fmt.Errorf("rename temp file over %s: %w", path, err)
 	}
 	published = true
-	if !durable {
+	if syncDir == nil {
 		return nil
 	}
 	if err := syncDir(dir); err != nil {

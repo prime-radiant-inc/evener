@@ -835,7 +835,7 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 
-	err = fsatomic.WriteFS(fs, SessionMetaPath(dir, meta.ID), data, 0o600)
+	err = fsatomic.WriteFS(fs, SessionMetaPath(dir, meta.ID), data, 0o644)
 	// A save whose directory entry is not confirmed can only be lost to the one
 	// it replaced, which is whole. The first save has none to fall back on, and
 	// a session without the file is not found again.

@@ -389,7 +389,7 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 	if err != nil && !first {
 		return fmt.Errorf("read saved tasks: %w", err)
 	}
-	err = fsatomic.WriteFS(s.fs, s.path, data, 0o600)
+	err = fsatomic.WriteFS(s.fs, s.path, data, 0o644)
 	published := err == nil || errors.Is(err, fsatomic.ErrPublished)
 	if err == nil && first {
 		// The name of a new directory is part of the first save.
@@ -401,7 +401,7 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 	if published && first {
 		_ = s.fs.Remove(s.path)
 	} else if published {
-		_ = fsatomic.WriteFS(s.fs, s.path, previous, 0o600)
+		_ = fsatomic.WriteFS(s.fs, s.path, previous, 0o644)
 	}
 	return fmt.Errorf("save tasks: %w", err)
 }

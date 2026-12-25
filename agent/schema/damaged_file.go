@@ -14,12 +14,16 @@ import (
 // it; further distinct ones carry a number after it.
 const damagedFileSuffix = ".damaged"
 
-// KeepDamagedFile copies the damaged file at path beside it, with the time it
-// was written, before a save replaces it. The damaged file itself stays in
-// place until then, so an interrupted repair leaves the record damaged rather
-// than absent. Contents already kept are not copied again.
+// KeepDamagedFile copies the damaged file at path beside it, with its mode and
+// the time it was written, before a save replaces it. The damaged file itself
+// stays in place until then, so an interrupted repair leaves the record damaged
+// rather than absent. Contents already kept are not copied again.
 func KeepDamagedFile(fs afero.Fs, path string) error {
 	data, err := readMetaFile(fs, path)
+	if err != nil {
+		return fmt.Errorf("read damaged file: %w", err)
+	}
+	info, err := fs.Stat(path)
 	if err != nil {
 		return fmt.Errorf("read damaged file: %w", err)
 	}
@@ -37,11 +41,10 @@ func KeepDamagedFile(fs afero.Fs, path string) error {
 		}
 		kept = fmt.Sprintf("%s%s-%d", path, damagedFileSuffix, n)
 	}
-	if err := fsatomic.WriteFS(fs, kept, data, 0o600); err != nil {
+	if err := fsatomic.WriteFS(fs, kept, data, info.Mode().Perm()); err != nil {
 		return fmt.Errorf("keep damaged file: %w", err)
 	}
-	if info, err := fs.Stat(path); err == nil {
-		_ = fs.Chtimes(kept, info.ModTime(), info.ModTime())
-	}
+	_ = fs.Chmod(kept, info.Mode().Perm())
+	_ = fs.Chtimes(kept, info.ModTime(), info.ModTime())
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
@@ -65,7 +66,7 @@ func NextBootGeneration(dir, id string, floor uint64) (uint64, error) {
 		return 0, fmt.Errorf("session %s boot generation overflow", id)
 	}
 	next := current + 1
-	if err := fsatomic.Write(path, []byte(strconv.FormatUint(next, 10)+"\n"), 0o600); err != nil {
+	if err := fsatomic.WriteFS(afero.NewOsFs(), path, []byte(strconv.FormatUint(next, 10)+"\n"), 0o644); err != nil {
 		return 0, fmt.Errorf("write boot generation: %w", err)
 	}
 	return next, nil
