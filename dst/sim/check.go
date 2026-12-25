@@ -301,7 +301,7 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 	for _, e := range rec.Entries {
 		delivered[e.Said] = true
 		for _, x := range e.Calls {
-			if x.Result {
+			if x.Result && !x.Failed { // a call that a crash cut off is answered with an error, and the model speaks again
 				delivered[x.ID] = true
 			}
 		}
