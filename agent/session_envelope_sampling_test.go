@@ -127,6 +127,10 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.releaseRetryMu.Lock()
 		return s.releaseRetryMu.Unlock
 	}},
+	{owner: "Session", field: "inputClaimRetryMu", hold: func(s *Session) func() {
+		s.inputClaimRetryMu.Lock()
+		return s.inputClaimRetryMu.Unlock
+	}},
 	{owner: "Session", field: "delegateAttentionWarnMu", hold: func(s *Session) func() {
 		s.delegateAttentionWarnMu.Lock()
 		return s.delegateAttentionWarnMu.Unlock

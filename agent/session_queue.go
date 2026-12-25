@@ -657,10 +657,16 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 		return queuedInput{}, err
 	}
 	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("claim queued input failed: %v", err)})
+		s.warnStoreUnhealthyOnce(fmt.Sprintf("claim queued input failed: %v", err))
+		// A probe of an unclaimable queue writes too, but owes no input a retry.
+		if queued.ClientMutationID != "" {
+			s.scheduleInputClaimRetry()
+		}
 		return queuedInput{}, nil
 	}
 	if queued.ClientMutationID != "" {
+		s.clearStoreUnhealthyWarning()
+		s.resetInputClaimRetry()
 		s.reflectDurableInputQueue()
 	}
 	return queued, nil

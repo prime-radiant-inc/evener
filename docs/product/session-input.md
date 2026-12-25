@@ -161,6 +161,17 @@ wake's claim asks — a claimable queue head, or user steering that is neither
 parked nor held and has a carrier turn to claim — so a Stop's parking still
 holds, and an idle iteration that finds nothing runs no turn.
 
+A claim that cannot be saved, for example on a full disk, leaves the start or
+queued message accepted and announces no turn. The session then wakes the loop
+again by itself: one timer, with a pause that doubles from a quarter of a second
+to five seconds, tries the claim until it is saved. The pause holds nothing, so a
+Stop or a cancel acts at once, and any other wake may claim the input earlier.
+Trying ends when the input ran, was cancelled or was parked by a Stop, and when
+the session closes. A claim that reached storage is never made again, even when
+its write reported an error. Pending input keeps the daemon from retiring
+throughout. Steering whose carrier turn could not be claimed is not retried on a
+timer.
+
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection
 appends a separate JSON-escaped data content part on a message copy. It changes

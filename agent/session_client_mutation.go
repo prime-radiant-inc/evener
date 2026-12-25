@@ -1331,9 +1331,13 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 		onRunnable(turnID, ClientMutationStartArmed)
 	}
 	claimed, ok, err := s.claimClientMutationStart()
+	if err != nil && !transcriptRefusedClaim(err) {
+		s.scheduleInputClaimRetry()
+	}
 	if err != nil || !ok {
 		return "", ok, err
 	}
+	s.resetInputClaimRetry()
 	// Announce only once the claim has committed. A poisoning that lands
 	// between the pre-check above and the claim makes the claim refuse, and a
 	// turn announced for it is a phantom: the daemon has published a running
@@ -2061,6 +2065,61 @@ func (s *Session) wakeRunnableInputAfterResidency() {
 	// No daemon drives this session (a bare caller, or a subagent): notify is
 	// the only wake it has.
 	s.notify()
+}
+
+// scheduleInputClaimRetry arms ONE paced wake for accepted input whose claim
+// could not be saved. The claim is the only write that hands the input to a
+// turn, and the wake sent at acceptance is spent by the refused attempt, so
+// without this the input waits for an unrelated wake after storage recovers.
+//
+// The wake leads back through the ordinary claim, which decides again whether
+// the input may run. Input that was cancelled, stopped, or claimed by a write
+// that reported an error after it took effect is no longer runnable, so it ends
+// the episode and is never run twice.
+func (s *Session) scheduleInputClaimRetry() {
+	s.inputClaimRetryMu.Lock()
+	if s.inputClaimRetry.active {
+		s.inputClaimRetryMu.Unlock()
+		return
+	}
+	delay, generation := s.inputClaimRetry.arm()
+	s.inputClaimRetryMu.Unlock()
+	s.sclock().AfterFunc(delay, func() {
+		pending := s.acceptedInputClaimable()
+		s.inputClaimRetryMu.Lock()
+		if !s.inputClaimRetry.fire(generation) {
+			s.inputClaimRetryMu.Unlock()
+			return
+		}
+		s.inputClaimRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.inputClaimRetryMu.Unlock()
+		if pending {
+			s.wakeRunnableInputAfterResidency()
+		}
+	})
+}
+
+// resetInputClaimRetry ends the retry episode once a claim is saved.
+func (s *Session) resetInputClaimRetry() {
+	s.inputClaimRetryMu.Lock()
+	s.inputClaimRetry.reset()
+	s.inputClaimRetryMu.Unlock()
+}
+
+// acceptedInputClaimable reports whether an open session holds a start or a
+// queued message that a claim would take now.
+func (s *Session) acceptedInputClaimable() bool {
+	s.mu.Lock()
+	closed := s.state == SessionClosed
+	s.mu.Unlock()
+	if closed {
+		return false
+	}
+	claimable := s.hasRunnableClientMutationStart()
+	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
+		claimable = claimable || queueHeadClaimable(snapshot)
+	})
+	return claimable
 }
 
 // runnableClientMutationStartTurnID reports the next turn the start path can run

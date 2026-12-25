@@ -1566,6 +1566,12 @@ type Session struct {
 	// mutation store refused. See scheduleRunningTurnReleaseRetry
 	// (session_active_turn.go).
 	runningTurnReleaseRetry runningTurnReleaseRetryState
+	// inputClaimRetryMu guards inputClaimRetry alone; the wake it schedules
+	// takes s.mu.
+	inputClaimRetryMu sync.Mutex
+	// inputClaimRetry paces the re-wake for accepted input whose claim the
+	// client mutation store refused to save. See scheduleInputClaimRetry.
+	inputClaimRetry backoffTimer
 	// outputReductionMu guards outputReductionWarned alone: the output clamp
 	// the session last warned about (see warnOutputReduction), empty while no
 	// clamp applies.
