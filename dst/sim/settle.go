@@ -129,15 +129,15 @@ func (r *Runner) retryFirst() {
 	}
 }
 
-// returnToForm opens the new-session form of a phone again when a session it
+// returnToForm opens the new-session form of a client again when a session it
 // started never appeared: the app keeps the draft of an unconfirmed start, and
 // the form shows it. Pressing Start for it is what a person does there.
 func (r *Runner) returnToForm(c *Client) {
-	if v := c.Look(); c.Host.Kind != "expo" || v == nil || v.Starting != nil {
+	if v := c.Look(); v == nil || v.Starting != nil {
 		return
 	}
 	for _, s := range r.Sent {
-		if !s.starting || !s.Taken || s.Client != c.ID || s.Withdrawn != "" {
+		if !s.starting || !s.Taken || s.Client != c.ID || s.Withdrawn != "" || c.Host.Kind == "web" && s.boot != c.Boot {
 			continue
 		}
 		if !slices.ContainsFunc(r.chats(), func(x *Chat) bool { return x.Slot == s.Chat && x.ID != "" }) {

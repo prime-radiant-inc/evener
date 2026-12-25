@@ -20,9 +20,11 @@ const SINCE = new RegExp(`, (?:now|${SPOKEN})$`);
 
 // How long an agent has been running, or how long ago it ended, on its row in the transcript.
 const AGENT = new RegExp(`(, (?:running|done|failed|stopped) · )${SHORT}(?=,|$)`);
+const AGENT_STATE = new RegExp(`^((?:running|done|failed|stopped) · )${SHORT}$`);
 
 function clocks(el, text) {
   if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>");
+  if (idOf(el) === "subagent-row-state") text = text.replace(AGENT_STATE, "$1<elapsed>");
   // What counts as unread starts with this phone's first launch.
   if (isRow(el) || idOf(el) === "idle-fold") text = text.replace(/, unread(?: sessions inside)?(?=,|$)/, "");
   return text.replace(AGO, "<ago>").replace(RUNNING, "$1<elapsed>");
