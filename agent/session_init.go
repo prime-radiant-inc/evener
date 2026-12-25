@@ -907,7 +907,9 @@ type RestoreSessionConfig struct {
 	// parentMemoryProjectID is a delegate's binding (spawn names its parent):
 	// the live parent's, replacing whatever the delegate saved.
 	parentMemoryProjectID string
-	StateDir              string
+	// PeerMessaging is the hub's current switch; see SessionConfig.
+	PeerMessaging bool
+	StateDir      string
 	// MCPOAuthStoreRoot is the restorer's host-local MCP OAuth credential store
 	// root; runtime-only, replacing whatever the snapshot could not carry.
 	MCPOAuthStoreRoot string
@@ -1153,6 +1155,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
+	cfg.PeerMessaging = restoreCfg.PeerMessaging
 	cfg.Project = restoreCfg.Project
 	cfg.ResolveProfile = restoreCfg.ResolveProfile
 	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership

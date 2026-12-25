@@ -796,6 +796,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		RunDir:                    r.runDir,
 		SpawnTimeout:              cfg.SpawnTimeout,
 		DaemonIdleTimeout:         cfg.DaemonIdleTimeout,
+		PeerMessaging:             cfg.PeerMessaging,
 		PastIndexPath:             sessionSearchDBPath(r.pastIndexDB),
 		Roster:                    r.roster,
 		Past:                      r.past,

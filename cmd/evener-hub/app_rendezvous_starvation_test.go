@@ -140,7 +140,7 @@ func TestResumeRendezvousSurvivesAReadStorm(t *testing.T) {
 	// storm's strict roster reads would decode a torn file under a plain redirect.
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then

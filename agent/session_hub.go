@@ -40,14 +40,14 @@ func (s *Session) HubBindingChanged() {
 const hubClientBindingWait = 2 * time.Second
 
 // waitForHubClient returns the session's hub client, waiting up to budget for
-// the binding to be installed. It stops early when the session is not a
-// Manager (no binding will arrive) or is closing, and returns nil at the
-// deadline so callers keep their own refusal.
+// the binding to be installed. It stops early when the session has no hub tools
+// to wait for or is closing, and returns nil at the deadline so callers keep
+// their own refusal.
 func (s *Session) waitForHubClient(ctx context.Context, budget time.Duration) SessionHubClient {
 	deadline := time.Now().Add(budget)
 	for {
 		s.mu.Lock()
-		client, enabled, closing := s.hubClient, s.hubEnabled, s.closing
+		client, enabled, closing := s.hubClient, s.hubEnabled || s.peerMessagingEnabled(), s.closing
 		signal := s.hubWatchSignal
 		s.mu.Unlock()
 		if client != nil || !enabled || closing {

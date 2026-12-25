@@ -270,6 +270,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 		preExec = false
 		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
@@ -285,6 +286,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
 	req.Resolved.DaemonNice = h.Cfg.DaemonNice
+	req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 	// A start-time property, assigned here rather than read from launch config:
 	// only a start request can grant it, and the daemon persists it itself.
 	req.Resolved.Manager = req.Manager
@@ -320,7 +322,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 	}
-	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, req.Resolved.Effective.Model, req.Env); err != nil {
+	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, req.Resolved.Effective.Model, req.Env, optionalLaunchFlags(req.Resolved)...); err != nil {
 		return rendezvous.Entry{}, err
 	}
 	preExec = false
@@ -402,6 +404,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
 	if req.StateDir == "" {
@@ -427,6 +430,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
 	req.Resolved.DaemonNice = h.Cfg.DaemonNice
+	req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 	applyHubAPILogDefault(&req.Resolved, h.Cfg.APILog)
 	req.RunDir = h.RunDir
 	if req.Resolved.Effective.AppReplaySize != nil {
@@ -474,7 +478,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	if req.ModelOverride != "" {
 		launchCheckModel = req.ModelOverride
 	}
-	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, launchCheckModel, req.Env); err != nil {
+	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, launchCheckModel, req.Env, optionalLaunchFlags(req.Resolved)...); err != nil {
 		return rendezvous.Entry{}, err
 	}
 	return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
@@ -572,6 +576,9 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 		for _, choice := range req.ConfigOptions {
 			args = append(args, "--acp-config-option", choice.ConfigID+"="+choice.Value)
 		}
+		if req.Resolved.PeerMessaging {
+			args = append(args, "--peer-messaging")
+		}
 		return args
 	}
 	if req.PluginRoot != "" {
@@ -599,7 +606,11 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 		args = append(args, "--run-dir", req.RunDir)
 	}
 	if req.ACPHarness != "" {
-		return append(args, "--acp-harness", req.ACPHarness)
+		args = append(args, "--acp-harness", req.ACPHarness)
+		if req.Resolved.PeerMessaging {
+			args = append(args, "--peer-messaging")
+		}
+		return args
 	}
 	if req.AgentsDocPath != "" {
 		args = append(args, "--agents-doc", req.AgentsDocPath)
@@ -1449,8 +1460,17 @@ func runLaunchCheck(cmd *exec.Cmd) ([]byte, error) {
 const requiredLaunchFlag = "api-log"
 
 // errLaunchFlagUnadvertised refuses a child binary whose launch-check does not
-// advertise requiredLaunchFlag.
-var errLaunchFlagUnadvertised = errors.New("evener launch-check did not advertise the --" + requiredLaunchFlag + " flag")
+// advertise a flag this launch passes.
+var errLaunchFlagUnadvertised = errors.New("evener launch-check did not advertise a required flag")
+
+// optionalLaunchFlags are the flags this launch passes beyond
+// requiredLaunchFlag, which its child must advertise too.
+func optionalLaunchFlags(resolved launchconfig.Resolved) []string {
+	if resolved.PeerMessaging {
+		return []string{appwire.PeerMessagingLaunchFlag}
+	}
+	return nil
+}
 
 // runEvenerLaunchCheck runs `evener launch-check` under the launch-check
 // budget and returns its output. Any way the check ends without answering is
@@ -1479,7 +1499,7 @@ func runEvenerLaunchCheck(ctx context.Context, evenerBinary string, env []string
 	return out, nil
 }
 
-func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model string, env []string) error {
+func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model string, env []string, extraFlags ...string) error {
 	var extraArgs []string
 	if strings.TrimSpace(model) != "" {
 		extraArgs = []string{"--model", model}
@@ -1498,8 +1518,10 @@ func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model strin
 	if resp.Protocol != appwire.ProtocolVersion {
 		return appwire.HubLaunchError(fmt.Sprintf("evener launch-check protocol %q does not match Hub protocol %q", resp.Protocol, appwire.ProtocolVersion))
 	}
-	if !slices.Contains(resp.LaunchFlags, requiredLaunchFlag) {
-		return launchRefusal(fmt.Errorf("%w: upgrade the evener binary the hub spawns", errLaunchFlagUnadvertised))
+	for _, flag := range append([]string{requiredLaunchFlag}, extraFlags...) {
+		if !slices.Contains(resp.LaunchFlags, flag) {
+			return launchRefusal(fmt.Errorf("%w (--%s): upgrade the evener binary the hub spawns", errLaunchFlagUnadvertised, flag))
+		}
 	}
 	return nil
 }

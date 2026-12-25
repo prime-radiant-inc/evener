@@ -35,7 +35,7 @@ wire_id = "wire-house"
 
 const retainedProviderDaemonScript = `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
- printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+ printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
  exit 0
 fi
 mkdir -p "$EVENER_RUN_DIR"
@@ -436,7 +436,7 @@ func TestRetainedProviderFailedDaemonLaunchCleansAfterChildExit(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "evener")
 	writeFakeEvener(t, binary, `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
- printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+ printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
  exit 0
 fi
 exit 1
@@ -470,7 +470,7 @@ func TestRetainedProviderResumeKeepsSnapshotWhenChildCleanupIsUnconfirmed(t *tes
 	f := retainedProviderFixture(t, retainedProviderConfig)
 	binary := filepath.Join(t.TempDir(), "evener")
 	writeFakeEvener(t, binary, `#!/bin/sh
-printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
 `)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -601,7 +601,7 @@ func TestRetainedProviderSnapshotSurvivesDifferentChildWorkingDirectory(t *testi
 const endpointDaemonScriptTemplate = `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
  printf '@VAR@=%s\nPROJECT_KEPT=%s\n' "$@VAR@" "$PROJECT_KEPT" > "$(dirname "$0")/launchcheck-env"
- printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+ printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
  exit 0
 fi
 mkdir -p "$EVENER_RUN_DIR"

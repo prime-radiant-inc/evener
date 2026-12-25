@@ -429,3 +429,31 @@ func TestStatusProberDoesNotMaskChildResumeBetweenSnapshots(t *testing.T) {
 		t.Fatalf("probe snapshot calls = %v, want the list alone for a named session", calls)
 	}
 }
+
+// TestStatusProberCarriesWhiteboardToLiveEntry follows a session's whiteboard
+// from its daemon to the roster row a peer listing reads.
+func TestStatusProberCarriesWhiteboardToLiveEntry(t *testing.T) {
+	const note = "Fixing the drain race\nNow: writing the regression test"
+	prober, entry := startProbeDaemon(t, probeDaemonConfig{
+		sessionID: "th_wire_note",
+		state:     appwire.ThreadStatusActive,
+		source:    wireProbeEnvelopeSource{meta: schema.SessionMeta{AgentNote: note}},
+	})
+	got := prober.Probe(entry)
+	if !got.OK {
+		t.Fatal("expected ok=true probing a real server")
+	}
+	if live := LiveEntryThreadFacts(LiveEntry{Entry: entry}, got); live.AgentNote != note {
+		t.Fatalf("live entry whiteboard = %q, want %q", live.AgentNote, note)
+	}
+}
+
+// A session can move to another worktree after launch; its rendezvous entry
+// keeps the directory it started in.
+func TestThreadFactsCarryTheCurrentDirectory(t *testing.T) {
+	started := LiveEntry{WorkingDir: "/work/started"}
+	live := LiveEntryThreadFacts(started, ProbeResultFromThread(appwire.Thread{CWD: "/work/moved"}))
+	if live.CurrentWorkingDir != "/work/moved" || live.WorkingDir != "/work/started" {
+		t.Fatalf("directories = current %q, started %q", live.CurrentWorkingDir, live.WorkingDir)
+	}
+}

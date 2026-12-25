@@ -103,6 +103,10 @@ type Config struct {
 	// niceness, which needs no special privilege on Linux and macOS, so the
 	// loader accepts exactly that range and refuses anything outside it.
 	DaemonNice int `toml:"daemon_nice"`
+	// PeerMessaging lets every session on this hub list the others and message
+	// them. The hub enforces it; daemons learn it at launch so a session is not
+	// offered tools the hub would refuse.
+	PeerMessaging bool `toml:"peer_messaging"`
 	// ResumeKilledSessionsOnBoot resumes, at boot, every session whose daemon
 	// died with the previous hub instance — a supervised restart under
 	// systemd's default KillMode=control-group, a machine freeze or a power
@@ -229,6 +233,7 @@ func DefaultConfig() Config {
 		PluginAutoUpgrade:         true,
 		PluginAutoUpgradeInterval: 12 * time.Hour,
 		DaemonIdleTimeout:         time.Hour,
+		PeerMessaging:             true,
 		HostProbeTimeout:          DefaultHostProbeTimeout,
 		HostMinFreeSpaceBytes:     DefaultHostMinFreeSpaceBytes,
 		HostTombstoneRetention:    DefaultHostTombstoneRetention,

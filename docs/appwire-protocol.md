@@ -5128,6 +5128,7 @@ Underlying Go kind: `string` (no struct fields).
 | `control` | \*[appwire.SessionControlRequest](#sessioncontrolrequest) | yes |  |
 | `stop` | \*[appwire.SessionStopRequest](#sessionstoprequest) | yes |  |
 | `schedule` | \*[appwire.ScheduleRequest](#schedulerequest) | yes |  |
+| `peers` | \*[appwire.SessionPeersRequest](#sessionpeersrequest) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5151,6 +5152,7 @@ Underlying Go kind: `string` (no struct fields).
 | `control` | \*[appwire.SessionControlResponse](#sessioncontrolresponse) | yes |  |
 | `stop` | \*[appwire.SessionStopResponse](#sessionstopresponse) | yes |  |
 | `schedule` | \*[appwire.ScheduleResponse](#scheduleresponse) | yes |  |
+| `peers` | \*[appwire.SessionPeersResponse](#sessionpeersresponse) | yes |  |
 | `followUps` | [][appwire.SessionStatusFollowUp](#sessionstatusfollowup) | yes |  |
 
 
@@ -5161,6 +5163,45 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `delegateId` | string |  |  |
 | `maxWaitMs` | int | yes |  |
+
+
+### `SessionPeer`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `name` | string |  |  |
+| `project` | string | yes |  |
+| `cwd` | string | yes |  |
+| `branch` | string | yes |  |
+| `status` | string |  |  |
+| `tasks` | \*[appwire.SessionPeerTasks](#sessionpeertasks) | yes |  |
+| `whiteboard` | string | yes |  |
+
+
+### `SessionPeerTasks`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `done` | int |  |  |
+| `total` | int |  |  |
+| `current` | string | yes |  |
+
+
+### `SessionPeersRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `search` | string | yes |  |
+| `cursor` | string | yes |  |
+
+
+### `SessionPeersResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
+| `nextCursor` | string | yes |  |
 
 
 ### `SessionPinAssignParams`
