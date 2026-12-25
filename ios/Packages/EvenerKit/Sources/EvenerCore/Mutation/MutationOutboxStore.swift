@@ -662,6 +662,24 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Retires the accepted turn-verb copies an instance took that `current`
+    /// replaced behind its ref. That session is over, so no read of the
+    /// conversation names them again. Returns the retired ids in sequence order.
+    @discardableResult
+    func retireReplacedInstanceAccepted(by current: MutationTarget) throws -> [String] {
+        try commit { snapshot in
+            let replaced = snapshot.accepted.filter { record in
+                guard record.targetRef == current.ref, record.payload.isPendingTurn,
+                    let instance = record.instanceId ?? record.threadId
+                else { return false }
+                return instance != current.instanceId && instance != current.threadId
+            }
+            let ids = Set(replaced.map(\.clientMutationId))
+            snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
+            return replaced.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
+        }
+    }
+
     // MARK: The person's own decisions
 
     /// Discards a recovery row on its target.

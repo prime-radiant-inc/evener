@@ -499,6 +499,16 @@ is missing. The Send press captures its Stop barrier before asynchronous draft
 persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
 it. Storage failure retains recoverable content and reports the failure.
 
+One rule settles a receipt in the outboxes of the browser and the iPhone
+(`retainsAcceptedCopy` and `settlementRetiresRecovery` in the AppWire package).
+A `pending` receipt keeps an accepted copy of an input-bearing turn and of a note
+save until authoritative state describes it, a receipt-only control keeps none,
+and a recovery row a composer has edited outlives settlement. A session that a
+Clear replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
+
 A Stop that is refused because no turn runs (`turnNotRunning`) or because no
 daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
 left to do, so every client settles it and shows nothing. A Stop refused for any
