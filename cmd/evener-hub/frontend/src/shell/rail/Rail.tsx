@@ -1,4 +1,4 @@
-import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
+import type { NavigationMutation, NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
 import { type ProjectSortKey, projectAddress } from "@evener/appwire-client/state/navigation";
 import {
@@ -117,7 +117,7 @@ import {
   sessionNodes,
 } from "./railNodes";
 import { RailTickProvider, useRailArchiveDay } from "./railNow";
-import { applyPending, buildPinSourceIndex, type PendingOp } from "./railPending";
+import { applyPending, buildPinSourceIndex, mutationReflected, type PendingOp } from "./railPending";
 import {
   allRailProjects,
   holdProjectRows,
@@ -650,6 +650,9 @@ function NavigationRail({
   }, [updateFilterQuery]);
   const [deleteTarget, setDeleteTarget] = useState<RailProject | null>(null);
   const [pending, setPending] = useState<readonly PendingOp[]>([]);
+  // The operations whose confirmation wait failed, with the receipt each one
+  // still waits on.
+  const [unconfirmed, setUnconfirmed] = useState<ReadonlyMap<PendingOp, NavigationMutation>>(() => new Map());
   const bodyRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const hideCreateAction = useHideRailCreateAction();
@@ -929,7 +932,8 @@ function NavigationRail({
   // mutation, converge the rail on its result, then clear the op only once the
   // rail can show the settled state. A failure that never converged keeps the
   // op installed - the read model still holds the old state, so removing the
-  // guess would flip the row back with nothing else to show.
+  // guess would flip the row back with nothing else to show. It stays only
+  // until the read model has caught up, whatever the hub then says.
   const runAction = useCallback(
     async function runAction<T>(
       fn: () => Promise<T>,
@@ -941,6 +945,7 @@ function NavigationRail({
       let installed = typeof optimistic === "object" ? optimistic : undefined;
       let mutationCompleted = false;
       let converged = false;
+      let receipt: NavigationMutationReceipt | undefined;
       if (installed) setPending((ops) => [...ops, installed as PendingOp]);
       try {
         const result = await fn();
@@ -949,6 +954,7 @@ function NavigationRail({
           installed = optimistic(result);
           setPending((ops) => [...ops, installed as PendingOp]);
         }
+        if (isNavigationMutationReceipt(result)) receipt = result;
         await convergeMutation(result);
         converged = true;
         onSuccess?.(result);
@@ -956,11 +962,24 @@ function NavigationRail({
         toasts.push("error", `${failure}: ${errorText(error)}`);
         if (propagate) throw error;
       } finally {
-        if (installed && (!mutationCompleted || converged)) setPending((ops) => ops.filter((op) => op !== installed));
+        const op = installed;
+        if (op && (!mutationCompleted || converged)) setPending((ops) => ops.filter((other) => other !== op));
+        else if (op && receipt) {
+          const { navigation } = receipt;
+          setUnconfirmed((ops) => new Map(ops).set(op, navigation));
+        }
       }
     },
     [toasts.push],
   );
+  useEffect(() => {
+    const reflected = [...unconfirmed]
+      .filter(([, navigation]) => mutationReflected({ manifest, resources: resourcesState }, navigation))
+      .map(([op]) => op);
+    if (reflected.length === 0) return;
+    setUnconfirmed((ops) => new Map([...ops].filter(([op]) => !reflected.includes(op))));
+    setPending((ops) => ops.filter((op) => !reflected.includes(op)));
+  }, [unconfirmed, manifest, resourcesState]);
   const rowActions = useMemo<RailRowActions>(
     () => ({
       onRowDialogChange,
