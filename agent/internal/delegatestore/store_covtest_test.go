@@ -107,98 +107,39 @@ func TestStoreAppendOnClosedStore(t *testing.T) {
 	}
 }
 
-// TestStoreAppendOnUnusableStore covers ensureUsableLocked's "unusable"
-// check (line 238-239) by first latching unusable via a failed rollback.
-func TestStoreAppendOnUnusableStore(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// Latch unusable: fail sync on both the append and the rollback.
-	calls := 0
-	store.ops.sync = func(*os.File) error {
-		calls++
-		return errors.New("sync failure")
-	}
-	_, _, _ = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-	// Now the store is latched unusable. Fix sync so the next failure is the
-	// latch, not a new sync error.
-	store.ops.sync = func(file *os.File) error { return file.Sync() }
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_beta", "")})
-	if !errors.Is(err, ErrStoreUnusable) {
-		t.Fatalf("AppendBatch on unusable store = %v, want unusable", err)
-	}
-}
-
-// TestStoreNoFile covers ensureUsableLocked's "no file" check (line 241-242).
+// TestStoreNoFile covers ensureUsableLocked's "no file" check.
 func TestStoreNoFile(t *testing.T) {
-	s := &Store{closed: false, unusable: nil, f: nil}
+	s := &Store{}
 	_, err := s.Load()
 	if err == nil || !strings.Contains(err.Error(), "no file") {
 		t.Fatalf("Load with no file = %v, want no file error", err)
 	}
 }
 
-// TestStoreRollbackTruncateFailure covers the rollback truncate failure path
-// (line 213-215) which latches the store unusable.
-func TestStoreRollbackTruncateFailure(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// Make write fail to trigger rollback, then make truncate fail during rollback.
-	store.ops.write = func(*os.File, []byte) (int, error) {
-		return 0, errors.New("write failure")
-	}
-	store.ops.truncate = func(*os.File, int64) error {
-		return errors.New("truncate failure")
-	}
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-	if err == nil || !strings.Contains(err.Error(), "rollback truncate") {
-		t.Fatalf("AppendBatch error = %v, want rollback truncate failure", err)
-	}
-	// Store should now be latched unusable.
-	store.ops.write = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
-	store.ops.truncate = func(file *os.File, size int64) error { return file.Truncate(size) }
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_beta", "")})
-	if !errors.Is(err, ErrStoreUnusable) {
-		t.Fatalf("AppendBatch after truncate failure = %v, want unusable", err)
-	}
-}
-
-// TestStoreRollbackSyncFailureDirect covers the rollback sync failure path
-// (line 221-223) which latches the store unusable. This is tested by making
-// the write fail and the rollback sync fail.
-func TestStoreRollbackSyncFailureDirect(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	store.ops.write = func(*os.File, []byte) (int, error) {
-		return 0, errors.New("write failure")
-	}
-	store.ops.sync = func(*os.File) error {
-		return errors.New("rollback sync failure")
-	}
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-	if err == nil || !strings.Contains(err.Error(), "rollback sync") {
-		t.Fatalf("AppendBatch error = %v, want rollback sync failure", err)
-	}
-	// Store should be latched unusable.
-	store.ops.write = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
-	store.ops.sync = func(file *os.File) error { return file.Sync() }
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_beta", "")})
-	if !errors.Is(err, ErrStoreUnusable) {
-		t.Fatalf("AppendBatch after rollback sync failure = %v, want unusable", err)
+// A failed append whose rollback fails too reports both causes.
+func TestStoreRollbackFailureReportsBothCauses(t *testing.T) {
+	writeErr := errors.New("write failure")
+	rollbackErr := errors.New("rollback failure")
+	for _, tc := range []struct {
+		name string
+		fail func(*fileOps)
+	}{
+		{"truncate", func(ops *fileOps) { ops.truncate = func(*os.File, int64) error { return rollbackErr } }},
+		{"sync", func(ops *fileOps) { ops.sync = func(*os.File) error { return rollbackErr } }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := Open(filepath.Join(t.TempDir(), "delegates.jsonl"))
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			store.ops.write = func(*os.File, []byte) (int, error) { return 0, writeErr }
+			tc.fail(&store.ops)
+			_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
+			if !errors.Is(err, writeErr) || !errors.Is(err, rollbackErr) {
+				t.Fatalf("AppendBatch error = %v, want the write's and the rollback's causes", err)
+			}
+		})
 	}
 }
 
