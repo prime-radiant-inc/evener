@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 const subagents = contextChips(
-	{ delegates: [], tasks: null, goal: null, queue: null },
+	{ delegates: [], tasks: null, goal: null, queue: null, turns: [] },
 	true,
 	{ count: 0, fresh: false },
 	{ known: true, total: 5, active: 2, failed: 3, completed: 0 },
@@ -258,6 +258,7 @@ describe("the chips row (spec 8.1)", () => {
 			tasks: null,
 			goal: null,
 			queue: null,
+			turns: [],
 		};
 		const unknown = { known: false, total: 5, active: 2, failed: 3, completed: 0 };
 		const opened: ChipKind[] = [];

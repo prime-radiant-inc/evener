@@ -280,6 +280,7 @@ const daemon: GhostSource = {
 		rename: true,
 	},
 	queue: { revision: 3, depth: 2, ids: ["daemon-1", "daemon-2"], texts: ["a", "b"], preview: ["a", "b"] },
+	turns: [],
 };
 
 test("mixed daemon, waiting and held queues share the three-row limit without hiding uncertain rows", async () => {
@@ -609,6 +610,7 @@ test.each([
 		capabilities: {} as GhostSource["capabilities"],
 		servingFacts: { servedFrom: "live-daemon" },
 		queue: { revision: 1, depth: ids.length, ids, texts: ids.map(() => "queued") },
+		turns: [],
 	});
 	expect(ghosts(session(["queue_1"]), [], null, recovery, true).map((ghost) => ghost.key)).toEqual(["queue:queue_1"]);
 	expect(ghosts(session([]), [], null, recovery, true)).toMatchObject([{ key: "recovery:mutation-1", state }]);

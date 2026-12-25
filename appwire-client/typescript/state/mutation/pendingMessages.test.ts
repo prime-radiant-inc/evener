@@ -182,6 +182,20 @@ test("a visible transcript item suppresses its queue row even when the queue sna
   expect(project({ model })).toEqual([]);
 });
 
+test("a message the queue lists again after its transcript item is gone shows again", () => {
+  const { queue, pendingMutations } = sharedQueue("m1", "m2");
+  const item = { id: "i1", turnId: "t1", type: "userMessage", text: "m1", clientMutationId: "m1" } as const;
+  const recorded = threadModel({
+    queue,
+    pendingMutations,
+    turns: [{ id: "t1", status: "inProgress", items: [item] }],
+  });
+  const deliveredHere = new Set(["m1"]);
+  expect(project({ model: recorded, deliveredHere }).map((row) => row.id)).toEqual(["m2"]);
+  const returned = threadModel({ queue, pendingMutations });
+  expect(project({ model: returned, deliveredHere }).map((row) => row.id)).toEqual(["m1", "m2"]);
+});
+
 test("a visible transcript item suppresses its local pending row", () => {
   const model = threadModel({
     turns: [
