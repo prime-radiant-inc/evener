@@ -681,3 +681,34 @@ func TestMarkJobNotificationsDeliveredReportsOnlyFailedAppends(t *testing.T) {
 		t.Fatalf("forward-only failure = %d retries, appended %v, want none retried and the job appended", len(failed), appended)
 	}
 }
+
+// A watch notification that reached the model but whose delivery cannot be
+// recorded warns once; one that is recorded stays silent.
+func TestSettleDeliveredWatchNotificationWarnsWhenTheRecordFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		appendErr error
+		warnings  int
+	}{
+		{"recorded", nil, 0},
+		{"record fails", errors.New("append failed"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			col := newChanCollector()
+			go col.drain(s)
+			jm := &jobManager{
+				appendEvent: func(jobstore.Event) error { return tc.appendErr },
+				now:         func() time.Time { return time.Unix(2, 0) },
+			}
+			s.settleDeliveredWatchNotification(context.Background(), deliverableJobNotification{watchJM: jm})
+			s.Close()
+			<-col.done
+			if got := len(col.warnings()); got != tc.warnings {
+				t.Fatalf("warnings = %d, want %d: %v", got, tc.warnings, col.messages())
+			}
+		})
+	}
+}
