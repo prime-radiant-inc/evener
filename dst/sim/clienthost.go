@@ -163,6 +163,7 @@ type hostDead struct{ error }
 
 // Client is one running client: a browser tab or a phone app.
 type Client struct {
+	revive   func() // starts it again after an armed crash
 	w        *World
 	Host     *Host
 	ID       string
@@ -241,6 +242,9 @@ func (c *Client) Stop(crash bool) {
 		mode = "crash"
 	}
 	c.do(map[string]any{"op": "kill", "mode": mode})
+	if c.Proc == nil { // it was about to crash anyway
+		return
+	}
 	c.w.K.Kill(c.Proc, "client "+mode)
 	c.changed = true
 	c.Proc, c.timer, c.inbox = nil, time.Time{}, nil
@@ -310,6 +314,13 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 			}
 		}
 		to.effect(e)
+	}
+	if r.Crashed && c.Proc != nil { // the armed crash happened
+		c.w.K.Kill(c.Proc, "client crash between its writes")
+		c.Proc, c.timer, c.inbox = nil, time.Time{}, nil
+		if c.revive != nil {
+			c.revive()
+		}
 	}
 	return r.Result
 }
