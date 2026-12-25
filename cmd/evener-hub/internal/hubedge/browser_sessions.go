@@ -385,17 +385,19 @@ func (b *BrowserSessions) recordUse(key string, session browserSession, now time
 	}
 }
 
-// create adds a session for the requesting browser. The session works even
-// when saving it fails; the error says it will not outlive this process. The
+// create adds a session for the requesting browser, with add's guarantees. The
 // caller holds b.mu.
 func (b *BrowserSessions) create(r *http.Request, now time.Time) (string, error) {
+	return b.add(browserSession{UserAgent: storedUserAgent(r.UserAgent()), CreatedAt: now, LastUsedAt: now})
+}
+
+// add stores a session created just now under a new secret. The secret works
+// even when saving it fails; the error says it will not outlive this process.
+// The caller holds b.mu.
+func (b *BrowserSessions) add(session browserSession) (string, error) {
 	secret := rand.Text()
-	b.sessions[hashBrowserSecret(secret)] = browserSession{
-		UserAgent:  storedUserAgent(r.UserAgent()),
-		CreatedAt:  now,
-		LastUsedAt: now,
-	}
-	return secret, b.save(now)
+	b.sessions[hashBrowserSecret(secret)] = session
+	return secret, b.save(session.CreatedAt)
 }
 
 func storedUserAgent(userAgent string) string {

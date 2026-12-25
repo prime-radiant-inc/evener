@@ -173,8 +173,9 @@ func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
 			bearer := ""
 			if !signedIn {
 				bearer = sessions.fromBearer(r)
+				signedIn = bearer != ""
 			}
-			if !signedIn && bearer == "" {
+			if !signedIn {
 				// Self-heal: accept the capability token in the query string on
 				// any GET other than /auth itself, set the cookie, and redirect
 				// with the token stripped. An iOS standalone (home-screen)

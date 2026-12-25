@@ -21,7 +21,7 @@ func (b *BrowserSessions) CreateDeviceSecret(ctx context.Context) string {
 	if _, ok := b.sessions[creator]; creator != "" && !ok {
 		return rand.Text() // signed out since the request began, so the secret never works
 	}
-	secret, err := b.addDevice(browserSession{Creator: creator})
+	secret, err := b.add(browserSession{Creator: creator, CreatedAt: time.Now()})
 	if err != nil {
 		b.log.Warn("pairing link works only until the hub restarts", "path", b.path, "error", err)
 	}
@@ -34,20 +34,10 @@ func (b *BrowserSessions) CreateDeviceSecret(ctx context.Context) string {
 func (b *BrowserSessions) PairDevice(name string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	secret, err := b.addDevice(browserSession{Name: name})
+	secret, err := b.add(browserSession{Name: name, CreatedAt: time.Now()})
 	if err != nil {
 		delete(b.sessions, hashBrowserSecret(secret))
 		return "", err
 	}
 	return secret, nil
-}
-
-// addDevice stores device, unused, under a new secret. The secret works even
-// when saving it fails; the error says it will not outlive this process. The
-// caller holds b.mu.
-func (b *BrowserSessions) addDevice(device browserSession) (string, error) {
-	secret := rand.Text()
-	device.CreatedAt = time.Now()
-	b.sessions[hashBrowserSecret(secret)] = device
-	return secret, b.save(device.CreatedAt)
 }

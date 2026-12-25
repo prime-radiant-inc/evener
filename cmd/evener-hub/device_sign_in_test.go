@@ -6,12 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/crypto/nacl/box"
 
@@ -20,14 +18,12 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-const deviceTestToken = "synthetic-hub-token"
-
 // startDeviceHub serves a hub that phones can reach at a configured address.
 // Starting it again on the same state root is a restart.
 func startDeviceHub(t *testing.T, state string) (*WebServer, *httptest.Server) {
 	t.Helper()
 	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{
-		AuthToken: deviceTestToken, HubStateRoot: state, PublicURL: "http://hub.example.test:9180",
+		AuthToken: publicationToken, HubStateRoot: state, PublicURL: "http://hub.example.test:9180",
 	}))
 	server := httptest.NewServer(web.Handler())
 	t.Cleanup(server.Close)
@@ -48,25 +44,18 @@ func pairPhone(t *testing.T, web *WebServer) string {
 	return secret
 }
 
-// dialDevice connects an AppWire client the way a native app does. It returns
-// nil when the hub refuses the credential.
-func dialDevice(t *testing.T, hubURL, credential, userAgent string) *appwire.Client {
+// dialDevice connects an AppWire client the way a native app does.
+func dialDevice(t *testing.T, hub *httptest.Server, credential, userAgent string) *appwire.Client {
 	t.Helper()
-	ws, err := appwire.DialWebSocketWithHeaders(t.Context(), strings.Replace(hubURL, "http://", "ws://", 1)+"/rpc", nil,
-		http.Header{"Authorization": {"Bearer " + credential}, "User-Agent": {userAgent}})
-	if err != nil {
-		return nil
-	}
-	client := appwire.NewClient(ws)
+	client := dialHubRPCWithHeaders(t, hub, http.Header{"Authorization": {"Bearer " + credential}, "User-Agent": {userAgent}})
 	t.Cleanup(func() { _ = client.Close() })
-	client.Start(t.Context())
-	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatal(err)
-	}
+	mustInitializeHubClient(t, client)
 	return client
 }
 
-func deviceGet(t *testing.T, target, credential string) (int, string) {
+// deviceGet requests a protected route the way a native app does and returns the
+// status.
+func deviceGet(t *testing.T, target, credential string) int {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 	if err != nil {
@@ -77,12 +66,8 @@ func deviceGet(t *testing.T, target, credential string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp.StatusCode, string(body)
+	resp.Body.Close()
+	return resp.StatusCode
 }
 
 func currentSignIn(t *testing.T, client *appwire.Client) appwire.SignInEntry {
@@ -94,22 +79,12 @@ func currentSignIn(t *testing.T, client *appwire.Client) appwire.SignInEntry {
 	return entries[0]
 }
 
-// requireRevocationCutsOff revokes id and waits for the device's socket to
-// close.
+// requireRevocationCutsOff revokes id and checks that neither the device's open
+// socket nor its credential works any longer.
 func requireRevocationCutsOff(t *testing.T, operator, device *appwire.Client, hubURL, id, credential string) {
 	t.Helper()
-	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: id}, &appwire.EmptyResponse{}); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.After(testwait.Budget(t))
-	for open := true; open; {
-		select {
-		case _, open = <-device.Notifications():
-		case <-deadline:
-			t.Fatal("the revoked device's connection is still open")
-		}
-	}
-	if status, _ := deviceGet(t, hubURL+"/api/debug/subscriptions", credential); status != http.StatusUnauthorized {
+	requireRevoked(t, operator, device, id)
+	if status := deviceGet(t, hubURL+"/api/debug/subscriptions", credential); status != http.StatusUnauthorized {
 		t.Fatalf("revoked device: status %d, want 401", status)
 	}
 }
@@ -118,36 +93,30 @@ func TestPairedPhoneHoldsItsOwnRevocableSecret(t *testing.T) {
 	state := t.TempDir()
 	web, server := startDeviceHub(t, state)
 	first, second := pairPhone(t, web), pairPhone(t, web)
-	if first == deviceTestToken || first == second {
+	if first == publicationToken || first == second {
 		t.Fatal("two phones were not given secrets of their own")
 	}
 	// A phone paired before devices had their own secrets holds the hub token.
-	older := dialDevice(t, server.URL, deviceTestToken, "Older/1")
-	if older == nil {
-		t.Fatal("a phone holding the hub token was refused")
-	}
+	older := dialDevice(t, server, publicationToken, "Older/1")
 	if entries := listSignIns(t, older); len(entries) != 0 {
 		t.Fatalf("pairing links nobody used are listed: %+v", entries)
 	}
 
-	phone := dialDevice(t, server.URL, first, "Phone/1")
-	kept := dialDevice(t, server.URL, second, "Phone/2")
-	if phone == nil || kept == nil {
-		t.Fatal("a paired phone was refused")
-	}
+	phone := dialDevice(t, server, first, "Phone/1")
+	kept := dialDevice(t, server, second, "Phone/2")
 	entry := currentSignIn(t, phone)
 	if entry.UserAgent != "Phone/1" {
 		t.Fatalf("listed as %q, want the name the phone gave", entry.UserAgent)
 	}
 	for _, path := range []string{"/api/debug/subscriptions", "/manifest.webmanifest"} {
-		if status, _ := deviceGet(t, server.URL+path, first); status != http.StatusOK {
+		if status := deviceGet(t, server.URL+path, first); status != http.StatusOK {
 			t.Fatalf("%s: status %d, want 200", path, status)
 		}
 	}
 
 	_, restarted := startDeviceHub(t, state)
 	for name, secret := range map[string]string{"first": first, "second": second} {
-		if status, _ := deviceGet(t, restarted.URL+"/api/debug/subscriptions", secret); status != http.StatusOK {
+		if status := deviceGet(t, restarted.URL+"/api/debug/subscriptions", secret); status != http.StatusOK {
 			t.Fatalf("%s phone after a hub restart: status %d, want 200", name, status)
 		}
 	}
@@ -180,10 +149,7 @@ func TestInvitationPairingGivesOneRevocableSecret(t *testing.T) {
 	state := t.TempDir()
 	web, server := startDeviceHub(t, state)
 	phoneSecret := pairPhone(t, web)
-	issuer := dialDevice(t, server.URL, phoneSecret, "Phone/1")
-	if issuer == nil {
-		t.Fatal("the issuing phone was refused")
-	}
+	issuer := dialDevice(t, server, phoneSecret, "Phone/1")
 
 	// The phone pairs another client with nothing but its own secret.
 	var invite appwire.DevicePairingInvitation
@@ -210,7 +176,7 @@ func TestInvitationPairingGivesOneRevocableSecret(t *testing.T) {
 		t.Fatal("a repeated claim did not return the same envelope")
 	}
 	credential := openEnvelope(t, reply.Envelope, private)
-	if credential == deviceTestToken || credential == phoneSecret {
+	if credential == publicationToken || credential == phoneSecret {
 		t.Fatal("the approved device was not given a secret of its own")
 	}
 	if entries := listSignIns(t, issuer); len(entries) != 2 {
@@ -219,13 +185,10 @@ func TestInvitationPairingGivesOneRevocableSecret(t *testing.T) {
 
 	// A device may save the credential and first connect much later.
 	_, restarted := startDeviceHub(t, state)
-	if status, _ := deviceGet(t, restarted.URL+"/api/debug/subscriptions", credential); status != http.StatusOK {
+	if status := deviceGet(t, restarted.URL+"/api/debug/subscriptions", credential); status != http.StatusOK {
 		t.Fatalf("approved device after a hub restart: status %d, want 200", status)
 	}
-	device := dialDevice(t, server.URL, credential, "Handheld/1")
-	if device == nil {
-		t.Fatal("the approved device was refused")
-	}
+	device := dialDevice(t, server, credential, "Handheld/1")
 	entry := currentSignIn(t, device)
 	if entry.Name != "mobile" {
 		t.Fatalf("listed as %q, want the name shown when it was approved", entry.Name)
@@ -236,18 +199,10 @@ func TestInvitationPairingGivesOneRevocableSecret(t *testing.T) {
 // Revoking a sign-in means little if its holder could have read the hub token,
 // so nothing a cookie or a device secret reaches may answer with it.
 func TestNoRouteOrMethodReturnsTheHubToken(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("HOME", t.TempDir())
 	web, server := startDeviceHub(t, t.TempDir())
 	device := pairPhone(t, web)
-	cookie := func() *http.Cookie {
-		resp, err := (&http.Client{CheckRedirect: noRedirect}).Get(server.URL + "/auth/" + deviceTestToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		return resp.Cookies()[0]
-	}()
+	cookie := signInBrowser(t, &http.Client{CheckRedirect: noRedirect}, server.URL)
 
 	// The sweep below calls every method, so nothing it reaches may use the
 	// network or replace this process.
@@ -273,7 +228,7 @@ func TestNoRouteOrMethodReturnsTheHubToken(t *testing.T) {
 				web.Handler().ServeHTTP(rec, req)
 				var head bytes.Buffer
 				_ = rec.Header().Write(&head)
-				if strings.Contains(head.String()+rec.Body.String(), deviceTestToken) {
+				if strings.Contains(head.String()+rec.Body.String(), publicationToken) {
 					t.Errorf("%s: %s %s returns the hub token", name, method, route)
 				}
 			}
@@ -319,7 +274,7 @@ func TestNoRouteOrMethodReturnsTheHubToken(t *testing.T) {
 		if callErr != nil {
 			out = append(out, callErr.Error()...)
 		}
-		if bytes.Contains(out, []byte(deviceTestToken)) {
+		if bytes.Contains(out, []byte(publicationToken)) {
 			t.Errorf("%s returns the hub token", method.Name)
 		}
 	}
