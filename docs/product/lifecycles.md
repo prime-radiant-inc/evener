@@ -100,6 +100,12 @@ client-mutation turn under the same ID with a recorded reopen marker; the
 [execution owner](../../agent/session_execution.go) retains that protocol rather
 than applying the declared graph as a blanket journal-write guard.
 
+A model picked while a turn runs takes effect at that turn's end, and the
+session metadata names it as soon as it is accepted. A daemon that ends first
+restores the session on the picked model, and a turn that recovery reclaims
+continues on it. The metadata carries only the fallbacks the picked model can
+use. If the switch fails to apply, the metadata names the running model again.
+
 ### Job
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
