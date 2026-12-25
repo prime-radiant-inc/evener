@@ -2,7 +2,7 @@
 # Managed by scripts/coverage/coverage-floor.sh --bless. Raised upward only;
 # a downward reset (basis change, not a regression) is a hand edit.
 #
-# The numbers are what a full run measured on the Linux CI runner. macOS runs
+# The numbers are what a full run measured on the CI runners. macOS runs
 # read a little differently, because some code and some tests are per platform.
 #
 # The rows are a report, not a target to force. 100% is not reachable
@@ -12,6 +12,7 @@ agent 90.9
 cli-server 88.9
 client 97.8
 hub 89.6
+ios-kit 95.2
 llm 94.9
 small-modules 93.2
 web 96.8
