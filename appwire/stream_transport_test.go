@@ -739,64 +739,72 @@ func TestStreamTransportLimitIsClamped(t *testing.T) {
 // A send queued behind another stalled write must obey its own context rather
 // than wait for a lock it may never get.
 func TestStreamTransportQueuedSendHonorsCancel(t *testing.T) {
-	st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	tr := NewStreamTransport(st)
+	synctest.Test(t, func(t *testing.T) {
+		st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		tr := NewStreamTransport(st)
 
-	holder := make(chan error, 1)
-	go func() {
-		holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
-	}()
-	// Once the first send is inside Write it owns the lock.
-	st.awaitWrite(t)
+		holder := make(chan error, 1)
+		go func() {
+			holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
+		}()
+		// Once the first send is inside Write it owns the lock.
+		st.awaitWrite(t)
 
-	queuedCtx, cancelQueued := context.WithCancel(context.Background())
-	queued := make(chan error, 1)
-	go func() { queued <- tr.Send(queuedCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`))) }()
-	cancelQueued()
+		queuedCtx, cancelQueued := context.WithCancel(context.Background())
+		queued := make(chan error, 1)
+		go func() { queued <- tr.Send(queuedCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`))) }()
+		// The send is parked on the lock now, past its entry checks.
+		synctest.Wait()
+		cancelQueued()
 
-	select {
-	case err := <-queued:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("queued Send err = %v, want context.Canceled", err)
+		select {
+		case err := <-queued:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("queued Send err = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a Send queued on the write lock did not honor its canceled context")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a Send queued on the write lock did not honor its canceled context")
-	}
 
-	close(st.release)
-	<-holder
+		close(st.release)
+		<-holder
+	})
 }
 
 // A send that was already queued on the write lock when the transport got
 // poisoned must observe the poisoning, not write into a stream that is gone.
 func TestStreamTransportQueuedSendSeesPoison(t *testing.T) {
-	st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	tr := NewStreamTransport(st)
+	synctest.Test(t, func(t *testing.T) {
+		st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		tr := NewStreamTransport(st)
 
-	holder := make(chan error, 1)
-	go func() {
-		holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
-	}()
-	st.awaitWrite(t)
+		holder := make(chan error, 1)
+		go func() {
+			holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
+		}()
+		st.awaitWrite(t)
 
-	queued := make(chan error, 1)
-	go func() {
-		queued <- tr.Send(context.Background(), ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
-	}()
+		queued := make(chan error, 1)
+		go func() {
+			queued <- tr.Send(context.Background(), ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
+		}()
 
-	// Poison while the first send still holds the lock, then let it finish.
-	tr.poison(io.ErrShortWrite)
-	close(st.release)
-	<-holder
+		// The send is parked on the lock now, past its entry checks. Poison while
+		// the first send still holds the lock, then let it finish.
+		synctest.Wait()
+		tr.poison(io.ErrShortWrite)
+		close(st.release)
+		<-holder
 
-	select {
-	case err := <-queued:
-		if !errors.Is(err, io.ErrShortWrite) {
-			t.Fatalf("queued Send err = %v, want the poisoning io.ErrShortWrite", err)
+		select {
+		case err := <-queued:
+			if !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("queued Send err = %v, want the poisoning io.ErrShortWrite", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("queued Send did not return")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("queued Send did not return")
-	}
+	})
 }
 
 // A canceled send that never wrote a byte must not tear the stream down for the
