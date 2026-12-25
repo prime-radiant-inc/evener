@@ -279,8 +279,8 @@ func (c *Client) answered(s *socket, data []byte) {
 	}
 	e := m.Error
 	if e.Data.Outcome != "unknown" && e.Data.Info != "mutationOutcomeUnknown" {
-		if from.set != nil {
-			from.set.No = true
+		if from.set != nil { // a daemon that dies may have done it before
+			from.set.No = e.Data.Info != "sessionUnavailable"
 		}
 		c.w.unsure = slices.DeleteFunc(c.w.unsure, func(x ask) bool { return x == from })
 	}
