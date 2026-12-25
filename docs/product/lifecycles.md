@@ -204,6 +204,16 @@ message has. A helper's news stays owed until a turn that answered it has ended,
 so a restart begins a new turn for it, and a restored goal [has no wake of its
 own](friction.md#r07-restored-goals-without-a-wake).
 
+A session keeps the bodies of older turns in its transcript alone, and [reads them
+back](../../agent/history_stub.go) before it asks the model. While the disk
+refuses that read with an I/O error, the turn waits where it is and reads again,
+first after a quarter of a second and then up to every five seconds, until the
+disk gives the bodies or a Stop ends the turn. Input accepted meanwhile waits
+behind it as behind any running turn. After ten minutes without one good read the
+turn ends with its error, and so does at once a turn whose transcript is damaged
+or gone. A read that is refused behind the turn's recorded answer changes nothing
+about the turn.
+
 A model picked while a turn runs takes effect at that turn's end, and the
 session metadata names it as soon as it is accepted. A daemon that ends first
 restores the session on the picked model, and a turn that recovery reclaims

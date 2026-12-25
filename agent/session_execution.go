@@ -40,6 +40,9 @@ type executionState struct {
 	announced bool
 	// startedAt is when the execution was admitted, for its DurationMS.
 	startedAt time.Time
+	// readRefusedSince is when the disk began to refuse the execution every read,
+	// zero while it reads.
+	readRefusedSince time.Time
 	// failed records a TURN_FAILURE recorded during the execution: its
 	// completion then records failed whatever the input loop saw.
 	failed bool
