@@ -1450,7 +1450,9 @@ Semantics:
   themselves, at rest or running, including one that a tool call still in flight
   arms behind the stop, in a run or in a notification turn. So does the stop of
   an agent by the `run_code` script that started it, and the end of a script for
-  each agent it did not await, unless the agent has since started a newer run.
+  each agent it did not await. Both also stop a newer run that the agent's own
+  timer, watch, or background work began, and leave the agent and its timers
+  alone once a message has begun or joined a newer run.
   An agent that was awaited and settled keeps its timers when the script ends.
   The user's Stop of one delegate ends that delegate's own timers and leaves
   those of its descendants. Watches that other sessions hold and that deliver to

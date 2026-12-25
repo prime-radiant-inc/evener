@@ -903,6 +903,8 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 	requirement := delegateCompletionReportRequired
 	if record.trigger == delegatestore.TriggerAttention {
 		requirement = delegateCompletionAttentionOnly
+	} else {
+		live.messagedGeneration = record.generation
 	}
 	live.binding = &delegateRuntimeBinding{
 		lease:    lease,

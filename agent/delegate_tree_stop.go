@@ -14,7 +14,8 @@ import (
 )
 
 // errDelegateGenerationMismatch is returned by StopSubtreeGeneration when the
-// target delegate has advanced past the caller's expected generation.
+// caller no longer holds the target delegate: a message has moved it past the
+// expected generation.
 var errDelegateGenerationMismatch = errors.New("delegate generation mismatch")
 
 // errDelegateStopCoveredByAncestor reports a generation-fenced stop whose
@@ -195,9 +196,10 @@ func (c *delegateTreeController) ensureStopDriverLocked(stop *delegateStopState)
 // targetID, serialized across the controller's single c.stop / c.stopDriver
 // slot. Unlike StopSubtreeAndDrive, it waits for any in-flight stop or stop
 // driver on another target to finish rather than returning errDelegateTargetBusy,
-// and refuses with errDelegateGenerationMismatch if targetID has already
-// advanced to a different generation (for example after delegate_send
-// reactivation).
+// and refuses with errDelegateGenerationMismatch if a message has begun or
+// joined a generation of targetID after expectedGen. A later generation that
+// began from the delegate's own attention, such as a timer it armed, is still
+// what the holder of expectedGen stops.
 func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, actor delegateActor, targetID string, expectedGen uint64) (delegateStopResult, delegateCancelPlan, delegateMutationPlans, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -222,7 +224,7 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 		if c.stop != nil {
 			if c.stop.targetID == targetID {
 				agg := c.durable[targetID]
-				if agg == nil || agg.Generation != expectedGen {
+				if agg == nil || c.messagedSinceLocked(targetID, expectedGen) {
 					c.mu.Unlock()
 					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
 				}
@@ -241,7 +243,7 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
 				}
 				agg := c.durable[targetID]
-				if agg == nil || agg.Generation != expectedGen {
+				if agg == nil || c.messagedSinceLocked(targetID, expectedGen) {
 					c.mu.Unlock()
 					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
 				}
@@ -276,12 +278,12 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
 		}
 		agg := c.durable[targetID]
-		if agg == nil || agg.Generation != expectedGen {
+		if agg == nil || c.messagedSinceLocked(targetID, expectedGen) {
 			c.mu.Unlock()
 			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
 		}
 		for _, rec := range c.reservations {
-			if rec != nil && rec.delegateID == targetID && rec.generation != expectedGen {
+			if rec != nil && rec.delegateID == targetID && rec.generation != expectedGen && rec.trigger != delegatestore.TriggerAttention {
 				c.mu.Unlock()
 				return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
 			}
@@ -305,6 +307,13 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 		}
 		return result, cancelPlan, plans, nil
 	}
+}
+
+// messagedSinceLocked reports whether a message began or joined a generation of
+// delegateID after generation. The caller holds c.mu.
+func (c *delegateTreeController) messagedSinceLocked(delegateID string, generation uint64) bool {
+	live := c.live[delegateID]
+	return live != nil && live.messagedGeneration > generation
 }
 
 // waitFinalizationQuiesced blocks until any finalizing tail fence for

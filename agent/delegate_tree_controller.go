@@ -345,11 +345,15 @@ func (e delegateBusyError) Error() string {
 }
 
 type delegateLiveState struct {
-	runtime       *Session
-	binding       *delegateRuntimeBinding
-	pendingSteers []delegateSteeringAdmission
-	attentionIDs  []string
-	waiters       map[uint64]*delegateInlineWaiter
+	runtime *Session
+	binding *delegateRuntimeBinding
+	// messagedGeneration is the newest generation a message began or was
+	// steered into. Every later one began from the delegate's own attention: a
+	// timer or watch it armed, or work it started.
+	messagedGeneration uint64
+	pendingSteers      []delegateSteeringAdmission
+	attentionIDs       []string
+	waiters            map[uint64]*delegateInlineWaiter
 	// intent is the open generation's newest stated tool-call intent,
 	// Excerpt-bounded at the report site. Display-only state: it never moves
 	// any supervision clock, and it clears at both generation boundaries.

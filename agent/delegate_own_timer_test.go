@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -550,6 +551,129 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 		}
 		requireEnded(t, f, d)
 	})
+}
+
+// scriptStops are the two ways a script stops an agent it holds.
+var scriptStops = map[string]func(context.Context, *ownTimerFixture, delegateResult) error{
+	"script stop": func(ctx context.Context, f *ownTimerFixture, d delegateResult) error {
+		_, err := f.root.codeAgents.Stop(ctx, d.DelegateID)
+		return err
+	},
+	"cell teardown": func(ctx context.Context, f *ownTimerFixture, _ delegateResult) error {
+		f.root.codeAgents.TeardownCell(ctx, "cell")
+		return nil
+	},
+}
+
+// fireTimer moves the clock to the agent's next timer tick and waits until the
+// run it begins calls the model.
+func (f *ownTimerFixture) fireTimer(t *testing.T) {
+	t.Helper()
+	settled := f.adapter.requestCount()
+	f.clock.Advance(time.Minute)
+	testwait.Until(t, "the timer to begin a run", func() bool { return f.adapter.requestCount() > settled })
+}
+
+// message sends the agent a message, as its parent does.
+func (f *ownTimerFixture) message(t *testing.T, d delegateResult) {
+	t.Helper()
+	if sent := (delegateRuntime{owner: f.root}).send(t.Context(), d.DelegateID, "go on", 0); sent.result.Err != nil {
+		t.Fatal(sent.result.Err)
+	}
+}
+
+func (f *ownTimerFixture) stopThroughHeldRun(t *testing.T, d delegateResult, stop func(context.Context, *ownTimerFixture, delegateResult) error, open func()) {
+	t.Helper()
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop(t.Context(), f, d) }()
+	testwait.Until(t, "the stop to be admitted or answered", func() bool {
+		return len(stopped) != 0 || f.root.delegateController.stopPending(d.DelegateID)
+	})
+	open()
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDelegateOwnTimer_ScriptStopReachesTheRunItsTimerBegan(t *testing.T) {
+	t.Parallel()
+	for name, stop := range scriptStops {
+		for _, running := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/running=%t", name, running), func(t *testing.T) {
+				t.Parallel()
+				f := newOwnTimerFixture(t)
+				d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+				open := func() {}
+				if running {
+					open = f.adapter.holdTurns(t)
+				}
+				f.fireTimer(t)
+				if !running {
+					f.awaitRest(t, d)
+				}
+
+				f.stopThroughHeldRun(t, d, stop, open)
+
+				f.awaitStopped(t, d)
+				f.awaitRest(t, d)
+				generation := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).Generation
+				if f.root.delegateController.residentDelegateRuntime(d.DelegateID).holdsRuntimeForOwnTimer() {
+					t.Fatal("the stopped agent still has an armed timer")
+				}
+				f.clock.Advance(time.Hour)
+				f.clock.Drain()
+				f.awaitReleased(t, d)
+				if got := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).Generation; got != generation {
+					t.Fatalf("the stopped agent started %d more runs", got-generation)
+				}
+			})
+		}
+	}
+}
+
+// A message is a newer request than the script's hold on the agent, so the
+// script's stop leaves the agent and its timer to it.
+func TestDelegateOwnTimer_ScriptStopSparesAnAgentMessagedSince(t *testing.T) {
+	t.Parallel()
+	for name, stop := range scriptStops {
+		for began, begin := range map[string]func(*testing.T, *ownTimerFixture, delegateResult) func(){
+			"by a message": func(t *testing.T, f *ownTimerFixture, d delegateResult) func() {
+				open := f.adapter.holdTurns(t)
+				settled := f.adapter.requestCount()
+				f.message(t, d)
+				testwait.Until(t, "the message to begin a run", func() bool { return f.adapter.requestCount() > settled })
+				return open
+			},
+			"by the timer after a message": func(t *testing.T, f *ownTimerFixture, d delegateResult) func() {
+				f.message(t, d)
+				f.awaitRest(t, d)
+				open := f.adapter.holdTurns(t)
+				f.fireTimer(t)
+				return open
+			},
+			"by the timer and then messaged": func(t *testing.T, f *ownTimerFixture, d delegateResult) func() {
+				open := f.adapter.holdTurns(t)
+				f.fireTimer(t)
+				f.message(t, d)
+				return open
+			},
+		} {
+			t.Run(name+"/run begun "+began, func(t *testing.T) {
+				t.Parallel()
+				f := newOwnTimerFixture(t)
+				d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+				open := begin(t, f, d)
+
+				f.stopThroughHeldRun(t, d, stop, open)
+
+				f.awaitRest(t, d)
+				if outcome := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).LatestOutcome; outcome == nil || outcome.Status != delegatestore.OutcomeCompleted {
+					t.Fatalf("the newer run ended as %+v, want completed", outcome)
+				}
+				f.fireTimer(t)
+			})
+		}
+	}
 }
 
 // No automatic turn follows a run that failed for good, so a timer of the
