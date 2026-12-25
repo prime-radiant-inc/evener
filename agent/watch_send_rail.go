@@ -1539,8 +1539,17 @@ func (jm *jobManager) appendWatchSendEvents(events []jobstore.Event) error {
 	return nil
 }
 
+// appendWatchSendPendingState makes state the journal's pending send unless it
+// already is, so that no attempt at a send that waits writes anything.
 func (jm *jobManager) appendWatchSendPendingState(cfg *watchConfig, state jobstore.WatchSendState) error {
 	if !jm.isCurrentPendingWatchSend(cfg, state) {
+		return nil
+	}
+	folded, err := jm.store.LoadWatchSends()
+	if err != nil {
+		return err
+	}
+	if saved := folded.Pending[state.Key]; saved != nil && saved.DeliveryID == state.DeliveryID && saved.UpdateSeq == state.UpdateSeq && saved.Frame == state.Frame {
 		return nil
 	}
 	pending := state
