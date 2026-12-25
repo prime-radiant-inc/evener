@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -17,8 +19,9 @@ var clientTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript
 
 // undo applies a patch without touching the checkout: Go files are replaced
 // through the overlay, client sources in a copy of their trees under
-// work/src, which the client hosts bundle when EVENER_SRC names it.
-func undo(overlay map[string]string, work, patch string) error {
+// work/src, which the client hosts bundle when EVENER_SRC names it. With m,
+// what the patch changes in a Go file counts how often it runs.
+func undo(overlay map[string]string, work, patch string, m *marks) error {
 	text, err := os.ReadFile(patch)
 	if err != nil {
 		return err
@@ -32,6 +35,7 @@ func undo(overlay map[string]string, work, patch string) error {
 	}
 	clients := false
 	seen := map[string]bool{}
+	before := map[string]string{}
 	for _, m := range patched.FindAllStringSubmatch(string(text), -1) {
 		name := m[1]
 		if seen[name] {
@@ -49,8 +53,10 @@ func undo(overlay map[string]string, work, patch string) error {
 		if o, ok := overlay[abs]; ok {
 			from = o
 		}
+		before[name] = from
 		b, err := os.ReadFile(from)
 		if os.IsNotExist(err) {
+			before[name] = os.DevNull
 			continue // the patch brings it back
 		}
 		if err != nil {
@@ -67,7 +73,7 @@ func undo(overlay map[string]string, work, patch string) error {
 	if err := apply(dir, patch); err != nil {
 		return err
 	}
-	for name := range seen {
+	for _, name := range slices.Sorted(maps.Keys(seen)) {
 		abs, _ := filepath.Abs(name)
 		if !strings.HasSuffix(name, ".go") {
 			continue
@@ -75,10 +81,27 @@ func undo(overlay map[string]string, work, patch string) error {
 		overlay[abs] = filepath.Join(dir, name)
 		if _, err := os.Stat(overlay[abs]); os.IsNotExist(err) {
 			overlay[abs] = "" // the patch removes it
+		} else if m != nil {
+			if err := m.markGo(name, before[name], overlay[abs]); err != nil {
+				return err
+			}
 		}
 	}
 	if !clients {
 		return nil
+	}
+	if m != nil {
+		after := map[string]string{}
+		for name := range seen {
+			if ext := filepath.Ext(name); ext == ".ts" || ext == ".tsx" {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					after[name] = filepath.Join(dir, name)
+				}
+			}
+		}
+		if err := m.markClients(before, after); err != nil {
+			return err
+		}
 	}
 	for _, t := range clientTrees {
 		if err := linkTree(t, filepath.Join(src, t)); err != nil {

@@ -32,6 +32,7 @@ export class World {
     this.uncaughtList = [];
     this.finished = [];
     this.armed = null;
+    this.hits = {};
   }
   effect(realm, e) {
     this.effects.push(realm === this.current ? e : { ...e, client: realm.id });
@@ -177,6 +178,10 @@ const OPS = {
   },
   reset(request) {
     this.clear(request.seed);
+  },
+  // How often the places ran that dstbuild -marks has marked in the clients.
+  hits() {
+    return { result: this.hits };
   },
   debug(request) {
     this.debug = request.on !== false;

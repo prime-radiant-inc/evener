@@ -994,6 +994,10 @@ export function installBrowser(realm, { url, token, options, html, isPort }) {
   Object.assign(window, shims);
   for (const alias of ["window", "self", "globalThis", "top", "parent", "frames"]) window[alias] = window;
   window.event = undefined;
+  const { hits } = realm.world;
+  window.dstHit = (place) => {
+    hits[place] = (hits[place] ?? 0) + 1;
+  };
   return window;
 }
 

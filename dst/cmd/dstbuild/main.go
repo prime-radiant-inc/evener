@@ -23,14 +23,15 @@ func main() {
 	work := flag.String("work", ".build/dst", "directory for generated files")
 	tags := flag.String("tags", "", "extra build tags")
 	patch := flag.String("undo", "", "apply this patch to the product first, without touching the checkout")
+	mark := flag.Bool("marks", false, "with -undo: count how often what the patch changes runs, and list those places in marks.json under -work")
 	flag.Parse()
-	if err := run(*out, *work, *tags, *patch, flag.Args()); err != nil {
+	if err := run(*out, *work, *tags, *patch, *mark, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "dstbuild:", err)
 		os.Exit(1)
 	}
 }
 
-func run(out, work, tags, patch string, pkgs []string) error {
+func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 	work, err := filepath.Abs(work)
 	if err != nil {
 		return err
@@ -44,8 +45,17 @@ func run(out, work, tags, patch string, pkgs []string) error {
 		return err
 	}
 	if patch != "" {
-		if err := undo(overlay, work, patch); err != nil {
+		var m *marks
+		if mark {
+			m = &marks{}
+		}
+		if err := undo(overlay, work, patch, m); err != nil {
 			return err
+		}
+		if mark {
+			if err := m.write(work); err != nil {
+				return err
+			}
 		}
 	}
 	if err := addMain(overlay, work); err != nil {

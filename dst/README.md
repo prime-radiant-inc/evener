@@ -113,6 +113,21 @@ for, and how to provoke it, stays out, because the simulator must find it by its
 change to the code around such a fix changes the patch with it; one that no longer
 applies is reported as not built.
 
+For a missed case, `dstrecall` also says whether the simulator got there at all. The
+program it searches counts how often each place ran that the patch changes; that
+changes nothing about a run. The line of the case lists them under `marks`:
+
+- `runs` is 0 at every place: no seed gets there. A kind of work, a fault or a wait is missing.
+- The place ran, but a `… holds` place, which counts when a changed or removed condition
+  is true, did not: the simulator gets there, but never in the state that matters.
+- That ran as well: the wrong thing happened, or something else has to come with it, and
+  no check noticed. Replay `seed`, the first one that came by, with `-v`.
+
+"around it" stands at the nearest statement that can be counted when the change is inside
+one; it can run without the changed part. What changes outside of functions has no mark, and neither has
+Swift. `dstbuild -undo fix.patch -marks -work DIR` builds the same program by hand and writes the
+places to `DIR/marks.json`; `-results` then has their counts under `hits`, by position in that list.
+
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
 defect is fixed, add its plan here, with times instead of counted disk writes, so that
@@ -134,6 +149,7 @@ defect as known. With the repair, that entry goes and the plan moves up to `dst/
 | `clients` | The client hosts and the protocol the simulator drives them with (`clients/PROTOCOL.md`) |
 | `real` | The same plans on real processes with a real browser |
 | `cmd` | The builder, the recall counter and the command that adds up tallies |
+| `hits` | The counters that `dstbuild -marks` puts into the program |
 | `tally` | What very many runs add up to |
 
 Production code is not changed: the builder uses `go build -overlay`.
