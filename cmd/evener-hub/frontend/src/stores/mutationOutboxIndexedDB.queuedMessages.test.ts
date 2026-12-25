@@ -1857,9 +1857,7 @@ describe("a queued message its cancel takes back for editing", () => {
     const cancel = await f.storage.enqueueIntent(cancelIntent(), undefined, queuedIntent());
     return { cancel, messageId: takenBackMessageId(cancel.clientMutationId) };
   }
-  const inQueue = async (f: ReturnType<typeof fixture>) => [
-    ...messagesInQueue(await f.peer.listOutbox(), await f.peer.listRecovery()),
-  ];
+  const inQueue = async (f: ReturnType<typeof fixture>) => [...messagesInQueue(await f.peer.listOutbox())];
   // What the hub answers where no daemon runs the session: this attempt did
   // nothing, and an earlier one may have.
   async function refuseWithoutDaemon(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }) {
@@ -1887,17 +1885,6 @@ describe("a queued message its cancel takes back for editing", () => {
     const complete = transactionCompletion(tx);
     const record = await requestResult(tx.objectStore("outbox").get(cancel.clientMutationId));
     await requestResult(tx.objectStore("outbox").put({ ...record, state: "canceled" }));
-    await complete;
-    db.close();
-  }
-  // The transaction of a build that ties no message to a cancel.
-  async function refuseInOlderTab(f: ReturnType<typeof fixture>, cancel: { clientMutationId: string }, facts = {}) {
-    const db = await requestResult(f.indexedDB.open(f.databaseName));
-    const tx = db.transaction(["outbox", "recovery"], "readwrite");
-    const complete = transactionCompletion(tx);
-    const record = await requestResult(tx.objectStore("outbox").get(cancel.clientMutationId));
-    await requestResult(tx.objectStore("recovery").put({ ...record, recoveryKind: "rejected", ...facts }));
-    await requestResult(tx.objectStore("outbox").delete(cancel.clientMutationId));
     await complete;
     db.close();
   }
@@ -2023,34 +2010,6 @@ describe("a queued message its cancel takes back for editing", () => {
     await f.storage.transferToRecovery((await reopen(f)).clientMutationId, "orphaned");
 
     expect(await mayHaveRun(f)).toEqual([messageId]);
-    expect(await inQueue(f)).toEqual([]);
-  });
-
-  test("stays hidden behind a cancel an older tab refused, and goes with it", async () => {
-    for (const end of ["the refusal this tab gets", "the person's dismissal"]) {
-      const f = fixture();
-      const { cancel, messageId } = await takeBack(f);
-      await f.storage.markAttempted(cancel.clientMutationId);
-      await refuseInOlderTab(f, cancel);
-      expect(await inQueue(f), end).toEqual([messageId]);
-
-      if (end === "the person's dismissal") await f.storage.discardRecovery(cancel.clientMutationId);
-      else await f.storage.transferToRecovery(cancel.clientMutationId, "rejected", "refused");
-
-      expect(await f.peer.getRecovery(messageId), end).toBeUndefined();
-    }
-  });
-
-  test("outlives the dismissal of a cancel an older tab refused after one with no answer", async () => {
-    const f = fixture();
-    const { cancel, messageId } = await takeBack(f);
-    await f.storage.markAttempted(cancel.clientMutationId);
-    await f.storage.markAttempted(cancel.clientMutationId);
-    await refuseInOlderTab(f, cancel, { wireDeliveryUncertain: true });
-
-    await f.storage.discardRecovery(cancel.clientMutationId);
-
-    expect(await f.peer.getRecovery(messageId)).toBeDefined();
     expect(await inQueue(f)).toEqual([]);
   });
 

@@ -2674,7 +2674,7 @@ export async function readMutationPersistence(targetRef?: string): Promise<Mutat
     left.intentSequence - right.intentSequence;
   merged.sort(bySequence);
   mergedRecovery.sort(bySequence);
-  const inQueue = messagesInQueue(merged, mergedRecovery);
+  const inQueue = messagesInQueue(merged);
   const waiting = new Map(
     mergedRecovery
       .filter((record) => inQueue.has(record.clientMutationId))
@@ -2703,7 +2703,7 @@ function takenBackMessage(ref: string, messageId: string): Promise<MutationRecov
       const { outbox, recovery } = await readMutationPersistence(ref);
       const message = recovery.find((record) => record.clientMutationId === messageId);
       const asking = outbox.filter((record) => record.state !== "canceled");
-      if (!message && messagesInQueue(asking, []).has(messageId)) return;
+      if (!message && messagesInQueue(asking).has(messageId)) return;
       unsubscribe();
       resolve(message && !mayHaveRunInQueue(message) ? message : undefined);
     };
