@@ -190,7 +190,9 @@ session's age. A cleared session has no row and no search result of its own;
 its journal stays on disk and readable by its thread ID. A replacement that was
 cleared in turn also stays readable by the ref its own ID forms, as history
 only: a resume under that ref starts the newest session. Deleting the
-conversation removes every session it moved through. A question about what one
+conversation, by its ref or by the ID of the session that answers for it,
+removes every session it moved through; deleting a replacement that was cleared
+in turn removes that session alone. A question about what one
 session recorded, such as the receipt of a message, the outcome of a scheduled
 run or the rest of a truncated item, names that session and is answered from its
 journal, also when the ref repeats the ID.
