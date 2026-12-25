@@ -98,10 +98,10 @@ struct LaunchDefaultsView: View {
 }
 
 /// A configuration file in the project that needs approval before it is used.
-private struct ProjectConfigFile: Identifiable {
+struct ProjectConfigFile: Identifiable {
     let name: String
     let status: RepoLaunchConfigStatus
-    var id: String { name }
+    var id: String { status.path }
 
     /// The file's path in the project, or its whole path when it lies outside.
     func title(in project: String) -> String {
@@ -110,11 +110,13 @@ private struct ProjectConfigFile: Identifiable {
     }
 
     static func present(in resolved: LaunchConfigResolved) -> [ProjectConfigFile] {
-        [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]
-            .compactMap { name, status in
-                guard let status, !status.hash.isEmpty else { return nil }
-                return ProjectConfigFile(name: name, status: status)
-            }
+        let own: [(String, RepoLaunchConfigStatus?)] =
+            [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]
+        // The hash in an approval tells the MCP files apart.
+        return (own + resolved.namedMcp.map { ("mcp.json", $0) }).compactMap { name, status in
+            guard let status, !status.hash.isEmpty else { return nil }
+            return ProjectConfigFile(name: name, status: status)
+        }
     }
 }
 

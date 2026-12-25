@@ -47,20 +47,30 @@ func ApprovedProjectMCP(stateRoot string) mcpconfig.ProjectApproval {
 // MCPStatus reports the .evener/mcp.json a session in cwd would read and whether
 // the user approved it.
 func MCPStatus(stateRoot, cwd string) (*RepoStatus, error) {
-	path := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd))
+	path := ownMCPPath(cwd)
 	if path == "" {
 		return &RepoStatus{Trust: TrustAbsent}, nil
 	}
 	return mcpFileStatus(stateRoot, cwd, path)
 }
 
+func ownMCPPath(cwd string) string {
+	return mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd))
+}
+
 // NamedMCPStatuses reports the MCP config files that launch files name in cwd's
-// project, given as Resolved.ProjectMCPConfigs, leaving out missing ones. The
-// error joins the files that could not be read, and the rest are still reported.
+// project, given as Resolved.ProjectMCPConfigs. It reports each once and leaves
+// out missing ones and the .evener/mcp.json that MCPStatus covers. The error joins
+// the files that could not be read, and the rest are still reported.
 func NamedMCPStatuses(stateRoot, cwd string, paths []string) ([]*RepoStatus, error) {
 	var statuses []*RepoStatus
 	var unreadable []error
+	seen := map[string]bool{ownMCPPath(cwd): true}
 	for _, path := range paths {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
 		status, err := mcpFileStatus(stateRoot, cwd, path)
 		if err != nil {
 			unreadable = append(unreadable, err)

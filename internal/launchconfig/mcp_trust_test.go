@@ -249,19 +249,22 @@ func TestStateDirectorySettingsNameTheUsersOwnMCPConfigs(t *testing.T) {
 }
 
 // Every MCP config file of a project can be reviewed on its own, in any order, in a
-// Git checkout and in a plain directory. One that cannot be read hides no other.
+// Git checkout and in a plain directory. One that cannot be read hides no other, and
+// one named more than once is listed once.
 func TestEachProjectMCPFileIsApprovedOnItsOwn(t *testing.T) {
 	for _, git := range []bool{true, false} {
 		stateRoot, dir := t.TempDir(), t.TempDir()
 		var want []string
 		if git {
 			dir = gitProject(t)
-			want = append(want, mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(dir)))
+			own := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(dir))
+			dir = filepath.Dir(filepath.Dir(own))
+			want = append(want, own)
 		}
 		want = append(want, filepath.Join(dir, "a.json"), filepath.Join(dir, "tools", "b.json"))
 		writeFile(t, filepath.Join(dir, "a.json"), `{"mcpServers":{"a":{"command":"/bin/true"}}}`)
 		writeFile(t, filepath.Join(dir, "tools", "b.json"), `{"mcpServers":{"b":{"command":"/bin/true"}}}`)
-		writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"a.json", "missing.json", "tools", "tools/b.json"}})
+		writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"a.json", "missing.json", "tools", "tools/b.json", ".evener/mcp.json", "a.json"}})
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 		started := func() int {
