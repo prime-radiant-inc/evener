@@ -38,7 +38,7 @@ import {
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
-import { useBodyHydration, useHydratedItem } from "./bodyHydration";
+import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
@@ -349,6 +349,7 @@ const ToolCallContent = memo(function ToolCallContent({
   // body arrives. A collapsed row never asks.
   const hydrator = useBodyHydration();
   const hydratedItem = useHydratedItem(item, hydrator);
+  const bodyMissing = useBodyMissing(hydratedItem, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const hydrating = expanded && hydratedItem.bodyOmitted === true;
   // An outlined delegate already names its child, so the card can mount and
@@ -536,7 +537,11 @@ const ToolCallContent = memo(function ToolCallContent({
       {expanded && (
         <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
           {hydrating && !outlinedDelegate ? (
-            <ToolBodyPlaceholder />
+            bodyMissing ? (
+              <MissingBody />
+            ) : (
+              <ToolBodyPlaceholder />
+            )
           ) : (
             <>
               {showErrorText && <div className={CLASS.error}>{hydratedItem.error}</div>}
