@@ -1156,6 +1156,9 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 			return
 		}
+		if warning, ok := data.(events.WarningData); ok && warning.SummaryFailure != nil && trigger == triggerManual && ctx.Err() != nil {
+			return // whoever asked for it, or the close, ended the summary call
+		}
 		s.emit(data)
 	}
 	// commitTranscriptsLocked and flush are the two staged-commit phases a
