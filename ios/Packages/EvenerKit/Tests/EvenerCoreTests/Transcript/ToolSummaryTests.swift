@@ -148,11 +148,22 @@ import Testing
         #expect(name == (try wire.step("call_unknown").toolName))
     }
 
-    @Test func everyRecordedStepHasASummary() throws {
+    /// The recorded tools with no summary or evidence form of their own.
+    @Test func onlyTheseRecordedToolsFallBackToTheGenericForms() {
+        var unsummarized: Set<String> = []
+        var raw: Set<String> = []
         for step in wire.folded where step.type == "commandExecution" {
-            _ = ToolSummary(step, cwd: wire.cwd)
-            _ = ToolEvidence(step, cwd: wire.cwd)
+            let tool = step.toolName ?? ""
+            if case .other = ToolSummary(step, cwd: wire.cwd) { unsummarized.insert(tool) }
+            if case .raw = ToolEvidence(step, cwd: wire.cwd) { raw.insert(tool) }
         }
+        #expect(
+            unsummarized == ["find_session_transcripts", "manage_worktree", "read_transcript", "reindex_workspace"])
+        #expect(
+            raw == unsummarized.union([
+                "doctor_evener", "github__create_issue", "job_list", "job_status", "job_stop",
+                "linear_app__list_issues", "model_list", "notes_read", "update_goal",
+            ]))
     }
 }
 

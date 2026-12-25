@@ -110,4 +110,55 @@ struct AcpPermissionStoreTests {
         await permissions.resolve(pendingPermission, optionId: "allow_always")
         #expect(connection.calls.count == 2)
     }
+
+    @Test func aFailedRereadStaysUnconfirmedUntilARereadSucceeds() async {
+        connection.on(.evenerAcpPermissionResolve) { _ in EmptyResponse() }
+        source.failure = HubConnectionError.timedOut
+        let permissions = store()
+        await permissions.resolve(pendingPermission, optionId: "allow_once")
+        #expect(permissions.unconfirmed)
+        #expect(!permissions.refreshing)
+        await permissions.refresh()
+        #expect(permissions.unconfirmed)
+        source.failure = nil
+        await permissions.refresh()
+        #expect(!permissions.unconfirmed)
+    }
+
+    @Test(arguments: [true, false])
+    func aDecisionAnsweredAfterDisposalChangesNothing(succeeds: Bool) async {
+        let reply = Gate()
+        connection.on(.evenerAcpPermissionResolve) { _ in
+            await reply.wait()
+            if !succeeds { throw HubConnectionError.connectionLost }
+            return EmptyResponse()
+        }
+        let permissions = store()
+        let decision = Task { await permissions.resolve(pendingPermission, optionId: "allow_once") }
+        #expect(await settled { reply.arrivals == 1 })
+        permissions.dispose()
+        reply.open()
+        await decision.value
+        await permissions.refresh()
+        #expect(source.rereads == 0)
+        #expect(permissions.inFlight == "req-1")
+        #expect(!permissions.unconfirmed)
+    }
+
+    @Test(arguments: [true, false])
+    func aRereadAnsweredAfterDisposalChangesNothing(succeeds: Bool) async {
+        connection.on(.evenerAcpPermissionResolve) { _ in EmptyResponse() }
+        let reread = Gate()
+        source.onReread = { await reread.wait() }
+        source.failure = succeeds ? nil : HubConnectionError.timedOut
+        let permissions = store()
+        let decision = Task { await permissions.resolve(pendingPermission, optionId: "allow_once") }
+        #expect(await settled { reread.arrivals == 1 })
+        permissions.dispose()
+        reread.open()
+        await decision.value
+        #expect(permissions.refreshing)
+        #expect(!permissions.unconfirmed)
+        #expect(permissions.pending.isEmpty)
+    }
 }
