@@ -80,15 +80,17 @@ when the turn that took the answer settles.
 ## An answer that is taken back
 
 A client stops offering a question once its answer is in the outbox, before
-the session has it. On Android, Edit or Remove on an answer that provably never
-left the client offers the question again on the same screen, with the choices
-it carried, while the session still waits for it. After Edit the text stays in
-the composer below the question, and Send answers with it.
+the session has it. In the browser and on Android, Edit or Remove on an answer
+that provably never left the client offers the question again on the same
+screen, with the choices it carried, while the session still waits for it.
+After Edit on Android the text stays in the composer below the question, and
+Send answers with it. The browser hides its composer while a question waits and
+keeps the text in the draft.
 
 - An answer that was attempted, or whose delivery is uncertain, stays the
   answer when its row goes away: it may already have settled the question.
 - An answer a Stop holds is still the person's to send, so its question returns
-  only when the held row is dropped.
+  only when the held row is taken back. The browser's Retry keeps it the answer.
 - While Android still shows a question whose answer went out, Send waits: a
   connected session takes no other message until the answer lands.
 
