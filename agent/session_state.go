@@ -196,6 +196,21 @@ func (s *Session) nonMutationWorkPending() bool {
 	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttentionArmRetry() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.peekNotifications() > 0
 }
 
+// notificationWakeOwed reports whether a notification wake has something to pass
+// on: a report for this session, news for one of its delegates, or the notice of
+// a job or a watch. Whoever sends such a wake for work already owed, or sends one
+// again that was turned away, asks this.
+func (s *Session) notificationWakeOwed() bool {
+	return s.pendingRootDelegateAttention() || s.delegateAttentionWakeOwed() || s.peekNotifications() > 0
+}
+
+// delegateAttentionWakeOwed reports whether a notification input of the root
+// would wake a delegate for news now. News a Stop holds back waits for the
+// person, and a delegate that already runs with its news unread needs no wake.
+func (s *Session) delegateAttentionWakeOwed() bool {
+	return s.hasPendingDelegateAttention() && s.delegateController.hasRunnableDelegateAttention() && !s.rootAttentionRailParked()
+}
+
 func (s *Session) hasPendingDelegateAttention() bool {
 	return s != nil && s.isRootDelegateAttentionReceiver() && s.delegateController.hasPendingDelegateAttention()
 }

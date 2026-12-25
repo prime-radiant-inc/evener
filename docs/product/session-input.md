@@ -167,20 +167,21 @@ daemon dies between the two steps, the reservation ends with it:
   goes on without it, and a promote of it is refused as not accepted.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
-`SteeringHeld`. A start that waits behind a parked message or a person's parked
-steer waits with it until the hold is released, or until nothing parked is left
-ahead of it. A start with nothing parked ahead of it runs once the Stop is done.
-A fresh start, queue, steer, drain or promote clears both holds;
-removing one queued entry does not. Holds survive worker exit, Stop timeout and
-harness failure. An admitted Stop keeps durable ownership until it completes even
-if the requesting client disconnects, so a retry reports the recorded receipt as
-replayed. A harness failure retires the generation without setting a
-hold, so after a successful resume unparked input runs again; the uncertain
-prompt of a failed turn is never replayed automatically. A helper that still has
-news to take waits for the person too: while a hold stands, the retry that would
-bring it the news does not wake the session. ACP task reminders and
-human-note edits use the same steering rail, with daemon-sourced task steering
-rows carrying their `steeringKind` and user-sourced note steering carrying
+`SteeringHeld`. While either stands, delegates' reports to the session and the
+session's news for its idle delegates wait with them, and the retry that would
+pass that news on does not wake the session. A start that waits behind a parked
+message or a person's parked steer waits with it until the hold is released, or
+until nothing parked is left ahead of it. A start with nothing parked ahead of it
+runs once the Stop is done. A fresh start, queue, steer, drain or promote clears
+both holds and wakes the session for what waited; removing one queued entry does
+not. Holds survive worker exit, Stop timeout and harness
+failure. An admitted Stop keeps durable ownership until it completes even if the
+requesting client disconnects, so a retry reports the recorded receipt as
+replayed. A harness failure retires the generation without setting a hold, so
+after a successful resume unparked input runs again; the uncertain prompt of a
+failed turn is never replayed automatically. ACP task reminders and human-note
+edits use the same steering rail, with daemon-sourced task steering rows
+carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
 Every client shows the same waiting inputs, whether it was open when they
