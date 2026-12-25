@@ -1,0 +1,48 @@
+{
+	"name": "sessions-of-a-lost-machine-leave-live",
+	"seed": 3170109,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-3",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 19,
+			"do": "start",
+			"on": "web-1",
+			"chat": 1,
+			"host": "far",
+			"text": "m1 [fail 642]"
+		},
+		{
+			"at": 3299,
+			"do": "start",
+			"on": "web-1",
+			"chat": 2,
+			"host": "far",
+			"text": "m2 [fail 37]"
+		},
+		{
+			"at": 36449,
+			"do": "cut",
+			"on": "ssh",
+			"chat": 2,
+			"mode": "reset",
+			"for": 2856
+		}
+	],
+	"uses": [
+		"accounts",
+		"compact",
+		"machine",
+		"script",
+		"eyes"
+	],
+	"wake": true
+}

@@ -1,0 +1,68 @@
+{
+	"name": "queued-message-twice-while-notices-are-slow",
+	"seed": 3170631,
+	"lag": 2500,
+	"clients": [
+		{
+			"id": "ios-1",
+			"kind": "ios"
+		}
+	],
+	"steps": [
+		{
+			"at": 151,
+			"do": "start",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m1 [job 2487]"
+		},
+		{
+			"at": 16565,
+			"do": "open",
+			"on": "ios-1",
+			"chat": 1
+		},
+		{
+			"at": 22550,
+			"do": "note",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "note 0"
+		},
+		{
+			"at": 26910,
+			"do": "send",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m3 [jobs 22 6386][jobs 39 29217]"
+		},
+		{
+			"at": 31009,
+			"do": "send",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m4 [run 300]"
+		},
+		{
+			"at": 34858,
+			"do": "send",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m5 [ask]"
+		},
+		{
+			"at": 88635,
+			"do": "send",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m13 [wait 508]"
+		}
+	],
+	"uses": [
+		"crowd",
+		"notes",
+		"script",
+		"eyes"
+	],
+	"wake": true
+}

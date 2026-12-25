@@ -1,0 +1,101 @@
+{
+	"name": "copy-leaves-the-list-after-a-power-cut",
+	"seed": 3170820,
+	"yield": 5,
+	"lag": 50,
+	"think": 3000,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-2",
+			"kind": "web",
+			"profile": "p-web-1"
+		}
+	],
+	"steps": [
+		{
+			"at": 259,
+			"do": "start",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m1 [say]",
+			"when": {
+				"on": "web-2",
+				"op": 1,
+				"limit": 1500
+			}
+		},
+		{
+			"at": 3950,
+			"do": "open",
+			"on": "web-1",
+			"chat": 1
+		},
+		{
+			"at": 4468,
+			"do": "script",
+			"chat": 1,
+			"text": "start m2 [say]\ntitle title 991\nqueue m3 [job 3049] [fail 570]"
+		},
+		{
+			"at": 6742,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m4 [say]",
+			"mode": "queue",
+			"when": {
+				"on": "hub",
+				"op": 1,
+				"file": ".log.jsonl",
+				"after": true,
+				"for": 679,
+				"locks": 2,
+				"limit": 1500
+			}
+		},
+		{
+			"at": 9101,
+			"do": "fork",
+			"on": "web-2",
+			"chat": 1,
+			"mode": "defer 1",
+			"n": 2
+		},
+		{
+			"at": 9745,
+			"do": "power",
+			"mode": "lazy",
+			"for": 71,
+			"when": {
+				"on": "daemon",
+				"op": 3,
+				"for": 546,
+				"limit": 1500
+			}
+		},
+		{
+			"at": 9752,
+			"do": "script",
+			"chat": 2,
+			"text": "start m9 [say 6 44]\nqueue m10 [say 8 118]\nqueue m11 [say 8 186]\ntitle title 941\nsteer m12 [say]"
+		},
+		{
+			"at": 11622,
+			"do": "send",
+			"on": "web-2",
+			"chat": 2,
+			"text": "m13 [many 3 55] [say 3 8]"
+		}
+	],
+	"uses": [
+		"copies",
+		"crowd",
+		"power",
+		"script",
+		"eyes"
+	]
+}
