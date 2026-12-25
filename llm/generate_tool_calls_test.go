@@ -154,3 +154,21 @@ func TestPrepareToolsPreservesTheNoArgumentDefinition(t *testing.T) {
 		t.Fatal("the no-argument tool must still be callable")
 	}
 }
+
+func TestPrepareToolsRejectsDefinitionsItCannotCompile(t *testing.T) {
+	t.Parallel()
+	cases := map[string]ToolDefinition{
+		"name with a hyphen":      {Name: "bad-name", Parameters: map[string]any{"type": "object"}},
+		"root is not an object":   {Name: "x", Parameters: map[string]any{"type": "array"}},
+		"invalid pattern":         {Name: "x", Parameters: map[string]any{"type": "object", "patternProperties": map[string]any{"[": map[string]any{}}}},
+		"schema is not JSON data": {Name: "x", Parameters: map[string]any{"type": "object", "default": make(chan int)}},
+	}
+	for name, def := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, _, err := prepareTools([]Tool{{Definition: def}}); err == nil {
+				t.Fatal("prepareTools accepted the definition")
+			}
+		})
+	}
+}

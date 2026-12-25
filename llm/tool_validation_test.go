@@ -107,3 +107,48 @@ func TestRequestValidate_ToolsValidated(t *testing.T) {
 		t.Fatalf("expected nil schema to be allowed; got %v", err)
 	}
 }
+
+func TestRequestValidate_RequiresModelAndMessages(t *testing.T) {
+	t.Parallel()
+	for name, req := range map[string]Request{
+		"empty":         {},
+		"blank model":   {Model: " ", Messages: []Message{User("hi")}},
+		"model only":    {Model: "m"},
+		"messages only": {Messages: []Message{User("hi")}},
+	} {
+		if err := req.Validate(); err == nil {
+			t.Errorf("%s: Validate() accepted the request", name)
+		}
+	}
+}
+
+func TestRequestValidate_ToolParametersRoot(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		params map[string]any
+		valid  bool
+	}{
+		{"nil", nil, true},
+		{"object", map[string]any{"type": "object"}, true},
+		{"object with case and padding", map[string]any{"type": " OBJECT "}, true},
+		{"no type", map[string]any{}, false},
+		{"non-string type", map[string]any{"type": 1}, false},
+		{"array", map[string]any{"type": "array"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := Request{Model: "m", Messages: []Message{User("hi")}, Tools: []ToolDefinition{{Name: "ok", Parameters: tc.params}}}
+			err := req.Validate()
+			if tc.valid && err != nil {
+				t.Fatalf("Validate() = %v, want valid", err)
+			}
+			if !tc.valid {
+				if _, ok := errors.AsType[*ConfigurationError](err); !ok {
+					t.Fatalf("Validate() = %v, want a ConfigurationError", err)
+				}
+			}
+		})
+	}
+}
