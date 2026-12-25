@@ -2,7 +2,10 @@
 
 A session on a connected host is addressed by a host-qualified ref such as
 `m5max:<id>`. The controller routes reads and actions to the hub on that host;
-the session itself runs on the owning machine.
+the session itself runs on the owning machine. The ref stays the same
+when a Clear replaces the session behind it, so a forwarded read or action
+names the session by its ref and carries a thread ID only if the caller gave
+one.
 
 ## Effective capability
 
