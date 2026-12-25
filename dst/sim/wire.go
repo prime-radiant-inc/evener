@@ -313,6 +313,7 @@ func (c *Client) answered(s *socket, data []byte) {
 		}
 		c.joined = true
 		if from.method == "turn/interrupt" {
+			c.stopped = c.w.Now()
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
 		if from.answer {

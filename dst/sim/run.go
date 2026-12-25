@@ -35,6 +35,7 @@ type Submission struct {
 	Withdrawn string `json:"withdrawn,omitempty"`
 	starting  bool   // the first message of a new session
 	again     bool   // it came back to the box and was sent anew
+	heldUp    bool   // Start waited for the answer to a Stop
 	blind     bool   // it started a session at a hub that cannot tell a repeated start from a new one
 	text      string // as planned
 	boot      int    // which start of the client took it
@@ -744,14 +745,23 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		// The session started before opened in its place. The form keeps what was
 		// typed, and the person opens it again.
 		away := why == "the new-session form went away"
+		// The hub answers one connection in order, so what the form reads waits
+		// behind a Stop that takes long (docs/product/friction.md, H18). The form
+		// has to fill by itself soon after the Stop is answered.
+		behind := x.starting && !taken && why == "Start is disabled: waiting" && r.behindStop(c)
 		if taken {
 			r.tookBy[x.Marker] = c
+			if x.heldUp {
+				r.W.known("a slow Stop holds up the form", fmt.Sprintf("%s could start %s only after a Stop was answered", c.ID, x.Marker))
+			}
+		} else if x.heldUp = x.heldUp || behind; behind {
+			tries++
 		} else if !away || tries == 1 {
 			down.why = why
 			r.turnedDown(down)
 		}
 		r.W.K.Trace.Note(x.Client, "sent", fmt.Sprintf("%s taken=%v %s", x.Marker, taken, why))
-		if chat != nil && (away || why == "the model is not offered") && tries > 1 {
+		if chat != nil && (away || behind || why == "the model is not offered") && tries > 1 {
 			chat.starting = c
 			r.W.After(2*time.Second, func() {
 				chat.starting = nil
@@ -778,6 +788,22 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		return
 	}
 	note(taken, why)
+}
+
+// behindStop reports whether a Stop of this client is still without an answer,
+// or was answered so recently that its form may still be filling.
+func (r *Runner) behindStop(c *Client) bool {
+	if c.stopped > 0 && r.W.Now()-c.stopped < 5*time.Second {
+		return true
+	}
+	for _, s := range c.conns {
+		for _, a := range s.asks {
+			if a.method == "turn/interrupt" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // machineOf is what a person chooses in the form of a new session that shall

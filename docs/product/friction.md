@@ -68,6 +68,7 @@ and should not be presented as reproduced production incidents.
 | [H15](#h15-empty-list-until-a-host-attaches-again) | Low | After a hub restart another machine's sessions are missing from the list for some seconds | S02, S06, S07 |
 | [H16](#h16-a-connection-for-every-page-read-from-an-older-daemon) | Low | Reading a busy session of an older daemon opens a connection for every page | S07, S08 |
 | [H17](#h17-confirmed-list-changes-and-a-power-cut) | Low | A pin, archive or favorite the hub confirmed can be gone after a power cut | S02, S03, S06 |
+| [H18](#h18-a-slow-stop-holds-up-the-new-session-form) | Low | While a Stop takes long, the New session form shows no models or folders and Start stays off | S02, S08, S11 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
 | [T04](#t04-read-only-directory-symlinks) | Medium (deferred) | A derived read-only delegate cannot browse an allowed target through a symlink | S12, S14 |
@@ -1309,6 +1310,27 @@ the hub writes far more often, keep the cheaper commit.
 
 **When discussed.** Record which of these stores may lose a confirmed change in a
 power cut, and how much of the last time that can be.
+
+### H18 A slow Stop holds up the New session form
+
+**Current behavior.** A Stop can take several seconds, for example while helpers
+end or the disk is slow. A person who opens the New session form on the same
+client in that time sees its models and folders late, and Start stays off until
+they arrive. Nothing is lost: the Stop is answered, the form then fills by
+itself, and Start comes on.
+
+**Evidence.** The hub handles the requests of one connection in the order in
+which they arrive, on purpose: `runWorker` in
+[dispatch.go](../../internal/appserver/dispatch.go) lets nothing overtake an
+earlier request that changes something, and a Stop is one. The form's reads wait
+behind it.
+
+**Discuss.** Whether reads that have nothing to do with the session being stopped
+may go ahead of a Stop, or the hub confirms a Stop before the session has come to
+rest. Both change the order that clients rely on.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
 
 ## Agent capabilities and terminal workflow
 

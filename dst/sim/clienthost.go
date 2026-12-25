@@ -179,6 +179,7 @@ type Client struct {
 	timer    time.Time                // zero when the client waits for nothing
 	hc       *http.Client
 	Uncaught []string
+	stopped  time.Duration   // when the hub last confirmed a Stop of it
 	joined   bool            // the hub has answered it since it was started
 	since    time.Duration   // when it last connected
 	changed  bool            // something was done to it since it was last filmed
