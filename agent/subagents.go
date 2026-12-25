@@ -3101,8 +3101,8 @@ func (a *subagent) scheduleRunIdleRelease(f subagentFinalize) {
 // generation's finish, its trigger and its announcements. It returns why the
 // generation is not settled.
 func (a *subagent) settleRun(f subagentFinalize) error {
-	// The finished generation's announcements (its idle snapshot, and its
-	// result to the parent and any waiting send) wait until the tail's end:
+	// The finished generation's announcements (its idle snapshot, its result
+	// to the parent and any waiting send, and a closure) wait until the tail's end:
 	// see announceFinishedGeneration.
 	var announcements delegateMutationPlans
 	var finishErr error
@@ -3126,8 +3126,8 @@ func (a *subagent) settleRun(f subagentFinalize) error {
 		// The batch that carries the outcome and its hold landed when only the
 		// plan execution afterwards failed; the latch can clear in that case.
 		finishBatchErr = finishErr
-		announcements = delegateMutationPlans{updates: plans.updates, deliveries: plans.deliveries}
-		plans.updates, plans.deliveries = nil, nil
+		announcements = delegateMutationPlans{updates: plans.updates, deliveries: plans.deliveries, closedDelegateID: plans.closedDelegateID}
+		plans.updates, plans.deliveries, plans.closedDelegateID = nil, nil, ""
 		if executeErr := a.sess.executeDelegateMutationPlans(plans); finishErr == nil {
 			finishErr = executeErr
 		}

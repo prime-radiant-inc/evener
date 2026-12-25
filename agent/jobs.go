@@ -974,14 +974,15 @@ func (jm *jobManager) close() error {
 // running-job wait so serial child teardown cannot renew a fresh closeGrace
 // window per child after the inherited deadline has expired. Pending watch sends
 // are dropped, except those that wait at their source for a delegate's return or
-// next run: a later process still owes that delegate the news. A nil ctx carries
+// next run, or whose delegate is closed for good: a later process still owes that
+// delegate or the root the news. A nil ctx carries
 // no deadline, preserving the previous behavior for callers with no cascade to
 // inherit from.
 func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	waiting, _ := jm.waitingWatchSends(false)
+	kept, _ := jm.owedWatchSends(false, (*delegateTreeController).newsOutlivesSourceLocked)
 	jm.watchNotifyMu.Lock()
 	jm.mu.Lock()
 	jm.closing = true
@@ -1002,7 +1003,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 		dropped = append(dropped, watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()))
 	}
 	for i := range dropped {
-		dropped[i].events = slices.DeleteFunc(dropped[i].events, func(event jobstore.Event) bool { return waiting[event.WatchSend.Key] })
+		dropped[i].events = slices.DeleteFunc(dropped[i].events, func(event jobstore.Event) bool { return kept[event.WatchSend.Key] })
 	}
 	running := make([]jobRuntimeHandle, 0, len(jm.running))
 	for _, run := range jm.running {

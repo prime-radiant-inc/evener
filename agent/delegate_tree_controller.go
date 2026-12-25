@@ -1727,6 +1727,7 @@ func (c *delegateTreeController) emitDelegateUpdates(plans delegateMutationPlans
 		c.mu.Lock()
 		closed := c.subtreeMembersLocked(plans.closedDelegateID)
 		c.mu.Unlock()
+		c.handOverWatchSendsOfClosed(closed)
 		if err := c.deliverColdWatchSends(closed); err != nil {
 			slog.Warn("watch news of a closed delegate waits for the next start", "delegate", plans.closedDelegateID, "err", err)
 		}
