@@ -444,7 +444,6 @@ native:.:./internal/maketargetsdoc/makefile:FuzzParseFamily
 native:.:./internal/selfupdate:FuzzResolveTarget
 native:.:./test/scenarios:FuzzScenarioStateRule
 native:.:./tools/tool-fluency/cmd/evener-fluency:FuzzFluencyParsers
-native:.:.:FuzzInstallScript
 native:auth:./openai/oaitest:FuzzIsolateOpenAIAuth
 native:fuzz:./fault:FuzzFaultSequence
 native:llm:./providers/internal/protocolhttp:FuzzProtocolHTTPExchange

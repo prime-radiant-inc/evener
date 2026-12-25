@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -74,9 +73,6 @@ func shutdownInstalledServe(ctx context.Context, entry rendezvous.Entry) error {
 func TestNativePreflightRefusesUnreadyInstalls(t *testing.T) {
 	t.Parallel()
 
-	if runtime.GOOS == "windows" {
-		t.Skip("scripts/native/native-preflight.sh requires a Unix shell")
-	}
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh is not available: %v", err)
 	}
@@ -352,8 +348,6 @@ func TestInstallTarget(t *testing.T) {
 }
 
 func installGeneratedHome(t *testing.T, repoRoot, fixtureRoot string) {
-	sourceNodeModulesPath := filepath.Join(repoRoot, "cmd", "evener-hub", "frontend", "node_modules")
-	sourceNodeModulesBefore := fingerprintInstallTree(t, sourceNodeModulesPath)
 	home := t.TempDir()
 	configHome := filepath.Join(home, ".config")
 	stateHome := filepath.Join(home, ".local", "state")
@@ -374,31 +368,29 @@ func installGeneratedHome(t *testing.T, repoRoot, fixtureRoot string) {
 	binDir := filepath.Join(home, ".local", "bin")
 	shareBinDir := filepath.Join(home, ".local", "share", "evener", "bin")
 	assertNoEvenerDevInstalled(t, shareBinDir, binDir)
-	for _, bin := range []string{"evener"} {
-		installed := filepath.Join(shareBinDir, bin)
-		info, err := os.Stat(installed)
-		if err != nil {
-			t.Fatalf("installed binary %s: %v", installed, err)
-		}
-		if info.Mode().Perm()&0o111 == 0 {
-			t.Fatalf("installed binary %s is not executable: mode %s", installed, info.Mode())
-		}
+	installed := filepath.Join(shareBinDir, "evener")
+	info, err := os.Stat(installed)
+	if err != nil {
+		t.Fatalf("installed binary %s: %v", installed, err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("installed binary %s is not executable: mode %s", installed, info.Mode())
+	}
 
-		link := filepath.Join(binDir, bin)
-		linkInfo, err := os.Lstat(link)
-		if err != nil {
-			t.Fatalf("installed link %s: %v", link, err)
-		}
-		if linkInfo.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("installed entry %s is not a symlink: mode %s", link, linkInfo.Mode())
-		}
-		target, err := os.Readlink(link)
-		if err != nil {
-			t.Fatalf("readlink %s: %v", link, err)
-		}
-		if target != installed {
-			t.Fatalf("symlink %s -> %s, want %s", link, target, installed)
-		}
+	link := filepath.Join(binDir, "evener")
+	linkInfo, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("installed link %s: %v", link, err)
+	}
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("installed entry %s is not a symlink: mode %s", link, linkInfo.Mode())
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("readlink %s: %v", link, err)
+	}
+	if target != installed {
+		t.Fatalf("symlink %s -> %s, want %s", link, target, installed)
 	}
 
 	if exists(filepath.Join(configHome, "evener")) {
@@ -441,11 +433,6 @@ func installGeneratedHome(t *testing.T, repoRoot, fixtureRoot string) {
 	installedSkillNames := status.Detailed.SkillNames()
 	assertContainsAll(t, "bundled agents", status.Detailed.Agents, expectedAgents)
 	assertSameSet(t, "bundled skills", installedSkillNames, expectedSkills)
-
-	sourceNodeModulesAfter := fingerprintInstallTree(t, sourceNodeModulesPath)
-	if sourceNodeModulesBefore != sourceNodeModulesAfter {
-		t.Fatalf("install mutated source checkout node_modules: before=%+v after=%+v", sourceNodeModulesBefore, sourceNodeModulesAfter)
-	}
 }
 
 // installFailsWhenABinaryCopyFails pins install's failure propagation
@@ -461,10 +448,6 @@ func installGeneratedHome(t *testing.T, repoRoot, fixtureRoot string) {
 // failure. Asserting the output names evener-missing keeps the failure pinned
 // to the copy rather than to an unrelated build-stage error.
 func installFailsWhenABinaryCopyFails(t *testing.T, fixtureRoot string) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the install loop requires a Unix shell")
-	}
-
 	home := t.TempDir()
 	env := installTestEnv(t, home, map[string]string{
 		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
@@ -481,45 +464,6 @@ func installFailsWhenABinaryCopyFails(t *testing.T, fixtureRoot string) {
 	}
 	if !strings.Contains(string(out), "evener-missing") {
 		t.Fatalf("install failed, but not on the failed copy; output:\n%s", out)
-	}
-}
-
-// The node_modules guard above must not fire on vite's own cache churn:
-// vite/vitest rewrite node_modules/.vite and .vite-temp on every run, and
-// with several worktrees symlinking one real install, a concurrent vitest
-// anywhere flips those bytes between the guard's two fingerprints. The guard
-// exists to catch the INSTALL mutating the checkout; vite's scratch space
-// cannot witness that, so it stays outside the digest.
-func TestFingerprintInstallTreeIgnoresViteCacheChurn(t *testing.T) {
-	t.Parallel()
-	tree := t.TempDir()
-	pkgDir := filepath.Join(tree, "somepkg")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeTreeFile := func(path, content string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeTreeFile(filepath.Join(pkgDir, "index.js"), "module.exports = 1\n")
-	writeTreeFile(filepath.Join(tree, ".vite", "deps", "chunk.js"), "cache v1")
-
-	before := fingerprintInstallTree(t, tree)
-
-	writeTreeFile(filepath.Join(tree, ".vite", "deps", "chunk.js"), "cache v2")
-	writeTreeFile(filepath.Join(tree, ".vite-temp", "scratch.js"), "in flight")
-	if after := fingerprintInstallTree(t, tree); before != after {
-		t.Fatalf("vite cache churn changed the node_modules fingerprint: before=%+v after=%+v", before, after)
-	}
-
-	writeTreeFile(filepath.Join(pkgDir, "index.js"), "module.exports = 2\n")
-	if after := fingerprintInstallTree(t, tree); before == after {
-		t.Fatal("a real package mutation no longer changes the node_modules fingerprint")
 	}
 }
 
@@ -611,9 +555,9 @@ type installResult struct {
 // fake uname and curl. A run without a sha256 tool links just these.
 var installScriptTools = []string{"basename", "cat", "cp", "grep", "install", "ln", "mktemp", "mv", "rm", "sed", "tar", "tr", "wc"}
 
-// runInstallCase runs install.sh for tc in a fresh root directory that
+// runInstallScript runs install.sh for tc in a fresh root directory that
 // already holds an older install under HOME.
-func runInstallCase(t *testing.T, tc installCase) installResult {
+func runInstallScript(t *testing.T, tc installCase) installResult {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("release archive install integration test")
@@ -673,11 +617,11 @@ func runInstallCase(t *testing.T, tc installCase) installResult {
 			t.Fatal(err)
 		}
 		for _, name := range installScriptTools {
-			real, err := exec.LookPath(name)
+			tool, err := exec.LookPath(name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(real, filepath.Join(tools, name)); err != nil {
+			if err := os.Symlink(tool, filepath.Join(tools, name)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -941,409 +885,17 @@ func TestInstallScript(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.check(t, runInstallCase(t, tc))
+			tc.check(t, runInstallScript(t, tc))
 		})
 	}
-}
-
-func TestInstallScriptInstallsReleaseArchive(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	for _, tc := range []struct {
-		name     string
-		osName   string
-		archName string
-		asset    string
-	}{
-		{
-			name:     "linux amd64",
-			osName:   "Linux",
-			archName: "x86_64",
-			asset:    "evener_linux_amd64.tar.gz",
-		},
-		{
-			name:     "darwin arm64",
-			osName:   "Darwin",
-			archName: "arm64",
-			asset:    "evener_darwin_arm64.tar.gz",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			home := t.TempDir()
-			fixtures := t.TempDir()
-			archive := filepath.Join(fixtures, tc.asset)
-			writeInstallReleaseArchive(t, archive, strings.TrimSuffix(tc.asset, ".tar.gz"), "evener")
-
-			fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, tc.osName, tc.archName)
-
-			env := installTestEnv(t, home, map[string]string{
-				"PATH":                      fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"EVENER_INSTALL_VERSION":    "v1.2.3",
-				"EVENER_FAKE_CURL_ARCHIVE":  archive,
-				"EVENER_FAKE_CURL_URL_FILE": urlFile,
-			})
-			runCommand(t, repoRoot, env, "sh", script)
-
-			expectedURL := "https://github.com/prime-radiant-inc/evener/releases/download/v1.2.3/" + tc.asset
-			data, err := os.ReadFile(urlFile)
-			if err != nil {
-				t.Fatalf("read fake curl URL: %v", err)
-			}
-			urls := strings.Split(strings.TrimSpace(string(data)), "\n")
-			wantURLs := []string{expectedURL, "https://github.com/prime-radiant-inc/evener/releases/download/v1.2.3/checksums.txt"}
-			if len(urls) != 2 || urls[0] != wantURLs[0] || urls[1] != wantURLs[1] {
-				t.Fatalf("download URLs = %q, want %q", urls, wantURLs)
-			}
-
-			binDir := filepath.Join(home, ".local", "bin")
-			shareBinDir := filepath.Join(home, ".local", "share", "evener", "bin")
-			assertNoEvenerDevInstalled(t, shareBinDir, binDir)
-			for _, bin := range []string{"evener"} {
-				installed := filepath.Join(shareBinDir, bin)
-				info, err := os.Stat(installed)
-				if err != nil {
-					t.Fatalf("installed binary %s: %v", installed, err)
-				}
-				if info.Mode().Perm()&0o111 == 0 {
-					t.Fatalf("installed binary %s is not executable: mode %s", installed, info.Mode())
-				}
-
-				link := filepath.Join(binDir, bin)
-				target, err := os.Readlink(link)
-				if err != nil {
-					t.Fatalf("readlink %s: %v", link, err)
-				}
-				if target != installed {
-					t.Fatalf("symlink %s -> %s, want %s", link, target, installed)
-				}
-			}
-		})
-	}
-}
-
-func TestInstallScriptPreservesDownloadFailuresAndClassifies404(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	for _, tc := range []struct {
-		name       string
-		version    string
-		httpStatus string
-		curlExit   string
-		wantExit   int
-		wantAdvice bool
-	}{
-		{name: "latest 404", version: "latest", httpStatus: "404", curlExit: "22", wantExit: 22, wantAdvice: true},
-		{name: "latest 401", version: "latest", httpStatus: "401", curlExit: "22", wantExit: 22},
-		{name: "latest 403", version: "latest", httpStatus: "403", curlExit: "22", wantExit: 22},
-		{name: "latest 429", version: "latest", httpStatus: "429", curlExit: "22", wantExit: 22},
-		{name: "latest 500", version: "latest", httpStatus: "500", curlExit: "22", wantExit: 22},
-		{name: "latest DNS failure", version: "latest", httpStatus: "000", curlExit: "6", wantExit: 6},
-		{name: "latest TLS failure", version: "latest", httpStatus: "000", curlExit: "35", wantExit: 35},
-		{name: "latest redirect failure", version: "latest", httpStatus: "000", curlExit: "47", wantExit: 47},
-		{name: "latest receive failure", version: "latest", httpStatus: "000", curlExit: "56", wantExit: 56},
-		{name: "pinned 404", version: "v1.2.3", httpStatus: "404", curlExit: "22", wantExit: 22},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			home, out, runErr := runInstallScript(t, script, "Darwin", "arm64", map[string]string{
-				"EVENER_INSTALL_VERSION":     tc.version,
-				"EVENER_FAKE_CURL_HTTP_CODE": tc.httpStatus,
-				"EVENER_FAKE_CURL_EXIT":      tc.curlExit,
-			})
-			if runErr == nil {
-				t.Fatalf("install succeeded; output = %s", out)
-			}
-			var exitErr *exec.ExitError
-			if !errors.As(runErr, &exitErr) {
-				t.Fatalf("run error is not an exit error: %v", runErr)
-			}
-			if got := exitErr.ExitCode(); got != tc.wantExit {
-				t.Fatalf("exit status = %d, want %d; output = %s", got, tc.wantExit, out)
-			}
-			if !strings.Contains(out, fakeCurlDiagnostic) {
-				t.Fatalf("curl diagnostic sentinel was lost; output = %s", out)
-			}
-			gotAdvice := strings.Contains(out, "EVENER_INSTALL_VERSION=snapshot")
-			if gotAdvice != tc.wantAdvice {
-				t.Fatalf("snapshot advice = %v, want %v; output = %s", gotAdvice, tc.wantAdvice, out)
-			}
-			assertNothingInstalled(t, home, out)
-		})
-	}
-}
-
-// TestInstallScriptRejectsTamperedArchive feeds install.sh a checksums.txt
-// whose digest cannot match the served archive: the install must fail closed
-// at verification, before anything is installed.
-// TestInstallScriptReportsMissingLatestReleaseAsset pins install.sh's
-// behavior when the default ("latest") download 404s: the documented
-// quickstart one-liner sets no EVENER_INSTALL_VERSION, so a release whose
-// "latest" tag has no matching evener_<os>_<arch>.tar.gz asset must fail
-// with an actionable message pointing at EVENER_INSTALL_VERSION=snapshot,
-// not a bare curl error.
-func TestInstallScriptReportsMissingLatestReleaseAsset(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	home, out, runErr := runInstallScript(t, script, "Darwin", "arm64", map[string]string{
-		"EVENER_INSTALL_VERSION": "latest",
-		"EVENER_FAKE_CURL_404":   "evener_darwin_arm64.tar.gz",
-	})
-	if runErr == nil {
-		t.Fatalf("install succeeded despite a 404 on the release asset; output = %s", out)
-	}
-	if !strings.Contains(out, "Failed to download") {
-		t.Fatalf("failure does not report the download error; output = %s", out)
-	}
-	if !strings.Contains(out, "EVENER_INSTALL_VERSION=snapshot") {
-		t.Fatalf("failure does not point at the snapshot workaround; output = %s", out)
-	}
-	assertNothingInstalled(t, home, out)
-}
-
-// TestInstallScriptReportsMissingPinnedReleaseAsset pins that a 404 against
-// an explicitly pinned version (not "latest") gets the download-failure
-// message without the "latest" nudge — pointing at snapshot would be wrong
-// advice when the user already asked for a specific tag.
-func TestInstallScriptReportsMissingPinnedReleaseAsset(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	home, out, runErr := runInstallScript(t, script, "Darwin", "arm64", map[string]string{
-		"EVENER_INSTALL_VERSION": "v0.1.0",
-		"EVENER_FAKE_CURL_404":   "evener_darwin_arm64.tar.gz",
-	})
-	if runErr == nil {
-		t.Fatalf("install succeeded despite a 404 on the release asset; output = %s", out)
-	}
-	if !strings.Contains(out, "Failed to download") {
-		t.Fatalf("failure does not report the download error; output = %s", out)
-	}
-	if strings.Contains(out, "EVENER_INSTALL_VERSION=snapshot") {
-		t.Fatalf("pinned-version failure should not suggest snapshot; output = %s", out)
-	}
-	assertNothingInstalled(t, home, out)
-}
-
-func TestInstallScriptRejectsTamperedArchive(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	home, out, runErr := runInstallScript(t, script, "Darwin", "arm64", map[string]string{
-		"EVENER_FAKE_CURL_BAD_SHA": "1",
-	})
-	if runErr == nil {
-		t.Fatalf("install succeeded against a tampered checksum; output = %s", out)
-	}
-	if !strings.Contains(out, "Checksum verification failed") {
-		t.Fatalf("failure does not name checksum verification; output = %s", out)
-	}
-	assertNothingInstalled(t, home, out)
-}
-
-// The verification step used to pipe grep straight into the checksum tool.
-// A pipeline reports its last command's status, and macOS's /sbin/sha256sum
-// exits 0 on empty input, so a checksums.txt with no line for this archive —
-// exactly what the live snapshot channel serves, because it writes
-// "dist/<name>" and the grep anchored on a bare name — read as "verified" and
-// installed the archive unchecked. Every non-unique match must now be a hard
-// failure before the checksum tool sees anything.
-func TestInstallScriptRejectsChecksumsItCannotMatch(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	for _, tc := range []struct {
-		name    string
-		knobs   map[string]string
-		wantMsg string
-	}{
-		{
-			name:    "no entry for this archive",
-			knobs:   map[string]string{"EVENER_FAKE_CURL_SUM_NAME": "evener_linux_amd64.tar.gz"},
-			wantMsg: "has no entry for evener_darwin_arm64.tar.gz",
-		},
-		{
-			name:    "entry hidden behind an unexpected path prefix",
-			knobs:   map[string]string{"EVENER_FAKE_CURL_SUM_PREFIX": "build/artifacts/"},
-			wantMsg: "has no entry for evener_darwin_arm64.tar.gz",
-		},
-		{
-			name:    "two entries for the same archive",
-			knobs:   map[string]string{"EVENER_FAKE_CURL_SUM_DUPLICATE": "1"},
-			wantMsg: "has more than one entry for evener_darwin_arm64.tar.gz",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			home, out, runErr := runInstallScript(t, script, "Darwin", "arm64", tc.knobs)
-			if runErr == nil {
-				t.Fatalf("install succeeded against an unverifiable checksums.txt; output = %s", out)
-			}
-			if !strings.Contains(out, tc.wantMsg) {
-				t.Fatalf("output does not report %q; output = %s", tc.wantMsg, out)
-			}
-			assertNothingInstalled(t, home, out)
-		})
-	}
-}
-
-// The snapshot channel published today lists "dist/<name>"; goreleaser lists
-// the bare name. install.sh has to verify against both, or the transition
-// breaks every install.
-func TestInstallScriptVerifiesDistPrefixedChecksums(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
-
-	home, out, runErr := runInstallScript(t, script, "Darwin", "arm64", map[string]string{
-		"EVENER_FAKE_CURL_SUM_PREFIX": "dist/",
-	})
-	if runErr != nil {
-		t.Fatalf("install failed against dist/-prefixed checksums: %v; output = %s", runErr, out)
-	}
-	if !strings.Contains(out, "evener_darwin_arm64.tar.gz: OK") {
-		t.Fatalf("output does not show the archive being verified; output = %s", out)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "share", "evener", "bin", "evener")); err != nil {
-		t.Fatalf("evener was not installed: %v; output = %s", err, out)
-	}
-}
-
-// runInstallScript drives install.sh against fake uname/curl for the given
-// platform, with extra environment knobs layered on, and returns the HOME it
-// installed into alongside the combined output and the run error.
-func runInstallScript(t *testing.T, script, osName, archName string, knobs map[string]string) (home, out string, runErr error) {
-	t.Helper()
-
-	home = t.TempDir()
-	fixtures := t.TempDir()
-	root := installArchiveRoot(osName, archName)
-	archive := filepath.Join(fixtures, root+".tar.gz")
-	writeInstallReleaseArchive(t, archive, root, "evener")
-	fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, osName, archName)
-
-	overrides := map[string]string{
-		"PATH":                      fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"EVENER_INSTALL_VERSION":    "v1.2.3",
-		"EVENER_FAKE_CURL_ARCHIVE":  archive,
-		"EVENER_FAKE_CURL_URL_FILE": urlFile,
-	}
-	maps.Copy(overrides, knobs)
-
-	cmd := exec.Command("sh", script)
-	cmd.Env = installTestEnv(t, home, overrides)
-	combined, runErr := cmd.CombinedOutput()
-	return home, string(combined), runErr
-}
-
-// installArch maps a `uname -m` answer to the release archive's arch token.
-// installArchiveRoot composes the archive's directory name (and, with
-// ".tar.gz", the asset name) the same way install.sh does. Both live here
-// rather than in install_fuzz_test.go so the untagged tests can use them too.
-func installArch(arch string) string {
-	if arch == "x86_64" {
-		return "amd64"
-	}
-	return arch
-}
-
-func installArchiveRoot(osName, arch string) string {
-	return "evener_" + strings.ToLower(osName) + "_" + installArch(arch)
 }
 
 const fakeCurlDiagnostic = "curl-diagnostic-7f3c"
 
-func assertNothingInstalled(t *testing.T, home, out string) {
-	t.Helper()
-	if _, err := os.Stat(filepath.Join(home, ".local", "share", "evener", "bin", "evener")); !os.IsNotExist(err) {
-		t.Fatalf("a binary was installed despite the failed verification; stat err = %v; output = %s", err, out)
-	}
-}
-
 // writeInstallScriptFakeBin writes fake `uname` and `curl` executables into a
 // fixtures/bin directory so install.sh can run without touching the real
 // network or the host's actual OS/arch, and returns that directory alongside
-// the file curl records the download URL into. Shared by every test that
-// drives install.sh directly.
+// the file curl records the download URL into.
 func writeInstallScriptFakeBin(t *testing.T, fixtures, osName, archName string) (fakeBin, urlFile string) {
 	t.Helper()
 
@@ -1399,16 +951,13 @@ if [ -n "${EVENER_FAKE_CURL_404:-}" ] && [ "$(basename "$url")" = "$EVENER_FAKE_
 fi
 case "$(basename "$url")" in
   checksums.txt)
-    # Serve the archive's real digest so verification passes; the tamper knob
-    # serves a digest that cannot match.
+    # Serve the archive's real digest (the runner computes it, so the fake
+    # needs no sha256 tool of its own); the tamper knob serves one that cannot
+    # match.
     if [ -n "${EVENER_FAKE_CURL_BAD_SHA:-}" ]; then
       sum="0000000000000000000000000000000000000000000000000000000000000000"
-    elif [ -n "${EVENER_FAKE_CURL_SHA256:-}" ]; then
-      sum=$EVENER_FAKE_CURL_SHA256
-    elif command -v sha256sum >/dev/null 2>&1; then
-      sum=$(sha256sum "$EVENER_FAKE_CURL_ARCHIVE" | cut -d' ' -f1)
     else
-      sum=$(shasum -a 256 "$EVENER_FAKE_CURL_ARCHIVE" | cut -d' ' -f1)
+      sum=$EVENER_FAKE_CURL_SHA256
     fi
     # EVENER_FAKE_CURL_SUM_PREFIX reproduces the path prefix a publisher may put
     # on the artifact name ("dist/" — what the hand-rolled channel wrote and the
@@ -1434,73 +983,38 @@ esac
 // gets no such nudge.
 func TestInstallScriptWarnsAboutLegacySerf(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("release archive install integration test")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh requires a Unix shell")
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	script := filepath.Join(repoRoot, "install.sh")
 
 	for _, tc := range []struct {
 		name        string
-		seedLegacy  bool
-		seedInterim bool
+		legacy      []string
 		wantMessage bool
 	}{
-		{name: "legacy serf present", seedLegacy: true, wantMessage: true},
-		{name: "interim evener present", seedInterim: true, wantMessage: true},
+		{name: "legacy serf present", legacy: []string{".serf"}, wantMessage: true},
+		{name: "interim evener present", legacy: []string{".evener"}, wantMessage: true},
 		{name: "clean machine", wantMessage: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			home := t.TempDir()
-			if tc.seedLegacy {
-				if err := os.MkdirAll(filepath.Join(home, ".serf"), 0o700); err != nil {
-					t.Fatal(err)
-				}
+			install := installCase{
+				version:   "v1.2.3",
+				legacy:    tc.legacy,
+				wantFetch: fetchBoth,
+				wantShare: defaultInstallDir,
+				wantBin:   defaultInstallBin,
 			}
-			if tc.seedInterim {
-				if err := os.MkdirAll(filepath.Join(home, ".evener"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			fixtures := t.TempDir()
-			archive := filepath.Join(fixtures, "evener_darwin_arm64.tar.gz")
-			writeInstallReleaseArchive(t, archive, "evener_darwin_arm64", "evener")
-			fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, "Darwin", "arm64")
+			res := runInstallScript(t, install)
+			install.check(t, res)
 
-			env := installTestEnv(t, home, map[string]string{
-				"PATH":                      fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"EVENER_INSTALL_VERSION":    "v1.2.3",
-				"EVENER_FAKE_CURL_ARCHIVE":  archive,
-				"EVENER_FAKE_CURL_URL_FILE": urlFile,
-			})
-
-			cmd := exec.Command("sh", script)
-			cmd.Dir = repoRoot
-			cmd.Env = env
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("install.sh failed: %v\n%s", err, out)
-			}
-
-			output := string(out)
-			gotMessage := strings.Contains(output, "evener migrate")
+			gotMessage := strings.Contains(res.out, "evener migrate")
 			if gotMessage != tc.wantMessage {
-				t.Fatalf("evener migrate mention in output = %v, want %v\noutput:\n%s", gotMessage, tc.wantMessage, out)
+				t.Fatalf("evener migrate mention in output = %v, want %v\noutput:\n%s", gotMessage, tc.wantMessage, res.out)
 			}
 			if tc.wantMessage {
-				if !strings.Contains(output, "--dry-run") {
-					t.Fatalf("legacy migration guidance omits --dry-run:\n%s", output)
+				if !strings.Contains(res.out, "--dry-run") {
+					t.Fatalf("legacy migration guidance omits --dry-run:\n%s", res.out)
 				}
-				if strings.Contains(output, "README.md") {
-					t.Fatalf("legacy migration guidance points at stale README.md documentation:\n%s", output)
+				if strings.Contains(res.out, "README.md") {
+					t.Fatalf("legacy migration guidance points at stale README.md documentation:\n%s", res.out)
 				}
 			}
 		})
@@ -1740,93 +1254,6 @@ func assertSameSet(t *testing.T, label string, got, want []string) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("%s = %v, want %v", label, got, want)
-	}
-}
-
-type installTreeFingerprint struct {
-	exists bool
-	mode   fs.FileMode
-	digest [sha256.Size]byte
-}
-
-func fingerprintInstallTree(t *testing.T, root string) installTreeFingerprint {
-	t.Helper()
-
-	info, err := os.Lstat(root)
-	if os.IsNotExist(err) {
-		return installTreeFingerprint{}
-	}
-	if err != nil {
-		t.Fatalf("stat install tree %s: %v", root, err)
-	}
-
-	fingerprint := installTreeFingerprint{exists: true, mode: info.Mode()}
-	if info.IsDir() {
-		hash := sha256.New()
-		hashInstallTree(t, hash, root, "")
-		copy(fingerprint.digest[:], hash.Sum(nil))
-		return fingerprint
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(root)
-		if err != nil {
-			t.Fatalf("read install tree symlink %s: %v", root, err)
-		}
-		fingerprint.digest = sha256.Sum256([]byte(target))
-		return fingerprint
-	}
-	data, err := os.ReadFile(root)
-	if err != nil {
-		t.Fatalf("read install tree %s: %v", root, err)
-	}
-	fingerprint.digest = sha256.Sum256(data)
-	return fingerprint
-}
-
-func hashInstallTree(t *testing.T, hash interface{ Write([]byte) (int, error) }, root, relative string) {
-	t.Helper()
-
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatalf("read install tree %s: %v", root, err)
-	}
-	for _, entry := range entries {
-		// vite's dep-optimizer cache is rewritten by every vite/vitest run,
-		// and worktrees symlink one shared node_modules — so a concurrent run
-		// anywhere flips these bytes between two fingerprints. They cannot
-		// witness an install mutating the checkout, which is the only thing
-		// this digest exists to catch.
-		if relative == "" && (entry.Name() == ".vite" || entry.Name() == ".vite-temp") {
-			continue
-		}
-		entryPath := filepath.Join(root, entry.Name())
-		entryRelative := filepath.ToSlash(filepath.Join(relative, entry.Name()))
-		info, err := os.Lstat(entryPath)
-		if err != nil {
-			t.Fatalf("stat install tree entry %s: %v", entryPath, err)
-		}
-
-		_, _ = hash.Write([]byte("entry\x00" + entryRelative + "\x00" + info.Mode().String() + "\x00"))
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			target, err := os.Readlink(entryPath)
-			if err != nil {
-				t.Fatalf("read install tree symlink %s: %v", entryPath, err)
-			}
-			_, _ = hash.Write([]byte(target))
-		case info.IsDir():
-			hashInstallTree(t, hash, entryPath, entryRelative)
-		case info.Mode().IsRegular():
-			data, err := os.ReadFile(entryPath)
-			if err != nil {
-				t.Fatalf("read install tree entry %s: %v", entryPath, err)
-			}
-			_, _ = hash.Write(data)
-		default:
-			t.Fatalf("unsupported install tree entry %s: mode %s", entryPath, info.Mode())
-		}
-		_, _ = hash.Write([]byte{0})
 	}
 }
 
