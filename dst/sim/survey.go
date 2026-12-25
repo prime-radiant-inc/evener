@@ -112,7 +112,7 @@ var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens use
 
 // ownRow begins the messages that a browser holds back or could not deliver.
 // Nobody else knows of them, and they stand below everything that was said.
-var ownRow = regexp.MustCompile(`^li\[kind=(blocked|canceled|control-failure|orphaned|recovery|refused|refused-stop)\]`)
+var ownRow = regexp.MustCompile(`^li\[kind=(blocked|canceled|control-failure|orphaned|recovery|refused|refused-stop|waiting)\]`)
 
 // meters are the pages that show those figures together with tokens and times.
 var meters = []string{"overview about", "overview session info"}
