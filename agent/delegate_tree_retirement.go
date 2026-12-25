@@ -65,6 +65,7 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 	for _, id := range ids {
 		unheldAttention[id] = c.delegateOwesUnheldAttentionLocked(id)
 	}
+	unavailable := c.unavailableDelegateIDsLocked()
 	c.mu.Unlock()
 	for _, id := range ids {
 		d, ok := descriptors[id]
@@ -73,6 +74,11 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 		}
 		if d.ChildSessionID == "" || d.TranscriptRef == "" || d.OwnerSessionID != c.rootSessionID {
 			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+			continue
+		}
+		// An unavailable delegate does no work in this process, and what it owes
+		// is in the files the next bootstrap reads, so it holds nothing here.
+		if unavailable[id] {
 			continue
 		}
 		path, sessionID, refErr := delegateTranscriptPathFromRef(c.stateDir, d.TranscriptRef)
@@ -247,7 +253,7 @@ func (c *delegateTreeController) delegateOwesUnheldAttentionLocked(delegateID st
 func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBlocker {
 	var blockers []RetirementBlocker
 	for id, aggregate := range c.durable {
-		if aggregate == nil || !aggregate.Resumable {
+		if aggregate == nil || !aggregate.Resumable || c.unavailable[id] != nil {
 			continue
 		}
 		if c.delegateOwesUnheldAttentionLocked(id) {

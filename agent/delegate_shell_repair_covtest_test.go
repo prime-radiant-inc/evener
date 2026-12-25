@@ -340,9 +340,11 @@ func TestRepairStableShellAttentionForBootstrap_DirectoryStoreFile(t *testing.T)
 	if err := os.MkdirAll(storePath, 0o755); err != nil {
 		t.Fatalf("mkdir store path: %v", err)
 	}
-	err := repairStableShellAttentionForBootstrap(c)
-	if err == nil || !contains(err.Error(), "not a regular file") {
-		t.Fatalf("expected not-a-regular-file error, got %v", err)
+	if err := repairStableShellAttentionForBootstrap(c); err != nil {
+		t.Fatalf("one delegate's journal failed the whole repair: %v", err)
+	}
+	if !c.storageUnavailable("dlg_target") {
+		t.Fatal("the delegate whose journal cannot be read was not set aside")
 	}
 }
 

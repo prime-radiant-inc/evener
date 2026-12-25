@@ -5539,8 +5539,11 @@ func TestDelegateAttention_ReachableColdOwnerRetainsAttentionAfterRestoreFailure
 		}
 		return os.ReadFile(path)
 	}
-	if err := fresh.bootstrapDelegateResources(); err == nil {
-		t.Fatal("bootstrap accepted a transient cold-owner restore inspection failure")
+	if err := fresh.bootstrapDelegateResources(); err != nil {
+		t.Fatalf("bootstrap beside a cold owner that cannot be inspected: %v", err)
+	}
+	if !fresh.delegateController.storageUnavailable("dlg_owner") {
+		t.Fatal("the cold owner that cannot be inspected was not set aside")
 	}
 	ownerFold, err := readDelegateAttentionFold(ownerPath, "child-dlg_owner")
 	if err != nil {

@@ -46,7 +46,7 @@ and should not be presented as reproduced production incidents.
 | [R01](#r01-transcript-durability-stop) | Medium | A turn a storage failure cut short is not resumed, and a chat whose transcript was never created stays stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
-| [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
+| [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
@@ -665,16 +665,17 @@ replaced target generations are not silently rearmed.
 
 ### R04 Idle child blocks parent restore
 
-**Current behavior.** Operational IO errors such as EACCES or EIO while preparing
-an idle retained delegate can abort restoration of its otherwise healthy parent.
-The child's resumable data is preserved, but unrelated parent work becomes
-unavailable until the child storage problem is fixed.
+**Current behavior.** A delegate whose command journal, transcript, metadata or
+working directory cannot be read is set aside, and its parent and the other
+delegates restore ([lifecycle rule](lifecycles.md#delegate)). Two cases remain
+outside that rule: a delegate whose session metadata can be read but not parsed
+is closed as not resumable, and does not return if the file is repaired later;
+and a resident agent below the root learns of an unavailable delegate of its own
+only when it is restored or when it sends to that delegate.
 
-**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
-[delegate restoration](../../agent/delegate_restore_idle.go), whose
-[resource error handling](../../agent/delegate_bootstrap.go) propagates the
-operational error. `delegate_resource_bootstrap_test.go` tests parent failure
-while leaving the child resumable, including EACCES/EIO scenarios.
+**Evidence.** [Setting aside and recovery](../../agent/delegate_storage.go) and
+the [restore-input classification](../../agent/delegate_bootstrap.go) that
+closes a delegate for corrupt metadata.
 
 **Decision.** Restore the parent and healthy delegates while the affected idle
 child remains temporarily unavailable. Preserve that child's identity, files,
@@ -685,14 +686,14 @@ result, the parent agent can wait, investigate or choose an alternative within
 the user's task. Temporary unavailability does not mean the child is finished,
 deleted or forgotten. Distinguish an idle child from an active process that may
 still change the workspace, and preserve required authoritative scratch.
-Implementation remains pending.
 
 **Acceptance.** Make one idle child's storage unreadable. The parent opens and
 can continue independent work, other children remain usable, and the parent
 agent receives the affected child's status and reason. Its identity, data and
 unfinished obligations remain intact. After storage heals, the child becomes
 available with its original state without requiring the user to repair the
-parent chat. An unavailable dependency is never reported as completed.
+parent chat. An unavailable dependency is never reported as completed. The same
+holds for metadata that cannot be parsed.
 
 ### R05 Goal blocking after transient failure
 

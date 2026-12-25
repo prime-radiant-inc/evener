@@ -51,6 +51,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		_ = store.Close()
 		return fmt.Errorf("open delegate controller: %w", err)
 	}
+	controller.setUnreadableDelegatesAside()
 	if err := repairStableWatchDeliveriesForBootstrap(controller); err != nil {
 		_ = store.Close()
 		return fmt.Errorf("repair stable watch deliveries: %w", err)
@@ -64,17 +65,17 @@ func (s *Session) bootstrapDelegateResources() error {
 		_ = store.Close()
 		return fmt.Errorf("repair stable shell attention: %w", err)
 	}
-	missingInputs, err := missingDelegateRestoreInputs(s.stateDir, controller, s.delegateRestoreStat, s.delegateRestoreReadFile)
-	if err != nil {
-		_ = store.Close()
-		return fmt.Errorf("inspect delegate restore inputs: %w", err)
-	}
+	missingInputs := missingDelegateRestoreInputs(s.stateDir, controller, s.delegateRestoreStat, s.delegateRestoreReadFile)
 	missingPlans, err := controller.closeMissingRestoreInputs(missingInputs)
 	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("close delegates with missing restore inputs: %w", err)
 	}
-	if err := repairPermanentlyUnreachableDelegateAttention(controller); err != nil {
+	err = repairPermanentlyUnreachableDelegateAttention(controller)
+	for err != nil && controller.noteStorageFailure(err) {
+		err = repairPermanentlyUnreachableDelegateAttention(controller)
+	}
+	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("repair unreachable delegate attention: %w", err)
 	}
@@ -266,6 +267,9 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 	}()
 	for {
 		evidence, err := collectDelegateReconcileEvidence(controller.stateDir, controller.ReconcileRequirements())
+		if controller.noteStorageFailure(err) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("collect evidence: %w", err)
 		}
@@ -278,7 +282,7 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 		}
 		deliveries = append(deliveries, plans.deliveries...)
 		for _, plan := range plans.shellRepairs {
-			if err := executeDelegateShellRepair(plan, controller.now()); err != nil {
+			if err := executeDelegateShellRepair(plan, controller.now()); err != nil && !controller.noteStorageUnavailable(plan.delegateID, err) {
 				return nil, err
 			}
 		}
@@ -305,12 +309,12 @@ func missingDelegateRestoreInputs(
 	controller *delegateTreeController,
 	stat func(string) (os.FileInfo, error),
 	readFile func(string) ([]byte, error),
-) (map[string]string, error) {
+) map[string]string {
 	controller.mu.Lock()
 	ids := make([]string, 0, len(controller.durable))
 	descriptors := make(map[string]delegatestore.Descriptor, len(controller.durable))
 	for id, aggregate := range controller.durable {
-		if aggregate == nil || !aggregate.Resumable || aggregate.Phase != delegatestore.PhaseIdle {
+		if aggregate == nil || !aggregate.Resumable || aggregate.Phase != delegatestore.PhaseIdle || controller.unavailable[id] != nil {
 			continue
 		}
 		ids = append(ids, id)
@@ -322,13 +326,14 @@ func missingDelegateRestoreInputs(
 	for _, id := range ids {
 		reason, err := missingDelegateRestoreInputReason(stateDir, descriptors[id], stat, readFile)
 		if err != nil {
-			return nil, fmt.Errorf("delegate %s: %w", id, err)
+			controller.noteStorageUnavailable(id, err)
+			continue
 		}
 		if reason != "" {
 			reasons[id] = reason
 		}
 	}
-	return reasons, nil
+	return reasons
 }
 
 func missingDelegateRestoreInputReason(

@@ -86,7 +86,12 @@ type delegateTreeController struct {
 	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
 	settledStatuses map[string]settledDelegateStatus
 	shellEvidence   shellEvidenceMemo
-	activityKeys    []sessionActivityKey
+	// unavailable holds the delegates whose files cannot be read, by delegate
+	// ID. Every step that needs such a delegate's files or runtime leaves it
+	// alone and goes on with the rest of the tree. Guarded by mu.
+	unavailable  map[string]*delegateUnavailability
+	storageRetry backoffTimer
+	activityKeys []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64

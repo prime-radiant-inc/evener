@@ -39,7 +39,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	open := c.attentionOpen
 	targets := make([]stableShellAttentionBootstrapTarget, 0, len(c.durable))
 	for delegateID, aggregate := range c.durable {
-		if aggregate == nil || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Phase == delegatestore.PhaseClosed {
+		if aggregate == nil || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Phase == delegatestore.PhaseClosed || c.unavailable[delegateID] != nil {
 			continue
 		}
 		descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
@@ -58,24 +58,24 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 		open = transcript.OpenWriterForSession
 	}
 	for _, target := range targets {
-		info, err := os.Stat(target.storePath)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("stat stable shell source journal: %w", err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("stable shell source journal %s is not a regular file", target.storePath)
-		}
 		if err := repairStableShellAttentionTarget(target, stateDir, now, open); err != nil {
-			return err
+			c.noteStorageUnavailable(target.delegateID, err)
 		}
 	}
 	return nil
 }
 
 func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delegateAttentionWriterOpener) (err error) {
+	info, err := os.Stat(target.storePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat stable shell source journal: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("stable shell source journal %s is not a regular file", target.storePath)
+	}
 	store, err := jobstore.Open(target.storePath)
 	if err != nil {
 		return err
@@ -186,13 +186,22 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 	}
 	slices.Sort(ordered)
 	for _, delegateID := range ordered {
+		// An unavailable delegate has no readable evidence, and no plan may be
+		// made for it. The empty entries keep it from holding back the others.
+		if requirements.unavailable[delegateID] {
+			evidence.shells[delegateID] = shellRuntimeLossEvidence{}
+			if requirements.attentionTranscripts[delegateID] != "" {
+				evidence.attention[delegateID] = nil
+			}
+			continue
+		}
 		// The source shell ledger is always read before its receiver transcript.
 		// A durable source acknowledgement follows receiver fsync, so this order
 		// cannot observe a handoff as absent from both ledgers.
 		if storePath := requirements.shellStores[delegateID]; storePath != "" {
 			shells, err := requirements.shellEvidence.read(storePath)
 			if err != nil {
-				return delegateReconcileEvidence{}, err
+				return delegateReconcileEvidence{}, delegateStorageFailure(delegateID, err)
 			}
 			evidence.shells[delegateID] = shells
 		}
@@ -203,7 +212,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 			}
 			pending, err := readPendingDelegateAttention(path, expectedSessionID)
 			if err != nil {
-				return delegateReconcileEvidence{}, err
+				return delegateReconcileEvidence{}, delegateStorageFailure(delegateID, err)
 			}
 			evidence.attention[delegateID] = pending
 		}
