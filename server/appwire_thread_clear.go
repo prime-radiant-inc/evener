@@ -220,16 +220,11 @@ func (s *Server) runThreadClear(ctx context.Context, params appwire.ThreadClearP
 }
 
 func (s *Server) clearBlockedReasonLocked() string {
-	if s.processing || strings.TrimSpace(s.appActiveTurnID) != "" {
-		return "thread has unresolved turn work"
-	}
-	if s.appEnvelope.Queue.Depth > 0 || len(s.appEnvelope.PendingMutations) > 0 {
-		return "thread has unresolved queued work"
-	}
-	if s.appEnvelope.PendingQuestion != nil || len(s.appEnvelope.PendingEscalations) > 0 {
-		return "thread has unresolved approval work"
-	}
-	return ""
+	return appwire.ClearBlockedReason(
+		s.processing || strings.TrimSpace(s.appActiveTurnID) != "",
+		s.appEnvelope.Queue.Depth > 0 || len(s.appEnvelope.PendingMutations) > 0,
+		s.appEnvelope.PendingQuestion != nil || len(s.appEnvelope.PendingEscalations) > 0,
+	)
 }
 
 func (s *Server) threadClearResponse(clientMutationID string, disposition appwire.MutationDisposition) appwire.ThreadClearResponse {
