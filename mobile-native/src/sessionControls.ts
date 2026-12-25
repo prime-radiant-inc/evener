@@ -5,6 +5,7 @@ import type { ModelListResponse } from "@evener/appwire-client";
 import { effortOptionLevels, sessionEffortLevels } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
 import {
+	ActionNotSentError,
 	type ConversationModelCatalog,
 	type ConversationRecoveryActions,
 	type ConversationService,
@@ -76,6 +77,7 @@ export function verifiedSetting(unread: Unread, setting: Setting, value: string)
  * which is its own way of saying the write may have applied.
  */
 function isLostReply(cause: unknown): boolean {
+	if (cause instanceof ActionNotSentError) return false;
 	if (!(cause instanceof WireError)) return true;
 	return cause.evenerErrorInfo === "sessionUnavailable";
 }
@@ -740,9 +742,11 @@ export class SessionControls {
 			return true;
 		} catch (cause) {
 			const failure =
-				cause instanceof WireError
-					? `Could not confirm the action: ${cause.message}`
-					: "Could not confirm the action. Check the session before trying again; it may have been applied.";
+				cause instanceof ActionNotSentError
+					? "The session can't take this right now. Nothing was sent."
+					: cause instanceof WireError
+						? `Could not confirm the action: ${cause.message}`
+						: "Could not confirm the action. Check the session before trying again; it may have been applied.";
 			// A refused action leaves the picker offering it again only if nothing
 			// reads the session back. The read follows the binding that can still
 			// read, not the pane that happens to be in front, and it sends no
