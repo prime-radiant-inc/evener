@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,36 +61,18 @@ func markersIn(text string) []string {
 
 // Check compares everything at the end of a settled run.
 func (r *Runner) Check() {
-	w := r.W
 	owner := map[string]int{} // which conversation a marker was sent to
 	for _, s := range r.Sent {
 		owner[s.Marker] = s.Chat
-	}
-	records := map[int]*Record{}
-	for _, c := range r.chats() {
-		if c.File == "" || c.Gone == "deleted" {
-			continue
-		}
-		rec, err := ReadRecord(c.File)
-		if err != nil {
-			w.fault("rewritten", fmt.Sprintf("chat %d: %v", c.Slot, err))
-			continue
-		}
-		records[c.Slot] = rec
-	}
-	for _, c := range r.chats() {
-		if c.From != nil {
-			inherit(records[c.Slot], records[c.From.Slot])
-		}
 	}
 	r.checkFiles()
 	r.files.check()
 	r.checkState()
 	r.checkWire()
 	r.checkLogs()
-	e := &Evidence{Records: records}
-	e.Shown, e.Views = r.look(records)
-	shown := e.Shown
+	e := &Evidence{Records: r.records()}
+	e.Shown, e.Views = r.look(e.Records)
+	records, shown := e.Records, e.Shown
 	r.checkRecords(records, owner)
 	r.checkMessages(records, shown)
 	r.checkAnswers(records)
@@ -105,6 +88,28 @@ func (r *Runner) Check() {
 	})
 }
 
+// records reads what is saved of every conversation.
+func (r *Runner) records() map[int]*Record {
+	records := map[int]*Record{}
+	for _, c := range r.chats() {
+		if c.File == "" || c.Gone == "deleted" {
+			continue
+		}
+		rec, err := ReadRecord(c.File)
+		if err != nil {
+			r.W.fault("rewritten", fmt.Sprintf("chat %d: %v", c.Slot, err))
+			continue
+		}
+		records[c.Slot] = rec
+	}
+	for _, c := range r.chats() {
+		if c.From != nil {
+			inherit(records[c.Slot], records[c.From.Slot])
+		}
+	}
+	return records
+}
+
 func (r *Runner) chats() []*Chat {
 	var out []*Chat
 	for _, c := range r.Chats {
@@ -112,6 +117,12 @@ func (r *Runner) chats() []*Chat {
 	}
 	slices.SortFunc(out, func(a, b *Chat) int { return cmp.Compare(a.Slot, b.Slot) })
 	return out
+}
+
+// justAsked reports whether the model was asked something a moment ago.
+func (r *Runner) justAsked() bool {
+	calls := r.W.Provider.Calls
+	return len(calls) > 0 && time.Duration(calls[len(calls)-1].At)*time.Microsecond > r.W.Now()-5*time.Second
 }
 
 // look opens every conversation in every client and in one of each kind that
@@ -139,6 +150,13 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 		out[c.Slot] = map[string]*PaneState{}
 		fresh := map[string]*PaneState{}
 		views := r.OpenEverywhere(c)
+		if r.justAsked() { // a timer ran out, say
+			r.quiet(5*time.Second, time.Minute)
+			maps.Copy(records, r.records())
+			for _, x := range w.Clients {
+				views[x.ID] = x.Look()
+			}
+		}
 		all[c.Slot] = views
 		order := slices.Clone(w.Clients)
 		slices.Reverse(order) // the unused ones come first
@@ -703,7 +721,7 @@ func (r *Runner) watchProcesses() {
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p {
-				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died"})
+				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died"})
 			}
 		}
 	}
