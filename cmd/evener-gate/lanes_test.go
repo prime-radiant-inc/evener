@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -26,6 +27,10 @@ type workflowJob struct {
 	ContinueOnError bool     `yaml:"continue-on-error"`
 	Steps           []struct {
 		ContinueOnError bool `yaml:"continue-on-error"`
+		With            struct {
+			Name          string `yaml:"name"`
+			RetentionDays int    `yaml:"retention-days"`
+		} `yaml:"with"`
 	} `yaml:"steps"`
 }
 
@@ -160,6 +165,21 @@ func TestTheShadowGateCannotReachAnotherJob(t *testing.T) {
 		if !slices.Contains(workflow[recordJob].Needs, l.job) {
 			t.Errorf("%s does not wait for %s", recordJob, l.job)
 		}
+	}
+}
+
+// When main is quiet no run writes an index anew, and the failures in the last
+// one last no longer than it does.
+func TestTheIndexIsKeptAsLongAsItKeepsAFailure(t *testing.T) {
+	workflow, _ := readRealWorkflow(t)
+	var kept []time.Duration
+	for _, step := range workflow[recordJob].Steps {
+		if step.With.Name == indexArtifact {
+			kept = append(kept, time.Duration(step.With.RetentionDays)*24*time.Hour)
+		}
+	}
+	if len(kept) != 1 || kept[0] < failureLifetime {
+		t.Errorf("GitHub keeps the index for %v, and it keeps a failure for %v", kept, failureLifetime)
 	}
 }
 

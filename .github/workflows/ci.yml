@@ -1262,5 +1262,5 @@ jobs:
           name: gate-index
           path: ${{ runner.temp }}/index.json
           if-no-files-found: ignore
-          retention-days: 4
+          retention-days: 30
           overwrite: true

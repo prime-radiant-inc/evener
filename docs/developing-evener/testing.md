@@ -1234,7 +1234,8 @@ is not known does every check run, and the verdict says why in one word:
 
 **The index** is the artifact `gate-index`, which `gate-shadow-record` leaves on
 main: GitHub's answers about the runs that have ended, so that a judge asks only
-about the few that are newer. It keeps a failure for 30 days. It is taken only
+about the few that are newer. It keeps a failure for 30 days, and GitHub keeps
+the last index as long, so a quiet spell forgets none. It is taken only
 from a run that GitHub says was started by a push to this repository's `main`,
 so a run elsewhere can leave whatever it likes. When there is none, the next run
 on main begins one with the runs of the last 72 hours. Main's run leaves an index
@@ -1266,6 +1267,14 @@ To see one verdict, check out the commit a run tested and run
   `contradicted`, `unknown` and `unread` has been looked at.
 - Past merges have been replayed, with known failures among them, and no failure
   got through. The replay covers every way below.
+- The gate that judges a tree is built from main's commit. Today each run
+  builds it from the tree it judges, so a change that loosens the gate, or
+  shortens its list of machinery, is judged by its own looser rules in its own
+  merge group.
+- A job whose result is reused does not start, so that GitHub calls it
+  `skipped`, which the gate reads as no result. If it started and ended early it
+  would leave a new `success`, and a pass could stand in for the next one for
+  ever, 72 hours at a time.
 - Main still runs every check on every push, so a wrong reuse is found there.
 - A change to the paths of `machinery-differs` needs a review, because such a
   change can make any check pass once it is on main.
@@ -1301,6 +1310,7 @@ pass expires and why the shadow comes first.
 | A check passes by luck, and nothing failed on those files yet | open |
 | A run more than 72 hours old is started again and fails | open |
 | Someone deletes a run | open; the index still holds its failures |
+| Main is quiet, and its last index is deleted | `TestTheIndexIsKeptAsLongAsItKeepsAFailure` |
 
 ## CI Caches
 
