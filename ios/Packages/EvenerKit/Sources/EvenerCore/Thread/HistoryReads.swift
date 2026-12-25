@@ -279,6 +279,7 @@ extension ThreadSyncState {
             issuedGeneration: max(held.issuedGeneration, response.requestGeneration),
             turns: turns
         )
+        history.unansweredResync = held.resyncLeft(by: response, disposition)
         if fallback && disposition != .delta { history.readLength = held.readLength }
         if disposition != .replace { history.observedPages = held.observedPages }
         let previous = model

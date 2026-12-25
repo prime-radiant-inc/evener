@@ -129,6 +129,13 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+After a resync that names no epoch, rows recorded while no update reached the
+client may lie between the held history and the next `history/updated`. The
+iPhone app shows such an update's rows at once, but its `heldSnapshot`, also in
+its saved copy, stays where it was until a read issued after the resync applies.
+It never covers a gap. Any other update follows on what the app holds and
+advances the snapshot.
+
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
 and non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,

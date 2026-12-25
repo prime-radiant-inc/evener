@@ -236,10 +236,12 @@ extension ThreadSyncState {
         // An update whose snapshot grew past held history re-delivers every
         // live ephemeral row: the copy held until then is superseded.
         let length = UInt(max(0, params.snapshot.length))
-        let advanced = length > held.length
+        let advanced = length > max(held.length, held.unansweredResync?.updatedLength ?? 0)
         let turns = advanced ? withoutEphemeralFlushRows(merged) : merged
         var history = held
-        if advanced {
+        if advanced, held.unansweredResync != nil {
+            history.unansweredResync?.updatedLength = length
+        } else if advanced {
             history.readLength = held.readLength ?? held.length
             history.length = length
         }
@@ -252,11 +254,15 @@ extension ThreadSyncState {
     }
 
     /// A versioned resync invalidates history. A hub's epochless hint only
-    /// asks for a read, whose identity decides whether history changed.
+    /// asks for a read, whose identity decides whether history changed; until
+    /// that read applies, the held length stays where it is.
     private mutating func applyResync(_ params: ThreadResyncParams, now: Date) {
         guard let held = model.history else { return }
         update { $0.lastFrameAt = now }
-        if params.bootGeneration.isEmpty, params.epoch == 0 { return }
+        if params.bootGeneration.isEmpty, params.epoch == 0 {
+            update { $0.history?.awaitReadAfterResync() }
+            return
+        }
         let signal = HistorySignal(
             bootGeneration: params.bootGeneration.nonEmpty,
             epoch: params.epoch == 0 ? nil : params.epoch

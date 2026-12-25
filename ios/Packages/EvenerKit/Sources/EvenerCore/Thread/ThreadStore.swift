@@ -482,6 +482,7 @@ public final class ThreadStore {
                 identity: ReadIdentity(bootGeneration: checkpoint.bootGeneration, epoch: checkpoint.epoch, snapshot: checkpoint.snapshot),
                 appliedGeneration: 0, issuedGeneration: answer.requestGeneration, turns: checkpoint.turns)
             fields.history?.observedPages = checkpoint.observedPages ?? []
+            fields.history?.unansweredResync = model?.history?.unansweredResync
             state = ThreadSyncState(model: fields)
         }
         readLanded(read, answer)
