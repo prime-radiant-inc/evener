@@ -165,6 +165,9 @@ from the end of its id. The web, Android and iPhone show the first of these that
 they have: the session's own name, the title in navigation, which is the name or
 the first message, and the stand-in. A client that read the conversation before
 the session had a title therefore shows the title as soon as navigation has it.
+A browser tab restored from a saved layout keeps its saved title until the
+conversation has been read or navigation names it. When neither knows a title,
+the tab and the pane's heading show the session's ref.
 
 For [session questions](session-questions.md), **S09** owns the atomic pending
 set and its boot/revision identity. **S11** compares an answer's expected pair

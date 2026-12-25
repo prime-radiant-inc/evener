@@ -40,15 +40,20 @@ const context = {
 } as unknown as Context;
 
 describe("a command the phone refuses by itself", () => {
-	it.each(["/clear", "/compact", "/shutdown", "/aside", "/goal ship it", "/reasoning-effort high"])(
-		"%s goes back to the composer as not sent",
-		async (draft) => {
-			const { document, request, service } = unread(draft);
-			await expect(submitComposerCommand(document, service, context)).rejects.toBeInstanceOf(CommandNotSentError);
-			expect(request).not.toHaveBeenCalled();
-			expect(document.getSnapshot().record).toMatchObject({ draft, unconfirmed: null });
-		},
-	);
+	it.each([
+		"/clear",
+		"/compact",
+		"/shutdown",
+		"/aside",
+		"/goal ship it",
+		"/model provider/model",
+		"/reasoning-effort high",
+	])("%s goes back to the composer as not sent", async (draft) => {
+		const { document, request, service } = unread(draft);
+		await expect(submitComposerCommand(document, service, context)).rejects.toBeInstanceOf(CommandNotSentError);
+		expect(request).not.toHaveBeenCalled();
+		expect(document.getSnapshot().record).toMatchObject({ draft, unconfirmed: null });
+	});
 
 	it("leaves the draft alone when the goal was to be cleared", async () => {
 		const { document, request, service } = unread("half a message");
@@ -131,8 +136,13 @@ describe("a fork that the phone refuses by itself", () => {
 	});
 
 	it("keeps an earlier request that may have made one", async () => {
-		const { actions, saved } = fork({ id: "repeatable:fork-0", target } as ForkCheckpoint);
+		const earlier: ForkCheckpoint = { id: "fork:0", target };
+		const { actions, request, saved } = fork(earlier);
 		expect(await actions.create(target)).toBeNull();
-		expect(saved()).not.toBeNull();
+		expect(request).not.toHaveBeenCalled();
+		expect(saved()).toEqual(earlier);
+		// The refusal is reported, so the request was tried and not held back.
+		expect(actions.getSnapshot()).toMatchObject({ pending: false, checkpoint: earlier, storageUnavailable: false });
+		expect(actions.getSnapshot().error).not.toBeNull();
 	});
 });

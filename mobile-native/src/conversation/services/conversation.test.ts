@@ -907,7 +907,7 @@ describe("ConversationService", () => {
 				thread: makeThread({ evener: { ...makeThread().evener, ref: "ref-2" } }),
 			}));
 			await service.open("ref-1");
-			await service.forkAside();
+			await service.forkAside(null);
 			const call = client.calls.find((c) => c.method === "thread/fork");
 			expect(call?.params).toMatchObject({ ref: "ref-1", aside: true });
 			expect((call?.params as { sourceItemKey?: string }).sourceItemKey).toBeUndefined();

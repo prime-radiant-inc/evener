@@ -440,8 +440,9 @@ as [described above](#a-stop-whose-session-has-no-daemon).
 - A Stop pressed after the message wins, also one that got no answer itself. On
   the phones the message is held like the others of that Stop, with **Send now**
   and Discard or Cancel. In the browser it stays delivery-uncertain with its Edit
-  and Remove, and the messages behind it go on. A discarded or removed message
-  never goes again.
+  and Remove, and the messages behind it go on. In the browser, ending the
+  session counts like such a Stop: nothing written before it starts the session
+  again. A discarded or removed message never goes again.
 - A session that a person must resume keeps its messages until then, the
   uncertain ones too. A deleted session refuses the message and starts no
   daemon.
@@ -820,6 +821,9 @@ replaced will never describe a turn it accepted, so the copy retires once a
 Clear's receipt, an authoritative read or a saved read without a daemon names
 the replacement. The iPhone settles again on a resync while it holds accepted
 copies, because another client's Clear reaches it that way.
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, or the app dies
