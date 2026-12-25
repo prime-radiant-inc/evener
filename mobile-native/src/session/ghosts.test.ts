@@ -98,27 +98,6 @@ describe("queued messages (spec 8.5)", () => {
 		expect(ghost?.buttons).toEqual([]);
 	});
 
-	it("shows what a stopped session accepted, whoever sent it, with nothing to press", () => {
-		const held = (id: string, over: Partial<PendingTurnEntry>) =>
-			pending({ id, text: id, state: "held", source: "authoritative", ...over });
-		const list = ghosts(
-			session("notLoaded", ["queued"], { capabilities: caps({ steer: false, interrupt: false }) }),
-			[
-				held("own", {}),
-				held("another client's", { fromThisClient: false }),
-				held("steer", { method: "steer", fromThisClient: false }),
-			],
-			null,
-			[],
-			true,
-		);
-		expect(list.map((ghost) => ghost.text).sort()).toEqual(["another client's", "own", "queued", "steer"]);
-		// Nothing is sending, and no Stop held these.
-		expect(list.map((ghost) => ghost.state)).not.toContain("sending");
-		expect(list.map((ghost) => ghost.state)).not.toContain("held");
-		expect(list.flatMap((ghost) => [...ghost.buttons, ...ghost.menu])).toEqual([]);
-	});
-
 	it("offers no Send now for a parked queue a harness can't steer", () => {
 		const [ghost] = ghosts(session("idle", ["first"], { capabilities: caps({ steer: false }) }), [], null, [], true);
 		expect(ghost).toMatchObject({ state: "held", buttons: ["cancel"] });

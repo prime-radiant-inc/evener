@@ -521,7 +521,7 @@ function requireQueue(conv: MobileConversation, pending: readonly PendingTurnEnt
 	const availability = deriveSendQueueAvailability({
 		statusType: conv.status.type,
 		capabilities: conv.capabilities,
-		hasPendingSend: ownPendingSend(pending) !== "none",
+		hasPendingSend: ownPendingSend(pending),
 	});
 	// Every state that refuses a queue here also refuses it in sessionControls,
 	// so requireControl throws with that control's own reason.

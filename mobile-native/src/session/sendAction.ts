@@ -26,7 +26,7 @@ export function sendAction(
 	return sendQueueGate({
 		statusType: conversation.status.type,
 		capabilities: conversation.capabilities,
-		pendingSend: ownPendingSend(pendingMutations),
+		hasPendingSend: ownPendingSend(pendingMutations),
 		connected,
 		recovery: nativeSendQueueRecovery(conversation),
 		policy: NATIVE_SEND_QUEUE_POLICY,
