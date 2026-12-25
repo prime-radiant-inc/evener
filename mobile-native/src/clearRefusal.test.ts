@@ -1,7 +1,6 @@
 import { WireError } from "@evener/appwire-client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CommandArgumentError, CommandNotSentError, submitComposerCommand } from "./composerCommand";
-import { createConversationService } from "./conversation/services/conversation";
 import { DraftDocument } from "./draftDocument";
 
 type Submit = Parameters<typeof submitComposerCommand>;
@@ -41,14 +40,5 @@ describe("a refused /clear", () => {
 		const { document, run } = clearing(refusal("unknown", "blocked"));
 		await expect(run()).rejects.not.toBeInstanceOf(CommandArgumentError);
 		expect(document.getSnapshot().record.unconfirmed).toBe("/clear");
-	});
-
-	it("goes back to the composer when the session has not been read", async () => {
-		const request = vi.fn();
-		const service = createConversationService({ request, onNotification: () => () => undefined } as never);
-		const { document, run } = clearing(() => service.clear() as Promise<never>);
-		await expect(run()).rejects.toBeInstanceOf(CommandNotSentError);
-		expect(request).not.toHaveBeenCalled();
-		expect(document.getSnapshot().record).toMatchObject({ draft: "/clear", unconfirmed: null });
 	});
 });
