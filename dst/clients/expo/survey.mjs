@@ -32,7 +32,9 @@ function clocks(el, text) {
 
 const squeeze = (text) => text.replace(/[\s​]+/g, " ").trim();
 const letters = (text) => text.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
-const says = (text, part) => letters(text).includes(letters(part));
+// How long ago, in short, inside a control that says it in words.
+const BARE = new RegExp(`^(?:now|${SHORT})$`);
+const says = (text, part) => letters(text).includes(letters(part)) || (text.includes("<ago>") && BARE.test(part));
 
 const DRAWN = new Set(["Text", "Markdown", "Image", "TextInput", "Switch", "ActivityIndicator", "Header", "WebView", "CameraView"]);
 
