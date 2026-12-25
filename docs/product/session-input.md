@@ -76,6 +76,11 @@ that knows the field.
 
 ## Queue, steering and Stop holds
 
+A steer that reaches a session whose daemon has died wakes it, as a sent or
+queued message does: a client may still show a turn whose daemon has just died,
+and the words belong in the session either way. A steer that finds no turn opens
+the next one.
+
 Native sessions and ACP roots share one durable input journal for `turn/start`,
 `turn/queue`, `turn/steer`, `turn/drainAsSteer`, `turn/promoteQueuedAsSteer` and
 `turn/cancelQueued`. The queue head opens the next turn; pending steering rides in

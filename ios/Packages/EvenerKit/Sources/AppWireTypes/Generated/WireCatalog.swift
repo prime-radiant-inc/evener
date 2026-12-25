@@ -236,7 +236,7 @@ extension WireMethod where Params == TurnStartParams, Result == TurnStartRespons
 }
 
 extension WireMethod where Params == TurnSteerParams, Result == TurnSteerResponse {
-    /// Injects a steering message into the active turn.
+    /// Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session.
     public static var turnSteer: WireMethod<TurnSteerParams, TurnSteerResponse> { WireMethod<TurnSteerParams, TurnSteerResponse>("turn/steer") }
 }
 
