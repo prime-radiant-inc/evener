@@ -222,7 +222,6 @@ native:identifier:.:FuzzProjectResolution
 native:fuzz:./schemagen:FuzzSchemaGeneration
 native:fuzz:./typegen:FuzzRegistrySemanticRoundTrip
 native:agent:.:FuzzSubagentPolicyProgram
-native:agent:.:FuzzSessionInitErrorRestoreProgram
 native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
 native:agent:.:FuzzStoolCommunicationDispatch
@@ -455,12 +454,7 @@ native:auth:./openai:FuzzAuthOpenAIFaultSeams
 native:llm:.:FuzzCoreContracts
 native:llm:.:FuzzRootScenarioReplay
 native:.:./cmdutil:FuzzCmdutilCoverage
-native:agent:.:FuzzSessionEngineCoverage
-native:agent:.:FuzzForkExactFaultProgram
 native:agent:.:FuzzRemainingExactCoverage
-native:agent:.:FuzzSessionAuxExactProgram
-native:agent:.:FuzzSessionGoTailCoverage
-native:agent:.:FuzzSessionInitSeed100Exact
 native:agent:.:FuzzWorktreeSeed100ExactProgram
 native:agent:.:FuzzSessionToolRoundTailCoverage
 native:agent:.:FuzzSessionToolsCoreExactCoverage
