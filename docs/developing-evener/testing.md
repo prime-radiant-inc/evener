@@ -459,6 +459,7 @@ contract:
 | --- | --- | --- |
 | none (also needs `EVENER_SSH_E2E_REMOTE_DIR`) | `TestHostAddAttachForwardedDiscoveryE2E` | Add, attach, and a spawn-form discovery call go through `evener/host/request` and are answered only by the attached remote hub. |
 | `EVENER_SSH_E2E_DEPLOY=1` | `TestHostDeployNoEvenerE2E` | A host with no `evener` is given one by the controller (`-build-source` and `-deploy-binary`), attaches, and reports the controller's `buildinfo.Version()`; forwarded slash catalogs follow project switches without leaking entries. |
+| `EVENER_SSH_E2E_DEPLOY=1` | `TestE2E_PeerMessagesCrossHosts` | A session on the controller lists and messages one on a localhost SSH host, whose session lists its sender and replies. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_DEPLOY=1` and `EVENER_SSH_E2E_CONTAINER=1` | `TestHostDeployPipelineContainerE2E` | The add, attach, plan, deploy, restart, operations wire path against a Docker container host: operation lifecycle, single-use confirmation token, host-side process replacement, and `launch-check` reporting the controller's build. |
 | the same two | `TestHostCompatibleConnectContainerE2E` | Connecting a remote hub with a different build stamp and the same AppWire protocol deploys nothing and leaves the remote binary and process untouched. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_PUSH=1` | `TestHostPushCredentialsDisposableHostE2E` | The controller's credentials store reaches the host's own store through `evener/auth/apiKey/conditionalSet`. |
