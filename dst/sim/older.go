@@ -119,6 +119,18 @@ func (v *versions) started(p *kernel.Proc) {
 	v.running[p] = lacks
 }
 
+// lacked reports whether any program of the run has been without a novelty.
+func (v *versions) lacked(name string) bool {
+	if v != nil {
+		for _, lacks := range v.running {
+			if slices.Contains(lacks, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (v *versions) isHub(p *kernel.Proc) bool {
 	return len(p.Argv) > 1 && base(p.Exe) == "evener" && p.Argv[1] == "hub" && (len(p.Argv) == 2 || strings.HasPrefix(p.Argv[2], "-"))
 }

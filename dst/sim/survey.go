@@ -63,7 +63,11 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 			continue
 		}
 		for _, region := range regionsOf(fresh, own) {
-			a, b := readable(fresh[region]), readable(own[region])
+			old := r.versions.lacked("meters")
+			if old && slices.Contains(meters, region) {
+				continue
+			}
+			a, b := readable(fresh[region], old), readable(own[region], old)
 			if d := diff(a, b); d != "" {
 				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
 			}
@@ -71,11 +75,18 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 	}
 }
 
-// contextUse is a reading that an open client takes only when it reads the
-// whole session, so it lags behind.
+// contextUse is how much of the model's window was used last. An open client
+// learns it with the status of the session (docs/product/session-activity.md),
+// but a status without meters, from an older version, leaves it as it was.
 var contextUse = regexp.MustCompile(`(Context: )\d+( of \d+K? tokens used, )\d+( percent)`)
 
-func readable(lines []string) []string {
+// meters are the pages that show those figures together with tokens and times.
+var meters = []string{"overview about", "overview session info"}
+
+func readable(lines []string, old bool) []string {
+	if !old {
+		return lines
+	}
 	var out []string
 	for _, l := range lines {
 		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}"))

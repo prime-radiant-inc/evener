@@ -32,6 +32,7 @@ type Submission struct {
 	// Withdrawn is set when the user took the message back or replaced it.
 	Withdrawn string `json:"withdrawn,omitempty"`
 	starting  bool   // the first message of a new session
+	moved     bool   // the client opened another conversation while the person pressed Send
 	again     bool   // it came back to the box and was sent anew
 	text      string // as planned
 	boot      int    // which start of the client took it
@@ -490,9 +491,11 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		x.Taken, x.Why = taken, why
 		if taken {
 			r.tookBy[x.Marker] = c
+			now := r.onScreen(c, x.Chat)
 			if action["do"] == "fork" { // the text went into the fork that opened first
-				x.Chat = r.onScreen(c, x.Chat)
+				x.Chat = now
 			}
+			x.moved = action["do"] == "send" && x.Chat != now
 		} else {
 			r.refused(c, cmp.Or(map[bool]string{true: "start"}[x.starting], "take message "+x.Marker), why)
 		}

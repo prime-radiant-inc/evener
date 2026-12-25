@@ -63,7 +63,9 @@ func (r *Runner) Check() {
 	w := r.W
 	owner := map[string]int{} // which conversation a marker was sent to
 	for _, s := range r.Sent {
-		owner[s.Marker] = s.Chat
+		if !s.moved {
+			owner[s.Marker] = s.Chat
+		}
 	}
 	records := map[int]*Record{}
 	for _, c := range r.chats() {
