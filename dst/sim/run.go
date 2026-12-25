@@ -908,6 +908,7 @@ type PaneState struct {
 	Error      string `json:"error"`
 	Rows       []Row  `json:"rows"`
 	Pending    []Row  `json:"pending"`
+	More       int    `json:"moreQueued"` // of these, the ones that a folded list only counts
 	Draft      Draft  `json:"draft"`
 	CanSend    bool   `json:"canSend"`
 	CanStop    bool   `json:"canStop"`

@@ -362,6 +362,13 @@ func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
 		return v
 	}
+	unseen := 0
+	for _, x := range v.Open.Pending {
+		unseen += btoi(x.Unseen)
+	}
+	if unseen == v.Open.More { // the list is folded there and says how many follow
+		return v
+	}
 	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {
 		if x.Unseen {
 			r.W.fault("hidden", fmt.Sprintf("%s keeps the message %q in chat %d as %s, but does not show it at the end", c.ID, x.Text, chat.Slot, x.State))
