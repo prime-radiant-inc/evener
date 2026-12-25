@@ -64,7 +64,11 @@ const (
 	// A communicate message no result answered now stands in the turn that sent
 	// it once another turn opens, so a v26 index would keep showing it as the
 	// newest item of whatever turn came last.
-	projectionID = "transcript-read-model-v27"
+	// The end of a turn's run interrupts every call the turn left unanswered,
+	// not only those of its latest announcement, and the session going on
+	// interrupts a legacy call without a result, which a later group's result
+	// still completes, so a v27 index would leave such calls running.
+	projectionID = "transcript-read-model-v28"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
@@ -252,6 +256,10 @@ type meta struct {
 	// this, since a deferred communicate call projects no item of its own
 	// until it is paired or flushed.
 	CommCalls []persistedCommCall `json:"comm_calls,omitempty"`
+	// LegacyCalls persists the builder's legacy calls without a result (see
+	// builder.legacyCalls): the entries that settle them can come in any later
+	// extension.
+	LegacyCalls []legacyCall `json:"legacy_calls,omitempty"`
 	// LastAssistant* persists the builder's sticky last-assistant-text state
 	// (builder.lastAssistantText/TurnID/Pos/Known), for the same reason: the
 	// healed-communicate echo check needs it, and only a full build or a
@@ -858,6 +866,11 @@ func (x *Index) adopt(m meta) error {
 			return err
 		}
 	}
+	for _, call := range m.LegacyCalls {
+		if call.Slot >= m.Items {
+			return fmt.Errorf("%w: legacy_calls names an item the records lack", errCorrupt)
+		}
+	}
 	if err := validatePersistedPos(m, m.LastAssistantPos); err != nil {
 		return err
 	}
@@ -1001,8 +1014,11 @@ func (x *Index) extend(length int64) error {
 		// records instead, which the replay extends from the same place the
 		// interrupted extension did.
 		counts, err := x.committedItemCountsByTurn()
+		if errors.Is(err, errCorrupt) {
+			return x.rebuild(length, "")
+		}
 		if err != nil {
-			return x.fail(err)
+			return err
 		}
 		x.builder.replayOrdinals = counts
 	} else {
@@ -1067,7 +1083,16 @@ func (x *Index) extend(length int64) error {
 		}
 		return x.rebuild(length, x.meta.Incarnation)
 	}
-	return x.writeMeta()
+	// Cutting the update log reads committed records back, and those can be
+	// damaged. Nothing else would rebuild them: Open closes a handle that
+	// cannot catch up, and its stale mark goes with it.
+	if err := x.writeMeta(); !errors.Is(err, errCorrupt) {
+		return err
+	}
+	if err := x.resetOutlines(); err != nil {
+		return err
+	}
+	return x.rebuild(length, "")
 }
 
 // repairBuilder brings x.builder up to date with the covered records when
@@ -1185,6 +1210,7 @@ func (x *Index) restoreBuilder() error {
 	b := newBuilder(x)
 	b.grouper = apptranscript.TurnGrouper{Open: x.meta.Open, TurnID: x.meta.OpenTurnID}
 	restoreDeferredState(&b, x.meta, ^uint64(0))
+	b.legacyCalls = slices.Clone(x.meta.LegacyCalls)
 	if x.meta.Open {
 		b.turnSlot = x.meta.TurnSlot
 		// The open legacy group's items are the newest records: any
@@ -1707,6 +1733,7 @@ func (x *Index) publishMeta() error {
 	x.meta.Open, x.meta.OpenTurnID = b.grouper.Open, b.grouper.TurnID
 	x.meta.TurnSlot = b.turnSlot
 	x.meta.CommCalls = persistCommCalls(b.commCalls)
+	x.meta.LegacyCalls = slices.Clone(b.legacyCalls)
 	x.meta.LastAssistantText, x.meta.LastAssistantTurnID, x.meta.LastAssistantKnown = b.lastAssistantText, b.lastAssistantTurnID, b.lastAssistantKnown
 	x.meta.LastAssistantPos = posOf(b.lastAssistantPos)
 	data, err := json.Marshal(x.meta)
@@ -1809,6 +1836,9 @@ func (x *Index) openFiles(create bool) error {
 	// leave buffered strings behind write-through records.
 	x.items.onWriteThrough = x.stopBufferingStrings
 	x.turns.onWriteThrough = x.stopBufferingStrings
+	x.items.blank = func(record []byte) bool { return decodeItem(record).Entry == 0 }
+	x.turns.blank = func(record []byte) bool { return decodeTurn(record).ID.Len == 0 }
+	x.updates.blank = func(record []byte) bool { return decodeUpdate(record).Kind == 0 }
 	if create {
 		if x.updates.file, err = open(updatesFile); err != nil {
 			return err

@@ -1,0 +1,192 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/llm"
+)
+
+// failedReplySession is an ask session whose provider permanently refuses the
+// model calls refuse selects (numbered from 0) and whose notification wakes are
+// queued for the test to serve, the way the serve loop's input channel does.
+type failedReplySession struct {
+	*Session
+	wakes atomic.Int32
+	calls atomic.Int32
+}
+
+func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
+	t.Helper()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+	}, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })
+	client := llm.NewClient()
+	client.Register(adapter)
+	f := &failedReplySession{}
+	client.Use(llm.MiddlewareFunc{
+		Stream: func(ctx context.Context, req llm.Request, next llm.StreamFunc) (llm.Stream, error) {
+			if err := refuse(int(f.calls.Add(1)) - 1); err != nil {
+				return nil, err
+			}
+			return next(ctx, req)
+		},
+	})
+	dir := t.TempDir()
+	f.Session = newSession(t, withClient(client), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+	f.SetNotifyFunc(func() { f.wakes.Add(1) })
+	driveAsk(t, f.Session)
+	return f
+}
+
+// finishJob ends a background job and serves the wake it sends.
+func (f *failedReplySession) finishJob(t *testing.T, jobID string) {
+	t.Helper()
+	enqueueCompletedJobNotification(t, f.Session, jobID)
+	f.notify()
+	f.serveWake(t)
+}
+
+// serveWake runs the notification input one queued wake starts.
+func (f *failedReplySession) serveWake(t *testing.T) error {
+	t.Helper()
+	if f.wakes.Load() == 0 {
+		t.Fatal("no notification wake is queued")
+	}
+	f.wakes.Store(0)
+	_, err := f.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification)
+	return err
+}
+
+func refusedByProvider() error {
+	return llm.ErrorFromHTTPStatus("openai", 400, "refused", nil, nil)
+}
+
+// A completion whose wake the open question refused reaches the model once
+// after the reply's turn fails.
+func TestFailedReplyResendsNotificationWakeRefusedByAsk(t *testing.T) {
+	t.Parallel()
+	for _, jobs := range [][]string{{"job_a"}, {"job_a", "job_b"}} {
+		t.Run(fmt.Sprintf("%d jobs", len(jobs)), func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			for _, id := range jobs {
+				f.finishJob(t, id)
+			}
+			if got := f.calls.Load(); got != 1 {
+				t.Fatalf("model calls while the question is open = %d, want 1", got)
+			}
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err == nil {
+				t.Fatal("the reply's turn did not fail (test setup broken)")
+			}
+			if err := f.serveWake(t); err != nil {
+				t.Fatalf("notification turn: %v", err)
+			}
+			if got := f.calls.Load(); got != 3 {
+				t.Errorf("model calls = %d, want 3", got)
+			}
+			for _, id := range jobs {
+				if n := countHistoryNeedle(f.Session, fmt.Sprintf(`job_id=%q`, id)); n != 1 {
+					t.Errorf("%s appears in the transcript %d times, want 1", id, n)
+				}
+				if n := notificationDeliveredCount(t, f.jobManager, id); n != 1 {
+					t.Errorf("%s recorded delivered %d times, want 1", id, n)
+				}
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// A provider that refuses every request is asked once for the notices, and a
+// later failed turn asks no more.
+func TestFailedNotificationTurnSendsNoFurtherWake(t *testing.T) {
+	t.Parallel()
+	f := newFailedReplySession(t, func(call int) error {
+		if call >= 1 {
+			return refusedByProvider()
+		}
+		return nil
+	})
+	f.finishJob(t, "job_a")
+	if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err == nil {
+		t.Fatal("the reply's turn did not fail (test setup broken)")
+	}
+	if err := f.serveWake(t); err == nil {
+		t.Fatal("the notification turn did not fail (test setup broken)")
+	}
+	if got := f.wakes.Load(); got != 0 {
+		t.Fatalf("wakes after the failed notification turn = %d, want 0", got)
+	}
+	if _, err := f.ProcessInput(tripwireCtx(t), "again", nil); err == nil {
+		t.Fatal("the later turn did not fail (test setup broken)")
+	}
+	if got := f.wakes.Load(); got != 0 {
+		t.Fatalf("wakes after a later failed turn = %d, want 0", got)
+	}
+}
+
+// A delegate's report whose wake the open question refused is held in the
+// transcript, not in the notification queue; the failed reply resends its wake
+// too.
+func TestFailedReplyResendsDelegateAttentionWakeRefusedByAsk(t *testing.T) {
+	t.Parallel()
+	f := newFailedReplySession(t, func(call int) error {
+		if call == 1 {
+			return refusedByProvider()
+		}
+		return nil
+	})
+	armOneRootAttention(t, f.Session, "dlg_a", "delegate:dlg_a/delivery/1")
+	if err := f.serveWake(t); err != nil {
+		t.Fatalf("refused wake: %v", err)
+	}
+	if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err == nil {
+		t.Fatal("the reply's turn did not fail (test setup broken)")
+	}
+	if err := f.serveWake(t); err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if f.hasPendingRootDelegateAttention() {
+		t.Error("the delegate's report is still pending")
+	}
+	if got := f.calls.Load(); got != 3 {
+		t.Errorf("model calls = %d, want 3", got)
+	}
+}
+
+// A reply whose turn is cancelled starts nothing: the notice stays owed to the
+// next input.
+func TestCancelledReplySendsNoNotificationWake(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(tripwireCtx(t))
+	defer cancel()
+	f := newFailedReplySession(t, func(call int) error {
+		if call == 1 {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	})
+	f.finishJob(t, "job_a")
+	if _, err := f.ProcessInput(ctx, "Postgres", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reply error = %v, want a cancellation", err)
+	}
+	if got := f.wakes.Load(); got != 0 {
+		t.Fatalf("wakes after a cancelled turn = %d, want 0", got)
+	}
+	if got := f.peekNotifications(); got != 1 {
+		t.Fatalf("owed notifications = %d, want 1", got)
+	}
+}

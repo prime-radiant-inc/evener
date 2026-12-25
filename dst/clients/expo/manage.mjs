@@ -120,11 +120,12 @@ function rename(phone, { session: ref, title }) {
     if (!(await phone.type(field(), title))) return refused("no name field");
     const { input } = field().props;
     phone.device.event(() => input.props.onSubmitEditing?.({ nativeEvent: { text: title } }));
-    await phone.until(() => field() === null, PATIENCE);
-    if (field() !== null) {
-      // The hub did not take the name, so the page asks whether to give it up.
+    // While the hub has not answered, the page stays; then it asks whether to give the name up.
+    const { key } = phone.route;
+    for (let i = 0; i < 12; i++) {
+      await phone.until(() => field() === null || phone.route?.key !== key, PATIENCE);
+      if (field() === null || phone.route?.key !== key) return taken;
       await phone.back();
-      if (phone.device.dialogs.length > 0) await phone.choose(phone.device.dialogs.at(-1).buttons.at(-1).label);
     }
     return taken;
   });

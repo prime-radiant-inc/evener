@@ -627,21 +627,31 @@ func TestTakeClientMutationQueueEntries(t *testing.T) {
 		{ID: "q_2"},
 		{ID: "q_3"},
 	}
-	for _, tc := range []struct {
-		name                              string
-		queue                             []clientMutationQueueEntry
-		take, wantSelected, wantRemaining []string
+	ids := func(entries []clientMutationQueueEntry) []string {
+		out := []string{}
+		for _, entry := range entries {
+			out = append(out, entry.ID)
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		queue               []clientMutationQueueEntry
+		take                []string
+		selected, remaining []string
 	}{
-		{"take all", queue, []string{"q_1", "q_2", "q_3"}, []string{"q_1", "q_2", "q_3"}, []string{}},
-		{"take some", queue, []string{"q_1", "q_3"}, []string{"q_1", "q_3"}, []string{"q_2"}},
-		{"one already left", queue, []string{"q_1", "q_999"}, []string{"q_1"}, []string{"q_2", "q_3"}},
-		{"empty ids", queue, nil, []string{}, []string{"q_1", "q_2", "q_3"}},
-		{"empty queue", nil, []string{"q_1"}, []string{}, []string{}},
+		"all":              {queue, []string{"q_1", "q_2", "q_3"}, []string{"q_1", "q_2", "q_3"}, []string{}},
+		"some":             {queue, []string{"q_3", "q_1"}, []string{"q_1", "q_3"}, []string{"q_2"}},
+		"one that is gone": {queue, []string{"q_1", "q_999"}, []string{"q_1"}, []string{"q_2", "q_3"}},
+		"none":             {queue, nil, []string{}, []string{"q_1", "q_2", "q_3"}},
+		"an empty queue":   {nil, []string{"q_1"}, []string{}, []string{}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			selected, remaining := takeClientMutationQueueEntries(tc.queue, tc.take)
-			if !slices.Equal(clientMutationQueueIDs(selected), tc.wantSelected) || !slices.Equal(clientMutationQueueIDs(remaining), tc.wantRemaining) {
-				t.Fatalf("selected = %v, remaining = %v, want %v and %v", clientMutationQueueIDs(selected), clientMutationQueueIDs(remaining), tc.wantSelected, tc.wantRemaining)
+			if got := ids(selected); !slices.Equal(got, tc.selected) {
+				t.Errorf("selected = %q, want %q", got, tc.selected)
+			}
+			if got := ids(remaining); !slices.Equal(got, tc.remaining) {
+				t.Errorf("remaining = %q, want %q", got, tc.remaining)
 			}
 		})
 	}

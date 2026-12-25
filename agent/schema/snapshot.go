@@ -483,12 +483,6 @@ const SessionMetaTombstoneSuffix = SessionMetaSuffix + ".deleted"
 // again by the same marker.
 var ErrSessionDeleted = errors.New("session meta deleted")
 
-// ErrSessionMetaDamaged reports a metadata file that holds no JSON document: a
-// power cut or a failing disk left it empty, cut short or overwritten. A
-// document that decodes to another session, or that this build cannot decode, is
-// intact and is never reported as damaged.
-var ErrSessionMetaDamaged = errors.New("session meta damaged")
-
 // SessionMetaTombstoned reports whether a session under dir carries a durable
 // deletion marker. A caller that would otherwise reopen and repair a session's
 // archive checks this first, so reconciliation never resurrects a deleted
@@ -588,8 +582,8 @@ func SessionsDirListable(fs afero.Fs, dir string) bool {
 
 // SaveSessionMeta writes a SessionMeta to <dir>/sessions/<id>.meta.json using
 // atomic rename and compact JSON (no indentation). After a power cut the file
-// holds the last save or the one before it, whole. A save over a damaged file
-// keeps the damaged bytes beside it.
+// holds the last save or the one before it, whole. A save over a file that
+// cannot be read is refused and leaves the file as it is.
 func SaveSessionMeta(dir string, meta SessionMeta) error {
 	return SaveSessionMetaWithFS(sessionMetaFS, dir, meta)
 }
@@ -827,11 +821,6 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 	case errors.Is(err, os.ErrNotExist):
 		meta.Revision = 1
 		created = true
-	case errors.Is(err, ErrSessionMetaDamaged):
-		if err := KeepDamagedFile(fs, SessionMetaPath(dir, meta.ID)); err != nil {
-			return err
-		}
-		meta.Revision = 1
 	default:
 		return err
 	}
@@ -841,7 +830,14 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 
-	err = fsatomic.WriteFS(fs, SessionMetaPath(dir, meta.ID), data, 0o644)
+	path := SessionMetaPath(dir, meta.ID)
+	err = fsatomic.WriteFS(fs, path, data, 0o644)
+	if err == nil && created {
+		// The name of a new sessions directory is part of the first save.
+		if syncErr := fsatomic.SyncDirFS(fs, filepath.Dir(filepath.Dir(path))); syncErr != nil {
+			err = fmt.Errorf("%w: %w", fsatomic.ErrPublished, syncErr)
+		}
+	}
 	// A save whose directory entry is not confirmed can only be lost to the one
 	// it replaced, which is whole. The first save has none to fall back on, and
 	// a session without the file is not found again.
@@ -908,9 +904,6 @@ func loadSessionMetaFS(fs afero.Fs, dir, id string) (SessionMeta, error) {
 	}
 	var meta SessionMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
-		if !json.Valid(data) {
-			err = errors.Join(ErrSessionMetaDamaged, err)
-		}
 		return SessionMeta{}, fmt.Errorf("unmarshal session meta %s: %w", id, err)
 	}
 	if meta.ID != id {

@@ -56,15 +56,31 @@ export async function choose(page, trigger, label) {
   await page.click(item);
   return taken;
 }
-// Presses the button of the dialog in front that this text names. The dialog closes once the hub took it; one that
-// stays is given up.
+// The dialog each page last pressed a button of.
+const answered = new WeakMap();
+// The dialog closes once the hub took the answer; one that stays is given up. It covers the page until then, so an
+// action that came too early to see it close leaves that to the next one.
+export async function closed(page) {
+  const { document: doc, realm } = page;
+  const dialog = answered.get(realm);
+  if (dialog === undefined) return;
+  if (!(await realm.until(() => !dialog.isConnected, PATIENCE))) {
+    const at = doc.activeElement ?? doc.body;
+    await page.key(dialog.contains(at) ? at : dialog, "Escape");
+  }
+  answered.delete(realm);
+}
+// Presses the button of the dialog in front that this text names.
 export async function confirm(page, label) {
   const { document: doc, realm } = page;
   const dialog = findAll(doc, "[role=dialog], [role=alertdialog]").at(-1) ?? null;
   const buttons = dialog === null ? [] : findAll(dialog, "button");
   const press = buttons.find((el) => labelOf(el) === label) ?? null;
   const usable = press !== null && enabled(press);
-  if (usable) await page.click(press);
-  if (!usable || !(await realm.until(() => !dialog.isConnected, PATIENCE))) await page.key(doc.activeElement ?? doc.body, "Escape");
+  if (usable) {
+    answered.set(realm, dialog);
+    await page.click(press);
+    await closed(page);
+  } else await page.key(doc.activeElement ?? doc.body, "Escape");
   return usable ? taken : refused(press === null ? "the dialog does not offer it" : "the dialog does not take it");
 }

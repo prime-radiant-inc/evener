@@ -1623,6 +1623,141 @@ test("a count answered before a list warmed it is read again when the answer arr
   expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
 });
 
+/** A session without subagents or jobs whose daemon can exit: the live source
+ * counts its subagents, and the saved one that replaces it counts a collection
+ * only once a list read has built it. */
+function exitingSession() {
+  const client = activityClient();
+  const listed = new Set<"delegates" | "jobs">();
+  const source = {
+    epoch: "live",
+    known: (name: "delegates" | "jobs") => source.epoch === "live" || listed.has(name),
+    exit: () => {
+      source.epoch = "retained";
+      listed.clear();
+    },
+    summary: (): SessionActivitySummary => ({
+      ...summaryFixture("subtree"),
+      context: activityContext(source.epoch),
+      delegates: { known: source.known("delegates"), total: 0, active: 0, failed: 0, completed: 0 },
+      jobs: { known: source.known("jobs"), total: 0, active: 0, failed: 0, completed: 0 },
+    }),
+  };
+  client.on("evener/thread/activity/read", () => source.summary());
+  client.on("evener/thread/delegates/list", () => {
+    listed.add("delegates");
+    return {
+      context: activityContext(source.epoch),
+      scope: "subtree",
+      delegates: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  client.on("evener/thread/jobs/list", () => {
+    listed.add("jobs");
+    return { ...jobsFixture([], undefined, source.epoch), scope: "subtree" };
+  });
+  return { client, source };
+}
+const missingThread = () =>
+  new WireError("thread not found: session", -32012, { evenerErrorInfo: "sessionUnavailable" });
+
+test("lists served after a refused summary read the counts again", async () => {
+  const { client, source } = exitingSession();
+  const store = owner(client, "subtree");
+  store.start();
+  await activityState(store, () => store.getSnapshot().summary !== null);
+
+  client.emitStateChange("reconnecting");
+  source.exit();
+  client.on("evener/thread/activity/read", () => {
+    throw missingThread();
+  });
+  client.emitReady();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(store.getSnapshot()).toMatchObject({ summary: null, summaryState: { permanent: true } });
+
+  client.on("evener/thread/activity/read", () => source.summary());
+  store.observe("delegates");
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot()).toMatchObject({
+    delegates: { complete: true },
+    jobs: { complete: true },
+    summary: { context: { epoch: "retained" }, delegates: { known: true, total: 0 }, jobs: { known: true, total: 0 } },
+    summaryState: { permanent: false, error: null },
+  });
+  const reads = callsTo(client, "evener/thread/activity/read");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a summary refused after a list was served is asked for once more", async () => {
+  const { client, source } = exitingSession();
+  const early = deferred<SessionActivitySummary>();
+  client.on("evener/thread/activity/read", () => early.promise);
+  const store = owner(client, "subtree");
+  store.start();
+  store.observe("jobs");
+  await activityState(store, () => store.getSnapshot().jobs.complete);
+  client.on("evener/thread/activity/read", () => source.summary());
+  early.reject(missingThread());
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.jobs.known).toBe(true);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
+test.each([
+  ["refused", missingThread(), 2],
+  ["unsupported", new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" }), 1],
+])("a summary that stays %s is not read endlessly beside a served list", async (_name, error, reads) => {
+  const { client } = exitingSession();
+  client.on("evener/thread/activity/read", () => {
+    throw error;
+  });
+  const store = owner(client, "subtree");
+  store.start();
+  await activityState(store, () => store.getSnapshot().summaryState.permanent);
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(store.getSnapshot().jobs.complete).toBe(true);
+  expect(store.getSnapshot().summaryState.permanent).toBe(true);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a list from a replacement source retires counts the replaced one knew", async () => {
+  const { client, source } = exitingSession();
+  const store = owner(client, "subtree");
+  store.start();
+  await activityState(store, () => store.getSnapshot().summary !== null);
+  expect(store.getSnapshot().summary?.jobs.known).toBe(true);
+  source.exit();
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary).toMatchObject({ context: { epoch: "retained" }, jobs: { known: true } });
+  const reads = callsTo(client, "evener/thread/activity/read");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a replaced source's summary answered after the replacement's list is read again", async () => {
+  const { client, source } = exitingSession();
+  const early = deferred<SessionActivitySummary>();
+  const replaced = source.summary();
+  client.on("evener/thread/activity/read", () => early.promise);
+  const store = owner(client, "subtree");
+  store.start();
+  await vi.advanceTimersByTimeAsync(0);
+  source.exit();
+  store.observe("jobs");
+  await activityState(store, () => store.getSnapshot().jobs.complete);
+  client.on("evener/thread/activity/read", () => source.summary());
+  early.resolve(replaced);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.context.epoch).toBe("retained");
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
 test("rapid delegate pages keep the first warm count deadline", async () => {
   const client = activityClient();
   const store = owner(client);

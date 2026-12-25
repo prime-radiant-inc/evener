@@ -67,6 +67,47 @@ func TestDelegateFailedStart_SettlesOnceJournalTakesWrites(t *testing.T) {
 	}
 }
 
+// A disk that refused the failure and its rollback too, once well again, takes
+// the failure from a retry, and the report reaches the owner once.
+func TestDelegateFailedStart_SettlesAfterARefusedRollback(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	clk := agenttest.NewFakeClock()
+	root.clock = clk
+	store := root.delegateController.store
+	heal := func() { t.Error("the start failed before its delegate was committed") }
+	root.cfg.testOnly.subagentPrepareFault = func(at string) error {
+		if at != "new_session" {
+			return nil
+		}
+		heal = store.RefuseSyncsForTesting(syscall.EIO)
+		return syscall.ENOSPC
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{Task: "never starts", DelegationAllowance: new(0)})
+	if !errors.Is(result.Err, syscall.EIO) {
+		t.Fatalf("create error = %v, want the disk's refusal", result.Err)
+	}
+	if err := store.CheckRetirementReady(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("journal on the failing disk = %v, want its rollback still owed", err)
+	}
+	for range 3 {
+		runFailedStartRetry(clk)
+	}
+	if aggregate := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID); !aggregate.CurrentRunOpen {
+		t.Fatalf("aggregate = %#v, want the generation open while the disk refuses its end", aggregate)
+	}
+
+	heal()
+	runFailedStartRetry(clk)
+	requireFailedStartReportedOnce(t, root, result.DelegateID)
+	runFailedStartRetry(clk)
+	requireFailedStartReportedOnce(t, root, result.DelegateID)
+	if in := root.delegateController.turnsInUse; in != 0 {
+		t.Fatalf("turn capacity in use = %d, want the failed start's released", in)
+	}
+}
+
 // A resumed delegate whose start fails settles the same way, though the send
 // that started it was waiting for its report.
 func TestDelegateFailedStart_SendSettlesOnceJournalTakesWrites(t *testing.T) {

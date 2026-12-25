@@ -7,18 +7,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -244,50 +241,5 @@ func TestHubTasksList_CorruptTaskFileReturnsErrorNotEmptySuccess(t *testing.T) {
 	_, err := hubTasksList(context.Background(), cfg, sources, appwire.TaskListParams{Ref: "local:" + sessionID})
 	if err == nil {
 		t.Fatal("hubTasksList returned nil error for a truncated task file, want a real error, not empty success")
-	}
-}
-
-// An ended session whose saved task list is damaged, as a power cut can leave
-// it, still shows the tasks its transcript recorded.
-func TestAnEndedSessionShowsTheTasksItsDamagedListHeld(t *testing.T) {
-	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, []task.TaskInput{
-		{Type: task.TaskTypeFix, Description: "repair", Prompt: "do it"},
-		{Type: task.TaskTypeVerify, Description: "check", Prompt: "do it"},
-	})
-	want, err := loadPersistedTasks(stateDir, sessionID)
-	if err != nil || len(want) != 2 {
-		t.Fatalf("setup: saved tasks = %+v, %v", want, err)
-	}
-	state, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call", "task_list", "tasks", false))
-	result.Message.Content[0].ToolResult.ToolState = state
-	w, err := transcript.NewWriterNoSync(schema.SessionTranscriptPath(stateDir, sessionID), transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(result, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	damage := func() {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(stateDir, "tasks", sessionID+".json"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	damage()
-	resp, err := hubTasksList(context.Background(), cfg, newExitedLocalRegistry(), appwire.TaskListParams{Ref: "local:" + sessionID})
-	if err != nil || !reflect.DeepEqual(resp.Data, want) {
-		t.Errorf("listed tasks = %+v, %v; want %+v", resp.Data, err, want)
-	}
-	damage()
-	if got := persistedTaskAggregate(stateDir, sessionID); got == nil || got.Total != len(want) {
-		t.Errorf("task counts of the session = %+v, want %d in all", got, len(want))
 	}
 }

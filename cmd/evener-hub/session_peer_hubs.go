@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -47,6 +48,17 @@ func (c *controllerHubs) add(lifetime context.Context, id string, client appwire
 	})
 }
 
+// live returns the newest client of each attached controller.
+func (c *controllerHubs) live() map[string]appwire.SessionHubClient {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := map[string]appwire.SessionHubClient{}
+	for id, clients := range c.clients {
+		live[id] = clients[len(clients)-1]
+	}
+	return live
+}
+
 // peerHub is another hub one connection away. source is what its sessions are
 // called here: a host's configured name, or a controller's hub ID.
 type peerHub struct {
@@ -54,23 +66,64 @@ type peerHub struct {
 	invoke func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
 }
 
-// peerHubs lists the connected hubs and the configured hosts, by source.
-func (o *sessionOperations) peerHubs() []peerHub {
-	var hubs []peerHub
-	if o.sources != nil {
-		for _, source := range o.sources.All() {
-			if remote, ok := source.(*appsource.RemoteHubSource); ok {
-				hubs = append(hubs, peerHub{remote.ID(), remote.InvokePeer})
-			}
+// hosts lists the configured hosts by name, without one that leads back here.
+func (o *sessionOperations) hosts() []*appsource.RemoteHubSource {
+	var hosts []*appsource.RemoteHubSource
+	if o.sources == nil {
+		return nil
+	}
+	for _, source := range o.sources.All() {
+		if remote, ok := source.(*appsource.RemoteHubSource); ok && (o.hubID == "" || remote.PeerHubID() != o.hubID) {
+			hosts = append(hosts, remote)
 		}
 	}
-	o.controllers.mu.Lock()
-	for id, clients := range o.controllers.clients {
-		hubs = append(hubs, peerHub{id, clients[len(clients)-1].Invoke})
+	return hosts
+}
+
+// attachedHostNames maps the hub ID each attached host reports to that host's
+// name. Two hubs can each be a host of the other, and a controller that is also
+// a host goes by its host name. An ID two hosts report names neither. The ID is
+// the hub's own word, so it never renames or reroutes a host.
+func (o *sessionOperations) attachedHostNames() map[string]string {
+	names, reports := map[string]string{}, map[string]int{}
+	for _, host := range o.hosts() {
+		if id := host.PeerHubID(); id != "" {
+			names[id] = host.ID()
+			reports[id]++
+		}
 	}
-	o.controllers.mu.Unlock()
+	maps.DeleteFunc(names, func(id, _ string) bool { return reports[id] > 1 })
+	return names
+}
+
+// peerHubs lists each configured host and each other connected hub, by source.
+func (o *sessionOperations) peerHubs() []peerHub {
+	var hubs []peerHub
+	for _, host := range o.hosts() {
+		hubs = append(hubs, peerHub{host.ID(), host.InvokePeer})
+	}
+	names := o.attachedHostNames()
+	for id, client := range o.controllers.live() {
+		if _, ok := names[id]; !ok {
+			hubs = append(hubs, peerHub{id, client.Invoke})
+		}
+	}
 	slices.SortFunc(hubs, func(a, b peerHub) int { return strings.Compare(a.source, b.source) })
 	return hubs
+}
+
+// peerHubNamed finds the hub a ref's source names. A controller's hub ID still
+// reaches it over its own bridge after it is listed by host name, because
+// sessions keep old refs.
+func (o *sessionOperations) peerHubNamed(source string) (peerHub, bool) {
+	hubs := o.peerHubs()
+	if i := slices.IndexFunc(hubs, func(h peerHub) bool { return h.source == source }); i >= 0 {
+		return hubs[i], true
+	}
+	if client, ok := o.controllers.live()[source]; ok {
+		return peerHub{source, client.Invoke}, true
+	}
+	return peerHub{}, false
 }
 
 // registerPeerHubs lets a controller identify itself on its bridge, then ask
@@ -101,7 +154,11 @@ func (o *sessionOperations) registerPeerHubs() {
 			}
 			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("that host is this hub; use the session's local ref")
 		}
-		return o.answerHub(ctx, peer, request)
+		source := peer
+		if name, ok := o.attachedHostNames()[peer]; ok {
+			source = name
+		}
+		return o.answerHub(ctx, source, request)
 	})
 }
 
@@ -217,13 +274,12 @@ func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.
 	if !o.cfg.PeerMessaging {
 		return none, errPeerMessagingOff.NotAccepted(m.ClientMutationID)
 	}
-	hubs := o.peerHubs()
-	i := slices.IndexFunc(hubs, func(h peerHub) bool { return h.source == receiver.SourceID })
-	if i < 0 {
+	hub, ok := o.peerHubNamed(receiver.SourceID)
+	if !ok {
 		return none, appwire.Unavailable("no hub named " + receiver.SourceID + " is connected").NotAccepted(m.ClientMutationID)
 	}
 	m.Ref, m.From = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: receiver.ThreadID}.String(), &sender
-	response, err := hubs[i].invoke(ctx, appwire.SessionOperationRequest{Message: &m})
+	response, err := hub.invoke(ctx, appwire.SessionOperationRequest{Message: &m})
 	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
 		return none, appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
 	}

@@ -65,9 +65,12 @@ extension ThreadSyncState {
             }
 
         case .pendingMutationsChanged(let params):
-            update {
-                $0.pendingMutations = params.pendingMutations
-                $0.lastFrameAt = now
+            update { model in
+                let held = model.pendingMutations
+                model.pendingMutations = params.pendingMutations.map { pushed in
+                    pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
+                }
+                model.lastFrameAt = now
             }
 
         case .statusChanged(let params):
@@ -236,10 +239,12 @@ extension ThreadSyncState {
         // An update whose snapshot grew past held history re-delivers every
         // live ephemeral row: the copy held until then is superseded.
         let length = UInt(max(0, params.snapshot.length))
-        let advanced = length > held.length
+        let advanced = length > max(held.length, held.unansweredResync?.updatedLength ?? 0)
         let turns = advanced ? withoutEphemeralFlushRows(merged) : merged
         var history = held
-        if advanced {
+        if advanced, held.unansweredResync != nil {
+            history.unansweredResync?.updatedLength = length
+        } else if advanced {
             history.readLength = held.readLength ?? held.length
             history.length = length
         }
@@ -252,11 +257,15 @@ extension ThreadSyncState {
     }
 
     /// A versioned resync invalidates history. A hub's epochless hint only
-    /// asks for a read, whose identity decides whether history changed.
+    /// asks for a read, whose identity decides whether history changed; until
+    /// that read applies, the held length stays where it is.
     private mutating func applyResync(_ params: ThreadResyncParams, now: Date) {
         guard let held = model.history else { return }
         update { $0.lastFrameAt = now }
-        if params.bootGeneration.isEmpty, params.epoch == 0 { return }
+        if params.bootGeneration.isEmpty, params.epoch == 0 {
+            update { $0.history?.awaitReadAfterResync() }
+            return
+        }
         let signal = HistorySignal(
             bootGeneration: params.bootGeneration.nonEmpty,
             epoch: params.epoch == 0 ? nil : params.epoch
@@ -441,5 +450,21 @@ extension ThreadSyncState {
             model.quotaResumesAt = nil
             model.quotaWaitStartedAt = nil
         }
+    }
+}
+
+extension PendingMutation {
+    /// A pushed set names its images without their bytes. Those a read brought
+    /// stay with the same item of the same message (`held`).
+    fileprivate func keepingImageBytes(of held: PendingMutation?) -> PendingMutation {
+        guard let held else { return self }
+        var kept = self
+        for (index, item) in input.enumerated() where item.type == InputItemTypeValue.image && item.data.isEmpty {
+            guard var own = held.input[safe: index] else { continue }
+            let data = own.data
+            own.data = Data()
+            if own == item { kept.input[index].data = data }
+        }
+        return kept
     }
 }

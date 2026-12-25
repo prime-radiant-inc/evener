@@ -83,16 +83,14 @@ describe("queued messages (spec 8.5)", () => {
 		expect(ghost?.menu).toEqual(["edit", "cancel"]);
 	});
 
-	it("holds a queue a Stop parked, with Send now and Cancel", () => {
-		const [ghost] = ghosts(session("idle", ["first"]), [], null, [], true);
-		expect(ghost).toMatchObject({
-			state: "held",
-			caption: "Held · you stopped this turn",
-			buttons: ["sendNow", "cancel"],
-		});
+	it("shows the queue of a session at rest as queued, held by no Stop, with Send now and Cancel", () => {
+		for (const status of ["idle", "systemError"]) {
+			const [ghost] = ghosts(session(status, ["first"]), [], null, [], true);
+			expect(ghost).toMatchObject({ state: "queued", buttons: ["sendNow", "cancel"] });
+		}
 	});
 
-	it("treats a queue behind a question as queued, not held, and runs it next on its own", () => {
+	it("offers no Send now for a queue behind a question, which runs next on its own", () => {
 		const [ghost] = ghosts(session("awaiting", ["first"]), [], null, [], true);
 		expect(ghost?.state).toBe("queued");
 		expect(ghost?.buttons).toEqual([]);
@@ -121,7 +119,7 @@ describe("queued messages (spec 8.5)", () => {
 
 	it("offers no Send now for a parked queue a harness can't steer", () => {
 		const [ghost] = ghosts(session("idle", ["first"], { capabilities: caps({ steer: false }) }), [], null, [], true);
-		expect(ghost).toMatchObject({ state: "held", buttons: ["cancel"] });
+		expect(ghost).toMatchObject({ state: "queued", buttons: ["cancel"] });
 	});
 
 	it("can't act on an entry the daemon gave no id, or edit an image-only one", () => {
@@ -416,16 +414,15 @@ describe("messages that didn't make it (spec 14)", () => {
 			note: "This message carried an image, so it can't be restored to the draft here.",
 		});
 		expect(ghosts(session("idle"), [], null, [row()], true)[0]?.note).toBeUndefined();
-		const orphanWithImage = row({ status: "orphaned", actions: ["discard"], carriesAttachments: true });
-		expect(ghosts(session("idle"), [], null, [orphanWithImage], true)[0]?.note).toBeUndefined();
 	});
 
-	it("asks you to check a message the phone couldn't place", () => {
-		expect(ghosts(session("idle"), [], null, [row({ status: "orphaned" })], true)[0]).toMatchObject({
-			state: "unconfirmed",
-			buttons: ["check", "discard"],
-			menu: ["edit"],
-		});
+	it("gives a message back whose session is gone, with nothing left to check", () => {
+		for (const connected of [true, false])
+			expect(ghosts(null, [], null, [row({ status: "orphaned", reason: undefined })], connected)[0]).toMatchObject({
+				state: "refused",
+				buttons: ["edit", "discard"],
+				menu: [],
+			});
 	});
 
 	it("orders steers, the queue, sends, then everything that needs a look", () => {
@@ -573,7 +570,6 @@ describe("the phone's own outbox (phase 6)", () => {
 		expect(ghosts(session("idle"), [lost], null, [], true)[0]?.buttons).toEqual(["check", "discard"]);
 		expect(ghosts(session("idle"), [lost], null, [], false)[0]?.buttons).toEqual(["discard"]);
 		expect(ghosts(session("idle"), [], unsent("maybe sent"), [], false)[0]?.buttons).toEqual(["discard"]);
-		expect(ghosts(session("idle"), [], null, [row({ status: "orphaned" })], false)[0]?.buttons).toEqual(["discard"]);
 	});
 
 	it("never lets a message a Stop held stand in for an unconfirmed draft's send", () => {

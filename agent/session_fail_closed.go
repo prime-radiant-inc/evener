@@ -108,6 +108,9 @@ func (s *Session) repairStoppedTranscript() (completed bool, err error) {
 	if owed := s.failedClosed.owedCompletion; owed != nil {
 		stop.turnCompleted = owed.Completion.Status == schema.TurnCompleted
 	}
+	if err := s.recordOwedResultsLocked(); err != nil {
+		return false, err
+	}
 	if err := s.recordOwedCompletionLocked(); err != nil {
 		return false, err
 	}
@@ -312,7 +315,7 @@ func (s *Session) announceFailClosedOn(bound context.Context) {
 	if stop == nil || !stop.announced.CompareAndSwap(false, true) {
 		return
 	}
-	hint := "Its transcript cannot record new history right now. The session continues by itself, with the messages sent meanwhile, once it can."
+	hint := "Its transcript cannot record new history right now. The session continues by itself, with the messages sent meanwhile, once it can. A turn that was cut short is not repeated: send its message again."
 	if s.attachedTranscript() == nil {
 		hint = "Its transcript could not be created. Restart the session once its storage accepts new files."
 	}

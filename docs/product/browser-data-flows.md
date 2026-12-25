@@ -347,6 +347,12 @@ for the background queue.
   a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and goes out again on the next live read.
+  From the same read, a message or note save with no answer goes out
+  [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
+  Messages written after a Clear take the new conversation's instance in
+  IndexedDB before they go out.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A fork without an answer keeps its `clientMutationId` in page
@@ -358,6 +364,10 @@ for the background queue.
   hydrated tool results. It keeps choices by ref and sends ordinary text.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
+  An older daemon's status frames
+  [leave out what the session waits for](session-questions.md#live-ownership).
+  The thread store then reads that session once when it starts to wait, and once
+  when it leaves a wait the page still shows.
 
 ## Attention, activity and panels
 

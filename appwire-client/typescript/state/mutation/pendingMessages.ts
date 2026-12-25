@@ -1058,8 +1058,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   }
   // A depth-only snapshot counts work but does not identify individual messages.
   const rowCount = queue?.preview?.length ?? queue?.texts?.length ?? queue?.ids?.length ?? 0;
-  // No running turn is about to take these: a Stop parked them, or the session
-  // shut down with them.
+  // No running turn is about to take these: the session rests with them (see
+  // isQueueParked), or it shut down with them.
   const statusType = model?.status.type ?? "";
   const queueHeld = isQueueParked(statusType, queue?.depth ?? 0) || SHUT_DOWN_STATUSES.has(statusType);
   const queueRows: PendingMessage<A>[] = [];

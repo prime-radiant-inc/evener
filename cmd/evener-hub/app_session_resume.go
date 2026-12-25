@@ -295,14 +295,14 @@ func removeURLWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 }
 
 // threadActionAttempt resolves the owning source for ref, gates on the named
-// thread action, and runs call.
-func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry, ref, action string, call func(appsource.Source) (R, error)) (R, error) {
+// thread action, and runs call. A refusal names clientMutationID when it is set.
+func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry, ref, clientMutationID, action string, call func(appsource.Source) (R, error)) (R, error) {
 	source, err := sourceForThread(sources, ref, "")
 	if err != nil {
 		var zero R
 		return zero, err
 	}
-	if err := ensureThreadActionAvailable(ctx, source, ref, "", action); err != nil {
+	if err := ensureThreadActionAvailable(ctx, source, ref, clientMutationID, action); err != nil {
 		var zero R
 		return zero, err
 	}
@@ -314,6 +314,6 @@ func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry
 // relays above.
 func relayWithResume[R any](ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, ref, clientMutationID, action string, call func(appsource.Source) (R, error)) (R, error) {
 	return withSessionResume(ctx, cfg, sources, ref, clientMutationID, nil, func() (R, error) {
-		return threadActionAttempt(ctx, sources, ref, action, call)
+		return threadActionAttempt(ctx, sources, ref, clientMutationID, action, call)
 	})
 }

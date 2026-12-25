@@ -49,10 +49,10 @@ func (s *Session) refuseOnCurrentUnhealthyTranscript() error {
 // refuseBeforeClaimingOnUnhealthyTranscript reports why a durable claim must not
 // be taken when the transcript has stopped accepting records. The turn loop's
 // own gate refuses too, but by then the caller has already claimed its mutation
-// or taken the queue head, and a claim spent on a turn that never runs is
-// recoverable only by restarting the session. This is the first of two guards:
-// poisoning can land between this read and that gate, which is why both callers
-// also give the claim back when the loop refuses.
+// or taken the queue head, and a claim spent on a turn that never runs has to be
+// given back before its message can run once the transcript records again. This
+// is the first of two guards: poisoning can land between this read and that
+// gate, which is why both callers also give the claim back when the loop refuses.
 //
 // Unlike the loop's gate it settles nothing and emits no end of input: at these
 // entry points no turn has begun and no input has been published, so there is

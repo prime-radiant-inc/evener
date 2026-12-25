@@ -380,7 +380,7 @@ export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
 export type { HistoryServingFacts } from "./historyServing";
-export { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
+export { historyFallback, historyReplacesWindow, historyServingFacts, servedWithoutDaemon } from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
 export {
   latestOperationFromPage,
@@ -629,7 +629,7 @@ export type {
   ThreadModel,
   TurnModel,
 } from "./model";
-export { hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
+export { harnessFailedTitle, hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
 export type { PickerModelRow, PickerRow } from "./modelCatalogPickerRows";
 export { buildPickerRows, pickableModelRows, rowMeta, unavailableLine } from "./modelCatalogPickerRows";
 export type { ModelCatalog, ModelCatalogDiagnostic, ModelCatalogEntry } from "./modelCatalogTypes";

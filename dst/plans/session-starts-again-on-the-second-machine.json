@@ -1,0 +1,49 @@
+{
+ "name": "session-starts-again-on-the-second-machine",
+ "guards": "^(stuck|lost|disagree|repeated|harness)",
+ "seed": 1171099,
+ "yield": 5,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 293,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [run 471] [run 766] [say 6 48]"
+  },
+  {
+   "at": 1958,
+   "do": "reboot",
+   "for": 38365
+  },
+  {
+   "at": 2141,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 12305,
+   "do": "leave",
+   "on": "ios-1"
+  },
+  {
+   "at": 12309,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "machine"
+ ],
+ "wake": true
+}

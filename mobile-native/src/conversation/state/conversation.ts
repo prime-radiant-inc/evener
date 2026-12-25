@@ -1653,6 +1653,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						if (gen !== conversationGen) return;
 						routeLiveFrame(n, ref);
 					};
+					// A Clear's answer is the daemon's, without the title the hub gives
+					// a read, and it opens no dispatch gate. Installing it also drops
+					// any read already on its way, so the replacement is read here.
+					if (replacement !== undefined) requestRehydrate(ref);
 				} catch (err) {
 					if (gen !== conversationGen) return;
 					set({

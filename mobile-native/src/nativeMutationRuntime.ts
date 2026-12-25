@@ -1,7 +1,13 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
+import {
+	collectAuthoritativeMutationIds,
+	isThreadNotFound,
+	mutationErrorData,
+	needsHarnessReconnect,
+	servedWithoutDaemon,
+} from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -57,6 +63,10 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
 		cancelUnattempted(targetRef: string): void;
+		/** Moves a gone session's unsettled messages to recovery and returns the
+		 * ids that moved. */
+		orphanTarget(targetRef: string): Promise<string[]>;
+		reopenUnanswered(targetRef: string): Promise<boolean>;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
@@ -94,7 +104,6 @@ export interface NativeMutationReadLease {
 	readonly client: AppwireClientLike;
 	readonly registrationToken: symbol;
 	readonly readToken: symbol;
-	readonly expectedThreadId?: string;
 	// When the read began. A send accepted after this was not in the snapshot
 	// the read saw, so its absence cannot prove it landed; the
 	// abandon-on-absence rule skips it.
@@ -190,6 +199,12 @@ export type NativeMutationRequest = ConversationMutationRequest;
 // lets it feed createMutationProjectionFence with no adapter.
 export interface NativeMutationPersistenceRead {
 	read(targetRef: string): Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
+}
+
+/** Whether a refused read says that no later one can serve the session: it was
+ * deleted, or the hub finds neither a daemon nor saved history for it. */
+function sessionIsGone(error: unknown): boolean {
+	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
 }
 
 export class NativeMutationRuntime implements ConversationMutationSubmitter, NativeMutationPersistenceRead {
@@ -602,7 +617,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		hubId: string,
 		targetRef: string,
 		client: AppwireClientLike,
-		expectedThreadId?: string,
 	): NativeMutationReadLease | undefined {
 		const targetKey = nativeMutationTargetKey(hubId, targetRef);
 		const target = this.#targets.get(targetKey);
@@ -616,7 +630,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			client,
 			registrationToken: target.token,
 			readToken,
-			expectedThreadId,
 			startedAt: this.#now(),
 		};
 	}
@@ -626,11 +639,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		response: ThreadReadResponse,
 	): Promise<"reconciled" | "blocked" | "stale"> {
 		if (!this.#isCurrentRead(lease)) return "stale";
-		if (
-			response.thread.evener.ref !== lease.targetRef ||
-			(lease.expectedThreadId !== undefined && response.thread.id !== lease.expectedThreadId)
-		)
-			return "stale";
+		// The ref names the target; the thread behind it changes with a Clear, and
+		// that read opens the gate like any other. A row written for the replaced
+		// thread carries its expectedInstanceId, so the daemon refuses it instead
+		// of running it in the replacement.
+		if (response.thread.evener.ref !== lease.targetRef) return "stale";
 
 		this.#targetIdentities.set(lease.targetKey, {
 			threadId: response.thread.id,
@@ -665,15 +678,23 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
 			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
-			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
-			for (const record of records) {
-				if (record.state !== "submitting" || !record.attempted) continue;
-				const blocked = await this.storage.markUnknown(record.clientMutationId, "blockedUnknown", {
-					onlyAttempted: true,
-				});
-				if (blocked) this.#notifyStorageChange([lease.targetKey]);
+			if (servedWithoutDaemon(response) && !resumeRequired) {
+				// No later read can tell what became of a request here: only a
+				// request starts a daemon. The original goes out again under its own
+				// id, so the session's journal answers it or runs it once.
+				if (await this.storage.reopenUnanswered(lease.targetKey)) this.#notifyStorageChange([lease.targetKey]);
+			} else {
+				const records = await this.storage.listOutbox(lease.targetKey);
 				if (!this.#isCurrentRead(lease)) return "stale";
+				for (const record of records) {
+					if (record.state !== "submitting" || !record.attempted) continue;
+					const blocked = await this.storage.markUnknown(record.clientMutationId, "blockedUnknown", {
+						onlyAttempted: true,
+					});
+					if (blocked) this.#notifyStorageChange([lease.targetKey]);
+					if (!this.#isCurrentRead(lease)) return "stale";
+				}
 			}
 		}
 
@@ -728,27 +749,39 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	 * it settles only records its transcript shows landed, and otherwise marks
 	 * unconfirmed records blockedUnknown, never proving one absent.
 	 *
+	 * `rereadOpen` reads an open target too, for a message there whose outcome
+	 * is still uncertain.
+	 *
 	 * "retry" says this settle learned nothing: a read, or the caller's own
 	 * storage, failed. Nothing announces that either works again, so the caller
-	 * has to ask again for whatever still waits. */
+	 * has to ask again for whatever still waits. A refusal that says the session
+	 * is gone is final instead: its messages go back to the person. */
 	async settleTarget(
 		hubId: string,
 		targetRef: string,
 		client: AppwireClientLike,
 		options: {
 			mayResumeFenced?: () => Promise<boolean>;
+			rereadOpen?: boolean;
 		} = {},
 	): Promise<"open" | "reconciled" | "blocked" | "resumed" | "retry" | "stale" | "unregistered"> {
 		const targetKey = nativeMutationTargetKey(hubId, targetRef);
 		if (!this.#targets.has(targetKey)) return "unregistered";
-		if (!this.#blockedTargets.has(targetKey)) return "open";
+		if (!this.#blockedTargets.has(targetKey) && options.rereadOpen !== true) return "open";
 		const lease = this.beginAuthoritativeRead(hubId, targetRef, client);
 		if (!lease) return "blocked";
 		let response: ThreadReadResponse;
 		try {
 			response = await readToSettle(client, targetRef);
-		} catch {
-			return "retry";
+		} catch (error) {
+			if (!sessionIsGone(error) || !this.#isCurrentRead(lease)) return "retry";
+			try {
+				const orphaned = await this.storage.orphanTarget(targetKey);
+				if (orphaned.length > 0) this.#notifyStorageChange([targetKey]);
+			} catch {
+				return "retry";
+			}
+			return "blocked";
 		}
 		// A fenced target that still holds a waiting message resumes here, so an
 		// offline send is not stranded: the resume's own read is what releases the

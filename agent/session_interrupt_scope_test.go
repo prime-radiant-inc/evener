@@ -21,6 +21,13 @@ func runningStartTurn(t *testing.T, sess *Session, clientMutationID, text string
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart(%q): %v", clientMutationID, err)
 	}
+	openAcceptedStart(t, sess)
+	return started.Turn.ID
+}
+
+// openAcceptedStart claims the next accepted start and records its message.
+func openAcceptedStart(t *testing.T, sess *Session) {
+	t.Helper()
 	claimed, ok, err := sess.claimClientMutationStart()
 	if err != nil || !ok {
 		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
@@ -32,9 +39,8 @@ func runningStartTurn(t *testing.T, sess *Session, clientMutationID, text string
 		nil,
 		false,
 	); err != nil {
-		t.Fatalf("incorporate start %q: %v", clientMutationID, err)
+		t.Fatalf("incorporate start %q: %v", claimed.ClientMutationID, err)
 	}
-	return started.Turn.ID
 }
 
 // TestInterruptStopsATurnItCannotName is Task 1's between-turn gap: the drain

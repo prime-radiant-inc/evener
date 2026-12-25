@@ -45,6 +45,9 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"fork": (*Runner).fork,
 		"compact": func(r *Runner, c *Client, s Step) {
+			if c == nil || !c.Running() || r.pressAgain(c, false, "") != "" { // the command takes the place of what the box holds
+				return
+			}
 			r.wish(c, s, map[string]any{}, "thread/compact/start", map[string]any{"ref": nil})
 		},
 		"clear": func(r *Runner, c *Client, s Step) {
@@ -218,7 +221,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended"})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)
@@ -229,7 +232,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
 		}
-		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host}
+		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host, Cut: source.Cut}
 		if s.typed != nil {
 			r.Sent = append(r.Sent, s.typed)
 		}

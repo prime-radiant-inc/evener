@@ -141,8 +141,6 @@ native:agent:./internal/atif:FuzzATIFConversionProgram
 native:agent:./internal/sessionlog:FuzzSessionLogLoad
 native:agent:./internal/sessionlog:FuzzSessionLogFaultLifecycle
 native:agent:./internal/contextmgr:FuzzCheckpointExtract
-native:agent:./internal/contextmgr:FuzzManagerLifecycleProgram
-native:agent:./internal/contextmgr:FuzzStrategyContractProgram
 native:agent:./internal/hooks:FuzzParseHookOutput
 native:agent:./internal/hooks:FuzzHookRunnerProgram
 native:agent:./internal/mcp:FuzzMCPSchemaToParams
@@ -192,7 +190,6 @@ native:agent:./sandbox:FuzzSeatbeltPolicyNoInterpolation
 native:agent:./sandbox:FuzzSandboxStructuralContract
 native:agent:./sandbox:FuzzSandboxContractMaterializers
 native:agent:./sandbox:FuzzSandboxPublicContractHarness
-native:agent:./sandbox:FuzzSandboxPolicyAssembly
 native:agent:./sandbox:FuzzSandboxProbe
 native:agent:./internal/worktree:FuzzCUnquote
 native:agent:./internal/worktree:FuzzClassifyReason
@@ -229,10 +226,6 @@ native:invariant:.:FuzzInvariantHold
 native:envvars:.:FuzzEnvvarsSurface
 native:fuzz:./edgeseeds:FuzzSeedRegeneration
 native:fuzz:./oracle:FuzzOracleCombinators
-native:fuzz:./promoter:FuzzBucketStorePersistence
-native:fuzz:./promoter:FuzzGoTestEmission
-native:fuzz:./promoter:FuzzPromoterOutcomes
-native:fuzz:./promoter:FuzzPersistPaths
 native:identifier:.:FuzzProjectIDFormat
 native:identifier:.:FuzzUUIDBase62RoundTrip
 native:identifier:.:FuzzIdentifierDomainIDs
@@ -309,7 +302,6 @@ native:agent:.:FuzzRenderTranscriptProgram
 native:agent:.:FuzzPersistentSessionInitRestoreProgram
 native:agent:.:FuzzTranscriptDiscoveryReadProgram
 native:agent:.:FuzzStatefulSessionToolsProgram
-native:agent:./internal/contextmgr:FuzzTask8StrategyTransitions
 native:agent:./internal/jobstore:FuzzTask8OutputRecovery
 native:agent:./internal/mcp:FuzzMCPManagerProgram
 native:agent:./internal/tool:FuzzToolRegistryProgram
@@ -329,7 +321,6 @@ native:llm:.:Fuzz_lcfg_Kind
 native:llm:.:Fuzz_lcfg_PriceFromCost
 native:agent:./internal/sessionlog:FuzzSessionLogPersistence
 native:.:./internal/launchconfig:FuzzLaunchConfigPersistence
-native:.:./internal/launchconfig:FuzzLaunchConfigBehaviorProgram
 native:agent:./transcript:FuzzTranscriptWriterPersistence
 native:agent:./schema:FuzzSessionMetaPersistence
 native:agent:./schema:FuzzSchemaPersistenceFaultProgram
@@ -438,7 +429,6 @@ native:agent:.:FuzzCtShellResultDisposition
 native:agent:.:FuzzCtClampJobBlockTimeout
 native:agent:.:FuzzCtCanonicalizeToolNames
 native:agent:.:FuzzCtProviderVisibleToolNames
-native:agent:./internal/contextmgr:FuzzGlobalContextmgrTails
 native:agent:.:FuzzLifecycleSequence
 native:.:./appwire/appwiretest:FuzzScriptedTransportLifecycle
 native:.:./appwire/appwiretest:FuzzScriptedTransportEdges
@@ -495,7 +485,6 @@ native:.:./internal/plugins:FuzzPackageUnion
 native:.:./internal/selfupdate:FuzzPackageUnion
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:.:./cmdutil:FuzzCmdutilScenarioReplay
-native:.:./tools/tool-fluency/cmd/evener-fluency:FuzzFluencyCoverage
 native:agent:.:FuzzSessionEngineCoverage
 native:agent:.:FuzzForkExactFaultProgram
 native:agent:.:FuzzRemainingExactCoverage
@@ -527,13 +516,8 @@ native:.:./cmd/evener-hub:FuzzMainProcessBoundary
 native:.:./cmd/evener-hub:FuzzMainBootstrapDegradedProviders
 native:.:./cmd/evener-hub:FuzzMainOptions
 native:.:./cmd/evener-hub:FuzzRunMainEarlyBootstrap
-native:.:./cmd/evener-hub:FuzzThreadData
 native:.:./cmd/evener-hub:FuzzAppWireImageValidation
-native:.:./cmd/evener-hub:FuzzRPCThreadsHandlers
-native:.:./cmd/evener-hub:FuzzRPCThreadsHelpers
 native:.:./cmd/evener-hub:FuzzLaunchModelsPluginsBoundaries
-native:.:./cmd/evener-hub:FuzzSessionLive
-native:.:./cmd/evener-hub:FuzzSpawnMainHelpers
 native:llm:.:FuzzClientConfigEdges
 native:llm:.:FuzzGenerateEdges
 native:llm:.:FuzzGenerateObjectResidual

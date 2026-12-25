@@ -14,7 +14,7 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-func checkToEnv_BaselineSetsRunAndStateControls(t *testing.T) {
+func TestToEnv_BaselineSetsRunAndStateControls(t *testing.T) {
 	parent := []string{"PATH=/usr/bin"}
 	r := Resolved{Effective: Layer{Model: "anthropic/claude-1", Env: map[string]string{"FOO": "bar"}}}
 	got := ToEnv(EnvInputs{
@@ -42,7 +42,7 @@ func checkToEnv_BaselineSetsRunAndStateControls(t *testing.T) {
 	}
 }
 
-func checkToEnv_HubStateRootWinsOverLaunchAndParent(t *testing.T) {
+func TestToEnv_HubStateRootWinsOverLaunchAndParent(t *testing.T) {
 	got := ToEnv(EnvInputs{
 		Resolved: Resolved{Effective: Layer{Env: map[string]string{
 			"EVENER_HUB_STATE_ROOT": "/launch",
@@ -177,7 +177,7 @@ func TestToEnvStripsMCPOAuthStoreRootWithoutAbsoluteHubRoot(t *testing.T) {
 	}
 }
 
-func checkToEnv_PerLaunchEnvBeatsParentEnv(t *testing.T) {
+func TestToEnv_PerLaunchEnvBeatsParentEnv(t *testing.T) {
 	r := Resolved{Effective: Layer{Env: map[string]string{"ANTHROPIC_API_KEY": "from-overrides"}}}
 	got := envSliceToMap(ToEnv(EnvInputs{
 		Resolved:  r,
@@ -188,12 +188,12 @@ func checkToEnv_PerLaunchEnvBeatsParentEnv(t *testing.T) {
 	}
 }
 
-// checkToEnv_AddsOnlyItsOwnControls is the guard against re-introducing
+// TestToEnv_AddsOnlyItsOwnControls is the guard against re-introducing
 // credential injection: the child resolves every provider credential itself,
 // from the registry and the store it is pointed at, so the only keys the hub
 // adds beyond the parent environment are its own controls and the per-launch
 // env the user authored (spec §10).
-func checkToEnv_AddsOnlyItsOwnControls(t *testing.T) {
+func TestToEnv_AddsOnlyItsOwnControls(t *testing.T) {
 	parent := []string{"PATH=/usr/bin"}
 	got := envSliceToMap(ToEnv(EnvInputs{
 		Resolved:            Resolved{Effective: Layer{Env: map[string]string{"FOO": "bar"}}},
@@ -217,7 +217,7 @@ func checkToEnv_AddsOnlyItsOwnControls(t *testing.T) {
 	}
 }
 
-func checkToEnv_ProvidersConfigPathSetsEnvVar(t *testing.T) {
+func TestToEnv_ProvidersConfigPathSetsEnvVar(t *testing.T) {
 	got := envSliceToMap(ToEnv(EnvInputs{
 		ProvidersConfigPath: "/hub/.evener/providers.toml",
 		ParentEnv:           []string{"PATH=/usr/bin"},
@@ -227,7 +227,7 @@ func checkToEnv_ProvidersConfigPathSetsEnvVar(t *testing.T) {
 	}
 }
 
-func checkToEnv_NoProvidersConfigPathDoesNotSetEnvVar(t *testing.T) {
+func TestToEnv_NoProvidersConfigPathDoesNotSetEnvVar(t *testing.T) {
 	got := envSliceToMap(ToEnv(EnvInputs{
 		ParentEnv: []string{"PATH=/usr/bin"},
 	}))
@@ -236,11 +236,11 @@ func checkToEnv_NoProvidersConfigPathDoesNotSetEnvVar(t *testing.T) {
 	}
 }
 
-// checkToEnv_NoUserLayerSetsEmptyProvidersConfig is spec §10's third state:
+// TestToEnv_NoUserLayerSetsEmptyProvidersConfig is spec §10's third state:
 // a hub whose providers.toml failed to load hands every child a present but
 // empty EVENER_PROVIDERS_CONFIG, replacing whatever it inherited, so the
 // child computes the same implicit-only instance set the hub is running on.
-func checkToEnv_NoUserLayerSetsEmptyProvidersConfig(t *testing.T) {
+func TestToEnv_NoUserLayerSetsEmptyProvidersConfig(t *testing.T) {
 	got := ToEnv(EnvInputs{
 		NoUserLayer:         true,
 		ProvidersConfigPath: "/hub/.evener/providers.toml",
@@ -260,22 +260,13 @@ func checkToEnv_NoUserLayerSetsEmptyProvidersConfig(t *testing.T) {
 	}
 }
 
-func checkToEnv_CredentialsPathSetsEnvVar(t *testing.T) {
+func TestToEnv_CredentialsPathSetsEnvVar(t *testing.T) {
 	got := envSliceToMap(ToEnv(EnvInputs{
 		CredentialsPath: "/hub/.evener/credentials.toml",
 		ParentEnv:       []string{"PATH=/usr/bin"},
 	}))
 	if got["EVENER_CREDENTIALS_CONFIG"] != "/hub/.evener/credentials.toml" {
 		t.Errorf("EVENER_CREDENTIALS_CONFIG = %q, want /hub/.evener/credentials.toml", got["EVENER_CREDENTIALS_CONFIG"])
-	}
-}
-
-func checkToEnv_DoesNotIntroduceObsoleteRawHTTPLogging(t *testing.T) {
-	got := envSliceToMap(ToEnv(EnvInputs{
-		ParentEnv: []string{"PATH=/usr/bin"},
-	}))
-	if _, ok := got["EVENER_LOG_RAW_HTTP"]; ok {
-		t.Fatal("child environment unexpectedly introduced the obsolete raw HTTP logging control")
 	}
 }
 
@@ -322,7 +313,7 @@ func envSliceToMap(env []string) map[string]string {
 // exact checks never saw. This drives such a file through real TOML parsing and
 // ToEnv into a child process, then resolves the provider file from what that
 // child observed.
-func checkToEnv_MalformedEnvNameCannotAliasReservedNames(t *testing.T) {
+func TestToEnv_MalformedEnvNameCannotAliasReservedNames(t *testing.T) {
 	writeProviders := func(path, baseURL string) {
 		t.Helper()
 		body := "[providers.cp]\nbase = \"github-copilot\"\nbase_url = \"" + baseURL + "\"\n"

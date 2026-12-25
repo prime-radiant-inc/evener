@@ -129,6 +129,13 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+After a resync that names no epoch, rows recorded while no update reached the
+client may lie between the held history and the next `history/updated`. The
+iPhone app shows such an update's rows at once, but its `heldSnapshot`, also in
+its saved copy, stays where it was until a read issued after the resync applies.
+It never covers a gap. Any other update follows on what the app holds and
+advances the snapshot.
+
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
 and non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,
@@ -945,7 +952,12 @@ history; the fold's replay tail and merged-back turns are re-appended only
 after their marker lands. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript cannot record what it
 announces (a COMMUNICATE message or a turn completion was not recorded);
-ordinary append failures keep the session running with a warning. The stopped
+ordinary append failures keep the session running with a warning. The results of
+a tool round are kept when the disk refuses them and written once, in the turn
+that ran the round and before any later entry: results the disk still refuses
+refuse the entry behind them too. The exceptions are results whose effect is
+undone with the write (a delegate's delivery, a loaded skill, a code workspace
+change) and the acknowledged question of a canceled round. The stopped
 session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
 writer, and admits input again once the transcript takes entries and holds the
@@ -954,7 +966,8 @@ later entry therefore follows that completion, and history never misses what a
 client was shown. Messages accepted during the stop wait in the mutation journal
 and run when it ends; an active goal continues after a turn that had completed.
 The session runs nothing meanwhile, so it reports a resting state, never
-`active`. Closing it records an owed completion if the disk allows. A transcript
+`active`. Closing it makes one last attempt to record an owed completion. A
+poisoned writer refuses that one, and the next restore ends the turn. A transcript
 that could not be created has nothing to retry and needs a restart. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first

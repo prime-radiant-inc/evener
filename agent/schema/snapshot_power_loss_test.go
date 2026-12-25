@@ -1,23 +1,26 @@
 package schema
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/fuzz/fault"
 )
 
 const powerLossSessionID = "02wMz5Txv1C3Hut0M8GCeB"
 
 func TestSavedSessionMetaOutlivesAPowerCut(t *testing.T) {
-	fs := fault.NewPowerLossFs()
 	const dir = "/state"
+	fs, err := fault.NewPowerLossFs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	saved := []string{}
 	for _, name := range []string{"first", "second", "third"} {
 		if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: name}); err != nil {
@@ -43,93 +46,14 @@ func TestSavedSessionMetaOutlivesAPowerCut(t *testing.T) {
 	}
 }
 
-// damagedSessionMetas are the contents a power cut or a failing disk leaves in
-// a metadata file.
-var damagedSessionMetas = map[string][]byte{
-	"empty":     {},
-	"cut short": []byte(`{"id":"` + powerLossSessionID + `","profile_id":"te`),
-	"zeroed":    make([]byte, 64),
-}
-
-// keptDamagedMetas returns the contents of the files kept beside the session's
-// metadata file.
-func keptDamagedMetas(t *testing.T, fs afero.Fs, dir, id string) [][]byte {
-	t.Helper()
-	infos, err := afero.ReadDir(fs, SessionsDir(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept [][]byte
-	for _, info := range infos {
-		if !strings.HasPrefix(info.Name(), id+SessionMetaDamagedSuffix) {
-			continue
-		}
-		data, err := afero.ReadFile(fs, filepath.Join(SessionsDir(dir), info.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		kept = append(kept, data)
-	}
-	return kept
-}
-
-func TestSavingOverDamagedSessionMetaKeepsTheDamagedFile(t *testing.T) {
-	for name, damaged := range damagedSessionMetas {
-		t.Run(name, func(t *testing.T) {
-			fs := afero.NewMemMapFs()
-			const dir = "/state"
-			if err := afero.WriteFile(fs, SessionMetaPath(dir, powerLossSessionID), damaged, 0o644); err != nil {
-				t.Fatal(err)
-			}
-
-			for _, saved := range []string{"first", "second"} {
-				if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: saved}); err != nil {
-					t.Fatalf("%s save over the damaged file: %v", saved, err)
-				}
-				meta, err := LoadSessionMetaWithFS(fs, dir, powerLossSessionID)
-				if err != nil || meta.Name != saved {
-					t.Fatalf("load after the %s save = %q, %v", saved, meta.Name, err)
-				}
-			}
-
-			kept := keptDamagedMetas(t, fs, dir, powerLossSessionID)
-			if len(kept) != 1 || !bytes.Equal(kept[0], damaged) {
-				t.Fatalf("kept damaged files = %q, want one holding %q", kept, damaged)
-			}
-			listed, unreadable, err := listSessionMetasFSWithErrors(context.Background(), fs, dir)
-			if err != nil || len(listed) != 1 || len(unreadable) != 0 {
-				t.Fatalf("listed sessions = %+v, unreadable %+v, %v; want the saved one alone", listed, unreadable, err)
-			}
-		})
-	}
-}
-
-func TestEveryDamagedSessionMetaIsKept(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	const dir = "/state"
-	for _, damaged := range []string{"{", "", "{"} {
-		if err := afero.WriteFile(fs, SessionMetaPath(dir, powerLossSessionID), []byte(damaged), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var kept []string
-	for _, data := range keptDamagedMetas(t, fs, dir, powerLossSessionID) {
-		kept = append(kept, string(data))
-	}
-	slices.Sort(kept)
-	if !slices.Equal(kept, []string{"", "{"}) {
-		t.Fatalf("kept damaged contents = %q, want each distinct content once", kept)
-	}
-}
-
-// Metadata that decodes but names another session, or that a newer version
-// wrote in a shape this one cannot decode, is intact: it is not this build's to
-// replace.
-func TestIntactSessionMetaIsNeverReplaced(t *testing.T) {
-	for name, content := range map[string]string{
+// A file that cannot be read is never replaced: neither one that a power cut or
+// a failing disk damaged, nor intact metadata that names another session or that
+// a newer version wrote in a shape this one cannot decode.
+func TestUnreadableSessionMetaIsNeverReplaced(t *testing.T) {
+	for name, saved := range map[string]string{
+		"empty":           "",
+		"cut short":       `{"id":"` + powerLossSessionID + `","profile_id":"te`,
+		"zeroed":          strings.Repeat("\x00", 64),
 		"another session": `{"id":"02wMz5Txv2enqVTitaig6F"}`,
 		"another shape":   `{"id":"` + powerLossSessionID + `","turn_count":{"total":3}}`,
 	} {
@@ -137,18 +61,63 @@ func TestIntactSessionMetaIsNeverReplaced(t *testing.T) {
 			fs := afero.NewMemMapFs()
 			const dir = "/state"
 			path := SessionMetaPath(dir, powerLossSessionID)
-			if err := afero.WriteFile(fs, path, []byte(content), 0o644); err != nil {
+			if err := afero.WriteFile(fs, path, []byte(saved), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := LoadSessionMetaWithFS(fs, dir, powerLossSessionID); err == nil || errors.Is(err, ErrSessionMetaDamaged) {
-				t.Fatalf("load error = %v, want a refusal that is not damage", err)
+			if _, err := LoadSessionMetaWithFS(fs, dir, powerLossSessionID); err == nil {
+				t.Fatal("metadata that cannot be read loaded")
 			}
 			if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID}); err == nil {
-				t.Fatal("save replaced intact metadata")
+				t.Fatal("save replaced metadata that cannot be read")
 			}
 			data, err := afero.ReadFile(fs, path)
-			if err != nil || string(data) != content {
+			if err != nil || string(data) != saved {
 				t.Fatalf("file = %q, %v; want it untouched", data, err)
+			}
+		})
+	}
+}
+
+// failingDirSyncFs refuses to sync the directory failing.
+type failingDirSyncFs struct {
+	afero.Fs
+	failing string
+}
+
+type failingSyncDir struct{ afero.File }
+
+func (failingSyncDir) Sync() error { return syscall.EIO }
+
+func (f *failingDirSyncFs) Open(name string) (afero.File, error) {
+	file, err := f.Fs.Open(name)
+	if err != nil || f.failing == "" || filepath.Clean(name) != f.failing {
+		return file, err
+	}
+	return failingSyncDir{File: file}, nil
+}
+
+// A power cut takes a first save whose directory entry never reached the disk,
+// so that save reports the refused sync. A later one leaves the save before it
+// at worst, and stands.
+func TestSessionMetaSaveReportsARefusedDirectorySyncOnlyTheFirstTime(t *testing.T) {
+	const dir = "/state"
+	for _, failing := range []string{SessionsDir(dir), dir} {
+		t.Run(filepath.Base(failing), func(t *testing.T) {
+			fs := &failingDirSyncFs{Fs: afero.NewMemMapFs(), failing: failing}
+			if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: "first"}); !errors.Is(err, fsatomic.ErrPublished) || !errors.Is(err, syscall.EIO) {
+				t.Fatalf("first save = %v, want the refused sync reported", err)
+			}
+
+			fs = &failingDirSyncFs{Fs: afero.NewMemMapFs()}
+			if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: "first"}); err != nil {
+				t.Fatal(err)
+			}
+			fs.failing = failing
+			if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: "later"}); err != nil {
+				t.Fatalf("later save = %v, want it to stand", err)
+			}
+			if meta, err := LoadSessionMetaWithFS(fs, dir, powerLossSessionID); err != nil || meta.Name != "later" {
+				t.Fatalf("saved name = %q, %v; want the later one", meta.Name, err)
 			}
 		})
 	}

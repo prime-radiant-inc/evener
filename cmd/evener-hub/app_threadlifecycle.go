@@ -1339,7 +1339,6 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			return appwire.ThreadResumeResponse{}, admissionRefusal(ctx, resumeReq.ACPHarness, acpdiag.LauncherResume, resumeReq.WorkingDir, err)
 		}
 	}
-	resumeReq.ResumedForMutation = resumedForMutation(ctx)
 	resumeReq.CompletionOwned = launch.reason != automaticResume
 	resumeReq.ActiveResume = launch.active
 	resumeReq.Caller = launch.caller
@@ -2304,7 +2303,7 @@ func forkRemoteThread(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 			return appwire.ThreadForkResponse{}, err
 		}
 		if threadForkRequiresTurnCapability(params) {
-			if err := ensureThreadActionAvailable(ctx, source, params.Ref, "", "fork"); err != nil {
+			if err := ensureThreadActionAvailable(ctx, source, params.Ref, params.ClientMutationID, "fork"); err != nil {
 				return appwire.ThreadForkResponse{}, err
 			}
 		}
