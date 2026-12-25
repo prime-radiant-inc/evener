@@ -2,12 +2,14 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -39,12 +41,80 @@ func darwinSeatbeltHost() HostFacts {
 }
 func darwinBareHost() HostFacts { return HostFacts{OS: "darwin", Home: "/Users/tester"} }
 
-func mainRepo(t *testing.T) string {
+// writableMainRepo returns an empty repository of the test's own.
+func writableMainRepo(t *testing.T) string {
 	t.Helper()
 	requireGit(t)
 	root := clean(t.TempDir())
 	gittest.Run(t, root, "init", "-q")
 	return root
+}
+
+// sharedRepo is one empty repository for every test that only resolves against
+// a main checkout: starting git for each of them is most of what this package
+// costs. Its tree is read-only, so a test that needs to change a repository
+// fails here and must ask writableMainRepo for its own.
+var sharedRepo struct {
+	once sync.Once
+	base string
+	root string
+}
+
+// mainRepo returns sharedRepo, making it on first use.
+func mainRepo(t *testing.T) string {
+	t.Helper()
+	requireGit(t)
+	sharedRepo.once.Do(func() {
+		base, err := os.MkdirTemp("", "sandbox-shared-repo-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedRepo.base = base
+		root := filepath.Join(clean(base), "repo")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, root, "init", "-q")
+		if err := setTreeWritable(base, false); err != nil {
+			t.Fatal(err)
+		}
+		sharedRepo.root = root
+	})
+	if sharedRepo.root == "" {
+		t.Fatal("the shared repository could not be made")
+	}
+	return sharedRepo.root
+}
+
+// setTreeWritable grants or removes the owner's write permission on everything
+// below root.
+func setTreeWritable(root string, writable bool) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().Perm() &^ 0o222
+		if writable {
+			mode |= 0o200
+		}
+		return os.Chmod(path, mode)
+	})
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedRepo.base != "" {
+		err := setTreeWritable(sharedRepo.base, true)
+		if err = errors.Join(err, os.RemoveAll(sharedRepo.base)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 
 func linkedWorktreeRepo(t *testing.T) string {
@@ -265,6 +335,19 @@ func TestResolveNeitherAndWindowsRefuseAllSandboxed(t *testing.T) {
 	}
 }
 
+// TestResolveRefusesSandboxedModesOnAnOSWithoutBackend: an OS that has neither
+// bwrap nor Seatbelt has no way to enforce any sandboxed mode, so the resolver
+// refuses each of them. The host's home is absolute so the refusal comes from
+// the backend choice and not from the credential-denylist anchor.
+func TestResolveRefusesSandboxedModesOnAnOSWithoutBackend(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	host := HostFacts{OS: "freebsd", Home: testHome}
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
+	}
+}
+
 // TestResolveDarwinSeatbeltServesAllModes: darwin+sandbox-exec is full-contract
 // (Seatbelt is deny-capable), cache always session-private (no overlay on macOS).
 func TestResolveDarwinSeatbeltServesAllModes(t *testing.T) {
@@ -378,7 +461,7 @@ func TestResolveNetworkDefaultsOnWhenUnset(t *testing.T) {
 // not silently leave a potential writable-root include unprotected.
 func TestResolveRefusesUnresolvableConfigInclude(t *testing.T) {
 	t.Parallel()
-	root := mainRepo(t)
+	root := writableMainRepo(t)
 	// A glob include path relative to .git → resolves under the worktree, cannot
 	// be enumerated. Resolve must fail closed with a *RefusalError.
 	appendFile(t, filepath.Join(root, ".git", "config"), "\n[include]\n\tpath = ../*.cfg\n")
@@ -391,7 +474,7 @@ func TestResolveRefusesUnresolvableConfigInclude(t *testing.T) {
 // the persistence vector.
 func TestResolveConfigIncludeOutsideWorktreeResolves(t *testing.T) {
 	t.Parallel()
-	root := mainRepo(t)
+	root := writableMainRepo(t)
 	appendFile(t, filepath.Join(root, ".git", "config"), "\n[include]\n\tpath = /etc/nonexistent-gitconfig\n")
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), root)
 	if slices.Contains(rp.Git.ProtectedPaths, "/etc/nonexistent-gitconfig") {
@@ -569,7 +652,7 @@ func TestCacheRootsFollowANestedPackageNpmrc(t *testing.T) {
 // The same nested-package choice through the real Resolve path, where the Git
 // worktree is the repository root but the session started in the package.
 func TestResolveFollowsANestedPackageNpmrc(t *testing.T) {
-	repo := mainRepo(t)
+	repo := writableMainRepo(t)
 	rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
 	packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
 	for _, dir := range []string{rootCache, packageCache} {
@@ -624,7 +707,7 @@ func TestResolvedCacheRootsExcludeMaskedPaths(t *testing.T) {
 	if err := os.MkdirAll(maskedCache, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	worktree := mainRepo(t)
+	worktree := writableMainRepo(t)
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+maskedCache+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -1477,3 +1477,39 @@ func TestWatchNotificationFromWatchStampsOriginWatchID(t *testing.T) {
 		t.Errorf("notification identity/reason = %q/%q, want job_x/output_match: ready", n.JobID, n.Reason)
 	}
 }
+
+// A requeued job notification wakes the session after the initial delay, and
+// each firing that stays current doubles the next delay up to the maximum.
+func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	s := newSession(t, withConfig(SessionConfig{clock: clk}))
+	s.requeueJobNotifications(nil)
+	fired := make(chan struct{}, 2)
+	s.SetNotifyFunc(func() { fired <- struct{}{} })
+	retryState := func() (bool, time.Duration) {
+		s.pendingJobNotifsMu.Lock()
+		defer s.pendingJobNotifsMu.Unlock()
+		return s.jobNotifyRetry.active, s.jobNotifyRetry.delay
+	}
+
+	s.requeueJobNotifications([]jobNotification{{JobID: "retry-first"}})
+	s.requeueJobNotifications([]jobNotification{{JobID: "retry-second"}})
+	clk.Advance(jobNotificationRetryInitialDelay)
+	<-fired
+	if active, delay := retryState(); active || delay != 2*jobNotificationRetryInitialDelay {
+		t.Fatalf("first retry state active=%v delay=%s, want unarmed with the delay doubled", active, delay)
+	}
+	_ = s.drainJobNotifications()
+	s.resetJobNotificationRetry()
+
+	s.pendingJobNotifsMu.Lock()
+	s.jobNotifyRetry.delay = jobNotificationRetryMaxDelay
+	s.pendingJobNotifsMu.Unlock()
+	s.requeueJobNotifications([]jobNotification{{JobID: "retry-capped"}})
+	clk.Advance(jobNotificationRetryMaxDelay)
+	<-fired
+	if active, delay := retryState(); active || delay != jobNotificationRetryMaxDelay {
+		t.Fatalf("capped retry state active=%v delay=%s, want unarmed at the maximum", active, delay)
+	}
+}

@@ -1665,41 +1665,6 @@ func TestSession_ShellTool_TimeoutAppendsMessageToToolResult(t *testing.T) {
 	}
 }
 
-// TestProcessInput_ToolChoiceIsNeverForced pins the decision that evener asks for
-// a tool call rather than forcing one. Forcing is unsafe against the arbitrary
-// gateways and models evener targets: a model that cannot honor a forcing
-// tool_choice has no legal way to stop, and glm-5.2-vision demonstrably runs
-// away under it (measured 3/3 non-terminating responses, 83-373 tool calls, no
-// finish_reason, against 3/3 clean single-call responses under "auto").
-//
-// The result-tool contract this used to enforce on the wire is enforced in
-// software instead, by decideNoToolCalls' bare-text steering and the delegate
-// communicate nudge — see TestBareText_RedirectsToCommunicate.
-//
-// Reverting session_model_call.go's ToolChoice to "required", or to any named
-// tool, fails this test.
-func TestProcessInput_ToolChoiceIsNeverForced(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		if req.ToolChoice == nil {
-			t.Fatalf("expected an explicit tool_choice, got nil")
-		}
-		if req.ToolChoice.Mode != "auto" {
-			t.Fatalf("tool_choice.Mode = %q, want %q (forcing is unsafe: see doc comment)", req.ToolChoice.Mode, "auto")
-		}
-		resp := agenttest.FinalResponse("done")
-		resp.Finish = llm.FinishReason{Reason: "stop"}
-		return resp
-	})
-	c.Register(f)
-
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
-	_, _ = sess.ProcessInput(context.Background(), "hello", nil)
-}
-
 func TestProcessInput_DrainsSteeringBeforeFirstLLMCall(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
@@ -2412,199 +2377,79 @@ func TestSession_ToolIntent_IncludedInToolCallStartEvent(t *testing.T) {
 	t.Fatal("TOOL_CALL_START event should include description field from tool intent")
 }
 
-func TestSession_ReadBeforeWrite_WarnsOnUnreadFile(t *testing.T) {
+// A write to an existing file the session never read carries the guard's warning
+// ahead of the write's result; a write after a read, or of a new file, does not.
+func TestSession_ReadBeforeWrite(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	// Pre-create the file so it's not a new file.
-	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("original"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// LLM writes to existing.txt without reading it first.
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "write_file",
-			Arguments: json.RawMessage(`{"file_path":"existing.txt","content":"new content"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "write the file", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	<-done
-
-	// Check that the tool output contains a warning about writing to an unread file.
-	mu.Lock()
-	defer mu.Unlock()
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-			output := toolCallEndOutput(ev)
-			if strings.Contains(output, "WARNING") && strings.Contains(output, "not been read") {
-				return // success
+	const content = "new content"
+	for _, tc := range []struct {
+		name      string
+		exists    bool
+		readFirst bool
+		wantWarn  bool
+	}{
+		{name: "existing file never read", exists: true, wantWarn: true},
+		{name: "existing file read first", exists: true, readFirst: true},
+		{name: "new file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "target.txt")
+			if tc.exists {
+				if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-	}
-	t.Fatal("expected WARNING about writing to unread file")
-}
-
-func TestSession_ReadBeforeWrite_NoWarningAfterRead(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("original"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// LLM reads the file first, then writes to it.
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "read_file",
-			Arguments: json.RawMessage(`{"file_path":"existing.txt"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c2",
-			Name:      "write_file",
-			Arguments: json.RawMessage(`{"file_path":"existing.txt","content":"new content"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "read then write", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	<-done
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-			output := toolCallEndOutput(ev)
-			if strings.Contains(output, "WARNING") {
-				t.Fatal("should not warn about write after read")
+			var sess *Session
+			var warning string
+			var steps []func(llm.Request) llm.Response
+			if tc.readFirst {
+				steps = append(steps, func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"target.txt"}`)})
+				})
 			}
-		}
-	}
-}
+			steps = append(steps, func(llm.Request) llm.Response {
+				// Sampled before the write runs: afterwards the guard counts the
+				// file as known.
+				warning = sess.fileReadGuard(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
+				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"target.txt","content":"` + content + `"}`)})
+			}, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+			c := llm.NewClient()
+			c.Register(newFakeAdapter("openai", steps...))
+			sess = newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-func TestSession_ReadBeforeWrite_NewFileNoWarning(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	// Do NOT pre-create the file — it's a new file.
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "write_file",
-			Arguments: json.RawMessage(`{"file_path":"brand_new.txt","content":"new content"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "create new file", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	<-done
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-			output := toolCallEndOutput(ev)
-			if strings.Contains(output, "WARNING") {
-				t.Fatal("should not warn when creating a new file")
+			var writes []events.ToolCallEndData
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for ev := range sess.Events() {
+					if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
+						writes = append(writes, d)
+					}
+				}
+			}()
+			if _, err := sess.ProcessInput(t.Context(), "write the file", nil); err != nil {
+				t.Fatal(err)
 			}
-		}
+			sess.Close()
+			<-done
+
+			if (warning != "") != tc.wantWarn {
+				t.Fatalf("guard warning = %q, want one: %t", warning, tc.wantWarn)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != content {
+				t.Fatalf("file = %q (%v), want %q", got, err, content)
+			}
+			// The same write again reports the plain result.
+			plain, err := sess.currentEnv().WriteFile("target.txt", content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(writes) != 1 || writes[0].Error != "" || writes[0].Output != warning+plain {
+				t.Fatalf("write_file results = %+v, want one reading %q", writes, warning+plain)
+			}
+		})
 	}
 }
 

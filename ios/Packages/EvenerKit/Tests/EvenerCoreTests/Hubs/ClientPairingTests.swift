@@ -73,6 +73,22 @@ struct ClientPairingTests {
         await session.close()
     }
 
+    @Test func theCodeAndTheSharedLinkAreSeparateSignIns() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let pairing = ClientPairing(session: harness.session)
+        let origin = harness.session.hub.origin.serialized
+        let discovering = Task { await pairing.discover(origin: origin) }
+        for number in 1...2 {
+            harness.reply(await harness.next(WireMethod.evenerMobilePairing.name),
+                          MobilePairingResponse(authUrl: "https://hub.test:9180/auth/secret-\(number)"))
+        }
+        _ = await discovering.value
+        let scanned = try #require(pairing.directLink), shared = try #require(pairing.sharedLink)
+        #expect(scanned != shared)
+        await harness.close()
+    }
+
     @Test(arguments: ["/auth/current?next=/", "/", "https://unrelated.test/auth/other"])
     func directFallbackUsesOnlyThePairedHubsManifest(startURL: String) async throws {
         let wire = scriptedHub(results: ["evener/mobile/pairing": #"{"authUrl":""}"#])

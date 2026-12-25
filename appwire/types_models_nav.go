@@ -105,14 +105,14 @@ type GitHeadResponse struct {
 }
 
 // MobilePairingParams supplies the authenticated web application's explicit
-// origin. The hub validates it before embedding its auth token in a pairing
+// origin. The hub validates it before embedding a device secret in a pairing
 // URL, unless configured PublicURL takes precedence.
 type MobilePairingParams struct {
 	Origin string `json:"origin"`
 }
 
-// MobilePairingResponse carries the reusable /auth bootstrap URL scanned by
-// the phone.
+// MobilePairingResponse carries the /auth bootstrap URL scanned by the phone.
+// Every response holds a different secret, for one device.
 type MobilePairingResponse struct {
 	AuthURL string `json:"authUrl"`
 }

@@ -92,8 +92,8 @@ export function stubViewportCapabilities({ mobile, fineHover }: { mobile: boolea
   })) as unknown as typeof window.matchMedia);
 }
 
-// jsdom implements no matchMedia at all (useIsMobile.test.ts's own header
-// comment documents the probe), so a mobile-layout test installs one: the
+// jsdom answers media queries for a fixed desktop-width window, so a
+// mobile-layout test installs its own matchMedia: the
 // mobile query matches and every other query - including the fine-pointer
 // capability mount autofocus reads - does not. No test in this file crosses
 // the breakpoint mid-run, so the listeners are inert stubs.
