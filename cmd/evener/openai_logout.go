@@ -9,17 +9,8 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 )
 
-type openAIStoredAuthService interface {
-	Logout(string, string) (bool, error)
-	Status(string, string) (authopenai.AuthStatus, error)
-}
-
-var openAIStoredAuthServiceFactory = func() openAIStoredAuthService {
-	return authopenai.NewService(authopenai.DefaultConfig(), nil)
-}
-
 var openAILogoutAction = func(stateDir, instanceName string) (bool, error) {
-	return openAIStoredAuthServiceFactory().Logout(stateDir, instanceName)
+	return authopenai.NewService(authopenai.DefaultConfig(), nil).Logout(stateDir, instanceName)
 }
 
 func runOpenAILogout(args []string, stdout, stderr io.Writer) error {
@@ -45,7 +36,7 @@ func runOpenAILogout(args []string, stdout, stderr io.Writer) error {
 		return unexpectedArguments(fs)
 	}
 
-	resolvedStateDir, err := resolveOpenAIStateDirAction(*workDir, *stateDir)
+	resolvedStateDir, err := resolveOpenAIStateDir(*workDir, *stateDir)
 	if err != nil {
 		return err
 	}

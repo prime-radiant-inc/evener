@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -1615,10 +1614,6 @@ var (
 )
 
 func compileSchema(params map[string]any) (schema *jsonschema.Schema, err error) {
-	return compileSchemaWith(params, nil, nil)
-}
-
-func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compiler, string, io.Reader) error, compile func(*jsonschema.Compiler, string) (*jsonschema.Schema, error)) (schema *jsonschema.Schema, err error) {
 	// The jsonschema library has multiple panic() sites for malformed inputs.
 	// Recover so a bad MCP/plugin tool schema doesn't crash the process.
 	defer func() {
@@ -1646,30 +1641,22 @@ func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compi
 	// A relative URL like "schema.json" triggers os.Getwd() which can panic
 	// in transient environments (e.g. deleted git worktrees).
 	const schemaURI = "urn:evener:tool-schema"
-	if addResource == nil && compile == nil {
-		key := string(b)
-		compiledSchemaMu.Lock()
-		if cached, ok := compiledSchemaCache[key]; ok {
-			compiledSchemaMu.Unlock()
-			return cached, nil
-		}
+	key := string(b)
+	compiledSchemaMu.Lock()
+	if cached, ok := compiledSchemaCache[key]; ok {
 		compiledSchemaMu.Unlock()
-
-		compiled, err := llm.CompileRegistryJSONSchema(schemaURI, b)
-		if err != nil {
-			return nil, err
-		}
-		compiledSchemaMu.Lock()
-		compiledSchemaCache[key] = compiled
-		compiledSchemaMu.Unlock()
-		return compiled, nil
+		return cached, nil
 	}
+	compiledSchemaMu.Unlock()
 
-	c := llm.NewClosedSchemaCompiler()
-	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {
+	compiled, err := llm.CompileRegistryJSONSchema(schemaURI, b)
+	if err != nil {
 		return nil, err
 	}
-	return compile(c, schemaURI)
+	compiledSchemaMu.Lock()
+	compiledSchemaCache[key] = compiled
+	compiledSchemaMu.Unlock()
+	return compiled, nil
 }
 
 func toolValueToString(v any) string {

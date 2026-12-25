@@ -31,6 +31,9 @@ type Store struct {
 	fs   afero.Fs
 	f    afero.File
 	seq  int64
+	// writer is the journal's entry in journalWriters, nil for a store that no
+	// other caller can find.
+	writer *journalWriter
 	// unusable is sticky after an append error whose rollback could not
 	// establish the previous durable prefix. The journal bytes are then
 	// uncertain, so no operation may acknowledge or consume more state until
@@ -182,7 +185,15 @@ type fileCursor struct {
 // Open opens (creating if needed) the jobs.jsonl at path and recovers the next
 // sequence number from any existing content.
 func Open(path string) (*Store, error) {
-	return openFs(afero.NewOsFs(), path)
+	writer := writerOf(path)
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	s, err := openFs(afero.NewOsFs(), path)
+	if err != nil {
+		return nil, err
+	}
+	s.writer, writer.store = writer, s
+	return s, nil
 }
 
 // OpenNoSync opens a store with per-append fsync disabled for deterministic
@@ -1620,6 +1631,12 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if err != nil {
 		return false, err
 	}
+	// Zero bytes at the end are room the filesystem gave to an append whose bytes
+	// it lost. No record holds one, so they are cut, and what stands before them
+	// is the tail.
+	zeros := len(line)
+	line = bytes.TrimRight(line, "\x00")
+	zeros -= len(line)
 	if len(bytes.TrimSpace(line)) == 0 {
 		// A tail with no record in it — a lone carriage return, stray spaces, tabs,
 		// the whitespace an interrupted writer left. Cut it at the offset the line
@@ -1636,6 +1653,11 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if decodeErr := json.Unmarshal(line, &e); decodeErr == nil {
 		// The record is complete and only its newline is missing. Terminating it
 		// makes it a record every reader can decode.
+		if zeros > 0 {
+			if err := s.truncateAndSyncLocked(size-int64(zeros), "trailing zero bytes"); err != nil {
+				return false, err
+			}
+		}
 		return true, s.finishTrailingJSONLineLocked()
 	} else if !isIncompleteTrailingJSON(line, decodeErr) {
 		return false, nil
@@ -1670,7 +1692,17 @@ func (s *Store) finishTrailingJSONLineLocked() error {
 	return nil
 }
 
+// isIncompleteTrailingJSON reports whether line, the unterminated end of a
+// journal that did not decode, is what a cut-off append leaves. Zero bytes at
+// its end always are; the store cuts them before the next append.
 func isIncompleteTrailingJSON(line []byte, err error) bool {
+	if record := bytes.TrimRight(line, "\x00"); len(record) < len(line) {
+		if len(bytes.TrimSpace(record)) == 0 {
+			return true
+		}
+		recordErr := json.Unmarshal(record, new(Event))
+		return recordErr == nil || isIncompleteTrailingJSON(record, recordErr)
+	}
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return false
@@ -1767,6 +1799,10 @@ func (s *Store) rollbackAppendLocked(startOffset int64) error {
 
 // Close closes the underlying file.
 func (s *Store) Close() error {
+	if s.writer != nil {
+		s.writer.mu.Lock()
+		defer s.writer.mu.Unlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -1776,6 +1812,9 @@ func (s *Store) Close() error {
 		return fmt.Errorf("jobstore: close %s: %w", s.path, err)
 	}
 	s.closed = true
+	if s.writer != nil && s.writer.store == s {
+		s.writer.store = nil
+	}
 	// Release the cached folds; a closed store can no longer be loaded.
 	s.resetCursorLocked()
 	return nil

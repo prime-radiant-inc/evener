@@ -10,19 +10,7 @@ import (
 	"time"
 )
 
-type lockFile interface {
-	Fd() uintptr
-	Close() error
-}
-
-var (
-	lockMkdirAll = os.MkdirAll
-	lockOpenFile = func(name string, flag int, perm os.FileMode) (lockFile, error) {
-		return os.OpenFile(name, flag, perm)
-	}
-	lockNow   = time.Now
-	lockSleep = time.Sleep
-)
+var lockSleep = time.Sleep
 
 // errLockContention marks the store lock still held when the wait times out.
 // It carries the actionable, path-free reason - retry shortly - while the lock
@@ -133,11 +121,11 @@ func (m *Manager) lockClone(ctx context.Context, dir string) (func(), error) {
 // is made first, so a first lock has one to compare and is taken once, and
 // the passes share one 30s wait.
 func acquireLockAtPath(ctx context.Context, path string) (func(), error) {
-	deadline := lockNow().Add(30 * time.Second)
-	if err := lockMkdirAll(filepath.Dir(path), 0o755); err != nil {
+	deadline := time.Now().Add(30 * time.Second)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating lock parent: %w", err)
 	}
-	f, err := lockOpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("opening lock %s: %w", path, err)
 	}
@@ -150,7 +138,7 @@ func acquireLockAtPath(ctx context.Context, path string) (func(), error) {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		remaining := deadline.Sub(lockNow())
+		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return nil, fmt.Errorf("%w (locked: %s)", errLockContention, path)
 		}
@@ -281,10 +269,10 @@ func (m *Manager) acquireBundledLock(ctx context.Context, timeout time.Duration)
 // (≤200ms), so a disconnected client's handler stops waiting promptly instead
 // of spinning out the full timeout.
 func acquireLock(ctx context.Context, lockPath string, timeout time.Duration) (func(), error) {
-	if err := lockMkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, fmt.Errorf("creating lock parent: %w", err)
 	}
-	f, err := lockOpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("opening lock %s: %w", lockPath, err)
 	}
@@ -313,7 +301,7 @@ func acquireLock(ctx context.Context, lockPath string, timeout time.Duration) (f
 // failed, which leaves the walk exactly where every walk was before it took a
 // lock at all.
 func acquireExistingLock(ctx context.Context, lockPath string, timeout time.Duration) (func(), error) {
-	f, err := lockOpenFile(lockPath, os.O_RDONLY, 0)
+	f, err := os.OpenFile(lockPath, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return func() {}, nil
@@ -326,8 +314,8 @@ func acquireExistingLock(ctx context.Context, lockPath string, timeout time.Dura
 // flockUntil is the wait both acquires share: retry the exclusive flock on an
 // already-open lock file until it is granted, ctx is canceled, or timeout
 // elapses.
-func flockUntil(ctx context.Context, f lockFile, lockPath string, timeout time.Duration) (func(), error) {
-	deadline := lockNow().Add(timeout)
+func flockUntil(ctx context.Context, f *os.File, lockPath string, timeout time.Duration) (func(), error) {
+	deadline := time.Now().Add(timeout)
 	backoff := 10 * time.Millisecond
 	for {
 		if cerr := ctx.Err(); cerr != nil {
@@ -345,7 +333,7 @@ func flockUntil(ctx context.Context, f lockFile, lockPath string, timeout time.D
 			_ = f.Close()
 			return nil, fmt.Errorf("flock %s: %w", lockPath, err)
 		}
-		if lockNow().After(deadline) {
+		if time.Now().After(deadline) {
 			_ = f.Close()
 			return nil, fmt.Errorf("%w (locked: %s)", errLockContention, lockPath)
 		}

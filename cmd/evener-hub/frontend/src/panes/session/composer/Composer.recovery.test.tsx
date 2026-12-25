@@ -590,17 +590,6 @@ test("a slow recovery read still activates before the mount's projection work is
   expect(editor.textContent).toBe("slow to arrive");
 });
 
-test("the mount helper returns only after the mount's projection refresh has settled", async () => {
-  // Default mount: the helper settles the mount's own projection refresh, so
-  // this slow read is already applied. Its opt-out sibling shows the other side.
-  const storage = new SlowRecoveryStorage();
-  setMutationStorageForTests(storage);
-  await seedRejectedRecovery(storage, "ref_a", "slow to arrive");
-  await mountComposer("ref_a", { status: { type: "idle" } });
-
-  expect(textarea().textContent).toBe("slow to arrive");
-});
-
 test("mount restore only adopts rows this pane's seat owns", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);

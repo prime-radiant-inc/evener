@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +30,31 @@ func TestList_FlagsBroken(t *testing.T) {
 	items, _ = m.List(context.Background())
 	if !items[0].Broken {
 		t.Fatal("List did not flag a missing install dir as broken")
+	}
+}
+
+// List answers in one order, plugin name first and marketplace name second,
+// whatever order the registry is read in.
+func TestList_OrdersByPluginThenMarketplace(t *testing.T) {
+	m := NewManager(t.TempDir())
+	keys := []string{"zeta@acme", "alpha@zed", "alpha@acme", "mid@acme", "mid@beta", "beta@acme", "omega@acme", "alpha@mid"}
+	plugins := map[string][]InstallEntry{}
+	for _, key := range keys {
+		plugins[key] = []InstallEntry{{}}
+	}
+	saveTestRegistry(t, m, plugins)
+
+	items, err := m.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var got []string
+	for _, item := range items {
+		got = append(got, registryKey(item.Plugin, item.Marketplace))
+	}
+	want := []string{"alpha@acme", "alpha@mid", "alpha@zed", "beta@acme", "mid@acme", "mid@beta", "omega@acme", "zeta@acme"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("List order = %v, want %v", got, want)
 	}
 }
 
@@ -77,6 +104,36 @@ func TestUpdateAll_UpgradesGitBackedAndRelative(t *testing.T) {
 	}
 	if len(updated) != 2 {
 		t.Fatalf("UpdateAll upgraded %d plugins, want both the git-backed and the relative one: %+v", len(updated), updated)
+	}
+}
+
+// UpdateAll reports the plugins whose upgrade failed together, and still
+// upgrades every plugin after them: "broken" sorts before "healthy", so the
+// failure comes first.
+func TestUpdateAll_AggregatesFailuresButKeepsGoing(t *testing.T) {
+	skipWithoutGit(t)
+	mktRepo, brokenRepo, healthyRepo := makeGitBackedMarketplaceTwoPlugins(t, "broken", "healthy")
+	m := NewManager(t.TempDir())
+	ctx := context.Background()
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: mktRepo})
+	if _, err := m.Install(ctx, "broken", "acme"); err != nil {
+		t.Fatalf("Install broken: %v", err)
+	}
+	healthy, err := m.Install(ctx, "healthy", "acme")
+	if err != nil {
+		t.Fatalf("Install healthy: %v", err)
+	}
+	advanceGitRepo(t, healthyRepo, "extra.txt", "v2")
+	if err := os.RemoveAll(brokenRepo); err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := m.UpdateAll(ctx)
+	if err == nil || !strings.Contains(err.Error(), "broken@acme") {
+		t.Fatalf("UpdateAll error = %v, want one naming broken@acme", err)
+	}
+	if len(updated) != 1 || updated[0].InstallPath == healthy.InstallPath || updated[0].GitCommitSha == healthy.GitCommitSha {
+		t.Fatalf("updated = %+v, want healthy@acme upgraded to a new revision", updated)
 	}
 }
 

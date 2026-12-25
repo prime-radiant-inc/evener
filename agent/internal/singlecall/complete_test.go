@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -136,76 +137,64 @@ func TestCallerDeduplicatesConcurrentCheapRefusalProbes(t *testing.T) {
 	}
 }
 
-// TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently pins that a
-// healthy cheap route is never serialized behind one shared probe: every
-// caller issues its own cheap request, gets its own answer back, and none is
-// pushed onto the session model. Only a refusal is a route property worth
-// sharing.
+// TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently pins that callers
+// who waited on a probe that succeeded then issue their own cheap requests at the
+// same time, each getting its own answer, rather than probing one after another.
+// Only a refusal is a route property worth sharing.
 func TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently(t *testing.T) {
-	const callers = 8
-	// TRIPWIRE: in-process scripted adapter with no I/O; only fires on a
-	// genuine deadlock in the probe machinery.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	adapter := &contextTrackingAdapter{Provider: "openai"}
-	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
-		return llm.Response{Message: llm.Assistant(req.Messages[0].Text())}, nil
-	}
-
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("main")
-	start := make(chan struct{})
-	ready := make(chan struct{}, callers)
-	responses := make(chan string, callers)
-	errs := make(chan error, callers)
-	var wg sync.WaitGroup
-	expected := make(map[string]struct{}, callers)
-	for i := range callers {
-		prompt := fmt.Sprintf("request-%d", i)
-		expected[prompt] = struct{}{}
-		wg.Go(func() {
-			ready <- struct{}{}
-			<-start
-			completion, err := caller.Complete(ctx, profile, singlecall.CompleteRequest{
-				Messages: []llm.Message{llm.User(prompt)},
-			})
-			if err != nil {
-				errs <- err
-				return
+	synctest.Test(t, func(t *testing.T) {
+		const waiters = 7
+		probing, answerProbe := make(chan struct{}), make(chan struct{})
+		var together sync.WaitGroup
+		together.Add(waiters)
+		adapter := &contextTrackingAdapter{Provider: "openai"}
+		adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+			prompt := req.Messages[0].Text()
+			if prompt == "probe" {
+				close(probing)
+				<-answerProbe
+			} else {
+				// Every waiter's request is held until all of them are in flight.
+				together.Done()
+				together.Wait()
 			}
-			responses <- completion.Response.Text()
-		})
-	}
-	for range callers {
-		<-ready
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	close(responses)
+			return llm.Response{Message: llm.Assistant(prompt)}, nil
+		}
+		caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+		profile := provider.NewOpenAIProfile("main")
+		var calls sync.WaitGroup
+		complete := func(prompt string) {
+			calls.Go(func() {
+				completion, err := caller.Complete(t.Context(), profile, singlecall.CompleteRequest{
+					Messages: []llm.Message{llm.User(prompt)},
+				})
+				if err != nil || completion.Response.Text() != prompt {
+					t.Errorf("Complete(%q) = (%q, %v), want its own answer", prompt, completion.Response.Text(), err)
+				}
+			})
+		}
+		complete("probe")
+		<-probing
+		for i := range waiters {
+			complete(fmt.Sprintf("request-%d", i))
+		}
+		synctest.Wait()
+		if got := adapter.Models(); len(got) != 1 {
+			t.Fatalf("models while the probe is unanswered = %v, want only the probe", got)
+		}
+		close(answerProbe)
+		calls.Wait()
 
-	for err := range errs {
-		t.Errorf("concurrent Complete: %v", err)
-	}
-	models := adapter.Models()
-	if len(models) != callers {
-		t.Fatalf("provider calls = %d, want one cheap call per caller (%d): %v", len(models), callers, models)
-	}
-	for _, model := range models {
-		if model != "gpt-4.1-nano" {
-			t.Fatalf("provider calls = %v, want every one on the cheap model", models)
+		models := adapter.Models()
+		if len(models) != waiters+1 {
+			t.Fatalf("provider calls = %d, want one cheap call per caller (%d): %v", len(models), waiters+1, models)
 		}
-	}
-	for response := range responses {
-		if _, ok := expected[response]; !ok {
-			t.Errorf("unexpected response text = %q", response)
+		for _, model := range models {
+			if model != "gpt-4.1-nano" {
+				t.Fatalf("provider calls = %v, want every one on the cheap model", models)
+			}
 		}
-		delete(expected, response)
-	}
-	if len(expected) != 0 {
-		t.Errorf("missing responses for prompts: %v", expected)
-	}
+	})
 }
 
 func TestCallerDoesNotGeneralizeRequestErrorsIntoModelRefusals(t *testing.T) {
@@ -445,54 +434,57 @@ func (a *contextTrackingAdapter) Models() []string {
 	return slices.Clone(a.models)
 }
 
+// A caller cancelled while it waits on another caller's probe returns at once,
+// and the probe goes on for the caller that started it.
 func TestCallerWaiterHonorsItsOwnContext(t *testing.T) {
-	cheapStarted := make(chan struct{})
-	releaseCheap := make(chan struct{})
-	var started sync.Once
-	adapter := &contextTrackingAdapter{Provider: "openai"}
-	adapter.Respond = func(ctx context.Context, req llm.Request) (llm.Response, error) {
-		if req.Model == "gpt-4.1-nano" {
-			started.Do(func() { close(cheapStarted) })
-			select {
-			case <-releaseCheap:
+	synctest.Test(t, func(t *testing.T) {
+		releaseCheap := make(chan struct{})
+		adapter := &contextTrackingAdapter{Provider: "openai"}
+		adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+			if req.Model == "gpt-4.1-nano" {
+				<-releaseCheap
 				return llm.Response{}, refusal(400, "The provided model identifier is invalid.")("openai", req.Model)
-			case <-ctx.Done():
-				return llm.Response{}, ctx.Err()
 			}
+			return llm.Response{Message: llm.Assistant("answered")}, nil
 		}
-		return llm.Response{Message: llm.Assistant("answered")}, nil
-	}
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("main")
-	leaderDone := make(chan error, 1)
-	go func() {
-		_, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
-			Messages: []llm.Message{llm.User("leader")},
-		})
-		leaderDone <- err
-	}()
-	<-cheapStarted
+		caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+		profile := provider.NewOpenAIProfile("main")
+		complete := func(ctx context.Context, prompt string) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := caller.Complete(ctx, profile, singlecall.CompleteRequest{
+					Messages: []llm.Message{llm.User(prompt)},
+				})
+				done <- err
+			}()
+			// Both callers end up blocked: the leader in its request, the waiter
+			// on the leader's probe.
+			synctest.Wait()
+			return done
+		}
+		leaderDone := complete(t.Context(), "leader")
+		waiterCtx, cancelWaiter := context.WithCancel(t.Context())
+		waiterDone := complete(waiterCtx, "waiter")
 
-	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
-	waiterDone := make(chan error, 1)
-	go func() {
-		_, err := caller.Complete(waiterCtx, profile, singlecall.CompleteRequest{
-			Messages: []llm.Message{llm.User("waiter")},
-		})
-		waiterDone <- err
-	}()
-	cancelWaiter()
-	if err := <-waiterDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("waiter error = %v, want context.Canceled", err)
-	}
+		cancelWaiter()
+		synctest.Wait()
+		select {
+		case err := <-waiterDone:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("waiter error = %v, want context.Canceled", err)
+			}
+		default:
+			t.Error("the canceled waiter is still waiting on the probe")
+		}
 
-	close(releaseCheap)
-	if err := <-leaderDone; err != nil {
-		t.Fatalf("leader error = %v", err)
-	}
-	if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want one shared cheap probe and leader fallback", got)
-	}
+		close(releaseCheap)
+		if err := <-leaderDone; err != nil {
+			t.Fatalf("leader error = %v", err)
+		}
+		if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main"}; !slices.Equal(got, want) {
+			t.Fatalf("models = %v, want one shared cheap probe and leader fallback", got)
+		}
+	})
 }
 
 func TestCallerRetriesAfterCanceledProbe(t *testing.T) {

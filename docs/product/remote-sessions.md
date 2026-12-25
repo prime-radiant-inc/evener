@@ -2,7 +2,10 @@
 
 A session on a connected host is addressed by a host-qualified ref such as
 `m5max:<id>`. The controller routes reads and actions to the hub on that host;
-the session itself runs on the owning machine.
+the session itself runs on the owning machine. The ref stays the same
+when a Clear replaces the session behind it, so a forwarded read or action
+names the session by its ref and carries a thread ID only if the caller gave
+one.
 
 ## Effective capability
 
@@ -36,6 +39,45 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/resume`, `thread/fork`, `thread/clear`, and the
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
+
+A fork of a remote session carries the client's `clientMutationId` to the owning
+hub when that hub announces `threadForkIdempotency`, so asking again after a lost
+answer returns the fork it already made. An older owning hub receives the fork
+without the id and makes a session for every request.
+
+## Messages between hosts
+
+Sessions on a controller and on a host connected to it can list and
+[message](session-input.md#messages-from-other-sessions) each other, in both
+directions. A session asks its own hub, which asks the hub at the other end of
+the bridge.
+
+The controller opens the bridge and identifies itself, then either hub can send
+requests over it. The controller answers a host's hub for two operations only:
+listing sessions and messaging one. Each hub answers for its own sessions, so
+two hosts of the same controller cannot reach each other through it. A slow
+listing or a message that resumes a session does not hold other requests on the
+bridge.
+
+| Reader | Session it reads about | Ref |
+| --- | --- | --- |
+| Session on the controller | On the host | `<host name>:<id>` |
+| Session on the host | On the controller | `<controller hub ID>:<id>` |
+
+Two hubs can each be a host of the other. While a hub's own bridge to the other
+is up, it lists and names that hub once, by host name. When only the other hub's
+bridge is up, it goes by hub ID and the host is listed as unreachable. A ref
+under the hub ID works while the other hub's bridge is up. Hubs recognize each
+other by the ID each reports when a bridge opens. That ID never renames a
+configured host or changes where its messages go, and an ID that two hosts report
+matches neither. A host entry that leads back to the same hub is ignored.
+
+The receiving hub takes the first part of a sender's ref from the connection and
+never from the message. For a controller, that part rests on the hub ID it
+reports, which is not proof of identity. `peer_messaging` must be on at both
+ends. A listing names the hosts it could not reach and still returns the rest. A
+message to a host that is not connected is refused. When the bridge drops before
+the answer arrives, the sender is told the message may have been delivered.
 
 ## Changing models
 
@@ -89,15 +131,23 @@ filesystem.
 
 The host's hub owns session recovery. The controller reports the host
 unavailable when the SSH channel is gone and re-reads the session after
-reconnection. A forwarded mutation whose response is lost is reported as
-outcome unknown rather than retried blindly, because the controller cannot tell
-whether the host applied it.
+reconnection. A mutation the controller could not forward, because the channel
+was gone before it was sent, is refused as not accepted with automatic retry,
+so clients [keep the message and send it later](message-recovery.md#while-the-sessions-machine-is-away).
+A forwarded mutation whose response is lost is reported as outcome unknown
+rather than retried blindly, because the controller cannot tell whether the
+host applied it.
 
-A page the controller has already read in full is served from its retained
-window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back. Work that ended on
-the host meanwhile still shows as running there. When a resync makes the iPhone
-read again, it corrects the older pages it holds [in place](history-content.md).
+Older history in the full view is read from the host's hub while it is connected,
+because a recorded command or turn can still change after it was first read. A
+page the controller has already read in full is served from its retained window
+while the host is detached, so continuing that page keeps working; a page outside
+the retained window needs the connection back. Older outline pages always do. The
+window holds each item, and each turn's status and usage, as last observed: a
+page that reaches only part of a turn updates that turn for all of its retained
+items. In a page served while the host is detached, work that ended there
+meanwhile still shows as running. When a resync makes the iPhone read again, it
+corrects the older pages it holds [in place](history-content.md).
 
 ## Related
 

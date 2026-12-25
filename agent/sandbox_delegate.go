@@ -194,7 +194,7 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 			err = fault
 		} else {
 			policy := *requested
-			policy.InfraReadRoots = SessionInfraRoots(s.cfg, local)
+			policy.InfraReadRoots = SessionInfraRoots(s.configSnapshot(), local)
 			resolved, err = sandbox.Resolve(policy, s.sandboxHostFacts(), local.WorkingDirectory())
 		}
 		if err != nil {

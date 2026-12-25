@@ -679,14 +679,16 @@ func (x *Index) lockedOnce(exclusive, nonblocking, healing bool, fn func() error
 	if err := x.reopenSidecars(); err != nil {
 		return false, err
 	}
-	err = fn()
-	if err == nil {
-		// The sidecar served an operation, which is what its age measures:
-		// a handle still being used keeps its projection's sidecar from
-		// looking superseded (see noteSidecarUse).
-		x.noteSidecarUse()
+	if err := fn(); err != nil {
+		// Whatever step met damaged records, this handle's build is unfit:
+		// the next extension rebuilds it, and a refusing handle asks for that.
+		return false, x.fail(err)
 	}
-	return false, err
+	// The sidecar served an operation, which is what its age measures: a
+	// handle still being used keeps its projection's sidecar from looking
+	// superseded (see noteSidecarUse).
+	x.noteSidecarUse()
+	return false, nil
 }
 
 // rebuildFixes reports whether a refresh failure describes a sidecar a full
@@ -994,8 +996,11 @@ func (x *Index) extend(length int64) error {
 		// records instead, which the replay extends from the same place the
 		// interrupted extension did.
 		counts, err := x.committedItemCountsByTurn()
+		if errors.Is(err, errCorrupt) {
+			return x.rebuild(length, "")
+		}
 		if err != nil {
-			return x.fail(err)
+			return err
 		}
 		x.builder.replayOrdinals = counts
 	} else {
@@ -1063,7 +1068,16 @@ func (x *Index) extend(length int64) error {
 		}
 		return x.rebuild(length, x.meta.Incarnation)
 	}
-	return x.writeMeta()
+	// Cutting the update log reads committed records back, and those can be
+	// damaged. Nothing else would rebuild them: Open closes a handle that
+	// cannot catch up, and its stale mark goes with it.
+	if err := x.writeMeta(); !errors.Is(err, errCorrupt) {
+		return err
+	}
+	if err := x.resetOutlines(); err != nil {
+		return err
+	}
+	return x.rebuild(length, "")
 }
 
 // repairBuilder brings x.builder up to date with the covered records when
@@ -1446,8 +1460,20 @@ func (x *Index) removeOtherBuilds() {
 	}
 }
 
-// scan covers complete lines from the covered end up to length.
+// scan covers the recorded lines from the covered end up to length: the
+// complete ones, without those of a compaction commit a crash cut short, which
+// the next resume takes out of the file.
 func (x *Index) scan(length int64) error {
+	if length <= x.meta.Length {
+		return nil
+	}
+	length, err := transcript.SettledLength(x.transcript, length)
+	if err != nil {
+		return err
+	}
+	if length <= x.meta.Length {
+		return nil
+	}
 	// Size the reader to the unread section, not a fixed 1 MiB: a small
 	// catch-up would otherwise pay a megabyte of scratch for a few bytes.
 	// Keep a small floor so ReadLine's fragment accumulation still gets a
@@ -1803,6 +1829,9 @@ func (x *Index) openFiles(create bool) error {
 	// leave buffered strings behind write-through records.
 	x.items.onWriteThrough = x.stopBufferingStrings
 	x.turns.onWriteThrough = x.stopBufferingStrings
+	x.items.blank = func(record []byte) bool { return decodeItem(record).Entry == 0 }
+	x.turns.blank = func(record []byte) bool { return decodeTurn(record).ID.Len == 0 }
+	x.updates.blank = func(record []byte) bool { return decodeUpdate(record).Kind == 0 }
 	if create {
 		if x.updates.file, err = open(updatesFile); err != nil {
 			return err

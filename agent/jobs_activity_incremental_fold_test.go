@@ -2070,12 +2070,15 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	if got := folded.jobs.len(); got != 1 {
 		t.Fatalf("stalled read = %d records, want the repaired 1", got)
 	}
-	if len(*calls) != 0 {
-		for _, call := range *calls {
-			if call.endOffset != committed.Size {
-				t.Fatalf("stalled read scanned to %d, want the store's current committed boundary %d", call.endOffset, committed.Size)
-			}
+	for _, call := range *calls {
+		if call.endOffset != committed.Size {
+			t.Fatalf("stalled read scanned to %d, want the store's current committed boundary %d", call.endOffset, committed.Size)
 		}
+	}
+	// The repaired fold already covers that boundary. A store whose metadata
+	// cannot vouch for an unchanged length may still scan it again.
+	if committed.MetadataResolvesWrites && len(*calls) != 0 {
+		t.Fatalf("stalled read scanned %d times, want the repaired fold reused", len(*calls))
 	}
 	// The epoch is the published fold's: the stale request answered for the
 	// current content, so it must not hand a page an epoch from before the
@@ -2637,24 +2640,35 @@ func TestLiveActivityBase_AppendThatChangesACountedRowKeepsThePagingEpoch(t *tes
 		t.Fatalf("after the append there are %d owned shell rows, want the 1 the append leaves", got)
 	}
 
-	// The fold's paging sum is its promise that it describes the rows it
-	// published. Recount it from those rows — independently of the arithmetic
-	// the extension used — and the two must agree. A sum left describing the
-	// row the append replaced fails here, and in production it is what a later
-	// rebuild is compared against: the rebuild recounts correctly, the sums
-	// disagree over an unchanged list, the epoch advances, and every
-	// outstanding continuation is refused by a read that proved nothing moved.
-	var recount uint64
-	for rec := range extended.jobs.all() {
-		recount += foldJobPagingContribution(rec)
+	// The verification read: this store cannot vouch for an unchanged length, so
+	// it refolds, finds the same rows, and must keep the epoch every outstanding
+	// continuation was minted over.
+	verified, err := f.records(context.Background(), target, state(int64(len(original)+len(delta)), 1, false), nil)
+	if err != nil {
+		t.Fatalf("verification read: %v", err)
 	}
-	if got := f.fold.pagingSum; got != recount {
-		t.Fatalf("the extended fold's paging sum = %d, but its published rows recount to %d: the sum still describes the row the append replaced, so a later rebuild over these same rows disagrees and refuses a valid continuation", got, recount)
+	if got := verified.jobs.counts(session).shell; got != 1 {
+		t.Fatalf("the verification read has %d owned shell rows, want 1", got)
+	}
+	if verified.epoch != extended.epoch {
+		t.Fatalf("epoch moved from %d to %d on a read that found nothing changed: every outstanding continuation is refused", extended.epoch, verified.epoch)
 	}
 
-	// And the rows themselves are right: the append changed one row's class.
-	if got := extended.jobs.counts(session).shell; got != 1 {
-		t.Fatalf("after the append there are %d owned shell rows, want the 1 the append leaves", got)
+	// A rewrite of the same length that puts the row back in its first class moves
+	// the rows a page counts, though not their order, so the epoch must advance.
+	rewritten := original + strings.Replace(delta, `"type":"other"`, `"type":"shell"`, 1)
+	if err := os.WriteFile(target, []byte(rewritten), 0o644); err != nil {
+		t.Fatalf("rewrite journal: %v", err)
+	}
+	reclassified, err := f.records(context.Background(), target, state(int64(len(rewritten)), 1, false), nil)
+	if err != nil {
+		t.Fatalf("read after the rewrite: %v", err)
+	}
+	if got := reclassified.jobs.counts(session).shell; got != 2 {
+		t.Fatalf("after the rewrite there are %d owned shell rows, want 2", got)
+	}
+	if reclassified.epoch == verified.epoch {
+		t.Fatalf("epoch stayed at %d over a rewrite that moved rows between classes: an outstanding continuation resumes at the wrong job", verified.epoch)
 	}
 }
 
@@ -2905,11 +2919,20 @@ func TestLiveActivityBase_UnreliableTimestampsRefoldASameLengthJournal(t *testin
 	// evidence: the same rewrite without touching the size is caught by the
 	// generation, so no refold is needed here and the fold is reused as before.
 	var trustingFold liveJobFold
-	if _, err := trustingFold.records(context.Background(), target, trusting(int64(len(longer))), nil); err != nil {
+	trusted, err := trustingFold.records(context.Background(), target, trusting(int64(len(longer))), nil)
+	if err != nil {
 		t.Fatalf("trusting first read: %v", err)
 	}
-	if _, err := trustingFold.records(context.Background(), target, trusting(int64(len(longer))), nil); err != nil {
+	calls := spyLiveActivityScans(t)
+	reused, err := trustingFold.records(context.Background(), target, trusting(int64(len(longer))), nil)
+	if err != nil {
 		t.Fatalf("trusting second read: %v", err)
+	}
+	if got, want := ids(reused), ids(trusted); len(want) != 2 || !slices.Equal(got, want) || reused.epoch != trusted.epoch {
+		t.Fatalf("trusting second read = %v at epoch %d, want the first read's %v at %d", got, reused.epoch, want, trusted.epoch)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("trusting second read scanned %d times, want the fold reused", len(*calls))
 	}
 }
 
