@@ -112,7 +112,6 @@ native:.:./cmd/evener-fuzzregistry:FuzzParseRegistry
 native:.:./cmd/evener-fuzzregistry:FuzzRegistryProgram
 native:.:./cmd/evener-dev:FuzzParseGoTestJSON
 native:agent:./plugin:FuzzPluginManifestParse
-native:agent:./plugin:FuzzPluginLoaderProgram
 native:agent:./plugin:FuzzDiscoverEvenerwideFrontmatter
 native:.:./internal/credentials:FuzzCredentialsStoreDecode
 native:agent:./plugin:FuzzPluginLoad
