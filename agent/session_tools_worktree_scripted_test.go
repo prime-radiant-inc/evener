@@ -444,6 +444,19 @@ func (g *scriptedWorktreeGit) run(args ...string) (string, error) {
 // errors instead of answering so an assertion that depends on the verdict
 // fails loudly, per docs/developing-evener/testing.md's rule that the model never stubs the
 // specific answer an assertion is looking for.
+// sawCommand reports whether any recorded argv starts with prefix.
+func (g *scriptedWorktreeGit) sawCommand(prefix ...string) bool {
+	for _, call := range g.calls {
+		if len(call) < len(prefix) {
+			continue
+		}
+		if scriptedArgs(call[:len(prefix)], prefix...) {
+			return true
+		}
+	}
+	return false
+}
+
 func scriptedUnmodeledVerdict(args []string) error {
 	return fmt.Errorf("scripted git: %q is a verdict the model does not derive; assert it on the real-git harness", args)
 }
