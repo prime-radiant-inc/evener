@@ -326,9 +326,10 @@ func (c *delegateTreeController) finalizationRetryableLocked(aggregate *delegate
 }
 
 // delegateJournalCanRecover reports whether err leaves the journal able to take
-// a later append. A closed or unusable store refuses every one.
+// a later append. Only a closed store refuses every one: a disk may take a write
+// after it refused one.
 func delegateJournalCanRecover(err error) bool {
-	return !errors.Is(err, delegatestore.ErrStoreClosed) && !errors.Is(err, delegatestore.ErrStoreUnusable)
+	return !errors.Is(err, delegatestore.ErrStoreClosed)
 }
 
 // resumeFinalization hands a generation held behind the finalization recovery
