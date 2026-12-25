@@ -106,9 +106,9 @@ func TestS2Cov_MaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
 	}
 }
 
-// TestS2Cov_SelfCompactWithoutContextManagerDoesNothing covers the guard for a
+// TestSelfCompactWithoutContextManagerDoesNothing covers the guard for a
 // session that has no context manager: nothing is elicited or nudged.
-func TestS2Cov_SelfCompactWithoutContextManagerDoesNothing(t *testing.T) {
+func TestSelfCompactWithoutContextManagerDoesNothing(t *testing.T) {
 	t.Parallel()
 	sess := &Session{}
 	sess.maybeElicitNoteBeforeCompaction(context.Background(), nil, 0)

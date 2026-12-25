@@ -75,11 +75,11 @@ func TestW3Init_PendingSessionStart_AfterFuncBroadcast(t *testing.T) {
 	}
 }
 
-// TestW3Init_PendingSessionStart_RestoreRunResultReachesNextUserTurnOnce pins
+// TestPendingSessionStart_RestoreRunResultReachesNextUserTurnOnce pins
 // the deferred-restore path: the hook runs once for the restore, its result is
 // held for the first accepted user turn (which must not run the hook again),
 // and that turn consumes it.
-func TestW3Init_PendingSessionStart_RestoreRunResultReachesNextUserTurnOnce(t *testing.T) {
+func TestPendingSessionStart_RestoreRunResultReachesNextUserTurnOnce(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	s.deferSessionStartHooks(plugin.SessionStartKindResume)
@@ -107,10 +107,10 @@ func TestW3Init_PendingSessionStart_RestoreRunResultReachesNextUserTurnOnce(t *t
 	}
 }
 
-// TestW3Init_PendingSessionStart_NilAndEmptyKindsAreNoOps covers the guards: a
+// TestPendingSessionStart_NilAndEmptyKindsAreNoOps covers the guards: a
 // nil session has no pending hook to begin, and deferring an empty kind leaves
 // nothing pending.
-func TestW3Init_PendingSessionStart_NilAndEmptyKindsAreNoOps(t *testing.T) {
+func TestPendingSessionStart_NilAndEmptyKindsAreNoOps(t *testing.T) {
 	t.Parallel()
 	var nilSession *Session
 	if _, ok := nilSession.beginPendingSessionStartHooksForRestoreSideEffects(); ok {
