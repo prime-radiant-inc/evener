@@ -662,6 +662,10 @@ func (r *Runner) pending(c *Client, s Step) {
 	if c == nil {
 		return
 	}
+	// The edited text goes into the box, so what waits there is sent first.
+	if s.Do == "edit" && c.Running() && r.pressAgain(c, false, "") != "" {
+		return
+	}
 	v := c.Look()
 	if v == nil || v.Open == nil || len(v.Open.Pending) == 0 {
 		return
