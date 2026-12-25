@@ -260,7 +260,6 @@ native:agent:.:FuzzShellNotificationRenderProgram
 native:agent:.:FuzzShellMarshalProgram
 native:agent:.:FuzzSessionQueueLifecycleProgram
 native:.:./cmd/evener-hub:FuzzAppWireDispatch
-native:.:./cmd/evener-hub:FuzzWebMutatingHandler
 native:agent:.:FuzzToolExecution:./internal/tool,.
 native:llm:./providers/anthropic:FuzzAnthropicProtocolBuildBody
 native:llm:./providers/anthropic:FuzzAnthropicComplete
