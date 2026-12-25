@@ -56,6 +56,20 @@ export function refusedBeforeRunning(error: unknown): error is WireError {
   return error instanceof WireError && (error.code === CODE_INVALID_PARAMS || error.code === CODE_INVALID_REQUEST);
 }
 
+// refusedStopAsIdle says whether a turn/interrupt was refused because nothing
+// runs that it could end: no turn (appwire.ErrorTurnNotRunning), or no daemon
+// that serves the session. What the Stop asked for is true then. A machine that
+// is away refuses with sessionUnavailable too, but to be retried automatically.
+export function refusedStopAsIdle(error: unknown): boolean {
+  const data = mutationErrorData(error);
+  return (
+    error instanceof WireError &&
+    data?.mutationOutcome === "notAccepted" &&
+    data.retryDisposition === "none" &&
+    (error.evenerErrorInfo === "turnNotRunning" || error.evenerErrorInfo === "sessionUnavailable")
+  );
+}
+
 // refusedAsUnavailable says whether the hub refused a request because the
 // session does not offer the action now, as a hub does that names neither the
 // mutation nor its outcome. A refusal that states an outcome speaks for itself:
