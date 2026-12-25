@@ -373,12 +373,15 @@ func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
 		t.Fatalf("promote of the message that ran = %+v %v, want nothing to do", promoted.Receipt, err)
 	}
 	drained, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "drain", ExpectedQueueRevision: seen.Revision}, actor)
-	if err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, []string{"after", "last"}) {
-		t.Fatalf("drain = %+v %v, want the two messages that still waited", drained.Receipt, err)
+	if err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, []string{"after", "last", "newest"}) {
+		t.Fatalf("drain = %+v %v, want the three messages that still waited", drained.Receipt, err)
 	}
-	newest := claim("newest")
-	if len(newest.Steering) != 1 || newest.Steering[0].ClientMutationID != "drain" {
-		t.Fatalf("steering = %+v, want the drained messages", newest.Steering)
+	steered := claim("drain")
+	if steered.Kind != HeadlessInputSteering || steered.Text != "after\n\nlast\n\nnewest" {
+		t.Fatalf("claim = %+v, want the drained messages in the order they were accepted", steered)
 	}
-	complete(newest)
+	complete(steered)
+	if claimed, ok, err := store.ClaimNextTurn(false); ok || err != nil {
+		t.Fatalf("claim after the drained messages = %+v %v, want none", claimed, err)
+	}
 }

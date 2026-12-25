@@ -808,6 +808,10 @@ type Session struct {
 	// openPendingExecutions holds the executions restore found open and left
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
+	// cutOffRounds holds the last round of each execution pending client work
+	// will run again, when the round has calls without a recorded result;
+	// guarded by mu. See recordCutOffResults.
+	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
 	// by mu.

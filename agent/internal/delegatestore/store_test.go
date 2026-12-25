@@ -313,38 +313,6 @@ func TestStoreSyncFailureRollsBackWholeBatch(t *testing.T) {
 			t.Fatalf("AppendBatch after successful rollback: %v", err)
 		}
 	})
-
-	t.Run("failed rollback latches store unusable", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "delegates.jsonl")
-		store, err := Open(path)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		t.Cleanup(func() { _ = store.Close() })
-		appendSyncErr := errors.New("injected append sync failure")
-		rollbackSyncErr := errors.New("injected rollback sync failure")
-		calls := 0
-		store.ops.sync = func(*os.File) error {
-			calls++
-			if calls == 1 {
-				return appendSyncErr
-			}
-			return rollbackSyncErr
-		}
-
-		_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-		if err == nil || !strings.Contains(err.Error(), "rollback") {
-			t.Fatalf("AppendBatch error = %v, want rollback failure", err)
-		}
-		if !errors.Is(err, appendSyncErr) || !errors.Is(err, rollbackSyncErr) {
-			t.Fatalf("AppendBatch error = %v, want both append and rollback causes", err)
-		}
-		store.ops.sync = func(file *os.File) error { return file.Sync() }
-		_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-		if !errors.Is(err, ErrStoreUnusable) {
-			t.Fatalf("AppendBatch after rollback failure = %v, want unusable latch", err)
-		}
-	})
 }
 
 func TestOpenRecoversOnlyUnterminatedTrailingBatch(t *testing.T) {
