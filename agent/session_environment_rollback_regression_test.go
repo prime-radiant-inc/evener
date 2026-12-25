@@ -959,7 +959,7 @@ func TestReturnedDirectTurnClaimReleasesItsOwnUnit(t *testing.T) {
 			// differ by one while both claims stand.
 			floors := []uint64{start, start + 1}
 			for _, floor := range floors {
-				if err := sess.claimDirectClientMutationTurn(floor); err != nil {
+				if err := sess.claimDirectClientMutationTurn(floor, true); err != nil {
 					t.Fatalf("claim at floor %d: %v", floor, err)
 				}
 			}
