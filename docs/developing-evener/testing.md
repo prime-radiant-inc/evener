@@ -859,11 +859,12 @@ test-web`, `make vet` and `make lint` one at a time. Before a push, run
 `make lint-changed` instead of the full `make lint` set, which CI runs.
 
 `LOAD_AWARE_LOAD1` replaces the measured load average for every budget the helper
-sizes. The CI `tests` lanes set it to 0, because a fresh runner's own checkout
-and cache restore are still in the one-minute average when the gate starts, which
-would otherwise shrink every Go budget on a 4-core runner. Vitest file isolation
-prevents worker-count or file assignment from sharing module stores, panes, or
-mocks; per-file teardown is still required for timers, clients, and listeners.
+sizes. The CI `tests` and `race-modules` lanes set it to 0, because a fresh
+runner's own checkout and cache restore are still in the one-minute average when
+the gate starts, which would otherwise shrink every Go budget on a 4-core runner.
+Vitest file isolation prevents worker-count or file assignment from sharing
+module stores, panes, or mocks; per-file teardown is still required for timers,
+clients, and listeners.
 
 The suite runs on Vitest's `vmThreads` pool (vite.config.ts): each file gets its
 own VM context, module registry and jsdom window, but workers are reused, so
@@ -1132,6 +1133,8 @@ outputs. The classifier writes no outputs unless it finishes.
 
 **Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
 queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
+One that conflicts, or that changes a workflow file, cannot be tested ahead:
+GitHub refuses that merge.
 In a merge group the `tested-ahead` job reports whether such a run has passed on
 exactly the group's files. No lane is skipped for it.
 
@@ -1176,8 +1179,12 @@ What is cached, and where it is saved:
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both.
 - **Go module cache, one entry for every kind**, `gomod-…`, saved by
-  `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
-  module the entry lacks downloads it on each run.
+  `static-build` alone (go-cache-save's `modules`), when it passed. A job that
+  needs a module the entry lacks downloads it on each run. The key ends in a
+  hash of every `go.mod` and `go.sum`, not the commit, so only a dependency
+  change replaces the entry: a job that restores between the delete and the
+  save finds none and downloads every module.
+  `TestModuleCacheKeyFollowsDependencies` pins the key.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
   beside the analysis results, saved by the two lint lanes on main. With both it
@@ -1201,7 +1208,10 @@ The rules that keep the budget:
   takes the newest entry of a prefix, so the predecessor is dead weight the
   moment the new entry saves; a save that fails after the delete costs that
   kind one cold run, while leaving the predecessor costs whichever entry the
-  eviction picks. The delete names entries by kind, runner image and arch but
+  eviction picks. No entry of the kind exists between the delete and the save,
+  so a job that finds no build cache waits ten seconds and looks once more
+  (`TestMissingBuildCacheIsLookedForOnceMore`).
+  The delete names entries by kind, runner image and arch but
   leaves out the Go version, although the restore and save keys carry it: a
   toolchain bump makes the previous version's entries dead weight no restore
   can pick, and the first save of the new version has to retire them or two
@@ -1248,8 +1258,8 @@ The rules that keep the budget:
   a main run wrote less than an hour earlier reads as used and rides along.
 - **A failed step does not skip a save.** Every save runs under
   `if: ${{ !cancelled() }}` and go-cache-save gets `job-status: ${{ job.status }}`.
-  A failed job saves everything it restored plus what it built, untrimmed, so a
-  run that stopped early never shrinks the entry; a lane that failed only by
+  A failed job saves its whole build cache, untrimmed, but no module cache, so a
+  run that stopped early never shrinks either entry; a lane that failed only by
   running cold saves a warm cache for the next run. The timing budget is checked
   in a job that saves nothing, so a budget breach still saves trimmed entries.
   `TestCacheSavesRunAfterAFailedStep` and `TestEveryRestoredGoCacheKindIsSaved`
@@ -1310,7 +1320,10 @@ its tests or bundle checks.
 `TestIOSSavedBuildReachesTheNextBuild` runs each lane's shipped steps for a push
 and then for a pull request, against stubs of GitHub and Xcode.
 
-The other iPhone lanes compile from scratch. `distribution` installs its Ruby
+The `kit` lane compiles from scratch and, on a pull request and in a merge group,
+saves its compiled tests. When an earlier run's pass on the same files spares the
+lane, `pairing` runs the tests which that run saved, the only saved build that is
+not main's. Otherwise it compiles them. `distribution` installs its Ruby
 gems from setup-ruby's own entry in the Actions cache.
 
 ## The Test Timing Ratchet

@@ -175,6 +175,15 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+Every client shows the session's queue in the session's order, whichever client
+wrote each message. In the browser, a message the session has already taken from
+the queue or started stands ahead of it. On the iPhone, a message that left the
+queue stands ahead of the rest of it at once, at rest too, before the session
+says which turn took it. In the browser, a message of this client that is not in
+the queue, such as one still being sent, uncertain or refused, stands before the
+first message this client wrote after it, and behind the whole queue when there
+is none.
+
 ## One message in several tabs
 
 The tabs of a browser share the outbox but not their connections. The tab that
@@ -280,6 +289,17 @@ messages, so the messages behind it wait for its outcome.
 - Such a Clear keeps its place while a read cannot tell that the session has
   stopped: a failed one, saved history that stands in for a failed live read, or
   a session whose daemon must be restarted.
+- A message pressed after the Clear belongs to the new conversation. It waits in
+  the line, and the client gives it that conversation's instance when the Clear
+  settles. A refused Clear moves nothing. When a stopped session shows that the
+  conversation was replaced, the messages behind an unanswered Clear go to the
+  new one as well.
+- A message pressed before the Clear never moves, also when it reaches the line
+  behind it. Neither does one that went out, a resend that repeats an earlier
+  attempt under its id, or a control of the old conversation's queue. The old
+  conversation's instance refuses them, and they wait for the person.
+- A Clear of unknown outcome keeps its place when it is offered again, so it
+  never erases a message written after it.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.

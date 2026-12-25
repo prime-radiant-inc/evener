@@ -74,3 +74,42 @@ func TestMergeGroupIsProvenOnlyByAnAheadRunOfItsTree(t *testing.T) {
 		}
 	}
 }
+
+// A pull request that cannot be merged onto the queue's end takes no place from
+// one that can, and the branch of a merged pull request goes away.
+func TestAheadTestsTheFirstTwoPullRequestsThatMerge(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skipf("jq not installed: %v", err)
+	}
+	steps := readWorkflow(t, ".github/workflows/ahead.yml").Jobs["dispatch"].Steps
+	shim := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shim, "gh"), []byte(`#!/bin/sh
+case "$*" in
+*heads/gh-readonly-queue/main*) ;;
+*git/ref/heads/main*) echo end ;;
+*search/issues*) echo 1 2 3 4 5 ;;
+"pr view 1 "*) ;;
+"pr view 9 --json state "*) echo MERGED ;;
+"pr view "*"--json state "*) echo OPEN ;;
+"pr view "*) echo head ;;
+*/merges*base=ahead/2*) exit 1 ;;
+*/merges*) echo tree ;;
+*event=workflow_dispatch*) echo '{"workflow_runs": []}' ;;
+*heads/ahead/\ *) printf 'refs/heads/ahead/%s\n' 3 9 ;;
+*/dispatches*) echo "test $4" >>"$CALLS" ;;
+*DELETE*) echo "delete $4" >>"$CALLS" ;;
+esac
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(shim, "calls")
+	cmd := exec.Command("bash", "-e", "-c", steps[0].Run)
+	cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "CALLS="+calls, "APPROVED=", "GITHUB_REPOSITORY=o/r")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the step failed: %v\n%s", err, out)
+	}
+	got, _ := os.ReadFile(calls)
+	if want := "test ref=ahead/3\ntest ref=ahead/4\ndelete repos/o/r/git/refs/heads/ahead/9\n"; string(got) != want {
+		t.Errorf("calls:\n%swant:\n%s", got, want)
+	}
+}
