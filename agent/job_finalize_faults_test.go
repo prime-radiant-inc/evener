@@ -226,6 +226,13 @@ func TestFinalizeNoticeForwardFaultRetriesWithoutDuplicatingNotice(t *testing.T)
 	if f.stillRunning() || len(f.notices) != 1 {
 		t.Fatalf("running=%v notices=%d, want the job gone with exactly one notice", f.stillRunning(), len(f.notices))
 	}
+	var forwarded []jobstore.EventKind
+	for _, e := range f.forwarded {
+		forwarded = append(forwarded, e.Kind)
+	}
+	if want := []jobstore.EventKind{jobstore.EventJobFinished, jobstore.EventJobNotificationPending}; !slices.Equal(forwarded, want) {
+		t.Fatalf("forwarded %v, want the finish once and then the notice once", forwarded)
+	}
 }
 
 // When the completion notice cannot be journaled the finish stays journaled, the

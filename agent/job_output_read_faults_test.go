@@ -75,13 +75,18 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 	}
 }
 
-// Listing applies the offset and then the limit to the newest-first order and
-// still reports how many jobs matched.
+// Listing applies the offset and then the limit to the newest-first order, with
+// jobs that started together in id order, and still reports how many matched.
 func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	for i, id := range []string{"job_oldest", "job_middle", "job_newest"} {
-		started := frozenTestTime.Add(time.Duration(i) * time.Second)
+	for _, job := range []struct {
+		id     string
+		offset time.Duration
+	}{
+		{"job_tied_b", 0}, {"job_tied_a", 0}, {"job_middle", time.Second}, {"job_newest", 2 * time.Second},
+	} {
+		id, started := job.id, frozenTestTime.Add(job.offset)
 		if err := jm.appendJobEvents([]jobstore.Event{
 			{Kind: jobstore.EventJobStarted, TS: started, JobID: id, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started},
 			{Kind: jobstore.EventJobFinished, TS: started, JobID: id, Status: jobstore.StatusCompleted, EndedAt: &started, TerminalGen: "tg-" + id},
@@ -96,12 +101,13 @@ func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
 	}{
 		{name: "limit", filter: listFilter{Limit: 1}, want: []string{"job_newest"}},
 		{name: "offset_and_limit", filter: listFilter{Offset: 1, Limit: 1}, want: []string{"job_middle"}},
+		{name: "same_start_time_in_id_order", filter: listFilter{Offset: 2}, want: []string{"job_tied_a", "job_tied_b"}},
 		{name: "offset_past_end", filter: listFilter{Offset: 5}, want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jobs, total, err := jm.listWithError(tc.filter)
-			if err != nil || total != 3 {
-				t.Fatalf("listWithError = (%d jobs of %d, %v), want a total of 3", len(jobs), total, err)
+			if err != nil || total != 4 {
+				t.Fatalf("listWithError = (%d jobs of %d, %v), want a total of 4", len(jobs), total, err)
 			}
 			var got []string
 			for _, rec := range jobs {

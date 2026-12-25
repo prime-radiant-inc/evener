@@ -3,7 +3,7 @@ package agent
 import "testing"
 
 // A result is never accepted against a schema that cannot be encoded, cannot be
-// compiled, or that the value does not satisfy.
+// compiled, or that the value does not satisfy; one that it satisfies accepts it.
 func TestJobResultSchemaRejectsUnusableOrUnmetSchemas(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -21,5 +21,8 @@ func TestJobResultSchemaRejectsUnusableOrUnmetSchemas(t *testing.T) {
 				t.Fatalf("validateStructuredResult accepted %#v against %#v", tc.value, tc.schema)
 			}
 		})
+	}
+	if err := validateStructuredResult(map[string]any{"x": 1}, map[string]any{"type": "object"}); err != nil {
+		t.Fatalf("validateStructuredResult rejected a value its schema allows: %v", err)
 	}
 }
