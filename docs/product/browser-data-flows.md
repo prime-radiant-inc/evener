@@ -151,7 +151,9 @@ not by visible tab. Several paths can request the same conversation:
 **Membership and data reads.** [ThreadSubscriptionLease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership per client and ref. The first acquisition reads with
 `subscribe: true, replaceSubscription: false`. Concurrent owners wait for
-that transition. Subsequent `read` calls request their own data with
+that transition. If the source refuses only the outline view or held snapshot
+the acquiring read asked for, they subscribe on their own account, so activity
+still loads. Subsequent `read` calls request their own data with
 `subscribe: false`; `ensure` can reuse membership alone. On resync, session
 and subtree activity share one pending `refreshMetadata` read. A new resync
 requires a fresh read, and each scope still owns its activity pages and retries.
