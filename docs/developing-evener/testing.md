@@ -1132,6 +1132,8 @@ outputs. The classifier writes no outputs unless it finishes.
 
 **Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
 queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
+One that conflicts, or that changes a workflow file, cannot be tested ahead:
+GitHub refuses that merge.
 In a merge group the `tested-ahead` job reports whether such a run has passed on
 exactly the group's files. No lane is skipped for it.
 
