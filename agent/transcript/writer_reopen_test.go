@@ -46,7 +46,7 @@ func TestOpenWriterFS_HappyReopen(t *testing.T) {
 }
 
 func TestOpenWriterFS_PartialLineTruncated(t *testing.T) {
-	base, data := makeValidTranscript(t)
+	_, data := makeValidTranscript(t)
 	// Append a trailing partial line with no newline to simulate a crash.
 	partial := append(append([]byte{}, data...), []byte("partial-junk-no-nl")...)
 	mem := memWithFile(t, partial)
@@ -68,8 +68,26 @@ func TestOpenWriterFS_PartialLineTruncated(t *testing.T) {
 	if seq != 2 {
 		t.Fatalf("resumed seq = %d, want 2", seq)
 	}
+	// The next record starts on its own line, right after the recovered bytes.
+	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("after crash")), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("Record after recovery: %v", err)
+	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	_ = base
+	appended, err := afero.ReadFile(mem, faultTranscriptPath)
+	if err != nil {
+		t.Fatalf("read back after append: %v", err)
+	}
+	line, ok := bytes.CutPrefix(appended, data)
+	if !ok {
+		t.Fatalf("append after recovery changed the recovered bytes: %q", appended)
+	}
+	entry, err := DecodeEntry(bytes.TrimSuffix(line, []byte{'\n'}))
+	if err != nil {
+		t.Fatalf("decode the record appended after recovery: %v", err)
+	}
+	if entry.Seq != 2 || entry.Turn.Message.Text() != "after crash" {
+		t.Fatalf("appended entry = seq %d text %q, want seq 2 and the appended text", entry.Seq, entry.Turn.Message.Text())
+	}
 }

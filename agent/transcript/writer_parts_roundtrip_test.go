@@ -10,13 +10,16 @@ import (
 )
 
 // Text, tool call, tool result and thinking parts survive a trip through the
-// file: each line decodes to the turn that was recorded, in sequence.
+// file: each line decodes to the turn that was recorded, in sequence. The file is
+// read while the writer is still open, because readers follow a live session: a
+// record must reach the file when it is recorded, not when the writer closes.
 func TestRecordedTurnPartsRoundTripThroughTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "transcript.jsonl")
 	w, err := NewWriter(path, Header{SessionID: "sess-parts"})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
+	defer w.Close() //nolint:errcheck // assertion fixture
 	turns := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("Hello world")),
 		schema.NewTurn(schema.TurnAssistant, llm.Message{
@@ -52,9 +55,6 @@ func TestRecordedTurnPartsRoundTripThroughTheFile(t *testing.T) {
 		if _, err := w.Record(turn, RecordOptions{Door: DoorBuffered}); err != nil {
 			t.Fatalf("Record %d: %v", i, err)
 		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
 	}
 
 	lines := readTranscriptLines(t, path)
