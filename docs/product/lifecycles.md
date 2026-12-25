@@ -201,6 +201,14 @@ Stopping a delegate ends the jobs at and below it, each with the outcome it had.
 The jobs of every other delegate keep running, and a job whose process this
 daemon still has is never `runtime_lost`.
 
+A restart settles the delegates that were at work when the daemon died, and with
+them their running jobs, at every depth. A job ends once, in the journal of the
+session that ran it; the copy in the parent's journal takes that end over, at the
+next restart if this one could not write it. A delegate that was at work is not
+woken for this. It learns what became of its jobs when somebody next writes to it
+or other news wakes it. See [a delegate's lost
+jobs](../../agent/delegate_lost_commands_test.go).
+
 `completed` is the only success. `command_exited_nonzero`, `command_killed`,
 `failed`, and `exhausted` roll up as failure. `cancelled` and `stopped` roll up
 as neutral. The rollup is `JobOutcome`, shared by the activity tree and the

@@ -1973,11 +1973,15 @@ restart. Reconciliation is provider-free:
 
 1. Fold the root stable-delegate journal and each shell store without creating a
    Session or model runtime.
-2. Finalize shell records still marked running as `stopped/runtime_lost` once,
-   preserving their established terminal notification contract.
-3. Finalize a stable delegate's lost running generation as
+2. Finalize a stable delegate's lost running generation as
    `failed/runtime_lost`, leaving the resource idle and resumable when its
    durable descriptor and transcript still permit restore.
+3. Finalize shell records still marked running as `stopped/runtime_lost` once, in
+   the journal of the session that ran them, deepest delegate first. A forwarded
+   copy takes the end its owner's journal records. The established terminal
+   notification contract holds, except that a delegate whose generation step 2
+   finalized is not woken: its notices are written when its runtime is next
+   restored.
 4. Rebuild ordered delegate delivery and pending receiver-transcript attention
    by exact durable ID; acknowledge already-committed receiver entries and re-arm
    unresolved work.
