@@ -112,7 +112,7 @@ many the simulator notices. `dst/recall` holds forty of them, each as the patch 
 takes the fix out of the present code. The patch is all a case has: what the fix was
 for, and how to provoke it, stays out, because the simulator must find it by itself. A
 change to the code around such a fix changes the patch with it; one that no longer
-applies is reported as not built.
+applies is reported as not built, and `dstrecall` ends with an error.
 
 For a missed case, `dstrecall` also says whether the simulator got there at all. The
 program it searches counts how often each place ran that the patch changes; that

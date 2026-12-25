@@ -169,7 +169,13 @@ func (o *options) run() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(o.out, "verdicts.json"), b, 0o600)
+	if err := os.WriteFile(filepath.Join(o.out, "verdicts.json"), b, 0o600); err != nil {
+		return err
+	}
+	if broken > 0 { // what never ran is neither found nor missed
+		return fmt.Errorf("%d of %d cases did not run, so this measures nothing for them", broken, len(all))
+	}
+	return nil
 }
 
 var goFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/\S+\.go$`)
