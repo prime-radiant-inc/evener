@@ -15,6 +15,7 @@ on:
       - cmd/evener-hub/**
       - internal/**
       - ios/Packages/EvenerKit/**
+      - ios/Packages/EvenerUI/Sources/EvenerUI/Transcript/**
       - mobile-native/src/**
       - server/**
   schedule:
