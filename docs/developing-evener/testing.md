@@ -1130,6 +1130,11 @@ its cells are.
 group, on main, and when the classifier fails, and every lane runs on empty
 outputs. The classifier writes no outputs unless it finishes.
 
+**Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
+queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
+In a merge group the `tested-ahead` job reports whether such a run has passed on
+exactly the group's files. No lane is skipped for it.
+
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the
 catalog always runs. A matrix cell missing from the catalog would be
