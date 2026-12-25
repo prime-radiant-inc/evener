@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,9 +117,59 @@ func TestDisposeKeepBranch_BranchCommitsWithHeadAtBase(t *testing.T) {
 	}
 }
 
+// Commits another branch or a tag holds outlive the folder, so they do not
+// block disposal.
+func TestDisposeKeepBranch_CommitsAnotherRefHolds(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"branch", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+			wtGit(t, lanePath, "checkout", "--detach")
+			commitStableLaneChange(t, lanePath)
+			wtGit(t, lanePath, ref, "holds-head")
+
+			if _, err := r.s.worktreeDispose(context.Background(), id, false, false, true); err != nil {
+				t.Fatalf("dispose keep_branch: %v", err)
+			}
+			if laneWorktreePresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
+				t.Error("want the folder gone and the branch kept")
+			}
+		})
+	}
+}
+
+// force drops commits only the lane's HEAD holds, and the result names that
+// HEAD so they can be recovered.
+func TestDisposeForce_NamesDiscardedHead(t *testing.T) {
+	t.Parallel()
+	for _, keepBranch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep_branch=%t", keepBranch), func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+			wtGit(t, lanePath, "checkout", "--detach")
+			commitStableLaneChange(t, lanePath)
+			head := laneTip(t, &wtRepo{mainRoot: lanePath}, "HEAD")
+
+			out, err := r.removeOp(t, map[string]any{"operation": "dispose", "id": id, "force": true, "keep_branch": keepBranch})
+			if err != nil {
+				t.Fatalf("dispose force: %v", err)
+			}
+			if warning, _ := out["warning"].(string); !strings.Contains(warning, head) {
+				t.Errorf("warning %q does not name %s", warning, head)
+			}
+			if laneWorktreePresent(lanePath) {
+				t.Error("lane folder survived")
+			}
+		})
+	}
+}
+
 // With the folder deleted, git's worktree record is all that holds a detached
-// HEAD, so disposal and a later prune must leave it.
-func TestDisposeKeepBranch_DeletedFolderKeepsDetachedCommits(t *testing.T) {
+// HEAD: keep_branch refuses without force, as remove does.
+func TestDisposeKeepBranch_DeletedFolderWithDetachedCommits(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
@@ -129,14 +181,29 @@ func TestDisposeKeepBranch_DeletedFolderKeepsDetachedCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, true); err != nil {
-		t.Fatalf("dispose keep_branch: %v", err)
+	if _, err := r.s.worktreeDispose(context.Background(), id, false, false, true); err == nil {
+		t.Fatal("disposed a lane whose record alone holds commits")
 	}
-	if _, err := r.pruneOp(t); err != nil {
-		t.Fatalf("prune: %v", err)
+	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, true, false, true)
+	if err != nil {
+		t.Fatalf("dispose force: %v", err)
 	}
-	if !strings.Contains(wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"), head) {
-		t.Errorf("the worktree record holding %s is gone", head)
+	if !strings.Contains(res.Warning, head) {
+		t.Errorf("warning %q does not name %s", res.Warning, head)
+	}
+}
+
+// A git failure while counting is reported as that failure.
+func TestGuardUnreferencedCommits_GitFailureIsReported(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("git broke")
+	run := worktree.GitRunner(func(...string) (string, error) { return "", failure })
+	porcelain := []worktree.PorcelainEntry{{Path: "/lane", Head: "abc", Detached: true}}
+
+	if _, err := guardUnreferencedCommits(run, "dispose", porcelain, "/lane", false); !errors.Is(err, failure) {
+		t.Errorf("err = %v, want the git failure", err)
 	}
 }
 

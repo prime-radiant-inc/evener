@@ -247,11 +247,11 @@ that are unmerged, only rebase/squash-merged, or dirty are still kept (see *Dele
 worktree isolation* below).
 
 With `keep_branch`, `dispose` removes the folder and keeps the branch, merged or
-not. Uncommitted changes still refuse without `force_dirty`, and so does a lane
-whose checked-out commits the branch does not hold (a detached `HEAD`, say)
-without `force`, because those commits would go with the folder. The result names
-the branch. The lane's removal record stays, so `prune` deletes the branch once it
-merges, as it does for a branch `remove` keeps.
+not. Uncommitted changes still refuse without `force_dirty`, and commits on a
+detached `HEAD` that no branch, tag or remote ref holds refuse without `force`, as
+they do for `remove`. The result names the branch. The lane's removal record
+stays, so `prune` deletes the branch once it merges, as it does for a branch
+`remove` keeps.
 
 Disposal permanently ends the delegate, so a lane is never disposed just because
 the delegate finished: a parent often sends a follow-up.

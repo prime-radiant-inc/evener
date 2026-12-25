@@ -647,14 +647,18 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				if res.AlreadyDisposed {
 					status = "already_disposed"
 				}
-				return map[string]any{
+				ret := map[string]any{
 					"status":      status,
 					"id":          res.DelegateID,
 					"path":        res.LanePath,
 					"branch":      res.Branch,
 					"branch_kept": res.BranchKept,
 					"message":     res.Message,
-				}, nil
+				}
+				if res.Warning != "" {
+					ret["warning"] = res.Warning
+				}
+				return ret, nil
 			case "unlock":
 				id, _ := args["id"].(string)
 				res, err := deps.worktreeGuard.unlockOp(ctx, id)

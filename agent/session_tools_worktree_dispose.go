@@ -26,6 +26,8 @@ type WorktreeDisposeResult struct {
 	BranchKept      bool
 	AlreadyDisposed bool
 	Message         string
+	// Warning names a HEAD whose commits force discarded.
+	Warning string
 }
 
 const stableWorktreeDisposalReason = "isolation_disposed"
@@ -232,6 +234,12 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	} else if !alreadyDisposedHalfRemoved && !keepBranch {
 		err = s.disposeEvaluateHalfRemoved(run, id, sc, force)
 	}
+	// keep_branch keeps nothing but the branch, and force drops whatever only
+	// the lane's HEAD holds, so both account for those commits as remove does.
+	warning := ""
+	if err == nil && !alreadyDisposedHalfRemoved && (keepBranch || (force && laneDirPresent)) {
+		warning, err = disposeGuardUnreferencedCommits(run, lanePath, force)
+	}
 	if err != nil {
 		return WorktreeDisposeResult{}, err
 	}
@@ -250,7 +258,20 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		return s.disposeAlreadyDisposedRemnants(run, id, lanePath, metaDir, sc), nil
 	}
 	gateConsumed = true
-	return s.disposeStableExecute(budgetCtx, run, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, forceDirty, keepBranch, alreadyDisposed)
+	result, err := s.disposeStableExecute(budgetCtx, run, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, forceDirty, keepBranch, alreadyDisposed)
+	// A lane retained after all has discarded nothing.
+	if err == nil && !laneWorktreePresent(lanePath) {
+		result.Warning = warning
+	}
+	return result, err
+}
+
+func disposeGuardUnreferencedCommits(run worktree.GitRunner, lanePath string, force bool) (string, error) {
+	porcelain, err := readWorktreePorcelain(run)
+	if err != nil {
+		return "", fmt.Errorf("manage_worktree dispose: listing worktrees: %w", err)
+	}
+	return guardUnreferencedCommits(run, "dispose", porcelain, lanePath, force)
 }
 
 // disposeStableExecute receives the lane's git branch (Sidecar.BranchOrName())
@@ -347,7 +368,10 @@ func (s *Session) disposeEvaluateLane(run worktree.GitRunner, id, lanePath strin
 	}
 
 	if keepBranch {
-		return disposeEvaluateKeptBranch(run, id, lanePath, sc.BranchOrName(), force)
+		if branch := sc.BranchOrName(); !branchExists(run, branch) {
+			return fmt.Errorf("manage_worktree dispose: %s has no branch %s to keep", id, branch)
+		}
+		return nil
 	}
 	tipOut, tErr := run("-C", lanePath, "rev-parse", "HEAD")
 	if tErr != nil {
@@ -375,23 +399,6 @@ func (s *Session) disposeEvaluateLane(run worktree.GitRunner, id, lanePath strin
 	}
 	if !ok {
 		return fmt.Errorf("manage_worktree dispose: %s branch %s holds commits that are not checked out in the lane (%s); merge them first, keep them with keep_branch, or pass force to discard them", id, branch, reason)
-	}
-	return nil
-}
-
-// disposeEvaluateKeptBranch checks that removing the lane folder while keeping
-// branch loses no commit: the branch exists and, unless force discards them,
-// holds everything the lane's HEAD does.
-func disposeEvaluateKeptBranch(run worktree.GitRunner, id, lanePath, branch string, force bool) error {
-	ref := "refs/heads/" + branch
-	if _, err := run("rev-parse", "--verify", ref); err != nil {
-		return fmt.Errorf("manage_worktree dispose: %s has no branch %s to keep: %w", id, branch, err)
-	}
-	if force {
-		return nil
-	}
-	if _, err := run("-C", lanePath, "merge-base", "--is-ancestor", "HEAD", ref); err != nil {
-		return fmt.Errorf("manage_worktree dispose: %s has commits checked out that branch %s does not hold; put them on the branch or pass force to discard them: %w", id, branch, err)
 	}
 	return nil
 }
