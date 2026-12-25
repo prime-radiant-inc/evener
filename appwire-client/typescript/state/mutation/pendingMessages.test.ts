@@ -2013,3 +2013,24 @@ test("a refused promote's still-queued row previews from the recovery staging it
   expect(rows[0]?.outbox).toBeUndefined();
   expect(rows[0]?.optimistic).toBeUndefined();
 });
+
+test("a shut-down session's unrun start and queued message both read as held", () => {
+  const pendingMutations = [
+    pending("m-queue", "turn/queue", "queued", { queueEntryIds: ["q1"] }),
+    pending("m-start", "turn/start", "accepted"),
+  ];
+  const queue = {
+    depth: 1,
+    revision: 3,
+    ids: ["q1"],
+    clientMutationIds: ["m-queue"],
+    texts: ["queued"],
+    preview: ["queued"],
+  };
+  const states = (type: string) =>
+    Object.fromEntries(
+      project({ model: threadModel({ status: { type }, queue, pendingMutations }) }).map((row) => [row.id, row.state]),
+    );
+  expect(states("notLoaded")).toEqual({ "m-queue": "held", "m-start": "held" });
+  expect(states("active")).toEqual({ "m-queue": "queued", "m-start": "sending" });
+});
