@@ -78,6 +78,11 @@ of the roster, saved metadata and organization decisions. A valid base allows
 conditional replies. A known root opens while [location lookup](../internals/evener-hub-web-routing.md#navigation-identity-and-mutations)
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
+A change inside an archived session leaves its project's archived count as it
+was, so an invalidation that names a project marks its loaded archived lists
+stale. The rail rereads a stale list it holds, one request at a time with the
+revision it has: the loaded rows stay until the answer arrives, at the depth the
+reader had paged to. A list marked while it is being read is read once more.
 
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first

@@ -1,4 +1,5 @@
 import type {
+  ArchivedListParams,
   NavigationManifest,
   NavigationProjectMember,
   NavigationProjectResource,
@@ -5583,6 +5584,129 @@ describe("archived rows come from evener/archived/list", () => {
       await refreshing;
     });
     await waitFor(() => expect(seen).toHaveLength(2));
+  });
+
+  describe("a change inside an archived session, which leaves the count as it was", () => {
+    const changed = (projectKey: string, sequence: number) =>
+      navigationInvalidatedNotification({
+        generationId: "g1",
+        sequence,
+        targets: [{ kind: "project", projectKey, revision: sequence }],
+      });
+
+    const quiet = async () => {
+      for (let turn = 0; turn < 5; turn++) await act(async () => undefined);
+    };
+
+    // A hub holding one archived row whose title and revision a test moves.
+    // Each read waits for answer(), and answers with the row as it is then.
+    function openArchive() {
+      const client = new FakeClient("ready");
+      const hub = { title: "First title", revision: "r1" };
+      const reads: ArchivedListParams[] = [];
+      const waiting: Array<() => void> = [];
+      client.on("evener/archived/list", (params) => {
+        reads.push(params);
+        return new Promise((resolve) => {
+          waiting.push(() =>
+            resolve(
+              params.revision === hub.revision
+                ? { sessions: [], total: 1, revision: hub.revision, unchanged: true }
+                : { sessions: [{ ...archivedRow(0), title: hub.title }], total: 1, revision: hub.revision },
+            ),
+          );
+        });
+      });
+      const answer = async () => {
+        await waitFor(() => expect(waiting).not.toHaveLength(0));
+        await act(async () => {
+          for (const land of waiting.splice(0)) land();
+        });
+      };
+      connectionStore.getState().connect(client);
+      installState([archivedCatalog(1), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+      navigationStore.setState({
+        expanded: new Map([
+          ["section:archived", true],
+          ["projectnode:p", true],
+          ["archivedgroup:p", true],
+        ]),
+      });
+      const shown = () => document.querySelector('[data-session-ref="local:old-0"]')?.textContent ?? "";
+      return { client, hub, reads, answer, shown };
+    }
+
+    test("reaches the row, which stays shown while its list is read again", async () => {
+      const { client, hub, reads, answer, shown } = openArchive();
+      render(<Rail />, client);
+      await answer();
+      expect(shown()).toContain("First title");
+
+      Object.assign(hub, { title: "Second title", revision: "r2" });
+      act(() => client.emitNotification(changed("p", 1)));
+      await waitFor(() => expect(reads).toHaveLength(2));
+      expect(reads[1]).toEqual({ catalog: "projects", projectKey: "p", revision: "r1" });
+      expect(shown()).toContain("First title");
+      await answer();
+      expect(shown()).toContain("Second title");
+    });
+
+    test("costs one read for a burst and one more for what arrives during it, and then none", async () => {
+      const { client, hub, reads, answer, shown } = openArchive();
+      render(<Rail />, client);
+      await answer();
+
+      act(() => {
+        for (const sequence of [1, 2, 3]) client.emitNotification(changed("p", sequence));
+      });
+      await waitFor(() => expect(reads).toHaveLength(2));
+      act(() => client.emitNotification(changed("p", 4)));
+      act(() => client.emitNotification(changed("p", 5)));
+      await quiet();
+      expect(reads).toHaveLength(2);
+      await answer();
+      await waitFor(() => expect(reads).toHaveLength(3));
+      Object.assign(hub, { title: "Second title", revision: "r2" });
+      await answer();
+      expect(shown()).toContain("Second title");
+      await quiet();
+      expect(reads).toHaveLength(3);
+    });
+
+    test("in another project reads nothing", async () => {
+      const { client, reads, answer } = openArchive();
+      render(<Rail />, client);
+      await answer();
+      act(() => client.emitNotification(changed("elsewhere", 1)));
+      await quiet();
+      expect(reads).toHaveLength(1);
+    });
+
+    test("while no rail shows the list is read when one does", async () => {
+      const { client, hub, reads, answer, shown } = openArchive();
+      const { unmount } = render(<Rail />, client);
+      await answer();
+      unmount();
+      Object.assign(hub, { title: "Second title", revision: "r2" });
+      act(() => client.emitNotification(changed("p", 1)));
+      await quiet();
+      expect(reads).toHaveLength(1);
+      render(<Rail />, client);
+      await answer();
+      expect(reads).toHaveLength(2);
+      expect(shown()).toContain("Second title");
+    });
+
+    test("missed while the connection was away is read once it recovers", async () => {
+      const { client, hub, answer, shown } = openArchive();
+      render(<Rail />, client);
+      await answer();
+      Object.assign(hub, { title: "Second title", revision: "r2" });
+      act(() => client.emitStateChange("reconnecting"));
+      act(() => client.emitStateChange("ready"));
+      await answer();
+      expect(shown()).toContain("Second title");
+    });
   });
 
   test("a session in both navigation and the archived list renders once", () => {
