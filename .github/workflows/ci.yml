@@ -647,16 +647,11 @@ jobs:
       # go-cache-save deletes this kind's superseded entry before saving (#7025).
       actions: write
     steps:
-      # The base revision is read in a detached worktree, which takes the full
-      # history: too much to finish on a crawling machine. A merge group compares
-      # nothing and needs only its own commit.
-      - id: checkout
-        uses: actions/checkout@v7
-        continue-on-error: ${{ github.event_name == 'merge_group' }}
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ github.event_name == 'merge_group' && 1 || 0 }}
+          # The base revision is read in a detached worktree.
+          fetch-depth: 0
           persist-credentials: false
-      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
