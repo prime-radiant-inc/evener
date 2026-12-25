@@ -2693,16 +2693,26 @@ func TestRosterSubagentStateEmptyID(t *testing.T) {
 }
 
 // TestOwnershipSnapshotCarriesEveryConfirmedProcess pins the per-PID projection
-// the ownership question needs: every published process appears in Confirmed,
-// which the navigation Snapshot does not carry.
+// the ownership question needs: two processes serving one session are both in
+// Confirmed, while the navigation listing keeps one row for the session.
 func TestOwnershipSnapshotCarriesEveryConfirmedProcess(t *testing.T) {
-	entry := LiveEntry{
-		Entry:     rendezvous.Entry{PID: 4242, ThreadID: "thread", SessionID: "thread"},
-		SessionID: "thread",
-		Status:    "active",
+	process := func(pid int) LiveEntry {
+		return LiveEntry{
+			Entry:     rendezvous.Entry{PID: pid, ThreadID: "thread", SessionID: "thread"},
+			SessionID: "thread",
+			Status:    "active",
+		}
 	}
-	roster := NewRosterWithEntries(entry)
-	if got := len(roster.OwnershipSnapshot().Confirmed); got != 1 {
-		t.Fatalf("ownership snapshot carries %d confirmed processes, want 1", got)
+	snapshot := NewRosterWithEntries(process(4242), process(4243)).OwnershipSnapshot()
+	var pids []int
+	for _, entry := range snapshot.Confirmed {
+		pids = append(pids, entry.PID)
+	}
+	slices.Sort(pids)
+	if !slices.Equal(pids, []int{4242, 4243}) {
+		t.Fatalf("ownership snapshot confirms processes %v, want 4242 and 4243", pids)
+	}
+	if got := len(snapshot.Live); got != 1 {
+		t.Fatalf("navigation listing carries %d rows for one session, want 1", got)
 	}
 }
