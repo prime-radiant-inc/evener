@@ -26,21 +26,6 @@ import (
 // instead, so the fuzz can never dial an issuer.
 var errSandboxAuthOffline = errors.New("sandbox: auth network disabled")
 
-// installDenyTransportTB swaps http.DefaultTransport for a recording deny-dialer
-// for the lifetime of tb and restores it on cleanup. It is the network tripwire
-// for the *testing.F fuzz targets (the self-test uses installDenyTransport with
-// a *testing.T). The hub's source registry and the auth controller both dial
-// through http.DefaultClient (nil Transport → http.DefaultTransport), so any
-// stray dial lands here and is both blocked and counted.
-func installDenyTransportTB(tb testing.TB) *denyTransport {
-	tb.Helper()
-	deny := &denyTransport{}
-	orig := http.DefaultTransport
-	http.DefaultTransport = deny
-	tb.Cleanup(func() { http.DefaultTransport = orig })
-	return deny
-}
-
 // installSandboxAuthSeam points a freshly built hub auth controller at contained
 // temp dirs and replaces its four OAuth network seams with offline stubs, so the
 // device/login methods (and the instances controller, which shares this auth
@@ -207,7 +192,7 @@ func FuzzAppWireDispatch(f *testing.F) {
 	scheduleHubRestart = func(context.Context, restartPin, string, []string) {}
 	f.Cleanup(func() { scheduleHubRestart = previousScheduleHubRestart })
 	canary := installSandboxAuthSeam(f)
-	deny := installDenyTransportTB(f)
+	deny := installDenyTransport(f)
 
 	s := newSandbox(f)
 	router := s.Web.appRPC.Router()

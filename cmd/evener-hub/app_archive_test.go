@@ -273,17 +273,21 @@ func idleTimeoutFixtureDaemon(t *testing.T, entry *rendezvous.Entry, handle func
 
 // archiveTestHub builds a hub over one resident roster entry and returns the
 // server pair plus the archive store, mirroring the daemon-action fixtures.
-func archiveTestHub(t *testing.T, entry rendezvous.Entry, prober forceStopProberFunc) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
+func archiveTestHub(t *testing.T, entry rendezvous.Entry) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
 	t.Helper()
-	return archiveTestHubWithTimeout(t, entry, prober, 5*time.Minute)
+	return archiveTestHubWithTimeout(t, entry, 5*time.Minute)
 }
 
 // archiveTestHubWithTimeout is archiveTestHub with the Hub's configured daemon
-// idle timeout varying per test.
-func archiveTestHubWithTimeout(t *testing.T, entry rendezvous.Entry, prober forceStopProberFunc, idleTimeout time.Duration) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
+// idle timeout varying per test. Every probe reports the entry's session as
+// idle.
+func archiveTestHubWithTimeout(t *testing.T, entry rendezvous.Entry, idleTimeout time.Duration) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
 	t.Helper()
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, entry)
+	prober := forceStopProberFunc(func(e rendezvous.Entry) hubcore.ProbeResult {
+		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
+	})
 	roster := hubcore.NewRoster(runDir, prober).SetProcessAlive(func(int) bool { return true })
 	roster.Refresh()
 	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
@@ -316,9 +320,7 @@ func assertSessionArchived(t *testing.T, archive *hubcore.ArchiveStore, sessionI
 func TestArchiveSetRetargetsResidentDaemonIdleDeadline(t *testing.T) {
 	entry := residentEntryForTest(t, 4501)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -358,9 +360,7 @@ func TestArchiveSetRetargetsResidentDaemonIdleDeadline(t *testing.T) {
 func TestArchiveSetNeverLengthensShorterConfiguredDeadline(t *testing.T) {
 	entry := residentEntryForTest(t, 4507)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHubWithTimeout(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	}, 30*time.Second)
+	_, web, archive := archiveTestHubWithTimeout(t, entry, 30*time.Second)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -673,9 +673,7 @@ func TestArchiveSetSkipsIdleTimeoutForOlderProtocolDaemon(t *testing.T) {
 	entry := residentEntryForTest(t, 4502)
 	entry.Protocol = "evener-appwire-v3"
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -699,9 +697,7 @@ func TestArchiveSetNeverRetargetsClearedSuccessorsDaemon(t *testing.T) {
 	predecessorID := entry.ThreadID
 	entry.SessionID = hubtest.SessionID(t) // thread/clear advanced the current session
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: predecessorID, Archived: true,
@@ -734,9 +730,7 @@ func TestArchiveSetNeverRetargetsClearedSuccessorsDaemon(t *testing.T) {
 func TestArchiveSetProjectDecisionNeverTouchesDaemons(t *testing.T) {
 	entry := residentEntryForTest(t, 4503)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 	project, err := identifier.ResolveProject(entry.WorkingDir)
 	if err != nil {
 		t.Fatalf("resolve project: %v", err)
@@ -765,9 +759,7 @@ func TestArchiveSetProjectDecisionNeverTouchesDaemons(t *testing.T) {
 func TestArchiveSetPersistsWhenIdleTimeoutNudgeFails(t *testing.T) {
 	entry := residentEntryForTest(t, 4504)
 	idleTimeoutRecordingDaemon(t, &entry, true)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -797,9 +789,7 @@ func TestArchiveSetBoundedWhenDaemonNudgeWedges(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	entry.Endpoint = "ws" + daemonHTTP.URL[len("http"):]
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	type archiveOutcome struct {
 		resp appwire.ArchiveResponse
@@ -854,9 +844,7 @@ func TestArchiveSetSerializesConcurrentDecisions(t *testing.T) {
 		}
 		return appwire.DaemonIdleTimeoutSetResponse{Lifecycle: *residentLifecycleForTest()}, nil
 	})
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 	dispatch := func(params appwire.ArchiveParams) (appwire.ArchiveResponse, error) {
 		raw, err := json.Marshal(params)
 		if err != nil {

@@ -514,20 +514,6 @@ describe("ConversationStore", () => {
 							],
 						},
 					],
-					items: [
-						{
-							kind: "user",
-							id: "wire-old",
-							transcriptKey: "stable-message",
-							text: "old",
-						},
-						{
-							kind: "attachments",
-							id: "wire-old:attachments",
-							sourceTranscriptKey: "stable-message",
-							items: [{ id: "image", src: "https://hub.test/stale" }],
-						},
-					],
 				},
 				true,
 			);
@@ -1213,14 +1199,6 @@ describe("ConversationStore", () => {
 									images: [{ src: "https://hub.test/image" }],
 								},
 							],
-						},
-					],
-					items: [
-						{ kind: "user", id: "msg-1", text: "hello" },
-						{
-							kind: "attachments",
-							id: "msg-1:attachments",
-							items: [{ id: "image", src: "https://hub.test/image" }],
 						},
 					],
 				},

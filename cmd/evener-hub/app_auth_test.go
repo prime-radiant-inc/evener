@@ -2322,3 +2322,373 @@ func TestHubInstancesWithoutStateHomeSeeNoOAuthRecords(t *testing.T) {
 		t.Fatal("the renamed instance lost its stored key")
 	}
 }
+
+// A Codex record is signed in until it can no longer be used, and due for a
+// refresh once it expires inside the five-minute window. An expired record is
+// only a refresh when a refresh token is on file to redeem; without one the
+// session cannot be recovered and the user has to sign in again.
+func TestOpenAIStatusFromRecord(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	oauth := func(expiry time.Time, refreshToken string) authopenai.AuthRecord {
+		return authopenai.AuthRecord{Source: authopenai.AuthSourceOAuth, Expiry: expiry, RefreshToken: refreshToken}
+	}
+	for _, tc := range []struct {
+		name            string
+		record          authopenai.AuthRecord
+		refreshRejected bool
+		want            authopenai.AuthStatus
+		wantNeedsRef    bool
+	}{
+		{
+			name:   "no expiry is signed in and never due",
+			record: oauth(time.Time{}, ""),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth},
+		},
+		{
+			name:   "no expiry with a refresh token is still never due",
+			record: oauth(time.Time{}, "refresh"),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth},
+		},
+		{
+			name:         "expired without a refresh token needs a new sign-in",
+			record:       oauth(now.Add(-time.Second), ""),
+			want:         authopenai.AuthStatus{Source: authopenai.AuthSourceOAuth, Expiry: now.Add(-time.Second), NeedsLogin: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expired with a refresh token is signed in and due for refresh",
+			record:       oauth(now.Add(-time.Second), "refresh"),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(-time.Second), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expiring in one minute is due for refresh",
+			record:       oauth(now.Add(time.Minute), ""),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(time.Minute), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expiring in three minutes is still inside the refresh window",
+			record:       oauth(now.Add(3*time.Minute), ""),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(3 * time.Minute), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expiring exactly at the window edge is due for refresh",
+			record:       oauth(now.Add(5*time.Minute), ""),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(5 * time.Minute), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:   "expiring just past the window is not due",
+			record: oauth(now.Add(5*time.Minute+time.Second), ""),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(5*time.Minute + time.Second)},
+		},
+		{
+			name:   "an hour left is signed in and not due",
+			record: oauth(now.Add(time.Hour), ""),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(time.Hour)},
+		},
+		{
+			name:            "a refused refresh token needs a new sign-in even with time left",
+			record:          oauth(now.Add(time.Hour), "refresh"),
+			refreshRejected: true,
+			want:            authopenai.AuthStatus{Source: authopenai.AuthSourceOAuth, Expiry: now.Add(time.Hour), NeedsLogin: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := openAIStatusFromRecord(now, tc.record, tc.refreshRejected); got != tc.want {
+				t.Fatalf("openAIStatusFromRecord = %+v, want %+v", got, tc.want)
+			}
+			if got := openAIRecordNeedsRefresh(now, tc.record); got != tc.wantNeedsRef {
+				t.Fatalf("openAIRecordNeedsRefresh = %v, want %v", got, tc.wantNeedsRef)
+			}
+		})
+	}
+}
+
+// A sign-in's tokens become the record the hub stores: the refresh token and
+// scope survive, the token type defaults to Bearer, and the record is stamped
+// with the controller's clock.
+func TestAuthRecordFromTokens(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	expiry := now.Add(time.Hour)
+	c := &hubAuthController{now: func() time.Time { return now }}
+
+	got := c.authRecordFromTokens(authopenai.TokenSet{AccessToken: "a", RefreshToken: "r", IDToken: "i", Scope: "s", Expiry: expiry})
+	want := authopenai.AuthRecord{
+		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth, ObtainedAt: now,
+		TokenType: "Bearer", Scope: "s", AccessToken: "a", RefreshToken: "r", IDToken: "i", Expiry: expiry,
+	}
+	if got != want {
+		t.Fatalf("authRecordFromTokens = %+v, want %+v", got, want)
+	}
+
+	got = c.authRecordFromTokens(authopenai.TokenSet{AccessToken: "a", TokenType: "Custom"})
+	if got.TokenType != "Custom" {
+		t.Fatalf("TokenType = %q, want the issuer's explicit type kept", got.TokenType)
+	}
+}
+
+// An unset issuer means the compiled-in defaults; a configured one is used
+// exactly as given.
+func TestHubAuthControllerConfig(t *testing.T) {
+	c := &hubAuthController{}
+	defaults := authopenai.DefaultConfig()
+	if got := c.config(); got.IssuerBaseURL != defaults.IssuerBaseURL || got.ClientID != defaults.ClientID {
+		t.Fatalf("config() with no configuration = %+v, want the defaults %+v", got, defaults)
+	}
+	c.cfg = authopenai.DefaultConfig()
+	c.cfg.ClientID = "configured-client"
+	if got := c.config(); got.ClientID != "configured-client" || got.IssuerBaseURL != defaults.IssuerBaseURL {
+		t.Fatalf("config() = %+v, want the configured value unchanged", got)
+	}
+}
+
+// A launch environment is the hub's own environment plus what the caller
+// passes; the caller's value wins.
+func TestEffectiveHubAuthEnvLaunchValueOverridesAmbient(t *testing.T) {
+	t.Setenv("EVENER_TEST_AUTH_OVERRIDE", "ambient")
+	t.Setenv("EVENER_TEST_AUTH_AMBIENT_ONLY", "kept")
+
+	got := effectiveHubAuthEnv(map[string]string{"EVENER_TEST_AUTH_OVERRIDE": "launch"})
+
+	if got["EVENER_TEST_AUTH_OVERRIDE"] != "launch" {
+		t.Fatalf("override = %q, want the launch value", got["EVENER_TEST_AUTH_OVERRIDE"])
+	}
+	if got["EVENER_TEST_AUTH_AMBIENT_ONLY"] != "kept" {
+		t.Fatalf("ambient-only = %q, want the ambient value kept", got["EVENER_TEST_AUTH_AMBIENT_ONLY"])
+	}
+	if got := effectiveHubAuthEnv(nil)["EVENER_TEST_AUTH_OVERRIDE"]; got != "ambient" {
+		t.Fatalf("without a launch environment = %q, want the ambient value", got)
+	}
+}
+
+// Only an instance on the Codex transport can start the Codex sign-in; the
+// curated openai-codex provider counts, an instance on another base does not,
+// and the refusal is the typed unsupported-OAuth error.
+func TestHubAuthControllerCodexGate(t *testing.T) {
+	oaitest.IsolateOpenAIAuth(t)
+	dir := t.TempDir()
+	tomlPath := writeProvidersToml(t, dir, `
+[providers.work]
+base = "openai-codex"
+[providers.ant]
+base = "anthropic"
+api_key = "placeholder-key"
+`)
+	c := newTestAuthController(t, dir, t.TempDir(), tomlPath)
+
+	for name, want := range map[string]bool{"work": true, "openai-codex": true, "ant": false, "missing": false} {
+		if got := c.instanceIsCodex(name); got != want {
+			t.Errorf("instanceIsCodex(%q) = %v, want %v", name, got, want)
+		}
+		err := c.requiresCodex(name)
+		if want && err != nil {
+			t.Errorf("requiresCodex(%q) = %v, want nil", name, err)
+		}
+		if !want {
+			if !errors.Is(err, errOAuthUnsupported) {
+				t.Errorf("requiresCodex(%q) = %v, want errOAuthUnsupported", name, err)
+			}
+			assertWireCode(t, err, appwire.CodeInvalidParams)
+		}
+	}
+}
+
+// A Codex sign-in that fails at any step stores nothing: whether the hub could
+// not mint the flow's secrets, the browser handed back the wrong redirect, or
+// the issuer refused the exchange, the caller gets the failure and the
+// instance still has no OAuth record.
+func TestAuth_FailedSignInStoresNoRecord(t *testing.T) {
+	boom := errors.New("injected failure")
+	redirect := func(state string) string { return "http://localhost/?code=c&state=" + url.QueryEscape(state) }
+	ctx := context.Background()
+
+	// newCtrl is a Codex controller whose token exchanges fail the test if a
+	// refused step reaches them, and which signs a started flow's redirect
+	// state with the one the start minted.
+	newCtrl := func(t *testing.T) *hubAuthController {
+		t.Helper()
+		oaitest.IsolateOpenAIAuth(t)
+		dir := t.TempDir()
+		ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, codexInstanceToml))
+		ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+			return authopenai.TokenSet{}, boom
+		}
+		ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
+			return authopenai.DeviceCode{DeviceAuthID: "d", UserCode: "u", VerificationURL: "https://verify.example.test", Interval: time.Second}, nil
+		}
+		return ctrl
+	}
+	assertNoRecord := func(t *testing.T, ctrl *hubAuthController) {
+		t.Helper()
+		if _, err := authopenai.LoadAuth(ctrl.stateDir, "work"); !errors.Is(err, authopenai.ErrAuthNotFound) {
+			t.Fatalf("LoadAuth(work) err = %v, want ErrAuthNotFound after a failed sign-in", err)
+		}
+	}
+	startFlow := func(t *testing.T, ctrl *hubAuthController) (flowID, state string) {
+		t.Helper()
+		start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
+		if err != nil {
+			t.Fatalf("LoginStart: %v", err)
+		}
+		authorizeURL, err := url.Parse(start.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return start.FlowID, authorizeURL.Query().Get("state")
+	}
+
+	t.Run("start cannot generate the state", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.generateState = func() (string, error) { return "", boom }
+		if _, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("LoginStart = %v, want the generator's failure", err)
+		}
+		if len(ctrl.flows) != 0 {
+			t.Fatalf("flows = %v, want none recorded for a start that failed", ctrl.flows)
+		}
+	})
+	t.Run("start cannot generate the PKCE pair", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.generatePKCE = func() (string, string, error) { return "", "", boom }
+		if _, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("LoginStart = %v, want the generator's failure", err)
+		}
+		if len(ctrl.flows) != 0 {
+			t.Fatalf("flows = %v, want none recorded for a start that failed", ctrl.flows)
+		}
+	})
+	t.Run("start cannot build the authorize URL", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.cfg = authopenai.DefaultConfig()
+		ctrl.cfg.IssuerBaseURL = ":bad"
+		if _, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"}); err == nil {
+			t.Fatal("LoginStart = nil, want the unusable issuer refused")
+		}
+		if len(ctrl.flows) != 0 {
+			t.Fatalf("flows = %v, want none recorded for a start that failed", ctrl.flows)
+		}
+	})
+	t.Run("completion without a flow", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work"})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion for an unknown flow", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: "missing"})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion for another instance's flow", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, state := startFlow(t, ctrl)
+		other := ctrl.flows[flowID]
+		other.Provider = "other"
+		ctrl.flows["other"] = other
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: "other", RedirectURL: redirect(state)})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion with an unparseable redirect", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, _ := startFlow(t, ctrl)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: ":bad"})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion with another sign-in's state", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, _ := startFlow(t, ctrl)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: redirect("not-this-flows-state")})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("the issuer refuses the code", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, state := startFlow(t, ctrl)
+		if _, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: redirect(state)}); !errors.Is(err, boom) {
+			t.Fatalf("LoginComplete = %v, want the exchange failure", err)
+		}
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("device start cannot generate the flow id", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.generateState = func() (string, error) { return "", boom }
+		if _, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("DeviceStart = %v, want the generator's failure", err)
+		}
+		if len(ctrl.deviceFlows) != 0 {
+			t.Fatalf("deviceFlows = %v, want none recorded for a start that failed", ctrl.deviceFlows)
+		}
+	})
+	t.Run("device code request fails", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
+			return authopenai.DeviceCode{}, boom
+		}
+		if _, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("DeviceStart = %v, want the request failure", err)
+		}
+	})
+	t.Run("device poll fails", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
+			return authopenai.DeviceCodeSuccess{}, false, boom
+		}
+		ds, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"})
+		if err != nil {
+			t.Fatalf("DeviceStart: %v", err)
+		}
+		if _, err := ctrl.DevicePoll(ctx, appwire.AuthDevicePollParams{Provider: "work", FlowID: ds.FlowID}); !errors.Is(err, boom) {
+			t.Fatalf("DevicePoll = %v, want the poll failure", err)
+		}
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("device exchange fails", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
+			return authopenai.DeviceCodeSuccess{AuthorizationCode: "a", CodeVerifier: "v"}, false, nil
+		}
+		ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+			return authopenai.TokenSet{}, boom
+		}
+		ds, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"})
+		if err != nil {
+			t.Fatalf("DeviceStart: %v", err)
+		}
+		if _, err := ctrl.DevicePoll(ctx, appwire.AuthDevicePollParams{Provider: "work", FlowID: ds.FlowID}); !errors.Is(err, boom) {
+			t.Fatalf("DevicePoll = %v, want the exchange failure", err)
+		}
+		assertNoRecord(t, ctrl)
+	})
+}
+
+// A logout whose record cannot be deleted reports the failure and leaves the
+// stored sign-in in place; a blank API key is refused and stores nothing.
+func TestAuth_FailedLogoutKeepsRecordAndBlankKeyStoresNothing(t *testing.T) {
+	oaitest.IsolateOpenAIAuth(t)
+	dir := t.TempDir()
+	ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, codexInstanceToml+"\n[providers.ant]\nbase = \"anthropic\"\n"))
+	if err := authopenai.SaveAuth(ctrl.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("injected failure")
+	ctrl.deleteAuth = func(string, string) (bool, error) { return false, boom }
+
+	if _, err := ctrl.Logout(appwire.AuthLogoutParams{Provider: "work"}); !errors.Is(err, boom) {
+		t.Fatalf("Logout = %v, want the delete failure", err)
+	}
+	if _, err := authopenai.LoadAuth(ctrl.stateDir, "work"); err != nil {
+		t.Fatalf("the failed logout lost the stored sign-in: %v", err)
+	}
+
+	_, err := ctrl.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "ant", Value: "  "})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+	if _, ok := ctrl.creds.Get("ant"); ok {
+		t.Fatal("a blank key was stored")
+	}
+}

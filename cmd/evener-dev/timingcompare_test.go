@@ -3,8 +3,11 @@ package dev
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,19 +17,28 @@ import (
 // stdout. The fixture files ARE the comparator's input, so no toolchain runs.
 func runTimingCompareFixture(t *testing.T, measured, budget string, args ...string) (int, string) {
 	t.Helper()
+	return runTimingComparePartsFixture(t, []string{measured}, budget, args...)
+}
+
+// runTimingComparePartsFixture compares the rows several runners measured, each
+// runner's in a file of its own.
+func runTimingComparePartsFixture(t *testing.T, parts []string, budget string, args ...string) (int, string) {
+	t.Helper()
 	dir := t.TempDir()
-	measuredPath := filepath.Join(dir, "measured.tsv")
 	budgetPath := filepath.Join(dir, "budget.json")
-	if err := os.WriteFile(measuredPath, []byte(measured), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(budgetPath, []byte(budget), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	args = append([]string{"--budget", budgetPath}, args...)
+	for i, rows := range parts {
+		path := filepath.Join(dir, fmt.Sprintf("part-%d.tsv", i+1))
+		if err := os.WriteFile(path, []byte(rows), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--measured", path)
+	}
 	var stdout, stderr bytes.Buffer
-	code := runTimingCompare(append([]string{
-		"--measured", measuredPath, "--budget", budgetPath,
-	}, args...), &stdout, &stderr)
+	code := runTimingCompare(args, &stdout, &stderr)
 	if stderr.Len() > 0 {
 		t.Logf("stderr:\n%s", stderr.String())
 	}
@@ -111,6 +123,110 @@ func TestTimingCompareForgivesUniformSlowdown(t *testing.T) {
 	code, out = runTimingCompareFixture(t, slow+"CPU\ta\t1.00\nTEST\ta\tTestClassed\t41.00\n", budget, "--check", "--strict")
 	if code != 1 || !strings.Contains(out, "TestClassed") {
 		t.Fatalf("a class breach beyond the scaled ceiling passed: exit %d\n%s", code, out)
+	}
+}
+
+// measuredCPU is one runner's rows: every package's CPU seconds, multiplied by
+// the factor given for it.
+func measuredCPU(seconds, factors map[string]float64) string {
+	var b strings.Builder
+	for _, pkg := range slices.Sorted(maps.Keys(seconds)) {
+		factor, ok := factors[pkg]
+		if !ok {
+			factor = 1
+		}
+		fmt.Fprintf(&b, "CPU\t%s\t%.2f\n", pkg, seconds[pkg]*factor)
+	}
+	return b.String()
+}
+
+// TestTimingCompareJudgesEachRunnerByItsOwnRows replays two CI runs of the
+// tests lane whose packages cost the same and whose runners did not: what a
+// package cost is held against the other packages its own runner measured, so a
+// slow runner fails nothing and a package that got more expensive fails on
+// either runner.
+func TestTimingCompareJudgesEachRunnerByItsOwnRows(t *testing.T) {
+	const budget = `{"metric":"package-cpu-seconds","packages":{"agent":529.74,"agent/doctor":2.7,"agent/execenv":12.16,` +
+		`"agent/internal/delegatestore":2,"agent/internal/jobstore":2,"agent/sandbox":4,"llm":8.95,"llm/providers/google":2,` +
+		`"llm/providers/internal/protocolhttp":2,"llm/registry":20.54}}`
+	normal := map[string]float64{
+		"agent/doctor": 2.5, "agent/execenv": 14.09, "agent/internal/delegatestore": 2.17, "agent/internal/jobstore": 2.25,
+		"agent/sandbox": 4.8, "llm": 4.79, "llm/providers/google": 1.93, "llm/providers/internal/protocolhttp": 2.17, "llm/registry": 16.31,
+	}
+	slow := map[string]float64{
+		"agent/doctor": 3.84, "agent/execenv": 18.94, "agent/internal/delegatestore": 3.44, "agent/internal/jobstore": 3.06,
+		"agent/sandbox": 5.91, "llm": 5.87, "llm/providers/google": 2.68, "llm/providers/internal/protocolhttp": 2.99, "llm/registry": 21.75,
+	}
+	for _, tc := range []struct {
+		name    string
+		rest    map[string]float64
+		agent   [2]float64
+		factors map[string]float64
+		failed  []string
+	}{
+		{"a normal runner", normal, [2]float64{121.65, 121.66}, nil, nil},
+		{"a slow runner", slow, [2]float64{135.29, 135.3}, nil, nil},
+		{"a dearer package on a normal runner", normal, [2]float64{121.65, 121.66}, map[string]float64{"agent/execenv": 1.6}, []string{"agent/execenv"}},
+		{"a package whose own cost would lift the median", normal, [2]float64{121.65, 121.66}, map[string]float64{"llm/registry": 2}, []string{"llm/registry"}},
+		{"a dearer package on a slow runner", slow, [2]float64{135.29, 135.3}, map[string]float64{"agent/execenv": 1.6}, []string{"agent/execenv"}},
+		{"a dearer small package on a slow runner", slow, [2]float64{135.29, 135.3}, map[string]float64{"agent/internal/jobstore": 1.6}, []string{"agent/internal/jobstore"}},
+		{"a dearer package measured beside a slow runner", slow, [2]float64{400, 400}, nil, []string{"agent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out := runTimingComparePartsFixture(t, []string{
+				fmt.Sprintf("CPU\tagent\t%.2f\n", tc.agent[0]),
+				fmt.Sprintf("CPU\tagent\t%.2f\n", tc.agent[1]),
+				measuredCPU(tc.rest, tc.factors),
+			}, budget, "--check", "--strict")
+			if (code != 0) != (len(tc.failed) > 0) {
+				t.Errorf("exit %d, want failed packages %v\n%s", code, tc.failed, out)
+			}
+			for pkg := range tc.rest {
+				if got, want := strings.Contains(out, "FAIL  "+pkg+":"), slices.Contains(tc.failed, pkg); got != want {
+					t.Errorf("%s failed = %v, want %v\n%s", pkg, got, want, out)
+				}
+			}
+		})
+	}
+}
+
+// TestTimingCompareScalesOnlyByWhatOneRunnerMeasured pins which rows speak for a
+// runner's speed when a package is judged: at least three others, each budgeted
+// above the floor and measured on that runner alone.
+func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
+	const budget = `{"metric":"package-cpu-seconds","packages":{"a":10,"b":10,"c":10,"d":10,"split":10,"tiny1":2,"tiny2":2,"tiny3":2}}`
+	const slow = "CPU\ta\t20\nCPU\tb\t20\nCPU\tc\t20\n"
+	for _, tc := range []struct {
+		name   string
+		parts  []string
+		wantOK bool
+	}{
+		{"four packages on a slow runner", []string{slow + "CPU\td\t20\n"}, true},
+		{"three packages", []string{slow}, false},
+		{"packages on the budget floor", []string{slow + "CPU\ttiny1\t4\nCPU\ttiny2\t4\nCPU\ttiny3\t4\n"}, false},
+		{"a package another runner shares", []string{slow + "CPU\tsplit\t9\n", "CPU\tsplit\t0.5\n"}, false},
+		{"a slow runner beside a normal one", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t5\n"}, true},
+		{"a slow runner's share is scaled and the other's is not", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t11\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, out := runTimingComparePartsFixture(t, tc.parts, budget, "--check", "--strict"); (code == 0) != tc.wantOK {
+				t.Errorf("exit %d, want success = %v\n%s", code, tc.wantOK, out)
+			}
+		})
+	}
+}
+
+// TestTimingCompareScalesCeilingsByTheTestsOwnRunner pins the same rule for the
+// named per-test ceilings, which are wall times.
+func TestTimingCompareScalesCeilingsByTheTestsOwnRunner(t *testing.T) {
+	const budget = `{"metric":"package-cpu-seconds","perTestCeiling":{"TestClassed":20},"wallPackages":{"a":10,"b":10,"c":10,"d":10,"e":10}}`
+	const slow = "SUM\ta\t20\nSUM\tb\t20\nSUM\tc\t20\nSUM\td\t20\n"
+	const breach = "CPU\t%[1]s\t1\nTEST\t%[1]s\tTestClassed\t39\n"
+	if code, out := runTimingComparePartsFixture(t, []string{slow + fmt.Sprintf(breach, "a"), "SUM\te\t10\n"}, budget, "--check", "--strict"); code != 0 {
+		t.Errorf("a test slowed by its own runner failed: exit %d\n%s", code, out)
+	}
+	if code, out := runTimingComparePartsFixture(t, []string{slow, "SUM\te\t10\n" + fmt.Sprintf(breach, "e")}, budget, "--check", "--strict"); code != 1 {
+		t.Errorf("a slow test passed because another runner was slow: exit %d\n%s", code, out)
 	}
 }
 

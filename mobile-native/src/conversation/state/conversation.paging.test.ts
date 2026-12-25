@@ -947,7 +947,6 @@ describe("ConversationStore", () => {
 				threadId: "thread-1",
 				instanceId: "instance-1",
 				usage: null,
-				items: [{ kind: "user", id: "existing", text: "existing" }],
 				turns: [{ id: "t2", status: "completed", items: [], usage: { inputTokens: 60, outputTokens: 40 } }],
 				olderCursor: "cursor-1",
 			});
@@ -981,7 +980,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user", id: "existing", text: "existing" }],
 					turns: [{ id: "t2", status: "completed", items: [], usage: { inputTokens: 60, outputTokens: 40 } }],
 					olderCursor: "cursor-1",
 				}),
@@ -1007,7 +1005,6 @@ describe("ConversationStore", () => {
 				threadId: "thread-1",
 				instanceId: "instance-1",
 				usage: null,
-				items: [{ kind: "user", id: "existing", text: "existing" }],
 				turns: [{ id: "t2", status: "completed", items: [], usage: { inputTokens: 60, outputTokens: 40 } }],
 				olderCursor: "cursor-1",
 			});
@@ -1038,7 +1035,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user", id: "existing", text: "existing" }],
 					turns: [{ id: "t2", status: "completed", items: [], usage: { inputTokens: 60, outputTokens: 40 } }],
 					olderCursor: "cursor-1",
 				}),
@@ -1173,7 +1169,6 @@ describe("ConversationStore", () => {
 				threadId: "thread-1",
 				instanceId: "instance-1",
 				usage: null,
-				items: [{ kind: "user", id: "existing", text: "existing" }],
 				turns: [],
 				olderCursor: "cursor-1",
 			});
@@ -1202,7 +1197,6 @@ describe("ConversationStore", () => {
 					threadId: "thread-1",
 					instanceId: "instance-1",
 					usage: null,
-					items: [{ kind: "user", id: "existing", text: "existing" }],
 					turns: [],
 					olderCursor: undefined,
 				}),
