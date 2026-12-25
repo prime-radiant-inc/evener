@@ -48,8 +48,8 @@ func digestRequest(t *testing.T, history []schema.Turn) (result []schema.Turn, p
 }
 
 // The summarizer reads what the agent told the user, both final replies and
-// status updates, and a shortened copy of a long tool result. The turn after the
-// fold is kept as it was.
+// status updates, and a long tool result shortened in the middle. The turn after
+// the fold is kept as it was.
 func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
 	result, prompt := digestRequest(t, []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("kick off the task")),
@@ -59,7 +59,7 @@ func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("t1", "shell", "RESULT_HEAD "+strings.Repeat("\u017c", 3000)+" RESULT_TAIL", false)),
 		schema.NewTurn(schema.TurnUserInput, llm.User("most recent message")),
 	})
-	for _, want := range []string{"REPLY_SENTINEL", "STATUS_SENTINEL", "RESULT_HEAD"} {
+	for _, want := range []string{"REPLY_SENTINEL", "STATUS_SENTINEL", "RESULT_HEAD", "RESULT_TAIL"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("digest lacks %s:\n%s", want, prompt)
 		}
