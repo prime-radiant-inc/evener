@@ -63,7 +63,12 @@ func (m owedNewsModel) Stream(context.Context, llm.Request) (llm.Stream, error) 
 
 func newOwedNewsFixture(t *testing.T) coldDelegateFixture {
 	t.Helper()
-	fixture := newColdDelegateFixture(t, "")
+	return newConfiguredOwedNewsFixture(t, nil)
+}
+
+func newConfiguredOwedNewsFixture(t *testing.T, configure func(*delegatestore.Descriptor)) coldDelegateFixture {
+	t.Helper()
+	fixture := newColdDelegateFixtureConfigured(t, "", configure)
 	const attentionID = "watch:owed-news/1"
 	appendColdAttentionRow(t, transcriptPath(fixture.stateDir, fixture.childID), fixture.childID, attentionID, owedNews)
 	appendColdFixtureEvents(t, fixture, delegatestore.Event{

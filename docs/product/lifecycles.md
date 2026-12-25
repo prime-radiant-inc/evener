@@ -78,9 +78,10 @@ quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
 keeps an awaiting-answer pause. `WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
 input, or owes an idle delegate news it can pass on now. What a Stop holds back
-does not count, nor does a delegate that already works: its own state shows
-that. A session stopped by a transcript it cannot write stays at rest: its
-waiting work starts only once the stop ends.
+does not count, nor does news for a delegate whose
+[failed run bars it](#delegate-run-and-outcome), nor a delegate that already
+works: its own state shows that. A session stopped by a transcript it cannot
+write stays at rest: its waiting work starts only once the stop ends.
 
 ### Thread status
 
@@ -286,6 +287,18 @@ retries with backoff: a finished run and a failed launch
 [goes on](../../agent/delegate_tree_stop.go) to its completion. A stop takes the
 end of the runs it covers over from their own retries, and a close takes over
 from both. A restart settles what a lost process left open.
+
+A run that fails [bars its delegate](../../agent/delegate_run_bar.go) from the
+runs the daemon starts by itself, so a failure does not repeat on its own. The
+owner gets the failure as the run's report, news for the delegate stays owed to
+it, and its owner rests meanwhile. The next message to the delegate ends the
+bar, and so does a restart; the release of the idle runtime does not. When only
+the disk ended the run, nobody has to resume anything: the daemon keeps the
+runtime and tries the delegate's files with backoff, and once they take writes
+the delegate runs for what it is owed, a report that the disk refused it
+included. News that such a run already showed the model stays owed as well,
+because what the model made of it was not recorded. When the disk keeps cutting
+the runs short, they start further apart, up to a minute.
 
 ### Watch
 

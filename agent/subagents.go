@@ -122,7 +122,8 @@ type subagent struct {
 	driving          bool                      // a drive-down notification turn (§3), or a committed delegate start not yet handed to its run, is in flight on this idle child
 	driveCancel      context.CancelFunc        // cancels the drive turn in flight; nil when none is
 	driveStopped     bool                      // a Stop (stopDrive) cancelled the drive turn in flight
-	fatalRunGated    bool                      // terminal run error freezes automatic drives until an explicit resume
+	fatalRunGated    bool                      // terminal run error freezes automatic drives; delegateRunBar says until when
+	diskCuts         int                       // consecutive runs that only the disk ended
 	finalizing       bool                      // the run accepts no input while owned work drains and terminal state/notify ownership are handed off
 	// disposeGated freezes a quiescent, retained TERMINAL child while a dispose op
 	// (spec §P1 step 4) evaluates and evicts it: no wake-edge drive may launch and
@@ -2381,9 +2382,22 @@ func (a *subagent) gateFatalRun(err error) error {
 	if a == nil || err == nil {
 		return nil
 	}
+	byDisk := stoppedByDisk(err)
 	a.mu.Lock()
 	a.fatalRunGated = true
+	if byDisk {
+		a.diskCuts++
+	} else {
+		a.diskCuts = 0
+	}
+	diskCuts := a.diskCuts
 	a.mu.Unlock()
+	if stableDelegateChild(a.sess) {
+		bar := a.sess.delegateController.barDelegateRuns(a.sess.owningDelegateID, byDisk)
+		if byDisk {
+			a.awaitDisk(bar, backoffDelay(diskCuts-1, jobNotificationRetryInitialDelay, diskRunRetryMaxDelay))
+		}
+	}
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
@@ -3037,6 +3051,9 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	a.endedAt = &finalizeTime
 	runEnd := classifyRunEnd(f.err, a.cancelRequested)
 	a.status = runEnd.status
+	if !stoppedByDisk(f.err) {
+		a.diskCuts = 0
+	}
 	// The payload is non-nil exactly when the run published Exhausted
 	// (classifier contract), so its presence alone is the overwrite decision.
 	if runEnd.exhaustion != nil {

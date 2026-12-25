@@ -734,8 +734,10 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 	// side effects. Claim entries are resident by construction —
 	// claimableRuntimeSubtreeLocked admits only live runtimes — so no member
 	// needs a nil skip.
+	// A runtime waiting for the disk stays too: it alone can tell that the disk
+	// takes the delegate's records again.
 	for _, entry := range claim.entries {
-		if !entry.runtime.idleReleasePregatesClear() {
+		if !entry.runtime.idleReleasePregatesClear() || s.delegateController.delegateAwaitsDisk(entry.delegateID) {
 			// The residue a pre-gate refuses on is transient by definition —
 			// it settles when its consumer runs — so one more grace window
 			// bounds the retry instead of leaving the runtime warm until an
