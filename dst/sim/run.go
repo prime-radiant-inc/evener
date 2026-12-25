@@ -59,6 +59,7 @@ type Runner struct {
 	Film     *Film
 	Ends     []End
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
+	pulled   map[string]bool                         // by marker: Edit was pressed and could not be finished
 	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
@@ -135,6 +136,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	}
 	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
+	r.pulled = map[string]bool{}
 	r.answered = map[string]time.Duration{}
 	w.OnAct = func(id string, taken bool, why string) {
 		if f := r.acting[id]; f != nil {
@@ -525,6 +527,10 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	if held == "" {
 		return ""
 	}
+	if !starting && r.pulled[held] && slices.ContainsFunc(c.Look().Open.Rows, func(x Row) bool { return x.Kind == "user" && markerOf(x.Text) == held }) {
+		r.act(c, map[string]any{"do": "draft", "text": ""}) // it ran before Edit could take it back, which the page said
+		return left()
+	}
 	do := "send"
 	if starting {
 		do = "start"
@@ -669,6 +675,7 @@ func (r *Runner) pending(c *Client, s Step) {
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)
 		if !taken {
+			r.pulled[was] = r.pulled[was] || s.Do == "edit"
 			return
 		}
 		r.withdraw(was, how)
@@ -677,11 +684,8 @@ func (r *Runner) pending(c *Client, s Step) {
 		}
 	}
 	r.editing[c] = s.Do == "edit"
-	switch taken, why := r.actThen(c, action, done); {
-	case taken:
-		done(true, why)
-	case why != "pending":
-		delete(r.editing, c)
+	if taken, why := r.actThen(c, action, done); why != "pending" {
+		done(taken, why)
 	}
 }
 

@@ -66,6 +66,9 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 			continue
 		}
 		for _, region := range regionsOf(fresh, own) {
+			if strings.HasPrefix(region, "page ") { // stood open here only; "corrected" compares it with the same page opened anew
+				continue
+			}
 			if unknown(fresh, region) || unknown(own, region) {
 				continue
 			}

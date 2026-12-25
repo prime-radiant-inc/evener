@@ -16,7 +16,7 @@ export async function act(realm, action) {
   const { document: doc } = page;
   const dialog = () => find(doc, "[role=dialog], [role=alertdialog]");
   if (action.do !== "press" && dialog() !== null) {
-    await page.key(doc.activeElement ?? doc.body, "Escape");
+    await page.key(dialog(), "Escape");
     if (!(await realm.until(() => dialog() === null, PATIENCE))) return refused("a dialog is open");
   }
   if (IN_SESSION.has(action.do)) await uncover(page);
