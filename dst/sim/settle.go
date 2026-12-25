@@ -178,9 +178,12 @@ func (r *Runner) settled() {
 	r.files.look()
 }
 
-// scrollUp loads the older part of a long conversation, page by page.
+// scrollUp loads the older part of a long conversation, page by page. A page
+// may hold only rows that are not drawn, and an empty one ends the history, so
+// it is stuck when several in turn show nothing new.
 func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
+	barren := 0
 	for range 30 {
 		if v == nil || v.Open == nil || !v.Open.HasOlder {
 			return v
@@ -188,7 +191,12 @@ func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 		had := len(v.Open.Rows)
 		taken, why := r.act(c, map[string]any{"do": "load-older"})
 		r.W.Run(time.Second, nil)
-		if v = c.Look(); v != nil && v.Open != nil && v.Open.HasOlder && len(v.Open.Rows) <= had {
+		if v = c.Look(); v == nil || v.Open == nil || len(v.Open.Rows) > had {
+			barren = 0
+		} else {
+			barren++
+		}
+		if barren == 3 && v.Open.HasOlder {
 			r.W.fault("stuck", fmt.Sprintf("%s cannot load the older part of chat %d above %d rows (%v %s)", c.ID, chat.Slot, had, taken, why))
 			return v
 		}
