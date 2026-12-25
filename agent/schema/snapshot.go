@@ -215,6 +215,12 @@ type SessionMeta struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	DivergenceTurn  int    `json:"divergence_turn,omitempty"`
 	ForkLabel       string `json:"fork_label,omitempty"`
+	// WorkspaceRef is the conversation ref this session answers for when that is
+	// not its own ID. A thread/clear replacement keeps the ref of the session it
+	// replaced, and records it here so that a restarted daemon serves the same
+	// conversation and a hub without a daemon still finds its current session.
+	// Empty means the session answers for its own ref.
+	WorkspaceRef string `json:"workspace_ref,omitempty"`
 	// IsSubagent is true on sessions spawned as a subagent (i.e. the session
 	// has a parent spawn). Written by the spawn path at session initialisation.
 	IsSubagent bool `json:"is_subagent,omitempty"`
@@ -477,11 +483,11 @@ const SessionMetaTombstoneSuffix = SessionMetaSuffix + ".deleted"
 // again by the same marker.
 var ErrSessionDeleted = errors.New("session meta deleted")
 
-// ErrSessionMetaDamaged reports a metadata file that holds no JSON document: a
+// errSessionMetaDamaged reports a metadata file that holds no JSON document: a
 // power cut or a failing disk left it empty, cut short or overwritten. A
 // document that decodes to another session, or that this build cannot decode, is
 // intact and is never reported as damaged.
-var ErrSessionMetaDamaged = errors.New("session meta damaged")
+var errSessionMetaDamaged = errors.New("session meta damaged")
 
 // SessionMetaTombstoned reports whether a session under dir carries a durable
 // deletion marker. A caller that would otherwise reopen and repair a session's
@@ -582,8 +588,8 @@ func SessionsDirListable(fs afero.Fs, dir string) bool {
 
 // SaveSessionMeta writes a SessionMeta to <dir>/sessions/<id>.meta.json using
 // atomic rename and compact JSON (no indentation). After a power cut the file
-// holds the last save or the one before it, whole. A save over a damaged file
-// keeps the damaged bytes beside it.
+// holds the last save or the one before it, whole. A save over a file that
+// cannot be read is refused and leaves the file as it is.
 func SaveSessionMeta(dir string, meta SessionMeta) error {
 	return SaveSessionMetaWithFS(sessionMetaFS, dir, meta)
 }
@@ -821,11 +827,6 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 	case errors.Is(err, os.ErrNotExist):
 		meta.Revision = 1
 		created = true
-	case errors.Is(err, ErrSessionMetaDamaged):
-		if err := KeepDamagedFile(fs, SessionMetaPath(dir, meta.ID)); err != nil {
-			return err
-		}
-		meta.Revision = 1
 	default:
 		return err
 	}
@@ -903,7 +904,7 @@ func loadSessionMetaFS(fs afero.Fs, dir, id string) (SessionMeta, error) {
 	var meta SessionMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
 		if !json.Valid(data) {
-			err = errors.Join(ErrSessionMetaDamaged, err)
+			err = errors.Join(errSessionMetaDamaged, err)
 		}
 		return SessionMeta{}, fmt.Errorf("unmarshal session meta %s: %w", id, err)
 	}

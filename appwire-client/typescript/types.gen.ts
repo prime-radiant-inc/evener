@@ -5170,11 +5170,21 @@ export interface SessionMessageRequest {
   clientMutationId: string;
   text: string;
   provenance?: Causal;
+  /**
+   * From is set only between hubs, by the sender's own hub.
+   */
+  from?: SessionMessageSender;
 }
 
 export interface SessionMessageResponse {
   delivery: string;
   messageId: string;
+}
+
+export interface SessionMessageSender {
+  ref: string;
+  name: string;
+  project?: string;
 }
 
 export interface SessionObservationMetadata {
@@ -5293,11 +5303,20 @@ export interface SessionPeerTasks {
 export interface SessionPeersRequest {
   search?: string;
   cursor?: string;
+  /**
+   * Source is set between hubs: what the asking hub calls the answering one.
+   * Rows carry refs under it, so search and page limits see the final text.
+   */
+  source?: string;
 }
 
 export interface SessionPeersResponse {
   peers: SessionPeer[];
   nextCursor?: string;
+  /**
+   * Unreachable names the connected hosts whose sessions are missing.
+   */
+  unreachable?: string[];
 }
 
 export interface SessionPinAssignParams {
@@ -5734,15 +5753,22 @@ export interface SignInEntry {
    */
   id: string;
   /**
+   * Name is what a paired device was called when its user approved it. It is
+   * empty for any other sign-in.
+   */
+  name?: string;
+  /**
    * UserAgent is what the client called itself when it signed in.
    */
   userAgent: string;
   /**
-   * CreatedAt is Unix milliseconds.
+   * CreatedAt is Unix milliseconds: when the client signed in or, until an
+   * approved device first connects, when it was approved.
    */
   createdAt: number;
   /**
-   * LastUsedAt is Unix milliseconds, recorded at most once a day.
+   * LastUsedAt is Unix milliseconds, recorded at most once a day. It is zero for
+   * an approved device that has not connected yet.
    */
   lastUsedAt: number;
   /**
@@ -7424,6 +7450,7 @@ export const METHOD_NAMES = [
   "evener/runtime/session/unwatch",
   "evener/runtime/session/cancel",
   "evener/hub/session-tools/input",
+  "evener/hub/session-tools/peer",
   "thread/list",
   "thread/read",
   "evener/thread/history/read",
@@ -8158,6 +8185,7 @@ export interface MethodTypes {
   "evener/runtime/session/unwatch": { params: SessionRuntimeRequest; result: EmptyResponse };
   "evener/runtime/session/cancel": { params: SessionRuntimeCancel; result: EmptyResponse };
   "evener/hub/session-tools/input": { params: SessionToolsInput; result: Value };
+  "evener/hub/session-tools/peer": { params: SessionOperationRequest; result: SessionOperationResponse };
   "thread/list": { params: ThreadListParams; result: ThreadListResponse };
   "thread/read": { params: ThreadReadParams; result: ThreadReadResponse };
   "evener/thread/history/read": { params: ThreadReadParams; result: ThreadHistoryReadResponse };

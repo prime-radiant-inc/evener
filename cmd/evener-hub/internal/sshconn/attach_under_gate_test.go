@@ -9,8 +9,8 @@ package sshconn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -505,39 +505,41 @@ func TestAttachUnderGateEmitsDisconnectedOnAnAttachFailure(t *testing.T) {
 }
 
 // TestAttachUnderGateExplicitControlsTheBootstrap pins the two arms' Ensure
-// semantics: explicit=true keeps the first-attach bootstrap (nothing answered
-// health, so the ladder would start a hub), while the reconnect-shaped
-// explicit=false never issues a start command — a reattach after a restart
-// must not start a hub of its own.
+// semantics on a host whose hub is stopped: explicit=true starts it, while the
+// reconnect-shaped explicit=false never does, so a reattach after a restart
+// cannot start a hub of its own.
 func TestAttachUnderGateExplicitControlsTheBootstrap(t *testing.T) {
-	host := attachUnderGateHost()
-	fr := &fakeRunner{
-		// Nothing answers the health probe: an explicit attach would take the
-		// first-attach bootstrap path.
-		runFn:   cannedRun(map[remoteOp][]byte{opHealth: nil}),
-		startFn: goodStartFn(t),
-	}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "dev"})
-	stamped, ok := m.reg.Get(host.Name)
-	if !ok {
-		t.Fatalf("the test registry holds no %q", host.Name)
-	}
-	release, err := m.TryAcquire(host.Name, attachUnderGateCaller())
-	if err != nil {
-		t.Fatalf("TryAcquire: %v", err)
-	}
-	defer release()
-
-	if _, _, err := m.AttachUnderGate(context.Background(), stamped, attachUnderGateCaller(), false); err != nil {
-		t.Fatalf("AttachUnderGate(explicit=false): %v", err)
-	}
-	for _, argv := range fr.recordedRuns() {
-		joined := strings.Join(argv, " ")
-		for _, bootstrap := range []string{"systemctl", "launchctl", "nohup"} {
-			if strings.Contains(joined, bootstrap) {
-				t.Fatalf("explicit=false issued a bootstrap command (%q): %v", bootstrap, argv)
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			host := attachUnderGateHost()
+			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+			ep := modelEndpoint(t, fr, "dev", "")
+			ep.stopped = true
+			m := newTestManager(t, testRegistry(t, host), fr, Options{
+				controllerVersionOverride: "dev",
+				sleep:                     func(context.Context, time.Duration) error { return nil },
+			})
+			stamped, ok := m.reg.Get(host.Name)
+			if !ok {
+				t.Fatalf("the test registry holds no %q", host.Name)
 			}
-		}
+			release, err := m.TryAcquire(host.Name, attachUnderGateCaller())
+			if err != nil {
+				t.Fatalf("TryAcquire: %v", err)
+			}
+			defer release()
+
+			if _, _, err := m.AttachUnderGate(context.Background(), stamped, attachUnderGateCaller(), explicit); err != nil {
+				t.Fatalf("AttachUnderGate: %v", err)
+			}
+			want := 0
+			if explicit {
+				want = 1
+			}
+			if ep.starts != want {
+				t.Fatalf("the attach started the hub %d times, want %d", ep.starts, want)
+			}
+		})
 	}
 }
 

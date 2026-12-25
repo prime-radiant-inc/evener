@@ -45,6 +45,31 @@ hub when that hub announces `threadForkIdempotency`, so asking again after a los
 answer returns the fork it already made. An older owning hub receives the fork
 without the id and makes a session for every request.
 
+## Messages between hosts
+
+Sessions on a controller and on a host connected to it can list and
+[message](session-input.md#messages-from-other-sessions) each other, in both
+directions. A session asks its own hub, which asks the hub at the other end of
+the bridge.
+
+The controller opens the bridge and identifies itself, then either hub can send
+requests over it. The controller answers a host's hub for two operations only:
+listing sessions and messaging one. Each hub answers for its own sessions, so
+two hosts of the same controller cannot reach each other through it. A slow
+listing or a message that resumes a session does not hold other requests on the
+bridge.
+
+| Reader | Session it reads about | Ref |
+| --- | --- | --- |
+| Session on the controller | On the host | `<host name>:<id>` |
+| Session on the host | On the controller | `<controller hub ID>:<id>` |
+
+The receiving hub takes the first part of a sender's ref from the connection, so
+a hub cannot send as another hub's session. `peer_messaging` must be on at both
+ends. A listing names the hosts it could not reach and still returns the rest. A
+message to a host that is not connected is refused. When the bridge drops before
+the answer arrives, the sender is told the message may have been delivered.
+
 ## Changing models
 
 The web and native iOS model choosers and their `/model` commands list the models on the
@@ -125,7 +150,10 @@ controller has already read in full is served from its retained window while the
 host is detached, so continuing that page keeps working; only a page outside the
 retained window needs the connection back. The window holds each item, and each
 turn's status and usage, as last observed: a page that reaches only part of a turn
-updates that turn for all of its retained items.
+updates that turn for all of its retained items. Work that ended on the host
+meanwhile still shows as running there. When the host is back, the controller tells
+subscribed clients to read again; the iPhone then corrects the older pages it
+holds [in place](history-content.md).
 
 ## Related
 

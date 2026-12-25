@@ -37,8 +37,8 @@ import { resetWorkspaceStoreForTests } from "../workspace";
 import { CheatsheetOverlay } from "./CheatsheetOverlay";
 import { cheatsheetStore, closeCheatsheet, openCheatsheet } from "./cheatsheetController";
 
-// jsdom implements no matchMedia at all (useIsMobile.test.ts documents the
-// probe), so the mobile test installs one: the mobile query matches, every
+// jsdom's window is desktop-width, so the mobile test installs its own
+// matchMedia: the mobile query matches, every
 // other query does not - appShellTestUtils.tsx's installMobileViewport, verbatim.
 function installMobileViewport(): void {
   vi.stubGlobal(

@@ -88,6 +88,10 @@ var ErrWriterPoisoned = errors.New("transcript writer refuses further appends af
 // reads a dropped write as durable.
 var ErrWriterClosed = errors.New("transcript writer is closed")
 
+// ErrUnencodable marks an entry that no transcript line can hold: no later
+// attempt records it, whatever the disk takes.
+var ErrUnencodable = errors.New("transcript entry cannot be encoded")
+
 // ErrRetainedUnsynced marks a DoorSynced Record call whose whole record is in
 // the file but could be made durable by neither its own fsync nor the recovery
 // barrier.
@@ -770,7 +774,7 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	for i, turn := range turns {
 		start := w.entryBuf.Len()
 		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn, MachineryFlagged: true}); encErr != nil {
-			return nil, nil, fmt.Errorf("marshal transcript entry: %w", encErr)
+			return nil, nil, fmt.Errorf("marshal transcript entry: %w: %w", ErrUnencodable, encErr)
 		}
 		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn}
 	}

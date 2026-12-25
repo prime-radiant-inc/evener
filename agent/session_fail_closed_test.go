@@ -581,6 +581,45 @@ func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
 	}
 }
 
+// A subagent that finishes during a turn the disk cuts short leaves its report
+// parked: the stopped session takes none, and the report's own wake is spent on
+// that turn. The end of the stop wakes the session for it, with no message
+// waiting.
+func TestADeliveryParkedInAStoppedTurnWakesTheSession(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	served := serveFailClosedSession(s)
+	var healed atomic.Bool
+	refuseEntriesUntil(t, s, schema.TurnCommunicate, &healed)
+	var notified atomic.Int32
+	s.SetNotifyFunc(func() { notified.Add(1) })
+	adapter.script(func(context.Context) (llm.Response, error) {
+		s.enqueueDelegateDelivery(delegateDeliveryPlan{inlineOnly: true})
+		return agenttest.CommunicateResponse(true, "answered"), nil
+	})
+	acceptStart(t, s, "stopped")
+	_ = runAcceptedInput(s)
+	if s.failedClosedRefusal() == nil || !s.hasPendingDelegateDeliveries() {
+		t.Fatal("setup: the turn did not stop the session with a delivery parked")
+	}
+
+	notified.Store(0)
+	healed.Store(true)
+	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Drain()
+	if notified.Load() == 0 {
+		t.Error("the stop ended, but nothing woke the session for the parked delivery")
+	}
+	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatal(err)
+	}
+	if s.hasPendingDelegateDeliveries() {
+		t.Error("the wake left the delivery parked")
+	}
+	served.settle(s)
+}
+
 // fullDiskFs is the real filesystem on a disk that takes no byte while full is
 // set.
 type fullDiskFs struct {

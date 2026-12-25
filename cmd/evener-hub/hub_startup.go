@@ -251,6 +251,7 @@ type hubRuntime struct {
 	sshStateInvalidatedNavigation func()
 	hostAttachedWakeup            func(host string)
 	hostManageEvents              func(sshconn.Event)
+	hubPeer                       func(host string) appwire.SessionHubClient
 
 	sessionCredentials *sessionCredentialWatch
 }
@@ -326,12 +327,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 		r.logf("%v", err)
 		return nil, err
 	}
-	for _, root := range []string{defaultStateRoot, cfg.HubStateRoot} {
-		if err := userdirs.EnsurePrivateStateRoot(root); err != nil {
-			r.logf("%v", err)
-			return nil, err
-		}
-	}
+	userdirs.PrepareStateDir(defaultStateRoot)
+	userdirs.PrepareStateDir(cfg.HubStateRoot)
 	// Stamp the build User-Agent once: previously every registry-client
 	// construction rewrote this process global per request, racing
 	// in-flight Codex requests. Fetch paths now bind scoped
@@ -675,6 +672,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 	r.attachedHostsPersister = newAttachedHostsPersister(r.attachedHostsStore, r.logf)
 	r.sshManager = newSSHManager(r.hostRegistry, sshconn.Options{
 		SessionToolsHubID:    r.sessionToolsHubID,
+		SessionToolsPeer:     func(host string) appwire.SessionHubClient { return r.hubPeer(host) },
 		Logger:               r.logf,
 		BuildBinary:          deploy.buildBinary,
 		BuildSource:          deploy.buildSource,
@@ -893,6 +891,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	if web.hostAdmin != nil {
 		r.hostAttachedWakeup = web.hostAdmin.hostAttached
 	}
+	r.hubPeer = web.schedules.operations.hubPeer
 	// Bind the host-management event recorder the same way: the sshconn
 	// manager fires lifecycle events, and the host rows retain attach state
 	// from them.

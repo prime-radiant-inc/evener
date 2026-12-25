@@ -153,6 +153,14 @@ live stream. These guarantees apply to every AppWire client, including browser
 tabs and background subscriptions and native clients. Reads alone
 never launch or stop a daemon.
 
+After a connection is replaced, the source relay restores each subscribed ref
+separately. Once a ref's read succeeds, the relay announces its recovery resync
+and leaves the ref alone for the life of that connection. A ref the daemon
+refuses, such as a finished subagent with no runtime in a restarted daemon, is
+retried with backoff while a subscription still wants it. Its refusals neither
+hold up nor re-announce the other refs. Another replacement makes every
+subscribed ref due again.
+
 ### Stalled reads
 
 The [dispatcher](../../internal/appserver/dispatch.go) takes a snapshot on each

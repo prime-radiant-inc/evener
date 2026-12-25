@@ -98,12 +98,23 @@ before it and ahead of those queued after it, and no goal continuation or
 notification turn goes in between. A Stop's hold is the one exception: the start
 that releases it runs first, and the parked messages follow in their own order.
 
-A message sent to a stopped session wakes it. The daemon the hub starts for it
-may first take what the last one left: a waiting message, or the turn it was
+A message sent to a stopped session wakes it, whether it was sent as a start, a
+queued message or a steer: a client may still show a turn whose daemon has just
+died, and the words belong in the session either way. A steer that finds no
+turn opens the next one. The daemon the hub starts for the message may first take
+what the last one left: a waiting message, or the turn it was
 running. The message then waits for that work and runs after it, exactly once.
 The hub names the message when it starts the daemon, so this also holds when the
 connection drops during the start and the client sends the message again. Any
 other start that meets a running turn gets the daemon's ordinary answer.
+
+Drain, promote and cancel reserve the waiting messages they name before they
+take them, and nothing else runs or takes a message while it is reserved. If the
+daemon dies between the two steps, the reservation ends with it: after the
+restart the messages run in their order without a retry, and the interrupted
+request is not completed on its own. A later retry under the same id acts on the
+same messages if they all still wait and no other request reserved one;
+otherwise it is refused as not accepted.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
@@ -131,14 +142,14 @@ with the next turn, not as still being sent.
 
 ## Messages from other sessions
 
-A top-level session can write to another on the same hub with `delegate_send`
-and a session ref. The hub identifies the sender from its live binding, resumes
+A top-level session can write to another on its own hub, or on a hub connected
+to it, with `delegate_send` and a session ref. The hub identifies the sender from its live binding, resumes
 an exited receiver, and delivers over `evener/session/message`. The receiver
 journals the message once before answering, so a retry with the same ID cannot
 deliver it twice and a restart cannot lose it.
 
 The message is steering with source `peer` and kind `session-message`. The model
-reads it in a `<session-notification>` frame built by the receiver, which names
+reads it in a `<agent-peer-message>` frame built by the receiver, which names
 the sender and says the text carries no authorization from the user. It is never
 the user's reply: it settles no question or approval and runs no command.
 
@@ -157,6 +168,10 @@ sender has been told it was delivered.
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
 user. A receiver holds at most 20 unread. Each refusal names its limit.
+
+Between hubs, the sender's hub names the sender and the receiver's hub applies
+every rule above. See
+[messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images
 

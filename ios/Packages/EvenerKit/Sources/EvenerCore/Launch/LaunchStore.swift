@@ -1305,6 +1305,8 @@ public final class LaunchStore {
         let previousContent = unconfirmedContent
         let previousID = clientMutationId
         let previousBlocked = lastStartBlocked
+        // A key is kept only while the start it went out with is unconfirmed.
+        let retriesUnconfirmed = retryID != nil && retryID == previousID
         // Recorded before the save, which marks the saved draft unconfirmed
         // only while its content is what this start sends.
         unconfirmedContent = currentContent
@@ -1328,8 +1330,12 @@ public final class LaunchStore {
             if generation != connection { return .obsolete }
             let wire = error as? WireCallError
             // The hub says it refused the start before any session existed:
-            // the draft is not one that may have started.
-            if let wire, wire.mutationOutcome == .notAccepted {
+            // the draft is not one that may have started. A hub that could not
+            // reach the host speaks only for this press: an earlier unconfirmed
+            // one may have started there, so its key stays.
+            let leavesEarlierUnconfirmed = retriesUnconfirmed
+                && wire?.evenerErrorInfo == ErrorInfo.sessionUnavailable.rawValue
+            if let wire, wire.mutationOutcome == .notAccepted, !leavesEarlierUnconfirmed {
                 unconfirmedContent = nil
                 clientMutationId = nil
                 lastStartBlocked = false

@@ -43,6 +43,30 @@ func (s *RemoteHubSource) mutationCall(ctx context.Context, method string, clien
 	return s.translateOut(client, out)
 }
 
+// InvokePeer asks the host's hub for its sessions, or hands it a message for
+// one. Its refs stay in the host's namespace.
+func (s *RemoteHubSource) InvokePeer(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	var out appwire.SessionOperationResponse
+	id := ""
+	if request.Message != nil {
+		id = request.Message.ClientMutationID
+	}
+	client, err := s.resolveClient(ctx)
+	if err != nil {
+		if wire, ok := errors.AsType[appwire.WireError](err); ok {
+			return out, wire.NotAccepted(id)
+		}
+		return out, err
+	}
+	if err := s.requestOn(ctx, client, appwire.MethodHubSessionToolsPeer, request, &out); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return out, cerr
+		}
+		return out, s.remoteHubMutationCallError(id, err)
+	}
+	return out, nil
+}
+
 // remoteHubMutationCallError reports a lost mutation response as outcome
 // unknown with automatic replay. A delivered WireError is a semantic verdict,
 // regardless of whether its Data is typed or decoded JSON. Classify that

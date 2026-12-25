@@ -163,8 +163,8 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
-      - name: Pair the Swift client and read the Board from the Go hub
-        run: ios/scripts/test-live.sh --filter 'AppModelLiveTests/(onlyTheApprovedReceiverCanCollectTheHubCredentialAfterThePairingScreenCloses|theAppModelConnectsAndLoadsTheHubsEmptyBoard)'
+      - name: Check the Swift client against the Go hub
+        run: ios/scripts/test-live.sh
       - name: Save failed iPhone pairing diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

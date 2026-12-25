@@ -1,78 +1,60 @@
 package agent
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
 
 // --- initPlugins tests ---
 
-func TestInitPlugins_MergesSkills(t *testing.T) {
+// initPlugins merges the skills, agents and hooks of every configured plugin
+// into the session, each under its own plugin's name.
+func TestInitPlugins_MergesEveryPlugin(t *testing.T) {
 	t.Parallel()
-	dir := makePluginDir(t, "skill-plugin")
-	skillDir := filepath.Join(dir, "skills", "my-skill")
-	if err := os.MkdirAll(skillDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
-		[]byte("---\nname: my-skill\ndescription: test\n---\nbody"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Verify plugin.Load populates Skills with namespaced key
-	plugin, err := plugin.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := plugin.Skills["skill-plugin:my-skill"]; !ok {
-		t.Errorf("skill not found, got keys: %v", keys(plugin.Skills))
-	}
-}
-
-func TestInitPlugins_BuildsHookRunner(t *testing.T) {
-	t.Parallel()
-	dir := makePluginDir(t, "hook-plugin")
-	hooksDir := filepath.Join(dir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	hooksJSON := `{
-		"hooks": {
-			"PreToolUse": [
-				{
-					"matcher": "*",
-					"hooks": [{"type": "command", "command": "echo ok"}]
-				}
-			]
+	var dirs []string
+	for _, name := range []string{"plugin-a", "plugin-b"} {
+		dir := makePluginDir(t, name)
+		for file, content := range map[string]string{
+			"skills/helper/SKILL.md": "---\nname: helper\ndescription: test\n---\nbody",
+			"agents/helper.md":       "---\nname: helper\ndescription: A helper agent\n---\nYou are a helper.",
+			"hooks/hooks.json":       `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"echo ` + name + `"}]}]}}`,
+		} {
+			path := filepath.Join(dir, file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}`
-	if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(hooksJSON), 0644); err != nil {
-		t.Fatal(err)
+		dirs = append(dirs, dir)
 	}
+	sess := newSession(t, withConfig(SessionConfig{PluginDirs: dirs}))
 
-	plugins := loadPluginDirs(t, []string{dir})
-
-	// Simulate what initPlugins does: build runner from plugin hooks
-	runner := hooks.NewRunner(nil, "test-model")
-	for _, p := range plugins {
-		for event, eventHooks := range p.Hooks {
-			runner.Add(event, eventHooks...)
+	var commands []string
+	for _, hook := range sess.hookRunner.MatchHooks(plugin.HookPreToolUse, "Write") {
+		commands = append(commands, hook.Command)
+	}
+	for _, name := range []string{"plugin-a", "plugin-b"} {
+		if _, ok := sess.skills.Entries[name+":helper"]; !ok {
+			t.Errorf("session skills lack %s:helper: %v", name, keys(sess.skills.Entries))
 		}
-	}
-
-	matched := runner.MatchHooks(plugin.HookPreToolUse, "Write")
-	if len(matched) != 1 {
-		t.Errorf("expected 1 matched hook, got %d", len(matched))
+		if _, ok := sess.pluginAgents[name+":helper"]; !ok {
+			t.Errorf("session agents lack %s:helper: %v", name, keys(sess.pluginAgents))
+		}
+		if !slices.Contains(commands, "echo "+name) {
+			t.Errorf("session hooks lack %s's: %v", name, commands)
+		}
 	}
 }
 
@@ -111,6 +93,8 @@ func TestResume_DualFlavorPlugin_DoesNotReinject(t *testing.T) {
 	}
 
 	client := llm.NewClient()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+	client.Register(adapter)
 	workDir := t.TempDir()
 	stateDir := t.TempDir()
 	cfg := SessionConfig{PluginDirs: []string{dir}, StateDir: stateDir}
@@ -127,88 +111,23 @@ func TestResume_DualFlavorPlugin_DoesNotReinject(t *testing.T) {
 	fresh.Close()
 
 	meta := schema.SessionMeta{ID: fresh.id, ProfileID: "openai", Model: "gpt-5.2", Config: cfg.toSnapshot(), TurnCount: 1}
-	restored, err := RestoreSessionFromMeta(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), meta, stateDir)
+	restored, err := RestoreSessionFromMeta(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(workDir), meta, stateDir)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMeta: %v", err)
 	}
 	defer restored.Close()
-	if got := restored.SteeringQueueSnapshot(); len(got) != 0 {
-		t.Fatalf("resume re-fired a SessionStart hook (re-injection): %+v", got)
+	// A resume leaves its SessionStart hooks to the next user turn.
+	if _, err := restored.ProcessInput(t.Context(), "carry on", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
 	}
-}
-
-func TestRestoreSessionFromMeta_DoesNotMatchStartupSessionStartHooks(t *testing.T) {
-	t.Parallel()
-	dir := makePluginDir(t, "session-start-plugin")
-	hooksDir := filepath.Join(dir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0755); err != nil {
-		t.Fatal(err)
+	requests := adapter.Requests()
+	if len(requests) == 0 {
+		t.Fatal("the resumed turn made no request")
 	}
-	hooksJSON := `{
-		"hooks": {
-			"SessionStart": [
-				{
-					"matcher": "startup|clear|compact",
-					"hooks": [{"type": "command", "command": "echo startup-bootstrap"}]
-				}
-			]
+	for _, msg := range requests[0].Messages {
+		if strings.Contains(msg.Text(), "-bootstrap") {
+			t.Fatalf("resume re-fired a SessionStart hook (re-injection): %q", msg.Text())
 		}
-	}`
-	if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(hooksJSON), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	client := llm.NewClient()
-	workDir := t.TempDir()
-	stateDir := t.TempDir()
-	cfg := SessionConfig{
-		PluginDirs: []string{dir},
-		StateDir:   stateDir,
-	}
-
-	fresh, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer fresh.Close()
-	if got := fresh.SteeringQueueSnapshot(); len(got) != 1 || got[0].Text != "<SYSTEM-REMINDER>startup-bootstrap</SYSTEM-REMINDER>" {
-		t.Fatalf("fresh session bootstrap steering = %+v, want wrapped startup-bootstrap", got)
-	}
-
-	meta := schema.SessionMeta{
-		ID:        "resume-session",
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    cfg.toSnapshot(),
-	}
-	restored, err := RestoreSessionFromMeta(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), meta, stateDir)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMeta: %v", err)
-	}
-	defer restored.Close()
-	if got := restored.SteeringQueueSnapshot(); len(got) != 0 {
-		t.Fatalf("restored session matched startup-only SessionStart hook: %+v", got)
-	}
-}
-
-func TestInitPlugins_MergesAgents(t *testing.T) {
-	t.Parallel()
-	dir := makePluginDir(t, "agent-plugin")
-	agentsDir := filepath.Join(dir, "agents")
-	if err := os.MkdirAll(agentsDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agentsDir, "helper.md"),
-		[]byte("---\nname: helper\ndescription: A helper agent\nmodel: gpt-4\ncolor: blue\n---\nYou are a helper."), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	plugin, err := plugin.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := plugin.Agents["agent-plugin:helper"]; !ok {
-		t.Errorf("agent not found, got keys: %v", keys(plugin.Agents))
 	}
 }
 
@@ -221,59 +140,6 @@ func loadPluginDirs(t *testing.T, dirs []string) []plugin.Instance {
 		t.Fatalf("plugins skipped: %+v", skipped)
 	}
 	return plugins
-}
-
-func TestInitPlugins_CombinesMultiplePlugins(t *testing.T) {
-	t.Parallel()
-	// Plugin A: provides a skill
-	dirA := makePluginDir(t, "plugin-a")
-	skillDir := filepath.Join(dirA, "skills", "alpha")
-	os.MkdirAll(skillDir, 0755)
-	os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
-		[]byte("---\nname: alpha\ndescription: Alpha skill\n---\nbody"), 0644)
-
-	// Plugin B: provides a hook
-	dirB := makePluginDir(t, "plugin-b")
-	hooksDir := filepath.Join(dirB, "hooks")
-	os.MkdirAll(hooksDir, 0755)
-	os.WriteFile(filepath.Join(hooksDir, "hooks.json"),
-		[]byte(`{"hooks":{"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"echo post"}]}]}}`), 0644)
-
-	plugins := loadPluginDirs(t, []string{dirA, dirB})
-
-	// Simulate initPlugins: merge skills from all plugins
-	allSkills := map[string]skill.SkillMeta{}
-	runner := hooks.NewRunner(nil, "test-model")
-	allAgents := map[string]plugin.Agent{}
-
-	for _, p := range plugins {
-		maps.Copy(allSkills, p.Skills)
-		maps.Copy(allAgents, p.Agents)
-		for event, eventHooks := range p.Hooks {
-			runner.Add(event, eventHooks...)
-		}
-	}
-
-	// Plugin A's skill should be merged
-	if _, ok := allSkills["plugin-a:alpha"]; !ok {
-		t.Error("expected plugin-a:alpha skill")
-	}
-
-	// Plugin B's hook should be in the runner
-	matched := runner.MatchHooks(plugin.HookPostToolUse, "Write")
-	if len(matched) != 1 {
-		t.Errorf("expected 1 matched PostToolUse hook, got %d", len(matched))
-	}
-}
-
-// --- Event types ---
-
-func TestEventPluginLoaded_Exists(t *testing.T) {
-	t.Parallel()
-	// Verify the constant is defined and has the expected value
-	if events.EventPluginLoaded != "PLUGIN_LOADED" {
-		t.Errorf("EventPluginLoaded = %q, want %q", events.EventPluginLoaded, "PLUGIN_LOADED")
-	}
 }
 
 // TestPluginLoadedData_PopulatedByInitPlugins verifies that the PLUGIN_LOADED
