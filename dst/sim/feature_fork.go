@@ -3,7 +3,9 @@
 package sim
 
 import (
+	"bytes"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -69,17 +71,55 @@ func (r *Runner) fork(c *Client, s Step) {
 		return
 	}
 	at := rows[max(0, len(rows)-1-s.N)]
-	r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: from.Host, From: from.Slot, Until: markersIn(at.Text)[0], Cut: from.Cut}
+	r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: from.Host, From: from.Slot, Until: markersIn(at.Text)[0], Cut: from.Cut, By: c.ID}
 	r.submit(c, s, map[string]any{"do": "fork", "key": at.Key})
+}
+
+// copy notes what the hub writes to a record. It does so only for a fork.
+func (r *Runner) copy(session string, data []byte) {
+	if r.copied == nil {
+		r.copied = map[string]int{}
+	}
+	r.copied[session] = max(r.copied[session], -1)
+	for line := range bytes.Lines(data) {
+		if e, ok := parseEntry(line); ok && e.Kind != "" {
+			r.copied[session] = max(r.copied[session], e.Seq)
+		}
+	}
+}
+
+// adopt finds the conversation that c has just forked, by the session on its
+// screen. Its first message may not have been taken.
+func (r *Runner) adopt(c *Client, ref string) *Chat {
+	id := ref[strings.LastIndex(ref, ":")+1:]
+	if _, ok := r.copied[id]; !ok {
+		return nil
+	}
+	for _, x := range slices.Backward(r.chats()) {
+		if x.From != 0 && x.ID == "" && x.By == c.ID {
+			files, _ := filepath.Glob(filepath.Join(r.W.path(x.Host), "home/.local/state/evener/projects/*/sessions", id+".transcript.jsonl"))
+			if len(files) != 1 {
+				return nil
+			}
+			x.ID, x.File = id, files[0]
+			return x
+		}
+	}
+	return nil
 }
 
 // own is what a conversation has added to the record. A fork begins with a
 // copy of the older conversation.
 func (r *Runner) own(c *Chat, rec *Record) *Record {
-	if c.From == 0 {
+	last, ok := r.copied[c.ID]
+	if !ok {
 		return rec
 	}
-	return &Record{Entries: rec.Entries[rec.before(c.First):], Torn: rec.Torn}
+	i := slices.IndexFunc(rec.Entries, func(e Entry) bool { return e.Seq > last })
+	if i < 0 {
+		i = len(rec.Entries)
+	}
+	return &Record{Entries: rec.Entries[i:], Torn: rec.Torn}
 }
 
 // before is the number of entries that stand before a message.
@@ -105,9 +145,9 @@ func (r *Runner) checkFork(c *Chat) {
 	if err1 != nil || err2 != nil {
 		return // reported already
 	}
-	said := func(rec *Record, until string) []string {
+	said := func(entries []Entry) []string {
 		var out []string
-		for _, e := range rec.Entries[:rec.before(until)] {
+		for _, e := range entries {
 			if e.Kind == "USER_INPUT" || e.Kind == "STEERING" {
 				out = append(out, markersIn(e.Text)...)
 			} else {
@@ -116,7 +156,7 @@ func (r *Runner) checkFork(c *Chat) {
 		}
 		return out
 	}
-	if want, have := said(a, c.Until), said(b, c.First); !slices.Equal(want, have) {
+	if want, have := said(a.Entries[:a.before(c.Until)]), said(b.Entries[:len(b.Entries)-len(r.own(c, b).Entries)]); !slices.Equal(want, have) {
 		r.W.fault("lost", fmt.Sprintf("chat %d was forked from chat %d at %s, which says %s before it, but the fork begins with %s", c.Slot, c.From, c.Until, strings.Join(want, " "), strings.Join(have, " ")))
 	}
 }

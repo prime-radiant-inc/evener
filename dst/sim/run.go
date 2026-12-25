@@ -48,6 +48,7 @@ type Chat struct {
 	Cut    bool   // an older version ended while a call of a tool had no result yet
 	From   int    // the conversation it was forked from, or 0
 	Until  string // marker of the message there that it replaces
+	By     string // the client that forked it
 }
 
 // Runner carries out a plan.
@@ -68,6 +69,7 @@ type Runner struct {
 	vanished time.Duration                           // when connections last led nowhere
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
+	copied   map[string]int // by session: the last entry of the copy that a fork began with
 	spoils   []spoiled
 	versions *versions // nil when every program is of one version
 }
@@ -215,6 +217,10 @@ func (r *Runner) watch() {
 			return
 		}
 		r.W.saved++
+		if strings.HasSuffix(p.Label, "hub") {
+			r.copy(m[1], data)
+			return
+		}
 		for _, c := range r.Chats {
 			if c.ID == m[1] {
 				c.Daemon = p
@@ -241,6 +247,9 @@ func (r *Runner) onScreen(c *Client, planned int) int {
 				if x.ID != "" && v.Open.Ref == r.refOf(x) {
 					return x.Slot
 				}
+			}
+			if x := r.adopt(c, v.Open.Ref); x != nil {
+				return x.Slot
 			}
 		}
 	}
