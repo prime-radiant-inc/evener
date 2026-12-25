@@ -35,7 +35,6 @@ and should not be presented as reproduced production incidents.
 | [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
 | [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
-| [C05](#c05-native-outbox-convergence) | High | A queued message can remain parked after one proof-read failure | S03, S05, S11 |
 | [C06](#c06-rejected-image-message-recovery) | Medium | Rejected image messages cannot be restored intact for correction | S03, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
 | [C08](#c08-remote-provider-setup-at-launch) | Medium | Remote setup sends the user away from an otherwise usable setup path | S02, S07, S15 |
@@ -196,43 +195,6 @@ losing the reader's position. A healthy idle chat emits no recovery reads or
 rebuilds; after a failure recovers, advancing the retry clock produces no further
 recovery requests.
 
-### C05 Native outbox convergence
-
-**Current behavior.** The iPhone app converges by itself: it reads a session with
-uncertain input again until a read settles it, and
-[sends it again](message-recovery.md#a-message-whose-session-has-no-daemon) once
-no daemon runs the session. The Android client does neither. A read that fails
-or cannot tell leaves a message of unknown outcome parked until another record,
-connection, revisit or Check, because such messages lack an automatic proof-read
-owner. Storage-startup backoff and ordinary offline flushing already work; this
-is a narrower gap.
-
-**Evidence.** In [outboxFlush](../../mobile-native/src/outbox/outboxFlush.ts) the
-`waiting` filter excludes `blockedUnknown`, so nothing looks again for it.
-`outboxFlush.test.ts` tests this unknown-state path separately from storage retry.
-
-**Decision.** Keep reconciling queued and unconfirmed input automatically until
-it is delivered, confirmed already applied, explicitly stopped, or genuinely
-rejected and needs correction. Own recovery for unresolved targets while the
-app can communicate with the hub, including sessions behind other screens.
-Backoff bounds the request rate without an attempt limit; a failed proof read
-must not abandon the original send intent. Reconcile before dispatch and retain
-the original mutation identity: settle an already-applied operation without
-resending, and retry the original operation when authoritative state establishes
-that it was not accepted. Preserve stop epochs, stale-client rejection and
-explicit Stop or cancel holds. Unknown outcomes require reconciliation, not
-blind replay. Empty or fully settled outboxes need no added recovery polling.
-One browser-side bound is implemented: a failed send-resumes resume drive is
-retried automatically with capped backoff while the restart obligation stands.
-Android convergence remains pending.
-
-**Acceptance.** Queue input, leave for Board, reconnect, fail the first proof
-read through a prolonged outage, then let reads succeed without another event.
-The original operation sends or settles exactly once, with its text and
-attachments intact. An already-applied operation settles without resending;
-Stop-held input stays held. A stale connection cannot release newer holds or
-dispatch input, and no recovery reads continue after the outbox settles.
-
 ### C06 Rejected image message recovery
 
 **Current behavior.** Native can restore rejected text-only input to the draft,
@@ -253,8 +215,8 @@ recovery record until the restored draft is durably saved, so interruption
 during restoration cannot lose the composition. If an image is genuinely
 unavailable, retain everything else and identify the missing attachment so the
 user can replace or remove it. Do not silently omit it. Transient failures and
-uncertain delivery follow C05's automatic reconciliation; this editing path is
-for a confirmed rejection that requires correction. Implementation remains
+uncertain delivery [settle by themselves](message-recovery.md); this editing path
+is for a confirmed rejection that requires correction. Implementation remains
 pending.
 
 **Acceptance.** Reject input containing text and two images, correct the cause,
@@ -1481,9 +1443,8 @@ These are useful patterns and preservation checks, rather than new fix requests.
   A fallback button by itself does not establish a manual-only experience.
 - Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L717)
   bounds opening and transaction stalls, retires stale handles and rejects late
-  owners. Browser unknown mutations also trigger discovery/reconciliation. Native
-  storage-startup backoff and ordinary offline flush exist. Preserve these while
-  addressing C05; uncertain commit outcome still needs reconciliation.
+  owners. Unknown mutations trigger discovery and reconciliation in every client.
+  Native storage-startup backoff and ordinary offline flush exist.
 - Server [history reads](../../server/history_read.go#L85) can rebuild a failed
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript

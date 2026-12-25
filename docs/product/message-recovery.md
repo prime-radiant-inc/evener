@@ -249,9 +249,9 @@ has died, no daemon can answer, and only one of those messages would start one.
 
 A message can be on its way when the hub or the session's daemon goes. Its
 outcome is then unknown, and while no daemon runs the session no later read can
-tell: only a request starts one. The iPhone app therefore sends the original
-again when a read establishes, as for a Stop, that no daemon runs the session.
-A note save goes the same way.
+tell: only a request starts one. The iPhone and the Android client therefore
+send the original again when a read establishes, as for a Stop, that no daemon
+runs the session. A note save goes the same way.
 
 - A message the read names, in the history or as
   [input the session still holds](#input-a-stopped-session-still-holds), is
@@ -260,16 +260,18 @@ A note save goes the same way.
   starts the session's daemon for it, and the session's journal knows the id: a
   message it already accepted gets its recorded answer, and any other runs once.
   This also holds when the first request arrives after all.
-- When no answer comes again, the app waits before it sends the message once
+- When no answer comes again, the client waits before it sends the message once
   more: 1 second, then doubling to every 30 seconds, for as long as it is
-  connected. It neither reads nor sends once nothing is uncertain.
+  connected and whether or not a screen shows the session. It neither reads nor
+  sends once nothing is uncertain.
 - A Stop pressed after the message wins. The message is held like the others of
-  that Stop, with **Send now** and Discard. A discarded message never goes again.
+  that Stop, with **Send now** and Discard or Cancel. A discarded message never
+  goes again.
 - A session that a person must resume keeps its messages until then, the
   uncertain ones too. A deleted session refuses the message and starts no
   daemon.
 - Any other read leaves the message delivery-uncertain, because a daemon may
-  still run and answer. The app reads again after the same pauses.
+  still run and answer. The client reads again after the same pauses.
 
 ## A Clear among a client's messages
 
@@ -329,9 +331,9 @@ machine and no answer came back.
 The Android client also reads a session that no screen holds again while a
 message for it waits, after 1 second and then doubling to every 30 seconds. The
 message therefore goes out when the machine returns, not when someone opens the
-session. These timed looks take only the sessions it could not read, so one
-machine that is away never makes the client resume another session, whose resume
-was refused, again and again.
+session. These timed looks take only the sessions it could not read and those
+with an uncertain message, so one machine that is away never makes the client
+resume another session, whose resume was refused, again and again.
 
 ## While a stopped session cannot start
 
@@ -640,9 +642,10 @@ and gapped `[image N]` references, and assigns attachments noncolliding markers.
 The existing toast asks the user to check references before sending. It cannot
 reconstruct an association that was never stored.
 
-Broader [C05 convergence](friction.md) and C06 rejected-image recovery remain
-deferred. These controls do not establish the cause of a reported screenshot
-duplicate; only a reproduced identity/projection case can establish that cause.
+[C06 rejected-image recovery](friction.md#c06-rejected-image-message-recovery)
+remains deferred. These controls do not establish the cause of a reported
+screenshot duplicate; only a reproduced identity/projection case can establish
+that cause.
 
 ## Owners and checks
 
