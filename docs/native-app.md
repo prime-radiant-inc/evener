@@ -30,7 +30,7 @@ The phone saves the connection and opens the **Board**, its list of sessions. If
 
 **Keep this code and its link private.** They give full access to your hub. Unused, they stop working after 30 days. Once your phone is paired, you can [sign it out](evener-hub.md#cut-off-a-lost-browser) from **Settings → Clients** in a browser.
 
-Pairing again with a hub the phone already has keeps the history downloaded from that hub. Removing the hub from the phone clears it. If the hub refuses the phone, because you signed it out or [replaced the hub's token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) for example, the phone clears the history before you pair again, and the conversations download again.
+Pairing again with a hub the phone already has keeps the history downloaded from that hub. Removing the hub from the phone clears it. If the hub refuses the phone, because you signed it out or [replaced the hub's token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) for example, the phone clears the history when the app next connects to that hub while it's open and the hub is the one in use. If you pair again before that, the phone keeps the history.
 
 ### Use a different address
 
