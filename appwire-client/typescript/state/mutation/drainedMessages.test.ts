@@ -168,6 +168,44 @@ describe("messages an accepted steer took from the queue", () => {
     });
   });
 
+  it("stay on their way while the session still lists them as accepted after they left the queue", () => {
+    const listed = ["FIRST", "SECOND"].map((text, index) => ({
+      clientMutationId: `queued-${index + 1}`,
+      method: "turn/queue",
+      input: [{ type: "text", text }],
+      queueEntryIds: [`entry-${index + 1}`],
+      executionState: "accepted",
+    })) as PendingMutation[];
+    const before = rows(session({ pending: listed }), []);
+    const taken = rows(session({ queue: EMPTY_QUEUE, pending: listed }), [drain], carried, before);
+
+    expect(texts(taken)).toEqual(["FIRST", "SECOND", "TYPED"]);
+    expect(taken.slice(0, 2).map((row) => row.state)).toEqual(["delivering", "delivering"]);
+    expect(taken.every((row) => row.queueIndex === undefined && row.queueEntryId === undefined)).toBe(true);
+  });
+
+  it.each([
+    ["the queue still lists them", QUEUE, []],
+    ["they left the queue", EMPTY_QUEUE, carried],
+  ])("stand alone for a steer without words of its own, when %s", (_, queue, consumed) => {
+    const wordless = accepted("turn/drainAsSteer", "", ["entry-1", "entry-2"]);
+
+    expect(texts(rows(session({ queue }), [wordless], consumed))).toEqual(["FIRST", "SECOND"]);
+  });
+
+  it("leave a steer without words on screen when no row shows what it took", () => {
+    const wordless = accepted("turn/drainAsSteer", "", ["entry-1", "entry-2"]);
+
+    expect(rows(session({ queue: EMPTY_QUEUE }), [wordless]).map((row) => row.id)).toEqual(["steer"]);
+  });
+
+  it("keep the queue's place and state when the receipt names no entries", () => {
+    const unnamed = rows(session({}), [accepted("turn/drainAsSteer", "TYPED", [])]);
+
+    expect(texts(unnamed)).toEqual(["FIRST", "SECOND", "TYPED"]);
+    expect(unnamed.slice(0, 2).map((row) => row.state)).toEqual(["queued", "queued"]);
+  });
+
   it("shows a promoted message once, as its own steer", () => {
     const promote = accepted("turn/promoteQueuedAsSteer", "FIRST", ["entry-1"]);
 

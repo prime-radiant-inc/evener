@@ -207,7 +207,8 @@ own copy stands alone until the session names the message, and afterwards adds
 only what the session leaves out, such as the bytes of a photo. The steer's
 receipt already says which waiting messages it took. From then on each of them
 shows as on its way beside the own copy, with no queue actions, and all of them
-become the one message as soon as the session names the steer.
+become the one message as soon as the session names the steer. A steer sent
+without words has no row of its own beside them.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the
