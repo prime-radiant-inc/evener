@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 // A fail-closed announcement made while recording a close-dispatched hook
@@ -31,6 +32,8 @@ import (
 // would be the thing parked on the full buffer, which is a different finding.
 func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 	s := newQueuePersistTestSession(t, t.TempDir())
+	// The stop's own retry would repair the writer on a real clock.
+	s.clock = agenttest.NewFakeClock()
 	// Served: failClosed only latches for a daemon-drained session.
 	s.authoritativeConsumer = true
 	t.Cleanup(func() { s.Close() })
@@ -91,7 +94,7 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 	// The send could not be delivered, so the diagnostic is PENDING: a later
 	// announcement on a live bound must still report it. Taking the latch before
 	// the send is what loses it.
-	if s.failedClosed.announced.Load() {
+	if s.failedClosed.stop.Load().announced.Load() {
 		t.Fatal("the bounded fail-closed announcement recorded itself as announced even though the " +
 			"send could not deliver it: the diagnostic is then lost to every later reader")
 	}
@@ -100,7 +103,7 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 	// still reported, and only then is it marked announced.
 	<-s.events
 	s.announceFailClosed()
-	if !s.failedClosed.announced.Load() {
+	if !s.failedClosed.stop.Load().announced.Load() {
 		t.Fatal("the pending fail-closed diagnostic was not announced once a slot was free: leaving " +
 			"it pending must not mean dropping it")
 	}
@@ -134,6 +137,8 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 	shortenCloseCascadeBudget(t, closeDrainCascadeBudget)
 
 	s := newQueuePersistTestSession(t, t.TempDir())
+	// The stop's own retry would repair the writer on a real clock.
+	s.clock = agenttest.NewFakeClock()
 	// ONE slot, so a single filler event is the whole buffer. Replaced before the
 	// drain is registered, so the drain is the only reader of this channel.
 	s.events = make(chan events.SessionEvent, 1)
@@ -174,7 +179,7 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 		t.Fatal("the poisoned writer did not latch a fail-closed refusal: the recording did not reach " +
 			"the path whose announcement is under test")
 	}
-	if s.failedClosed.announced.Load() {
+	if s.failedClosed.stop.Load().announced.Load() {
 		t.Fatal("the bounded announcement recorded itself as announced even though the cutoff could not " +
 			"deliver it: the diagnostic is then lost to every later reader")
 	}
@@ -193,7 +198,7 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 			"left pending by a full stream must be retried on what the worktree removals did not need, "+
 			"and a retry that ran twice would announce one refusal as two", got)
 	}
-	if !s.failedClosed.announced.Load() {
+	if !s.failedClosed.stop.Load().announced.Load() {
 		t.Fatal("the diagnostic reached the stream but the session never marked it announced: the latch " +
 			"must record delivery, or a later pass would announce one refusal again")
 	}

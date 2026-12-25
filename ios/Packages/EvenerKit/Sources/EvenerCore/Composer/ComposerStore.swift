@@ -787,8 +787,8 @@ public final class ComposerStore {
         return (text, mentions, selections.filter { !inline.contains($0) })
     }
 
-    /// Steers a queued message into the work underway now, or sends one a
-    /// Stop parked. It goes through the outbox like any steer.
+    /// Steers a queued message into the work underway now, or sends one whose
+    /// session rests. It goes through the outbox like any steer.
     @discardableResult
     public func steerNow(_ row: PendingRow) throws -> MutationRecord {
         let barrier = runtime.stopBarrier(for: ref)
@@ -891,8 +891,8 @@ public final class ComposerStore {
 
 /// What a message waiting to reach the agent can be asked to do.
 public enum WaitingMessageAction: Hashable, Sendable {
-    /// Steer it into the work underway now; for a queue a Stop parked, send
-    /// it now.
+    /// Steer it into the work underway now; for the queue of a session at rest,
+    /// send it now.
     case steerNow
     /// Bring its text back into the draft and take it out of the queue.
     case edit
