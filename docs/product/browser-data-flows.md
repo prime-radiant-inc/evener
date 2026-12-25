@@ -58,12 +58,22 @@ flowchart LR
   binds navigation and starts background transcripts. [AppwireClient](../../appwire-client/typescript/client.ts)
   dials `/rpc` on this origin, correlates replies and fans out notifications.
   Each `initialize`/`initialized` handshake publishes server identity and features
-  with the ready connection. A failed heartbeat or transport loss triggers
-  reconnect with backoff. Opening the socket and the handshake each have the
-  30-second request deadline; a redial that passes one closes its socket and
-  returns to the backoff, and a first connection closes.
+  with the ready connection. A failed heartbeat, a transport loss and a first
+  connection that fails all go to the client's one reconnect backoff, so a page
+  opened while its hub is away connects by itself when the hub is back. The
+  backoff has no limit of attempts or time. Opening the socket and the handshake
+  each have the 30-second request deadline; a dial that passes one closes its
+  socket and returns to the backoff. A protocol refusal closes the client.
+  [browserClient](../../cmd/evener-hub/frontend/src/shell/browserClient.ts) builds
+  the client and tells it how the page is used. Pauses grow to five seconds while
+  the page or a window with one of its panes is visible, and to one minute while
+  all are hidden. When the network returns, the page gets the focus or one of
+  its windows becomes visible, the waiting client dials at once; it never has
+  two attempts in flight.
   Stores revalidate their reads and subscriptions. A client replacement retires the old bindings. [ConnectionBanner](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx)
-  probes `/` for authorization when a redial stalls, and for authorization and missing web assets on close. It can start a new client.
+  explains a connection that stays away. It probes `/` for authorization and
+  missing web assets on close, and every ten seconds while a redial stalls and
+  the page is visible. It can start a new client for a closed one.
 - **Routing.** [Hub RPC](../../cmd/evener-hub/app_rpc.go) routes by source to a
   local owner or [connected host](remote-sessions.md). Keep the requested,
   source-qualified `ref` as the view and subscription key. Use the returned

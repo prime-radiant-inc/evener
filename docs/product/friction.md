@@ -32,7 +32,6 @@ and should not be presented as reproduced production incidents.
 
 | Case | Priority | User-visible consequence | Owning subsystems |
 | --- | --- | --- | --- |
-| [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
 | [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
 | [C05](#c05-native-outbox-convergence) | High | A queued message can remain parked after one proof-read failure | S03, S05, S11 |
@@ -69,37 +68,6 @@ and should not be presented as reproduced production incidents.
 | [D01](#d01-diagnostic-repair-authority) | Medium (deferred) | Bundled repair instructions prohibit product fixes and require byte-identical voting | S21 |
 
 ## Clients and everyday work
-
-### C01 Browser first connection
-
-**Current behavior.** A transport failure before the first successful browser
-handshake closes the client. Established connections retry automatically, but
-this startup path waits for Retry to create a new client. Native already owns a
-foreground lifecycle that creates subsequent attempts.
-
-**Evidence.** Shared `performHandshake` and `handleSocketLoss` in
-[client.ts](../../appwire-client/typescript/client.ts#L536) distinguish first
-connection from established reconnect. Browser
-[handleRetry](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx#L159)
-constructs the replacement; native
-[hubConnection](../../mobile-native/src/hubConnection.ts#L195) retries itself.
-`ConnectionBanner.test.tsx` tests the manual replacement path.
-
-**Decision.** The browser automatically recovers a failed first connection.
-Retain one startup retry owner with paced, capped backoff and no attempt or
-elapsed-time limit for recoverable failures. Preserve the route and draft while
-the hub is unavailable; online or focus events can advance recovery without
-creating competing clients. Replacement or explicit cancellation ends the old
-owner's attempts. Show quiet connection progress rather than requiring Retry to
-restart recovery. An actual authentication or protocol requirement must remain
-accurate and actionable; a transport failure alone does not require user
-intervention. Implementation remains pending.
-
-**Acceptance.** Open the browser while the hub is unavailable, then restore the
-hub without touching the page, including after a prolonged outage. Exactly one
-client becomes usable and the user's work remains intact. Repeated focus events
-and late results from a replaced client cannot create duplicate connections or
-overwrite the active client's state. Successful connection retires recovery.
 
 ### C02 Uncertain session creation
 
