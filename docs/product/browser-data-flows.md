@@ -425,6 +425,11 @@ for the background queue.
   words.
   A late read cannot discard a newer local commit. Reconnect reconciles
   pending refs before dispatch.
+  A Clear answer carries the new session as it stood when the Clear ran, and a
+  repeated answer carries that same early state. The store applies it only over
+  a model of the session the Clear closed. A model that already shows the new
+  session, or a later one, keeps its rows, its saved copy and its canceled
+  messages. A read the answer overtakes is discarded and issued again.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
   check (`evener/mutation/status`). [Recovery](message-recovery.md) compares
   uncertain rows with history. An unchanged Retry reuses the identity. Edits
