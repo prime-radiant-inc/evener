@@ -590,21 +590,23 @@ the two continues, on the web and in the Expo app
   continues again. Gaps nest, newest first. Paging by position, for a saved
   view or for trimmed rows, starts above the newest gap.
 
-A refused page re-reads the latest window and asks again in the same scroll
-with the read's cursor. A second refusal ends the attempt; the next scroll
-starts over. A `deltaOnly` answer carries no cursor, so the browser's outline
-read after a refusal names no `heldSnapshot`. If the record grew past what the
-browser holds, that window cannot tell which rows outside it changed: a second
-read names the held snapshot and brings the changes, and the demand that is left
-renews the cursor. The rows held below the window stay on screen, also in the
-browser cache. When the thread
-advertises `pageBefore`, the request also names the oldest of them as `before`,
-which moves the cursor past them. Any other hub pages down through them, and
-each row merges into the copy already held.
+A refused page re-reads the latest window and asks again in the same scroll with
+the read's cursor. A second refusal ends the attempt; the next scroll starts
+over. When a newer read overtakes that re-read, the refusal is not reported as a
+failure: the demand stays and asks again. A `deltaOnly` answer carries no
+cursor, so the browser's outline read after a refusal names no `heldSnapshot`.
+If the record grew past what the browser holds, that window cannot tell which
+rows outside it changed: a second read names the held snapshot and brings the
+changes, and the demand that is left renews the cursor. The rows held below the
+window stay on screen, also in the browser cache. When the thread advertises
+`pageBefore`, the request also names the oldest of them as `before`, which moves
+the cursor past them. Any other hub pages down through them, and each row merges
+into the copy already held.
 
 In the Expo app a pull that fails outlives its screen. The reopened conversation
 loads pages until it has asked from the row the pull stood at, or from an older
-one, also when the hub has replaced the cursor since, and then stops.
+one, also when the hub has replaced the cursor since, and then stops. The error
+a failed page leaves goes once a page loads.
 
 When a page or a read comes from the saved index as a fallback, the live cursor
 is kept for the live view's return. In the Expo app a saved view pages by
