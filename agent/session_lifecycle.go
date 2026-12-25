@@ -741,6 +741,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the steer it carried is incorporated at the drain, not at the turn's
 		// end. A no-op when the slot already names something else.
 		s.releaseSteeringCarrierClaim(ranClientMutation)
+		if s.endTurnCutByDisk(processCtx, ranClientMutation, err) {
+			return strings.Join(outputs, "\n"), err
+		}
 		// True when the completion below finalized an interrupt fence naming
 		// this turn: a Stop is what ended it, and the drain branch further down
 		// must leave the queue head parked (wms7's ruling) rather than run the
@@ -758,7 +761,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				ranClientMutation.ClientMutationID,
 				terminalState,
 			)
-			if completeErr != nil {
+			if errors.Is(completeErr, errClientMutationUnsaved) {
+				s.emit(events.WarningData{Message: fmt.Sprintf("complete client mutation turn: %v", completeErr)})
+			} else if completeErr != nil {
 				err = errors.Join(err, fmt.Errorf("complete client mutation turn: %w", completeErr))
 			}
 			stopSettledThisTurn = stopFinalized
@@ -827,20 +832,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				// The interrupt marker was the execution's last entry.
 				s.completeExecution(schema.TurnInterrupted)
 				if markerAccepted {
-					s.mu.Lock()
-					turns := s.modelResponses
-					emitEnd := s.claimSessionEndLocked(false)
-					s.mu.Unlock()
-					if emitEnd {
-						s.emit(events.SessionEndData{
-							Reason: "interrupted",
-							// The boundary above settled the session; WireState says
-							// whether queued work will move it on.
-							State:       s.WireState(),
-							Turns:       turns,
-							Interrupted: true,
-						})
-					}
+					s.endInputAtInterruption()
 				}
 				// A turn ended by a Stop parks the queue head instead of running
 				// it (wms7's ruling): the user stopped this session's work, so
@@ -1186,6 +1178,24 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	}
 }
 
+// endInputAtInterruption tells a live subscriber that this input is over because
+// its turn was cut short. The caller has settled the processing boundary;
+// WireState says whether queued work will move the session on.
+func (s *Session) endInputAtInterruption() {
+	s.mu.Lock()
+	turns := s.modelResponses
+	emitEnd := s.claimSessionEndLocked(false)
+	s.mu.Unlock()
+	if emitEnd {
+		s.emit(events.SessionEndData{
+			Reason:      "interrupted",
+			State:       s.WireState(),
+			Turns:       turns,
+			Interrupted: true,
+		})
+	}
+}
+
 // keepRefusedNotificationWakeLocked records that the entry gate refused a
 // notification wake. The wake source sent it once and will not send it again
 // for the same work. The caller holds s.mu.
@@ -1261,7 +1271,7 @@ func (s *Session) endInputAtTurnFailure() {
 // the closed or repaired handle a reopen left behind cannot refuse a healthy
 // session. A genuinely closed or poisoned current writer still refuses.
 func (s *Session) refuseTurnOnUnhealthyTranscript(ctx context.Context) error {
-	s.failClosedOnTranscriptCreation()
+	s.failClosedOnMissingTranscript()
 	refusal := s.refuseOnCurrentUnhealthyTranscript()
 	if refusal == nil {
 		return nil
@@ -1715,6 +1725,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// (spec §2b/C13); a config of <0 is "unbounded", so a bare min would be wrong.
 	goalControlsCap := goalControlsRoundCap(s.cfg.MaxToolRoundsPerInput, kind)
 	roundCap := goalRoundCap(s.cfg.MaxToolRoundsPerInput, kind)
+	if roundCap >= 0 {
+		roundCap = max(roundCap-s.executionSpentRounds(), 0)
+	}
 
 	admittedToRounds = true
 	s.beginAttentionCoverageRounds()
@@ -1779,12 +1792,18 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			err, prepareErr      error
 			imageCapRetries      int
 		)
+		// A turn the disk cut short goes on from the reply it could not record.
+		kept := s.takeReply()
+		if kept != nil {
+			profile, usedProfile, sys, req = kept.profile, kept.usedProfile, kept.systemPrompt, kept.request
+			modelResp, attempt, tPhaseStart = kept.response, kept.attempt, s.sclock().Now()
+		}
 		// A call that waited out a usage limit (waitOutUsageLimit) makes the
 		// round's request again: prepared afresh, so it runs on a model
 		// switched to meanwhile and carries steering and notifications that
 		// arrived meanwhile, and within the same round, so waiting spends no
 		// round.
-		for {
+		for kept == nil {
 			// Notifications that arrived since the opener's drain or the
 			// previous request join this request, including a pause_turn
 			// continuation, which does not advance the round. They count as
@@ -1983,15 +2002,17 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, abortErr
 		}
 
-		// Accumulate usage and record exact input token count for pressure calculation.
-		s.recordResponseUsage(resp, req, usedProfile)
+		if kept == nil {
+			// Accumulate usage and record exact input token count for pressure calculation.
+			s.recordResponseUsage(resp, req, usedProfile)
 
-		// Best-effort nudge: when pressure crosses WarnThreshold, steer the agent to
-		// self-compact at its next clean seam. recordResponseUsage above just refreshed
-		// lastInputTokens, so pressure reflects the round that completed. The latch keeps
-		// this one-shot until the next compaction; the nudge is queued as steering and
-		// reaches the model before the next round's model call.
-		s.maybeNudgeSelfCompact(len(sys))
+			// Best-effort nudge: when pressure crosses WarnThreshold, steer the agent to
+			// self-compact at its next clean seam. recordResponseUsage above just refreshed
+			// lastInputTokens, so pressure reflects the round that completed. The latch keeps
+			// this one-shot until the next compaction; the nudge is queued as steering and
+			// reaches the model before the next round's model call.
+			s.maybeNudgeSelfCompact(len(sys))
+		}
 
 		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
@@ -2070,7 +2091,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if quietCompanion {
 			roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(resp.Message.Content)})
 		}
-		if bareReply {
+		if bareReply && kept != nil {
+			bareStop = kept.hook
+		} else if bareReply {
 			bareStop = s.runReplyStopHook(ctx, lastText)
 			if bareStop.Stopped {
 				// The provider's stored response holds only the vetoed draft; clear
@@ -2088,6 +2111,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			bareStop.ModelContext = nil
 		}
 		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
+			if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
+				// Its text left every screen with the turn, so it is sent again.
+				modelResp.StreamedAssistant, modelResp.CommunicatePreviewCallIDs = false, nil
+				abortErr = refusedEntryError{error: abortErr, reply: &refusedReply{
+					entry: refused.entry, response: modelResp, request: req, attempt: attempt,
+					profile: profile, usedProfile: usedProfile, systemPrompt: sys, hook: bareStop,
+				}}
+			}
 			return "", progressed, abortErr
 		}
 		if googleTerminalSettlement {
@@ -2449,7 +2480,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 // mutation claim this input arrived on -- a direct input's reservation, a
 // client start's, or a queued entry's, which goes back to the queue. One shape
 // for every refusal in this function, so a new refusal cannot return a
-// different subset of the same claim than the ones beside it.
+// different subset of the same claim than the ones beside it. The transcript
+// refused the message's entries, so the next claim may have to wait for the
+// disk; that is noted before the message is claimable again.
 func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIdentity) error {
 	s.mu.Lock()
 	s.turns--
@@ -2460,6 +2493,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		}
 		return nil
 	}
+	s.transcriptRefusedInput()
 	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 	if pending.Method == clientMutationMethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
@@ -2582,6 +2616,15 @@ func (s *Session) batchHookStoppedTurnNow() bool {
 	return s.batchHookStoppedTurn
 }
 
+// directInputIsFromUser reports whether an input that comes without a client
+// mutation is what a person wrote. The harness's own prompts and what a
+// delegate's owner sends it are not.
+func directInputIsFromUser(ctx context.Context) bool {
+	internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool)
+	_, leased := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
+	return !internal && !leased
+}
+
 // acceptUserInputWithSkillSelection is acceptUserInput plus the typed skill
 // selection for a genuine user skill route: the recorded input turn keeps the
 // original text and carries the selection record in its SkillState.
@@ -2597,7 +2640,10 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	// provenance with the input's provenance, or empty provenance for ordinary
 	// external user input.
 	s.replaceActiveProvenance(inputProvenance)
-	s.repairOrphanedToolResults(context.Background(), "before accepting new input")
+	goesOn := s.goesOnFromReply()
+	if !goesOn { // the calls of such a reply have yet to run
+		s.repairOrphanedToolResults(context.Background(), "before accepting new input")
+	}
 
 	// Count conversation turns (user input -> model response pairs), not LLM round-trips.
 	// Check the limit before incrementing so MaxTurns=N allows exactly N inputs.
@@ -2606,7 +2652,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		s.mu.Lock()
 		acceptedTurnsFloor = uint64(s.turns)
 		s.mu.Unlock()
-		err := s.claimDirectClientMutationTurn(acceptedTurnsFloor)
+		err := s.claimDirectClientMutationTurn(acceptedTurnsFloor, directInputIsFromUser(ctx))
 		if err != nil {
 			if _, exhausted := budgetExhaustionFromError(err); !exhausted {
 				return fmt.Errorf("reserve user turn budget: %w", err)
@@ -2627,7 +2673,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	if queuedIdentity.ClientMutationID != "" &&
 		s.clientMutationUserTranscriptIncorporated(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID) {
 		s.captureTurnBaseline()
-		s.injectDrainedSteering()
+		if !goesOn {
+			s.injectDrainedSteering()
+		}
 		s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
 		return nil
 	}
@@ -2764,7 +2812,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		// The claimed user turn is now durable. Resolve the pending ask only
 		// after this admission point; failures before it must preserve the ask.
 		s.clearAskPendingResolution(turn.AskResolution)
-		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); err != nil {
+		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); errors.Is(err, errClientMutationUnsaved) {
+			s.emit(events.WarningData{Message: fmt.Sprintf("incorporate claimed user input: %v", err)})
+		} else if err != nil {
 			return fmt.Errorf("incorporate claimed user input: %w", err)
 		}
 	}
@@ -3003,6 +3053,11 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 	delivered := s.injectDrainedSteering()
 	switch s.carrierSteerOutcome(identity) {
 	case carrierSteerUndelivered:
+		if s.userSteeringHeld() {
+			// A Stop parked the steer before the drain took it. The Stop
+			// cancels this turn, so nothing failed.
+			return nil
+		}
 		// The steer this turn exists to carry is back in the queue: its
 		// transcript append failed. A model request now would carry nothing,
 		// and a clean completion would let the drain ladder claim the same

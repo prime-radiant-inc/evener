@@ -6,7 +6,8 @@ recovery. Text remains byte-identical; evidence is never concatenated into it.
 After a daemon died, recovery runs an accepted message again unless the
 transcript already holds its final answer: that message is settled and its
 [turn finished](lifecycles.md#turn) instead of answered a second time. Input
-accepted after the answer keeps its own turn.
+accepted after the answer keeps its own turn. A disk that refuses to save the
+settlement of a turn that ended does not reopen it either.
 
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
@@ -176,7 +177,8 @@ A Stop parks the durable queue and pending steering with `QueueHeld` and
 session's news for its idle delegates wait with them. A start that waits behind a
 parked message or a person's parked steer waits with it until the hold is
 released, or until nothing parked is left ahead of it. A start with nothing parked
-ahead of it runs once the Stop is done. A fresh start, queue, steer, drain or
+ahead of it runs once the Stop is done. A turn begun by a notice, such as the end
+of a background job, leaves parked steers alone. A fresh start, queue, steer, drain or
 promote clears both holds and wakes the session for what waited;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
 harness failure. An admitted Stop keeps durable ownership until it completes
@@ -185,10 +187,16 @@ receipt as replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
 prompt of a failed turn is never replayed automatically. A helper that still has
 news to take waits for the person too: while a hold stands, the retry that would
-bring it the news does not wake the session. ACP task reminders and
-human-note edits use the same steering rail, with daemon-sourced task steering
-rows carrying their `steeringKind` and user-sourced note steering carrying
-`source: user`.
+bring it the news does not wake the session. ACP task
+reminders and human-note edits use the same steering rail, with daemon-sourced
+task steering rows carrying their `steeringKind` and user-sourced note steering
+carrying `source: user`.
+
+A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
+is a fresh start as well: it clears both holds, takes the parked steers along,
+and the parked queue runs after it. A prompt the turn limit refuses clears
+nothing. What the harness writes itself and what a delegate's owner sends it are
+not the person's word and leave both holds.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the
@@ -217,12 +225,22 @@ brings.
 What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
 own copy stands alone until the session names the message, and afterwards adds
-only what the session leaves out, such as the bytes of a photo.
+only what the session leaves out, such as the bytes of a photo. The steer's
+receipt already says which waiting messages it took. From then on the browser
+and the iPhone app show each of them as on its way beside the own copy, with no
+queue actions, until all of them become the one message when the session names
+the steer. There a steer sent without words or attachments has no row of its own
+beside them.
 
 An ordinary send or steer costs two such frames: one when the daemon accepts it
 and one when a turn takes it. An accepted steer with no turn to join, one that a
 Stop parked included, reads on the web and the iPhone as delivering with the next
 turn, not as still being sent.
+An accepted start reads the same way on every client while no turn runs and a
+parked message or steer is ahead of it, and the user's next Send still goes out
+as a Send that runs first. A client that opens or reconnects between the
+acceptance of an ordinary start and its turn, while older messages are parked,
+shows that start as going with the next turn too, until its turn begins.
 
 ## Messages from other sessions
 
@@ -319,6 +337,16 @@ the next attach, which is a restart away. The probe asks the same questions the
 wake's claim asks — a claimable queue head, or user steering that is neither
 parked nor held and has a carrier turn to claim — so a Stop's parking still
 holds, and an idle iteration that finds nothing runs no turn.
+
+A disk that refuses a claimed message does not lose it, whether the transcript
+refuses its entry or the journal its claim. The message goes back where it was
+claimed from and stays visible there. It is tried once more at once, and after
+that the probe and the wakes leave accepted messages alone until the session's
+[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+from a quarter of a second to five seconds until the transcript takes an entry.
+The message then runs once, ahead of those accepted after it, without a client
+or a restart. A steer the disk refused is parked instead and waits for the next
+wake.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

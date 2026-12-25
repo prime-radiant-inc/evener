@@ -74,6 +74,10 @@ type LiveEntry struct {
 	Capabilities       appwire.ThreadCapabilities
 	CapabilitiesKnown  bool
 	RunningSubagentIDs []string // in-process children reported by this daemon; not independently routable
+	// subagentsListed is true when RunningSubagentIDs came from the daemon's
+	// thread list, which names exactly the children it serves. A freshly spawned
+	// daemon's own read also names resting children that it has yet to load.
+	subagentsListed bool
 	// RunningSubagentStates carries each listed child's projected status
 	// ("active", "idle", ...) when the daemon reports it. Retained stable
 	// delegates with no current run are projected as idle even if their child
@@ -189,9 +193,11 @@ type ProbeResult struct {
 	// read one: a failed, protocol-mismatched, or legacy probe leaves the set
 	// absent, and consumers fall back to their approximation — never to an
 	// empty set they would mistake for the daemon's answer.
-	Capabilities          appwire.ThreadCapabilities
-	CapabilitiesKnown     bool
-	RunningSubagentIDs    []string
+	Capabilities       appwire.ThreadCapabilities
+	CapabilitiesKnown  bool
+	RunningSubagentIDs []string
+	// SubagentsListed mirrors LiveEntry.subagentsListed.
+	SubagentsListed       bool
 	RunningSubagentStates map[string]string
 	RunningJobs           []appwire.EvenerJobInfo
 	CompletedJobs         []appwire.EvenerJobInfo
@@ -425,6 +431,9 @@ type Roster struct {
 	// onFenceEnded, when set via SetOnFenceEnded, is fired by Refresh for a
 	// session that a daemon of another protocol holds no longer.
 	onFenceEnded func(was LiveEntry)
+	// onSubagentsServed, when set via SetOnSubagentsServed, is fired by Refresh
+	// for children that a daemon has begun to serve.
+	onSubagentsServed func(childIDs []string)
 }
 
 // NewRoster returns a Roster that scans runDir on demand.
@@ -562,6 +571,32 @@ func (r *Roster) SetOnFenceEnded(fn func(was LiveEntry)) {
 	r.mu.Lock()
 	r.onFenceEnded = fn
 	r.mu.Unlock()
+}
+
+// SetOnSubagentsServed registers a callback fired by Refresh, once per daemon,
+// for each child that the daemon lists for the first time. Until then a read of
+// the child is answered from saved history, and nothing feeds its subscribers:
+// a daemon loads a resting child only when there is work for it, which can be
+// long after the session itself was resumed.
+func (r *Roster) SetOnSubagentsServed(fn func(childIDs []string)) {
+	r.mu.Lock()
+	r.onSubagentsServed = fn
+	r.mu.Unlock()
+}
+
+// ServesSubagent reports whether the daemon of sessionID has listed childID.
+func (r *Roster) ServesSubagent(sessionID, childID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Contains(r.bySess[sessionID].servedSubagents(), childID)
+}
+
+// servedSubagents names the children that the entry's daemon has listed.
+func (e LiveEntry) servedSubagents() []string {
+	if e.Crashed || !e.subagentsListed {
+		return nil
+	}
+	return e.RunningSubagentIDs
 }
 
 // fenced reports whether the entry's daemon speaks another protocol, or did
@@ -790,9 +825,11 @@ type listingPublication struct {
 	statusChanges  []string
 	gone           []LiveEntry
 	fenceEnded     []LiveEntry
+	served         []string
 	onStatusChange func(sessionIDs ...string)
 	onSessionGone  func(gone LiveEntry)
 	onFenceEnded   func(was LiveEntry)
+	onServed       func(childIDs []string)
 	onChange       func()
 }
 
@@ -813,6 +850,7 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 		onStatusChange: r.onStatusChange,
 		onSessionGone:  r.onSessionGone,
 		onFenceEnded:   r.onFenceEnded,
+		onServed:       r.onSubagentsServed,
 		onChange:       r.onChange,
 	}
 	for _, was := range publication.gone {
@@ -828,8 +866,18 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 		if had && !prev.Crashed && prev.fenced() && !cur.Crashed && !cur.fenced() {
 			publication.fenceEnded = append(publication.fenceEnded, CloneLiveEntry(prev))
 		}
+		var before []string
+		if prev.PID == cur.PID {
+			before = prev.servedSubagents()
+		}
+		for _, child := range cur.servedSubagents() {
+			if !slices.Contains(before, child) {
+				publication.served = append(publication.served, child)
+			}
+		}
 	}
 	slices.Sort(publication.statusChanges)
+	slices.Sort(publication.served)
 	r.bySess, r.byPID, r.unconfirmed, r.fingerprint = bySess, byPID, unconfirmed, fp
 	r.publication++
 	r.listing = r.listLocked()
@@ -850,6 +898,9 @@ func (p listingPublication) fire() {
 		for _, entry := range p.fenceEnded {
 			p.onFenceEnded(entry)
 		}
+	}
+	if p.onServed != nil && len(p.served) != 0 {
+		p.onServed(p.served)
 	}
 	if p.changed && p.onChange != nil {
 		p.onChange()
@@ -1640,6 +1691,7 @@ func liveEntryFromProbe(e rendezvous.Entry, result ProbeResult) LiveEntry {
 		Capabilities:          result.Capabilities,
 		CapabilitiesKnown:     result.CapabilitiesKnown,
 		RunningSubagentIDs:    result.RunningSubagentIDs,
+		subagentsListed:       result.SubagentsListed,
 		RunningSubagentStates: result.RunningSubagentStates,
 		Lifecycle:             result.Lifecycle,
 		LifecycleFresh:        result.LifecycleFresh,

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/httpguard"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -844,12 +846,21 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{Thread: thread()}, nil
 	})
+	// A real daemon refuses requests without its own token. Without that check,
+	// a replacement given a dead daemon's port would answer for its entry.
+	token := rand.Text()
 	fixture.conns = make(map[net.Conn]struct{})
 	// The server records its hijacked connections (ConnState sees every
 	// hijack) so Kill and CloseEndpoint can close them the way a real
 	// daemon's death does — httptest.Server.Close leaves hijacked
 	// connections open.
-	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(daemon.ServeWebSocket))
+	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !httpguard.HubTokenAuthorized(token, r.Header.Get("Authorization")) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		daemon.ServeWebSocket(w, r)
+	}))
 	fixture.server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
 		if state == http.StateHijacked {
 			fixture.connsMu.Lock()
@@ -864,7 +875,7 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	// connections open, so without this the upgraded sockets outlive the
 	// test.
 	t.Cleanup(fixture.CloseEndpoint)
-	fixture.entry = rendezvous.Entry{PID: command.Process.Pid, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + workspaceID, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(fixture.server.URL, "http"), SourceID: "local", StartedAt: time.Now()}
+	fixture.entry = rendezvous.Entry{PID: command.Process.Pid, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + workspaceID, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(fixture.server.URL, "http"), SourceID: "local", HubToken: token, StartedAt: time.Now()}
 	return fixture
 }
 

@@ -15,6 +15,9 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
         /// It went out and no answer came back, so whether the hub has it is
         /// unknown until the thread is read again.
         case uncertain
+        /// It never left the phone: the hub could not read the session's
+        /// history, and the next read that lands sends it.
+        case awaitingHistory
     }
 
     /// The composer verb that carries it.
@@ -54,6 +57,12 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
     public var attachmentCount: Int
     public var attachmentItems: [InputItem] = []
     var promotedEntryId: String?
+    /// The queue entries an accepted steer took, by its receipt. Their words
+    /// are not in `text` until the session names the steer.
+    var takenEntryIds: [String] = []
+    /// Whether it steers with the queue alone and brings no message of its
+    /// own. `text` then names the action.
+    var isQueueOnlySteer = false
     public var delivery: Delivery
     public var kind: Kind
 

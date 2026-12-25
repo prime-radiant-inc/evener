@@ -1848,6 +1848,207 @@ test("a refused promote for a removed entry still renders its refusal", () => {
   expect(rows[0]).toMatchObject({ id: "promote", method: "promote", state: "refused" });
 });
 
+// A queue two clients write into: entry `q_<id>` for each message, in the order
+// the session runs them.
+function sharedQueue(...ids: string[]) {
+  return {
+    queue: {
+      depth: ids.length,
+      revision: 1,
+      ids: ids.map((id) => `q_${id}`),
+      clientMutationIds: ids,
+      texts: ids,
+      preview: ids,
+    },
+    pendingMutations: ids.map((id) => pending(id, "turn/queue", id, { queueEntryIds: [`q_${id}`] })),
+  };
+}
+
+test("queued rows follow the session's queue, whichever client wrote them", () => {
+  const order = ["m22", "m23", "m25", "m24", "m26", "m29", "m30", "m31", "m32"];
+  const model = threadModel(sharedQueue(...order));
+  const optimistic = ["m31", "m24", "m30"].map((id) =>
+    accepted(id, "turn/queue", id, { createdAt: Number(id.slice(1)), queueEntryIds: [`q_${id}`] }),
+  );
+  expect(project({ model, optimistic }).map((row) => row.id)).toEqual(order);
+  // The same holds once a read has settled the durable copies away.
+  const submittedHere = new Map([
+    ["m24", 24],
+    ["m30", 30],
+    ["m31", 31],
+  ]);
+  expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(order);
+});
+
+test("a row outside the queue stands around it by when it was written", () => {
+  // Time and queue position disagree here (own2 was written before own1), so
+  // only a position shared by every comparison yields one order.
+  const model = threadModel(sharedQueue("foreign1", "own1", "foreign2", "own2", "foreign3"));
+  const optimistic = [
+    accepted("own1", "turn/queue", "own1", { createdAt: 40 }),
+    accepted("own2", "turn/queue", "own2", { createdAt: 20 }),
+  ];
+  const outbox = [
+    local("unsent", "turn/queue", "unsent", { createdAt: 60, attempted: false }),
+    local("before", "turn/start", "before", { createdAt: 10, state: "blockedUnknown" }),
+  ];
+  const refused = [recovery("refused", "rejected", "turn/queue", "refused", { createdAt: 50 })];
+  const expected = ["foreign1", "before", "own1", "foreign2", "own2", "foreign3", "refused", "unsent"];
+  expect(project({ model, optimistic, outbox, recovery: refused }).map((row) => row.id)).toEqual(expected);
+  expect(
+    project({
+      model,
+      optimistic: [...optimistic].reverse(),
+      outbox: [...outbox].reverse(),
+      recovery: refused,
+    }).map((row) => row.id),
+  ).toEqual(expected);
+});
+
+test("a promotion in flight does not pull an unsent row into the queue", () => {
+  // The promotion's time is the press, not when its message was written.
+  const model = threadModel(sharedQueue("own", "foreign1", "foreign2"));
+  const rows = project({
+    model,
+    outbox: [
+      local("own", "turn/queue", "own", { createdAt: 10 }),
+      local("unsent", "turn/queue", "unsent", { createdAt: 20, attempted: false }),
+      local("promote", "turn/promoteQueuedAsSteer", "foreign1", {
+        createdAt: 30,
+        payload: { ref: "ref_a", input: textInput("foreign1"), expectedEntryId: "q_foreign1" },
+        queueEntryIds: ["q_foreign1"],
+      }),
+    ],
+  });
+  expect(rows.map((row) => row.queueEntryId ?? row.id)).toEqual(["q_own", "q_foreign1", "q_foreign2", "unsent"]);
+});
+
+test("a message the session has taken stands ahead of its queue", () => {
+  const { queue, pendingMutations } = sharedQueue("foreign2", "own2");
+  const consumed = (id: string) => ({
+    entryId: `q_${id}`,
+    clientMutationId: id,
+    text: id,
+    textComplete: true,
+    imageCount: 0,
+    skillNames: [],
+    commandNames: [],
+  });
+  const own2 = accepted("own2", "turn/queue", "own2", { createdAt: 20 });
+  // Consumed from the queue: this client's own message and another client's.
+  const carried = project({
+    model: threadModel({ queue, pendingMutations }),
+    optimistic: [own2, accepted("own1", "turn/queue", "own1", { createdAt: 30 })],
+    consumedQueueEntries: [consumed("foreign1"), consumed("own1")],
+  });
+  expect(carried.map((row) => row.id)).toEqual(["own1", "queue:q_foreign1", "foreign2", "own2"]);
+  // Named by the session as claimed, or as a steer that consumed its entry.
+  const taken = project({
+    model: threadModel({
+      queue,
+      pendingMutations: [
+        ...pendingMutations,
+        pending("send", "turn/start", "send", { executionState: "claimed" }),
+        pending("promote", "turn/promoteQueuedAsSteer", "foreign1", { queueEntryIds: ["q_foreign1"] }),
+      ],
+    }),
+    optimistic: [own2],
+    submittedHere: new Map([["send", 40]]),
+  });
+  expect(taken.map((row) => row.id)).toEqual(["send", "promote", "foreign2", "own2"]);
+  // Accepted, but not in a queue frame yet: nothing says it left the queue.
+  const arriving = project({
+    model: threadModel({ queue, pendingMutations }),
+    optimistic: [own2, accepted("own3", "turn/queue", "own3", { createdAt: 30, queueEntryIds: ["q_own3"] })],
+  });
+  expect(arriving.map((row) => row.id)).toEqual(["foreign2", "own2", "own3"]);
+});
+
+// The daemon numbers its queue entries in the order it accepted them.
+function numberedQueue(...entries: number[]) {
+  return {
+    queue: {
+      depth: entries.length,
+      revision: 1,
+      ids: entries.map((entry) => `queue_${entry}`),
+      clientMutationIds: entries.map((entry) => `m${entry}`),
+      texts: entries.map((entry) => `m${entry}`),
+      preview: entries.map((entry) => `m${entry}`),
+    },
+    pendingMutations: entries.map((entry) => numbered(entry)),
+  };
+}
+
+function numbered(entry: number, overrides: Partial<PendingMutation> = {}): PendingMutation {
+  return pending(`m${entry}`, "turn/queue", `m${entry}`, { queueEntryIds: [`queue_${entry}`], ...overrides });
+}
+
+test.each([
+  { name: "a later message", waiting: [7, 8], extra: numbered(9), expected: ["m7", "m8", "m9"] },
+  { name: "a number with more digits", waiting: [8, 9], extra: numbered(10), expected: ["m8", "m9", "m10"] },
+  {
+    name: "an id without a number",
+    waiting: [7, 8],
+    extra: numbered(9, { queueEntryIds: ["q_9_c0ffee"] }),
+    expected: ["m7", "m8", "m9"],
+  },
+])("an accepted message waits behind the queue until a frame lists it: $name", ({ waiting, extra, expected }) => {
+  const { queue, pendingMutations } = numberedQueue(...waiting);
+  // A foreign message, and this client's own with its receipt already here.
+  const foreign = threadModel({ queue, pendingMutations: [extra, ...pendingMutations] });
+  expect(project({ model: foreign }).map((row) => row.id)).toEqual(expected);
+  const optimistic = [
+    accepted(extra.clientMutationId, "turn/queue", "own", { createdAt: 50, queueEntryIds: extra.queueEntryIds }),
+  ];
+  expect(project({ model: foreign, optimistic }).map((row) => row.id)).toEqual(expected);
+});
+
+test("an accepted message does not pass an earlier unsent one while the queue is empty", () => {
+  const model = threadModel({ ...numberedQueue(), pendingMutations: [numbered(9)] });
+  const outbox = [local("unsent", "turn/queue", "unsent", { createdAt: 10, attempted: false })];
+  const submittedHere = new Map([["m9", 20]]);
+  expect(project({ model, outbox, submittedHere }).map((row) => row.id)).toEqual(["unsent", "m9"]);
+});
+
+test("a message that left the queue stands ahead of the later ones that still wait", () => {
+  const { queue, pendingMutations } = numberedQueue(9, 11);
+  const order = (...extra: PendingMutation[]) =>
+    project({ model: threadModel({ queue, pendingMutations: [...pendingMutations, ...extra] }) }).map((row) => row.id);
+  // The queue frame that dropped the entry came before the set that says who took it.
+  expect(order(numbered(8))).toEqual(["m8", "m9", "m11"]);
+  expect(order(numbered(10))).toEqual(["m10", "m9", "m11"]);
+  // A claim or a steer took its entry, whatever its number.
+  expect(order(numbered(12, { executionState: "claimed" }))).toEqual(["m12", "m9", "m11"]);
+  expect(order(pending("promote", "turn/promoteQueuedAsSteer", "m12", { queueEntryIds: ["queue_12"] }))).toEqual([
+    "promote",
+    "m9",
+    "m11",
+  ]);
+  expect(order(pending("drain", "turn/drainAsSteer", "both", { queueEntryIds: ["queue_8", "queue_12"] }))).toEqual([
+    "drain",
+    "m9",
+    "m11",
+  ]);
+});
+
+test("a consumed or carried entry stands ahead whatever its number", () => {
+  const { queue, pendingMutations } = numberedQueue(9);
+  const consumed = (entry: number) => ({
+    entryId: `queue_${entry}`,
+    clientMutationId: `m${entry}`,
+    text: `m${entry}`,
+    textComplete: true,
+    imageCount: 0,
+    skillNames: [],
+    commandNames: [],
+  });
+  const rows = project({
+    model: threadModel({ queue, pendingMutations: [...pendingMutations, numbered(10)] }),
+    consumedQueueEntries: [consumed(10), consumed(12)],
+  });
+  expect(rows.map((row) => row.queueEntryIds[0])).toEqual(["queue_10", "queue_12", "queue_9"]);
+});
+
 test("known submission times order first, unknown times after them", () => {
   const model = threadModel({ pendingMutations: [pending("m3", "turn/steer", "foreign")] });
   const rows = project({
@@ -1917,4 +2118,25 @@ test("a shut-down session's unrun start and queued message both read as held", (
     );
   expect(states("notLoaded")).toEqual({ "m-queue": "held", "m-start": "held" });
   expect(states("active")).toEqual({ "m-queue": "queued", "m-start": "sending" });
+});
+
+test("a start behind a parked message or steer goes with the next turn, after what it waits for", () => {
+  const start = pending("start", "turn/start", "from a program", { turnId: "turn_m3" });
+  const steer = pending("steer", "turn/steer", "steered", { turnId: "turn_m2" });
+  const states = (type: string, over: Parameters<typeof threadModel>[0]) =>
+    project({ model: threadModel({ status: { type }, ...over }) }).map((row) => [row.id, row.state]);
+  const queue = { depth: 1, revision: 1, ids: ["q1"], clientMutationIds: ["queued"], texts: ["queued"] };
+  const queued = pending("queued", "turn/queue", "queued", { queueEntryIds: ["q1"] });
+
+  const waiting = { queue, pendingMutations: [queued, start] };
+  expect(states("idle", waiting)).toEqual([
+    ["queued", "held"],
+    ["start", "held"],
+  ]);
+  expect(Object.fromEntries(states("active", waiting))).toEqual({ queued: "queued", start: "sending" });
+  expect(Object.fromEntries(states("idle", { pendingMutations: [start, steer] }))).toEqual({
+    start: "held",
+    steer: "steering",
+  });
+  expect(states("idle", { pendingMutations: [start] })).toEqual([["start", "sending"]]);
 });

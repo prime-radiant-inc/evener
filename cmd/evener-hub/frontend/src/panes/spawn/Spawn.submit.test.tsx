@@ -11,6 +11,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test, vi } from "vitest";
 import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
 import { selectEditorText } from "../session/testing/editor";
+import { SPAWN_DEFAULTS_PREFIX } from "./spawnDefaults";
 import { selectSpawnDirectory } from "./spawnDrafts";
 import {
   accessRowTrigger,
@@ -563,12 +564,15 @@ test("failed creation retains images and advanced/plugin settings through remoun
   expect((screen.getByLabelText("Max rounds") as HTMLInputElement).value).toBe("7");
   await openDesktopPluginSelection(user);
   expect(screen.getByRole("switch", { name: "beta" }).getAttribute("aria-checked")).toBe("false");
-  // In-memory retention must not serialize the image or prompt into defaults.
-  const stored = Array.from({ length: localStorage.length }, (_, index) =>
-    localStorage.getItem(localStorage.key(index) ?? ""),
-  );
-  expect(stored.join("\n")).not.toContain("retained-sentinel");
-  expect(stored.join("\n")).not.toContain(btoa(String.fromCharCode(9, 9, 9)));
+  // Keeping the draft must not serialize its image into localStorage, nor its
+  // prompt into the defaults of later sessions.
+  const stored = Array.from({ length: localStorage.length }, (_, index) => {
+    const key = localStorage.key(index) ?? "";
+    return { key, value: localStorage.getItem(key) };
+  });
+  const defaults = stored.filter(({ key }) => key.startsWith(SPAWN_DEFAULTS_PREFIX));
+  expect(JSON.stringify(defaults)).not.toContain("retained-sentinel");
+  expect(JSON.stringify(stored)).not.toContain(btoa(String.fromCharCode(9, 9, 9)));
   fake.on("thread/start", () => startResponse("local:abc123"));
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByTestId("spawn-submit"));

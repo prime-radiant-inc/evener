@@ -32,7 +32,7 @@ and should not be presented as reproduced production incidents.
 
 | Case | Priority | User-visible consequence | Owning subsystems |
 | --- | --- | --- | --- |
-| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
+| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped, also after a reload; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
 | [C05](#c05-queued-input-after-a-history-failure) | Medium | One failed history read moves queued messages to the refused list | S03, S10, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
@@ -41,7 +41,6 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [R01](#r01-transcript-durability-stop) | High | A healed storage problem leaves the chat permanently stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
@@ -79,7 +78,7 @@ and should not be presented as reproduced production incidents.
 results, finishes `spawned` partial errors without re-spawning, rolls back
 `preExecSpawnError` refusals as `notAccepted`, and marks post-exec spawn
 failures or pre-spawn crashes `uncertain` (`retryDisposition: "blocked"`).
-Browser (`pendingStart` in memory) and the iPhone app (saved with its launch
+Browser (`pendingStart` in the [saved form](message-recovery.md#the-new-session-form)) and the iPhone app (saved with its launch
 draft) reuse the key across transport drops and transient errors
 while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
@@ -87,7 +86,7 @@ remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
 unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
 refusal speaks only for the press it answers: after an earlier press under the
-same key whose outcome is unknown, the browser and iPhone clients keep
+same key whose outcome is unknown, the browser and the iPhone app keep
 the key and the start stays unconfirmed, so the next Start reuses the key.
 
 Keyed `thread/fork` uses the same store, announced by
@@ -108,17 +107,18 @@ feature a repeated fork makes another session.
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),
 [RemoteHubSource.StartThread](../../cmd/evener-hub/internal/appsource/remote_hub_mutations.go),
 [apiTreeSources](../../cmd/evener-hub/web_api_tree.go),
-browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx), and
+browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx) and
+[spawnDrafts.ts](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts), and
 iPhone [LaunchStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Launch/LaunchStore.swift). Covered by
 deterministic unit and integration tests (`creation_store_test.go`,
-`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`,
+`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`, `Spawn.savedForm.test.tsx`,
 and `LaunchStoreTests.swift`).
 
-**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged open
-browser Spawn pane or iPhone New session form against a capable hub and target
-host recovers the exact created session and Turn 1 without creating duplicates,
-and the iPhone app persists the key across app restarts until the
-draft is edited or cleared.
+**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged
+browser or iPhone New session form against a capable hub and target host
+recovers the exact created session and Turn 1 without creating duplicates. Both
+keep the key with the saved form, across a reload of the page or a restart of
+the app, until the form is edited or cleared.
 
 **Deferred.** Background auto-retry after closing the new-session form, a
 multi-draft pending-launches queue or UI, `evener/thread/start/cancel`
@@ -472,39 +472,6 @@ image is ever brought back rather than removed.
 scenario here.
 
 ## Runtime and continuing intent
-
-### R01 Transcript durability stop
-
-**Current behavior.** Certain authoritative transcript failures stop a served
-session. Even recorded-but-unsynced output gets only five short durability
-retries before `failClosed` latches for that Session's lifetime. Later input
-checks that latch first, so healing the filesystem does not restore the chat;
-the diagnostic instructs a restart.
-
-**Evidence.** [failClosed and retryDurabilityUntilSettledOrExhausted](../../agent/session_fail_closed.go#L54)
-set the cause without a reset;
-[refuseOnUnhealthyTranscript](../../agent/session_transcript_refusal.go#L98) checks it
-before current writer health. Existing
-`TestRetainedCompletionFailsAServedSessionClosedAfterExhaustingRetries` and
-`TestRetainedCompletionSettlesAfterRetryingTheBarrier` distinguish
-exhaustion from successful short recovery.
-
-**Decision.** Treat recoverable persistence failure as an interruption of the
-affected chat, with owned recovery and backoff rather than a permanent refusal.
-Keep available history readable and preserve drafts and pending input. Revalidate
-or replace the affected runtime under the same chat identity as needed. Once
-persistence works and the interrupted state is reconciled, automatically resume
-the already-authorized task, including after a prolonged outage. Honor existing
-budgets, explicit Stop and newer instructions. Distinguish absent records,
-retained unsynced records and ambiguous completion; inspect actual results
-instead of blindly replaying uncertain tool effects. Preserve damaged evidence
-when a remaining uncertainty needs resolution. Implementation remains pending.
-
-**Acceptance.** Hold fsync failure beyond the retry window, then heal storage.
-The same chat resumes authorized work without a restart or another user message;
-retained output appears once and uncertain completed actions are not duplicated.
-Explicit Stop, exhausted budgets and superseding instructions remain effective.
-Genuinely damaged authoritative history remains preserved for resolution.
 
 ### R02 Finished turn ownership
 

@@ -284,14 +284,23 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
 
     public var id: String { clientMutationId }
 
-    /// Is still to be done, or may have been: nothing behind it goes out
-    /// before it.
-    var holdsItsPlace: Bool { state == .submitting || state == .blockedUnknown }
+    /// Waits to go out, and no attempt of it is unresolved: the hub does not
+    /// have it.
+    public var isUnsent: Bool { state == .submitting && !attempted }
+
+    /// Whether the person can drop it from this phone: it has not gone out, a
+    /// Stop held it, or its delivery could not be confirmed. One that is out
+    /// may still be answered.
+    var isDiscardable: Bool { isUnsent || state == .blockedUnknown || state == .canceled }
 
     public var isQueueOnlySteer: Bool {
         if case .drain(let params) = payload { return params.input.isEmpty }
         return false
     }
+
+    /// Is still to be done, or may have been: nothing behind it goes out
+    /// before it.
+    var holdsItsPlace: Bool { state == .submitting || state == .blockedUnknown }
 
     /// A queue-only action has no new message text to preview.
     public var inputPreview: String {

@@ -131,7 +131,7 @@ func savedACPResume(ctx context.Context, cfg hubcore.WebConfig, id string) (hubc
 	if entry.Row().IsSubagent {
 		// The child's vendor session belongs to the root that spawned it, so
 		// no native launch can restore it.
-		return hubcore.ResumeRequest{}, appwire.InvalidParams("a delegated ACP child has no vendor session of its own; resume its owning root")
+		return hubcore.ResumeRequest{}, sessionRecoveryAdmissionError{appwire.InvalidParams("a delegated ACP child has no vendor session of its own; resume its owning root")}
 	}
 	return hubcore.ResumeRequest{ACPHarness: profile, SessionID: id, StateDir: entry.StateDir, WorkingDir: entry.Row().WorkingDir}, nil
 }

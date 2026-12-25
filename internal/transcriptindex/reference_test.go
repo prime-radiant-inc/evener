@@ -123,6 +123,8 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		awaitingItem  map[string]int
 		awaitingNames map[string]string
 		awaitingEntry int
+		// announced is the item of every call the turn's entries announced.
+		announced []int
 	}
 	var turns []*turnState
 	byID := map[string]*turnState{}
@@ -138,18 +140,25 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		s.entryIdx = append(s.entryIdx, entryIndex)
 		return len(s.items) - 1
 	}
-	// The end of a run interrupts the calls of its awaiting entry that nothing
-	// completed or interrupted before.
+	// The end of a run interrupts every call of its turn that nothing completed
+	// or interrupted before.
 	interruptAwaited := func(s *turnState, version uint64) {
-		for _, at := range s.awaitingItem {
-			if at >= 0 && s.items[at].CompletedAtEntry == 0 && s.items[at].Status != appwire.TurnStatusInterrupted {
+		for _, at := range s.announced {
+			if s.items[at].CompletedAtEntry == 0 && s.items[at].Status != appwire.TurnStatusInterrupted {
 				s.items[at].Status = appwire.TurnStatusInterrupted
 				s.items[at].Version = version
 			}
 		}
 	}
-	// pending is the calls no result has answered yet, of either format, with
-	// the assistant text recorded last.
+	// unanswered is the legacy calls no result has answered yet, oldest first,
+	// whichever group announced them.
+	type legacyCall struct {
+		turn *turnState
+		at   int
+	}
+	var unanswered []legacyCall
+	// pending is the communicate calls no result has answered yet, of either
+	// format, with the assistant text recorded last.
 	lastText := reg
 	pending := func() *apptranscript.ToolCallRegistry {
 		all := apptranscript.ToolCallRegistry{CommRawArgs: maps.Clone(reg.CommRawArgs), CommAuthorship: maps.Clone(reg.CommAuthorship),
@@ -159,10 +168,16 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		return &all
 	}
 	// settle records the pending calls as items of the turn shown last, where
-	// flushProjection shows them, once an entry ends their wait.
+	// flushProjection shows them, and interrupts the legacy calls that still
+	// run, once an entry ends their wait.
 	settle := func(entryIndex int) {
 		if lastShown == nil {
 			return
+		}
+		for _, call := range unanswered {
+			if item := &call.turn.items[call.at]; item.Status == appwire.TurnStatusInProgress {
+				item.Status, item.Version = appwire.TurnStatusInterrupted, uint64(entryIndex)
+			}
 		}
 		at := lastShown.positions[len(lastShown.positions)-1]
 		wire := []appwire.Turn{{ID: lastShown.id, Items: []appwire.ThreadItem{{Position: &at}}}}
@@ -217,14 +232,33 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 			if reg.LastAssistantTurnID == id {
 				lastText = reg
 			}
+			isResult := entry.Kind == schema.TurnTool || entry.Kind == schema.TurnToolResults
 			for j, item := range items {
 				if apptranscript.MergesByCallID(item) {
-					if at, ok := s.calls[item.CallID]; ok {
-						completedAt := s.items[at].CompletedAtEntry
-						s.items[at] = apptranscript.MergeThreadItems(s.items[at], item)
-						s.items[at].Version, s.items[at].CompletedAtEntry = uint64(entryIndex), completedAt
-						if entry.Kind == schema.TurnTool || entry.Kind == schema.TurnToolResults {
-							s.items[at].CompletedAtEntry = uint64(entryIndex)
+					call := legacyCall{turn: s, at: len(s.items)}
+					at, known := s.calls[item.CallID]
+					if known {
+						call.at = at
+					} else if isResult {
+						// A result of another group completes the latest call
+						// of its id that still misses one.
+						for _, earlier := range unanswered {
+							if earlier.turn.items[earlier.at].CallID == item.CallID {
+								call, known = earlier, true
+							}
+						}
+					}
+					unanswered = slices.DeleteFunc(unanswered, func(c legacyCall) bool { return c == call })
+					if !isResult {
+						unanswered = append(unanswered, call)
+					}
+					if known {
+						target := &call.turn.items[call.at]
+						completedAt := target.CompletedAtEntry
+						*target = apptranscript.MergeThreadItems(*target, item)
+						target.Version, target.CompletedAtEntry = uint64(entryIndex), completedAt
+						if isResult {
+							target.CompletedAtEntry = uint64(entryIndex)
 						}
 						continue
 					}
@@ -344,6 +378,9 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 				}
 			}
 			added[parts[j]] = add(s, item, entryIndex, parts[j])
+			if entry.Kind != schema.TurnTool && entry.Kind != schema.TurnToolResults && apptranscript.MergesByCallID(item) {
+				s.announced = append(s.announced, added[parts[j]])
+			}
 		}
 		if entry.Kind == schema.TurnAssistant {
 			calls := map[string]int{}
