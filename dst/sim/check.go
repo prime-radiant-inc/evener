@@ -531,8 +531,12 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		if rec == nil {
 			continue
 		}
-		final := "" // the turn that has given its last answer
+		final := ""       // the turn that has given its last answer
+		var from []string // messages a copy has from its source
 		for _, e := range rec.Entries {
+			if e.Old && e.Kind == "USER_INPUT" {
+				from = append(from, markersIn(e.Text)...)
+			}
 			switch {
 			case e.Kind == "USER_INPUT" || e.Kind == "STEERING":
 				final = ""
@@ -549,6 +553,9 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		for _, e := range rec.Entries {
 			if e.Kind == "ASSISTANT" && !e.Old {
 				for _, m := range e.marks() {
+					if count[m] > 0 && slices.ContainsFunc(from, func(x string) bool { return strings.HasPrefix(m, "<"+x+".") }) {
+						continue // the copy answers for itself what its source had left open
+					}
 					count[m]++
 				}
 			}
