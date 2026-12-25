@@ -125,13 +125,19 @@ func stepVerb(do string) func(r *Runner, c *Client, s Step) {
 }
 
 // choose returns one move of the active features with a chance that fits their
-// weights, given that the built-in moves weigh 100.
+// weights, given that the built-in moves weigh 100. A feature that was drawn
+// but has not come yet weighs more, or half of the plans that a rare one gets
+// would do without it.
 func (g *generator) choose(moves func(f *Feature) []Move) *Move {
 	var all []Move
+	var by []string
 	weights := []int{100}
 	for _, f := range g.features {
 		for _, m := range moves(f) {
-			all = append(all, m)
+			all, by = append(all, m), append(by, f.Name)
+			if !g.came[f.Name] {
+				m.Weight *= 3
+			}
 			weights = append(weights, m.Weight)
 		}
 	}
@@ -139,6 +145,7 @@ func (g *generator) choose(moves func(f *Feature) []Move) *Move {
 		return nil
 	}
 	if i := g.r.weighted(weights); i > 0 {
+		g.came[by[i-1]] = true
 		return &all[i-1]
 	}
 	return nil
