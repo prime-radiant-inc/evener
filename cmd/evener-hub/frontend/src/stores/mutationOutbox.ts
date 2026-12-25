@@ -7,6 +7,7 @@ import type {
   MutationRecord as PackageMutationRecord,
   MutationRecoveryRecord as PackageMutationRecoveryRecord,
 } from "@evener/appwire-client/state/mutation";
+import { effectiveWireId } from "@evener/appwire-client/state/mutation";
 
 export type { MutationOutboxState, MutationRecoveryKind } from "@evener/appwire-client/state/mutation";
 
@@ -35,6 +36,28 @@ export function isUnansweredClear(record: MutationRecoveryRecord): boolean {
     record.state === "blockedUnknown" &&
     record.recoveryReason === undefined
   );
+}
+
+// The recovery row that holds a queued message while its queue cancel, named
+// here by its wire id, asks the daemon to hand the message back for editing.
+// The id is the only tie between the two rows.
+export function takenBackMessageId(cancelWireId: string): string {
+  return `${cancelWireId}:edit`;
+}
+
+// The saved messages that belong to the daemon's queue: their cancel is open, or
+// was refused by a tab that knows nothing of them, so nobody may offer or move
+// them on their own. A superseded cancel says nothing; the row that took its
+// place does.
+export function messagesInQueue(
+  outbox: readonly MutationOutboxRecord[],
+  recovery: readonly MutationRecoveryRecord[],
+): Set<string> {
+  const cancels = [
+    ...outbox.filter((record) => record.state !== "superseded"),
+    ...recovery.filter((record) => record.recoveryKind === "rejected"),
+  ].filter((record) => record.method === "turn/cancelQueued");
+  return new Set(cancels.map((record) => takenBackMessageId(effectiveWireId(record))));
 }
 
 // The class itself is the package's (state/mutation/outbox.ts): discovery over

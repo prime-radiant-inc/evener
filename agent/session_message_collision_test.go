@@ -321,6 +321,45 @@ func TestAPromoteFollowsItsMessage(t *testing.T) {
 	assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits", "moved up"})
 }
 
+// A cancel names one message, wherever it stands now, and takes no other one
+// in the place of a message that has started.
+func TestACancelFollowsItsMessage(t *testing.T) {
+	t.Parallel()
+	var sess *Session
+	var entries []string
+	cancelAt := func(id string, index int, entryID string) (appwire.TurnCancelQueuedResponse, error) {
+		return sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: id, Index: index, ExpectedEntryID: entryID})
+	}
+	sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+		if _, err := cancelAt("cm-started", 0, entries[0]); !isClientMutationConflict(err) {
+			t.Errorf("cancel of the message that runs = %v, want a conflict", err)
+		}
+		if got := sess.QueueIDs(); !slices.Equal(got, entries[1:]) {
+			t.Errorf("queue = %q, want %q: another message went in place of the one that runs", got, entries[1:])
+		}
+		if response, err := cancelAt("cm-moved", 2, entries[2]); err != nil || response.RemovedText != "moved up" {
+			t.Errorf("the cancel took %q (%v), want the message it names", response.RemovedText, err)
+		}
+		if _, err := cancelAt("cm-again", 1, entries[2]); !isClientMutationConflict(err) {
+			t.Errorf("cancel of a removed message = %v, want a conflict", err)
+		}
+		if response, err := cancelAt("cm-moved", 0, entries[2]); err != nil || response.RemovedText != "moved up" {
+			t.Errorf("the repeated cancel got %q (%v), want its first answer", response.RemovedText, err)
+		}
+		if response, err := cancelAt("cm-moved", 0, entries[1]); err == nil {
+			t.Errorf("a cancel of another message got %q, the answer of the first", response.RemovedText)
+		}
+		return agenttest.FinalResponse("done")
+	})
+	queueOneMutation(t, sess, "cm-runs", "runs")
+	queueOneMutation(t, sess, "cm-waits", "waits")
+	queueOneMutation(t, sess, "cm-moved-up", "moved up")
+	entries = sess.QueueIDs()
+
+	runServeProbes(t, sess)
+	assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits"})
+}
+
 func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
 	t.Parallel()
 	actor := schema.SessionActor{Kind: "human"}

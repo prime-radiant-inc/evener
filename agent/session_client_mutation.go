@@ -176,6 +176,18 @@ type clientMutationRecord struct {
 	reservationReleased bool
 }
 
+// answers reports whether request is the one this record was made for. A
+// turn/cancelQueued that names its message by entry id is the same request
+// wherever its client saw that message stand.
+func (r clientMutationRecord) answers(request clientMutationRequest) bool {
+	if r.Method != request.Method {
+		return false
+	}
+	entryID := request.Preconditions.ExpectedEntryID
+	return r.PayloadHash == request.PayloadHash ||
+		r.Method == clientMutationMethodCancel && entryID != "" && r.Preconditions.ExpectedEntryID == entryID
+}
+
 type clientMutationFailure struct {
 	Message string `json:"message"`
 }
@@ -2217,7 +2229,7 @@ func (s *clientMutationStore) executeAtomic(
 
 	current, exists := s.state.Journal[request.ClientMutationID]
 	if exists {
-		if current.Method != request.Method || current.PayloadHash != request.PayloadHash {
+		if !current.answers(request) {
 			return clientMutationLookup{}, errClientMutationMismatch
 		}
 		switch current.OperationState {
@@ -2355,7 +2367,7 @@ func (s *clientMutationStore) reservePrepared(
 
 	current, exists := s.state.Journal[request.ClientMutationID]
 	if exists {
-		if current.Method != request.Method || current.PayloadHash != request.PayloadHash {
+		if !current.answers(request) {
 			return clientMutationLookup{}, errClientMutationMismatch
 		}
 		switch current.OperationState {

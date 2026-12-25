@@ -794,6 +794,44 @@ test.each(
   settled.close();
 });
 
+test("an edit that nobody has answered shows the message's words to copy, not to edit", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  const storage = new MutationOutboxIndexedDB();
+  const input = [{ type: "text", text: "words that may still wait" }];
+  const message = {
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input },
+    attachments: [],
+    composerText: "words that may still wait",
+    optimisticDisplay: { method: "turn/queue", input },
+  };
+  const cancel = await storage.enqueueIntent(
+    {
+      ...message,
+      method: "turn/cancelQueued",
+      payload: { ref: "ref_a", index: 0, expectedEntryId: "entry_1" },
+      composerText: undefined,
+      optimisticDisplay: { method: "turn/cancelQueued" },
+    },
+    undefined,
+    message,
+  );
+  await storage.markAttempted(cancel.clientMutationId);
+  await storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
+  storage.close();
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+
+  const row = screen.getByText("words that may still wait").closest("li");
+  if (row === null) throw new Error("the words stand in no row");
+  expect(within(row).getByRole("button", { name: "Copy" })).toBeTruthy();
+  expect(within(row).queryByRole("button", { name: "Edit message" })).toBeNull();
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
 // A Clear that got no answer may have been carried out, so the person decides:
 // Retry sends it again under its own wire id, and Dismiss drops it.
 test("a clear with no answer from a stopped session offers Retry and Dismiss", async () => {
