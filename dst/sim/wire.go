@@ -680,8 +680,9 @@ func (r *Runner) idleStops(c *Client, rows []Row) {
 	}
 }
 
-// repliedBefore reports whether somebody else's message or reply went to the
-// question that x was meant to answer.
+// repliedBefore reports whether the question that x was meant to answer had
+// its one reply: a message or a reply of somebody else, or a message that had
+// waited and ran as soon as the question stood, whoever sent it.
 func (r *Runner) repliedBefore(x Refusal) bool {
 	chat := r.chatOf(x.Thread)
 	if chat == nil {
@@ -693,7 +694,10 @@ func (r *Runner) repliedBefore(x Refusal) bool {
 			asked = c.Ended
 		}
 	}
-	return asked >= 0 && (slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+	return asked >= 0 && (slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
+		return c.Session == chat.ID && c.At > asked && c.At <= x.At && c.Round == 0 && !c.Side && !c.notice &&
+			slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == c.Marker })
+	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Chat == chat.Slot && s.Taken && s.Client != x.Client && s.At > asked && s.At <= x.At
 	}) || slices.ContainsFunc(r.W.replies, func(y ask) bool {
 		return y.thread == x.Thread && y.client != x.Client && y.at > asked && y.at <= x.At

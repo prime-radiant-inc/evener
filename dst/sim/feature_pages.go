@@ -109,7 +109,16 @@ func (r *Runner) checkPages() {
 			if want == nil || own == nil {
 				continue
 			}
-			if d := diff(want, own); d != "" {
+			old := r.versions.lacked("meters")
+			d := diff(shared(want, old), shared(own, old))
+			if d != "" && more.n > 0 { // what came after the visit stands folded there
+				r.act(c, map[string]any{"do": "visit", "page": page, "more": more.n})
+				w.Run(5*time.Second, nil)
+				if own = r.standing(c, region); own != nil {
+					d = diff(shared(want, old), shared(own, old))
+				}
+			}
+			if d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
 			}
 		}

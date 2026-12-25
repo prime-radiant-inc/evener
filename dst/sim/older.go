@@ -165,17 +165,17 @@ func (v *versions) lacked(name string) bool {
 // tellsServed reports whether the hubs between a client and a conversation say
 // what they read it from. Without that, a client that got no answer cannot
 // know that no daemon runs the conversation, and waits for the person.
-func (v *versions) tellsServed(c *Chat) bool {
-	if v == nil {
-		return true
-	}
+func (v *versions) tellsServed(c *Chat) bool { return !slices.Contains(v.between(c), "history") }
+
+// between is what the hubs between a client and a conversation lack.
+func (v *versions) between(c *Chat) []string {
 	hubs := v.hub()
-	if c.Host != "" {
+	if v != nil && c != nil && c.Host != "" {
 		if far := v.hubAt(farHost); far != nil {
 			hubs = union(hubs, v.running[far])
 		}
 	}
-	return !slices.Contains(hubs, "history")
+	return hubs
 }
 
 func (v *versions) isHub(p *kernel.Proc) bool {

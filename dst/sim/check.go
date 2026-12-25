@@ -345,10 +345,10 @@ func (r *Runner) keepsSeen(list []Listed) bool {
 // It does not in an older version, nor of a session without a daemon or of
 // which no turn has ended: then every device goes by what it showed itself.
 func (r *Runner) knowsSeen(ref string) bool {
-	if hub := r.versions.hub(); slices.Contains(hub, "seen") || slices.Contains(hub, "facts") {
+	c := r.chatOf(ref)
+	if hubs := r.versions.between(c); slices.Contains(hubs, "seen") || slices.Contains(hubs, "facts") {
 		return false
 	}
-	c := r.chatOf(ref)
 	if c == nil || c.File == "" || c.Daemon == nil || c.Daemon.Exited {
 		return false
 	}
