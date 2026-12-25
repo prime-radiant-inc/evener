@@ -7,7 +7,7 @@ import { ALL_TRUE_CAPS, makeThread } from "./conversationTestUtils";
 
 const ref = "local:child";
 
-async function openAgainst(count: number, pageBefore: boolean, window = 10) {
+async function openAgainst(count: number, pageBefore: boolean, window = 10, saved = false) {
 	const { pageBefore: _named, ...caps } = ALL_TRUE_CAPS;
 	const hub = new OlderPagesHub({
 		count,
@@ -27,6 +27,7 @@ async function openAgainst(count: number, pageBefore: boolean, window = 10) {
 				},
 			}),
 	});
+	hub.saved = saved;
 	const client = new FakeClient("ready");
 	client.on("thread/read", hub.read);
 	client.on("thread/turns/list", hub.list);
@@ -200,6 +201,59 @@ describe("older pages when a re-read leaves rows missing in between", () => {
 		expect(store.getState().savedView).toBeNull();
 		await toTheStart();
 		expect(shown()).toEqual(rows(1, 100));
+		expect(store.getState().error).toBeNull();
+	});
+});
+
+describe("older pages of a saved view on a hub that does not page from a position", () => {
+	it("goes on to the start when the first older page comes from the saved index", async () => {
+		const { hub, store, shown, toTheStart, loadOlder } = await openAgainst(60, false);
+		hub.saved = true;
+		await loadOlder();
+		expect(store.getState().savedView).not.toBeNull();
+		await toTheStart();
+		expect(shown()).toEqual(rows(1, 60));
+		expect(hub.pages).toHaveLength(5);
+		expect((await loadOlder()).status).toBe("ignored");
+		expect(hub.pages).toHaveLength(5);
+	});
+
+	it("goes on to the start when the conversation opens as a saved view", async () => {
+		const { hub, store, shown, toTheStart } = await openAgainst(60, false, 10, true);
+		expect(store.getState().savedView).not.toBeNull();
+		await toTheStart();
+		expect(shown()).toEqual(rows(1, 60));
+		expect(hub.pages).toHaveLength(5);
+	});
+
+	it("offers nothing older for a saved view that holds the whole conversation", async () => {
+		const { hub, store, loadOlder } = await openAgainst(5, false, 10, true);
+		expect(olderPageKey(store.getState())).toBeNull();
+		expect((await loadOlder()).status).toBe("ignored");
+		expect(hub.pages).toHaveLength(0);
+	});
+
+	it("keeps its place when the saved view is read again", async () => {
+		const { hub, service, store, shown, toTheStart, loadOlder } = await openAgainst(60, false, 10, true);
+		await loadOlder();
+		await loadOlder();
+		await store.getState().rehydrate(service);
+		await loadOlder();
+		expect(hub.served.at(-1)).toEqual(rows(21, 30));
+		await toTheStart();
+		expect(shown()).toEqual(rows(1, 60));
+	});
+
+	it("goes on in the live view once the session runs again", async () => {
+		const { hub, store, shown, toTheStart, loadOlder } = await openAgainst(60, false);
+		hub.saved = true;
+		await loadOlder();
+		hub.saved = false;
+		hub.restart();
+		expect((await loadOlder()).status).toBe("loaded");
+		expect(store.getState().savedView).toBeNull();
+		await toTheStart();
+		expect(shown()).toEqual(rows(1, 60));
 		expect(store.getState().error).toBeNull();
 	});
 });

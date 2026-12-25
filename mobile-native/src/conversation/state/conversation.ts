@@ -344,6 +344,13 @@ export interface ConversationState {
 	// the trimmed rows back by naming the oldest row kept (thread/turns/list's
 	// before), rebasing olderCursor when there is one.
 	readonly trimmedAbove: boolean;
+	// Whether the hub last said it pages this thread from a before position
+	// (ThreadCapabilities.pageBefore), on a read or on a status frame it
+	// relayed; a frame straight from a daemon names none. A hub that doesn't say
+	// so (an older hub, or a thread on another host until #3176) keeps every
+	// row, since trimmed rows couldn't come back: a memory trade-off that lasts
+	// until it does. Its older pages are asked for by cursor alone.
+	readonly pagesBefore: boolean;
 	readonly hasEarlierItems: boolean;
 	// The saved view this fallback pages: the identity it was installed under,
 	// its own progress and its exhaustion. One record owns all three so a page
@@ -538,10 +545,14 @@ export function truncateItem(
  * rows already held. */
 /** One saved view's paging state. `identity` is the resolved thread, session
  * and instance the page must still belong to; `before` is the oldest held
- * position its next page starts from; `exhausted` means it has handed back an
- * empty page. */
+ * position its next page starts from; `cursor` is the saved index's own
+ * continuation, for a hub that doesn't page from a position, or null at the
+ * end of history; `refused` means the hub no longer takes that cursor;
+ * `exhausted` means the view has handed back an empty page. */
 export interface SavedViewPaging {
 	identity: string;
+	cursor: string | null;
+	refused?: boolean;
 	exhausted: boolean;
 }
 
@@ -553,10 +564,13 @@ function savedViewIdentity(
 	return `${conversation?.threadId ?? ""}/${conversation?.imageSessionId ?? ""}/${conversation?.instanceId ?? ""}`;
 }
 
-function savedViewRecord(conversation: MobileConversation | null | undefined): SavedViewPaging | null {
+function savedViewRecord(
+	conversation: MobileConversation | null | undefined,
+	cursor: string | null,
+): SavedViewPaging | null {
 	const facts = conversation?.servingFacts;
 	if (facts?.servedFrom !== "saved-index" || facts.fallbackReason === undefined) return null;
-	return { identity: savedViewIdentity(conversation), exhausted: false };
+	return { identity: savedViewIdentity(conversation), cursor, exhausted: false };
 }
 
 export function trimBoundary(
@@ -570,46 +584,43 @@ export function trimBoundary(
 	)?.position;
 }
 
-/** The next older page as one key, for telling page attempts apart, or null
- * when nothing older is known: the cursor, the trim boundary, or both. */
-export function olderPageKey(
-	state: Pick<ConversationState, "olderCursor" | "trimmedAbove" | "conversation"> & {
-		savedView?: SavedViewPaging | null;
-	},
-): string | null {
-	if (state.savedView) {
-		// The saved view advances from its own oldest held row; an empty page
-		// behind it ends the view even though the live cursor is retained.
-		if (state.savedView.exhausted || !state.conversation) return null;
-		const position = oldestConnectedPosition(state.conversation);
-		if (position === undefined) return null;
-		return JSON.stringify(["saved", state.savedView.identity, position.entry, position.item]);
-	}
-	const before = trimBoundary(state);
-	if (before === undefined && state.olderCursor === null) return null;
-	// JSON keeps the hub's opaque cursor from running into the boundary.
-	return JSON.stringify([state.olderCursor, before?.entry, before?.item]);
-}
+type OlderPageState = Pick<ConversationState, "olderCursor" | "trimmedAbove" | "conversation"> &
+	Partial<Pick<ConversationState, "savedView" | "pagesBefore">>;
 
-/** What the next older page is asked with, or null when nothing older is
- * known: the cursor, and beside it the position held rows reach down to when
- * the cursor doesn't stand there. */
-function olderPageRequest(
-	state: Pick<ConversationState, "olderCursor" | "trimmedAbove" | "conversation" | "savedView">,
-	pagesBefore: boolean,
-): { cursor: string | null; before?: ThreadItemPosition } | null {
+/** What the next older page is asked with, or null when nothing older can be
+ * had: a cursor, the position held rows reach down to, or both. */
+function olderPageRequest(state: OlderPageState): { cursor: string | null; before?: ThreadItemPosition } | null {
 	if (state.conversation === null) return null;
-	// While a saved fallback is being shown, the live cursor names another
-	// projection: page the saved view cursor-free from the oldest held row
-	// and keep the live continuation for recovery.
-	const cursor = state.savedView !== null ? null : state.olderCursor;
-	const required = state.savedView !== null ? oldestConnectedPosition(state.conversation) : trimBoundary(state);
+	const pagesBefore = state.pagesBefore !== false;
 	// A hub that has stopped paging from a before position since the trim
 	// can't bring those rows back, so nothing above them is asked for.
-	if (required !== undefined && !pagesBefore) return null;
-	const before = required ?? (pagesBefore ? olderPageBefore(state.conversation) : undefined);
-	if (cursor === null && before === undefined) return null;
-	return { cursor, ...(before !== undefined ? { before } : {}) };
+	if (state.trimmedAbove && !pagesBefore) return null;
+	const { savedView } = state;
+	if (savedView) {
+		// While a saved fallback is being shown, the live cursor names another
+		// projection and is kept for recovery. The view pages from the oldest
+		// row it reaches, or by the saved index's own cursor when the hub
+		// doesn't page from a position.
+		if (savedView.exhausted) return null;
+		if (!pagesBefore) return savedView.cursor === null ? null : { cursor: savedView.cursor };
+		const before = oldestConnectedPosition(state.conversation);
+		return before === undefined ? null : { cursor: null, before };
+	}
+	const before = trimBoundary(state) ?? (pagesBefore ? olderPageBefore(state.conversation) : undefined);
+	if (state.olderCursor === null && before === undefined) return null;
+	return { cursor: state.olderCursor, ...(before !== undefined ? { before } : {}) };
+}
+
+/** The next older page as one key, for telling page attempts apart, or null
+ * when loadOlder would ask for nothing. */
+export function olderPageKey(state: OlderPageState): string | null {
+	const request = olderPageRequest(state);
+	if (request === null) return null;
+	const { cursor, before } = request;
+	if (state.savedView)
+		return JSON.stringify(["saved", state.savedView.identity, ...(before ? [before.entry, before.item] : [cursor])]);
+	// JSON keeps the hub's opaque cursor from running into the boundary.
+	return JSON.stringify([cursor, before?.entry, before?.item]);
 }
 
 /** Whether two older pages would be asked for the same way. */
@@ -818,17 +829,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 
 	// Whether the reader follows the live end (setFollowingLiveEnd).
 	let followingLiveEnd = true;
-	// Whether the hub last said it pages this thread from a before position
-	// (ThreadCapabilities.pageBefore), on a read or on a status frame it
-	// relayed; a frame straight from a daemon names none. A hub that doesn't say
-	// so (an older hub, or a thread on another host until #3176) keeps every
-	// row, since trimmed rows couldn't come back: a memory trade-off that lasts
-	// until it does.
-	let pagesBefore = false;
 	/** Takes the hub's pageBefore when it says one as a boolean, `otherwise`
 	 * when it doesn't. */
 	function adoptPageBefore(said: unknown, otherwise: boolean): void {
-		pagesBefore = typeof said === "boolean" ? said : otherwise;
+		const pagesBefore = typeof said === "boolean" ? said : otherwise;
+		if (storeGet?.().pagesBefore !== pagesBefore) storeSet?.({ pagesBefore });
 	}
 	function adoptRead(conversation: MobileConversation): void {
 		adoptPageBefore(conversation.capabilities?.pageBefore, false);
@@ -838,7 +843,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// reader follows the live end of a thread the hub pages from a before
 	// position, every row otherwise.
 	function retainedRows(rows: MobileTimelineItem[]): MobileTimelineItem[] {
-		return followingLiveEnd && pagesBefore ? capItems(rows) : rows;
+		return followingLiveEnd && storeGet?.().pagesBefore ? capItems(rows) : rows;
 	}
 
 	// The display boundary every publish runs: the cap (retainedRows) and the
@@ -895,6 +900,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// Late-bound store getter — assigned inside create() so requestRehydrate
 	// (called from applyNotification) can access get().rehydrate.
 	let storeGet: (() => LiveConversationState) | null = null;
+	let storeSet: ((state: Partial<ConversationState>) => void) | null = null;
 	// Late-bound canonical-read invalidation — assigned inside create() so a
 	// request made here (a frame's resync/gap, a page's invalidation) drops
 	// live-tail authority synchronously, before the scheduler's effect starts.
@@ -1252,6 +1258,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 			}
 		};
 		storeGet = get;
+		storeSet = set;
 		// The one chokepoint for canonical-read validity transitions. Guarded so
 		// a repeated request does not churn subscribers.
 		const markLatest = (next: LatestReadState) => {
@@ -1406,6 +1413,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 			displayConfig: options.displayConfig ?? null,
 			olderCursor: null,
 			trimmedAbove: false,
+			pagesBefore: false,
 			hasEarlierItems: false,
 			savedView: null,
 			hasLaterItems: false,
@@ -1635,7 +1643,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						...trimmedState(trimmed),
 						status: "open",
 						olderCursor,
-						savedView: savedViewRecord(bounded),
+						savedView: savedViewRecord(bounded, olderCursor),
 						hasEarlierItems: hasEarlierItems ?? false,
 						hasLaterItems: hasLaterItems ?? false,
 						latestReadState: historySupportsCanonicalRead(bounded) ? "ready" : "unknown",
@@ -1845,7 +1853,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const heldSnapshot = heldHistory?.incarnation
 						? { incarnation: heldHistory.incarnation, length: heldHistory.length }
 						: undefined;
-					const { conversation, changes, deltaOnly, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
+					const { conversation, olderCursor, changes, deltaOnly, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
 						await service.readProjection(ref, heldSnapshot);
 					// I1: Suppress stale work — if the binding epoch changed, the store
 					// switched to a different service/ref. Do not commit.
@@ -2151,13 +2159,25 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							mergedTurns,
 						),
 					);
+					const readView = savedViewRecord(committedConversation, olderCursor ?? null);
+					const heldView = currentSnapshot.savedView;
+					// The held saved cursor stands below the pages it brought: it stays
+					// by the same rule as a live one (olderPagingAfterRead).
+					const keepsViewCursor =
+						readView !== null &&
+						heldView?.identity === readView.identity &&
+						!heldView.refused &&
+						mergesHeldHistory &&
+						merged.olderGap === currentConvForMerge?.olderGap;
+					const nextSavedView =
+						readView !== null && keepsViewCursor ? { ...readView, cursor: heldView.cursor } : readView;
 					const commitBase: Partial<ConversationState> = {
 						conversation: committedConversation,
 						// A read of another instance replaces the window, and with it
 						// any trim above it; the same instance keeps its trim.
 						...(replacesInstance ? { trimmedAbove: rehydrateTrimmed } : rehydrateTrimmed ? { trimmedAbove: true } : {}),
 						olderCursor: mergedCursor,
-						savedView: savedViewRecord(committedConversation),
+						savedView: nextSavedView,
 						hasEarlierItems: hasEarlierItems ?? currentSnapshot.hasEarlierItems,
 						hasLaterItems: hasLaterItems ?? currentSnapshot.hasLaterItems,
 						draft: currentState.draft,
@@ -2220,7 +2240,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// Older history is above: past the cursor, or trimmed from the top by
 				// the cap, when the page names the oldest row kept (thread/turns/list's
 				// before), rebasing the cursor when there is one.
-				let request = olderPageRequest(entry, pagesBefore);
+				let request = olderPageRequest(entry);
 				if (request === null) return { status: "ignored" };
 				let savedView = entry.savedView;
 				let gap = entry.conversation?.olderGap;
@@ -2240,32 +2260,44 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				const entryErrorRev = errorOwnerRev;
 				set({ loadingOlder: true });
 				try {
-					let result: Awaited<ReturnType<typeof service.loadOlder>>;
-					try {
-						result = await service.loadOlder(request.cursor, request.before);
-					} catch (err) {
-						// The hub refuses a cursor it no longer knows: it restarted, or the
-						// transcript was rewritten. Re-read through the operation's
-						// still-current binding (a stale page from service A must not use
-						// service B after a rebind, even if both conversations share a
-						// ref), then go on from the read's own cursor. A second refusal is
-						// this page's failure.
-						if (!isStaleCursorError(err) || !opBinding.projected || !isBindingCurrent(opBinding)) throw err;
-						const refused = get().conversation;
-						if (refused !== null && request.cursor !== null) set({ conversation: refuseOlderCursor(refused) });
-						await get().rehydrate(opBinding.service);
-						if (!isBindingCurrent(opBinding) || get().conversationGeneration !== gen) return { status: "ignored" };
-						if (olderToken !== loadOlderToken) return { status: "ignored" };
-						const next = olderPageRequest(get(), pagesBefore);
-						if (sameOlderPage(next, request)) throw err;
-						if (next === null) {
-							set({ loadingOlder: false });
-							return { status: "ignored" };
+					let result: Awaited<ReturnType<typeof service.loadOlder>> | undefined;
+					let refusedLive = false;
+					let refusedSaved = false;
+					while (result === undefined) {
+						try {
+							result = await service.loadOlder(request.cursor, request.before);
+						} catch (err) {
+							// The hub refuses a cursor it no longer knows: it restarted, or the
+							// transcript was rewritten. Re-read through the operation's
+							// still-current binding (a stale page from service A must not use
+							// service B after a rebind, even if both conversations share a
+							// ref), then go on from the read's own cursor. The live and the
+							// saved view each get one such read; a further refusal is this
+							// page's failure.
+							if (!isStaleCursorError(err) || !opBinding.projected || !isBindingCurrent(opBinding)) throw err;
+							if (savedView === null ? refusedLive : refusedSaved) throw err;
+							const refused = get();
+							if (savedView === null) {
+								refusedLive = true;
+								if (refused.conversation !== null && request.cursor !== null)
+									set({ conversation: refuseOlderCursor(refused.conversation) });
+							} else {
+								refusedSaved = true;
+								if (refused.savedView !== null) set({ savedView: { ...refused.savedView, refused: true } });
+							}
+							await get().rehydrate(opBinding.service);
+							if (!isBindingCurrent(opBinding) || get().conversationGeneration !== gen) return { status: "ignored" };
+							if (olderToken !== loadOlderToken) return { status: "ignored" };
+							const next = olderPageRequest(get());
+							if (sameOlderPage(next, request)) throw err;
+							if (next === null) {
+								set({ loadingOlder: false });
+								return { status: "ignored" };
+							}
+							request = next;
+							savedView = get().savedView;
+							gap = get().conversation?.olderGap;
 						}
-						request = next;
-						savedView = get().savedView;
-						gap = get().conversation?.olderGap;
-						result = await service.loadOlder(request.cursor, request.before);
 					}
 					// C1: Recheck the exact operation binding after the await. If the
 					// binding changed (rebind to B), A's completion makes ZERO state
@@ -2349,12 +2381,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// A page can itself be the first saved-index answer while the
 						// live view is current (the daemon went away before it). That
 						// page installs the saved view for everything after it: its own
-						// cursor belongs to the saved projection, so the live
-						// continuation is kept instead, and later pages ask cursor-free.
+						// cursor belongs to the saved projection, so it goes with the view
+						// and the live continuation is kept for recovery.
 						const pageFacts = savedView === null ? historyServingFacts(result.turnsPage) : undefined;
 						const pageFallback = savedView === null && historyFallback(pageFacts);
 						const effectiveSavedView: SavedViewPaging | null =
-							savedView ?? (pageFallback ? { identity: savedViewIdentity(currentConv), exhausted: false } : null);
+							savedView ??
+							(pageFallback ? { identity: savedViewIdentity(currentConv), cursor: null, exhausted: false } : null);
 						const versionedMerge =
 							effectiveSavedView !== null
 								? mergeSavedViewPage(currentConv, result.turnsPage)
@@ -2497,7 +2530,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							savedView:
 								effectiveSavedView === null
 									? null
-									: { ...effectiveSavedView, exhausted: (result.turnsPage.data ?? []).length === 0 },
+									: {
+											...effectiveSavedView,
+											cursor: result.nextCursor ?? null,
+											exhausted: (result.turnsPage.data ?? []).length === 0,
+										},
 							hasLaterItems: result.hasLaterItems ?? get().hasLaterItems,
 							loadingOlder: false,
 						});
@@ -2849,7 +2886,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// A status frame the hub relays names pageBefore for its thread; one
 				// straight from a daemon names none and leaves the last answer.
 				if (n.method === "thread/status/changed" && n.params.threadId === state.conversation.threadId)
-					adoptPageBefore(n.params.capabilities?.pageBefore, pagesBefore);
+					adoptPageBefore(n.params.capabilities?.pageBefore, get().pagesBefore);
 
 				// Every frame about this thread folds into the package reducer's
 				// model, and the display rows are a projection of that model: one
