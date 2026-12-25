@@ -239,6 +239,9 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 		link = n.Between
 	}
 	for again := time.Second; link.Down || m.Off; again *= 2 { // the handshake is sent again, as TCP does
+		if l != nil && l.addr.Network() == "unix" { // no packets there: it gets through as soon as the other side goes on
+			again = 50 * time.Millisecond
+		}
 		select {
 		case <-time.After(again):
 		case <-ctx.Done():
