@@ -1,11 +1,12 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { runnerImport, searchForWorkspaceRoot } from "vite";
 import { configDefaults, defineConfig, type Plugin } from "vitest/config";
+import { defaultMaxWorkers } from "./scripts/defaultMaxWorkers.mjs";
 import { glassWorker } from "./scripts/glassWorker.mjs";
+import { stallWatchdog } from "./scripts/stallWatchdog.mjs";
 
 // The dev server proxies every hub-owned route to a locally running evener-hub.
 // Cookies are port-agnostic on localhost, so the /auth/<token> capability flow
@@ -96,8 +97,20 @@ if (Object.hasOwn(process.env, "EVENER_HUB_ADDR"))
   throw new Error("EVENER_HUB_ADDR has been removed; set EVENER_HUB_URL to an HTTP(S) origin.");
 const hub = parseHubOrigin(process.env.EVENER_HUB_URL ?? "http://127.0.0.1:9180");
 
+// A test file that reports nothing for its phase's own deadline plus this grace
+// fails the run (scripts/stallWatchdog.mjs). An import has no deadline of its
+// own, so the grace is its whole allowance, sized at roughly five times the
+// slowest import observed under heavy CPU contention.
+const STALL_GRACE_MS = 120_000;
+
 export default defineConfig({
-  plugins: [react(), glassWorker(__dirname), restoreDistPlaceholder(), largeChunksStayLazy()],
+  plugins: [
+    react(),
+    glassWorker(__dirname),
+    restoreDistPlaceholder(),
+    largeChunksStayLazy(),
+    stallWatchdog({ graceMs: STALL_GRACE_MS }),
+  ],
   // Keep the dep-optimizer cache inside this checkout by default. Vite defaults
   // it to node_modules/.vite, and fleet worktrees symlink node_modules to ONE
   // shared install (docs/developing-evener/conventions/agent-fleets.md), so
@@ -277,14 +290,15 @@ export default defineConfig({
     isolate: true,
     // Vitest 4 moved threads.maxThreads/minThreads to this top-level,
     // single-value option (poolOptions.threads.* is deprecated - a
-    // `test.poolOptions` warning fires if used). This ceiling protects direct
-    // Vitest use on many-core hosts; the canonical npm test command instead
-    // sizes itself from the host's spare capacity (scripts/lib/load-aware-workers.sh),
-    // keeping four workers on an idle host so the root gate retains capacity
-    // for its Go streams. Never fewer than two, whatever the entry point: with
-    // one worker vitest shares a single VM context across every file (see
-    // src/testSetup.ts), so a one-CPU container must still get two.
-    maxWorkers: Math.max(2, Math.min(os.availableParallelism(), 12)),
+    // `test.poolOptions` warning fires if used). Direct Vitest invocations
+    // (`npx vitest run`) size from the host's spare capacity the same way the
+    // canonical npm test command does (scripts/defaultMaxWorkers.mjs and
+    // scripts/lib/load-aware-workers.sh): up to four workers on an idle host
+    // and backing off as load rises, so a loaded host is not oversubscribed.
+    // Never fewer than two, whatever the entry point: with one worker vitest
+    // shares a single VM context across every file (see src/testSetup.ts), so
+    // a one-CPU container must still get two.
+    maxWorkers: defaultMaxWorkers(),
     setupFiles: ["./src/testSetup.ts"],
     // A handful of shell suites must import the real pane modules from inside
     // beforeAll rather than statically: those modules transitively pull in
