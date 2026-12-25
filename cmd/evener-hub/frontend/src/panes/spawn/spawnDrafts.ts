@@ -37,7 +37,6 @@ import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import {
   holdsUnkeptSettings,
-  needsWithholding,
   openDraftId,
   parseSavedDraft,
   readAttachmentBytes,
@@ -316,20 +315,18 @@ type StartForm = Omit<
 >;
 type StartFormAttachments = readonly Pick<WebInputAttachment, "marker" | "kind" | "contentSha">[];
 
+function byName(settings: object): [string, unknown][] {
+  return Object.entries(settings).sort(([left], [right]) => (left < right ? -1 : 1));
+}
+
 /** Digest of everything the person put into a form that is about to start,
  * including the settings its record leaves out: the one-way hash is all storage
  * learns of them. The hub's defaults are not in it, so a page that has not read
- * them again still recognizes the form an earlier page launched. Environment
- * variables count by name, because the order they were entered in is no part of
- * the request. */
+ * them again still recognizes the form an earlier page launched. Launch settings
+ * and environment variables count by name, because the order they were entered in
+ * is no part of the request. */
 export function startFormKey(cwd: string, form: StartForm, attachments: StartFormAttachments): string {
-  const { env } = form.advancedOverrides;
-  if (env === undefined) return formDigest(cwd, form, attachments);
-  const byName = Object.fromEntries(Object.entries(env).sort(([left], [right]) => (left < right ? -1 : 1)));
-  return formDigest(cwd, { ...form, advancedOverrides: { ...form.advancedOverrides, env: byName } }, attachments);
-}
-
-function formDigest(cwd: string, form: StartForm, attachments: StartFormAttachments): string {
+  const { env, ...overrides } = form.advancedOverrides;
   // File mentions are editing-only identity, as in spawnRequestFingerprint.
   const mentions = form.mentions?.filter((mention) => mention.kind !== "file") ?? [];
   return computeTextDigest(
@@ -348,7 +345,8 @@ function formDigest(cwd: string, form: StartForm, attachments: StartFormAttachme
       form.reasoningEffort,
       form.accessMode,
       form.manager,
-      form.advancedOverrides,
+      byName(overrides),
+      byName(env ?? {}),
       form.pluginSelection,
     ]),
   );
@@ -356,24 +354,6 @@ function formDigest(cwd: string, form: StartForm, attachments: StartFormAttachme
 
 function bodyFormKey(body: SavedSpawnBody): string {
   return startFormKey(body.cwd, body.fields, body.attachments);
-}
-
-/** A record as this version keeps it. One from an earlier version can hold the
- * environment, with a digest that took the variables in the order entered. */
-function currentRecord(record: SavedSpawnDraft): SavedSpawnDraft {
-  const { cwd, fields, attachments, pendingStart } = record;
-  if (!needsWithholding(record) || pendingStart?.form !== formDigest(cwd, fields, attachments)) return record;
-  return { ...record, pendingStart: { ...pendingStart, form: bodyFormKey(record) } };
-}
-
-/** Takes the settings storage never holds out of every record an earlier
- * version wrote them to. */
-function withholdSavedSettings(): void {
-  for (const record of savedDrafts()) {
-    if (!needsWithholding(record)) continue;
-    const omittedForm = holdsUnkeptSettings(record.fields) ? bodyFormKey(record) : record.omittedForm;
-    writeSavedDraft({ ...currentRecord(record), omittedForm });
-  }
 }
 
 /** What the person would lose with a record: the words, the attachments and the
@@ -641,9 +621,7 @@ export function selectSpawnDirectory(cwd: string): SpawnDraft {
     draft = { ...state.current, cwd };
     drafts.delete("");
   }
-  const readsStorage = draft === undefined;
-  draft ??= record ? restoreDraft(currentRecord(record)) : createDraft(cwd);
-  if (readsStorage) withholdSavedSettings();
+  draft ??= record ? restoreDraft(record) : createDraft(cwd);
   drafts.set(cwd, draft);
   spawnDraftsStore.setState({ drafts, current: draft });
   draft.saved.cwd = cwd;

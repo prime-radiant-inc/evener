@@ -189,8 +189,7 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
 - Environment values and inline MCP server definitions are written neither with the
   form nor with the launch an unanswered Start keeps. The record says that they were
   left out, and the reopened form shows a notice that they must be entered again. It
-  goes when one is entered or the person dismisses it. A record from a version that
-  wrote them is read with them and written back without them when the form opens.
+  goes when one is entered or the person dismisses it.
 - Start saves its `clientMutationId`, the launch it asked for and a digest of the
   form before the request leaves. Start on the unchanged form repeats that request
   under that id, also in a later page, so the hub returns the session the first

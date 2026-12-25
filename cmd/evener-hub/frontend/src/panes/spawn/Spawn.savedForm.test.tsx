@@ -9,7 +9,6 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import * as pageReload from "../../shell/pageReload";
-import { computeTextDigest } from "../../stores/attachmentHydration";
 import { connectionStore } from "../../stores/connection";
 import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -780,70 +779,4 @@ test("a reopened tab takes the id another tab started the same form under", asyn
   await pressStart();
   await waitFor(() => expect(starts(client)).toHaveLength(1));
   expect(starts(client)[0]).toEqual(starts(starting)[0]);
-});
-
-test("a record that still holds the settings opens with them and is written back without them", async () => {
-  const dying = advancedClient((fake) => fake.on("thread/start", never));
-  await openForm(dying);
-  type("saved by the version before");
-  await enterLaunchSetting("env", `ZED=${ENV_SECRET}`);
-  await enterLaunchSetting("env", "ABLE=2");
-  await enterLaunchSetting("mcps", `docs=run --key ${SERVER_SECRET}`);
-  await pressStart();
-  await waitFor(() => expect(starts(dying)).toHaveLength(1));
-  const { advancedOverrides, advancedValues, pendingStart } = draft().fields.getState();
-  const [record] = savedDrafts();
-  if (!record || !pendingStart) throw new Error("the form was not saved");
-  const fields = { ...record.fields, advancedOverrides, advancedValues };
-  // That version's digest took the variables in the order they were entered.
-  const form = computeTextDigest(
-    JSON.stringify([
-      record.cwd,
-      fields.source,
-      fields.prompt,
-      fields.skillNames,
-      fields.commandNames,
-      [],
-      [],
-      fields.harness,
-      fields.harnessOptionChoices,
-      fields.model,
-      fields.sessionInstances,
-      fields.reasoningEffort,
-      fields.accessMode,
-      fields.manager,
-      fields.advancedOverrides,
-      fields.pluginSelection,
-    ]),
-  );
-  const { omittedForm: _omitted, ...before } = record;
-  const old = { ...before, fields, pendingStart: { ...record.pendingStart, form, launch: pendingStart.launch } };
-  cleanup();
-  localStorage.setItem(`evener.spawn.draft.v1.${record.id}`, JSON.stringify(old));
-  const elsewhere = { ...old, id: "elsewhere", cwd: "/tmp/elsewhere", editedAt: 1 };
-  localStorage.setItem("evener.spawn.draft.v1.elsewhere", JSON.stringify(elsewhere));
-  expect(await rawStorage()).toContain(ENV_SECRET);
-
-  const upgraded = advancedClient((fake) => fake.on("thread/start", never));
-  await reload(upgraded);
-  await expectNothingSecretKept();
-  expect(savedDrafts()).toHaveLength(2);
-  expect(draft().fields.getState().advancedOverrides).toEqual(advancedOverrides);
-  expect(notKeptNotice()).toBeNull();
-
-  await pressStart();
-  await waitFor(() => expect(starts(upgraded)).toHaveLength(1));
-  expect(starts(upgraded)[0]).toEqual(starts(dying)[0]);
-  await expectNothingSecretKept();
-
-  // The page after that has to be given them again, in any order.
-  const next = advancedClient();
-  await reload(next);
-  expect(notKeptNotice()).not.toBeNull();
-  await enterLaunchSetting("env", "ABLE=2");
-  await enterLaunchSetting("env", `ZED=${ENV_SECRET}`);
-  await enterLaunchSetting("mcps", `docs=run --key ${SERVER_SECRET}`);
-  await pressStart();
-  await waitFor(() => expect(starts(next)).toHaveLength(1));
-  expect(starts(next)[0]).toEqual(starts(dying)[0]);
 });
