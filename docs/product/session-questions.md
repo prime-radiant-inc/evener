@@ -86,6 +86,12 @@ screen, with the choices it carried, while the session still waits for it.
 The browser hides its composer while a question waits and keeps the text in the
 draft.
 
+The iPhone app shows each question in one place. The question card has it while
+this phone offers it; otherwise its `ask_user` call is an ordinary row of the
+conversation. A question whose answer waits to reach the session can therefore
+be read there, however long the phone is offline, and the row makes way when the
+card offers the question again.
+
 An answer that the hub refuses for good offers its question again in the same
 way on the web and iPhone. The refusal is final when the daemon
 recorded it, or when the refused attempt is the only one the answer ever had.

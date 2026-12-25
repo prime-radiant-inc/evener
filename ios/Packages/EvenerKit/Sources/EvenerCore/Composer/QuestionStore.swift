@@ -58,7 +58,7 @@ public final class QuestionStore {
         if missing != missingBodies { missingBodies = missing }
         // The numbered reply follows transcript order, even if later calls' arguments arrived first.
         guard missing.isEmpty else { return }
-        let live = calls.flatMap(AskQuestions.questions(of:))
+        let live = source.thread.map(AskQuestions.live) ?? []
         let visible = live.filter { !sentKeys.contains($0.key) }
         let next = AskBatch.reconcile(batches, live: visible) {
             mintedBatches += 1
@@ -78,6 +78,10 @@ public final class QuestionStore {
 
     /// The batches' questions in transcript order.
     public var questions: [AskQuestion] { batches.flatMap(\.questions) }
+
+    /// The calls whose questions the card shows. The transcript shows every
+    /// other call, so a question is read in exactly one place.
+    var offeredCalls: Set<PendingAskCall> { Set(questions.map(\.key.call)) }
 
     /// Sets a question's resolution. A one-tap answer (a single-select
     /// option, a skip, a fallback) on the visible question moves on to the
