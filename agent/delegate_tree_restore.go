@@ -449,6 +449,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	close(stop.done)
 	c.stop = nil
 	c.evidenceVersion++
+	plans.stopCompleted = true
 	for _, id := range ids {
 		plans.updates = append(plans.updates, c.capturedPlanLocked(id))
 	}

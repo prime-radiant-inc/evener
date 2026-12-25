@@ -141,6 +141,13 @@ func (c *delegateTreeController) awaitedDelegatesLocked() map[string]struct{} {
 	return ids
 }
 
+func (c *delegateTreeController) awaitsStorage(delegateID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, awaited := c.awaitedDelegatesLocked()[delegateID]
+	return awaited
+}
+
 // storageBlockLocked is the refusal for a delegate that cannot run because its
 // own files, or those of a delegate above it, cannot be read. A delegate runs
 // only under a resident parent.
@@ -363,6 +370,7 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 		listener.steerDelegateStorageNotice(delegateAvailableNotice(delegateID, descriptor.Name))
 	}
 	s.scheduleDelegateAttentionRetry()
+	c.wakeOwedWatchSources()
 	s.notify()
 }
 

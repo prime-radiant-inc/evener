@@ -543,8 +543,15 @@ func TestDelegateStorage_WorkAfterACompletedStopIsKept(t *testing.T) {
 	}
 	restored := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
 	defer restored.Close()
-	if ids := restored.delegateController.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 1 || ids[0] != "watch:new" {
-		t.Fatalf("owed attention = %v, want the message sent after the stop", ids)
+	c := restored.delegateController
+	c.mu.Lock()
+	rows := slices.Clone(c.durable[fixture.delegateID].PendingAttention)
+	c.mu.Unlock()
+	if len(rows) != 1 || rows[0].AttentionID != "watch:new" {
+		t.Fatalf("owed attention = %+v, want the message sent after the stop", rows)
+	}
+	if ids := c.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 0 {
+		t.Fatalf("attention that wakes the stopped delegate = %v", ids)
 	}
 }
 
