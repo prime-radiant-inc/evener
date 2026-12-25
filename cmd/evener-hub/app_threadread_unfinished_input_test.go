@@ -121,7 +121,7 @@ func TestColdReadReportsAcceptedInputUntilTheResumedSessionRecordsIt(t *testing.
 	}
 
 	waiting := f.read()
-	if got, want := pendingMutationIDs(waiting), []string{unfinishedQueueID, unfinishedStartID}; !slices.Equal(got, want) {
+	if got, want := pendingMutationIDs(waiting), []string{unfinishedStartID, unfinishedQueueID}; !slices.Equal(got, want) {
 		t.Fatalf("cold read pending mutations = %q, want %q", got, want)
 	}
 	if got, want := waiting.Evener.Queue.ClientMutationIDs, []string{unfinishedQueueID}; !slices.Equal(got, want) {

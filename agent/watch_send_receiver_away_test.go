@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -91,7 +92,16 @@ func requireOwedWatchSends(t *testing.T, source *Session, want ...string) {
 
 func requireWatchSendReceived(t *testing.T, fixture idleDelegateRestoreInputFixture, state jobstore.WatchSendState, want int) {
 	t.Helper()
-	if got := countAttentionEntries(t, fixture.transcriptPath, stableWatchAttentionID(state)); got != want {
+	// The receiver's own turn may be writing here, so only whole lines count.
+	content, err := os.ReadFile(fixture.transcriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(whole, content[:bytes.LastIndexByte(content, '\n')+1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := countAttentionEntries(t, whole, stableWatchAttentionID(state)); got != want {
 		t.Fatalf("the receiver has %s %d times, want %d", state.DeliveryID, got, want)
 	}
 }

@@ -111,6 +111,7 @@ export {
   selectDisplaySources,
   selectExpanded,
   selectGlobalRows,
+  selectListedPinSectionIDs,
   selectLiveRows,
   selectLocation,
   selectNeedsYouCount,
