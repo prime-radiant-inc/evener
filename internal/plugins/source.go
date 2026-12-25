@@ -15,7 +15,6 @@ import (
 )
 
 var (
-	sourceLstat       = os.Lstat
 	sourceRemoveAll   = os.RemoveAll
 	sourceGitClone    = gitClone
 	sourceGitHeadSHA  = gitHeadSHA
@@ -163,21 +162,20 @@ func fetchPluginSource(ctx context.Context, src Source, repository, destDir stri
 // that root and a leading slash starts there.
 func resolveCatalogSource(ref MarketplaceRef, src Source) (string, error) {
 	local := ref.Source.Kind == SourceDirectory
-	if (src.Kind == SourceGitSubdir || (src.Rel && !local)) && (!filepath.IsLocal(filepath.Join(".", src.Path)) || hasGitComponent(src.Path)) {
+	insideClone := src.Kind == SourceGitSubdir || (src.Rel && !local)
+	if insideClone && (!filepath.IsLocal(filepath.Join(".", src.Path)) || hasGitComponent(src.Path)) {
 		return "", fmt.Errorf("plugin source path %q leaves its repository", src.Path)
 	}
-	if local {
-		switch {
-		case src.Rel:
-			return filepath.Join(ref.InstallLocation, src.Path), nil
-		case src.Kind == SourceDirectory:
-			return src.Path, nil
-		}
-	}
-	if src.Kind == SourceDirectory && !src.Rel {
+	switch {
+	case src.Rel && local:
+		return filepath.Join(ref.InstallLocation, src.Path), nil
+	case src.Rel || src.Kind != SourceDirectory:
+		return "", nil
+	case local:
+		return src.Path, nil
+	default:
 		return "", fmt.Errorf("plugin source directory %q is honored only from a directory marketplace", src.Path)
 	}
-	return "", nil
 }
 
 // looksLikeGitAdministration recognizes a normal, bare, or separate Git
@@ -280,7 +278,7 @@ func isHexPair(name string) bool {
 // skipped. A named pipe or other non-regular entry fails the copy rather than
 // blocking on its open.
 func copyTree(root, src, dst string) error {
-	info, err := sourceLstat(src)
+	info, err := os.Lstat(src)
 	if err != nil {
 		return err
 	}

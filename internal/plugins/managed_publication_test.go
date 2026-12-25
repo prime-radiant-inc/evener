@@ -34,9 +34,7 @@ func TestCopyTreeSkipsGitAndKeepsGitAliasAsLink(t *testing.T) {
 	if err := os.Symlink("docs/guide.md", filepath.Join(src, "guide-link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(".git/config", filepath.Join(src, "leak")); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, ".git/config", filepath.Join(src, "leak"))
 	dst := filepath.Join(t.TempDir(), "published")
 	if err := copyTree(src, src, dst); err != nil {
 		t.Fatal(err)

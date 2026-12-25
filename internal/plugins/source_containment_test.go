@@ -106,7 +106,7 @@ func TestInstallDropsLinksLeavingTheRepository(t *testing.T) {
 // TestInstallKeepsLinksInsideTheRepository pins the layouts real marketplaces
 // use: a tool-specific view of a skill as a directory link inside the plugin,
 // and a plugin file linked to a shared file elsewhere in the marketplace
-// repository. Both install as they did, with no warning.
+// repository. Both install, with no warning.
 func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
 	skipWithoutGit(t)
 	marketRepo := filepath.Join(t.TempDir(), "market")

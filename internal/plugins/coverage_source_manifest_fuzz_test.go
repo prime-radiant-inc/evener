@@ -95,11 +95,11 @@ func coverageFetchSources(t *testing.T) {
 	if sha, err := fetchPluginSource(ctx, Source{Kind: SourceGitSubdir, Path: "sub"}, "", dst); err != nil || sha != "sha" {
 		t.Fatalf("sparse fetch = %q, %v", sha, err)
 	}
-	sourceLstat = func(string) (os.FileInfo, error) { return nil, boom }
+	// A sparse clone that did not check out the folder leaves nothing to copy.
+	sourceSparseClone = func(context.Context, string, string, string, string, string) error { return nil }
 	if _, err := fetchPluginSource(ctx, Source{Kind: SourceGitSubdir, Path: "sub"}, "", filepath.Join(t.TempDir(), "dst")); err == nil {
 		t.Fatal("sparse copy failure accepted")
 	}
-	sourceLstat = os.Lstat
 	if _, err := fetchPluginSource(ctx, Source{Kind: "bad"}, "", ""); err == nil {
 		t.Fatal("bad source accepted")
 	}
