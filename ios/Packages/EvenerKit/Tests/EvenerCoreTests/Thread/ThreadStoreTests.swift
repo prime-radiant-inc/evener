@@ -1384,6 +1384,153 @@ struct ThreadStoreTests {
         #expect(wire.calls(to: fetch.name).count == 1)
     }
 
+    // MARK: The body an open row waits for
+
+    private let bodies = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+
+    private var bodiesAsked: [[ThreadItemPosition]] {
+        wire.calls(to: bodies.name).compactMap { try? $0.decoded(ThreadHistoryItemsFetchParams.self).positions }
+    }
+
+    private func bodyAnswer(_ items: [ThreadItem], missing: [ThreadItemPosition] = []) -> ThreadHistoryItemsFetchResponse {
+        ThreadHistoryItemsFetchResponse(
+            items: items, missingPositions: missing, snapshot: .init(incarnation: "inc_a", length: 100), bootGeneration: "1")
+    }
+
+    /// Two thoughts whose bodies the outline left out, on screen and folded.
+    private func outlinedThoughts() async throws -> (
+        handle: ThreadStoreHandle, presentation: TranscriptPresentation, whole: [ThreadItem], rows: [String]
+    ) {
+        wire.offersHistoryOutlines = true
+        let whole = [5, 7].map { position in
+            K.item("t", UInt(position)) { $0.type = "reasoning"; $0.text = "thought \(position)" }
+        }
+        serve([
+            K.turn("t", 9, whole.map { item in
+                var outline = item
+                outline.bodyOmitted = true
+                outline.text = ""
+                outline.outlineMeta = .init(thoughtCharCount: 4_000, thoughtPreview: "preview")
+                return outline
+            })
+        ])
+        let handle = await opened()
+        let reader = SessionTranscript(
+            thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
+        reader.project(verbosity: .full)
+        let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
+        await eventually { presentation.isReady }
+        let positions = whole.map(\.position)
+        let rows = presentation.blocks.filter { $0.position != nil && positions.contains($0.position) }.map(\.id)
+        try #require(rows.count == 2)
+        for row in rows where isOpen(row, in: presentation) { presentation.toggle(row) }
+        return (handle, presentation, whole, rows)
+    }
+
+    private func isOpen(_ row: String, in presentation: TranscriptPresentation) -> Bool {
+        guard case .row(_, let open) = presentation.blocks.first(where: { $0.id == row })?.content else { return false }
+        return open
+    }
+
+    /// Returns once the next request waits out exactly `pause`.
+    private func waitsToAskAgain(after pause: Duration, sourceLocation: SourceLocation = #_sourceLocation) async {
+        let due = clock.now() + pause
+        await clock.waitForSleeper()
+        #expect(clock.hasSleeper(until: due), sourceLocation: sourceLocation)
+    }
+
+    @Test func anOpenRowAsksAgainForTheBodyThatFailedAndAFoldedOneDoesNot() async throws {
+        let (handle, presentation, whole, rows) = try await outlinedThoughts()
+        defer { handle.release() }
+        defer { presentation.close() }
+        let positions = whole.compactMap(\.position)
+        wire.fail(bodies, with: FakeWireError.scripted)
+        presentation.toggle(rows[0])
+        let reading = Task { await presentation.hydrateVisible(presentation.visibleDemand(for: rows)) }
+        defer { reading.cancel() }
+
+        await waitsToAskAgain(after: .seconds(1))
+        #expect(bodiesAsked == [positions])
+        clock.advance(by: .seconds(1))
+        await waitsToAskAgain(after: .seconds(2))
+        #expect(bodiesAsked == [positions, [positions[0]]])
+
+        wire.respond(to: bodies) { _ in self.bodyAnswer([whole[0]]) }
+        clock.advance(by: .seconds(2))
+        await reading.value
+        #expect(handle.store.model?.turns.first?.items.map(\.text) == [whole[0].text, ""])
+        #expect(bodiesAsked.count == 3)
+        #expect(clock.sleeperCount == 0)
+    }
+
+    @Test func closingTheRowEndsItsRequest() async throws {
+        let (handle, presentation, _, rows) = try await outlinedThoughts()
+        defer { handle.release() }
+        defer { presentation.close() }
+        wire.fail(bodies, with: FakeWireError.scripted)
+        presentation.toggle(rows[0])
+        let reading = Task { await presentation.hydrateVisible(presentation.visibleDemand(for: [rows[0]])) }
+        defer { reading.cancel() }
+        await waitsToAskAgain(after: .seconds(1))
+        presentation.toggle(rows[0])
+        clock.advance(by: .seconds(1))
+        await reading.value
+        #expect(bodiesAsked.count == 1)
+        #expect(clock.sleeperCount == 0)
+    }
+
+    /// Find reads the row a person opens in it without the viewport's demand.
+    @Test func aRowOpenedInFindKeepsAskingUntilItIsClosed() async throws {
+        let (handle, presentation, _, rows) = try await outlinedThoughts()
+        defer { handle.release() }
+        defer { presentation.close() }
+        wire.fail(bodies, with: FakeWireError.scripted)
+        presentation.beginFind()
+        presentation.toggle(rows[0])
+        await waitsToAskAgain(after: .seconds(1))
+        clock.advance(by: .seconds(1))
+        await waitsToAskAgain(after: .seconds(2))
+        #expect(bodiesAsked.count == 2)
+        presentation.endFind()
+        #expect(clock.sleeperCount == 0)
+    }
+
+    @Test func aNewConnectionAsksAtOnceForTheBodyAnOpenRowWaitsFor() async throws {
+        let (handle, presentation, whole, rows) = try await outlinedThoughts()
+        defer { handle.release() }
+        defer { presentation.close() }
+        wire.fail(bodies, with: FakeWireError.scripted)
+        presentation.toggle(rows[0])
+        let reading = Task { await presentation.hydrateVisible(presentation.visibleDemand(for: [rows[0]])) }
+        defer { reading.cancel() }
+        await waitsToAskAgain(after: .seconds(1))
+        wire.respond(to: bodies) { _ in self.bodyAnswer([whole[0]]) }
+        stores.receive(.connected(generation: 2))
+        await eventually { handle.store.model?.turns.first?.items.first?.text == whole[0].text }
+        #expect(handle.store.model?.turns.first?.items.first?.text == whole[0].text)
+        #expect(clock.now() == .zero)
+    }
+
+    /// The hub's answer that it holds no such body is final for that version
+    /// of the row, and keeps no other row from its body.
+    @Test func aBodyTheHubDoesNotHoldIsNotAskedForAgain() async throws {
+        let (handle, presentation, whole, rows) = try await outlinedThoughts()
+        defer { handle.release() }
+        defer { presentation.close() }
+        let positions = whole.compactMap(\.position)
+        wire.respond(to: bodies) { call in
+            let asked = (try? call.decoded(ThreadHistoryItemsFetchParams.self).positions) ?? []
+            return self.bodyAnswer(
+                whole.filter { $0.position != positions[0] && asked.contains($0.position!) }, missing: asked.filter { $0 == positions[0] })
+        }
+        for row in rows { presentation.toggle(row) }
+        await presentation.hydrateVisible(presentation.visibleDemand(for: rows))
+        #expect(handle.store.model?.turns.first?.items.map(\.text) == ["", whole[1].text])
+        await presentation.hydrateVisible(presentation.visibleDemand(for: rows))
+        #expect(bodiesAsked == [positions, [positions[1]]])
+        #expect(clock.sleeperCount == 0)
+    }
+
     @Test func aVerifiedColdResumeRetainsWhatAnOlderPageOmitted() async throws {
         serve([K.turn("latest", 91, [K.item("latest", 90)])], olderCursor: "older")
         let handle = await opened()

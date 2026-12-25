@@ -817,6 +817,15 @@ before the hub, and incomplete skeletons never become resident bodies.
 Same-version fills and ask-resolution evidence update a stored row through the
 shared planner; a preview replay cannot shorten complete text.
 
+The iPhone app's [transcript](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/TranscriptPresentation.swift)
+reads the omitted bodies of the rows on screen, at most 32 in one request and
+one request at a time per session. After a failed read, an open row asks again:
+after pauses that grow from 1 to 30 seconds, and at once when a new connection
+can read bodies. Closing the row or the conversation ends that. Other rows ask
+again on their next demand. A body the hub reports missing is not asked for
+again unless the row gets a newer version, and the other rows of that request
+still get theirs.
+
 As a reply streams, the [shared client](../../appwire-client/typescript/transcriptHistory.ts)
 checks which recorded rows to show once per item list. Merging new items or
 reclaiming bodies replaces the list, so the next view reflects the change.
