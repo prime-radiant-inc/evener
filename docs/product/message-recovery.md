@@ -23,6 +23,10 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
+- A repeated Clear gets the receipt of the first, also after its daemon
+  restarted, and never clears twice. The receipts are in
+  `thread-clear-journal.json`, which the daemons of a project share: each
+  changes only the records of the ref it serves, under a file lock.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
