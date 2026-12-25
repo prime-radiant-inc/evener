@@ -46,6 +46,22 @@ func TestNewWatchConfigRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
 	}
 }
 
+// Configuring a watch whose output_match does not compile fails the install
+// without leaving a watch behind.
+func TestConfigureWatchRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
+	jm := newOutputWatchManager(t)
+	rec := createJobWithOutput(t, jm, "output\n")
+	_, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "("})
+	if err == nil || !strings.HasPrefix(err.Error(), "invalid_request:") {
+		t.Fatalf("error = %v, want an invalid_request error", err)
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if len(jm.watches) != 0 {
+		t.Fatalf("refused install left %d watches", len(jm.watches))
+	}
+}
+
 // The config hash is the watch's identity: spellings of one request hash
 // alike, and every field that makes a different watch changes it.
 func TestNormalizedWatchConfigHashIdentity(t *testing.T) {
