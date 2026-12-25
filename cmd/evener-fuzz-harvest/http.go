@@ -99,7 +99,7 @@ func reverseMapHTTP(method, reqPath, rawQuery string) (uint8, string, bool) {
 // isAuthBootstrapPath reports whether reqPath is the hub's auth bootstrap
 // endpoint: bare /auth or /auth/<token>, matched case-insensitively so a
 // manually re-cased path (e.g. /Auth/<token>) is excluded too — see
-// scenarioReverseHTTPAuthPathTokenCaseInsensitive. hubedge's real router
+// TestReverseHTTPAuthPathTokenCaseInsensitive. hubedge's real router
 // isn't case-insensitive (net/http.ServeMux is byte-exact, so a re-cased
 // request just 401s), but redaction stays conservative regardless of whether
 // the shape could authenticate today.
@@ -117,7 +117,7 @@ func reverseMapHTTP(method, reqPath, rawQuery string) (uint8, string, bool) {
 // is internal to cmd/evener-hub, and this package lives outside that
 // subtree (Go's internal/ visibility rule), so there is no shared constant
 // or function either side can reference — this is a second, hand-maintained
-// encoding of the same fact. scenarioIsAuthBootstrapPathShapes pins its
+// encoding of the same fact. TestIsAuthBootstrapPathShapes pins its
 // exact accept/reject contract so a future /auth shape change here fails a
 // test instead of silently reopening this issue's leak.
 func isAuthBootstrapPath(reqPath string) bool {
