@@ -808,6 +808,10 @@ type Session struct {
 	// openPendingExecutions holds the executions restore found open and left
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
+	// cutOffRounds holds the last round of each execution pending client work
+	// will run again, when the round has calls without a recorded result;
+	// guarded by mu. See recordCutOffResults.
+	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
 	// by mu.
@@ -827,6 +831,12 @@ type Session struct {
 	// executionStarted is called with each execution's TurnID before its
 	// first entry is recorded; guarded by mu. See SetExecutionStartedFunc.
 	executionStarted func(turnID string)
+	// compactionRunning learns when a requested compaction starts and ends;
+	// guarded by mu. See SetCompactionRunningFunc.
+	compactionRunning func(running bool)
+	// requestedCompaction is the compaction a client asked for, until it is
+	// over; guarded by mu.
+	requestedCompaction *requestedCompaction
 	// transcriptRecorded is the recorded-entry hook installed on every writer
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)

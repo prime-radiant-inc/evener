@@ -104,7 +104,9 @@ interface DraftFields {
    * remount restores the dialog, so the binding has to survive it too. */
   createDialogPath: string | null;
   createDialogHost: string | null;
-  pendingStart: { clientMutationId: string; fingerprint: string } | null;
+  /** The key the last start went out under, and whether a press under it ended
+   * without saying whether it made the session. */
+  pendingStart: { clientMutationId: string; fingerprint: string; uncertain: boolean } | null;
   /** The harness failure the last refused start returned, scoped to the host
    * and harness that attempt used so a draft that changes either stops showing
    * a failure about a launch it no longer describes. */

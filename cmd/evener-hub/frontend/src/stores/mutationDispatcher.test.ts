@@ -820,6 +820,48 @@ describe("MutationDispatcher", () => {
     expect((recovery as { wireDeliveryUncertain?: boolean })?.wireDeliveryUncertain).toBeFalsy();
   });
 
+  test.each([
+    { name: "its only attempt", reported: true, meanwhile: async () => {} },
+    {
+      name: "one of two attempts",
+      reported: false,
+      meanwhile: async (outbox: MutationOutboxIndexedDB, id: string) => void (await outbox.markAttempted(id)),
+    },
+    {
+      name: "a row whose replacement still goes out",
+      reported: false,
+      meanwhile: async (outbox: MutationOutboxIndexedDB, id: string) => {
+        await outbox.markUnknown(id, "blockedUnknown");
+        await outbox.restoreProvenAbsent("ref-a", new Set());
+      },
+    },
+  ])("an unjournaled refusal of $name is reported as final: $reported", async ({ reported, meanwhile }) => {
+    const indexedDB = new IDBFactory();
+    const outbox = storage(indexedDB, "refused-final", ["mutation-a", "mutation-b"]);
+    const record = await outbox.enqueueIntent(queueIntent("ref-a", "refused"));
+    const client = new FakeClient();
+    let answers = 0;
+    client.on("turn/queue", async (params) => {
+      if (++answers > 1) throw new Error("connection lost");
+      await meanwhile(outbox, record.clientMutationId);
+      throw new WireError("refused", -32011, {
+        clientMutationId: params.clientMutationId,
+        mutationOutcome: "notAccepted",
+        retryDisposition: "none",
+      });
+    });
+    const refused: string[] = [];
+    const dispatcher = new MutationDispatcher(outbox, {
+      getClient: () => client,
+      onRefused: ({ clientMutationId }) => refused.push(clientMutationId),
+    });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getRecovery(record.clientMutationId)).toBeDefined();
+    expect(refused).toEqual(reported ? [record.clientMutationId] : []);
+  });
+
   // The journaled twin pin: a rejection the daemon journaled carries no
   // pre-journaling cause, and its recovery keeps a CERTAIN wire identity -
   // the journal's verdict is authoritative and the resend takes a fresh id.

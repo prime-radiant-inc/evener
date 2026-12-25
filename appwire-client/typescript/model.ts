@@ -575,6 +575,9 @@ export interface ThreadModel {
   runningTurnId?: string;
   queue: QueueState | null;
   pendingMutations?: PendingMutation[];
+  /** The read behind this model could not tell which input still waits
+   * (withHeldWaitingInput). */
+  waitingInputUnknown?: boolean;
   // The daemon's materialized conversation provenance. `retiredInputs` names
   // inputs that ended before reaching canonical history (a canceled or
   // failed-before-recording message), which is the only durable evidence a
@@ -720,6 +723,11 @@ export interface ThreadModel {
   // response carries no state (the push is the authority). No human
   // add-URL affordance exists.
   sessionUrls: SessionURL[];
+  // The figures a turn moves: these context fields, usage, cost, workMillis and
+  // activeTurnStartedAt. Hydration sets them, and every thread/status/changed
+  // that carries meters replaces them together, so an open client shows after a
+  // turn what a fresh read returns. A frame without the block (an older daemon)
+  // leaves them alone.
   contextUsed: number;
   contextWindow: number;
   contextPressure: number;
@@ -737,7 +745,7 @@ export interface ThreadModel {
   // Usage is null (not a zero-valued object) when the daemon has no token
   // data at all (an old daemon or a source-backed thread that omits the field) -
   // EvenerThread.Usage uses nil to signal "no token data" rather than rendering
-  // ↑0 ↓0. No live push.
+  // ↑0 ↓0.
   usage: EvenerUsage | null;
   // Cost is the session-level estimated dollar total (wire: EvenerThread.Cost) -
   // the "~$X.XX" string EstimateCost derives SERVER-SIDE from the cumulative
@@ -745,9 +753,7 @@ export interface ThreadModel {
   // wire), the session-scope sibling of TurnModel.cost. undefined/null (never
   // "") when the daemon omits it: no token data, or an uncataloged model - an
   // honest "unknown" the status row renders as NO cost chip, never a
-  // misleading "~$0.00". Snapshot-only like usage/workMillis: hydrateThread
-  // sets it and the reducer's ...model spread preserves it; no live push, so
-  // it refreshes on the next thread/read (e.g. a reconnect re-hydrate).
+  // misleading "~$0.00".
   cost?: string | null;
   // failedToolCalls is how many of this session's tool calls failed, counted
   // SERVER-SIDE over the whole transcript (wire: EvenerThread.FailedToolCalls).
@@ -766,7 +772,7 @@ export interface ThreadModel {
   // a source-backed thread that omits the field). A real 0 means the whole
   // session was counted and nothing failed. Consumers must render BOTH as
   // nothing: absent is unknown, and zero is not news.
-  // Snapshot-only like usage/cost/workMillis; no live push.
+  // thread/status/changed refreshes it.
   failedToolCalls?: number;
   // The session's sandbox mode and network setting (wire EvenerThread.access,
   // S15), for the Session sheet's Access section. Undefined when the daemon or
@@ -776,7 +782,7 @@ export interface ThreadModel {
   workMillis: number;
   // activeTurnStartedAt is undefined when no turn is active (an ISO string,
   // like every other timestamp on this model, converted from the wire's
-  // epoch-ms EvenerThread.ActiveTurnStartedAt). No live push.
+  // epoch-ms EvenerThread.ActiveTurnStartedAt).
   activeTurnStartedAt?: string;
   // lastTurnEndedAt is when the session's last turn ended (S4), an ISO string
   // converted from the wire's epoch-ms EvenerThread.LastTurnEndedAt; undefined

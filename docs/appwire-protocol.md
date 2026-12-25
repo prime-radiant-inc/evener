@@ -1422,6 +1422,7 @@ Underlying Go kind: `string` (no struct fields).
 | `contextWindowSource` | string | yes |  |
 | `queue` | [appwire.QueueState](#queuestate) |  |  |
 | `pendingMutations` | [][appwire.PendingMutation](#pendingmutation) | yes |  |
+| `waitingInputUnknown` | bool | yes |  |
 | `mutationStateAuthoritative` | bool | yes |  |
 | `tasks` | \*[appwire.TaskAggregate](#taskaggregate) | yes |  |
 | `goal` | \*[appwire.GoalState](#goalstate) | yes |  |
@@ -6144,6 +6145,21 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 
 
+### `ThreadMeters`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `contextPressure` | float64 | yes |  |
+| `contextUsed` | int | yes |  |
+| `contextWindow` | int | yes |  |
+| `contextAssumed` | bool | yes |  |
+| `compactionThreshold` | int | yes |  |
+| `usage` | \*[appwire.EvenerUsage](#evenerusage) | yes |  |
+| `cost` | string | yes |  |
+| `workMillis` | int64 | yes |  |
+| `activeTurnStartedAt` | int64 | yes |  |
+
+
 ### `ThreadModelChangedParams`
 
 | Field | Go type | Omitempty | Embedded |
@@ -6380,6 +6396,7 @@ Underlying Go kind: `string` (no struct fields).
 | `capabilities` | \*[appwire.ThreadCapabilities](#threadcapabilities) | yes |  |
 | `activeTurnId` | string | yes |  |
 | `endedTurnId` | string | yes |  |
+| `meters` | \*[appwire.ThreadMeters](#threadmeters) | yes |  |
 
 
 ### `ThreadTranscriptListParams`

@@ -878,6 +878,51 @@ test("forced pin catalog page loading replaces every fresh cached page", async (
   expect(selectPinSectionSummaries(store.getState())).toEqual([{ id: "section", name: "After", member_count: 0 }]);
 });
 
+test.each([
+  { list: "leaves it out", remaining: 0, fails: false, kept: false },
+  { list: "leaves it out but has more pages", remaining: 1, fails: false, kept: true },
+  { list: "cannot be read", remaining: 0, fails: true, kept: true },
+])(
+  "a pin section the hub refuses is kept and asked for again: $kept, when the section list $list",
+  async (scenario) => {
+    let returned = false;
+    const refused = new WireError("refused", -32014, { evenerErrorInfo: "actionUnavailable" });
+    const session = completeSession({ ref: "local:a", session_id: "a", title: "A" });
+    const client = await init((params) => {
+      const answer = (data: unknown) =>
+        wireSnapshot(params, data, returned ? '"after"' : '"before"', 1, returned ? "generation_next" : generation);
+      if (params.resource === "manifest") return answer(emptyManifest());
+      if (params.resource === "pin_section") {
+        if (returned) throw refused;
+        return answer({ sessions: [session], remaining: 0 });
+      }
+      if (params.resource !== "pin_catalog") throw new Error(`unexpected resource ${params.resource}`);
+      if (!returned) return answer({ pin_sections: [{ id: "old", name: "Old", count: 1 }], remaining: 0 });
+      if (scenario.fails) throw new Error("catalog read failed");
+      return answer({
+        pin_sections: scenario.remaining ? [{ id: "other", name: "Other", count: 0 }] : [],
+        remaining: scenario.remaining,
+      });
+    });
+    await store.getState().loadPinCatalog();
+    await store.getState().loadPinSection("old");
+    const id = keyID({ kind: "pin_section", sectionId: "old", offset: 0, limit: 50 });
+
+    returned = true;
+    const reconnect = async () => {
+      client.calls.length = 0;
+      client.emitStateChange("reconnecting");
+      client.emitReady(initialize(capability("generation_next")));
+      await flush();
+      return client.calls.filter((call) => (call.params as NavigationReadParams).resource === "pin_section").length;
+    };
+    await reconnect();
+    expect(store.getState().resources.has(id)).toBe(scenario.kept);
+    expect(store.getState().visibleResourceKeys.has(id)).toBe(scenario.kept);
+    expect(await reconnect()).toBe(scenario.kept ? 1 : 0);
+  },
+);
+
 test("AppWire envelope status and conditional reads preserve cached navigation", async () => {
   let manifestCalls = 0;
   const client = await init((params) => {
