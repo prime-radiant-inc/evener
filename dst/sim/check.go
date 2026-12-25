@@ -410,6 +410,15 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			}
 		}
 	}
+	// A phone keeps the message of an unconfirmed start in its new-session form, which has to be opened to show it.
+	for _, s := range r.Sent {
+		if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind == "expo" && c.Running() {
+			if taken, why := r.act(c, map[string]any{"do": "form"}); taken || why == "pending" {
+				w.Run(time.Second, nil)
+				keep(c.ID, c.Look())
+			}
+		}
+	}
 	r.checkRefusals(kept)
 	if r.Plan.Name != "" && !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Taken }) {
 		w.fault("harness", "no message of this plan was taken, so it shows nothing")

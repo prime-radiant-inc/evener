@@ -73,6 +73,7 @@ any client in any host has the same `id`. A new action abandons a pending one, a
 `text` it presses Start for what the form already holds. `host` is the machine to run on, `local` for the hub's own; an
 offline one is refused
 `{"do":"open","session":ref}` open a session; `{"do":"leave"}` go back
+`{"do":"form"}` open the new-session form as it stands (Expo)
 `{"do":"send","text","images","mode":"auto|queue|steer"}` compose and submit in the open session. `auto` and `queue` press the one
 Send control, which queues while a turn runs; `steer` presses Steer.
 `{"do":"draft","text","images"}` compose without sending
