@@ -1558,8 +1558,8 @@ func TestWorker_BootstrapTextTimerAndProgressHelpers(t *testing.T) {
 		{
 			// A global pattern carries lastIndex from line to line unless it is reset.
 			name: "grepLines returns each matching line with its number",
-			code: `const text = "alpha\nbeta\nalpine\n"; return [grepLines(text, /al/g), grepLines(text, "^b"), grepLines(text, "z")];`,
-			want: `[[{"line":1,"text":"alpha"},{"line":3,"text":"alpine"}],[{"line":2,"text":"beta"}],[]]`,
+			code: `const text = "alpha\nalbum\nbeta\n"; return [grepLines(text, /al/g), grepLines(text, "^b"), grepLines(text, "z")];`,
+			want: `[[{"line":1,"text":"alpha"},{"line":2,"text":"album"}],[{"line":3,"text":"beta"}],[]]`,
 		},
 		{
 			name: "setTimeout runs its callback after the delay and clearTimeout stops it",
