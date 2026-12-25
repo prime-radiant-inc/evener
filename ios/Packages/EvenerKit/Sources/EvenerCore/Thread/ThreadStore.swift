@@ -531,6 +531,7 @@ public final class ThreadStore {
                 appliedGeneration: 0, issuedGeneration: answer.requestGeneration, turns: checkpoint.turns)
             fields.history?.observedPages = checkpoint.observedPages ?? []
             fields.history?.unansweredResync = model?.history?.unansweredResync
+            if let held = model { fields.keepWaitingInput(of: held) }
             state = ThreadSyncState(model: fields)
         }
         readLanded(read, answer)
