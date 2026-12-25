@@ -118,7 +118,11 @@ public final class SessionScope {
             ref: ref, runtime: context.mutations, source: thread, persistence: context.persistence,
             draftKey: "draft.\(hubID).\(ref)")
         self.composer = composer
-        questions = QuestionStore(source: thread) { [composer] text in try composer.sendText(text) }
+        let questions = QuestionStore(source: thread) { [composer] text in
+            try composer.sendText(text).clientMutationId
+        }
+        self.questions = questions
+        composer.onTakenBack = { [weak questions] id in questions?.takeBack(id) }
         approvals = ApprovalStore(ref: ref, source: thread, transport: context.mutations.transport)
         acpPermissions = AcpPermissionStore(ref: ref, source: thread, transport: context.mutations.transport)
         transcript = SessionTranscript(
@@ -127,7 +131,7 @@ public final class SessionScope {
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
         // The read that settles this session's mutations is the one the
         // conversation folds.
-        context.mutations.attach(thread, to: ref)
+        context.mutations.attach(thread, to: ref) { [weak questions] id in questions?.takeBack(id) }
         checkpointRead = Task { [weak self] in
             guard let saved = await cached.value, !Task.isCancelled, let self,
                   !closed, thread.model == nil, thread.readFailure?.targetDeleted != true else { return }

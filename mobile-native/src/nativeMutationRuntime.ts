@@ -9,6 +9,7 @@ import {
 	createSecureUUID,
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
+	neverLeftClient,
 	validConsumedClientMutationIds,
 	MutationDispatcher,
 	MutationOutbox,
@@ -68,6 +69,9 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		clearRetainedConsumed(clientMutationIds: readonly string[]): Promise<void>;
 	};
 
+/** Told of a message that provably did not reach its session: the person took
+ * it back before it left the phone, or the hub refused it for good. */
+export type NativeMutationTakenBackListener = (record: MutationOutboxRecord<MutationAttachmentRef>) => void;
 export type NativeMutationStorageListener = (targetRefs: readonly string[]) => void;
 
 export interface NativeMutationIdentityChange {
@@ -198,6 +202,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	// re-registers it just when a send's provenance matters.
 	readonly #submittedHere = new Map<string, Map<string, number>>();
 	readonly #storageListeners = new Set<NativeMutationStorageListener>();
+	readonly #takenBackListeners = new Set<NativeMutationTakenBackListener>();
 	readonly #identityListeners = new Set<NativeMutationIdentityListener>();
 	#started = false;
 	// Bumped by every start and stop. A start attempt's failure rollback and
@@ -234,6 +239,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			getClient: (targetRef) => this.#getClient(targetRef),
 			onStorageChange: (targetRefs) => this.#notifyStorageChange(targetRefs),
 			onBlockedMutation: (targetRef) => this.#blockAfterUnknownOutcome(targetRef),
+			onRefused: (record) => this.#publishTakenBack(record),
 		});
 		const outboxOptions: MutationOutboxOptions = {
 			getClient: (targetRef) => this.#getClient(targetRef),
@@ -344,6 +350,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			snapshot?.isCurrent() && canEditQueuedMessage(snapshot.record)
 				? await this.storage.editQueuedMessage(snapshot.record, { stopEpoch: snapshot.stopEpoch })
 				: undefined;
+		if (snapshot && recovery) this.#noteTakenBack(snapshot.record);
 		this.#notifyStorageChange([targetKey]);
 		return recovery;
 	}
@@ -354,6 +361,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			snapshot?.isCurrent() && canRemoveQueuedMessage(snapshot.record)
 				? await this.storage.removeQueuedMessage(snapshot.record, { stopEpoch: snapshot.stopEpoch })
 				: false;
+		if (snapshot && removed) this.#noteTakenBack(snapshot.record);
 		this.#notifyStorageChange([targetKey]);
 		return removed;
 	}
@@ -444,7 +452,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	// go, so the target is dispatched again (the dispatcher still checks its
 	// gate).
 	async discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean> {
+		const record = await this.storage.getOutbox(clientMutationId);
 		const discarded = await this.storage.discardUndelivered(clientMutationId, targetRef);
+		if (record && discarded) this.#noteTakenBack(record);
 		this.#notifyStorageChange([targetRef]);
 		if (discarded) void this.#dispatcher.dispatchTargets([targetRef]).catch(() => undefined);
 		return discarded;
@@ -467,6 +477,19 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		this.#notifyStorageChange([targetRef]);
 		if (released) void this.#dispatcher.dispatchTargets([targetRef]).catch(() => undefined);
 		return released;
+	}
+
+	#noteTakenBack(record: MutationOutboxRecord<MutationAttachmentRef>): void {
+		if (neverLeftClient(record)) this.#publishTakenBack(record);
+	}
+
+	#publishTakenBack(record: MutationOutboxRecord<MutationAttachmentRef>): void {
+		for (const listener of this.#takenBackListeners) listener(record);
+	}
+
+	subscribeTakenBack(listener: NativeMutationTakenBackListener): () => void {
+		this.#takenBackListeners.add(listener);
+		return () => this.#takenBackListeners.delete(listener);
 	}
 
 	subscribeStorage(listener: NativeMutationStorageListener): () => void {

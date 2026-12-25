@@ -91,6 +91,7 @@ import {
   DIRECT_FALLBACK_METHODS,
   type MutationDiscoveryReason,
   MutationDispatcher,
+  neverLeftClient,
   notificationMutationIdentities,
   type PendingMessageFile,
   type PendingMessageImage,
@@ -456,6 +457,7 @@ export interface ThreadsStoreState {
   // request. It is gated: a non-empty selection requires the target's
   // advertised capabilities.skillInput to be true, and a refusal throws
   // before anything durable is written (composerMutationIntent's own gate).
+  // onEnqueued hears the id of the outbox row that holds the message, if one does.
   send(
     ref: string,
     text: string,
@@ -464,6 +466,7 @@ export interface ThreadsStoreState {
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
     compositionOwnerId?: string,
+    onEnqueued?: (clientMutationId: string) => void,
   ): Promise<void>;
   // Re-issues the failed turn's continuation. `expectedTurnId` is the failure
   // the rendered action belonged to: activation rechecks the canonical latest
@@ -1896,6 +1899,33 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 
+// What became of a message that provably did not reach its session: the person
+// took it back, the hub refused it for good, or, with `requeuedAs`, the person
+// put it in line again under a new id. It is named by the id it goes out under.
+interface UnsentMessageChange {
+  clientMutationId: string;
+  requeuedAs?: string;
+}
+type UnsentMessageListener = (change: UnsentMessageChange) => void;
+const unsentMessageListeners = new Set<UnsentMessageListener>();
+
+export function subscribeUnsentMessages(listener: UnsentMessageListener): () => void {
+  unsentMessageListeners.add(listener);
+  return () => unsentMessageListeners.delete(listener);
+}
+
+function publishUnsentMessage(change: UnsentMessageChange): void {
+  for (const listener of unsentMessageListeners) listener(change);
+}
+
+function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
+  if (!neverLeftClient(record)) return;
+  publishUnsentMessage({
+    clientMutationId: record.clientMutationId,
+    ...(requeuedAs === undefined ? {} : { requeuedAs }),
+  });
+}
+
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
   return runtime?.active === true && mutationRuntime === runtime;
 }
@@ -2515,6 +2545,9 @@ function getMutationRuntime(): MutationRuntime | null {
     onTransientRefusal: (record) => {
       if (!isCurrentMutationRuntime(runtime)) return;
       markTransientMutationRefusal(runtime, record);
+    },
+    onRefused: (record) => {
+      if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -3641,6 +3674,7 @@ export async function retryBlockedMutation(
     // registration trackOutboxWrite just took, so unreadable storage cannot
     // strand the guard on a row that no longer exists.
     noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
@@ -3724,7 +3758,10 @@ export async function editQueuedMutation(
   const { record, stopEpoch } = await capture;
   if (!record || !canEditQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return undefined;
   const recovery = await runtime.storage.editQueuedMessage(record, { stopEpoch });
-  if (recovery) noteHandledMutation(clientMutationId);
+  if (recovery) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return recovery;
@@ -3737,7 +3774,10 @@ export async function removeQueuedMutation(clientMutationId: string, targetRef: 
   const { record, stopEpoch } = await capture;
   if (!record || !canRemoveQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return false;
   const removed = await runtime.storage.removeQueuedMessage(record, { stopEpoch });
-  if (removed) noteHandledMutation(clientMutationId);
+  if (removed) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return removed;
@@ -4826,7 +4866,9 @@ function captureComposerStopBarrier(ref: string): Promise<number> | undefined {
   return captured;
 }
 
-async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<void> {
+// Resolves to the id of the durable row it wrote; a send that went out directly
+// has none.
+async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined> {
   // The recovery fence is enforced at the shared admission every durable
   // action funnels through (enqueueMutationIntent's central check), so the
   // alternate send paths - the palette's slash fallthrough, the ask dock's
@@ -4848,8 +4890,9 @@ async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<
   // the composer already marked owns the marker, so this call does not end it.
   const release = markInputSubmission(intent.targetRef);
   try {
-    await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
+    const record = await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
     if (sendResumesModel(intent.targetRef)) void resumeFencedForSend(intent.targetRef);
+    return record?.clientMutationId;
   } finally {
     release();
   }
@@ -9028,9 +9071,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     }
   },
 
-  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
+  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId, onEnqueued) {
     const stopBarrier = captureComposerStopBarrier(ref);
-    await sendMutationIntent(
+    const clientMutationId = await sendMutationIntent(
       await composerMutationIntent(
         ref,
         "send",
@@ -9039,6 +9082,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ),
       stopBarrier,
     );
+    if (clientMutationId !== undefined) onEnqueued?.(clientMutationId);
   },
 
   async continueTurn(ref, expectedTurnId) {
