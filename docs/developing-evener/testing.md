@@ -1431,7 +1431,9 @@ the floor says nothing about what a package costs. With fewer than three such
 neighbours a package is held to the plain limits, because one or two ratios
 cannot tell a slow runner from a package that got more expensive. The parts that
 run a single package (`root-hub-*`, `root-cli`, `root-repo`, `root-index`,
-`agent-*`) and the frontend's are always in that case.
+`agent-*`) and the frontend's are always in that case. So are the CPU limits of
+`root-internal`, where only `internal/apptranscript` and `internal/plugins` are
+budgeted above the floor; its wall limits do scale.
 
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run

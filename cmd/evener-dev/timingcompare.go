@@ -326,18 +326,21 @@ func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
 	for i, part := range parts {
 		cpuRatios := newRunnerRatios(part.cpus, measurement.cpus, packages, staleUnits)
 		wallRatios[i] = newRunnerRatios(part.sums, measurement.sums, wallPackages, staleUnits)
-		for pkg, seconds := range part.cpus {
-			scaledCPUs[pkg] += seconds / cpuRatios.slowdown(pkg)
-		}
-		for pkg, seconds := range part.sums {
-			scaledWalls[pkg] += seconds / wallRatios[i].slowdown(pkg)
-		}
 		for _, item := range []struct {
-			what   string
-			ratios runnerRatios
-		}{{"CPU", cpuRatios}, {"wall", wallRatios[i]}} {
-			if factor := item.ratios.slowdown(""); factor > timingWarnRatio {
-				c.lines = append(c.lines, fmt.Sprintf("NOTE  the packages in %s sit at a median %.2fx of their %s budgets: its runner is slow, so each one's %s failure limit is scaled by the median of the others", filepath.Base(part.path), factor, item.what, item.what))
+			what             string
+			measured, scaled map[string]float64
+			ratios           runnerRatios
+		}{{"CPU", part.cpus, scaledCPUs, cpuRatios}, {"wall", part.sums, scaledWalls, wallRatios[i]}} {
+			slowed := 0
+			for pkg, seconds := range item.measured {
+				slowdown := item.ratios.slowdown(pkg)
+				item.scaled[pkg] += seconds / slowdown
+				if slowdown > 1 {
+					slowed++
+				}
+			}
+			if factor := item.ratios.slowdown(""); factor > timingWarnRatio && slowed > 0 {
+				c.lines = append(c.lines, fmt.Sprintf("NOTE  the packages in %s sit at a median %.2fx of their %s budgets: its runner is slow, so the %s failure limits of %d of the %d it measured are scaled, each by the median of the others", filepath.Base(part.path), factor, item.what, item.what, slowed, len(item.measured)))
 			}
 		}
 	}

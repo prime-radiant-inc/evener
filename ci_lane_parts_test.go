@@ -514,9 +514,9 @@ func runTimingBudgetStep(t *testing.T, dir, testsResult, webResult string) (stri
 // are within it, and only their sum shows the breach. The same holds for the
 // frontend suite's reports, and a lane that ran without leaving its rows
 // fails the check instead of leaving its tests out of the sum, while a skipped
-// one owes it none. A slow runner
-// scales the limits of the module it tested, whatever the other module's
-// runners measured, and one part far slower than its peers still fails.
+// one owes it none. A slow runner scales the limits of what it measured itself,
+// whatever the other parts' runners measured, and one part far slower than its
+// peers still fails.
 func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	data, err := os.ReadFile("testing-budget.json")
 	if err != nil {

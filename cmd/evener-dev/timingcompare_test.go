@@ -192,25 +192,32 @@ func TestTimingCompareJudgesEachRunnerByItsOwnRows(t *testing.T) {
 
 // TestTimingCompareScalesOnlyByWhatOneRunnerMeasured pins which rows speak for a
 // runner's speed when a package is judged: at least three others, each budgeted
-// above the floor and measured on that runner alone.
+// above the floor and measured on that runner alone. The report calls a runner
+// slow only when that scaled a limit.
 func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
 	const budget = `{"metric":"package-cpu-seconds","packages":{"a":10,"b":10,"c":10,"d":10,"split":10,"tiny1":2,"tiny2":2,"tiny3":2}}`
 	const slow = "CPU\ta\t20\nCPU\tb\t20\nCPU\tc\t20\n"
 	for _, tc := range []struct {
-		name   string
-		parts  []string
-		wantOK bool
+		name     string
+		parts    []string
+		wantOK   bool
+		wantNote bool
 	}{
-		{"four packages on a slow runner", []string{slow + "CPU\td\t20\n"}, true},
-		{"three packages", []string{slow}, false},
-		{"packages on the budget floor", []string{slow + "CPU\ttiny1\t4\nCPU\ttiny2\t4\nCPU\ttiny3\t4\n"}, false},
-		{"a package another runner shares", []string{slow + "CPU\tsplit\t9\n", "CPU\tsplit\t0.5\n"}, false},
-		{"a slow runner beside a normal one", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t5\n"}, true},
-		{"a slow runner's share is scaled and the other's is not", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t11\n"}, false},
+		{"four packages on a slow runner", []string{slow + "CPU\td\t20\n"}, true, true},
+		{"three packages", []string{slow}, false, false},
+		{"three packages within their budgets", []string{"CPU\ta\t12\nCPU\tb\t12\nCPU\tc\t12\n"}, true, false},
+		{"packages on the budget floor", []string{slow + "CPU\ttiny1\t4\nCPU\ttiny2\t4\nCPU\ttiny3\t4\n"}, false, true},
+		{"a package another runner shares", []string{slow + "CPU\tsplit\t9\n", "CPU\tsplit\t0.5\n"}, false, true},
+		{"a slow runner beside a normal one", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t5\n"}, true, true},
+		{"a slow runner's share is scaled and the other's is not", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t11\n"}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if code, out := runTimingComparePartsFixture(t, tc.parts, budget, "--check", "--strict"); (code == 0) != tc.wantOK {
+			code, out := runTimingComparePartsFixture(t, tc.parts, budget, "--check", "--strict")
+			if (code == 0) != tc.wantOK {
 				t.Errorf("exit %d, want success = %v\n%s", code, tc.wantOK, out)
+			}
+			if got := strings.Contains(out, "NOTE  "); got != tc.wantNote {
+				t.Errorf("reported a slow runner = %v, want %v\n%s", got, tc.wantNote, out)
 			}
 		})
 	}
