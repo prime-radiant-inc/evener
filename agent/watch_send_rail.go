@@ -1576,6 +1576,9 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 			jm.releaseWaitingWatchReceipt(delivery.state.DeliveryID)
 			continue
 		}
+		if jm.watchSendHeldByStop(&delivery.state) {
+			continue
+		}
 		target := delivery.state.Key.ResolvedSendTo
 		if target == runtimeMessageAliasCaller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
@@ -1697,6 +1700,26 @@ func (jm *jobManager) hasPendingWatchSends() bool {
 	}
 	jm.mu.Unlock()
 	return jm.anyWatchReceiverPresent(receivers)
+}
+
+// hasDrivableWatchSends reports whether a drain can hand over a send now, so
+// that a turn of the session's own is due for it. A send that a stop holds is
+// owed but not drivable: a drive would find it held for as long as the stop
+// lasts, and the end of the stop wakes the source (wakeOwedWatchSources). A
+// drive that this wake finds running asks again once it is over, and the stop
+// is gone from the controller before the wake goes out, so neither misses it.
+func (jm *jobManager) hasDrivableWatchSends() bool {
+	return jm.hasPendingStableWatchSettlementRetry() || len(jm.pendingWatchSendDeliveries(func(state *jobstore.WatchSendState) bool {
+		return !jm.watchReceiverAway(state.ReceiverDelegateID) && !jm.watchSendHeldByStop(state)
+	})) != 0
+}
+
+// watchSendHeldByStop reports whether a stop under way refuses the delivery of
+// state. A send that has its receipt goes out all the same: the stop waits for
+// it. The caller must not hold jm.mu.
+func (jm *jobManager) watchSendHeldByStop(state *jobstore.WatchSendState) bool {
+	return state.StableReceiver && jm.delegateController != nil && jm.stableWatchReceipt(state.DeliveryID) == nil &&
+		jm.delegateController.stopHoldsWatchSend(state.SourceDelegateID, state.ReceiverDelegateID)
 }
 
 func (jm *jobManager) anyWatchReceiverPresent(receivers map[string]struct{}) bool {

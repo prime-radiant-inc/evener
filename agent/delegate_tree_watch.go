@@ -310,6 +310,12 @@ func (c *delegateTreeController) validateWatchRouteLocked(sourceID, receiverID s
 	return nil
 }
 
+func (c *delegateTreeController) stopHoldsWatchSend(sourceID, receiverID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopIntersectsWatchLocked(sourceID, receiverID)
+}
+
 func (c *delegateTreeController) stopIntersectsWatchLocked(sourceID, receiverID string) bool {
 	if c.stop == nil {
 		return false
