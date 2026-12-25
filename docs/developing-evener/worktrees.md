@@ -179,6 +179,10 @@ never takes `force`; anything it declines to remove is `remove`'s job, or a deli
   the lane by these same gates; a work-holding orphan is unlocked and reported
   kept.
 
+`prune` ends with `git worktree prune`, which drops the records of worktrees whose
+folders are gone. It skips that step, and says why, while such a record is the only
+thing holding commits from a detached `HEAD`. Put them on a branch and prune again.
+
 `dispose` retires one finished **delegate isolation lane** by its delegate id — the
 synchronous move a live session makes the moment it finishes a lane's work, rather
 than waiting for a close or a `prune`. It unlocks the lane, removes its worktree,

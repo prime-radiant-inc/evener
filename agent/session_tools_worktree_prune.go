@@ -823,7 +823,8 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 // entry is under the managed directory; a non-managed prunable entry (a
 // user's own sibling worktree, momentarily or permanently absent) makes this
 // deliberately not this tool's call to deregister, and the whole sweep is
-// skipped with a reason naming the entry.
+// skipped with a reason naming the entry. It is also skipped while a prunable
+// entry's detached HEAD holds commits nothing else does.
 func pruneGitRegistry(run worktree.GitRunner, projectDir string) (ran bool, skipReason string, err error) {
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
@@ -838,6 +839,17 @@ func pruneGitRegistry(run worktree.GitRunner, projectDir string) (ran bool, skip
 		}
 		if _, ok := relPathUnderManagedDir(canonicalOrClean(e.Path), projectDir); !ok {
 			return false, fmt.Sprintf("non-managed prunable entry: %s (%s)", e.Path, e.PrunableReason), nil
+		}
+		// With the folder gone, the registry record is all that holds a
+		// detached HEAD.
+		if e.Detached {
+			n, err := unreferencedCommitCount(run, e.Head)
+			if err != nil {
+				return false, fmt.Sprintf("cannot check the detached HEAD %s of %s: %v", e.Head, e.Path, err), nil
+			}
+			if n > 0 {
+				return false, fmt.Sprintf("%s holds %d commit(s) at %s that no branch holds; put them on a branch, then prune again", e.Path, n, e.Head), nil
+			}
 		}
 	}
 	if _, err := run("worktree", "prune"); err != nil {
