@@ -86,6 +86,15 @@ construction and history fencing; after a stale cursor, a client refreshes the
 latest selected window without discarding unsent work. Source/index repair and
 transport recovery remain owned by their existing subsystems.
 
+The hub's cursor identity can end while the recorded history stays the same, as
+when the hub restarts. The phone then keeps the rows it shows and replaces only
+the refused cursor with the refreshed window's own. Older pages restart at that
+window, merge over the rows already held, fill any rows missed in between, and
+continue until one passes the oldest row shown, so a single demand for older
+rows still answers with older rows. A demand continues by itself after one
+refusal. If the hub refuses the replacement cursor too, the demand fails and
+stays pending under the reader's ordinary retry pacing.
+
 ## Outline history reads
 
 A transcript read can ask for outline rows with `itemsView: "outline"` on
