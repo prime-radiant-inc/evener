@@ -14,15 +14,18 @@ symlinks without creating missing directories during inspection. Absolute values
 keep their existing meaning. Inspect a relative configuration from the service's
 working directory to select the same owner.
 
-## Owner-only state root
+## State root permissions
 
-Startup makes the default state root and `hub_state_root` owner-only before it
-takes `hub.lock`. A missing root is created `0700`. A root the hub's user owns
-with group or other access is tightened to `0700`; its files and subdirectories
-keep their modes, since the root alone decides who reaches them. A root owned by
-another account stops startup with an error naming it. `hub.lock` is created
-`0600`, and every SQLite index is created `0600` before its first connection, so
-its WAL and shared-memory files share that mode.
+Before it takes `hub.lock`, startup creates a missing default state root or
+`hub_state_root` with mode `0700`. An existing default state root with group or
+other access is tightened to `0700`; its files and subdirectories keep their
+modes, since the root alone decides who reaches them. An existing
+`hub_state_root` elsewhere keeps the mode its owner gave it. Ownership and modes
+never stop startup: a default root that cannot be tightened, such as a mounted
+folder owned by another account or a filesystem without POSIX modes, is used as
+it is and logged at most once per process. `hub.lock` is created `0600`, and
+every SQLite index is created `0600` before its first connection, so its WAL and
+shared-memory files share that mode.
 
 ## Detection and lock limits
 

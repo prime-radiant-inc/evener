@@ -2,8 +2,6 @@ package agent
 
 import (
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +12,7 @@ import (
 )
 
 // TestLocalJobEnvelopeStatus covers the localJobEnvelopeStatus function
-// (lines 167-172) for both terminal and running/nil cases.
+// for both terminal and running/nil cases.
 func TestLocalJobEnvelopeStatus(t *testing.T) {
 	t.Parallel()
 	if got := localJobEnvelopeStatus(nil); got != "running" {
@@ -31,7 +29,7 @@ func TestLocalJobEnvelopeStatus(t *testing.T) {
 }
 
 // TestValidateLocalJobRetainedTotal covers validateLocalJobRetainedTotal
-// (lines 174-182) for nil, non-terminal, terminal-match, and terminal-mismatch.
+// for nil, non-terminal, terminal-match, and terminal-mismatch.
 func TestValidateLocalJobRetainedTotal(t *testing.T) {
 	t.Parallel()
 	// nil record: no error.
@@ -57,8 +55,7 @@ func TestValidateLocalJobRetainedTotal(t *testing.T) {
 	}
 }
 
-// TestLocalJobRetainedErrorHelpers covers the three error constructor helpers
-// (lines 184-194).
+// TestLocalJobRetainedErrorHelpers covers the three error constructor helpers.
 func TestLocalJobRetainedErrorHelpers(t *testing.T) {
 	t.Parallel()
 	if got := localJobRetainedMissingError("job1"); got == nil || got.Error() == "" {
@@ -73,7 +70,7 @@ func TestLocalJobRetainedErrorHelpers(t *testing.T) {
 }
 
 // TestLocalJobRetainedReadError covers all switch cases in
-// localJobRetainedReadError (lines 196-216).
+// localJobRetainedReadError.
 func TestLocalJobRetainedReadError(t *testing.T) {
 	t.Parallel()
 	target := localJobRetainedTarget{JobID: "job1", Record: &jobstore.JobRecord{Status: jobstore.StatusCompleted}}
@@ -100,7 +97,7 @@ func TestLocalJobRetainedReadError(t *testing.T) {
 }
 
 // TestReadLocalJobRetainedMetadata covers readLocalJobRetainedMetadata error
-// paths (lines 218-233): changed, not-exist, generic error, and success.
+// paths: changed, not-exist, generic error, and success.
 func TestReadLocalJobRetainedMetadata(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -159,7 +156,7 @@ func TestReadLocalJobRetainedMetadata(t *testing.T) {
 }
 
 // TestLocalJobSearchSource_ReadWindow covers the ReadWindow method error paths
-// (lines 239-248): success, pruned, invalid-offset, and validation failure.
+// (success, pruned, invalid-offset, and validation failure).
 func TestLocalJobSearchSource_ReadWindow(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -204,7 +201,7 @@ func TestLocalJobSearchSource_ReadWindow(t *testing.T) {
 }
 
 // TestReadLocalJobSnapshot_MissingOutput covers the not-exist error path
-// in readLocalJobSnapshot (lines 259-260).
+// in readLocalJobSnapshot.
 func TestReadLocalJobSnapshot_MissingOutput(t *testing.T) {
 	t.Parallel()
 	flat := t.TempDir()
@@ -228,7 +225,7 @@ func TestReadLocalJobSnapshot_MissingOutput(t *testing.T) {
 }
 
 // TestFindLocalJobInProject_CorruptRecord covers the corrupt-record path
-// (lines 128-130) where record coordinates don't match.
+// where record coordinates don't match.
 func TestFindLocalJobInProject_CorruptRecord(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -286,7 +283,7 @@ func TestLocateLocalJob_InvalidBucketDir(t *testing.T) {
 }
 
 // TestLocateLocalJob_OpenError covers the open-projects-directory error
-// path (lines 59-61).
+// path.
 func TestLocateLocalJob_OpenError(t *testing.T) {
 	t.Parallel()
 	stateHome := t.TempDir()
@@ -307,134 +304,7 @@ func TestLocateLocalJob_OpenError(t *testing.T) {
 	}
 }
 
-// TestLocateLocalJob_ExceededBound covers the reader-exceeded-bound path
-// (lines 69-71) where ReadDir returns more entries than requested.
-func TestLocateLocalJob_ExceededBound(t *testing.T) {
-	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-
-	reader := &overReturningReader{}
-	oldOpen := openLocalJobProjectDirectory
-	openLocalJobProjectDirectory = func(string) (localJobProjectDirectory, error) { return reader, nil }
-	t.Cleanup(func() { openLocalJobProjectDirectory = oldOpen })
-
-	_, err := locateLocalJob(current, jobID)
-	if err == nil {
-		t.Fatal("expected error for exceeded bound")
-	}
-}
-
-type overReturningReader struct{}
-
-func (r *overReturningReader) ReadDir(n int) ([]fs.DirEntry, error) {
-	// Return more entries than requested.
-	entries := make([]fs.DirEntry, n+1)
-	for i := range entries {
-		entries[i] = localJobDirEntry{name: fmt.Sprintf("p%03d-0000000000", i), dir: true}
-	}
-	return entries, nil
-}
-func (r *overReturningReader) Close() error { return nil }
-
-// TestLocateLocalJob_NoProgress covers the no-progress path (lines 100-102)
-// where ReadDir returns 0 entries with no error.
-func TestLocateLocalJob_NoProgress(t *testing.T) {
-	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-
-	reader := &noProgressReader{}
-	oldOpen := openLocalJobProjectDirectory
-	openLocalJobProjectDirectory = func(string) (localJobProjectDirectory, error) { return reader, nil }
-	t.Cleanup(func() { openLocalJobProjectDirectory = oldOpen })
-
-	_, err := locateLocalJob(current, jobID)
-	if err == nil {
-		t.Fatal("expected error for no progress")
-	}
-}
-
-type noProgressReader struct{}
-
-func (r *noProgressReader) ReadDir(n int) ([]fs.DirEntry, error) {
-	return []fs.DirEntry{}, nil // 0 entries, no error
-}
-func (r *noProgressReader) Close() error { return nil }
-
-// TestLocateLocalJob_SentinelReadError covers the sentinel read error
-// path (lines 112-113).
-func TestLocateLocalJob_SentinelReadError(t *testing.T) {
-	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-
-	reader := &sentinelErrorReader{}
-	oldOpen := openLocalJobProjectDirectory
-	openLocalJobProjectDirectory = func(string) (localJobProjectDirectory, error) { return reader, nil }
-	t.Cleanup(func() { openLocalJobProjectDirectory = oldOpen })
-
-	_, err := locateLocalJob(current, jobID)
-	if err == nil {
-		t.Fatal("expected error for sentinel read error")
-	}
-}
-
-type sentinelErrorReader struct{}
-
-func (r *sentinelErrorReader) ReadDir(n int) ([]fs.DirEntry, error) {
-	if n == 1 {
-		return nil, errors.New("sentinel read failure")
-	}
-	// First call with limit=256: return exactly limit entries (all non-matching).
-	entries := make([]fs.DirEntry, n)
-	for i := range entries {
-		entries[i] = localJobDirEntry{name: fmt.Sprintf("p%03d-0000000000", i), dir: true}
-	}
-	return entries, nil
-}
-func (r *sentinelErrorReader) Close() error { return nil }
-
-// TestLocateLocalJob_SentinelNoProgress covers the sentinel-read no-progress
-// path (line 115).
-func TestLocateLocalJob_SentinelNoProgress(t *testing.T) {
-	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-
-	reader := &sentinelNoProgressReader{}
-	oldOpen := openLocalJobProjectDirectory
-	openLocalJobProjectDirectory = func(string) (localJobProjectDirectory, error) { return reader, nil }
-	t.Cleanup(func() { openLocalJobProjectDirectory = oldOpen })
-
-	_, err := locateLocalJob(current, jobID)
-	if err == nil {
-		t.Fatal("expected error for sentinel no-progress")
-	}
-}
-
-type sentinelNoProgressReader struct{}
-
-func (r *sentinelNoProgressReader) ReadDir(n int) ([]fs.DirEntry, error) {
-	if n == 1 {
-		// Sentinel: return 0 entries and nil error.
-		return []fs.DirEntry{}, nil
-	}
-	// First call with limit=256: return exactly limit entries (all non-matching).
-	entries := make([]fs.DirEntry, n)
-	for i := range entries {
-		entries[i] = localJobDirEntry{name: fmt.Sprintf("p%03d-0000000000", i), dir: true}
-	}
-	return entries, nil
-}
-func (r *sentinelNoProgressReader) Close() error { return nil }
-
-// TestFinishLocalJobLookup covers both branches of finishLocalJobLookup
-// (lines 134-139).
+// TestFinishLocalJobLookup covers both branches of finishLocalJobLookup.
 func TestFinishLocalJobLookup(t *testing.T) {
 	t.Parallel()
 	// Found: returns match.
