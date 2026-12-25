@@ -766,11 +766,20 @@ test("a message no daemon answers goes again after growing pauses", async () => 
 
     await scan(150);
     const pauses = sentAt.slice(1).map((at, index) => at - (sentAt[index] ?? 0));
-    expect(pauses.length).toBeGreaterThan(3);
-    expect(pauses.length).toBeLessThan(12);
-    expect(pauses).toEqual([...pauses].sort((left, right) => left - right));
+    // One scan parks the lost request; the pauses after it double from there.
+    expect(pauses.slice(0, 7)).toEqual([2_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000]);
+    expect(new Set(pauses.slice(6))).toEqual(new Set([60_000]));
     expect(new Set(sentMessages(fake))).toEqual(new Set(["lost-answer-1"]));
 
+    // A read that cannot tell leaves no resend to come: the row rests a minute.
+    const reads = () => fake.calls.filter((call) => call.method === "thread/read").length;
+    fake.on("thread/read", () => savedRead({ servedFrom: "saved-index", fallbackReason: "live-read-failed" }));
+    await scan(60);
+    const readBefore = reads();
+    await scan(60);
+    expect(reads() - readBefore).toBe(2);
+
+    fake.on("thread/read", () => savedRead());
     onTurnStart(fake);
     await scan(60);
     expect(await storage.listOutbox("ref_a")).toEqual([]);

@@ -68,7 +68,9 @@ Controls follow that ownership, not the preview text or connection status.
 The browser checks a newly uncertain send against session history. While it
 waits for proof, one IndexedDB transaction every two seconds checks for changes
 another tab may have made without announcing them. An unchanged, parked queue
-gets another history check after a minute. A new send, a peer notification,
+gets another history check after a minute, or sooner when the pause of
+[a message whose session has no daemon](#a-message-whose-session-has-no-daemon)
+ends. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
 
