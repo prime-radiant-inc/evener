@@ -78,22 +78,13 @@ func TestCompactionRequestIsAnsweredWhileItRuns(t *testing.T) {
 	reports := make(chan bool, 4)
 	s.SetCompactionRunningFunc(func(on bool) { reports <- on })
 
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		for _, which := range []string{"the first", "a second"} {
-			if err := s.RequestCompaction(); err != nil {
-				t.Errorf("%s request: %v", which, err)
-			}
+	// The summary is held until both requests are answered.
+	answers := make(chan [2]error, 1)
+	go func() { answers <- [2]error{s.RequestCompaction(), s.RequestCompaction()} }()
+	for i, err := range awaitValue(t, answers, "the answers to both requests") {
+		if err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
 		}
-	}()
-	// The summary is held until both are answered. The limit stays below the
-	// 30 seconds after which a client gives up on a request.
-	select {
-	case <-answered:
-	case <-time.After(10 * time.Second):
-		close(summarizer.release)
-		t.Fatal("a request waited for the compaction")
 	}
 	select {
 	case on := <-reports:
