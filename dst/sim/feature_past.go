@@ -474,6 +474,9 @@ func (r *Runner) checkPins(*Evidence) {
 		if s.Do != "found" {
 			continue
 		}
+		if r.Chats[s.Chat].Gone == "deleted" { // and what was noted with it
+			continue
+		}
 		first := r.Chats[s.Chat].ID
 		for _, c := range r.chats() { // the decision keeps the name from before the conversation was cleared
 			if c.Of == s.Chat && c.past {

@@ -128,7 +128,7 @@ func (r *Runner) retryFirst() {
 // starts it again and must finish what it had accepted.
 func (r *Runner) wake() {
 	for _, chat := range r.chats() {
-		if chat.ID == "" || chat.Daemon == nil || !chat.Daemon.Exited {
+		if chat.ID == "" || chat.Gone != "" || chat.Daemon == nil || !chat.Daemon.Exited {
 			continue
 		}
 		if !r.oneMore(chat, 900+chat.Slot) {

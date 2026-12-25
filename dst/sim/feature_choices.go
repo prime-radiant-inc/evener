@@ -196,7 +196,7 @@ func (r *Runner) checkChoices(e *Evidence) {
 		if c := r.chatOf(r.refOf(chat)); c != nil && c != chat { // its address leads to what replaced it
 			continue
 		}
-		if chat.ID == "" || chat.undone || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
+		if chat.ID == "" || chat.undone || chat.Gone == "deleted" || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
 			continue
 		}
 		var now final
