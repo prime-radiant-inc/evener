@@ -652,6 +652,8 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 		name       string
 		schemaJSON string
 		args       map[string]any
+		// wantExample is whether the explainer can vouch for an example.
+		wantExample bool
 	}{
 		{
 			"root minProperties with a presence-only oneOf",
@@ -664,11 +666,13 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 				]
 			}`,
 			map[string]any{"a": 1, "b": 1},
+			false,
 		},
 		{
 			"delegate arm-order-swapped oneOf",
 			issue621SwappedOneOfSchema,
 			map[string]any{"task": "ping", "sandbox": "off", "sandbox_net": true},
+			true,
 		},
 		{
 			"nested constrained required property",
@@ -682,16 +686,19 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 				"oneOf": [{"required": ["opts"]}, {"required": ["other"]}]
 			}`,
 			map[string]any{"opts": map[string]any{"status": "b"}},
+			false,
 		},
 		{
 			"arm-internal failure falling back to the present-field path",
 			issue621ArmInternalTypeSchema,
 			map[string]any{"x": "abc"},
+			false,
 		},
 		{
 			"property-level $ref whose referenced enum rejects the placeholder",
 			issue621RefTypedPropertySchema,
 			map[string]any{"mode": "off"},
+			false,
 		},
 		{
 			// A declared draft-07 dialect ignores $ref siblings, so an arm's own
@@ -712,6 +719,7 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 				]
 			}`,
 			map[string]any{"a": "x", "b": true},
+			false,
 		},
 	}
 	for _, tc := range cases {
@@ -719,8 +727,10 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 			params, args, verr := issue621Validate(t, tc.schemaJSON, tc.args)
 			msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), offendingKeywordLocation(verr))
 			example, ok := exampleFromMessage(t, msg)
+			if ok != tc.wantExample {
+				t.Fatalf("example emitted = %t, want %t (message: %q)", ok, tc.wantExample, msg)
+			}
 			if !ok {
-				t.Logf("no object example emitted: %q", msg)
 				return
 			}
 			c := jsonschema.NewCompiler()

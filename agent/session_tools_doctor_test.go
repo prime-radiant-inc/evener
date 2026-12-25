@@ -404,6 +404,17 @@ func TestDoctorEvener_TranscriptCount(t *testing.T) {
 	stateHome := newStateHome(t)
 	bucket := newBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
+	path := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
+	recorded, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, string(recorded)+
+		`{"kind":"entry","seq":2,"turn":{"kind":"ASSISTANT","message":{"role":"assistant","content":[`+
+		`{"kind":"tool_call","tool_call":{"id":"c1","name":"delegate_send","arguments":{}}},`+
+		`{"kind":"tool_call","tool_call":{"id":"c2","name":"read_file","arguments":{}}},`+
+		`{"kind":"tool_call","tool_call":{"id":"c3","name":"delegate_send","arguments":{}}}`+
+		`]},"timestamp":"2026-08-29T19:00:02Z"}}`+"\n")
 
 	rt := doctorToolForTest(t, stateHome)
 	out, err := rt.Exec(context.Background(), nil, map[string]any{
@@ -417,8 +428,8 @@ func TestDoctorEvener_TranscriptCount(t *testing.T) {
 	if !ok {
 		t.Fatalf("count result = %T, want doctor.CountResult", out)
 	}
-	if count.Calls != 0 {
-		t.Errorf("calls = %d, want 0 (fixture has no delegate_send calls)", count.Calls)
+	if count.Calls != 2 {
+		t.Errorf("calls = %d, want the fixture's 2 delegate_send calls", count.Calls)
 	}
 }
 
@@ -479,19 +490,28 @@ func TestDoctorEvener_ReadOnlyEnforced(t *testing.T) {
 // separators through the tool layer.
 func TestDoctorEvener_RunbookSeamSubstitutable(t *testing.T) {
 	stateHome := newStateHome(t)
+	sid := writeDoctorFixtureSession(t, newBucketUnder(t, stateHome))
 	rt := doctorToolForTest(t, stateHome)
 
+	runbook, err := fs.ReadFile(doctorBundledSkills(), "doctoring-evener/runbooks/error-loop.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	old := doctorBundledSkills
 	doctorBundledSkills = func() fs.FS {
-		return fstest.MapFS{"doctoring-evener/runbooks/fake.md": &fstest.MapFile{Data: []byte("")}}
+		return fstest.MapFS{"doctoring-evener/runbooks/fake.md": &fstest.MapFile{Data: runbook}}
 	}
 	t.Cleanup(func() { doctorBundledSkills = old })
 
-	// substitution takes effect: a runbook only the fake FS has
-	if _, err := rt.Exec(context.Background(), nil, map[string]any{
-		"command": "audit", "runbook": "fake", "sessions": "034ANYSESSION0000000000",
-	}); err == nil {
-		t.Error("substituted-FS runbook resolved via real bundled skills; seam not honored")
+	// substitution takes effect: only the fake FS has this runbook
+	out, err := rt.Exec(context.Background(), nil, map[string]any{
+		"command": "audit", "runbook": "fake", "sessions": sid,
+	})
+	if err != nil {
+		t.Fatalf("audit with the substituted runbook: %v", err)
+	}
+	if res, ok := out.(doctor.AuditResult); !ok || res.Runbook != "fake" || res.SessionsChecked != 1 {
+		t.Errorf("audit result = %+v, want the substituted runbook run over one session", out)
 	}
 
 	// traversal rejection through the tool layer
@@ -566,22 +586,29 @@ func TestDoctorEvener_HandlerDoesNotMutateState(t *testing.T) {
 	stateHome := newStateHome(t)
 	bucket := newBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
+	if err := os.WriteFile(filepath.Join(bucket, "sessions", sid+".api.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// Snapshot every file under the bucket's sessions dir.
 	snap := func() map[string]string {
+		t.Helper()
 		out := map[string]string{}
 		root := filepath.Join(bucket, "sessions")
-		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if d.IsDir() {
 				return nil
 			}
-			data, _ := os.ReadFile(p)
+			data, err := os.ReadFile(p)
 			out[p] = string(data)
-			return nil
+			return err
 		})
+		if err != nil {
+			t.Fatalf("snapshot session state: %v", err)
+		}
 		return out
 	}
 	before := snap()
@@ -604,9 +631,7 @@ func TestDoctorEvener_HandlerDoesNotMutateState(t *testing.T) {
 	}
 	for _, args := range commands {
 		if _, err := rt.Exec(context.Background(), nil, args); err != nil {
-			// A command failing on this fixture is fine for the mutation
-			// check as long as it fails read-only; record and continue.
-			t.Logf("%v: %v (acceptable for mutation check)", args["command"], err)
+			t.Errorf("%v: %v", args, err)
 		}
 	}
 
