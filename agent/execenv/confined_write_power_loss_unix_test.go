@@ -14,37 +14,10 @@ import (
 type projectDisk struct {
 	dir   string
 	syncs int
-	// survives holds, for each file renamed into place, what a cut right after
-	// the rename leaves of it.
-	survives map[string]string
+	// survives is what a cut right after the last rename leaves of the file it
+	// put into place.
+	survives string
 	refuse   error
-}
-
-func watchProjectDisk(t *testing.T, dir string) *projectDisk {
-	t.Helper()
-	disk := &projectDisk{dir: dir, survives: map[string]string{}}
-	syncOrig, renameOrig := secureSync, secureRenameat
-	t.Cleanup(func() { secureSync, secureRenameat = syncOrig, renameOrig })
-	synced := ""
-	secureSync = func(fd int) error {
-		disk.syncs++
-		if disk.refuse != nil {
-			return disk.refuse
-		}
-		for _, temp := range disk.temporary(t) {
-			data, err := os.ReadFile(temp)
-			if err != nil {
-				return err
-			}
-			synced = string(data)
-		}
-		return syncOrig(fd)
-	}
-	secureRenameat = func(fromFd int, from string, toFd int, to string) error {
-		disk.survives[to], synced = synced, ""
-		return renameOrig(fromFd, from, toFd, to)
-	}
-	return disk
 }
 
 func (d *projectDisk) temporary(t *testing.T) []string {
@@ -63,7 +36,29 @@ func newProjectOnDisk(t *testing.T) (*LocalExecutionEnvironment, *projectDisk) {
 		t.Fatal(err)
 	}
 	t.Cleanup(env.Cleanup)
-	return env, watchProjectDisk(t, env.WorkingDirectory())
+	disk := &projectDisk{dir: env.WorkingDirectory()}
+	syncOrig, renameOrig := secureSync, secureRenameat
+	t.Cleanup(func() { secureSync, secureRenameat = syncOrig, renameOrig })
+	synced := ""
+	secureSync = func(fd int) error {
+		disk.syncs++
+		if disk.refuse != nil {
+			return disk.refuse
+		}
+		for _, temp := range disk.temporary(t) {
+			data, err := os.ReadFile(temp)
+			if err != nil {
+				return err
+			}
+			synced = string(data)
+		}
+		return syncOrig(fd)
+	}
+	secureRenameat = func(fromFd int, from string, toFd int, to string) error {
+		disk.survives, synced = synced, ""
+		return renameOrig(fromFd, from, toFd, to)
+	}
+	return env, disk
 }
 
 func TestAReplacedProjectFileOutlivesAPowerCut(t *testing.T) {
@@ -77,13 +72,13 @@ func TestAReplacedProjectFileOutlivesAPowerCut(t *testing.T) {
 	if _, err := env.WriteFile("work.txt", "second draft"); err != nil {
 		t.Fatal(err)
 	}
-	if got := disk.survives["work.txt"]; got != "second draft" {
+	if got := disk.survives; got != "second draft" {
 		t.Fatalf("a cut after the write leaves %q", got)
 	}
 	if _, err := env.EditFile("work.txt", "second", "third", false); err != nil {
 		t.Fatal(err)
 	}
-	if got := disk.survives["work.txt"]; got != "third draft" {
+	if got := disk.survives; got != "third draft" {
 		t.Fatalf("a cut after the edit leaves %q", got)
 	}
 }
