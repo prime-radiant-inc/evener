@@ -575,7 +575,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// question silently turned the needs-you signal off. Refusing here leaves the
 	// wake source's own durable queue (jobstore notifications, the goal engine,
 	// the watch outbox) untouched, so it redelivers once the boundary drains
-	// after the user's reply. EntryUserInput is always accepted — it is how the
+	// after the user's reply. A reply whose turn fails, or which a hook stops,
+	// drains nothing, so the refused wake is kept (notifyWakeRefused) and sent
+	// again behind it. EntryUserInput is always accepted — it is how the
 	// reply resolves awaiting (spec §5.2); the steering carrier enters as
 	// queued user input for the same reason a queued message does: the
 	// steering it carries is the user speaking, not an autonomous wake, so it
@@ -583,6 +585,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// already moved past.
 	//
 	if len(s.askPending) > 0 && kind != EntryUserInput {
+		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
 	}
@@ -592,6 +595,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// its work, and the ladder behind the external wake that carries the
 	// steer runs it.
 	if s.steeringParked && kind != EntryUserInput && s.hasPendingUserSteeringLocked() {
+		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
 	}
@@ -696,6 +700,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// been admitted yet, so it opens on the picked model with the switch
 		// marker between the two turns.
 		s.applyPendingModelSwitch()
+		if ranKind == EntryNotification {
+			// This turn takes everything a refused wake announced.
+			s.takeRefusedNotificationWake()
+		}
 		out, progressed, err := s.processOneInput(processCtx, next, nextImages, nextKind, nextProvenance)
 		// The durable name of the turn that just ran, read before this turn's
 		// completion below releases it. An interrupt's marker is that turn's
@@ -751,7 +759,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			// marker so the model sees, on the next turn, that the
 			// previous round was cut short.
 			interruptMarkerRejected := false
-			if isTurnCancellation(processCtx, err) {
+			cancelled := isTurnCancellation(processCtx, err)
+			if cancelled {
 				s.mu.Lock()
 				closed := s.closingOrClosedLocked()
 				// Recorded BEFORE the settle below makes the session look idle:
@@ -893,6 +902,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			// the session.
 			s.completeExecution(schema.TurnFailed) // no-op after an interrupt already completed it
 			s.endInputAtTurnFailure()
+			// The failed turn ran no drain tail, so a wake the entry gate refused
+			// before it has nothing else to redeliver it. A cancelled turn is the
+			// user's: it starts nothing here.
+			if !cancelled {
+				s.resendRefusedNotificationWake()
+			}
 			return strings.Join(outputs, "\n"), err
 		}
 		s.completeExecution(schema.TurnCompleted)
@@ -1011,6 +1026,14 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 
 		canDriveGoal := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
 
+		// News for a delegate takes no turn of this session, so it goes out here
+		// rather than through a notification input: that one waits behind a goal
+		// for as long as the goal keeps this input going, and its wake may have
+		// been turned away already. A notification input passed it on itself.
+		if ranKind != EntryNotification && action != runNotification && !awaiting && !hookStoppedInput && !steeringParked && s.delegateAttentionWakeOwed() {
+			s.drivePendingDelegateAttention()
+		}
+
 		// Goal continuation gate (priority 4, strictly below user input): runs in
 		// its NORMAL tail position so the just-finished continuation folds its
 		// progress signal (armGoalContinuation → RecordContinuation → the
@@ -1124,7 +1147,40 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				Turns:  turns,
 			})
 		}
+		// A turn a hook stopped drains nothing, like a failed one.
+		if !awaiting && !steeringParked {
+			s.resendRefusedNotificationWake()
+		}
 		return strings.Join(outputs, "\n"), nil
+	}
+}
+
+// keepRefusedNotificationWakeLocked records that the entry gate refused a
+// notification wake. The wake source sent it once and will not send it again
+// for the same work. The caller holds s.mu.
+func (s *Session) keepRefusedNotificationWakeLocked(kind EntryKind) {
+	if kind == EntryNotification {
+		s.notifyWakeRefused = true
+	}
+}
+
+// takeRefusedNotificationWake reports whether a refused notification wake is
+// kept, and forgets it.
+func (s *Session) takeRefusedNotificationWake() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refused := s.notifyWakeRefused
+	s.notifyWakeRefused = false
+	return refused
+}
+
+// resendRefusedNotificationWake sends a kept wake again while its work is still
+// owed. Each refusal buys at most one resend and the notification turn it
+// starts keeps none, so a provider that fails every request is not asked in a
+// loop.
+func (s *Session) resendRefusedNotificationWake() {
+	if s.takeRefusedNotificationWake() && s.notificationWakeOwed() {
+		s.notify()
 	}
 }
 

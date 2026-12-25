@@ -531,6 +531,18 @@ that turn's next model request rather than waiting for the turn to end. A
 completion settles as delivered once a request carrying it is sent to the provider; a turn
 that ends before then leaves it owed to one more wake without writing it twice.
 Watch frames settle when written, before the call.
+A completion that arrives while a question is open waits for the reply's turn to
+end. If that turn fails or a hook stops it, the session wakes once for it; if the
+turn that wake starts fails too, nothing wakes the session again for it. A turn
+the user stops starts no such wake.
+News for a delegate that is idle, such as the end of a command it started before
+the daemon went down, reaches it through the root session, which wakes the
+delegate and takes no turn of its own for it. The news goes out as soon as
+nothing holds it back: at the end of each of the root's turns, also between the
+turns of a goal, and behind the turn that answers an open question, however that
+turn ends. News a Stop holds back goes out with the user's next message, also
+after a restart. Every wake for work already owed asks the same question,
+`notificationWakeOwed` in [session state](../../agent/session_state.go).
 See [job control](../internals/job-control.md).
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on

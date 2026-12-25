@@ -86,11 +86,13 @@ arrives at the turn boundary instead of interrupting the current step, so both
 clients describe the timing as sending when the turn ends.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
-`SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
+`SteeringHeld`. While either stands, delegates' reports to the session and the
+session's news for its idle delegates wait with them. A fresh start, queue,
+steer, drain or promote clears both holds and wakes the session for what waited;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
-harness failure. An admitted Stop keeps durable ownership until it completes even
-if the requesting client disconnects, so a retry reports the recorded receipt as
-replayed. A harness failure retires the generation without setting a
+harness failure. An admitted Stop keeps durable ownership until it completes
+even if the requesting client disconnects, so a retry reports the recorded
+receipt as replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
 prompt of a failed turn is never replayed automatically. ACP task reminders and
 human-note edits use the same steering rail, with daemon-sourced task steering

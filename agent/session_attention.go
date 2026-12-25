@@ -2121,7 +2121,7 @@ func (s *Session) parkRootDelegateAttention() {
 // promote). The re-engagement's commit cleared the holds the park lives in;
 // what remains is the rail's side of the release: deferred, not dropped,
 // pending IDs re-arm the wake so a notification turn delivers them after the
-// user's own.
+// user's own, and news held back from a delegate gets the wake it was refused.
 func (s *Session) unparkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	shouldWake := len(s.rootAttentionWakeIDs) != 0 && !s.rootAttentionWake
@@ -2129,7 +2129,7 @@ func (s *Session) unparkRootDelegateAttention() {
 		s.rootAttentionWake = true
 	}
 	s.attentionMu.Unlock()
-	if shouldWake {
+	if shouldWake || s.delegateAttentionWakeOwed() {
 		s.notify()
 	}
 }
