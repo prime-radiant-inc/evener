@@ -577,7 +577,7 @@ public final class ComposerStore {
     public func stop() throws -> MutationRecord {
         guard actions.stop.isAvailable else { throw ComposerSubmitError.unavailable }
         guard let thread = source.thread else { throw ComposerSubmitError.threadUnknown }
-        return try runtime.stop(MutationTarget(thread))
+        return try runtime.stop(MutationTarget(thread), runningTurnId: thread.runningTurnId)
     }
 
     /// Sends `text` as the person's own message without touching the draft:
