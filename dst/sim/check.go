@@ -296,11 +296,12 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 		return
 	}
 	delivered, loose := map[string]bool{}, map[string]bool{}
+	canceled := map[string]bool{} // Stop came before the words were given out
 	for _, e := range rec.Entries {
 		delivered[e.Said] = true
 		for _, x := range e.Calls {
 			if x.Result {
-				delivered[x.ID] = true
+				delivered[x.ID], canceled[x.ID] = !x.Failed, x.Failed
 			}
 		}
 	}
@@ -316,7 +317,7 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 			marks := answerMark.FindAllString(e.Text, -1)
 			if !slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] }) {
 				saved = append(saved, marks...)
-			} else if e.Turn == "" {
+			} else if e.Turn == "" || slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return canceled[x.ID] }) {
 				for _, m := range marks {
 					loose[m] = true
 				}

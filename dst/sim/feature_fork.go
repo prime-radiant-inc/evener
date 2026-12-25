@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -37,9 +38,12 @@ var _ = Register(&Feature{
 	},
 })
 
+var pictured = regexp.MustCompile(` \[image \d+\]`)
+
 // fork goes back to the message that is s.N before the last one on the screen
 // of c, and sends s.Text there.
 func (r *Runner) fork(c *Client, s Step) {
+	s.Text = pictured.ReplaceAllString(s.Text, "") // the clients fork with text only
 	if c != nil && r.onScreen(c, 0) == 0 {
 		for _, x := range slices.Backward(r.chats()) {
 			if x.ID != "" {
