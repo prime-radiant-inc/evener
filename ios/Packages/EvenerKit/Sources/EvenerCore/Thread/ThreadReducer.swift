@@ -5,6 +5,43 @@ import Foundation
 // notification at a time into a thread. A read replaces or merges whole
 // (HistoryReads.swift); everything here is one frame's change.
 
+/// Which of the notifications delivered between a read's request and its
+/// answer to fold onto that answer, in order. A source sends its answer after
+/// every update the answer contains and before every later one, but a hub that
+/// forwards the read to another hub can deliver later updates first. A
+/// history/updated of the same record with a greater length proves it.
+///
+/// The buffer then runs from before the answer's cut to after it, so folding
+/// it whole ends at the newest state. Only two kinds must stay out from before
+/// the proof: updates the answer contains, and text appended to an overlay
+/// item that began before the buffer, which the answer can already show.
+///
+/// Without the proof nothing is kept. A saved-history answer orders nothing
+/// against live updates.
+func notificationsPastRead(
+    _ response: ThreadHistoryReadResponse, _ buffered: [ThreadNotification]
+) -> [ThreadNotification] {
+    guard response.snapshot != nil, !response.isHistoryFallback else { return [] }
+    let read = ReadIdentity(response)
+    let proof = buffered.firstIndex { notification in
+        guard case .historyUpdated(let params) = notification else { return false }
+        return params.snapshot.incarnation == read.incarnation && params.epoch == read.epoch
+            && BootGeneration.compare(held: read.bootGeneration, incoming: params.bootGeneration) == .apply
+            && UInt(max(0, params.snapshot.length)) > read.length
+    }
+    guard let proof else { return [] }
+    var begun = Set<String>()
+    return buffered.enumerated().filter { index, notification in
+        if case .overlayUpserted(let params) = notification { begun.insert(params.item.key) }
+        if index >= proof { return true }
+        switch notification {
+        case .overlayDelta(let params): return begun.contains(params.key)
+        case .historyUpdated: return false
+        default: return true
+        }
+    }.map(\.element)
+}
+
 extension ThreadSyncState {
     /// Folds `notification` at `now`. A notification about another thread
     /// changes nothing.
@@ -66,6 +103,7 @@ extension ThreadSyncState {
 
         case .pendingMutationsChanged(let params):
             update { model in
+                model.startsDue = model.dueStarts(in: params.pendingMutations)
                 let held = model.pendingMutations
                 model.pendingMutations = params.pendingMutations.map { pushed in
                     pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
@@ -321,6 +359,9 @@ extension ThreadSyncState {
             model.modelRetry = endedWaitChip ? nil : heldChip
             // The running turn is the frame's; an idle frame ends it.
             model.runningTurnId = frameTurnId
+            // A turn that begins takes the start that was due, and a Stop of
+            // it can park the ones behind it.
+            if active, model.status.type != ThreadStatusValue.active { model.startsDue = [] }
             model.status = status
             // Absent (an older daemon's or a descendant's frame) means no
             // update.

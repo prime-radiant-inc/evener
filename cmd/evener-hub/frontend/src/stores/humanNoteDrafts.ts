@@ -1,6 +1,14 @@
-import { sessionActionError } from "@evener/appwire-client";
+import {
+  ClientNotReadyError,
+  canReadSharedNotes,
+  StoreMessageError,
+  sessionActionError,
+  type ThreadModel,
+  WireError,
+} from "@evener/appwire-client";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { connectionStore } from "./connection";
 import {
   effectiveWireId,
   type MutationOutboxRecord,
@@ -8,7 +16,13 @@ import {
   type MutationRecoveryRecord,
 } from "./mutationOutbox";
 import { registerPanelStoreEvictor, schedulePanelStoreEviction } from "./panelStoreEviction";
-import { readMutationPersistence, retryBlockedMutation, subscribeMutationPersistence, threadsStore } from "./threads";
+import {
+  noteSaveWaits,
+  readMutationPersistence,
+  retryBlockedMutation,
+  subscribeMutationPersistence,
+  threadsStore,
+} from "./threads";
 
 export interface HumanNoteDraft {
   text: string;
@@ -47,6 +61,8 @@ const drafts = createStore<{ records: Map<string, HumanNoteDraft> }>(() => ({ re
 // under; absence is not an acknowledgement and is never treated as one.
 const SETTLED_ELSEWHERE_STATUS =
   "Note is still unsaved: the blocked save it was waiting on is no longer pending in this tab";
+const CLEARED_WHILE_WAITING_STATUS = "Not saved. This conversation was cleared.";
+const NOTE_CHANGED_WHILE_WAITING_STATUS = "Not saved. The note was changed elsewhere.";
 // The state and status text a retained row maps to on the draft's submitted
 // record: a row in the recovery store is a refusal (its reason when the daemon
 // gave one), a blocked row is still waiting on session recovery, a superseded
@@ -67,7 +83,7 @@ function submittedStatusFor(
 ): { state: "submitting" | "blockedUnknown" | "canceled" | "rejected"; error: string | null } {
   const state = refused ? "rejected" : record.state === "superseded" ? "submitting" : record.state;
   const error = refused
-    ? (refused.recoveryReason ?? "Note could not be saved")
+    ? refusalReason(refused.recoveryReason)
     : state === "blockedUnknown"
       ? "Note save is blocked pending session recovery"
       : state === "canceled"
@@ -75,6 +91,22 @@ function submittedStatusFor(
         : null;
   return { state, error };
 }
+// A refusal that carried no sentence is stored under its bare wire code, which
+// says nothing to a person.
+function refusalReason(reason: string | undefined): string {
+  return reason === undefined || /^[A-Za-z]+$/.test(reason) ? "Note could not be saved" : reason;
+}
+// Only the hub's words and the ones a store wrote for the person are shown; any
+// other failure's text names client internals.
+function noteSaveError(error: unknown): string {
+  const headline = "Couldn't save note";
+  return error instanceof WireError || error instanceof StoreMessageError
+    ? sessionActionError(headline, error)
+    : headline;
+}
+// The due saves waiting for their session to take them, by ref. Calling one
+// drops that save; its words stay in the draft.
+const waitingSaves = new Map<string, () => void>();
 let unsubscribePersistence: (() => void) | undefined;
 let persistenceRead = 0;
 function observePersistence(): void {
@@ -219,6 +251,7 @@ function get(ref: string): HumanNoteDraft | undefined {
 }
 function cancel(ref: string): void {
   const draft = get(ref);
+  waitingSaves.get(ref)?.();
   if (draft?.timer === undefined) return;
   clearTimeout(draft.timer);
   put(ref, { ...draft, timer: undefined, release: undefined, flush: undefined });
@@ -264,6 +297,36 @@ export function unmountHumanNote(ref: string, owner: symbol): void {
   focusOwners.delete(owner);
   put(ref, { ...draft, focusOwners });
 }
+function sessionModel(ref: string): ThreadModel | undefined {
+  const { threads, watchedThreads } = threadsStore.getState();
+  return threads.get(ref) ?? watchedThreads.get(ref);
+}
+function instanceOf(model: ThreadModel | undefined): string | undefined {
+  return model?.instanceId ?? model?.threadId;
+}
+function connected(): boolean {
+  return connectionStore.getState().client?.state === "ready";
+}
+// Whether claiming the session failed only because the hub was out of reach.
+function failedForConnection(error: unknown): boolean {
+  return error instanceof ClientNotReadyError || (!(error instanceof WireError) && !connected());
+}
+// Resolves once `done` holds or the wait is stopped.
+function changeUntil(done: () => boolean, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!signal.aborted && !done()) return;
+      for (const unsubscribe of subscriptions) unsubscribe();
+      resolve();
+    };
+    // The client turns ready before the store starts the session's new read, so
+    // a change is judged once its synchronous listeners have all run.
+    const checkSoon = () => queueMicrotask(check);
+    const subscriptions = [connectionStore.subscribe(checkSoon), threadsStore.subscribe(checkSoon)];
+    signal.addEventListener("abort", check, { once: true });
+    checkSoon();
+  });
+}
 // Closing a focused panel without a blur keeps its draft and invents no save
 // (docs/web-ui/shared-notes.md: closing without leaving the field does not
 // save; the draft is retained for the same browser session). Only an actual
@@ -271,33 +334,71 @@ export function unmountHumanNote(ref: string, owner: symbol): void {
 export function blurHumanNote(ref: string, owner: symbol): void {
   unmountHumanNote(ref, owner);
   const draft = get(ref);
-  if (!draft?.dirty || draft.focusOwners.size || draft.timer !== undefined) return;
+  if (!draft?.dirty || draft.focusOwners.size || draft.timer !== undefined || waitingSaves.has(ref)) return;
   if (draft.submitted?.generation === draft.generation && draft.submitted.state === "submitting") return;
   const state = threadsStore.getState();
-  const retained = state.ensureThread(ref).then(
-    () => null,
-    (error: unknown) => ({ error }),
-  );
-  const release = () => state.releaseThread(ref);
+  // A failed claim holds nothing, so there is nothing of ours to release.
+  let held = false;
+  const claim = () => {
+    held = true;
+    return state.ensureThread(ref).then(
+      () => null,
+      (error: unknown) => {
+        held = false;
+        return { error };
+      },
+    );
+  };
+  const retained = claim();
+  const release = () => {
+    if (held) state.releaseThread(ref);
+    held = false;
+  };
   // The debounce coalesces one typing session's blurs into a single write; it
   // must never mean "no write at all", so the same save is reachable from
   // teardown (flushPendingHumanNoteSaves).
   const save = async () => {
-    const current = get(ref);
-    if (!current) {
+    const due = get(ref);
+    if (!due) {
       release();
       return;
     }
+    let current = due;
+    // What the save was decided against. A wait has no limit, so the session it
+    // ends on can be another conversation or hold a newer note. A model restored
+    // from the cache carries no note of the session's.
+    const dueModel = sessionModel(ref);
+    const dueInstance = instanceOf(dueModel);
+    const dueNote = dueModel && canReadSharedNotes(dueModel) ? dueModel.humanNote : due.sessionNote;
     // Whoever reaches the save first retires the debounce timer: a teardown
     // flush must not leave the live handle to fire again inside the window and
     // enqueue the same note a second time.
     if (current.timer !== undefined) clearTimeout(current.timer);
+    const waiting = new AbortController();
+    const stopWaiting = () => {
+      waiting.abort();
+      if (waitingSaves.get(ref) === stopWaiting) waitingSaves.delete(ref);
+    };
+    waitingSaves.set(ref, stopWaiting);
     put(ref, { ...current, timer: undefined, release: undefined, flush: undefined });
     try {
-      const failure = await retained;
-      if (failure) throw failure.error;
+      let failure = await retained;
+      while (!waiting.signal.aborted) {
+        if (failure === null) {
+          if (!noteSaveWaits(ref)) break;
+          await changeUntil(() => !noteSaveWaits(ref), waiting.signal);
+        } else if (failedForConnection(failure.error)) {
+          await changeUntil(connected, waiting.signal);
+          if (!waiting.signal.aborted) failure = await claim();
+        } else throw failure.error;
+      }
+      if (waiting.signal.aborted) return;
+      stopWaiting();
       const active = get(ref);
-      if (!active?.dirty || active.focusOwners.size || active.generation !== current.generation) return;
+      if (!active?.dirty || active.focusOwners.size) return;
+      // The newest words are the ones to save, whatever the draft held when the
+      // save fell due.
+      current = active;
       // The live draft may no longer be in the state this save was armed for:
       // another connection can accept the blocked save while the debounce (or
       // this very await) was open, and the persistence refresh maps that
@@ -381,10 +482,24 @@ export function blurHumanNote(ref: string, owner: symbol): void {
       // instance. Capturing at blur time would refuse a hydration or rotation
       // the client has already observed (threads.ts's client pre-check reads
       // this same store), while a genuine race still reaches the daemon fence.
-      const live = threadsStore.getState();
-      const model = live.threads.get(ref) ?? live.watchedThreads.get(ref);
-      const expectedInstanceId = model?.instanceId ?? model?.threadId ?? "";
-      await live.setHumanNote(ref, current.text, expectedInstanceId, (record) => {
+      const model = sessionModel(ref);
+      const expectedInstanceId = instanceOf(model) ?? "";
+      if (model && dueInstance !== undefined && expectedInstanceId !== dueInstance) {
+        put(ref, { ...current, error: CLEARED_WHILE_WAITING_STATUS });
+        return;
+      }
+      // The words of this draft, or of its own earlier save, are no one else's
+      // change.
+      if (
+        model &&
+        ![dueNote, current.text, due.submitted?.text].some(
+          (known) => known !== undefined && sameWords(known, model.humanNote),
+        )
+      ) {
+        put(ref, { ...current, error: NOTE_CHANGED_WHILE_WAITING_STATUS });
+        return;
+      }
+      await threadsStore.getState().setHumanNote(ref, current.text, expectedInstanceId, (record) => {
         const latest = get(ref);
         if (latest)
           put(ref, {
@@ -400,9 +515,9 @@ export function blurHumanNote(ref: string, owner: symbol): void {
       });
     } catch (error) {
       const latest = get(ref);
-      if (latest && latest.generation === current.generation)
-        put(ref, { ...latest, error: sessionActionError("Couldn't save note", error) });
+      if (latest && latest.generation === current.generation) put(ref, { ...latest, error: noteSaveError(error) });
     } finally {
+      stopWaiting();
       release();
     }
   };
@@ -458,6 +573,7 @@ export function resetHumanNoteDrafts(): void {
   unsubscribePersistence?.();
   unsubscribePersistence = undefined;
   persistenceRead += 1;
+  for (const stopWaiting of [...waitingSaves.values()]) stopWaiting();
   for (const draft of drafts.getState().records.values()) {
     if (draft.timer === undefined) continue;
     clearTimeout(draft.timer);

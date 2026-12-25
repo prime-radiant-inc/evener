@@ -13,8 +13,9 @@ import (
 )
 
 // stoppedSessionFixture is a saved session without a daemon and the daemon its
-// resume starts. subscribedReads counts the reads that asked that daemon for a
-// live subscription, which is what the daemon takes for a viewer.
+// resume starts. The daemon sends the session's frames to the connections that
+// subscribed to it and to no other. subscribedReads counts the reads that asked
+// it for a live subscription, which is what the daemon takes for a viewer.
 type stoppedSessionFixture struct {
 	cfg             hubcore.WebConfig
 	sessionID       string
@@ -48,9 +49,12 @@ func newStoppedSessionFixture(t *testing.T) stoppedSessionFixture {
 	fixture.cfg, fixture.sessionID, fixture.resumeCalls = parityResumeFixture(t, func(daemon *appserver.Server) {
 		fixture.daemon = daemon
 		router := daemon.Router()
-		appserver.HandleTyped(router, appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		appserver.HandleTyped(router, appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 			if params.Subscribe {
 				fixture.subscribedReads.Add(1)
+				if err := appserver.SubscribeWithAdmission(ctx, fixture.sessionID, false); err != nil {
+					return appwire.ThreadReadResponse{}, err
+				}
 			}
 			return appwire.ThreadReadResponse{Thread: thread(params.Ref)}, nil
 		})
@@ -95,7 +99,7 @@ func (f stoppedSessionFixture) requireFrame(t *testing.T, changes <-chan struct{
 		case <-changes:
 			return
 		case <-emit.C:
-			f.daemon.BroadcastAll(appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
+			f.daemon.Broadcast(f.sessionID, appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
 				ThreadID: f.sessionID, Ref: f.ref, ReasoningEffort: "high",
 			})
 		case <-deadline:
@@ -146,7 +150,9 @@ func watchThread(t *testing.T, client *appwire.Client, ref string) <-chan struct
 // TestResumeReachesClientsThatOpenedTheStoppedSession covers every way the hub
 // resumes a session on somebody's behalf. A client that opened the session
 // while it was stopped holds a subscription to saved history only, so it stays
-// on that history for as long as nobody tells it a daemon is running.
+// on that history for as long as nobody tells it a daemon is running. The
+// client may be on this hub or on another one that reaches this hub as a host,
+// and so may whoever resumes the session.
 func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 	text := []appwire.InputItem{{Type: "text", Text: "carry on"}}
 	type actor func(ctx context.Context, fixture stoppedSessionFixture, web *WebServer, client *appwire.Client) error
@@ -191,20 +197,33 @@ func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 			return resumeAfterConfirmedRetirement(ctx, web.cfg, web.sources, appwire.TurnStartParams{ThreadID: f.sessionID, ClientMutationID: "m1"})
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			fixture := newStoppedSessionFixture(t)
-			hub, web := newHubRPCTestServerWithWeb(t, fixture.cfg)
-			t.Cleanup(hub.Close)
-			changes := watchThread(t, dialHubRPCInitialized(t, hub), fixture.ref)
+		for place, at := range map[string]struct{ watchNear, actNear bool }{
+			"on the session's hub":                      {},
+			"watched from a near hub":                   {watchNear: true},
+			"watched from a near hub and resumed by it": {watchNear: true, actNear: true},
+		} {
+			t.Run(name+" "+place, func(t *testing.T) {
+				fixture := newStoppedSessionFixture(t)
+				hub, web := newHubRPCTestServerWithWeb(t, fixture.cfg)
+				t.Cleanup(hub.Close)
+				watchHub, watchRef, actHub, acting := hub, fixture.ref, hub, fixture
+				if at.watchNear {
+					watchHub, watchRef = nearHubOf(t, hub), "far:"+fixture.sessionID
+				}
+				if at.actNear {
+					actHub, acting.ref = watchHub, watchRef
+				}
+				changes := watchThread(t, dialHubRPCInitialized(t, watchHub), watchRef)
 
-			if err := act(t.Context(), fixture, web, dialHubRPCInitialized(t, hub)); err != nil {
-				t.Fatal(err)
-			}
-			if *fixture.resumeCalls != 1 {
-				t.Fatalf("resume calls = %d, want 1", *fixture.resumeCalls)
-			}
-			fixture.requireFrame(t, changes)
-		})
+				if err := act(t.Context(), acting, web, dialHubRPCInitialized(t, actHub)); err != nil {
+					t.Fatal(err)
+				}
+				if *fixture.resumeCalls != 1 {
+					t.Fatalf("resume calls = %d, want 1", *fixture.resumeCalls)
+				}
+				fixture.requireFrame(t, changes)
+			})
+		}
 	}
 }
 

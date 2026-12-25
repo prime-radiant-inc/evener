@@ -195,30 +195,42 @@ all of them.
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber `evener/thread/resync`, and the client's
-re-read subscribes it to the new daemon. It does not matter whether the client
-that asked for the daemon lost its connection before the daemon was ready, or
-whether the hub replaced a daemon that was retiring. The hub does not subscribe
-on a client's behalf, because a daemon takes a subscription for somebody who can
-answer an approval.
-
-That holds for a session of the hub's own machine. For a session of a remote
-host the resync brings the client a fresh read, which reaches the host as a
-snapshot. The hub's own [subscription at the host](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
-stays on the saved history, so the new daemon's frames arrive only after the
-hub's relay attaches to the host again.
+start, it sends every subscriber of the session `evener/thread/resync`, and the
+client's re-read subscribes it to the new daemon. The subscribers of a delegate
+get that signal [once the daemon serves the delegate](session-activity.md). It
+does not matter whether the client that asked for the daemon lost its connection
+before the daemon was ready, or whether the hub replaced a daemon that was
+retiring. The hub does not subscribe on a client's behalf, because a daemon
+takes a subscription for somebody who can answer an approval.
 
 A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
 client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
-other subscribers missed nothing and get none.
+other subscribers missed nothing and get none. The answer of a read can also
+arrive behind updates that are newer than it. The page
+[keeps those updates](history-content.md#outline-history-reads), on screen and in
+its saved outline.
+
+A read can also overtake changes of the queue that were sent before it. A
+`thread/queueChanged` with a lower revision than the queue held for the same
+thread does not replace it, so a waiting message stays on screen. A Clear starts
+a new thread with a new queue.
 
 A session whose daemon speaks another protocol is read from saved history, and
 that read withholds every action. When that daemon is gone, by a forced shutdown,
 an exit or a crash, or a daemon of the hub's own version serves the session
-instead, the hub sends `evener/thread/resync` to the readers of the session and of
-its delegates, and they read again.
+instead, the hub sends the same resync to the readers of the session and of its
+delegates.
+
+A hub that relays a session of a remote host is a subscriber of that host's
+hub, and its clients' re-reads reach the host as snapshots. Its
+[remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+therefore answers a resync of the host's hub itself: it repeats its own
+subscribed read, then passes the resync on. A resync that a daemon sent goes
+straight through, because the subscription it arrived on is intact. When the
+repeated read fails, the hub's relay attaches to the host anew and sends its
+clients a resync for that.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
@@ -350,15 +362,22 @@ for the background queue.
 ## Sending and recovering work
 
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
-  keeps prompt and attachments in page memory by working directory. Defaults,
+  keeps a draft by working directory and saves each one with something to lose:
+  text, choices and the launch ID of an unanswered Start in local storage,
+  attachment bytes in IndexedDB. Environment values and inline MCP server
+  definitions stay in the page's memory: the record leaves them out, says so, and
+  keeps only a one-way digest of the whole form. A reload, a new tab or a return opens
+  [the saved form](message-recovery.md#the-new-session-form), and only Start sends
+  it. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
   host. A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
-  retry reuses the launch ID, also after the hub refuses a retry because it
-  cannot reach the host while an earlier attempt's outcome is unknown.
-  Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  retry reuses the launch ID, also after a reload once left-out settings are
+  entered again, and after the hub refuses a
+  retry because it cannot reach the host while an earlier attempt's outcome is
+  unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A failed Start or Resume attaches the harness's full report to the request's
   error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
@@ -390,14 +409,23 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  The store notes in memory which starts arrived with no parked message ahead
+  of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending
   input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
+  The receipt of a steer that took waiting messages settles their saved copies.
+  Their rows stay, as delivering, until the session names the steer with their
+  words.
   An accepted message that an authoritative page of rows does not name, such as
   one filled by a long turn's tool calls, is settled by the daemon journal's
   answer. The store asks once until the outbox or the named messages change.
+  Notifications that arrive while a session read is out join the conversation
+  with its answer. A `history/updated` among them settles the stored row at once,
+  and the row [stays in memory](message-recovery.md#one-message-in-several-tabs)
+  until the conversation names the message.
   A row that left the queue stays drawn until the transcript names it or a later
   authoritative page of rows lists it as neither queued nor pending.
   A late read cannot discard a newer local commit. Reconnect reconciles
@@ -413,12 +441,14 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
+  Messages written after a Clear take the new conversation's instance in
+  IndexedDB before they go out.
   An interrupt with no answer settles when an unsent message waits behind it and
   a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and goes out again on the next live read.
-  A Clear with no answer from a stopped session moves to a recovery row that
-  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its
@@ -452,7 +482,7 @@ for the background queue.
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. Either repeats a failed tail read with growing pauses while it stays open. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
-| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation; a save [another tab settled](../web-ui/shared-notes.md) ends when the shared outbox no longer holds it and the session's note has arrived. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
+| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation; a due save waits in the draft, outside the outbox, until this connection has read the session and it takes notes, and stays there unsent if [the conversation was cleared or its note changed](../web-ui/shared-notes.md) during the wait; a save [another tab settled](../web-ui/shared-notes.md) ends when the shared outbox no longer holds it and the session's note has arrived. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
 ## Documents, browser storage and other clients
 

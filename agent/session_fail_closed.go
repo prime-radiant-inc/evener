@@ -8,19 +8,38 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/llm"
 )
 
 // A served session fails closed when its transcript can no longer record what
 // it announces: the transcript could not be created, its writer is poisoned,
-// or a COMMUNICATE entry (a message already on its way to the user) or a
-// completion entry (a turn's terminal status) was not recorded. Failing closed interrupts the running execution, refuses every
-// later input, and shows one diagnostic, so history is never missing a message
-// a client was shown and nothing accumulates in memory that restart would
-// lose. Any other append that is not recorded leaves the session running, with
-// the write's warning. That includes a presentational notice: its live event
-// is shown as an ephemeral notice, as it always was, and only COMMUNICATE is
-// announced as history before it is recorded.
+// or a COMMUNICATE entry (a message already on its way to the user), a
+// completion entry (a turn's terminal status) or an entry a client message's
+// turn cannot go on without was not recorded. Failing closed interrupts the
+// running execution, refuses every later input, and shows one diagnostic, so
+// history is never missing a message a client was shown and nothing
+// accumulates in memory that restart would lose. Any other append that is not
+// recorded leaves the session running, with the write's warning. That
+// includes a presentational notice: its live event is shown as an ephemeral
+// notice, as it always was, and only COMMUNICATE is announced as history
+// before it is recorded.
+//
+// The session itself ends the stop (retryDisk): it retries its files with
+// backoff for as long as it is open, and admits input again once the
+// client-mutation store is saved and the transcript takes entries and holds
+// what the stopped turn owes it, so every later entry still follows that. A
+// stopped session runs nothing, so it never reports itself busy. Accepted input
+// waits in the client-mutation store meanwhile and is woken then.
+//
+// A client message's turn that the stop cut short (endTurnCutByDisk) is among
+// that input: its message stays owed, and the claim that runs a turn a crash cut
+// short runs it again, after reconcileCutTurn has read back what the transcript
+// holds of it. A turn that had ended keeps the end it had.
 //
 // It applies to served sessions only (those a daemon consumes events from),
 // decided at the moment of failure: an unserved session keeps
@@ -34,24 +53,77 @@ var ErrTranscriptFailedClosed = errors.New("session stopped: its transcript cann
 // failed closed emits, so a consumer can tell it from other errors.
 const failClosedCause = "transcript_failed_closed"
 
-// failClosedState is lock-free so any path can read or set it, including
-// claim decisions made under the client-mutation store's lock.
+// failClosedState's stop is lock-free so any path can read or set it,
+// including claim decisions made under the client-mutation store's lock.
 type failClosedState struct {
-	// cause is the refusal every later input gets; nil until the session fails
-	// closed. It is set once.
-	cause atomic.Pointer[error]
-	// announced is set once the diagnostic is emitted.
-	announced atomic.Bool
+	// stop is the stop in force; nil while the session admits input.
+	stop atomic.Pointer[failClosedStop]
 	// cancelExecution cancels the running execution's context; nil while none
 	// runs.
 	cancelExecution atomic.Pointer[context.CancelFunc]
+	// owedCompletion is the completion entry the stopped turn could not
+	// record. attentionMu guards it.
+	owedCompletion *schema.Turn
+	// cutTurn is the turn the latest stop cut short; nil before the first.
+	cutTurn atomic.Pointer[cutTurn]
+}
+
+// cutTurn is a client message's turn that a stop cut short.
+type cutTurn struct {
+	// name is what the client-mutation store calls the turn.
+	name string
+	// reopened is whether the transcript holds the marker that the turn's next
+	// run begins with.
+	reopened atomic.Bool
+	// reply is the model's reply the transcript refused, which the turn goes on
+	// from; nil when it refused none, once the turn goes on, and once a Stop ends
+	// it.
+	reply atomic.Pointer[refusedReply]
+}
+
+// refusedReply is a reply of the model that the transcript refused, with what
+// its round goes on with.
+type refusedReply struct {
+	entry                schema.Turn
+	response             sessionModelResponse
+	request              llm.Request
+	attempt              ModelAttemptMetadata
+	profile, usedProfile *provider.Profile
+	systemPrompt         string
+	hook                 hooks.StopResult
+}
+
+// refusedEntryError is the error of an append that recorded nothing because the
+// transcript refused entry, or one that entry follows.
+type refusedEntryError struct {
+	error
+	entry schema.Turn
+	// reply is the model's reply that entry holds, once its round has added what
+	// it goes on with.
+	reply *refusedReply
+}
+
+func (e refusedEntryError) Unwrap() error { return e.error }
+
+// failClosedStop is one stop of the session, from the failure that caused it
+// until its transcript records again.
+type failClosedStop struct {
+	// refusal is what every input gets while the stop is in force.
+	refusal error
+	// announced is set once the stop's diagnostic is emitted.
+	announced atomic.Bool
+	// goalDue is whether the goal goes on when the stop ends: the turn it met had
+	// completed, or the stop cut short a turn that no message pays for.
+	goalDue atomic.Bool
+	// cut is whether the stop cut short failClosedState.cutTurn.
+	cut atomic.Bool
 }
 
 // failClosed stops a served session for cause: the running execution is
-// cancelled and every later input is refused. The diagnostic is emitted by
-// announceFailClosed at the next point that holds no session lock. The first
-// cause wins; an unserved session is left running. It returns the refusal in
-// force, nil for an unserved session.
+// cancelled and every later input is refused until retryDisk ends the stop. The
+// diagnostic is emitted by announceFailClosed at the next point that holds no
+// session lock. The first cause of a stop wins; an unserved session is left
+// running. It returns the refusal in force, nil for an unserved session.
 func (s *Session) failClosed(cause error) error {
 	if refusal := s.failedClosedRefusal(); refusal != nil {
 		return refusal
@@ -59,13 +131,241 @@ func (s *Session) failClosed(cause error) error {
 	if !s.servedByDaemon() {
 		return nil
 	}
-	refusal := fmt.Errorf("%w: %w", ErrTranscriptFailedClosed, cause)
-	if s.failedClosed.cause.CompareAndSwap(nil, &refusal) {
+	stop := &failClosedStop{refusal: fmt.Errorf("%w: %w", ErrTranscriptFailedClosed, cause)}
+	if s.failedClosed.stop.CompareAndSwap(nil, stop) {
 		if cancel := s.failedClosed.cancelExecution.Load(); cancel != nil {
 			(*cancel)()
 		}
+		s.waitForDisk()
 	}
-	return s.failedClosedRefusal()
+	return stop.refusal
+}
+
+// repairStoppedTranscript makes the transcript take entries again, records what
+// the stopped turn owes it, settles what became of that turn, and only then ends
+// the stop. It reports whether the goal goes on now.
+func (s *Session) repairStoppedTranscript() (goalDue bool, err error) {
+	stop := s.failedClosed.stop.Load()
+	if err := s.createMissingTranscript(); err != nil {
+		return false, err
+	}
+	if err := s.recordStopDebts(stop); err != nil {
+		return false, err
+	}
+	goalDue = stop.goalDue.Load()
+	if stop.cut.Load() {
+		if goalDue, err = s.reconcileCutTurn(s.failedClosed.cutTurn.Load()); err != nil {
+			return false, err
+		}
+	}
+	s.closeAbandonedExecutions(func(closeErr error) { err = errors.Join(err, closeErr) })
+	if err == nil {
+		err = s.attachedTranscript().EstablishDurability()
+	}
+	if err != nil {
+		return false, err
+	}
+	s.failedClosed.stop.Store(nil)
+	return goalDue, nil
+}
+
+// recordStopDebts makes the transcript take entries again and records what stop
+// kept from it.
+func (s *Session) recordStopDebts(stop *failClosedStop) (err error) {
+	s.attentionMu.Lock()
+	defer s.attentionMu.Unlock()
+	writer := s.attachedTranscript()
+	if writer.Poisoned() {
+		if _, _, err = s.reopenAttentionTranscriptDurably(writer, s.TranscriptPath(), s.id); err != nil {
+			return err
+		}
+	}
+	if owed := s.failedClosed.owedCompletion; owed != nil && owed.Completion.Status == schema.TurnCompleted {
+		stop.goalDue.Store(true)
+	}
+	if err := s.recordOwedResultsLocked(); err != nil {
+		return err
+	}
+	return s.recordOwedCompletionLocked()
+}
+
+// endTurnCutByDisk ends a turn that only the disk cut short, err being what it
+// ended with, and reports whether it did. message is the client message the turn
+// ran for, zero when none did. That message stays owed and its turn gets no
+// completion, as if the process had died: the stop in force refuses every claim
+// until reconcileCutTurn has read back what the turn recorded, and then the
+// message's claim runs it again. A turn no message pays for ends interrupted,
+// and the goal goes on after it. A turn that a Stop, a used-up budget or the
+// provider ended is over, whatever the disk refuses besides, and a message the
+// transcript never took was not run: neither is this function's to end.
+func (s *Session) endTurnCutByDisk(ctx context.Context, message queuedClientMutationIdentity, err error) bool {
+	if err == nil || ctx.Err() != nil || isProviderTerminalError(err) {
+		return false
+	}
+	if _, exhausted := budgetExhaustionFromError(err); exhausted {
+		return false
+	}
+	owed := message.ClientMutationID != "" && !message.SteeringCarrier
+	if owed && (!s.clientMutationUserTranscriptIncorporated(message.ClientMutationID, message.StableTurnID) ||
+		stopEndsTurn(s.clientMutations.committed(), message.StableTurnID)) {
+		return false
+	}
+	goalStatus, _, _ := s.GoalStatus()
+	refused, ok := errors.AsType[refusedEntryError](err)
+	if ok && (owed || goalStatus == string(goal.StatusActive)) {
+		_ = s.failClosed(fmt.Errorf("a turn's entry was not recorded: %w", refused))
+	}
+	stop := s.failedClosed.stop.Load()
+	if stop == nil {
+		return false
+	}
+	s.mu.Lock()
+	s.turnInterrupted = true
+	s.mu.Unlock()
+	s.finishProcessingAtFailureBoundary(ctx)
+	s.announceFailClosed()
+	if owed {
+		cut := &cutTurn{name: message.StableTurnID}
+		cut.reply.Store(refused.reply)
+		s.failedClosed.cutTurn.Store(cut)
+		stop.cut.Store(true)
+		s.announceExecutionEnd(s.takeExecution(), schema.TurnInterrupted)
+	} else {
+		stop.goalDue.Store(true)
+		s.completeExecution(schema.TurnInterrupted)
+	}
+	s.endInputAtInterruption()
+	return true
+}
+
+// reconcileCutTurn settles the turn a stop cut short from what the transcript
+// holds of it, the way restore settles one a crash cut short: a turn whose final
+// answer is recorded is finished, one a Stop ended meanwhile is closed, and any
+// other stays open for the claim of its message, which runs it again. For that
+// run the transcript takes the reopen marker and the reply it had refused now,
+// so the stop does not end before the disk has room for them. It reports whether
+// the turn is finished.
+func (s *Session) reconcileCutTurn(cut *cutTurn) (finished bool, err error) {
+	if !cut.reopened.Load() {
+		_, entries, _, err := readTranscript(context.Background(), s.TranscriptPath(), s.stateDir)
+		if err != nil {
+			return false, err
+		}
+		s.repairOrphanedToolResults(context.Background(), "before accepting new input")
+		s.closeCrashedExecutions(transcript.EntriesOf(entries).All(), func(closeErr error) { err = errors.Join(err, closeErr) })
+		if err != nil {
+			return false, err
+		}
+		s.mu.Lock()
+		reopens := s.recordedExecutions[cut.name]
+		s.mu.Unlock()
+		if pending := s.turnsPendingWork()[cut.name]; !pending || !reopens {
+			cut.reply.Store(nil)
+			return !pending && !stopEndsTurn(s.clientMutations.committed(), cut.name), nil
+		}
+		rec, err := s.recordInTurn(cut.name, schema.Turn{Kind: schema.TurnReopen})
+		cut.reopened.Store(rec.Recorded)
+		if err != nil {
+			return false, err
+		}
+	}
+	return false, s.recordRefusedReply(cut)
+}
+
+// recordRefusedReply records the reply the transcript refused, once.
+func (s *Session) recordRefusedReply(cut *cutTurn) error {
+	reply := cut.reply.Load()
+	if reply == nil || reply.response.recorded {
+		return nil
+	}
+	s.attentionMu.Lock()
+	defer s.attentionMu.Unlock()
+	err := s.appendTurnAfterTranscriptWriteLocked(
+		reply.entry,
+		func() error {
+			_, err := s.recordTranscriptLocked(reply.entry, transcript.DoorSynced, transcript.PlaceInTurn(cut.name))
+			return err
+		},
+		func() { s.adoptReplyLocked(reply.entry) },
+	)
+	reply.response.recorded = err == nil
+	return err
+}
+
+// goOnFromReply lets the turn a stop cut short, running again, go on from the
+// reply the transcript has taken since. Once the person has said more, or other
+// work has followed the reply, it is a round the stop cut off: its calls never
+// run, and the model is asked again.
+func (s *Session) goOnFromReply(cut *cutTurn) {
+	reply := cut.reply.Swap(nil)
+	if reply == nil || !reply.response.recorded {
+		return
+	}
+	superseded := s.hasRunnableUserSteering()
+	s.mu.Lock()
+	last := s.history[len(s.history)-1]
+	if !superseded && last.Kind == schema.TurnAssistant && last.RoundID == reply.entry.RoundID {
+		s.execution.reply = reply
+		s.mu.Unlock()
+		return
+	}
+	round := &recordedRound{assistant: reply.entry, unresolved: assistantToolCalls(reply.entry.Message)}
+	if before := s.cutOffRounds[cut.name]; before != nil {
+		round.spent = before.spent
+	}
+	if len(round.unresolved) > 0 {
+		round.spent++
+	}
+	if s.cutOffRounds == nil {
+		s.cutOffRounds = map[string]*recordedRound{}
+	}
+	s.cutOffRounds[cut.name] = round
+	s.mu.Unlock()
+	s.repairOrphanedToolResults(context.Background(), "before accepting new input")
+}
+
+// goesOnFromReply reports whether the running turn has yet to go on from a reply.
+func (s *Session) goesOnFromReply() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.execution.reply != nil
+}
+
+// takeReply is the reply the running turn goes on from instead of asking the
+// model, once; nil when there is none.
+func (s *Session) takeReply() *refusedReply {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reply := s.execution.reply
+	s.execution.reply = nil
+	return reply
+}
+
+// recordOwedCompletionLocked records the completion the stopped turn owes, if
+// any, with the status and time that turn ended with. An error leaves it owed
+// unless the entry is in the file and only its fsync is outstanding. The caller
+// holds attentionMu.
+func (s *Session) recordOwedCompletionLocked() error {
+	owed := s.failedClosed.owedCompletion
+	if owed == nil {
+		return nil
+	}
+	rec, err := s.recordTranscriptLocked(*owed, transcript.DoorSynced, transcript.PlaceCompletion)
+	if rec.Recorded || err == nil {
+		s.failedClosed.owedCompletion = nil
+	}
+	return err
+}
+
+// settleGoalAfterStop starts the goal continuation the stop kept from starting.
+// An input admitted since backs the goal itself.
+func (s *Session) settleGoalAfterStop() {
+	s.mu.Lock()
+	inTurn := s.goalInTurn
+	s.mu.Unlock()
+	if !inTurn {
+		s.settleGoalOnIdle()
+	}
 }
 
 // failClosedUnlessRecorded fails a served session closed when the write of an
@@ -93,14 +393,17 @@ func (s *Session) failClosedUnlessRecorded(rec transcript.Record, err error, wha
 	return s.failClosed(fmt.Errorf("%s was not recorded: %w", what, err))
 }
 
-// failClosedOnTranscriptCreation fails a served session closed when its
-// transcript could not be created. It is the writer-independent half of
-// failClosedOnUnhealthyTranscript; the turn gate calls it before it samples the
-// writer, then latches the poison half only when the poisoned writer it decided
-// on is still attached.
-func (s *Session) failClosedOnTranscriptCreation() {
-	if s.transcriptCreateErr != nil {
-		_ = s.failClosed(fmt.Errorf("create transcript: %w", s.transcriptCreateErr))
+// failClosedOnMissingTranscript creates the transcript a served session could
+// not create at launch, and fails the session closed when it still cannot. It is
+// the writer-independent half of failClosedOnUnhealthyTranscript; the turn gate
+// calls it before it samples the writer, then latches the poison half only when
+// the poisoned writer it decided on is still attached.
+func (s *Session) failClosedOnMissingTranscript() {
+	if !s.servedByDaemon() || s.failedClosedRefusal() != nil {
+		return
+	}
+	if err := s.createMissingTranscript(); err != nil {
+		_ = s.failClosed(err)
 	}
 }
 
@@ -110,7 +413,7 @@ func (s *Session) failClosedOnTranscriptCreation() {
 // this: it must revalidate a poison refusal against the attached writer before
 // latching (see refuseOnCurrentUnhealthyTranscript).
 func (s *Session) failClosedOnUnhealthyTranscript() {
-	s.failClosedOnTranscriptCreation()
+	s.failClosedOnMissingTranscript()
 	if s.attachedTranscript().Poisoned() {
 		_ = s.failClosed(errTranscriptRefusesRecords())
 	}
@@ -207,13 +510,13 @@ func (s *Session) retryDurabilityUntilSettledOrExhausted(retained *transcript.Re
 
 // failedClosedRefusal is the refusal of a session that failed closed, or nil.
 func (s *Session) failedClosedRefusal() error {
-	if refusal := s.failedClosed.cause.Load(); refusal != nil {
-		return *refusal
+	if stop := s.failedClosed.stop.Load(); stop != nil {
+		return stop.refusal
 	}
 	return nil
 }
 
-// announceFailClosed emits the one diagnostic of a session that failed closed.
+// announceFailClosed emits the one diagnostic of the stop in force.
 // Callers hold no session lock: the event's notification hook takes them.
 func (s *Session) announceFailClosed() {
 	s.announceFailClosedOn(noBound)
@@ -231,14 +534,14 @@ func (s *Session) announceFailClosed() {
 // it. Taking the latch first and sending second is what loses the diagnostic;
 // sending first and latching on delivery is what makes "announced" mean it.
 func (s *Session) announceFailClosedOn(bound context.Context) {
-	refusal := s.failedClosedRefusal()
-	if refusal == nil || !s.failedClosed.announced.CompareAndSwap(false, true) {
+	stop := s.failedClosed.stop.Load()
+	if stop == nil || !stop.announced.CompareAndSwap(false, true) {
 		return
 	}
 	data := events.ErrorData{
-		Error: refusal.Error(),
+		Error: stop.refusal.Error(),
 		Title: "Session stopped",
-		Hint:  "Its transcript can no longer record new history. Restart the session to continue from what the transcript holds.",
+		Hint:  "Its transcript cannot record new history right now. The session continues by itself, with the messages sent meanwhile, once it can. A turn that was cut short goes on where it stopped: no need to send its message again.",
 		Cause: &events.ErrorCause{Kind: failClosedCause},
 	}
 	if !suppliedCallerBound(bound) {
@@ -251,7 +554,7 @@ func (s *Session) announceFailClosedOn(bound context.Context) {
 		// Pending, not announced: the latch goes back so a later call on a live
 		// bound still reports it. Losing the diagnostic is the one outcome the
 		// latch must not cause.
-		s.failedClosed.announced.Store(false)
+		stop.announced.Store(false)
 		return
 	}
 	if s.jobManager != nil {
