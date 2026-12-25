@@ -915,9 +915,14 @@ func (r *Runner) disturbed(c *Call) bool {
 		}
 	}
 	for _, d := range r.Ends {
-		// A request on its way outlives the daemon that sent it, by less than
-		// the next daemon needs to start.
+		// A request on its way outlives the daemon that sent it.
 		from, until := c.At-1e4, d.At
+		if d.Why == "died" && d.chat != nil && !slices.ContainsFunc(d.chat.daemons, func(p *kernel.Proc) bool {
+			began := time.Unix(0, p.Start).Sub(r.W.Start).Microseconds()
+			return began >= d.At && began <= c.At
+		}) {
+			from = min(from, d.At) // no later daemon was there to ask
+		}
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {

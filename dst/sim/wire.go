@@ -694,9 +694,13 @@ func (r *Runner) repliedBefore(x Refusal) bool {
 			asked = c.Ended
 		}
 	}
+	until := x.At
+	if r.Plan.Lag > 0 { // the daemon has taken the message, and its goroutine may get no processor for that long
+		until += 4e6
+	}
 	return asked >= 0 && (slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
-		return c.Session == chat.ID && c.At > asked && c.At <= x.At && c.Round == 0 && !c.Side && !c.notice &&
-			slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == c.Marker })
+		return c.Session == chat.ID && c.At > asked && c.At <= until && c.Round == 0 && !c.Side && !c.notice &&
+			slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == c.Marker && s.At <= x.At })
 	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Chat == chat.Slot && s.Taken && s.Client != x.Client && s.At > asked && s.At <= x.At
 	}) || slices.ContainsFunc(r.W.replies, func(y ask) bool {
