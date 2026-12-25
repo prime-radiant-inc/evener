@@ -371,8 +371,6 @@ struct ComposerStoreTests {
         connection.handlers["turn/interrupt"] = { _ in throw HubConnectionError.connectionLost }
         let stop = try composer.stop()
         #expect(await settled { runtime.store.outbox(stop.clientMutationId)?.attempted == true })
-        // A fixed pump: what the press itself started ends here.
-        _ = await settled { false }
         let sent = connection.calls(to: .turnInterrupt).count
 
         connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }

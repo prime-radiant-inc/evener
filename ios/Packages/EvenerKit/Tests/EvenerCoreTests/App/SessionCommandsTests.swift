@@ -267,9 +267,15 @@ struct SessionCommandsTests {
         // The scan production runs on its interval after the resume: it
         // settles the target by the resumed read, opens it, and dispatches
         // whatever the store still hands it.
-        let scanning = Task { await hub.mutations.scan() }
+        var scanEnded = false
+        let scanning = Task {
+            await hub.mutations.scan()
+            scanEnded = true
+        }
         try await answerRead(wire, resumed)
-        _ = await settled { hub.mutations.store.outbox(waiting.clientMutationId)?.attempted == true }
+        #expect(await settled {
+            scanEnded || hub.mutations.store.outbox(waiting.clientMutationId)?.attempted == true
+        })
         let frames = await wire.sentBeforeProbe()
         // The row is held for its own Send now, and nothing fired for it.
         #expect(hub.mutations.store.outbox(waiting.clientMutationId)?.state == .canceled)
