@@ -33,7 +33,7 @@ func readFixtureFile(t testing.TB, path string) (transcript.Header, []schema.Tur
 		t.Fatal(err)
 	}
 	defer f.Close() //nolint:errcheck // read-only
-	reader := bufio.NewReaderSize(f, 64<<10)
+	reader := bufio.NewReaderSize(transcript.SettledReader(f), 64<<10)
 	var header transcript.Header
 	var entries []schema.Turn
 	unreadable := map[int]error{}

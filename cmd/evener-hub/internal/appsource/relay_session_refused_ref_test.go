@@ -1,9 +1,13 @@
 package appsource
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -341,6 +345,49 @@ func TestRelaySessionReplacementRestartsTheRefusedRefBackoff(t *testing.T) {
 		f.settle()
 		if got := retriesInFirstSecond(); got < 2 {
 			t.Fatalf("retries in the first second after another replacement = %d, want %d as at first", got, want)
+		}
+	})
+}
+
+// TestRelaySessionFailedDialsDoNotSlowTheRefusedRefRetries pins that the dials
+// that failed before a connection worked count for the dials alone: a ref the
+// new daemon refuses is retried after the shortest wait.
+func TestRelaySessionFailedDialsDoNotSlowTheRefusedRefRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			failedDials = 6
+			shortest    = 100 * time.Millisecond
+		)
+		f := newRefusedRefFixture(t, refusedRefParent)
+		dial := f.source.dial
+		var dials atomic.Int32
+		f.source.dial = func(ctx context.Context, endpoint string, client *http.Client, header http.Header) (appwire.Transport, error) {
+			if dials.Add(1) <= failedDials {
+				return nil, errors.New("the daemon is not back yet")
+			}
+			return dial(ctx, endpoint, client, header)
+		}
+		f.setRefused(refusedRefChild, true)
+		before := f.readsOf(refusedRefChild)
+		f.replaceConnection(t)
+		waited := time.Duration(0)
+		for f.readsOf(refusedRefChild) == before {
+			if waited > refusedRefRounds {
+				t.Fatal("recovery did not reach the daemon that came back")
+			}
+			time.Sleep(refusedRefClientDelay)
+			synctest.Wait()
+			waited += refusedRefClientDelay
+		}
+		if waited < 2*failedDials*shortest {
+			t.Fatalf("%d dials failed within %v, want growing waits between them", failedDials, waited)
+		}
+
+		first := f.readsOf(refusedRefChild)
+		time.Sleep(shortest)
+		synctest.Wait()
+		if got := f.readsOf(refusedRefChild); got != first+1 {
+			t.Fatalf("retries of the refused ref within %v of its first refusal = %d, want 1", shortest, got-first)
 		}
 	})
 }

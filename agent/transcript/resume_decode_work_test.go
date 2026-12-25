@@ -39,7 +39,7 @@ func TestResumeDecodesEachEntryOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open fixture: %v", err)
 	}
-	header, entries, _, _, _, stats, err := scanForResumeCounting(f, "RESUME_DECODE", false, nil)
+	header, entries, _, _, _, stats, err := scanForResumeCounting(f, 0, "RESUME_DECODE", false, nil)
 	_ = f.Close()
 	if err != nil {
 		t.Fatalf("scan fixture: %v", err)

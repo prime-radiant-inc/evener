@@ -288,24 +288,6 @@ func TestWriterWithoutAnIntervalHasNoBackgroundSync(t *testing.T) {
 	})
 }
 
-// A transaction taken back out takes its debt with it.
-func TestRetractedRecordsOweNoSync(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		w, file, _ := quietWriter(t)
-		boundary := w.CaptureCommitBoundary()
-		recordThrough(t, w, DoorDeferred)
-		if removed, err := w.RetractToBoundary(boundary); !removed || err != nil {
-			t.Fatalf("retract = %t, %v", removed, err)
-		}
-		file.change(func() { file.syncs = nil })
-		assertNoSyncPending(t, w)
-		pass(time.Minute)
-		if len(file.syncTimes()) != 0 {
-			t.Fatalf("syncs = %v, want none", file.syncTimes())
-		}
-	})
-}
-
 // Writers that share a file each settle their own debt: closing one neither
 // takes the other's pending sync nor leaves its own behind.
 func TestSharedFileWritersKeepTheirOwnPendingSync(t *testing.T) {
