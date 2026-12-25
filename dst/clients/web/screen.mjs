@@ -43,7 +43,7 @@ function own(el) {
   const testid = el.getAttribute("data-testid") ?? "";
   // Of the waiting messages, the session has those it queued and those on their way, which have no kind.
   if (el.localName === "li" && !["queued", null].includes(el.getAttribute("data-kind")) && el.parentElement.getAttribute("data-testid") === "pending-row-stack") return true;
-  if (el.hasAttribute("data-seen-divider") || testid === "attachment-tile" || el.getAttribute("aria-label") === "Notifications") return true;
+  if (el.hasAttribute("data-seen-divider") || testid === "attachment-tile" || testid === "composer-unbacked-image" || el.getAttribute("aria-label") === "Notifications") return true;
   return el.getAttribute("role") === "status" && (el.getAttribute("aria-atomic") === "true" || /announcements?$/.test(testid));
 }
 
