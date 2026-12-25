@@ -380,6 +380,16 @@ count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
 
+A Stop whose answer was lost has no Check or Discard on the phone, so it never
+waits for the person. When a read shows that the session is not loaded, the
+phone sends the Stop again with the same ID, in its place in the order. The hub
+does not start a session for a Stop. It refuses it when no daemon has the
+session, and hands it to the daemon that runs when the read was only answered
+from saved history. The messages behind the Stop go after that answer, so the
+Stop cannot end a run that one of them starts. A refused Stop shows like every
+other refused one, with Discard, and holds nothing back. A delivery-uncertain
+message before the Stop still holds both back.
+
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact
 recovery source IDs. Image-only and selection-only work can be sent. Existing

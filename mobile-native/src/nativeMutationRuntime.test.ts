@@ -596,6 +596,120 @@ test("a non-authoritative read blocks attempted work without blocking later targ
 	await runtime.stop();
 });
 
+// A hub whose session's daemon died while a Stop was out. `running` says
+// whether a daemon still serves the session, whatever a saved read reports.
+async function stopWithoutAnAnswer() {
+	let next = 0;
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => `mutation-${++next}` });
+	const client = new FakeClient("ready");
+	const session = { running: true, answersStop: false };
+	const arrived: string[] = [];
+	const idOf = (params: unknown) => (params as { clientMutationId: string }).clientMutationId;
+	client.on("turn/interrupt", (params) => {
+		if (!session.running)
+			throw new WireError("thread not found", -32014, {
+				evenerErrorInfo: "sessionUnavailable",
+				clientMutationId: idOf(params),
+				mutationOutcome: "notAccepted",
+				retryDisposition: "none",
+			});
+		if (!session.answersStop)
+			throw new WireError("response lost", -32014, {
+				evenerErrorInfo: "mutationOutcomeUnknown",
+				clientMutationId: idOf(params),
+				mutationOutcome: "unknown",
+				retryDisposition: "automatic",
+			});
+		arrived.push(idOf(params));
+		return appliedReceipt(params);
+	});
+	client.on("turn/start", (params) => {
+		session.running = true;
+		arrived.push(idOf(params));
+		return appliedReceipt(params);
+	});
+	await registerAndStart(runtime, client);
+	// Nothing leaves the phone between the start of a read and its answer.
+	const startRead = () => {
+		const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client)!;
+		return (options: Parameters<typeof readResponse>[1] = {}) =>
+			runtime.reconcileAuthoritativeRead(lease, readResponse("ref-1", options));
+	};
+	await startRead()();
+	await runtime.submit(request("interrupt"));
+	await vi.waitFor(() => expect(client.calls).toHaveLength(1));
+	return { runtime, client, session, arrived, startRead };
+}
+
+const NOT_LOADED = { status: "notLoaded", authoritative: false };
+
+test.each([
+	["still submitting", false],
+	["already parked as uncertain", true],
+])(
+	"a Stop without an answer, %s, lets the messages behind it go once no daemon has the session",
+	async (_name, parked) => {
+		const { runtime, client, session, arrived, startRead } = await stopWithoutAnAnswer();
+		const answerRead = startRead();
+		if (parked) await runtime.storage.markUnknown("mutation-1", "blockedUnknown");
+		session.running = false;
+		await runtime.submit(request("send"));
+		await runtime.submit(request("send"));
+
+		await answerRead(NOT_LOADED);
+
+		await vi.waitFor(() => expect(arrived).toEqual(["mutation-2", "mutation-3"]));
+		// The Stop is settled before the message that starts the next run, so a
+		// later read of the running session has none to send again.
+		await startRead()();
+		await vi.waitFor(async () => expect(await runtime.storage.listOutbox()).toEqual([]));
+		expect(client.calls.map(({ method }) => method)).toEqual([
+			"turn/interrupt",
+			"turn/interrupt",
+			"turn/start",
+			"turn/start",
+		]);
+		await runtime.stop();
+	},
+);
+
+// The hub also answers from saved history while a daemon runs but failed to
+// answer the read.
+test("a Stop without an answer still reaches a daemon that a saved read missed", async () => {
+	const { runtime, session, arrived, startRead } = await stopWithoutAnAnswer();
+	const answerRead = startRead();
+	session.answersStop = true;
+	await runtime.submit(request("send"));
+
+	await answerRead(NOT_LOADED);
+
+	await vi.waitFor(() => expect(arrived).toEqual(["mutation-1", "mutation-2"]));
+	await runtime.stop();
+});
+
+test("a Stop without an answer keeps its place among uncertain messages of a session that isn't loaded", async () => {
+	const { runtime, client, session, arrived, startRead } = await stopWithoutAnAnswer();
+	const answerRead = startRead();
+	session.running = false;
+	await runtime.submit(request("send"));
+	await runtime.storage.markAttempted("mutation-2");
+	await runtime.submit(request("interrupt"));
+	await runtime.submit(request("send"));
+
+	await answerRead(NOT_LOADED);
+
+	await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-1")).toBeUndefined());
+	await startRead()(NOT_LOADED);
+	expect((await runtime.storage.listOutbox()).map(({ clientMutationId, state }) => [clientMutationId, state])).toEqual([
+		["mutation-2", "blockedUnknown"],
+		["mutation-3", "submitting"],
+		["mutation-4", "submitting"],
+	]);
+	expect(arrived).toEqual([]);
+	expect(client.calls).toHaveLength(2);
+	await runtime.stop();
+});
+
 test("an overlapping read from the same client cannot reopen an older lease", async () => {
 	const runtime = new NativeMutationRuntime(openDatabase(), {
 		createMutationId: () => "mutation-1",

@@ -634,8 +634,21 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		} else {
 			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
+			// A Stop has no controls while uncertain, and only a running session
+			// has something to stop, so a session that isn't loaded gets it again
+			// instead of holding the messages behind it. The hub never starts a
+			// session for a Stop: it refuses it, or hands it, under the same ID,
+			// to a daemon that this saved read missed. Either answer settles it
+			// before a message behind it can start a run it was not meant for.
+			const resendsStop = (record: MutationOutboxRecord) =>
+				notLoaded && !resumeRequired && record.method === "turn/interrupt";
+			if (records.some((record) => record.state === "blockedUnknown" && resendsStop(record))) {
+				const kept = records.filter((record) => !resendsStop(record)).map((record) => record.clientMutationId);
+				await this.#dispatcher.restoreProvenAbsent(lease.targetKey, new Set(kept));
+				if (!this.#isCurrentRead(lease)) return "stale";
+			}
 			for (const record of records) {
-				if (record.state !== "submitting" || !record.attempted) continue;
+				if (record.state !== "submitting" || !record.attempted || resendsStop(record)) continue;
 				const blocked = await this.storage.markUnknown(record.clientMutationId, "blockedUnknown", {
 					onlyAttempted: true,
 				});
