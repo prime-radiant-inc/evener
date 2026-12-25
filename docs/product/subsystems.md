@@ -291,8 +291,9 @@ the visible text and the exact occurrences selected from the catalog. The Share 
 URLs and text until the user adds them to a draft. Saved conversations share a
 100 MB on-device history budget. Pairing again with a saved hub hands its
 conversations, Board and notification record to the new credential, and the
-old connection can no longer change the saved conversations; removing the hub
-clears them. While the app is on screen and connected it
+old connection can no longer change the saved conversations. Removing the hub
+clears them. A hub that refuses the phone's credential clears that hub's saved
+conversations and Board at once, before the person can pair again. While the app is on screen and connected it
 keeps a saved copy of every Needs-you, Working, Waiting and Recent session on the Board,
 opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
