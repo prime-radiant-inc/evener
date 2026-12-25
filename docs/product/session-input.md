@@ -74,6 +74,13 @@ before it and ahead of those queued after it, and no goal continuation or
 notification turn goes in between. A Stop's hold is the one exception: the start
 that releases it runs first, and the parked messages follow in their own order.
 
+A message sent to a stopped session wakes it. The daemon the hub starts for it
+may first take what the last one left: a waiting message, or the turn it was
+running. The message then waits for that work and runs after it, exactly once.
+The hub names the message when it starts the daemon, so this also holds when the
+connection drops during the start and the client sends the message again. Any
+other start that meets a running turn gets the daemon's ordinary answer.
+
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and

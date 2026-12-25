@@ -821,11 +821,14 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// slot clears before the accepted answer is claimed, so the still-pending
 		// question or awaited reply and that pending start refuse a second reply
 		// through the empty-slot window too.
+		//
+		// The start this process was launched for is admitted behind anything
+		// (see resumedForMutation).
 		blockedByActive := snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) &&
 			(snapshot.ActiveTurnID != answerableTurnID || pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID))
 		blockedSecondReply := snapshot.ActiveTurnID == "" && answerPromptPending &&
 			pendingStartOutsideActive(snapshot, "")
-		if blockedByActive || blockedSecondReply {
+		if (blockedByActive || blockedSecondReply) && record.ClientMutationID != s.resumedForMutation {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}

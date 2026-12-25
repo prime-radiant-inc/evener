@@ -851,6 +851,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			AcquireSessionOwnership:     reserveSession,
 			OwnershipAlreadyAcquired:    true,
 			SelectedModel:               strings.TrimSpace(*lf.model) != "",
+			ResumedForMutation:          envvars.EVENERResumedForMutation.Getenv(),
 			ModelFallbacks:              sessionCfg.ModelFallbacks,
 			OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
 			ProviderIdleTimeout:         *lf.providerIdleTimeout,

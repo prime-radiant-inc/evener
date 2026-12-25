@@ -786,6 +786,12 @@ type Session struct {
 	// is never reused, so the field needs no clearing: once the inherited turn
 	// ends, no later active turn can equal it again.
 	recoveredTurnID string
+	// resumedForMutation is the turn/start this process was launched for, "" when
+	// none was named. Its sender saw a session at rest, and the turns this
+	// process takes first are the ones the last process left, so
+	// AcceptClientMutationStart admits it behind them, whatever they are and
+	// whenever it arrives. Set once at restore.
+	resumedForMutation string
 	// execution is the running execution's bookkeeping (session_execution.go).
 	execution executionState
 	// failedClosed is set when a served session fails closed
