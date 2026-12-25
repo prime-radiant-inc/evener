@@ -42,7 +42,7 @@ func (s *Session) waitForDisk() {
 
 // retryDisk gives the disk what it refused and, once it takes that, wakes the
 // input that waited for it. It reports whether another retry is owed: not while
-// the session closes, since Close records what is still owed.
+// the session closes, since Close makes the last attempt.
 func (s *Session) retryDisk() (again bool) {
 	s.mu.Lock()
 	if s.closingOrClosedLocked() || s.transcript == nil {
@@ -72,7 +72,7 @@ func (s *Session) retryDisk() (again bool) {
 	s.wakeRunnableClientMutationStartAfterFence()
 	s.wakeForPendingQueuedInput()
 	s.wakeForPendingSteering()
-	if s.peekNotifications() > 0 || s.pendingRootDelegateAttention() {
+	if s.nonMutationWorkPending() {
 		s.notify()
 	}
 	if completed {

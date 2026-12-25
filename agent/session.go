@@ -4397,7 +4397,8 @@ func (s *Session) closeAttachedTranscript() error {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	// The last chance to record what a turn did and how it ended: resume would
-	// call its results unknown, and a turn left open interrupted.
+	// call its results unknown, and a turn left open interrupted. A poisoned
+	// writer refuses this too, and leaves that turn to the next restore.
 	_ = s.recordOwedResultsLocked()
 	_ = s.recordOwedCompletionLocked()
 	if s.clientMutations != nil {
