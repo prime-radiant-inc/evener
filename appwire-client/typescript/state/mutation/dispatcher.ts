@@ -18,7 +18,7 @@
 // app supplies. No clock, no timer, no DOM.
 import type { AppwireClientLike } from "../../clientLike";
 import { inputHasFileItems, inputHasImageItems } from "../../composerInput";
-import { isMethodNotFound, mutationErrorData, refusedBeforeRunning, WireError } from "../../errors";
+import { isMethodNotFound, mutationErrorData, refusedBeforeRunning, refusedStopAsIdle, WireError } from "../../errors";
 import {
   RETRY_SAFE_MUTATION_METHODS as GENERATED_RETRY_SAFE_MUTATION_METHODS,
   type InputItem,
@@ -639,6 +639,11 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         }
         this.#onStorageChange([record.targetRef], { kind: "transientRefusal", projectedShapeUnchanged });
         return "stop";
+      }
+      if (record.method === "turn/interrupt" && refusedStopAsIdle(error)) {
+        await this.#storage.settleApplied(record.clientMutationId);
+        this.#onStorageChange([record.targetRef]);
+        return "advance";
       }
       if (data?.mutationOutcome === "notAccepted") {
         // Round-14 polarity: only the daemon's OWN journaled rejections -

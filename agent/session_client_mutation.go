@@ -1537,7 +1537,7 @@ func (s *Session) InterruptClientMutation(
 			return nil
 		}
 		if sessionIsQuiesced(sessionRunning, snapshot.ActiveTurnID) {
-			rejectClientMutation(record, appwire.Conflict("session is not processing"))
+			rejectClientMutation(record, appwire.TurnNotRunning())
 			return nil
 		}
 		// The fence records the durable name of the mutation this interrupt is

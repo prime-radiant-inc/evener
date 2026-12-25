@@ -21,11 +21,13 @@ enum MutationFailureDisposition: Equatable {
     /// The hub refused this attempt in band without queueing it: roll the
     /// attempt back and stop, so a later scan sends it again.
     case transientRefusal
+    /// A refused Stop found nothing left to stop: settle it like an applied one.
+    case nothingLeft
     /// Nobody can say whether it was applied: park it blockedUnknown, close
     /// its target until an authoritative read, and stop.
     case blockUnknown
 
-    static func classify(_ error: any Error, wireId: String) -> MutationFailureDisposition {
+    static func classify(_ error: any Error, wireId: String, isStop: Bool = false) -> MutationFailureDisposition {
         let wireError = error as? WireCallError
         let data = wireError?.errorData
         let namedId = data.flatMap { $0.clientMutationId.isEmpty ? nil : $0.clientMutationId }
@@ -41,6 +43,8 @@ enum MutationFailureDisposition: Equatable {
         switch data.mutationOutcome {
         case .notAccepted where data.retryDisposition == .automatic:
             return .transientRefusal
+        case .notAccepted where isStop && data.retryDisposition == .noneValue && wireError.map(refusedStopAsIdle) == true:
+            return .nothingLeft
         case .notAccepted:
             return .recover(.rejected, reason: wireError.flatMap { rejectionReason($0, data) })
         case .targetDeleted:
@@ -53,6 +57,14 @@ enum MutationFailureDisposition: Equatable {
         default:
             return .keepAndStop
         }
+    }
+
+    /// A Stop was refused because nothing runs that it could end: no turn, or
+    /// no daemon that serves the session (errors.ts refusedStopAsIdle). A
+    /// machine that is away answers the same, but to be retried automatically.
+    static func refusedStopAsIdle(_ error: WireCallError) -> Bool {
+        error.evenerErrorInfo == ErrorInfo.turnNotRunning.rawValue
+            || error.evenerErrorInfo == ErrorInfo.sessionUnavailable.rawValue
     }
 
     /// The hub refused the request on its shape alone, before running any of

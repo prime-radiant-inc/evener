@@ -199,6 +199,11 @@ is missing. The Send press captures its Stop barrier before asynchronous draft
 persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
 it. Storage failure retains recoverable content and reports the failure.
 
+A Stop that is refused because no turn runs (`turnNotRunning`) or because no
+daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
+left to do, so every client settles it and shows nothing. A Stop refused for any
+other reason stays visible as a refused Stop.
+
 ## iPhone workspace
 
 The Swift client persists the draft for each hub and conversation on the phone.
