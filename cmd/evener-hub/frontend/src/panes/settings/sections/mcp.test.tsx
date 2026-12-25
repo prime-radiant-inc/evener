@@ -629,8 +629,8 @@ test("a discovered server's probe error is shown in full beneath its row", async
 });
 
 // A long server name keeps the label to itself, apart from the transport, and
-// renders in full: the layoutguard case mcp-discovered-long-name proves it
-// wraps inside the row instead of truncating, which jsdom cannot measure.
+// renders in full. Whether it wraps inside the row is layout, which jsdom
+// cannot measure.
 test("a discovered server's transport sits apart from a long name, and the full name is rendered", async () => {
   const longName = `team-shared-${"knowledge-".repeat(8)}server`;
   connectMcpClient({

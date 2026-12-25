@@ -135,6 +135,11 @@ extension WireMethod where Params == SessionToolsInput, Result == JSONValue {
     public static var evenerHubSessionToolsInput: WireMethod<SessionToolsInput, JSONValue> { WireMethod<SessionToolsInput, JSONValue>("evener/hub/session-tools/input") }
 }
 
+extension WireMethod where Params == SessionOperationRequest, Result == SessionOperationResponse {
+    /// Private identified bridge request for the host's own sessions, limited to the peers and message operations.
+    public static var evenerHubSessionToolsPeer: WireMethod<SessionOperationRequest, SessionOperationResponse> { WireMethod<SessionOperationRequest, SessionOperationResponse>("evener/hub/session-tools/peer") }
+}
+
 extension WireMethod where Params == ThreadListParams, Result == ThreadListResponse {
     /// Lists threads; the daemon returns its single session.
     public static var threadList: WireMethod<ThreadListParams, ThreadListResponse> { WireMethod<ThreadListParams, ThreadListResponse>("thread/list") }

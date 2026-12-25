@@ -1090,8 +1090,9 @@ var navigationStatsLogFor = hubLogFor
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
 // local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
 // remote inventory reply can stall; forwardedMCPOverview admits the bare MCP
-// overview probe into the local pool. Each predicate keeps malformed or
-// invalid params inline so error order stays deterministic.
+// overview probe into the local pool; a connected hub's peer request reads git
+// or resumes a session, so it leaves the bridge's worker too. Each predicate
+// keeps malformed or invalid params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1113,6 +1114,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	}
 	if pool, ok := forwardedThreadMetadataRead(method, params); ok {
 		return pool, true
+	}
+	if method == appwire.MethodHubSessionToolsPeer {
+		return appwire.LocalSourceID, true
 	}
 	return forwardedDaemonControl(method, params)
 }
@@ -1664,7 +1668,7 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
 	operations.install()
-	registerSessionToolsPeer(server, cfg.HubID)
+	operations.registerPeerHubs()
 	operations.registerRemoteInput()
 	// thread/unsubscribe drops only the calling connection's downstream
 	// subscription — the browser's own read of a thread it is navigating away

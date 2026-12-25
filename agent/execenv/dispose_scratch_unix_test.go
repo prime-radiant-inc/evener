@@ -211,10 +211,7 @@ func TestDetachedCommandFromAConfinedEnvKeepsItsTMPDIR(t *testing.T) {
 		t.Fatal(err)
 	}
 	killDetachedAtCleanup(t, started)
-	data, ok := waitForTestFile(out, 10*time.Second)
-	if !ok {
-		t.Fatal("the detached command never wrote its TMPDIR")
-	}
+	data := awaitFileContent(t, out)
 	tmpdir := string(data)
 	if tmpdir == "" {
 		t.Fatal("the detached command ran with no TMPDIR")
@@ -238,10 +235,7 @@ func TestDetachedCommandHasNoScratchDirVar(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.DisposeSessionScratch() })
-	data, ok := waitForTestFile(out, 10*time.Second)
-	if !ok {
-		t.Fatal("the detached command never wrote its environment")
-	}
+	data := awaitFileContent(t, out)
 	if strings.Contains(string(data), "EVENER_SCRATCH_DIR=") {
 		t.Error("a detached command's environment names EVENER_SCRATCH_DIR, which is deleted when the session ends")
 	}
