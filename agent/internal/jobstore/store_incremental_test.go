@@ -2236,20 +2236,16 @@ func TestCommittedJournalLeavesAWideNonRecordTailInPlace(t *testing.T) {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
 
-	// One wide unterminated line that is not JSON. It is written through the fs
-	// in blocks rather than allocated whole.
-	file, err := fs.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	// One wide unterminated line that is not JSON: extending the file fills it
+	// with zero bytes.
+	file, err := fs.OpenFile(path, os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
 	}
-	block := bytes.Repeat([]byte("x"), 1<<20)
 	wide := int64(largeJournalCommand)
-	for written := int64(0); written < wide; written += int64(len(block)) {
-		chunk := min(int64(len(block)), wide-written)
-		if _, err := file.Write(block[:chunk]); err != nil {
-			_ = file.Close()
-			t.Fatalf("write wide tail: %v", err)
-		}
+	if err := file.Truncate(committed.Size + wide); err != nil {
+		_ = file.Close()
+		t.Fatalf("extend journal with a wide tail: %v", err)
 	}
 	if err := file.Close(); err != nil {
 		t.Fatalf("close journal: %v", err)
