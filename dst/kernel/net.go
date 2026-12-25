@@ -385,6 +385,9 @@ func (c *Conn) Write(b []byte) (int, error) {
 		c.send(func() {
 			c.inflight -= n
 			q := c.peer
+			if len(data) < n { // Pass keeps the rest, and no reader makes room
+				ring(&c.writeWait)
+			}
 			if q.closed {
 				// Data for a closed socket is answered with a reset.
 				c.send(func() {})

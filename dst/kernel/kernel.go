@@ -593,6 +593,7 @@ func (k *Kernel) Signal(p *Proc, sig syscall.Signal) {
 		case syscall.SIGCHLD, syscall.SIGURG, syscall.SIGWINCH, syscall.SIGCONT, syscall.SIGPIPE:
 			return
 		}
+		simrt.SetNode(0) // this goroutine must outlive the process it ends
 		k.end(p, uint32(sig), "unhandled signal")
 	})
 }
