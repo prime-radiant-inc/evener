@@ -382,7 +382,7 @@ func (s *socket) ring() {
 
 func (c *Client) client() *http.Client {
 	if c.hc == nil {
-		c.hc = &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		c.hc = &http.Client{Transport: &http.Transport{IdleConnTimeout: time.Minute}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return c.hc
 }
