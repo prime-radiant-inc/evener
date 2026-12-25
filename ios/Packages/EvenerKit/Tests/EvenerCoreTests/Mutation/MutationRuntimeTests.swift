@@ -359,6 +359,10 @@ struct MutationRuntimeTests {
         connection.isConnected = false
         let held = try runtime.submit(.queue, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
         let stop = try runtime.stop(testTarget, runningTurnId: knowsTurn ? StoppedTurn.id : nil)
+        // A fixed pump: what the presses themselves started ends here. Else it
+        // may send the Stop first, and the read of `connected`, which does not
+        // name the turn, then shows that the Stop is over.
+        _ = await settled { false }
         connection.isConnected = true
         answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
         await runtime.connected(generation: 1)
@@ -541,7 +545,8 @@ struct MutationRuntimeTests {
         await runtime.connected(generation: 2)
         let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: runtime.stopBarrier(for: testTarget.ref))
         await scanPastBackoff(runtime)
-        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+        // The scan leaves the resting Stop to the read the message started.
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
         #expect(runtime.store.outbox(next.clientMutationId)?.state == .submitting)
         #expect(connection.calls(to: .turnStart).isEmpty)
         #expect(connection.calls(to: .threadResume).isEmpty)
