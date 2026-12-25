@@ -92,6 +92,11 @@ type delegateTreeController struct {
 	unavailable  map[string]*delegateUnavailability
 	storageRetry backoffTimer
 	stopHistory  delegateStopHistory
+	// startedAt tells news of this process from what an earlier one saved.
+	startedAt time.Time
+	// newsSavedAt is when attention that is about to be queued was saved at its
+	// source. What it does not name counts as saved by an earlier process.
+	newsSavedAt  map[string]time.Time
 	activityKeys []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
@@ -550,7 +555,9 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		releasing:           make(map[string]*Session),
 		reconcileOrder:      delegateOpenRunOrder(events, durable),
 		runStarts:           runStarts,
-		stopHistory:         delegateStopHistory{parents: make(map[string]string), completedAt: make(map[string]time.Time)},
+		stopHistory:         newDelegateStopHistory(),
+		startedAt:           cfg.now(),
+		newsSavedAt:         make(map[string]time.Time),
 		owedAdmission:       true,
 	}
 	for _, event := range events {
@@ -559,6 +566,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 			c.noteActivityAdmissionLocked(event)
 		}
 	}
+	c.stopHistory.running = true
 	if err := c.restorePendingStop(events); err != nil {
 		return nil, err
 	}
