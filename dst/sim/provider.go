@@ -301,23 +301,24 @@ func (p *Provider) side(rw http.ResponseWriter, stream bool, c *Call, prompt str
 		}
 	}
 	if stream {
-		s := sse(rw)
+		s := sse(rw, c.Model)
 		s.delta(map[string]any{"role": "assistant", "content": text})
 		s.finish("stop")
 	} else {
 		rw.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(rw, `{"id":"c","model":"sim-1","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, text)
+		fmt.Fprintf(rw, `{"id":"c","model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, c.Model, text)
 	}
 	c.Done = true
 }
 
 type stream struct {
-	rw http.ResponseWriter
+	rw    http.ResponseWriter
+	model string // the one that was asked for
 }
 
-func sse(rw http.ResponseWriter) stream {
+func sse(rw http.ResponseWriter, model string) stream {
 	rw.Header().Set("Content-Type", "text/event-stream")
-	return stream{rw}
+	return stream{rw, model}
 }
 
 func (s stream) send(v any) {
@@ -327,11 +328,11 @@ func (s stream) send(v any) {
 }
 
 func (s stream) delta(d map[string]any) {
-	s.send(map[string]any{"id": "c", "model": "sim-1", "choices": []any{map[string]any{"index": 0, "delta": d, "finish_reason": nil}}})
+	s.send(map[string]any{"id": "c", "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": d, "finish_reason": nil}}})
 }
 
 func (s stream) finish(why string) {
-	s.send(map[string]any{"id": "c", "model": "sim-1", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": why}},
+	s.send(map[string]any{"id": "c", "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": why}},
 		"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
 	fmt.Fprint(s.rw, "data: [DONE]\n\n")
 	s.rw.(http.Flusher).Flush()
@@ -399,7 +400,7 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 		}
 		d = directive{verb: "say"}
 	}
-	s := sse(rw)
+	s := sse(rw, c.Model)
 	mark := AnswerMark(c)
 	if model := modelVerb(d.verb); model != nil {
 		t := &Round{Call: c, P: p, Mark: mark, s: s, why: "stop"}

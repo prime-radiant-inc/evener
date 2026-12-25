@@ -77,12 +77,20 @@ var _ = Register(&Feature{
 					}
 				}
 			}
+			if c.From != nil && note != "" && strings.Contains(contentOf(c.From.File), note) {
+				continue // a copy takes over the conversation, not the note beside it
+			}
 			if done := rec.results("notes_agent_set"); note != "" && done && !strings.Contains(saved, note) {
 				r.W.fault("lost", fmt.Sprintf("the note %s of chat %d was reported as recorded, but is not saved", note, c.Slot))
 			}
 		}
 	},
 })
+
+func contentOf(file string) string {
+	b, _ := os.ReadFile(file)
+	return string(b)
+}
 
 // stateOf is what is saved about a conversation besides its record.
 func stateOf(c *Chat) string {
