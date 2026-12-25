@@ -48,6 +48,7 @@ type World struct {
 	OnStill func()                                  // called when nothing is left to do at an instant
 	saved   int                                     // writes to session records
 	frames  int                                     // messages clients sent
+	repeats map[string]int                          // notices by client and method, while the runner listens
 
 	troubles []*trouble
 	Asked    map[string]int // what clients asked the hub for, and how often

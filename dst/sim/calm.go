@@ -4,6 +4,7 @@ package sim
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -79,11 +80,20 @@ type Noise struct {
 	Files          map[string]int `json:",omitempty"`
 }
 
-// listen measures the noise over d.
+// listen measures the noise over d, and finds what the hub tells the clients
+// again and again.
 func (r *Runner) listen(d time.Duration) {
 	r.noise = &Noise{Files: map[string]int{}}
 	frames := r.W.frames
+	r.W.repeats = map[string]int{}
 	r.W.Run(d, nil)
+	said := r.W.repeats
+	r.W.repeats = nil
+	for _, k := range slices.Sorted(maps.Keys(said)) {
+		if _, method, _ := strings.Cut(k, " "); said[k] > int(d/(20*time.Second)) && method != "initialized" {
+			r.W.fault("restless", fmt.Sprintf("nothing goes on, but the hub sent %s %d times in %s", k, said[k], d))
+		}
+	}
 	n := r.noise
 	n.Frames = r.W.frames - frames
 	r.W.K.Trace.Note("checker", "noise", fmt.Sprintf("%d writes, %d frames %v", n.Writes, n.Frames, n.Files))

@@ -92,6 +92,11 @@ func (c *Client) answered(s *socket, data []byte) {
 	if strings.Contains(string(head), `"thread/status/changed"`) {
 		c.w.told(data)
 	}
+	if n := c.w.repeats; n != nil {
+		if m := notice.FindSubmatch(data[:min(len(data), 200)]); m != nil {
+			n[c.ID+" "+string(m[1])]++
+		}
+	}
 	if !strings.Contains(string(head), `"id":`) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
 	}
@@ -104,6 +109,9 @@ func (c *Client) answered(s *socket, data []byte) {
 	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
 		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Message: template(e.Message), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
 }
+
+// notice finds the method of a message that asks for no answer.
+var notice = regexp.MustCompile(`"method":"([\w./\-]+)"`)
 
 // quiet returns the seconds since something was last broken or repaired.
 func (w *World) quiet() float64 {
