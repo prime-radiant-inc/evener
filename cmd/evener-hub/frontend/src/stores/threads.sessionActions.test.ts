@@ -2921,7 +2921,7 @@ test("a reconnect asks the journal for a saved session's retained copy", async (
 describe("a failed replay of an accepted copy", () => {
   // Every attempt to learn the copy's outcome is one status ask. The transcript
   // names no input, so nothing but the connection's own replay asks.
-  async function reconnectWithCopy(authoritative: boolean) {
+  async function reconnectWithCopy(live: boolean) {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
     onTestFinished(() => {
@@ -2940,16 +2940,16 @@ describe("a failed replay of an accepted copy", () => {
     await storage.settleApplied("m1", { retainDisplayCopy: true });
     setMutationStorageForTests(storage);
     const fake = connectMutationClient();
+    const hub = { live, answer: async (): Promise<"pending" | "reflected"> => "reflected" };
     fake.on("thread/read", (params) => {
       const ref = params.ref ?? "ref_a";
       return readResponse(ref, {
-        evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: authoritative },
+        evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: hub.live },
       });
     });
     const initialize = fake.initializeResult;
     if (!initialize) throw new Error("FakeClient has no initialize result");
     fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
-    const hub = { answer: async (): Promise<"pending" | "reflected"> => "reflected" };
     fake.on("evener/mutation/status", async (params) => {
       const projectionState = await hub.answer();
       return { receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState })) };
@@ -2987,6 +2987,21 @@ describe("a failed replay of an accepted copy", () => {
     hub.answer = async () => "reflected";
     await discover();
     expect(await settled()).toBe(true);
+  });
+
+  test("is asked again after its session ended", async () => {
+    const { fake, hub, asks, reconnect, discover, resync, settled } = await reconnectWithCopy(true);
+    hub.answer = refuse;
+    reconnect();
+    await flushIndexedDBUntil(() => asks() > 0);
+    await flushIndexedDBUntil(() => false);
+    hub.live = false;
+    await resync();
+    hub.answer = async () => "reflected";
+    await discover();
+    expect(await settled()).toBe(true);
+    // A saved read proves no payload replay.
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   });
 
   test("on a resync is asked again, and an answered one is not repeated at each later resync", async () => {
