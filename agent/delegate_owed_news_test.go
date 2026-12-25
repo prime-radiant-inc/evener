@@ -267,3 +267,39 @@ func TestTurnThatWakesADelegateAnnouncesItsEnd(t *testing.T) {
 		t.Fatalf("the person's turn announced %d ends, want 1", len(ends))
 	}
 }
+
+// A conversation at rest reads idle while its delegate works on news it was
+// woken for: that work is the delegate's to show, and nothing would correct the
+// conversation's state when it ends.
+func TestTurnThatEndsWhileAWokenDelegateWorksReadsIdle(t *testing.T) {
+	t.Parallel()
+	for _, wokenBefore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("woken before the turn=%t", wokenBefore), func(t *testing.T) {
+			t.Parallel()
+			ends := restoreOwedNewsRoot(t, newOwedNewsFixture(t), nil).runHeldTurn(t, wokenBefore)
+			if len(ends) == 0 || ends[0].State != string(SessionIdle) {
+				t.Fatalf("the person's turn announced the ends %+v, want one in state %q", ends, SessionIdle)
+			}
+		})
+	}
+}
+
+// A stopped conversation that holds its delegate's news back reads idle: nothing
+// moves it before the person does.
+func TestStoppedConversationHoldingADelegatesNewsReadsIdle(t *testing.T) {
+	t.Parallel()
+	fixture := newOwedNewsFixture(t)
+	r := restoreOwedNewsRoot(t, fixture, nil)
+	if got := r.WireState(); got != string(SessionProcessing) {
+		t.Fatalf("a conversation about to wake its delegate reads %q, want %q", got, SessionProcessing)
+	}
+	if _, err := r.InterruptClientMutation(tripwireCtx(t), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if got := r.WireState(); got != string(SessionIdle) {
+		t.Errorf("after the stop the conversation reads %q, want %q", got, SessionIdle)
+	}
+	if got := restoreOwedNewsRoot(t, killedProcess(t, fixture), nil).WireState(); got != string(SessionIdle) {
+		t.Errorf("after a restart the stopped conversation reads %q, want %q", got, SessionIdle)
+	}
+}

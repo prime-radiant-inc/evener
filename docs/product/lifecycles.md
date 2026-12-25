@@ -77,7 +77,9 @@ answer or partner action. A final reply clears either pause and rests `idle`; a
 quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
 keeps an awaiting-answer pause. `WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
-input. A session stopped by a transcript it cannot write stays at rest: its
+input, or owes an idle delegate news it can pass on now. What a Stop holds back
+does not count, nor does a delegate that already works: its own state shows
+that. A session stopped by a transcript it cannot write stays at rest: its
 waiting work starts only once the stop ends.
 
 ### Thread status
