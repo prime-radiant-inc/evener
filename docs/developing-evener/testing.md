@@ -434,15 +434,15 @@ contract:
   managed host can start or restart the regular hub.
 - Every check except attach is its own opt-in because it writes to the host.
   Isolation differs by check:
-  - Deploy, container, push and UI run a private hub from a run-unique directory
+  - Deploy, container and push run a private hub from a run-unique directory
     they create on the host and remove when they finish. Deploy, and the
     container pipeline check against an external host, remove it only after
     proving shutdown: an unproved shutdown fails the check and leaves the
-    directory. Push and UI stop the listener and remove the directory in separate
+    directory. Push stops the listener and removes the directory in separate
     cleanups, so an unproved shutdown does not retain it.
   - Deploy hashes the host's real install (`~/.local/bin/evener`) before and
-    after and fails if it changed. Push and UI hash that install and the real
-    `~/.config/evener/credentials.toml` and fail if either appeared or changed. A
+    after and fails if it changed. Push hashes that install and the real
+    `~/.config/evener/credentials.toml` and fails if either appeared or changed. A
     failed hash probe cannot establish absence.
   - The session check runs no private hub. It starts a session on the host's own
     hub, so it uses the host's real provider configuration, credentials and state
