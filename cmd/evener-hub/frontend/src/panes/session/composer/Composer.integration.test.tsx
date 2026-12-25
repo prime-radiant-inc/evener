@@ -1173,6 +1173,40 @@ test("ordinary Send retains draft and reports a refused send without late focus 
   }
 });
 
+// The second message may not overtake the first, so a write the browser refuses
+// ends the send. The notice speaks the app's words, never the database's.
+test("a send the browser's storage refuses behind a waiting message keeps the draft and hides the database's text", async () => {
+  const marker = "MARKER-from-the-database";
+  let refuseNext = false;
+  setMutationStorageForTests(
+    new MutationOutboxIndexedDB({
+      beforeCommit: (operation) => {
+        if (operation !== "enqueueIntent" || !refuseNext) return;
+        refuseNext = false;
+        throw new DOMException(marker, "UnknownError");
+      },
+    }),
+  );
+  const fake = await mountComposer("ref_a", idleFocusThread("ref_a"));
+  fake.on("turn/start", () => new Promise(() => {}));
+  const user = userEvent.setup();
+  const message = screen.getByRole("textbox", { name: "Message" }) as HTMLDivElement;
+  await user.type(message, "m1");
+  await user.click(screen.getByTestId("composer-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true));
+  await waitFor(() => expect(message.textContent).toBe(""));
+  await user.type(message, "m2");
+  refuseNext = true;
+  await user.click(screen.getByTestId("composer-submit"));
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  await flushPendingTurnsProjectionForTests();
+  expect(refuseNext).toBe(false);
+  expect(document.body.textContent).not.toContain(marker);
+  expect(message.textContent).toBe("m2");
+  expect(readDraft("ref_a")).toBe("m2");
+  expect(fake.calls.filter((call) => call.method === "turn/start" || call.method === "turn/queue")).toHaveLength(1);
+});
+
 test("ordinary Send empty form no-op leaves another control focused", async () => {
   const fake = await mountComposer("ref_a", idleFocusThread("ref_a"));
   render(<button type="button">Elsewhere</button>);

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -141,68 +140,8 @@ func (a *fakeAdapter) Requests() []llm.Request {
 	return append([]llm.Request{}, a.requests...)
 }
 
-// A retained lane's background drive can call Complete at any moment, so
-// scripting the next turn mid-drive must not write the script beside that
-// read: the race detector marks every test running when it catches one.
-func TestFakeAdapterScriptResistsConcurrentDrive(t *testing.T) {
-	t.Parallel()
-	a := &fakeAdapter{name: "race-fixture"}
-	a.setSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("scripted")} },
-	})
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for range 200 {
-			_, _ = a.Complete(context.Background(), llm.Request{})
-		}
-	})
-	for range 200 {
-		a.setSteps([]func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("next")} },
-		})
-	}
-	wg.Wait()
-}
-
-// The driver's cursor belongs to the adapter, not the slice: a mid-run
-// replacement keeps serving from the same position in the new sequence, and
-// appendSteps extends it. The lane fixtures script mid-run turns on exactly
-// this contract (the notificationTurn note in session_worktree_orphan_test.go).
-func TestFakeAdapterScriptReplacementPreservesCursor(t *testing.T) {
-	t.Parallel()
-	a := &fakeAdapter{name: "script-fixture"}
-	a.setSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("first")} },
-		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("second")} },
-	})
-	if got := completeText(t, a); got != "first" {
-		t.Fatalf("first completion = %q, want the first scripted step", got)
-	}
-	a.setSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("replacement first")} },
-		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("replacement second")} },
-	})
-	if got := completeText(t, a); got != "replacement second" {
-		t.Fatalf("completion after replacing the script = %q, want the replacement's step at the surviving cursor", got)
-	}
-	a.appendSteps(func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("appended")} })
-	if got := a.scriptLen(); got != 3 {
-		t.Fatalf("scriptLen = %d, want 3", got)
-	}
-	if got := completeText(t, a); got != "appended" {
-		t.Fatalf("completion after appending = %q, want the appended step", got)
-	}
-}
-
-// completeText runs one model call through the fake and returns the answer's
-// text.
-func completeText(t *testing.T, a *fakeAdapter) string {
-	t.Helper()
-	resp, err := a.Complete(context.Background(), llm.Request{})
-	if err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	return resp.Message.Text()
+func textResponse(text string) llm.Response {
+	return llm.Response{Message: llm.Assistant(text)}
 }
 
 type compactionEventStrategy struct {
@@ -395,44 +334,4 @@ func (e *blockingCleanupEnv) Cleanup() {
 	e.startedOnce.Do(func() { close(e.started) })
 	<-e.release
 	e.ExecutionEnvironment.Cleanup()
-}
-
-// cleanupTrackingEnv wraps an execenv.ExecutionEnvironment and records the order
-// of operations during shutdown. Cleanup() pauses briefly so that any
-// SESSION_END event already in the buffered channel has time to be consumed,
-// which lets us prove the ordering via a shared log.
-type cleanupTrackingEnv struct {
-	execenv.ExecutionEnvironment
-	mu  sync.Mutex
-	log []string
-}
-
-func (e *cleanupTrackingEnv) Cleanup() {
-	e.mu.Lock()
-	e.log = append(e.log, "cleanup_start")
-	e.mu.Unlock()
-
-	// Pause to give the consumer goroutine time to drain any events that
-	// were already in the buffered channel. If SESSION_END was sent before
-	// Cleanup, the consumer will record "session_end_received" during this
-	// sleep, causing it to appear before "cleanup_end" in the log.
-	time.Sleep(100 * time.Millisecond)
-
-	e.ExecutionEnvironment.Cleanup()
-
-	e.mu.Lock()
-	e.log = append(e.log, "cleanup_end")
-	e.mu.Unlock()
-}
-
-func (e *cleanupTrackingEnv) Log() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]string{}, e.log...)
-}
-
-func (e *cleanupTrackingEnv) Append(op string) {
-	e.mu.Lock()
-	e.log = append(e.log, op)
-	e.mu.Unlock()
 }

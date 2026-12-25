@@ -76,9 +76,10 @@ change it, edit the catalog and/or the prose template
 4. **Notifications.** While subscribed, the server pushes the notifications in
    the catalog below (turn/item lifecycle, deltas, queue and status changes,
    jobs, warnings).
-5. **Reconnect + resynchronize.** On a dropped socket, authenticate and
-   initialize again, restore subscriptions, then hydrate from authoritative
-   snapshots. A replacing subscription is appropriate only when the caller owns
+5. **Reconnect + resynchronize.** Bound every connection attempt, opening the
+   socket included: a silent network reports neither success nor failure. On a
+   dropped socket, authenticate and initialize again, restore subscriptions, then
+   hydrate from authoritative snapshots. A replacing subscription is appropriate only when the caller owns
    the connection's subscription set. Recorded history repairs the view, but
    transient events are not guaranteed to replay without loss. Fence results
    from the old connection generation instead of merging them into new state.
@@ -125,9 +126,11 @@ distinguish three conditions:
   with no server-owned repair in flight. `data.retryDisposition` is `automatic`.
   Retry the read after a delay rather than starting another repair.
 - **`transcriptHistoryFailed`:** the history has failed, and the error identifies
-  its last recorded entry. This is terminal, not an automatic-retry signal.
-  Stop retrying and inspect the error and saved history with
-  [Doctor](cli.md#doctor-session-selectors) before choosing a recovery action.
+  its last recorded entry. The error carries no automatic-retry signal. A client
+  showing the conversation may reread it with capped backoff, because storage
+  can recover on its own. If it keeps failing, inspect the error and saved
+  history with [Doctor](cli.md#doctor-session-selectors) before choosing a
+  recovery action.
 
 A retry-safe mutation arriving on a connection whose inbound request queue is
 at high-water depth is refused in band as `connectionBackpressure` with
@@ -142,11 +145,13 @@ non-mutations included — is refused in band with the same
 `retryDisposition "none"`: the hard-cap refusal does not promise that an
 identical retry is safe. Let the connection drain and retry deliberately.
 
-A hub answers a mutation for a session that is stopped and could not be started
-with `sessionUnavailable`, the request's `clientMutationId`,
-`mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. No daemon
-took the request, so an identical retry is safe. A mutation whose response was
-lost after the hub sent it is `mutationOutcomeUnknown` instead.
+A hub answers a mutation for a session on a host it has no channel to with
+`sessionUnavailable`, the request's `clientMutationId`,
+`mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. The request
+never left the hub, so an identical retry is safe. It answers the same when the
+mutation's session is stopped and could not be started: no daemon took the
+request. A mutation whose response was lost after the hub sent it is
+`mutationOutcomeUnknown` instead.
 
 ## Explicit skill and command input
 

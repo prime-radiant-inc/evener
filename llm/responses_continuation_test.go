@@ -7,7 +7,7 @@ import (
 )
 
 func TestDefaultResponsesContinuationSupportRegistryPublicEnabledCodexDisabled(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	registry := DefaultResponsesContinuationSupportRegistry()
 
 	public, ok := registry[ResponsesEndpointFamilyOpenAIPublic]
@@ -46,7 +46,7 @@ func TestDefaultResponsesContinuationSupportRegistryPublicEnabledCodexDisabled(t
 }
 
 func TestResponsesContinuationSupportForUnknownFamilyDisabled(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	support := ResponsesContinuationSupportFor(
 		DefaultResponsesContinuationSupportRegistry(),
 		ResponsesEndpointFamily("unknown_endpoint"),
@@ -61,7 +61,7 @@ func TestResponsesContinuationSupportForUnknownFamilyDisabled(t *testing.T) {
 }
 
 func TestDecideResponsesContinuationRequiresAutoEnabledAndAnchorAge(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	enabled := enabledResponsesContinuationSupport()
 
 	tests := []struct {
@@ -139,7 +139,7 @@ func TestDecideResponsesContinuationRequiresAutoEnabledAndAnchorAge(t *testing.T
 }
 
 func TestDecideResponsesContinuationForRequestDisablesExplicitConversationID(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	enabled := enabledResponsesContinuationSupport()
 
 	got := DecideResponsesContinuationForRequest(ResponsesContinuationAuto, enabled, Request{
@@ -157,7 +157,7 @@ func TestDecideResponsesContinuationForRequestDisablesExplicitConversationID(t *
 }
 
 func TestDecideResponsesContinuationForRequestAllowsNoConversationID(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	enabled := enabledResponsesContinuationSupport()
 
 	got := DecideResponsesContinuationForRequest(ResponsesContinuationAuto, enabled, Request{
@@ -174,7 +174,7 @@ func TestDecideResponsesContinuationForRequestAllowsNoConversationID(t *testing.
 }
 
 func TestResponsesContinuationPlanInputDoesNotExposeRawScopeFields(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	inputType := reflect.TypeFor[ResponsesContinuationPlanInput]()
 	for field := range inputType.Fields() {
 		name := field.Name
@@ -192,7 +192,7 @@ func TestResponsesContinuationPlanInputDoesNotExposeRawScopeFields(t *testing.T)
 }
 
 func TestPlanResponsesContinuationCopiesSanitizedScopeOnly(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	input := ResponsesContinuationPlanInput{
 		EndpointFamily: ResponsesEndpointFamilyOpenAIPublic,
 		AuthScopeIdentity: AuthScopeIdentity{
@@ -227,7 +227,7 @@ func TestPlanResponsesContinuationCopiesSanitizedScopeOnly(t *testing.T) {
 }
 
 func TestContinuationStorageScopeDoesNotExposeRawScopeFields(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	typ := reflect.TypeFor[ContinuationStorageScope]()
 	for field := range typ.Fields() {
 		name := field.Name
@@ -245,7 +245,7 @@ func TestContinuationStorageScopeDoesNotExposeRawScopeFields(t *testing.T) {
 }
 
 func TestContinuationStoreOverrideSetsAndClearsNilStore(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	base := Request{Model: "gpt-5.4"}
 
 	owned, override := ApplyResponsesContinuationStoreOverride(base, ResponsesStoragePolicyPublicOpenAIStore)
@@ -269,7 +269,7 @@ func TestContinuationStoreOverrideSetsAndClearsNilStore(t *testing.T) {
 }
 
 func TestContinuationStoreOverrideRestoresExplicitFalse(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	explicitFalse := false
 	base := Request{Model: "gpt-5.4", Store: &explicitFalse}
 
@@ -291,7 +291,7 @@ func TestContinuationStoreOverrideRestoresExplicitFalse(t *testing.T) {
 }
 
 func TestContinuationStoreOverridePreservesExplicitTrue(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	explicitTrue := true
 	base := Request{Model: "gpt-5.4", Store: &explicitTrue}
 
@@ -310,7 +310,7 @@ func TestContinuationStoreOverridePreservesExplicitTrue(t *testing.T) {
 }
 
 func TestContinuationStoreOverrideClonesProviderOptions(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	base := Request{
 		Model: "gpt-5.4",
 		ProviderOptions: map[string]any{
@@ -333,7 +333,7 @@ func TestContinuationStoreOverrideClonesProviderOptions(t *testing.T) {
 }
 
 func TestContinuationStoreOverrideIgnoresNonStoragePolicy(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	base := Request{Model: "gpt-5.4"}
 
 	owned, override := ApplyResponsesContinuationStoreOverride(base, ResponsesStoragePolicyPublicOpenAINoStore)
@@ -361,7 +361,7 @@ func enabledResponsesContinuationSupport() ResponsesContinuationSupport {
 }
 
 func TestCloneProviderOptions_DeepIndependence(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if got := cloneProviderOptions(nil); got != nil {
 		t.Fatalf("cloneProviderOptions(nil) = %v, want nil", got)
 	}

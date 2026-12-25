@@ -21,12 +21,13 @@ public struct ThreadModel: Hashable, Sendable {
     /// The wire's EvenerThread.harness: the foreign runtime (an ACP
     /// harness) that owns this thread. Native sessions omit it.
     public var harness: String
-    /// The envelope failure's title (EvenerThread.Failure.Title): the
-    /// sanitized explanation an owner whose harness generation failed serves
-    /// alongside a read-only transcript — a restore failure or a mid-flight
-    /// vendor exit. No transcript row carries it, so views read it from the
-    /// model. Fresh-authoritative with the harness identity: a read without
-    /// the title clears a held one.
+    /// The envelope failure's title (EvenerThread.Failure.Title). On a
+    /// foreign thread it explains a failed harness generation (a restore
+    /// failure or a mid-flight vendor exit), which no transcript row carries.
+    /// On a native session it is the headline of the failed turn the session
+    /// rests on, or of the usage limit a working one waits out.
+    /// `harnessFailedTitle` tells them apart. Fresh-authoritative with the
+    /// harness identity: a read without the title clears a held one.
     public var failureTitle: String
     /// The envelope's harness failure (EvenerThread.HarnessFailure): the
     /// Detail-tier diagnostic of the harness exit or failed restore this ACP
@@ -86,6 +87,8 @@ public struct ThreadModel: Hashable, Sendable {
 
     public var queue: QueueState?
     public var pendingMutations: [PendingMutation]
+    /// The read behind this model could not tell which input still waits.
+    var waitingInputUnknown = false
     /// The daemon's conversation provenance; `retiredInputs` names inputs that
     /// will never reach history.
     public var conversationProvenance: ConversationProvenanceState?
@@ -216,9 +219,11 @@ public struct ThreadModel: Hashable, Sendable {
     /// A failed harness generation's explanation, for the notice beside the
     /// composer this thread can no longer feed: the failure title, shown
     /// only while the thread rests on the system error that failed the
-    /// generation.
+    /// generation. A native session resting on a failed turn carries a title
+    /// too, but its transcript already shows that failure.
     public var harnessFailedTitle: String? {
-        guard status.type == ThreadStatusType.systemError, !failureTitle.isEmpty else { return nil }
+        guard hasForeignHarness, status.type == ThreadStatusType.systemError, !failureTitle.isEmpty
+        else { return nil }
         return failureTitle
     }
 }
