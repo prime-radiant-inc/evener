@@ -2444,3 +2444,12 @@ func drainRelaySubscriptions(subscribed <-chan struct{}) {
 		}
 	}
 }
+
+func TestRelayOnThreadReadFollowsTheSourcePolicyAndDefaultsToRelaying(t *testing.T) {
+	if relayOnThreadRead(&readRelayDisabledSource{}) {
+		t.Fatal("a source whose policy disables the read relay was relayed")
+	}
+	if !relayOnThreadRead(&scriptedAppSource{id: "plain"}) {
+		t.Fatal("a source with no relay policy was not relayed")
+	}
+}

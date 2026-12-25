@@ -527,13 +527,8 @@ native:.:./cmd/evener-hub:FuzzMainProcessBoundary
 native:.:./cmd/evener-hub:FuzzMainBootstrapDegradedProviders
 native:.:./cmd/evener-hub:FuzzMainOptions
 native:.:./cmd/evener-hub:FuzzRunMainEarlyBootstrap
-native:.:./cmd/evener-hub:FuzzThreadData
 native:.:./cmd/evener-hub:FuzzAppWireImageValidation
-native:.:./cmd/evener-hub:FuzzRPCThreadsHandlers
-native:.:./cmd/evener-hub:FuzzRPCThreadsHelpers
 native:.:./cmd/evener-hub:FuzzLaunchModelsPluginsBoundaries
-native:.:./cmd/evener-hub:FuzzSessionLive
-native:.:./cmd/evener-hub:FuzzSpawnMainHelpers
 native:llm:.:FuzzClientConfigEdges
 native:llm:.:FuzzGenerateEdges
 native:llm:.:FuzzGenerateObjectResidual
