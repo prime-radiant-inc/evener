@@ -125,9 +125,11 @@ distinguish three conditions:
   with no server-owned repair in flight. `data.retryDisposition` is `automatic`.
   Retry the read after a delay rather than starting another repair.
 - **`transcriptHistoryFailed`:** the history has failed, and the error identifies
-  its last recorded entry. This is terminal, not an automatic-retry signal.
-  Stop retrying and inspect the error and saved history with
-  [Doctor](cli.md#doctor-session-selectors) before choosing a recovery action.
+  its last recorded entry. The error carries no automatic-retry signal. A client
+  showing the conversation may reread it with capped backoff, because storage
+  can recover on its own. If it keeps failing, inspect the error and saved
+  history with [Doctor](cli.md#doctor-session-selectors) before choosing a
+  recovery action.
 
 A retry-safe mutation arriving on a connection whose inbound request queue is
 at high-water depth is refused in band as `connectionBackpressure` with
