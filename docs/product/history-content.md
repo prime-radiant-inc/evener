@@ -967,7 +967,9 @@ to record an owed completion. A poisoned writer refuses that one, and the next
 restore ends the turn. A turn cut short goes on when the session is opened
 again. A transcript with a damaged entry in the middle is left as it is,
 and the session stays stopped beside it. A transcript that
-could not be created has nothing to retry and needs a restart. The retained
+could not be created when the session started is created at its first input, or
+by the same retry; what the session recorded until then goes into it, and its
+thread's history starts with the first entry. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
 request after compaction can fail with a context-window error the user retries;

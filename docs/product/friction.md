@@ -43,7 +43,6 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [R01](#r01-transcript-durability-stop) | Medium | A chat whose transcript was never created stays stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
@@ -559,25 +558,6 @@ image is ever brought back rather than removed.
 scenario here.
 
 ## Runtime and continuing intent
-
-### R01 Transcript durability stop
-
-**Current behavior.** A served session whose transcript cannot record what it
-announces stops, retries its transcript with backoff for as long as it is open,
-and goes on by itself, with the turn the stop cut short first (see
-[survive-and-reconcile](history-content.md#summary-failure-diagnostics)). One
-restriction remains: a session whose transcript could not be created at launch
-has no file to retry, so it refuses input until a restart creates one.
-
-**Evidence.** [retryDisk](../../agent/session_disk_wait.go) retries only a file
-that exists; `TestAServedSessionWithNoTranscriptFailsClosed` shows the missing
-one.
-
-**Decision.** Once persistence works, the session goes on by itself. Implementation
-remains pending for the missing transcript.
-
-**Acceptance.** A chat launched while storage refused its transcript accepts
-input once storage recovers, without a restart.
 
 ### R02 Finished turn ownership
 

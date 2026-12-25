@@ -39,9 +39,7 @@ import (
 // A client message's turn that the stop cut short (endTurnCutByDisk) is among
 // that input: its message stays owed, and the claim that runs a turn a crash cut
 // short runs it again, after reconcileCutTurn has read back what the transcript
-// holds of it. A turn that had ended keeps the end it had. Only a transcript
-// that was never created is not retried: there is no file to repair, and a
-// restart creates it.
+// holds of it. A turn that had ended keeps the end it had.
 //
 // It applies to served sessions only (those a daemon consumes events from),
 // decided at the moment of failure: an unserved session keeps
@@ -148,6 +146,9 @@ func (s *Session) failClosed(cause error) error {
 // the stop. It reports whether the goal goes on now.
 func (s *Session) repairStoppedTranscript() (goalDue bool, err error) {
 	stop := s.failedClosed.stop.Load()
+	if err := s.createMissingTranscript(); err != nil {
+		return false, err
+	}
 	if err := s.recordStopDebts(stop); err != nil {
 		return false, err
 	}
@@ -392,14 +393,17 @@ func (s *Session) failClosedUnlessRecorded(rec transcript.Record, err error, wha
 	return s.failClosed(fmt.Errorf("%s was not recorded: %w", what, err))
 }
 
-// failClosedOnTranscriptCreation fails a served session closed when its
-// transcript could not be created. It is the writer-independent half of
-// failClosedOnUnhealthyTranscript; the turn gate calls it before it samples the
-// writer, then latches the poison half only when the poisoned writer it decided
-// on is still attached.
-func (s *Session) failClosedOnTranscriptCreation() {
-	if s.transcriptCreateErr != nil {
-		_ = s.failClosed(fmt.Errorf("create transcript: %w", s.transcriptCreateErr))
+// failClosedOnMissingTranscript creates the transcript a served session could
+// not create at launch, and fails the session closed when it still cannot. It is
+// the writer-independent half of failClosedOnUnhealthyTranscript; the turn gate
+// calls it before it samples the writer, then latches the poison half only when
+// the poisoned writer it decided on is still attached.
+func (s *Session) failClosedOnMissingTranscript() {
+	if !s.servedByDaemon() || s.failedClosedRefusal() != nil {
+		return
+	}
+	if err := s.createMissingTranscript(); err != nil {
+		_ = s.failClosed(err)
 	}
 }
 
@@ -409,7 +413,7 @@ func (s *Session) failClosedOnTranscriptCreation() {
 // this: it must revalidate a poison refusal against the attached writer before
 // latching (see refuseOnCurrentUnhealthyTranscript).
 func (s *Session) failClosedOnUnhealthyTranscript() {
-	s.failClosedOnTranscriptCreation()
+	s.failClosedOnMissingTranscript()
 	if s.attachedTranscript().Poisoned() {
 		_ = s.failClosed(errTranscriptRefusesRecords())
 	}
@@ -534,14 +538,10 @@ func (s *Session) announceFailClosedOn(bound context.Context) {
 	if stop == nil || !stop.announced.CompareAndSwap(false, true) {
 		return
 	}
-	hint := "Its transcript cannot record new history right now. The session continues by itself, with the messages sent meanwhile, once it can. A turn that was cut short goes on where it stopped: no need to send its message again."
-	if s.attachedTranscript() == nil {
-		hint = "Its transcript could not be created. Restart the session once its storage accepts new files."
-	}
 	data := events.ErrorData{
 		Error: stop.refusal.Error(),
 		Title: "Session stopped",
-		Hint:  hint,
+		Hint:  "Its transcript cannot record new history right now. The session continues by itself, with the messages sent meanwhile, once it can. A turn that was cut short goes on where it stopped: no need to send its message again.",
 		Cause: &events.ErrorCause{Kind: failClosedCause},
 	}
 	if !suppliedCallerBound(bound) {
