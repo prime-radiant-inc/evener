@@ -284,8 +284,16 @@ messages behind it, until the session starts.
   person presses. That a daemon started does not: one that is gone again before
   it takes the message counts as one more failure. A Resume that a person presses
   does not wait for the pause, and neither does a scheduled start.
-- A session that waits for a person, because it was force-stopped or its daemon
-  must be restarted, keeps its fence. The hub reports its messages as blocked.
+- Messages that come while a resume runs for another one share its outcome. They
+  start no daemon of their own when it fails.
+- The cause may never pass, for example when the session's working directory is
+  gone. The person can take the message back between two attempts: the browser
+  and the Android client keep its Edit and Remove, and the iPhone offers Discard
+  on touch and hold.
+- A session that waits for a person keeps its fence, and the hub reports its
+  messages as blocked: it was force-stopped, its daemon must be restarted, it
+  runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
+  of such a session, or the session it moved to was stopped.
 
 ## Transactions and races
 

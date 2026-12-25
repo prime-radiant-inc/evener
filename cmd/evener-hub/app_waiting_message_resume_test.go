@@ -13,7 +13,9 @@ import (
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -104,7 +106,12 @@ func TestMessageOutlivesAFailedResume(t *testing.T) {
 			}
 
 			web.cfg.Spawner.(*fakeRPCSpawner).resume = working.(*fakeRPCSpawner).resume
-			web.cfg.ResumeLocks.EndResumePause(sessionID)
+			if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: ref}, &appwire.ThreadResumeResponse{}); err != nil {
+				t.Fatalf("a person's resume waited for the pause: %v", err)
+			}
+			if err := web.cfg.ResumeLocks.PausedResume(sessionID); err != nil {
+				t.Fatalf("the pause outlives a person's resume: %v", err)
+			}
 			if err := tc.send(client, ref, sessionID, mutationID); err != nil {
 				t.Fatalf("the message was not delivered once the session could start: %v", err)
 			}
@@ -112,6 +119,71 @@ func TestMessageOutlivesAFailedResume(t *testing.T) {
 				t.Fatalf("resumes=%d accepted=%v, want one resume and the message once", *resumeCalls, accepted)
 			}
 		})
+	}
+}
+
+// TestMessageOnlyAPersonCanHelpIsBlocked pins that a message whose session no
+// resume of the hub's own can start is reported as blocked, so that its client
+// shows it instead of offering it for ever.
+func TestMessageOnlyAPersonCanHelpIsBlocked(t *testing.T) {
+	// movedTo is a stopped session that moved to another one, which stop then
+	// ends with a recovery of its own.
+	movedTo := func(stop func(t *testing.T, locks *hubcore.ResumeLocks, current string)) func(t *testing.T) (hubcore.WebConfig, string) {
+		return func(t *testing.T) (hubcore.WebConfig, string) {
+			cfg, sessionID, _ := stoppedSessionTaking(t, func(string) error { return nil })
+			cfg.ResumeLocks = hubcore.NewResumeLocks()
+			current := identifier.MustNewSessionID()
+			recordResumeRedirect(t, cfg.ResumeLocks, sessionID, current)
+			stop(t, cfg.ResumeLocks, current)
+			return cfg, sessionID
+		}
+	}
+	for _, session := range []struct {
+		name  string
+		setup func(t *testing.T) (cfg hubcore.WebConfig, sessionID string)
+	}{
+		{"an ACP session without its owner", func(t *testing.T) (hubcore.WebConfig, string) {
+			cfg, sessionID, _ := savedACPThread(t)
+			return cfg, sessionID
+		}},
+		{"a delegated ACP child", func(t *testing.T) (hubcore.WebConfig, string) {
+			cfg, _, childID := savedACPChildResumeConfig(t)
+			return cfg, childID
+		}},
+		{"its current session was stopped", movedTo(endRedirectTarget)},
+		{"its current session was stopped for a newer one", movedTo(func(t *testing.T, locks *hubcore.ResumeLocks, current string) {
+			newer := identifier.MustNewSessionID()
+			group := []string{current, newer}
+			finish := locks.BeginForceStop(group)
+			if _, err := locks.PersistForceStop(group, newer, daemonprocess.Target{}); err != nil {
+				t.Fatal(err)
+			}
+			finish.Finish(true)
+		})},
+	} {
+		for _, tc := range waitingMessageSends {
+			t.Run(session.name+"/"+tc.name, func(t *testing.T) {
+				const mutationID = "waiting-message"
+				cfg, sessionID := session.setup(t)
+				cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
+					t.Error("the hub started a daemon")
+					return rendezvous.Entry{}, errors.New("not to be started")
+				}}
+				server := newHubRPCTestServer(t, cfg)
+				defer server.Close()
+				client := dialHubRPCInitialized(t, server)
+
+				err := tc.send(client, "local:"+sessionID, sessionID, mutationID)
+				wire, ok := errors.AsType[appwire.WireError](err)
+				if !ok {
+					t.Fatalf("error %T=%v, want a WireError", err, err)
+				}
+				data, _ := appwire.DecodedErrorData(wire.Data)
+				if data.ClientMutationID != mutationID || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionBlocked {
+					t.Fatalf("wire=%+v, want %s blocked", wire, mutationID)
+				}
+			})
+		}
 	}
 }
 
@@ -219,6 +291,33 @@ func TestWaitingMessageDoesNotStartADaemonForEveryOffer(t *testing.T) {
 		requireUnsentForRetry(t, offer("m1"), "m1")
 		if launches != 3 {
 			t.Fatalf("launches = %d after the pause, want 3", launches)
+		}
+	})
+}
+
+// TestMessagesOfferedDuringAFailingResumeShareIt pins that messages which come
+// while a resume runs start no daemon of their own once it failed.
+func TestMessagesOfferedDuringAFailingResumeShareIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := hubcore.WebConfig{ResumeLocks: hubcore.NewResumeLocks()}
+		launches := 0
+		errs := make(chan error)
+		for range 3 {
+			go func() {
+				errs <- resumeForWaitingMessage(t.Context(), cfg, "local:session", "", func() error {
+					launches++
+					time.Sleep(time.Second)
+					return errors.New("process exited before rendezvous")
+				})
+			}()
+		}
+		for range 3 {
+			if err := <-errs; err == nil {
+				t.Error("a message was told that its session resumed")
+			}
+		}
+		if launches != 1 {
+			t.Fatalf("launches = %d for three offers at once, want 1", launches)
 		}
 	})
 }

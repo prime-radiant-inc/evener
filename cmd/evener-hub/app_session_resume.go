@@ -59,7 +59,7 @@ func withSessionResume[R any](
 	if clientMutationID == "" {
 		resumeErr = resume()
 	} else {
-		resumeErr = resumeForWaitingMessage(cfg, ref, "", resume)
+		resumeErr = resumeForWaitingMessage(ctx, cfg, ref, "", resume)
 	}
 	if resumeErr != nil {
 		var zero R
@@ -106,8 +106,17 @@ func withSessionResume[R any](
 // cannot succeed yet would start another process for every offer. After a
 // failure the offers get that failure until the session's pause is over. An
 // action a person asks for directly never waits for it.
-func resumeForWaitingMessage(cfg hubcore.WebConfig, ref, threadID string, resume func() error) error {
+func resumeForWaitingMessage(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string, resume func() error) error {
 	sessionID := deletionThreadID(ref, threadID)
+	if cfg.ResumeLocks != nil {
+		// Offers that come while one resumes wait for it, so they share its
+		// failure. The key is not the session's own, which the resume locks.
+		offers := cfg.ResumeLocks.For("offers " + sessionID)
+		if err := offers.LockContext(ctx); err != nil {
+			return err
+		}
+		defer offers.Unlock()
+	}
 	if err := cfg.ResumeLocks.PausedResume(sessionID); err != nil {
 		return err
 	}

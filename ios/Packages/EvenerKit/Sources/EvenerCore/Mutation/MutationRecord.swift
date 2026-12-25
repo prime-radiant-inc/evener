@@ -265,6 +265,10 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
 
     public var id: String { clientMutationId }
 
+    /// Waits to go out, and no attempt of it is unresolved: the hub does not
+    /// have it.
+    public var isUnsent: Bool { state == .submitting && !attempted }
+
     public var isQueueOnlySteer: Bool {
         if case .drain(let params) = payload { return params.input.isEmpty }
         return false

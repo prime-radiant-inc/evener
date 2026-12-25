@@ -101,7 +101,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		if params.RequireIdle {
 			return resume()
 		}
-		return resumeForWaitingMessage(cfg, params.Ref, params.ThreadID, resume)
+		return resumeForWaitingMessage(ctx, cfg, params.Ref, params.ThreadID, resume)
 	}
 	handleResumeErr := func(resumeErr error) (appwire.TurnStartResponse, error) {
 		if params.RequireIdle && (isSessionRecoveryAdmissionError(resumeErr) || isResumeRequiredWireError(resumeErr) || isDaemonRestartRequiredError(resumeErr)) {
