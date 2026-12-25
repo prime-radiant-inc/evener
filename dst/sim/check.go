@@ -397,6 +397,9 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if v == nil {
 			return
 		}
+		for _, m := range markersIn(v.Aside) {
+			kept[m] = "in the new-session form of " + id
+		}
 		if v.Starting != nil {
 			for _, m := range markersIn(v.Starting.Draft.Text) {
 				kept[m] = "in the new-session form of " + id

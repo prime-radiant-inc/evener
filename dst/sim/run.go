@@ -616,6 +616,7 @@ type ViewState struct {
 		Draft Draft  `json:"draft"`
 		Error string `json:"error"`
 	} `json:"starting"`
+	Aside  string   `json:"aside"` // what the closed new-session form holds until it is opened again
 	Toasts []string `json:"toasts"`
 }
 

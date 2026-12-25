@@ -33,8 +33,19 @@ export function view(realm) {
       canStart: start !== null && enabled(start),
       ...(problem === null ? {} : { error: textOf(problem) }),
     };
+  } else {
+    const aside = laidAside(device.disk);
+    if (aside !== "") out.aside = aside;
   }
   return out;
+}
+
+// The words that the app has saved of a new-session form, and that it shows when the form is opened again.
+function laidAside(disk) {
+  for (const { db } of disk.databases.values())
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'creation_drafts'").get() !== undefined)
+      return db.prepare("SELECT draft FROM creation_drafts").all().map((row) => JSON.parse(row.draft).prompt ?? "").join("\n");
+  return "";
 }
 
 export const isRow = (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("board-row:");
