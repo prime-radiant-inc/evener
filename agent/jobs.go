@@ -963,13 +963,16 @@ func (jm *jobManager) close() error {
 // closeRuntimeState tears down the manager's process-local runtime. ctx is the
 // shared close-cascade context (see ensureCloseBudget): its Done bounds the
 // running-job wait so serial child teardown cannot renew a fresh closeGrace
-// window per child after the inherited deadline has expired. A nil ctx carries
+// window per child after the inherited deadline has expired. Pending watch sends
+// are dropped, except those that wait at their source for a delegate's return or
+// next run: a later process still owes that delegate the news. A nil ctx carries
 // no deadline, preserving the previous behavior for callers with no cascade to
 // inherit from.
 func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	waiting, _ := jm.waitingWatchSends(false)
 	jm.watchNotifyMu.Lock()
 	jm.mu.Lock()
 	jm.closing = true
@@ -988,6 +991,9 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	dropped := terminalSnapshots(targets)
 	for cfg := range jm.terminalFlush {
 		dropped = append(dropped, watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()))
+	}
+	for i := range dropped {
+		dropped[i].events = slices.DeleteFunc(dropped[i].events, func(event jobstore.Event) bool { return waiting[event.WatchSend.Key] })
 	}
 	running := make([]jobRuntimeHandle, 0, len(jm.running))
 	for _, run := range jm.running {
@@ -1058,14 +1064,16 @@ func (jm *jobManager) closeStoreOnly() error {
 // it asserts the manager holds no runtime obligations, stops its process-local
 // idle infrastructure, and closes the store WITHOUT cancelling running jobs or
 // dropping/terminating watches. A manager still holding a running job or a
-// pending terminal flush refuses rather than silently abandoning work.
+// pending terminal flush refuses rather than silently abandoning work. A flush
+// that only waits for a delegate's return or next run stays in the journal.
 func (jm *jobManager) releaseQuiescentRuntime() error {
 	if jm == nil {
 		return nil
 	}
+	waiting, _ := jm.waitingWatchSends(false)
 	jm.watchNotifyMu.Lock()
 	jm.mu.Lock()
-	if jm.hasRuntimeObligationsLocked() {
+	if jm.hasRuntimeObligationsLocked(waiting) {
 		jm.mu.Unlock()
 		jm.watchNotifyMu.Unlock()
 		return errors.New("job manager still has runtime obligations")
@@ -1087,8 +1095,16 @@ func (jm *jobManager) releaseQuiescentRuntime() error {
 // pre-gate through the latter — so a new obligation kind reaches every
 // refusal at once and the pre-gate can never stop being a superset that lets
 // a mid-release refusal strand an already-spent teardown pass.
-func (jm *jobManager) hasRuntimeObligationsLocked() bool {
-	return len(jm.running) != 0 || len(jm.terminalFlush) != 0
+func (jm *jobManager) hasRuntimeObligationsLocked(waiting map[jobstore.WatchSendKey]bool) bool {
+	if len(jm.running) != 0 {
+		return true
+	}
+	for cfg := range jm.terminalFlush {
+		if !onlyWaitingWatchSends(cfg, waiting) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasRuntimeObligations reports whether the manager still holds work that
@@ -1099,9 +1115,10 @@ func (jm *jobManager) hasRuntimeObligations() bool {
 	if jm == nil {
 		return false
 	}
+	waiting, _ := jm.waitingWatchSends(false)
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.hasRuntimeObligationsLocked()
+	return jm.hasRuntimeObligationsLocked(waiting)
 }
 
 func (jm *jobManager) abandonRunningJobs() {

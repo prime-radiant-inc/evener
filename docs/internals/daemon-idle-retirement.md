@@ -87,6 +87,10 @@ Questions and watches **can** pin the daemon indefinitely. An unanswered
 blocker; neither is a timeout that expires on its own. That is deliberate: the
 session has work a person asked for, so it is not idle.
 
+The news of an ended watch that waits for a delegate, which its user stopped or
+whose files cannot be read, does not pin it. It is saved in the journal of its
+source, and the next process hands it over.
+
 Idle delegates and worktrees are preserved. An idle, resumable delegate does not
 block retirement once its whole subtree is settled and its descriptor,
 transcript, environment and lane ownership can be preserved; the delegate's

@@ -171,14 +171,9 @@ func TestNewsForADelegateStoppedInThisProcessStartsNoRun(t *testing.T) {
 	}
 }
 
-// While a delegate rests after a stop, the news of one watch folds into its
-// latest frame, and the first request of the next run holds that frame.
-func TestNewsForAStoppedDelegateFoldsUntilItsNextRun(t *testing.T) {
-	f := newStoppedNewsFixture(t)
-	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_cold_source", f.delegateID)
-	root := f.start(t, time.Unix(1_700_001_000, 0))
-	defer root.Close()
-	f.stop(t, root)
+// watch arms a watch of the delegate on what the root says.
+func (f *stoppedNewsFixture) watch(t *testing.T, root *Session) *jobManager {
+	t.Helper()
 	jm := root.jobManager
 	cfg, err := newWatchConfig(watchArgs{
 		Target:             runtimeMessageAliasCaller,
@@ -199,6 +194,18 @@ func TestNewsForAStoppedDelegateFoldsUntilItsNextRun(t *testing.T) {
 		ReceiverDelegateID: cfg.receiverDelegateID,
 	}] = cfg
 	jm.mu.Unlock()
+	return jm
+}
+
+// While a delegate rests after a stop, the news of one watch folds into its
+// latest frame, and the first request of the next run holds that frame.
+func TestNewsForAStoppedDelegateFoldsUntilItsNextRun(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_cold_source", f.delegateID)
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	f.stop(t, root)
+	jm := f.watch(t, root)
 	const matches = 50
 	for i := range matches {
 		onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: fmt.Sprintf("match %d.", i+1)})
@@ -485,4 +492,140 @@ func TestNewsThatWaitsForAStoppedDelegateDoesNotKeepItsLane(t *testing.T) {
 	if root.subtreeWatchesTargeting(f.delegateID, delegateChildSession(f.idleDelegateRestoreInputFixture)) {
 		t.Fatal("the news that waits for the delegate counts as a watch on it")
 	}
+}
+
+// retire ends the process as an idle interval does, and fails if anything holds
+// it.
+func (f *stoppedNewsFixture) retire(t *testing.T, root *Session) {
+	t.Helper()
+	c := retirementEvidenceController(t, root)
+	claim, state, err := c.TryClaim(true)
+	if err != nil || claim == nil {
+		t.Fatalf("the process does not retire: %+v %v", state, err)
+	}
+	prepared, err := c.Prepare(tripwireCtx(t), claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Commit(claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DrainReaders(tripwireCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.ReleaseForRetirement(tripwireCtx(t), prepared); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// News that waits at its source for the next run of a stopped delegate is saved
+// there. It keeps no process alive, and that run reads it in whichever process.
+func TestNewsThatWaitsForAStoppedDelegateOutlivesTheProcess(t *testing.T) {
+	const (
+		rootSource = "the root"
+		liveSource = "a delegate"
+		coldSource = "a delegate without a runtime"
+	)
+	for _, end := range []struct {
+		name string
+		end  func(f *stoppedNewsFixture, t *testing.T, root *Session)
+	}{
+		{"retired", (*stoppedNewsFixture).retire},
+		{"closed", func(_ *stoppedNewsFixture, _ *testing.T, root *Session) { root.Close() }},
+	} {
+		for _, sourceKind := range []string{rootSource, liveSource, coldSource} {
+			t.Run(end.name+", news of "+sourceKind, func(t *testing.T) {
+				f := newStoppedNewsFixture(t)
+				source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+				appendDelegateShellEventsAt(t, delegateCommandJournal(source))
+				start := time.Unix(1_700_001_000, 0)
+				root := f.start(t, start)
+				f.stop(t, root)
+				f.clk.Advance(time.Minute)
+				state := watchSendOwedTo(f.idleDelegateRestoreInputFixture, "waits", 0)
+				state.CreatedAt, state.UpdatedAt = f.clk.Now(), f.clk.Now()
+				if sourceKind != rootSource {
+					state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+				}
+				switch sourceKind {
+				case rootSource:
+					oweWatchSend(t, root, state)
+				case liveSource:
+					_, sub, err := root.restoreColdDelegateAttentionRuntime(source.delegateID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// A restored delegate has a reminder of the restart queued for its
+					// next turn, which holds retirement whatever else it owes.
+					sub.sess.mu.Lock()
+					sub.sess.steeringQueue = nil
+					sub.sess.mu.Unlock()
+					oweWatchSend(t, sub.sess, state)
+				case coldSource:
+					saveWatchSend(t, delegateCommandJournal(source), state)
+				}
+				if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+					t.Fatal(err)
+				}
+				requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 0)
+				end.end(f, t, root)
+
+				root = f.start(t, start.Add(time.Hour))
+				defer root.Close()
+				f.requireNoRun(t, root, 1)
+				requests := len(f.adapter.Requests())
+				if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), f.delegateID, "go on", 0); out.result.Err != nil {
+					t.Fatal(out.result.Err)
+				}
+				testwait.Until(t, "the first request of the run", func() bool { return len(f.adapter.Requests()) > requests })
+				if !requestContainsText(f.adapter.Requests()[requests], state.Frame) {
+					t.Fatal("the next run of the delegate does not read the news")
+				}
+				requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 1)
+			})
+		}
+	}
+}
+
+// The delegate's next run in a later process also fetches news that a source
+// without a runtime saved in that process.
+func TestNewsOfAColdSourceReachesTheRunAfterARestart(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	start := time.Unix(1_700_001_000, 0)
+	root := f.start(t, start)
+	f.stop(t, root)
+	root.Close()
+	root = f.start(t, start.Add(time.Hour))
+	defer root.Close()
+	state := watchSendOwedTo(f.idleDelegateRestoreInputFixture, "waits", 0)
+	state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+	saveWatchSend(t, delegateCommandJournal(source), state)
+	requests := len(f.adapter.Requests())
+	if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), f.delegateID, "go on", 0); out.result.Err != nil {
+		t.Fatal(out.result.Err)
+	}
+	testwait.Until(t, "the first request of the run", func() bool { return len(f.adapter.Requests()) > requests })
+	if !requestContainsText(f.adapter.Requests()[requests], state.Frame) {
+		t.Fatal("the next run of the delegate does not read the news")
+	}
+	requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 1)
+}
+
+// The end of the process ends an armed watch, but not the news it still owes.
+func TestNewsOfAnArmedWatchOutlivesTheClosedSession(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	start := time.Unix(1_700_001_000, 0)
+	root := f.start(t, start)
+	f.stop(t, root)
+	f.clk.Advance(time.Minute)
+	onSessionEventKD(f.watch(t, root), events.EventCommunicate, events.CommunicateData{Message: "match."})
+	if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	f.requireNoRun(t, root, 0)
+	root.Close()
+	root = f.start(t, start.Add(time.Hour))
+	defer root.Close()
+	f.requireNoRun(t, root, 1)
 }

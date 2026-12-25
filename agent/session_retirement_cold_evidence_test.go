@@ -45,7 +45,7 @@ func TestRetirementColdEvidenceValidatesRestoreCriticalStores(t *testing.T) {
 	t.Run("healthy cold member passes", func(t *testing.T) {
 		stateDir := t.TempDir()
 		writeJobJournal(t, stateDir)
-		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 		if err != nil {
 			t.Fatalf("retirementColdEvidence rejected a healthy cold member: %v", err)
 		}
@@ -65,7 +65,7 @@ func TestRetirementColdEvidenceValidatesRestoreCriticalStores(t *testing.T) {
 			stateDir := t.TempDir()
 			writeJobJournal(t, stateDir)
 			corrupt(t, stateDir, tc.rel)
-			blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+			blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 			if err == nil {
 				t.Fatalf("retirementColdEvidence accepted a malformed %s: blockers=%+v", tc.name, blockers)
 			}
@@ -115,7 +115,7 @@ func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
 	)
 	t.Run("no journal is eligible", func(t *testing.T) {
 		stateDir := t.TempDir()
-		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 		if err != nil {
 			t.Fatalf("retirementColdEvidence rejected a cold member with no job journal: %v", err)
 		}
@@ -143,7 +143,7 @@ func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("append job_started: %v", err)
 		}
-		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 		if err != nil {
 			t.Fatalf("retirementColdEvidence failed on a real journal: %v", err)
 		}
@@ -166,7 +166,7 @@ func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(journalDir, "jobs.jsonl"), []byte("{not valid json}\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 		if err == nil {
 			t.Fatalf("retirementColdEvidence accepted a malformed journal: blockers=%+v", blockers)
 		}
@@ -193,7 +193,7 @@ func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(journalDir, 0o755) })
-		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 		if err == nil {
 			t.Fatalf("retirementColdEvidence treated an unreadable journal as empty: blockers=%+v", blockers)
 		}
@@ -213,7 +213,7 @@ func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(journalDir, "jobs"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID)
+		blockers, err := retirementColdEvidence(stateDir, sessionID, delegateID, nil)
 		if err == nil {
 			t.Fatalf("retirementColdEvidence accepted a member whose journal was removed: blockers=%+v", blockers)
 		}

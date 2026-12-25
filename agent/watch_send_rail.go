@@ -1631,7 +1631,22 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 // whichever watch or run made it.
 func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSendState) bool) []pendingWatchSendDelivery {
 	jm.mu.Lock()
+	all := jm.pendingWatchSendsLocked()
+	jm.mu.Unlock()
 
+	deliveries := all[:0]
+	for _, delivery := range all {
+		if include == nil || include(&delivery.state) {
+			deliveries = append(deliveries, delivery)
+		}
+	}
+	slices.SortStableFunc(deliveries, func(a, b pendingWatchSendDelivery) int {
+		return compareWatchSendState(&a.state, &b.state)
+	})
+	return deliveries
+}
+
+func (jm *jobManager) pendingWatchSendsLocked() []pendingWatchSendDelivery {
 	var all []pendingWatchSendDelivery
 	seen := make(map[*watchConfig]bool)
 	collect := func(cfg *watchConfig) {
@@ -1654,18 +1669,7 @@ func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSen
 	for cfg := range jm.terminalFlush {
 		collect(cfg)
 	}
-	jm.mu.Unlock()
-
-	deliveries := all[:0]
-	for _, delivery := range all {
-		if include == nil || include(&delivery.state) {
-			deliveries = append(deliveries, delivery)
-		}
-	}
-	slices.SortStableFunc(deliveries, func(a, b pendingWatchSendDelivery) int {
-		return compareWatchSendState(&a.state, &b.state)
-	})
-	return deliveries
+	return all
 }
 
 func (jm *jobManager) kick() {
@@ -1740,8 +1744,61 @@ func (jm *jobManager) watchReceiverUnready(delivery pendingWatchSendDelivery) bo
 	if !state.StableReceiver || state.ReceiverDelegateID == "" || jm.delegateController == nil || jm.watchSendTaken(state.DeliveryID) {
 		return false
 	}
-	return jm.watchReceiverAway(state.ReceiverDelegateID) ||
-		jm.delegateController.stopQuietsNews(state.ReceiverDelegateID, watchNewsSavedAt(delivery.cfg, *state))
+	return jm.delegateController.newsWaits(state.ReceiverDelegateID, watchNewsSavedAt(delivery.cfg, *state))
+}
+
+// waitingWatchSends is the sends for which watchReceiverUnready holds. They are
+// saved, and the receiver's return or its next run fetches them, in this process
+// or a later one, so nothing is lost when the runtime of their source ends. With
+// try it waits for no lock and reports ok only if it read both owners. The
+// caller must not hold jm.mu.
+func (jm *jobManager) waitingWatchSends(try bool) (waiting map[jobstore.WatchSendKey]bool, ok bool) {
+	c := jm.delegateController
+	if c == nil {
+		return nil, true
+	}
+	if !try {
+		jm.mu.Lock()
+	} else if !jm.mu.TryLock() {
+		return nil, false
+	}
+	var owed []pendingWatchSendDelivery
+	for _, delivery := range jm.pendingWatchSendsLocked() {
+		if _, taken := jm.unsettledWatchSends[delivery.state.DeliveryID]; !taken && delivery.state.StableReceiver && delivery.state.ReceiverDelegateID != "" {
+			owed = append(owed, delivery)
+		}
+	}
+	jm.mu.Unlock()
+	if len(owed) == 0 {
+		return nil, true
+	}
+	if !try {
+		c.mu.Lock()
+	} else if !c.mu.TryLock() {
+		return nil, false
+	}
+	defer c.mu.Unlock()
+	waiting = make(map[jobstore.WatchSendKey]bool, len(owed))
+	for _, delivery := range owed {
+		if c.newsWaitsLocked(delivery.state.ReceiverDelegateID, watchNewsSavedAt(delivery.cfg, delivery.state)) {
+			waiting[delivery.state.Key] = true
+		}
+	}
+	return waiting, true
+}
+
+// onlyWaitingWatchSends reports whether the ended watch cfg is kept for nothing
+// but sends in waiting. The caller holds jm.mu.
+func onlyWaitingWatchSends(cfg *watchConfig, waiting map[jobstore.WatchSendKey]bool) bool {
+	if cfg.terminalDeliveryPending || len(cfg.pending) == 0 {
+		return false
+	}
+	for key := range cfg.pending {
+		if !waiting[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func (jm *jobManager) anyWatchReceiverPresent(receivers map[string]struct{}) bool {

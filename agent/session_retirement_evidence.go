@@ -167,11 +167,12 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 
 func (jm *jobManager) retirementEvidence(sessionID string) ([]RetirementBlocker, error) {
 	var blockers []RetirementBlocker
+	waiting, _ := jm.waitingWatchSends(false)
 	jm.mu.Lock()
 	if len(jm.running) != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "job", SessionID: sessionID})
 	}
-	if jm.watchRetirementPendingLocked() {
+	if jm.watchRetirementPendingLocked(waiting) {
 		blockers = append(blockers, RetirementBlocker{Category: "watch", SessionID: sessionID})
 	}
 	jm.mu.Unlock()
@@ -203,11 +204,14 @@ func (jm *jobManager) retirementNonBlockingEvidence(sessionID string, reportUnre
 		return nil
 	}
 	var blockers []RetirementBlocker
+	// Without the controller's answer the sends that may only be waiting are a
+	// caution for the snapshot, and no evidence for the pre-check.
+	waiting, read := jm.waitingWatchSends(true)
 	if jm.mu.TryLock() {
 		if len(jm.running) != 0 {
 			blockers = append(blockers, RetirementBlocker{Category: "job", SessionID: sessionID})
 		}
-		if jm.watchRetirementPendingLocked() {
+		if (read || reportUnreadable) && jm.watchRetirementPendingLocked(waiting) {
 			blockers = append(blockers, RetirementBlocker{Category: "watch", SessionID: sessionID})
 		}
 		jm.mu.Unlock()
@@ -228,11 +232,12 @@ func (jm *jobManager) retirementNonBlockingEvidence(sessionID string, reportUnre
 }
 
 // watchRetirementPendingLocked reports whether this manager holds watch work
-// retirement must refuse over. Caller holds jm.mu.
-func (jm *jobManager) watchRetirementPendingLocked() bool {
+// retirement must refuse over. The sends in waiting are none: they are saved, and
+// the next process hands them over. Caller holds jm.mu.
+func (jm *jobManager) watchRetirementPendingLocked(waiting map[jobstore.WatchSendKey]bool) bool {
 	watchPending := len(jm.watches) != 0
 	for cfg := range jm.terminalFlush {
-		watchPending = watchPending || len(cfg.pending) != 0
+		watchPending = watchPending || len(cfg.pending) != 0 && !onlyWaitingWatchSends(cfg, waiting)
 	}
 	// Claimed stable deliveries (receipts awaiting commit) and retained
 	// settlement retries are process-only owner state; the session pending-work
@@ -363,7 +368,9 @@ func retirementColdJobJournal(dir string) ([]jobstore.Event, error) {
 
 // retirementColdEvidence validates only this already-enumerated cold member.
 // It neither walks the shared tree nor opens a runtime or append-capable store.
-func retirementColdEvidence(stateDir, sessionID, delegateID string) ([]RetirementBlocker, error) {
+// waits tells the pending watch sends that wait for a delegate's return or next
+// run, which are saved and hold nothing up.
+func retirementColdEvidence(stateDir, sessionID, delegateID string, waits func(jobstore.WatchSendState) bool) ([]RetirementBlocker, error) {
 	events, err := retirementColdJobJournal(jobsDir(stateDir, sessionID))
 	if err != nil {
 		return []RetirementBlocker{{Category: "unsupported", SessionID: sessionID, DelegateID: delegateID}}, err
@@ -384,7 +391,10 @@ func retirementColdEvidence(stateDir, sessionID, delegateID string) ([]Retiremen
 			blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID, DelegateID: delegateID})
 		}
 	}
-	watchPending := len(jobstore.FoldWatchSends(events).Pending) != 0
+	watchPending := false
+	for _, state := range jobstore.FoldWatchSends(events).Pending {
+		watchPending = watchPending || !waits(*state)
+	}
 	for _, watch := range jobstore.FoldWatches(events) {
 		if watch.Active && (watch.OwnerSessionID == "" || watch.OwnerSessionID == sessionID) {
 			watchPending = true

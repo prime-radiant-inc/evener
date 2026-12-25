@@ -584,12 +584,7 @@ func (s *Session) subtreeWatchesTargeting(id, receiverSessionID string) bool {
 // call, before a disposed receiver could ever see a delivery — see
 // TestDescendantReceiverWatchSurvivesJobManagerClose.
 func (jm *jobManager) watchesTargeting(id, receiverSessionID string) bool {
-	unready := make(map[string]bool)
-	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
-		if jm.watchReceiverUnready(delivery) {
-			unready[delivery.state.DeliveryID] = true
-		}
-	}
+	waiting, _ := jm.waitingWatchSends(false)
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, cfg := range jm.watches {
@@ -606,11 +601,7 @@ func (jm *jobManager) watchesTargeting(id, receiverSessionID string) bool {
 		}
 	}
 	for cfg := range jm.terminalFlush {
-		waits := len(cfg.pending) != 0
-		for _, state := range cfg.pending {
-			waits = waits && state != nil && unready[state.DeliveryID]
-		}
-		if waits {
+		if onlyWaitingWatchSends(cfg, waiting) {
 			continue
 		}
 		for key := range cfg.pending {
