@@ -13,9 +13,9 @@ import (
 
 // Film is a recording of a run for people: what every client showed at every
 // moment, which processes were up, what was done to them, and what was on
-// disk. Filming only looks, but it draws from the random numbers of the
-// simulator itself, and in some runs a goroutine of a program then takes its
-// turn elsewhere: compare the trace before you say that a failure is gone.
+// disk. A filmed run goes as it does without the film. So nothing is parsed
+// before the run is over: the library keeps what it learned of a type in memory
+// that the programs of the run share, and they would take other turns.
 type Film struct {
 	Seed     uint64      `json:"seed"`
 	Trace    string      `json:"trace"`
@@ -28,6 +28,7 @@ type Film struct {
 	Plan     Plan        `json:"plan"`
 	last     map[string][]byte
 	lane     map[string]int
+	written  []addition
 }
 
 // Lane is a process or client and when it was up.
@@ -58,6 +59,13 @@ type DiskLine struct {
 	Chat int    `json:"chat"`
 	Kind string `json:"kind"`
 	Text string `json:"text"`
+}
+
+// addition is what a program added to a file.
+type addition struct {
+	at   int64
+	path string
+	data []byte
 }
 
 func newFilm(p Plan) *Film {
@@ -126,34 +134,8 @@ func (r *Runner) film(f *Film) {
 		if write != nil {
 			write(p, path, data)
 		}
-		m := transcriptFile.FindStringSubmatch(path)
-		if m == nil {
-			return
-		}
-		chat := 0
-		for _, c := range r.Chats {
-			if c.ID == m[1] {
-				chat = c.Slot
-			}
-		}
-		if chat == 0 {
-			return
-		}
-		for _, line := range bytes.Split(data, []byte("\n")) {
-			if e, ok := parseEntry(line); ok {
-				text := e.Text
-				for _, c := range e.Calls {
-					if c.Result {
-						text += " result of " + c.ID + ": " + c.Text
-					} else {
-						text += " calls " + c.Name + " (" + c.ID + ")"
-					}
-				}
-				if len(text) > 300 {
-					text = text[:300]
-				}
-				f.Disk = append(f.Disk, DiskLine{w.Now().Microseconds(), chat, e.Kind, strings.TrimSpace(text)})
-			}
+		if strings.HasSuffix(path, ".transcript.jsonl") {
+			f.written = append(f.written, addition{w.Now().Microseconds(), path, bytes.Clone(data)})
 		}
 	}
 	look := w.OnStill
@@ -180,9 +162,45 @@ func (r *Runner) film(f *Film) {
 	}
 }
 
+// read makes the lines on disk of what was added to the transcripts.
+func (f *Film) read(r *Runner) {
+	for _, x := range f.written {
+		m := transcriptFile.FindStringSubmatch(x.path)
+		if m == nil {
+			continue
+		}
+		chat := 0
+		for _, c := range r.Chats {
+			if c.ID == m[1] {
+				chat = c.Slot
+			}
+		}
+		if chat == 0 {
+			continue
+		}
+		for _, line := range bytes.Split(x.data, []byte("\n")) {
+			if e, ok := parseEntry(line); ok {
+				text := e.Text
+				for _, c := range e.Calls {
+					if c.Result {
+						text += " result of " + c.ID + ": " + c.Text
+					} else {
+						text += " calls " + c.Name + " (" + c.ID + ")"
+					}
+				}
+				if len(text) > 300 {
+					text = text[:300]
+				}
+				f.Disk = append(f.Disk, DiskLine{x.at, chat, e.Kind, strings.TrimSpace(text)})
+			}
+		}
+	}
+}
+
 func (f *Film) write(file string, r *Runner, trace string) error {
 	f.End = r.W.Now().Microseconds()
 	f.Trace = trace
+	f.read(r)
 	f.Problems = r.W.Problems
 	b, err := json.Marshal(f)
 	if err != nil {
