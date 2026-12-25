@@ -117,6 +117,26 @@ func newCrashedSession(t *testing.T, serving bool, age time.Duration) *crashedSe
 	return s
 }
 
+// startHub is a hub that has finished its background work before the daemon and
+// the files it works with go away. The restart of a crashed session goes on
+// after a message was delivered, and a daemon that is gone by then has it start
+// another one.
+func (s *crashedSession) startHub() (*httptest.Server, *WebServer) {
+	s.t.Helper()
+	hub, web := newHubRPCTestServerWithWeb(s.t, s.cfg)
+	lifetime, end := context.WithCancel(context.Background())
+	web.lifetime = lifetime
+	s.t.Cleanup(func() {
+		if s.t.Failed() {
+			// A test that stopped early may have left a start waiting.
+			end()
+		}
+		web.waitBackground()
+		end()
+	})
+	return hub, web
+}
+
 // serve is a daemon for the session coming up as process pid.
 func (s *crashedSession) serve(pid int) rendezvous.Entry {
 	entry := s.first
@@ -187,7 +207,7 @@ func TestACrashedSessionRestartsForItsAcceptedMessages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newCrashedSession(t, true, tc.age)
-			hub, _ := newHubRPCTestServerWithWeb(t, s.cfg)
+			hub, _ := s.startHub()
 			defer hub.Close()
 			s.setAlive(s.first.PID, false)
 			s.cfg.Roster.Refresh()
@@ -291,7 +311,7 @@ func TestAMessageAndTheRestartOfACrashedSessionShareOneDaemon(t *testing.T) {
 					return ctx.Err()
 				}
 			}
-			hub, _ := newHubRPCTestServerWithWeb(t, s.cfg)
+			hub, _ := s.startHub()
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
 			s.setAlive(s.first.PID, false)
