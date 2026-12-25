@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -11,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // A recovery outcome persisted before a crash mid-write replays on the next
@@ -107,4 +110,61 @@ func TestACPWorkerRecoveryReplaysOutcomeWithoutDuplicatingRecordedUserRow(t *tes
 	if len(second.Outcomes) != 0 {
 		t.Fatalf("acknowledged recovery outcome replayed: %+v", second.Outcomes)
 	}
+}
+
+// A message that waited behind the turn its owner died in is no part of that
+// turn. The stopped thread holds it under its turn, which runs once the thread is
+// resumed, and the lost turn does not run again.
+func TestACPResumeRunsTheMessageThatWaitedBehindTheLostTurn(t *testing.T) {
+	r := newACPStartRun(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-resumable-peer"})
+	first, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	client := connectOwner(t, first)
+	start := func(id, text string) string {
+		response, err := client.TurnStart(t.Context(), appwire.TurnStartParams{
+			Ref: first.WorkspaceRef, ExpectedInstanceID: first.SessionID, ClientMutationID: id,
+			Input: []appwire.InputItem{{Type: "text", Text: text}},
+		})
+		if err != nil {
+			t.Fatalf("turn/start %s: %v", id, err)
+		}
+		return response.Turn.ID
+	}
+	start("lost", "hold")
+	testwait.Until(t, "the harness to receive the first message", func() bool { return len(readPromptTextsAt(t, r.wd)) == 1 })
+	waiting := start("waiting", "next")
+	stopWorker(t, done, stop)
+
+	// The stopped thread is said to hold what the resume below runs.
+	queue, held, err := agent.ReadPersistedClientMutationProjection(t.Context(), r.state, first.SessionID)
+	if err != nil {
+		t.Fatalf("read what the stopped thread holds: %v", err)
+	}
+	if queue.Depth != 0 || len(held) != 1 || held[0].ClientMutationID != "waiting" || held[0].TurnID != waiting {
+		t.Errorf("the stopped thread holds %+v and %d queued messages, want the waiting message alone, for turn %q", held, queue.Depth, waiting)
+	}
+
+	resumed, done, stop := r.startRegistered(t, "--resume", first.SessionID, "--acp-harness", "fixture")
+	client = connectOwner(t, resumed)
+	var ran appwire.Turn
+	testwait.Until(t, "the waiting message's turn to end", func() bool {
+		turns := readOwnerThread(t, client, resumed).Turns
+		at := slices.IndexFunc(turns, func(turn appwire.Turn) bool { return turn.ID == waiting })
+		if at < 0 {
+			return false
+		}
+		ran = turns[at]
+		return ran.Status != appwire.TurnStatusInProgress
+	})
+	if ran.Status != appwire.TurnStatusCompleted {
+		t.Errorf("the waiting message's turn is %q, want %q", ran.Status, appwire.TurnStatusCompleted)
+	}
+	if prompts := readPromptTextsAt(t, r.wd); !slices.Equal(prompts, []string{"hold", "next"}) {
+		t.Errorf("the harness received %q, want each message once, in order", prompts)
+	}
+	stopWorker(t, done, stop)
 }
