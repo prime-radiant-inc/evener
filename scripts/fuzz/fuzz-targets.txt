@@ -434,7 +434,6 @@ native:agent:.:FuzzWvValidateSendTarget
 native:agent:.:FuzzWvProgressTick
 native:agent:.:FuzzWvQuietWatchdogTick
 native:agent:.:FuzzWvSelfInfluenceNotice
-native:agent:./provenance:FuzzWvSelfInfluenceDepth
 native:agent:.:FuzzLfClassifyRoundContent
 native:agent:.:FuzzLfRouteNoToolCalls
 native:agent:.:FuzzLfSelectDrainNextAction
