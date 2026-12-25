@@ -458,7 +458,10 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
 			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
-		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
+		steered := entry[s.Marker].Kind == "STEERING" && slices.ContainsFunc(r.Sent, func(x *Submission) bool {
+			return x.Mode == "steer" && slices.Contains(markersIn(entry[s.Marker].Text), x.Marker) // which took it along
+		})
+		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again && !steered {
 			k := lane{s.Client, slot[s.Marker]} // a cleared conversation begins a new record
 			if p := last[k]; p != nil && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
 				what := fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat)
