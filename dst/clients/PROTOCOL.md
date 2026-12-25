@@ -90,7 +90,7 @@ without a `session`
 `{"do":"pin","session"?,"section"}` pin a session in the section with this name, a new one if none has it;
 `{"do":"unpin","session"?}`; `{"do":"favorite","project","on"?}` keep a project, by its key, at the top of the list, with
 `on:false` no longer
-`{"do":"press","testid" | "label"}` press any other visible control; while the phone shows a dialog, one of its buttons
+`{"do":"press","testid" | "label", "banner"?}` press any other visible control, with `banner` the one of the web's connection banner; while the phone shows a dialog, one of its buttons
 `{"do":"visit","page","more":n?}` open one of the `pages` of `hello` and leave it open: a tab of the Overview, Schedules, a
 Settings section, the shared notes, the list of sessions. With `more` it then goes `n` rounds of opening what is folded and
 loading what the page holds back, and leaves that open too

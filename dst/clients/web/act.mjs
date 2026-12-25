@@ -212,8 +212,11 @@ async function pendingAction(page, key, label, then) {
 }
 
 // Any other visible control, by test id or accessible name.
-async function press(page, { testid, label }) {
-  const el = testid === undefined ? button(page.document, label) : find(page.document, `[data-testid="${testid}"]`);
+async function press(page, { testid, label, banner }) {
+  // A message that waits has a Retry of its own.
+  const root = banner === true ? find(page.document, "[role=status][data-reason]") : page.document;
+  if (root === null) return refused("no banner");
+  const el = testid === undefined ? button(root, label) : find(page.document, `[data-testid="${testid}"]`);
   if (el === null) return refused("no such control");
   if (!enabled(el)) return refused("the control is disabled");
   await page.click(el);

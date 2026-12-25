@@ -207,7 +207,7 @@ func (r *Runner) retryFirst() {
 		if v := c.Look(); v != nil && !v.Connected && !c.joined && v.Phase == "closed" {
 			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
 			for range 12 { // the button shows up after a while
-				taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry"})
+				taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry", "banner": true})
 				r.W.Run(2*time.Second, nil)
 				if taken {
 					break
