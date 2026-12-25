@@ -293,7 +293,7 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 	for _, e := range rec.Entries {
 		delivered[e.Said] = true
 		for _, x := range e.Calls {
-			if x.Result {
+			if x.Result && !x.Failed { // a call that a crash cut off fails when the session goes on
 				delivered[x.ID] = true
 			}
 		}
