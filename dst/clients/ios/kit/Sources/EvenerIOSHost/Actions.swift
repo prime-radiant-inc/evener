@@ -326,7 +326,13 @@ extension Phone {
         if let host = action["host"]?.string, host != launch.source {
             // The form lists the hub's other machines once the hub has said
             // which it has, and an offline one cannot be chosen.
-            _ = try await see(within: 5) { launch.hosts != nil }
+            // An opened form shows the list of the last time until the new one lands.
+            _ = try await see(within: 5) {
+                switch HostReach(host: host, rows: launch.hosts) {
+                case .connected, .local: true
+                case .offline, .missing, .pending: false
+                }
+            }
             switch HostReach(host: host, rows: launch.hosts) {
             case .offline, .missing: throw Refused("the host is offline")
             case .local, .connected, .pending: break
