@@ -675,6 +675,11 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 						break
 					}
 				}
+				// A timer that ended in memory can still owe its end record.
+				if !proven && slices.ContainsFunc(jm.watchHistory, func(h watchHistoryEntry) bool { return h.id == id }) {
+					proven = true
+					result.Watches.Completed++
+				}
 				jm.mu.Unlock()
 			}
 			if !proven {

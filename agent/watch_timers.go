@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -316,25 +317,88 @@ func (s *Session) holdsRuntimeForOwnTimer() bool {
 	return s.jobManager != nil && s.jobManager.timerHolds.Load() > 0
 }
 
-// endOwnTimers clears every timer this session armed for itself. A Stop of a
+// endOwnTimers ends every timer this session armed for itself. A Stop of a
 // delegate calls it: a timer keeps the runtime resident and would otherwise
-// wake the stopped delegate again.
+// wake the stopped delegate again. The timers end in memory at once, whatever
+// the journal says; a record it refuses is owed and retried.
 func (s *Session) endOwnTimers() {
 	if s == nil || s.jobManager == nil {
 		return
 	}
 	jm := s.jobManager
 	jm.mu.Lock()
-	var ids []string
-	for _, cfg := range jm.watches {
-		if cfg.timer {
-			ids = append(ids, cfg.watchID)
+	ended := false
+	for key, cfg := range jm.watches {
+		if !cfg.timer {
+			continue
 		}
+		target := watchConfigTerminalSnapshot{key: key, cfg: cfg, endReason: "cleared", deliveries: cfg.deliveries}
+		jm.detachWatchConfigSnapshotLocked(target)
+		jm.owedTimerEnds = append(jm.owedTimerEnds, target)
+		ended = true
 	}
 	jm.mu.Unlock()
-	for _, id := range ids {
-		if _, err := jm.clearWatchByID(id); err != nil {
-			s.emit(warningDataFromError("end timer of stopped delegate", err))
-		}
+	if !ended {
+		return
 	}
+	jm.publishWatchActivity()
+	if err := jm.recordOwedTimerEnds(); err != nil {
+		s.emit(warningDataFromError("record the end of a stopped delegate's timer", err))
+	}
+}
+
+// recordOwedTimerEnds writes the end records of timers that already ended in
+// memory. Records the journal refuses stay owed and are retried at a capped
+// backoff until the manager closes. An owed record is not work: it holds
+// neither the runtime nor the process, because a restore ends every
+// registration the journal still calls active.
+func (jm *jobManager) recordOwedTimerEnds() error {
+	jm.mu.Lock()
+	owed := jm.owedTimerEnds
+	jm.owedTimerEnds = nil
+	jm.mu.Unlock()
+	if len(owed) == 0 {
+		return nil
+	}
+	err := jm.appendTimerEnds(owed)
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if err == nil {
+		if len(jm.owedTimerEnds) == 0 {
+			jm.owedTimerEndRetry.reset()
+		}
+		return nil
+	}
+	jm.owedTimerEnds = append(owed, jm.owedTimerEnds...)
+	if jm.closing {
+		return err
+	}
+	delay, generation := jm.owedTimerEndRetry.arm()
+	jm.owedTimerEndRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+	jm.clock.AfterFunc(delay, func() {
+		jm.mu.Lock()
+		current := !jm.closing && jm.owedTimerEndRetry.fire(generation)
+		jm.mu.Unlock()
+		if current {
+			_ = jm.recordOwedTimerEnds()
+		}
+	})
+	return err
+}
+
+// appendTimerEnds appends an end record for each timer the journal still calls
+// active, so a timer whose end another path recorded gets no second one. It takes no
+// retirement lease: a lease restarts the idle interval, so retries against a
+// refusing disk would keep the process for ever, and a release that overtakes
+// the append only leaves the end to the restore.
+func (jm *jobManager) appendTimerEnds(ended []watchConfigTerminalSnapshot) error {
+	watches, err := jm.store.LoadWatches()
+	if err != nil {
+		return err
+	}
+	unrecorded := slices.DeleteFunc(slices.Clone(ended), func(target watchConfigTerminalSnapshot) bool {
+		record := watches[target.cfg.watchID]
+		return record == nil || !record.Active
+	})
+	return jm.appendWatchTeardownBatch(nil, unrecorded)
 }
