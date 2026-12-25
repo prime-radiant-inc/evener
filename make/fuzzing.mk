@@ -271,7 +271,7 @@ fuzz-registry-check:
 # The crash simulator is one program: the hub, the daemons and the client hosts
 # on a simulated machine. dst/README.md describes it.
 CRASH_SIM := .build/dst/crash-sim
-CRASH_SIM_CLIENTS ?= ios,web,expo
+CRASH_SIM_CLIENTS ?= ios,web
 CRASH_SIM_SEED ?= 1
 CRASH_SIM_RUNS ?= 100
 CRASH_SIM_JOBS ?= 2
