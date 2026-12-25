@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,10 +58,15 @@ var _ = Register(&Feature{
 		},
 	},
 	Side: func(p *Provider, prompt string) (string, bool) {
-		if !strings.Contains(prompt, "[runtime_state]\ngoal_iterations: ") {
+		_, state, judged := strings.Cut(prompt, "[runtime_state]\ngoal_iterations: ")
+		if !judged {
 			return "", false
 		}
 		status := []string{"progressing", "progressing", "waiting", "stalled", "uncertain"}[mix(p.w.Seed^sum([]byte(prompt)))%5]
+		line, _, _ := strings.Cut(state, "\n")
+		if rounds, _ := strconv.Atoi(line); rounds >= 50 { // nothing has come of it for so long
+			status = "stalled"
+		}
 		b, _ := json.Marshal(map[string]any{"status": status, "evidence": "as before", "next_step": "go on", "impediment_key": "none"})
 		return string(b), true
 	},
