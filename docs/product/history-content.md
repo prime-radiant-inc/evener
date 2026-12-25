@@ -196,15 +196,44 @@ names only the ref, the hub uses the responding session's journal for saved
 titles and turns. An explicit thread ID still selects its own journal.
 
 The replacement's metadata records the ref it took over (`workspace_ref`)
-before the daemon moves its rendezvous marker, and a later Clear hands that
-record on. A daemon that resumes the replacement serves the same ref, so a
-conversation stays cleared through a daemon exit, a crash and a hub restart.
-While no daemon serves the ref, the hub answers for it from the newest saved
-session that records it: reads by the ref, or by the ref and the thread ID it
-repeats, resume, fork, rename, the Board, the thread list and deletion all
-reach that session. The cleared session has no row of its own; its journal
-stays on disk and readable by its thread ID, and deleting the conversation
-removes both.
+before the daemon moves its rendezvous marker. Every replacement keeps that
+record, so a conversation is the session that opened it and all that claim its
+ref, and the newest claim says which one answers. A daemon that resumes the
+replacement serves the same ref, so a conversation stays cleared through a
+daemon exit, a crash and a hub restart.
+
+One function decides which session is current (`conversationSessions` in
+`cmd/evener-hub/internal/hubcore`): the one a live daemon serves the ref with,
+else the newest saved claim. Reads by the ref, or by the ref and the thread ID
+it repeats, resume, fork, rename, the Board, the thread list and messages from
+other sessions all reach that session, and a message is refused for age by that
+session's age. A cleared session has no row and no search result of its own;
+its journal stays on disk and readable by its thread ID. A replacement that was
+cleared in turn also stays readable by the ref its own ID forms, as history
+only: a resume under that ref starts the newest session. Deleting the
+conversation removes every session it moved through. A question about what one
+session recorded, such as the receipt of a message or the outcome of a
+scheduled run, names that session and is answered from its journal, also when
+the ref repeats the ID.
+
+A claim is worth nothing while another session serves the conversation. When a
+Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses
+stands in memory and is repeated when the daemon stops. A daemon that resumes a
+session withdraws the claims that would outrank it, which covers a daemon that
+died between the claim and the swap. A claim whose session still has a live
+process is left to that process.
+
+A daemon can also die after the swap and before it announces the replacement.
+Its marker then names the replacement, so the hub reads that session's record
+before it tells subscribers to read again. Subscriptions belong to the ref or
+thread a client named, not to the session that answers, and a resync reaches
+both.
+
+A daemon from before `workspace_ref` drops the record when it resumes a
+replacement and saves it. The conversation then returns to the newest session
+that still claims it, or to the one that opened it, and stays there; the
+replacement keeps its content under its own row. A daemon that withdrew the
+older claim at each Clear leaves the sessions in between with rows of their own.
 
 Window and item cursors are hub-owned and bind the requested ref, source
 incarnation and projection. The client sends the requested ref with a cursor,

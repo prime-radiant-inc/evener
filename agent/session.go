@@ -3239,7 +3239,9 @@ func (s *Session) Rename(name string) error {
 
 // SetWorkspaceRef records the conversation this session answers for: the ref of
 // the session a thread/clear had it replace, or "" for its own. The claim is
-// durable when it returns nil; a failed save leaves the recorded one standing.
+// durable when it returns nil. A claim that cannot be saved is not made; a
+// withdrawal that cannot be saved stands in memory, so that this session's next
+// save completes it and none restores the claim.
 func (s *Session) SetWorkspaceRef(ref string) error {
 	s.metaSaveMu.Lock()
 	defer s.metaSaveMu.Unlock()
@@ -3248,9 +3250,11 @@ func (s *Session) SetWorkspaceRef(ref string) error {
 	s.workspaceRef = ref
 	s.mu.Unlock()
 	if err := s.autoSaveMetaLocked(); err != nil {
-		s.mu.Lock()
-		s.workspaceRef = previous
-		s.mu.Unlock()
+		if ref != "" {
+			s.mu.Lock()
+			s.workspaceRef = previous
+			s.mu.Unlock()
+		}
 		return err
 	}
 	return nil

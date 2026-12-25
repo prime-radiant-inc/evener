@@ -334,12 +334,15 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		}
 		// The replacement's own saved record says which conversation it serves,
 		// so that whoever resumes it, and a hub that finds no daemon, still
-		// reaches it under the ref every client holds.
+		// reaches it under the ref every client holds. The cleared session keeps
+		// its own claim: the newest one stands, and the others say which sessions
+		// belong to the conversation.
 		abandonReplacement := func() {
 			if undoWorktreeLane != nil {
 				undoWorktreeLane()
 			}
 			if err := newSess.SetWorkspaceRef(""); err != nil {
+				live.claimLeft.Store(true) // the shutdown pass takes it back
 				serveLogf(deps.serveDiagnosticOut(), newSess.ID(), "abandoned replacement keeps its claim on %s: %v", workspaceRef, err)
 			}
 			newSess.Close() // disposes clearEnv
@@ -367,13 +370,6 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			live.transitionMu.Unlock()
 			abandonReplacement()
 			return fmt.Errorf("rendezvous update: %w", err)
-		}
-		// One session answers for a conversation. The newest claim wins where two
-		// are recorded, so a failure here loses nothing but the tidy record.
-		if oldMeta.WorkspaceRef != "" {
-			if err := oldSess.SetWorkspaceRef(""); err != nil {
-				serveLogf(deps.serveDiagnosticOut(), oldSess.ID(), "cleared session keeps its claim on %s: %v", workspaceRef, err)
-			}
 		}
 		// One projection commit swaps the live session, the daemon's identity,
 		// and the thread's history. The stable workspace ref remains subscribed

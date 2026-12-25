@@ -1,7 +1,7 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
+import { collectAuthoritativeMutationIds, needsHarnessReconnect, servedWithoutDaemon } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -637,6 +637,13 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
 			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
+			// No daemon is there to list what still waits, but what a replaced
+			// session accepted ended with that session.
+			if (servedWithoutDaemon(response))
+				await this.#dispatcher.retireReplacedInstanceAcceptedCopies(
+					lease.targetKey,
+					response.thread.evener.instanceId ?? response.thread.id,
+				);
 			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			for (const record of records) {

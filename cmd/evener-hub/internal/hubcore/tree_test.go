@@ -119,7 +119,7 @@ func TestBuildTreeEndedClearReplacementKeepsTheConversationsRow(t *testing.T) {
 	}
 	metas := []schema.SessionMeta{
 		meta("opened", "", now.Add(-3*time.Hour)),
-		// A claim that a crash left standing beside the newer one.
+		// Every replacement keeps its claim, so the newest one decides.
 		meta("between", "local:opened", now.Add(-2*time.Hour)),
 		meta("current", "local:opened", now.Add(-time.Hour)),
 	}
@@ -138,8 +138,8 @@ func TestBuildTreeEndedClearReplacementKeepsTheConversationsRow(t *testing.T) {
 		return refs
 	}
 
-	if got := rows(nil); got["current"] != "current local:opened" || got["opened"] != "" {
-		t.Errorf("rows = %v, want the replacement under the conversation's ref and no row for the cleared session", got)
+	if got := rows(nil); len(got) != 1 || got["current"] != "current local:opened" {
+		t.Errorf("rows = %v, want the newest replacement alone under the conversation's ref", got)
 	}
 	// A person archives the row they see, which the client names by its ref.
 	archived := map[ArchiveKey]bool{{Kind: "session", ID: NormalizeDecisionSessionID("local:opened")}: true}

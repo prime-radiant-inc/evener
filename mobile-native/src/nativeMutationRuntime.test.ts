@@ -2423,6 +2423,38 @@ test("a non-authoritative read never retires an accepted record", async () => {
 	await runtime.stop();
 });
 
+// Another client cleared the conversation and its daemon ended. The hub shows the
+// replacement from its saved record, which can't say what the old session still
+// held. A view that only stands in for a failed live read proves nothing.
+test.each([
+	{ shown: "the replacement", session: 2, fallbackReason: undefined, kept: false },
+	{ shown: "the replacement in place of a live read", session: 2, fallbackReason: "live", kept: true },
+	{ shown: "the session that accepted it", session: 1, fallbackReason: undefined, kept: true },
+])("a saved read of $shown decides an accepted record", async ({ session, fallbackReason, kept }) => {
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => "mutation-1", now: () => 100 });
+	const client = new FakeClient("ready");
+	client.on("turn/start", appliedReceipt);
+	await registerAndStart(runtime, client);
+	await runtime.submit(request("send"));
+	const opening = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.reconcileAuthoritativeRead(opening!, readResponse("ref-1"));
+	await vi.waitFor(async () => {
+		expect(await runtime.storage.getOptimistic("mutation-1")).toMatchObject({ state: "accepted" });
+	});
+
+	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	const saved = readResponse("ref-1", { authoritative: false, status: "notLoaded", threadId: `thread-${session}` });
+	saved.thread.evener.instanceId = `instance-${session}`;
+	await runtime.reconcileAuthoritativeRead(lease!, {
+		...saved,
+		servedFrom: "saved-index",
+		...(fallbackReason === undefined ? {} : { fallbackReason }),
+	} as ThreadReadResponse);
+
+	expect((await runtime.storage.getOptimistic("mutation-1")) !== undefined).toBe(kept);
+	await runtime.stop();
+});
+
 test("a live frame naming a sent id retires its accepted record", async () => {
 	const runtime = new NativeMutationRuntime(openDatabase(), {
 		createMutationId: () => "mutation-1",

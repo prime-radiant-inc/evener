@@ -441,7 +441,7 @@ func findTurnStatus(turns []appwire.Turn, turnID string) (status, errMsg string,
 // pollSavedTurn answers from the Past index when the live daemon cannot. It
 // reads the outline view plus one turn-window page for turns behind the cursor.
 func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, turnID string) (status schedule.RunStatus, turnFound, sessionFound bool, err error) {
-	params := appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, ItemLimit: appwire.OutlineTranscriptItemPageLimit}
+	params := namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, ItemLimit: appwire.OutlineTranscriptItemPageLimit})
 	resp, ok, readErr := pastThreadReadResponse(ctx, a.cfg, params)
 	if !ok && readErr == nil && a.cfg.Past != nil {
 		if targetID, local := localPastThreadID(params); local && targetID != "" {
@@ -462,7 +462,7 @@ func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, 
 		return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true, nil
 	}
 	if resp.OlderCursor != "" && turnID != "" {
-		winParams := appwire.ThreadTurnsListParams{Ref: ref, ThreadID: sessionID, TurnWindow: &appwire.ThreadTurnWindow{Turn: turnID}}
+		winParams := appwire.ThreadTurnsListParams{Ref: params.Ref, ThreadID: sessionID, TurnWindow: &appwire.ThreadTurnWindow{Turn: turnID}}
 		if listed, listOK, listErr := pastThreadTurnsList(ctx, a.cfg, winParams); listErr == nil && listOK {
 			if mapped, errMsg, found := findTurnStatus(listed.Data, turnID); found {
 				return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true, nil
