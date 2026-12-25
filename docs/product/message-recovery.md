@@ -849,7 +849,9 @@ app's words, never the database driver's (`mutationFailure`). The report stays
 while storage refuses. After the same pauses the app checks whether storage accepts
 a write, with a row it adds and removes in one transaction
 (`usePhoneStorageNotice.ts`), and takes the report away when it does. The request
-is not made again; its control can be pressed again at any time.
+is not made again; its control can be pressed again at any time. In a session that
+was opened while the saved messages could not be, that press opens them again and
+asks for the read of the session that lets the request go.
 
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
