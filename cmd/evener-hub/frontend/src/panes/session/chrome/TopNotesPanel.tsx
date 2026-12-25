@@ -8,7 +8,7 @@ import { Chevron, Disclosure, Eyebrow, ToolIcon } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { useDismissOnOutsidePress } from "../../../widgets/internal/useDismissOnOutsidePress";
 import { useOwnedDocument } from "../../../widgets/internal/useOwnedDocument";
-import { hasNoteText, NotesPanelBody } from "./NotesPanel";
+import { hasNoteText, NotesPanelBody, readOnlyHumanNote } from "./NotesPanel";
 import styles from "./topnotespanel.module.css";
 
 const CLASS = {
@@ -128,11 +128,12 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
   // While the session accepts writes, the summary mirrors the editor's
   // draft - kept equal to the model between edits by the sync effect above,
   // while edits themselves land in the draft store immediately (the 10s
-  // blur-save lag was the original staleness bug). A session that turned
-  // read-only mid-edit keeps its pending edit in the draft store for
-  // retry-after-resume, but the read-only body shows the saved note, so the
-  // summary must agree with what expanding will actually show.
-  const humanNote = canWrite ? (draftState?.text ?? model.humanNote) : model.humanNote;
+  // blur-save lag was the original staleness bug). A read-only session's
+  // summary agrees with what expanding will actually show: words still
+  // unsaved, else the saved note.
+  const humanNote = canWrite
+    ? (draftState?.text ?? model.humanNote)
+    : readOnlyHumanNote(draftState, model.humanNote).text;
 
   const hasHumanNote = hasNoteText(humanNote);
   const hasAgentNote = hasNoteText(model.agentNote);

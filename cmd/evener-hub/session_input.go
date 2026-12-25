@@ -238,7 +238,19 @@ func (o *sessionOperations) Steer(ctx context.Context, params appwire.TurnSteerP
 	if err := requireClientMutationID(params.ClientMutationID); err != nil {
 		return appwire.TurnSteerResponse{}, err
 	}
-	resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnSteerResponse, error) {
+	ref := params.Ref
+	if ref == "" && params.ThreadID != "" {
+		ref = localAppRef(params.ThreadID)
+	}
+	// The client steered a turn it still showed at work. The words are the
+	// user's and belong in the session even if its daemon has stopped since,
+	// so steer resumes it as Queue does. The daemon runs a turn for steering
+	// it accepts while idle.
+	resp, err := withSessionResume(ctx, cfg, sources, ref, params.ClientMutationID, nil, func() (appwire.TurnSteerResponse, error) {
+		source, err := sourceForThread(sources, params.Ref, params.ThreadID)
+		if err != nil {
+			return appwire.TurnSteerResponse{}, err
+		}
 		if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
 			return appwire.TurnSteerResponse{}, refusedBeforeSend(params.ClientMutationID, err)
 		}

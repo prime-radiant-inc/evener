@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
@@ -114,13 +115,20 @@ func spawnRequestForPlan(cfg hubcore.WebConfig, params appwire.ThreadStartParams
 	}
 }
 
+// creationAcquireError marks a creation record that could not be written: no
+// session exists for it, so the request was not accepted. The store's own
+// verdicts and the caller's own context ending pass unchanged.
+func creationAcquireError(id string, err error) error {
+	if _, isWire := errors.AsType[appwire.WireError](err); isWire || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return causedWireError{wire: appserver.WireError(err).NotAccepted(id), cause: err}
+}
+
 func acquireCreation(ctx context.Context, cfg hubcore.WebConfig, id, payloadHash string, params appwire.ThreadStartParams, initialTurnMutationID string) (hubcore.CreationAcquireResult, error) {
 	acq, err := cfg.CreationStore.Acquire(ctx, id, payloadHash, len(params.Input) > 0, initialTurnMutationID)
 	if err != nil {
-		if _, isWire := errors.AsType[appwire.WireError](err); isWire || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return hubcore.CreationAcquireResult{}, err
-		}
-		return hubcore.CreationAcquireResult{}, causedWireError{wire: appserver.WireError(err).NotAccepted(id), cause: err}
+		return hubcore.CreationAcquireResult{}, creationAcquireError(id, err)
 	}
 	return acq, nil
 }
@@ -946,11 +954,14 @@ func hubThreadAutoResumeWithModel(ctx context.Context, cfg hubcore.WebConfig, so
 
 func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, reason resumeReason, modelOverride string) (response appwire.ThreadResumeResponse, resumeErr error) {
 	automatic := reason == automaticResume
+	// Runs after every other defer, so a client's re-read finds the session's
+	// ownership released and its recovery fence cleared.
 	defer func() {
 		if resumeErr == nil {
 			if reason == explicitResume {
 				cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
 			}
+			sources.AnnounceSessionResumed(response.Thread)
 		}
 	}()
 	callerCtx := ctx
@@ -1078,6 +1089,28 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	launched, launchErr := resumeThreadLockedLaunch(ctx, cfg, sources, lockedParams, &launch, modelOverride)
 	cleanupErr = launch.cleanupErr
 	return launched, launchErr
+}
+
+// finishAbandonedResume ends the resume behind claim for a caller that left
+// before it saw the daemon. The daemon comes up without that caller, and nobody
+// else is sure to ask for it.
+func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, claim *hubcore.PendingLaunch) {
+	// Every launch settles its claim, at the latest when the hub shuts down.
+	entry, err := claim.Await(context.Background())
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), resumeRendezvousTimeout)
+	defer cancel()
+	// The caller holds the session's ownership until it has returned.
+	ownership := cfg.ResumeLocks.For(sessionID)
+	if err := ownership.LockContext(ctx); err != nil {
+		return
+	}
+	ownership.Unlock()
+	if response, err := confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil); err == nil {
+		sources.AnnounceSessionResumed(response.Thread)
+	}
 }
 
 // resumeThreadLocked runs the discovery-and-spawn half of resumeThread with
@@ -1340,6 +1373,16 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			return joinPendingResume(ctx, cfg, sources, sessionID, claim, modelOverride)
 		}
 		resumeReq.PendingLaunch = claim
+		// A stop ends ctx, too, but not the caller; it wants no daemon.
+		caller := launch.caller
+		if caller == nil {
+			caller = ctx
+		}
+		defer func() {
+			if caller.Err() != nil {
+				go finishAbandonedResume(cfg, sources, sessionID, claim)
+			}
+		}()
 		// A spawner that returns without settling - one that refuses before
 		// starting a child - must not strand the claim: a stranded claim would
 		// park every later resume for this session until its budget expired.
@@ -1560,6 +1603,21 @@ func resumeOwnership(cfg hubcore.WebConfig, requestedID, requestedRefID string) 
 	return current, slices.Compact(aliases), nil
 }
 
+// clearedInto names the session a thread/clear moved the conversation id opened
+// to, as the replacement's own metadata records it, or "" when a ref with id
+// stands for the session itself (PastIndex.RefSession). It is the one answer left once no daemon serves the conversation:
+// the rendezvous marker leaves with the daemon, and this hub's redirects leave
+// with the hub.
+func clearedInto(cfg hubcore.WebConfig, id string) string {
+	if cfg.Past == nil {
+		return ""
+	}
+	if current := cfg.Past.RefSession(id); current != id {
+		return current
+	}
+	return ""
+}
+
 // Each completed group can lead to a newer group after daemon clear. Keep every
 // hop's ownership aliases so one reservation covers the complete resolved path.
 func resumeOwnershipStep(cfg hubcore.WebConfig, requestedID string) (string, []string, error) {
@@ -1610,8 +1668,18 @@ func resumeOwnershipStep(cfg hubcore.WebConfig, requestedID string) (string, []s
 		}
 		target, found = current, true
 	}
-	if !found && resolvedTarget != "" {
-		target, found = resolvedTarget, true
+	// A clear after the last completed resume moved the conversation past the
+	// session that resume settled on. Resuming any session it left, a replaced
+	// replacement included, would take the conversation back from the newest.
+	if !found {
+		if cfg.Past != nil {
+			if current := cfg.Past.CurrentSession(requestedID); current != requestedID {
+				target = current
+			}
+		}
+		if target = cmp.Or(target, resolvedTarget); target != "" {
+			found = true
+		}
 	}
 	if !found {
 		if len(aliases) > 1 {
@@ -1799,9 +1867,13 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 }
 
 func hubThreadFork(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadForkParams) (appwire.ThreadForkResponse, error) {
+	id := params.ClientMutationID
+	if err := appwire.ValidateOptionalClientMutationID(id); err != nil {
+		return appwire.ThreadForkResponse{}, err
+	}
 	ref, err := appwire.ParseRef(params.Ref)
 	if err != nil {
-		return appwire.ThreadForkResponse{}, err
+		return appwire.ThreadForkResponse{}, forkRefused(err, id)
 	}
 	if ref.SourceID != appwire.LocalSourceID {
 		return forkRemoteThread(ctx, cfg, sources, params)
@@ -1814,25 +1886,170 @@ func hubThreadFork(ctx context.Context, cfg hubcore.WebConfig, sources *appsourc
 	// as an unavailable session, after that scan.
 	turn, modelOverride, err := validateThreadForkParams(params)
 	if err != nil {
+		return appwire.ThreadForkResponse{}, forkRefused(err, id)
+	}
+	fork := forkRequest{cfg: cfg, params: params, ref: ref, modelOverride: modelOverride, turn: turn}
+	if id != "" {
+		return fork.once(ctx)
+	}
+	return fork.run(ctx)
+}
+
+// forkRefused marks a refusal that came before the hub made any session. A
+// request without an ID keeps the refusal as it is, and a deleted target keeps
+// its own terminal outcome.
+func forkRefused(err error, clientMutationID string) error {
+	if clientMutationID == "" || isTargetDeletedError(err) {
+		return err
+	}
+	return causedWireError{wire: appserver.WireError(err).NotAccepted(clientMutationID), cause: err}
+}
+
+// forkOutcomeUnknown reports a keyed fork whose session may exist but could not
+// be read. The record that names it stays, so the same request asked again
+// settles it.
+func forkOutcomeUnknown(err error, clientMutationID string) error {
+	return causedWireError{wire: appwire.WireError{
+		Code:    appwire.CodeInternalError,
+		Message: err.Error(),
+		Data: appwire.ErrorData{
+			EvenerErrorInfo:  appwire.ErrorMutationOutcomeUnknown,
+			ClientMutationID: clientMutationID,
+			MutationOutcome:  appwire.MutationOutcomeUnknown,
+			RetryDisposition: appwire.RetryDispositionAutomatic,
+		},
+	}, cause: err}
+}
+
+// once carries out a fork that names itself: however often it is asked, and
+// whenever the hub stopped in between, at most one session comes of it.
+//
+// The creation store names the child before any of its files are written, and
+// the child's meta is the last file a fork writes, so the meta alone decides
+// whether an earlier attempt finished. That is read before the parent's fences:
+// a fork that exists is the answer even when its parent could not be
+// forked now.
+func (f forkRequest) once(ctx context.Context) (response appwire.ThreadForkResponse, forkErr error) {
+	id := f.params.ClientMutationID
+	if !f.cfg.CreationIdempotencyAvailable() {
+		return appwire.ThreadForkResponse{}, appwire.MutationUnknown(id, "creation store is unavailable")
+	}
+	payloadHash, err := hubcore.ForkPayloadHash(f.params)
+	if err != nil {
+		return appwire.ThreadForkResponse{}, forkRefused(err, id)
+	}
+	mintedID, err := identifier.NewSessionID()
+	if err != nil {
+		return appwire.ThreadForkResponse{}, forkRefused(err, id)
+	}
+	acq, err := f.cfg.CreationStore.AcquireFork(ctx, id, payloadHash, localAppRef(mintedID), mintedID)
+	if err != nil {
+		return appwire.ThreadForkResponse{}, creationAcquireError(id, err)
+	}
+	if acq.Response != nil {
+		childID := acq.Response.Thread.ID
+		resp, found, err := f.finished(ctx, childID)
+		if err == nil && !found {
+			err = targetDeletedError(localAppRef(childID), id)
+		}
+		return resp, err
+	}
+	// Later duplicates wait on this owner, so its work must not end with the
+	// connection that happened to ask first.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), threadStartDetachedTimeout)
+	defer cancel()
+	defer func() {
+		f.cfg.CreationStore.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{Thread: response.Thread}, forkErr)
+	}()
+
+	f.childID = acq.Record.CreatedSessionID
+	var resp appwire.ThreadForkResponse
+	found := false
+	if f.childID != mintedID {
+		if resp, found, err = f.finished(ctx, f.childID); err != nil {
+			return appwire.ThreadForkResponse{}, err
+		}
+	}
+	if !found {
+		var runErr error
+		if resp, runErr = f.run(ctx); runErr != nil {
+			// A failure after the child was finished still leaves a whole fork.
+			if resp, found, err = f.finished(ctx, f.childID); err != nil {
+				return appwire.ThreadForkResponse{}, err
+			}
+			if !found {
+				_ = f.cfg.CreationStore.RollbackFork(id)
+				return appwire.ThreadForkResponse{}, forkRefused(runErr, id)
+			}
+		}
+	}
+	// The record already names a finished child, so one that cannot be marked
+	// completed answers the next request the same way.
+	if err := f.cfg.CreationStore.CommitCompleted(id, appwire.ThreadStartResponse{Thread: resp.Thread}); err != nil {
+		hubLogFor(f.cfg).Warn(fmt.Sprintf("fork %s: record completion: %v", resp.Thread.Evener.Ref, err))
+	}
+	return resp, nil
+}
+
+// finished answers for the fork named childID if an earlier attempt finished
+// it, and reports false when no such session exists. A deleted fork is refused
+// as deleted.
+func (f forkRequest) finished(ctx context.Context, childID string) (appwire.ThreadForkResponse, bool, error) {
+	id := f.params.ClientMutationID
+	if err := deletionFenceError(f.cfg, localAppRef(childID), childID, id); err != nil {
+		return appwire.ThreadForkResponse{}, false, err
+	}
+	entry, ok, err := persistedEntry(ctx, f.cfg, childID)
+	if err != nil {
+		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
+	}
+	if !ok {
+		// With a state directory the miss comes from reading every project. The
+		// index alone also misses metadata that exists but could not be read.
+		if f.cfg.StateDir == "" && f.cfg.Past != nil && !f.cfg.Past.ConfirmAbsent(childID) {
+			return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(errors.New("cannot verify whether the fork exists"), id)
+		}
+		return appwire.ThreadForkResponse{}, false, nil
+	}
+	stateDir, err := forkStateDir(f.cfg, entry)
+	if err != nil {
+		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, childID)
+	if errors.Is(err, os.ErrNotExist) {
+		return appwire.ThreadForkResponse{}, false, nil
+	}
+	if err != nil {
+		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
+	}
+	originalInput := ""
+	if f.params.DeferInput {
+		// The parent may be gone by now. Its fork is still the answer.
+		if originalInput, err = agent.ForkOriginalInput(stateDir, meta.ParentSessionID, meta.DivergenceTurn); err != nil {
+			hubLogFor(f.cfg).Warn(fmt.Sprintf("fork %s: read original input: %v", childID, err))
+		}
+	}
+	return f.buildForkResponse(childID, originalInput), true, nil
+}
+
+// run makes the fork.
+func (f forkRequest) run(ctx context.Context) (appwire.ThreadForkResponse, error) {
+	if err := f.refuseDeletedTarget(); err != nil {
 		return appwire.ThreadForkResponse{}, err
 	}
-	fork := forkRequest{cfg: cfg, params: params, ref: ref, modelOverride: modelOverride}
-	if err := fork.refuseDeletedTarget(); err != nil {
-		return appwire.ThreadForkResponse{}, err
-	}
-	locked, err := fork.lockTargets(ctx)
+	locked, err := f.lockTargets(ctx)
 	if err != nil {
 		return appwire.ThreadForkResponse{}, err
 	}
 	defer locked.unlock()
-	entry, err := fork.verifyLocked(ctx, locked)
+	entry, err := f.verifyLocked(ctx, locked)
 	if err != nil {
 		return appwire.ThreadForkResponse{}, err
 	}
-	if params.Aside {
-		return fork.forkAside(entry, locked.sessionID)
+	if f.params.Aside {
+		return f.forkAside(entry, locked.sessionID)
 	}
-	return fork.forkBranch(entry, locked.sessionID, turn)
+	return f.forkBranch(entry, locked.sessionID, f.turn)
 }
 
 // forkRequest is one local thread/fork call.
@@ -1841,6 +2058,10 @@ type forkRequest struct {
 	params        appwire.ThreadForkParams
 	ref           appwire.Ref
 	modelOverride cmdutil.ModelRef
+	// turn is the source turn a divergent fork branches from.
+	turn int
+	// childID is the session ID the child must take, or empty for a new one.
+	childID string
 }
 
 // forkLocked is the state a fork holds once its per-session locks are taken:
@@ -2062,10 +2283,14 @@ func (f forkRequest) buildForkResponse(childID, originalInput string) appwire.Th
 }
 
 func (f forkRequest) forkOptions() []agent.ForkOption {
-	if f.modelOverride.Model == "" {
-		return nil
+	var opts []agent.ForkOption
+	if f.modelOverride.Model != "" {
+		opts = append(opts, agent.WithForkModel(f.modelOverride.Provider, f.modelOverride.Model))
 	}
-	return []agent.ForkOption{agent.WithForkModel(f.modelOverride.Provider, f.modelOverride.Model)}
+	if f.childID != "" {
+		opts = append(opts, agent.WithForkChildID(f.childID))
+	}
+	return opts
 }
 
 // forkAside starts an aside session beside the parent.
@@ -2108,7 +2333,7 @@ func (f forkRequest) forkBranch(entry hubcore.PastEntry, sessionID string, turn 
 // forkRemoteThread forks a thread owned by another host through its source.
 func forkRemoteThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadForkParams) (appwire.ThreadForkResponse, error) {
 	if params.Aside {
-		return appwire.ThreadForkResponse{}, appwire.Unavailable("aside is only supported for local evener threads")
+		return appwire.ThreadForkResponse{}, forkRefused(appwire.Unavailable("aside is only supported for local evener threads"), params.ClientMutationID)
 	}
 	return withDeletionTargetOwnership(ctx, cfg, params.Ref, "", "", func() (appwire.ThreadForkResponse, error) {
 		source, err := sourceForThread(sources, params.Ref, "")
@@ -2334,7 +2559,8 @@ func forkTargetFromRendezvous(cfg hubcore.WebConfig, threadID string) (string, e
 }
 
 // forkRedirectSessionID is what a thread no live daemon owns resolves to: the
-// session a recovery redirected it onto, else the thread itself. A completed
+// session a recovery redirected it onto, the one a thread/clear moved the
+// conversation to, else the thread itself. A completed
 // explicit resume records that redirect and never clears it
 // (ResumeLocks.RecordResolvedSession), so an alias whose daemon has since
 // stopped still names the session the resume settled on. Both resolvers end
@@ -2366,12 +2592,12 @@ func forkTargetFromRendezvous(cfg hubcore.WebConfig, threadID string) (string, e
 // target's own fence until that resume completes.
 func forkRedirectSessionID(cfg hubcore.WebConfig, threadID string) string {
 	if cfg.ResumeLocks == nil {
-		return threadID
+		return cmp.Or(clearedInto(cfg, threadID), threadID)
 	}
 	current := threadID
 	seen := map[string]bool{current: true}
 	for {
-		next := cfg.ResumeLocks.RecoveryState(current).ResumeSessionID
+		next := cmp.Or(cfg.ResumeLocks.RecoveryState(current).ResumeSessionID, clearedInto(cfg, current))
 		if next == "" {
 			next = cfg.ResumeLocks.ResolvedSessionID(current)
 			if next != "" && cfg.ResumeLocks.RecoveryEnded(next) {

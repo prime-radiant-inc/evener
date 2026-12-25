@@ -166,7 +166,7 @@ func TestManagerHumanControlsParity(t *testing.T) {
 				t.Fatal(e)
 			}
 			_, humanErr := human.appRPC.Router().Dispatch(t.Context(), appwire.Request{ID: appwire.NewIntID(1), Method: tc.method, Params: payloads[tc.name]})
-			owner := &sessionOperations{cfg: manager.cfg, sources: manager.sources, navigation: manager.navigation, resolve: manager.resolveTopLevelSessionRef}
+			owner := &sessionOperations{cfg: manager.cfg, sources: manager.sources, navigation: manager.navigation, resolve: manager.resolveTopLevelSessionRef, server: manager.appRPC}
 			_, managerErr := owner.Control(t.Context(), tc.request)
 			if (humanErr == nil) != tc.accepted || (managerErr == nil) != tc.accepted {
 				t.Fatalf("human=%v manager=%v accepted=%v", humanErr, managerErr, tc.accepted)
