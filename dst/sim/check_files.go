@@ -23,7 +23,9 @@ import (
 type ledger struct {
 	w     *World
 	books map[string]*book
-	gone  []string // files that went with a deleted conversation
+	gone  []string        // files that went with a deleted conversation
+	hurt  []string        // records that somebody else has damaged
+	taken map[string]bool // what was in them and went with the damage
 }
 
 // book is what is known of one record file.
@@ -64,6 +66,24 @@ func (l *ledger) wrote(path string, data []byte) {
 // forget starts a file over that somebody else has changed.
 func (l *ledger) forget(path string) {
 	delete(l.books, path)
+}
+
+// damaged starts a record over that lost a part of its text.
+func (l *ledger) damaged(path string, before, after []byte) {
+	l.forget(path)
+	if !strings.HasSuffix(path, ".transcript.jsonl") {
+		return
+	}
+	l.hurt = append(l.hurt, path)
+	left := map[string]bool{}
+	for _, m := range said.FindAll(after, -1) {
+		left[string(m)] = true
+	}
+	for _, m := range said.FindAll(before, -1) {
+		if !left[string(m)] {
+			l.taken[string(m)] = true
+		}
+	}
 }
 
 // dropped forgets the files that went with a deleted conversation, but not
@@ -169,8 +189,17 @@ func (l *ledger) check(r *Runner) {
 			}
 		}
 	}
+	for _, path := range l.hurt { // no longer compared line by line, but what was left of it must still be there
+		data, _ := os.ReadFile(path)
+		for _, m := range said.FindAll(data, -1) {
+			have[string(m)] = true
+		}
+	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
 		s := l.w.Recorded[m]
+		if l.taken[m] {
+			continue
+		}
 		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.cutInTurn(r.roundOf(s.In, m)) {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}

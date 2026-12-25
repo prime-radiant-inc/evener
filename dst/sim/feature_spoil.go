@@ -167,6 +167,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		how = "torn" // anything worse closes the whole conversation (docs/product/friction.md, R04)
 	}
 	text, _ := os.ReadFile(path)
+	before := text
 	switch how {
 	case "gone":
 		_ = os.Remove(path)
@@ -185,7 +186,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		_ = os.WriteFile(path, text, 0o600)
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+how+" "+r.W.K.Short(path))
-	r.files.forget(path)
+	r.files.damaged(path, before, text)
 	r.spoils = append(r.spoils, spoiled{c, kind, path, text})
 	r.disturb("bad file")
 	r.W.misread = r.W.misread || kind == "index" || kind == "helper index"

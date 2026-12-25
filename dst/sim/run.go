@@ -294,7 +294,7 @@ var (
 
 // watch learns which session and daemon belong to each conversation.
 func (r *Runner) watch() {
-	r.files = ledger{w: r.W, books: map[string]*book{}}
+	r.files = ledger{w: r.W, taken: map[string]bool{}, books: map[string]*book{}}
 	r.W.K.Trace.OnWrite = func(p *kernel.Proc, path string, data []byte) {
 		r.files.wrote(path, data)
 		if r.noise != nil {

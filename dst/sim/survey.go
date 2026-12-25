@@ -112,6 +112,9 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			if v := c.Look(); v != nil && !r.keepsSeen(v.Sessions) {
 				theirs, mine = seen(theirs), seen(mine)
 			}
+			if r.hurtHelper(chat) { // a new client can no longer ask what the helper did
+				theirs, mine = withoutHelpers(theirs), withoutHelpers(mine)
+			}
 			if held { // nothing before its own message is tried again
 				theirs, mine = without("[disabled]", theirs), without("[disabled]", mine)
 			}
@@ -126,6 +129,19 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			}
 		}
 	}
+}
+
+// hurtHelper reports whether a helper of a conversation has lost a file that it
+// cannot work without.
+func (r *Runner) hurtHelper(c *Chat) bool {
+	return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.chat == c && losable[s.kind] })
+}
+
+// helperWork is what a helper's row says from the helper's own conversation.
+var helperWork = regexp.MustCompile(`^subagent-(stats ·|quote)`)
+
+func withoutHelpers(lines []string) []string {
+	return slices.DeleteFunc(slices.Clone(lines), helperWork.MatchString)
 }
 
 // private reports whether a client says itself that a region depends on what
