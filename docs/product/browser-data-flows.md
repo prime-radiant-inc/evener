@@ -376,7 +376,8 @@ for the background queue.
   cancels unattempted sends as it records the session interrupt.
   An interrupt with no answer goes out again on a live read only while the turn it
   was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
-  the page keeps that turn in memory, never in IndexedDB. It settles when a
+  the page keeps that turn in memory, never in IndexedDB. The person's Retry is a
+  new press and goes out whatever runs. The interrupt settles when a
   message waits behind it and a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and asks for no reads by itself while no daemon

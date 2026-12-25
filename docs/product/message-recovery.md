@@ -356,8 +356,11 @@ person pressed Stop, and compare it with the next live read:
   the Stop goes out and ends it.
 - Another turn runs, or the stopped turn is over: the Stop settles and nothing
   goes out.
-- The client does not know the turn: the Stop settles. The person sees whether a
-  turn still runs and can press Stop again.
+- The client does not know the turn: the Stop settles, unless the person pressed
+  its **Retry** in the browser. That is a new press, so the Stop goes out at the
+  next live read whatever runs then, and is meant for the turn the page showed at
+  the Retry from there on. Otherwise the person sees whether a turn still runs
+  and can press Stop again.
 
 The turn is not saved, so a Stop with no answer does not outlive the app: after a
 restart of the app or a reload of the page its turn is unknown. It is also

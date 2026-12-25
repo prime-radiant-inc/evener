@@ -992,7 +992,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// the epoch records.
 			await this.start();
 			const record = await this.#outbox.enqueueInterruptAndCancel(intent, (committed) =>
-				this.#dispatcher.noteStoppedTurn(committed.clientMutationId, request.runningTurnId),
+				this.#dispatcher.noteStoppedTurn(committed, request.runningTurnId),
 			);
 			this.#notifyStorageChange([record.targetRef]);
 			return { clientMutationId: record.clientMutationId };
