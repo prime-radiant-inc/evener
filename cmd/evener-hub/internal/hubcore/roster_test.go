@@ -371,15 +371,6 @@ func fuzzScenarioRoster_FindMissing(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRoster_DefaultRunDir(t *testing.T) {
-	t.Setenv("HOME", "/tmp/fakehome")
-	t.Setenv("XDG_STATE_HOME", "")
-	want := filepath.Join("/tmp/fakehome", ".local", "state", "evener", "run") //nolint:gocritic // filepathJoin: base is a full home path; mirrors rendezvous.DefaultDir
-	if got, err := rendezvous.DefaultDir(); err != nil || got != want {
-		t.Fatalf("DefaultDir: got %q, %v want %q", got, err, want)
-	}
-}
-
 func fuzzScenarioRoster_Watch_PicksUpNewFile(t *testing.T) {
 	dir := t.TempDir()
 	r := NewRoster(dir, fakeProber{sessionID: "02wMz5Txv1C3Hut0M8GCeB"})

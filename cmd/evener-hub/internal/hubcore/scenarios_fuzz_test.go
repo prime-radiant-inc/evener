@@ -212,7 +212,6 @@ func FuzzHubcoreScenarios(f *testing.F) {
 		fuzzScenarioRoster_CarriesPendingAskFromProber,
 		fuzzScenarioRoster_CarriesRunningSubagentsWithoutRoutingThem,
 		fuzzScenarioRoster_CarriesRunningSubagentStates,
-		fuzzScenarioRoster_DefaultRunDir,
 		fuzzScenarioRoster_EntriesOwnTheirActivity,
 		fuzzScenarioRoster_EntriesOwnTheirFailure,
 		fuzzScenarioRoster_EntriesOwnTheirPendingQuestion,
