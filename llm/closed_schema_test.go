@@ -243,8 +243,8 @@ func TestGenerate_RejectsExternalFileRefInToolSchema(t *testing.T) {
 		t.Fatalf("write temp schema: %v", err)
 	}
 
-	if _, err := compileSchemaUnlocked(map[string]any{"$ref": "file://" + secret}); !errors.Is(err, ErrExternalSchemaRef) {
-		t.Fatalf("compileSchemaUnlocked(file ref) error = %v, want errors.Is(_, ErrExternalSchemaRef)", err)
+	if _, err := compileSchema(map[string]any{"$ref": "file://" + secret}); !errors.Is(err, ErrExternalSchemaRef) {
+		t.Fatalf("compileSchema(file ref) error = %v, want errors.Is(_, ErrExternalSchemaRef)", err)
 	}
 
 	client := NewClient()

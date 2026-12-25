@@ -1,4 +1,4 @@
-import type { ThreadReadResponse } from "@evener/appwire-client";
+import { type ThreadReadResponse, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, expect, it, vi } from "vitest";
 import { reconnectDelay } from "../hubConnection";
@@ -261,6 +261,135 @@ it("keeps a message it can't settle, and lets its session go", async () => {
 	expect((await outbox.storage.getOutbox("mutation-1"))?.state).toBe("submitting");
 	flush.dispose();
 	await outbox.stop();
+});
+
+it("sends what waits, in order and once, when the session's machine is back", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const outbox = runtime();
+		// The connection to the hub stays up throughout; only the session's own
+		// machine goes, and its session has stopped by the time it is back.
+		let machine: "up" | "away" | "back" = "up";
+		const delivered: string[] = [];
+		const client = new FakeClient("ready");
+		client.on("thread/read", () => {
+			if (machine === "away") throw new Error("the machine is away");
+			const response = read("ref-1");
+			if (machine === "back") {
+				response.thread.status = { type: "notLoaded" } as ThreadReadResponse["thread"]["status"];
+				response.thread.evener.mutationStateAuthoritative = false;
+			}
+			return response;
+		});
+		client.on("turn/start", (params) => {
+			const { clientMutationId } = params as { clientMutationId: string };
+			if (machine === "away")
+				throw new WireError("the machine is away", -32014, {
+					evenerErrorInfo: "sessionUnavailable",
+					clientMutationId,
+					mutationOutcome: "notAccepted",
+					retryDisposition: "automatic",
+				});
+			delivered.push(clientMutationId);
+			return applied(params);
+		});
+		const reads = () => methods(client).filter((method) => method === "thread/read").length;
+		const letGo = () => vi.waitFor(() => expect(outbox.targetClient("hub-1", "ref-1")).toBeUndefined());
+
+		// Its screen sends while the machine is away, then goes.
+		const leave = outbox.registerTarget("hub-1", "ref-1", client);
+		await outbox.start();
+		await outbox.settleTarget("hub-1", "ref-1", client);
+		machine = "away";
+		await outbox.submit(message());
+		await vi.waitFor(() => expect(methods(client)).toContain("turn/start"));
+		await outbox.submit(message({ input: [{ type: "text", text: "and then this" }] }));
+		leave();
+		const flush = new OutboxFlush(() => outbox);
+		const first = reads() + 1;
+		flush.bind("hub-1", client);
+		await vi.waitFor(() => expect(reads()).toBe(first));
+		await letGo();
+		await vi.advanceTimersByTimeAsync(reconnectDelay(1));
+		await vi.waitFor(() => expect(reads()).toBe(first + 1));
+		await letGo();
+		machine = "back";
+		// The second failure in a row waits the second step, not the first again.
+		await vi.advanceTimersByTimeAsync(reconnectDelay(1));
+		expect(reads()).toBe(first + 1);
+		await vi.advanceTimersByTimeAsync(reconnectDelay(2) - reconnectDelay(1));
+
+		await vi.waitFor(() => expect(delivered).toEqual(["mutation-1", "mutation-2"]));
+		await letGo();
+		flush.dispose();
+		await outbox.stop();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("doesn't go on reading a session it owes nothing", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const outbox = runtime();
+		await outbox.submit(message());
+		const [record] = await outbox.storage.listOutbox();
+		await outbox.storage.markUnknown(record?.clientMutationId ?? "", "blockedUnknown");
+		const client = new FakeClient("ready");
+		client.on("thread/read", () => Promise.reject(new Error("the machine is away")));
+		const settled = settles(outbox);
+		const flush = new OutboxFlush(() => outbox);
+
+		flush.bind("hub-1", client);
+		await vi.waitFor(() => expect(settled).toHaveLength(1));
+		await settled[0];
+		await vi.waitFor(() => expect(outbox.targetClient("hub-1", "ref-1")).toBeUndefined());
+		await vi.advanceTimersByTimeAsync(reconnectDelay(1) + reconnectDelay(2));
+
+		expect(methods(client)).toEqual(["thread/read"]);
+		flush.dispose();
+		await outbox.stop();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("looks again only at the session it couldn't read, not at one whose resume was refused", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const outbox = runtime();
+		await outbox.submit(message({ targetRef: "away" }));
+		await outbox.submit(message({ targetRef: "refused" }));
+		const client = new FakeClient("ready");
+		client.on("thread/read", (params) => {
+			const { ref } = params as { ref: string };
+			if (ref === "away") throw new Error("the machine is away");
+			return fencedRead(ref);
+		});
+		client.on("thread/resume", () => Promise.reject(new Error("the resume is refused")));
+		const looks = (method: string, ref: string) =>
+			client.calls.filter((call) => call.method === method && (call.params as { ref: string }).ref === ref).length;
+		const flush = new OutboxFlush(() => outbox);
+
+		flush.bind("hub-1", client);
+		for (let look = 1; look <= 3; look += 1) {
+			await vi.waitFor(() => {
+				expect(looks("thread/read", "away")).toBe(look);
+				expect(outbox.targetClient("hub-1", "away")).toBeUndefined();
+				expect(outbox.targetClient("hub-1", "refused")).toBeUndefined();
+			});
+			await vi.advanceTimersByTimeAsync(reconnectDelay(look));
+		}
+
+		expect(looks("thread/resume", "refused")).toBe(1);
+		// A look for any other reason takes every target again.
+		await flush.flush();
+		expect(looks("thread/resume", "refused")).toBe(2);
+		flush.dispose();
+		await outbox.stop();
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 it("lets go of a target it can't settle, and still sends the others", async () => {

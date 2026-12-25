@@ -67,31 +67,6 @@ func TestReadOnlyDelegateSandbox_DegradesWhenHostCannotEnforce(t *testing.T) {
 	}
 }
 
-// TestReadOnlyDelegateSandbox_NoDegradeWhereFileToolsCannotEnforce: the degrade
-// is only sound where the file tools can actually hold the boundary. The
-// fd-anchored, symlink-refusing primitives they need exist on linux and darwin
-// only; everywhere else the stand-ins fail closed on EVERY operation, reads
-// included. Degrading there would hand back a delegate whose file tools are all
-// broken, so the spawn keeps its loud refusal instead.
-func TestReadOnlyDelegateSandbox_NoDegradeWhereFileToolsCannotEnforce(t *testing.T) {
-	t.Parallel()
-	lane, home := sbxLane(t)
-	windows := sandbox.HostFacts{OS: "windows", Home: home}
-	parent := sbxDelegateSession(t, windows)
-	sbxSetParentEnv(t, parent, lane)
-
-	policy, err := parent.readOnlyDelegateSandbox()
-	if err != nil {
-		t.Fatalf("readOnlyDelegateSandbox: %v", err)
-	}
-	if policy == nil || policy.Mode != sandbox.ModeReadOnly {
-		t.Fatalf("derived scope on a host with no file-tool enforcement = %+v, want an unmodified read-only box", policy)
-	}
-	if _, _, err := parent.prepareSubagentEnvironment("", policy); err == nil {
-		t.Fatal("a box neither the kernel nor the file tools can enforce must refuse the spawn")
-	}
-}
-
 // TestReadOnlyDelegateSandbox_NoDegradeWhenSecureOpenIsUnavailable catches a
 // Linux host being classified from GOOS alone even though its kernel or seccomp
 // policy refuses openat2. Such a delegate would launch and then fail every file

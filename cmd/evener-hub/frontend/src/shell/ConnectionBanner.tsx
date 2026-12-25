@@ -3,21 +3,21 @@ import {
   APPWIRE_PROTOCOL_VERSION,
   AppwireClient,
   type ConnectionState,
-  rpcURLFromLocation,
   type TerminalReason,
 } from "@evener/appwire-client";
 import { useEffect, useState } from "react";
 import { checkAuthStatus, SIGN_IN_PROMPT_MESSAGE } from "../auth";
 import { connectionStore, useConnectionStore } from "../stores/connection";
 import { Banner, type BannerAction } from "../widgets";
+import { createBrowserClient } from "./browserClient";
 import { checkWebNotBuilt, NOT_BUILT_MESSAGE } from "./chrome/webNotBuilt";
 import { reloadPage } from "./pageReload";
 
 export interface ConnectionBannerProps {
   state: ConnectionState;
   // Test seam: production (AppShell.tsx's call site, which passes only
-  // `state`) gets the default below - a real AppwireClient pointed at
-  // rpcURLFromLocation(window.location). Tests inject a factory returning a
+  // `state`) gets the default below - a real AppwireClient for this page's
+  // hub (see browserClient.ts). Tests inject a factory returning a
   // FakeClient instead, so Retry's wiring can be exercised without a real
   // socket - mirrors AppShellProps.client's own real-vs-injected split
   // (see AppShell.tsx).
@@ -60,10 +60,6 @@ const MINIMUM_HUB_PROTOCOL = APPWIRE_PROTOCOL_VERSION.replace(/^evener-appwire-/
 // the hub has to be upgraded on its host, which no in-page action can do.
 const HUB_BELOW_FLOOR_MESSAGE = `This hub is older than the minimum supported protocol (${MINIMUM_HUB_PROTOCOL}). Upgrade Evener on the hub's host to continue.`;
 
-function defaultCreateClient(): AppwireClientLike {
-  return new AppwireClient({ url: rpcURLFromLocation(window.location) });
-}
-
 // Why a retry can't just call connect() again on the SAME client:
 // AppwireClient.connect() (protocol/client.ts) caches a single
 // connectPromise for the object's whole lifetime and never resets it, so
@@ -100,11 +96,13 @@ const ATTENTION_STATES: ReadonlySet<ConnectionState> = new Set(["reconnecting", 
  * human's attention, floating over the top of the shell instead of pushing
  * the workspace down:
  *   - "reconnecting": informative only - the client is already retrying on
- *     its own (exponential backoff, protocol/client.ts), so a manual action
+ *     its own (exponential backoff, protocol/client.ts), whether it lost its
+ *     connection or has not had one yet, so a manual action
  *     here would be redundant at best and could race a second attempt at
  *     worst. Tone is "attention" (amber, heads-up): the connection is
  *     self-healing and may need you only if it stalls past the reveal delay.
- *     A hub that refuses this browser shows the sign-in prompt instead.
+ *     A hub that refuses this browser shows the sign-in prompt instead, and
+ *     one without its web app says that.
  *   - "closed": terminal from the client's own perspective (it never
  *     retries past this point) - offers Retry, which constructs and
  *     connects a genuinely fresh client (see handleRetry below) rather than
@@ -121,7 +119,7 @@ const ATTENTION_STATES: ReadonlySet<ConnectionState> = new Set(["reconnecting", 
  */
 export function ConnectionBanner({
   state,
-  createClient = defaultCreateClient,
+  createClient = createBrowserClient,
   delayMs = DEFAULT_DELAY_MS,
   onClientReplaced,
 }: ConnectionBannerProps) {
@@ -164,6 +162,7 @@ export function ConnectionBanner({
   // effect body, purely so a client swap re-runs the probe.
   // While reconnecting it also repeats: the hub may be unreachable at first and
   // refuse this browser later, and redials report no state change in between.
+  // Nobody reads the banner of a hidden page, so there it asks nothing.
   // biome-ignore lint/correctness/useExhaustiveDependencies: client is a deliberate trigger-only dep, see above
   useEffect(() => {
     if (!probing) {
@@ -180,11 +179,13 @@ export function ConnectionBanner({
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const probe = async () => {
-      const [auth, notBuilt] = await Promise.all([checkAuthStatus(), checkWebNotBuilt()]);
-      if (cancelled) return;
-      if (auth === "unauthenticated") setClosedReason("auth");
-      else if (notBuilt === "not-built") setClosedReason("not-built");
-      else setClosedReason(null);
+      if (state === "closed" || document.visibilityState !== "hidden") {
+        const [auth, notBuilt] = await Promise.all([checkAuthStatus(), checkWebNotBuilt()]);
+        if (cancelled) return;
+        if (auth === "unauthenticated") setClosedReason("auth");
+        else if (notBuilt === "not-built") setClosedReason("not-built");
+        else setClosedReason(null);
+      }
       if (state === "reconnecting") timer = setTimeout(() => void probe(), REPROBE_DELAY_MS);
     };
     void probe();
@@ -244,8 +245,8 @@ export function ConnectionBanner({
   // either way.
   if (state === "reconnecting") {
     const action: BannerAction = { label: "Retry now", onClick: () => client?.retryNow() };
-    if (closedReason === "auth") {
-      return <Banner tone="danger" message={CLOSED_MESSAGES.auth} action={action} reason="auth" />;
+    if (closedReason) {
+      return <Banner tone="danger" message={CLOSED_MESSAGES[closedReason]} action={action} reason={closedReason} />;
     }
     return <Banner tone="attention" message={RECONNECTING_MESSAGE} action={action} />;
   }

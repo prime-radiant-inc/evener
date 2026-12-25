@@ -11,8 +11,6 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-var gitWalkDir = filepath.WalkDir
-
 // WorkspaceKind classifies cwd's git layout. The distinction drives gitdir
 // resolution: linked-worktree/submodule git dirs live outside the worktree and
 // need a read grant + external config/hook protection, while a MainCheckout's
@@ -374,7 +372,7 @@ func moduleConfigProtections(commonDir string) []string {
 	var out []string
 	// A submodule git dir is any directory under modules/ that holds a "config"
 	// file; protect its full surface set (incl. its own per-worktree configs).
-	_ = gitWalkDir(modulesRoot, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // skip unreadable entries; never abort the walk
 		}

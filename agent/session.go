@@ -193,6 +193,9 @@ type Session struct {
 	// delegate mid-turn with a background shell has the same count — so the
 	// row states the hold and uses the count only to phrase it.
 	drainHeld atomic.Bool
+	// jobTreeDraining is set while a job-tree drain of this session runs and
+	// notify wakes it.
+	jobTreeDraining atomic.Bool
 	// subagentTallyForTest overrides SubagentTally's answer when set. A fresh
 	// session with no subagents reports the same empty tally as any other, so
 	// a cross-package test that needs to tell two sessions' tally seams apart
@@ -468,6 +471,10 @@ type Session struct {
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
@@ -2287,6 +2294,15 @@ func (s *Session) CostFor(ref string) *registry.Cost {
 		return nil
 	}
 	return res.Caps.Cost
+}
+
+// configSnapshot returns a copy of the config taken under s.mu, for a caller that
+// needs the whole value: copying it reads the settings that may change while a
+// turn runs. The caller must not hold s.mu.
+func (s *Session) configSnapshot() SessionConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.

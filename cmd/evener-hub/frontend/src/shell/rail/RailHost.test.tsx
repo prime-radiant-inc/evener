@@ -30,21 +30,6 @@ import { RailHost } from "./RailHost";
 import { RAIL_ACTIVITY_POLL_MS } from "./railActivity";
 import { revealSessionInRail, setRailRevealHandler } from "./railController";
 
-function emptyNavResponse(needsYou = 0) {
-  return {
-    generation_id: "test-generation",
-    revision: 1,
-    sources: [],
-    attentionSummary: { needsYou, error: 0, working: 0 },
-    sections: { live: { count: 0 }, needs_you: { count: needsYou }, pin_sections: { count: 0 } },
-    catalogs: { projects: { count: 0 }, archived_projects: { count: 0 }, test_runs: { count: 0 } },
-  };
-}
-
-function jsonResponse(body: unknown): Response {
-  return { ok: true, status: 200, statusText: "OK", json: () => Promise.resolve(body) } as Response;
-}
-
 function render(ui: ReactElement, client = new FakeClient()) {
   return renderUI(<ClientProvider client={client}>{ui}</ClientProvider>);
 }
@@ -108,14 +93,8 @@ beforeEach(() => {
   resetActivitySidebarStoreForTests();
   resetConnectionStoreForTests();
   resetNavigationStoreForTests();
-  resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
   resetWorkspaceStoreForTests();
-  // Quiet, resolving fetch so any mounted <Rail/> refresh() doesn't throw.
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => jsonResponse(emptyNavResponse())),
-  );
 });
 
 afterEach(() => {

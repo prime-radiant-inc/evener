@@ -3,6 +3,10 @@
 Ordinary user text and its optional voice presentation evidence are one durable
 input. The daemon's existing mutation journal owns acceptance, replay and
 recovery. Text remains byte-identical; evidence is never concatenated into it.
+After a daemon died, recovery runs an accepted message again unless the
+transcript already holds its final answer: that message is settled and its
+[turn finished](lifecycles.md#turn) instead of answered a second time. Input
+accepted after the answer keeps its own turn.
 
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
@@ -76,6 +80,11 @@ that knows the field.
 
 ## Queue, steering and Stop holds
 
+A steer that reaches a session whose daemon has died wakes it, as a sent or
+queued message does: a client may still show a turn whose daemon has just died,
+and the words belong in the session either way. A steer that finds no turn opens
+the next one.
+
 Native sessions and ACP roots share one durable input journal for `turn/start`,
 `turn/queue`, `turn/steer`, `turn/drainAsSteer`, `turn/promoteQueuedAsSteer` and
 `turn/cancelQueued`. A steer goes to the turn that runs. Steering no turn took,
@@ -138,21 +147,40 @@ harness failure. An admitted Stop keeps durable ownership until it completes eve
 if the requesting client disconnects, so a retry reports the recorded receipt as
 replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
-prompt of a failed turn is never replayed automatically. ACP task reminders and
+prompt of a failed turn is never replayed automatically. A helper that still has
+news to take waits for the person too: while a hold stands, the retry that would
+bring it the news does not wake the session. ACP task reminders and
 human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
+Every client holds the same set of waiting inputs, whether it was open when they
+changed or opens later. The browser and the iPhone show all of them. The Android
+app shows the queue and, of the other inputs, those sent from the same phone.
+The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
+among them, in the thread's `pendingMutations`. A read returns that set, and
+`thread/pending-mutations/changed` gives subscribers the whole new set each time
+it moves, with the same content a read carries except the bytes of waiting
+images. A client keeps the bytes an earlier read gave it for the same image; one
+that has none shows the image without a preview until its next read, which the
+iPhone asks for as soon as the queue names the message. An input a turn took
+leaves the set only after `history/updated` has shown it in the transcript, so
+it is never missing from both. An ordinary send or steer costs two such frames:
+one when the daemon accepts it and one when a turn takes it.
+
+An accepted steer with no turn to join, one that a Stop parked included, reads on
+the web and the iPhone as delivering with the next turn, not as still being sent.
+
 ## Messages from other sessions
 
-A top-level session can write to another on the same hub with `delegate_send`
-and a session ref. The hub identifies the sender from its live binding, resumes
+A top-level session can write to another on its own hub, or on a hub connected
+to it, with `delegate_send` and a session ref. The hub identifies the sender from its live binding, resumes
 an exited receiver, and delivers over `evener/session/message`. The receiver
 journals the message once before answering, so a retry with the same ID cannot
 deliver it twice and a restart cannot lose it.
 
 The message is steering with source `peer` and kind `session-message`. The model
-reads it in a `<session-notification>` frame built by the receiver, which names
+reads it in a `<agent-peer-message>` frame built by the receiver, which names
 the sender and says the text carries no authorization from the user. It is never
 the user's reply: it settles no question or approval and runs no command.
 
@@ -171,6 +199,10 @@ sender has been told it was delivered.
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
 user. A receiver holds at most 20 unread. Each refusal names its limit.
+
+Between hubs, the sender's hub names the sender and the receiver's hub applies
+every rule above. See
+[messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images
 

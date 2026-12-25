@@ -514,7 +514,7 @@ func searchableMessage(item appwire.ThreadItem) bool {
 }
 
 // messageWords is what a message says. Another session's message arrives in a
-// notification frame that reads the same on every one, so only its body counts.
+// frame that reads the same on every one, so only its body counts.
 func messageWords(item appwire.ThreadItem) string {
 	if item.Source != events.SteeringSourcePeer {
 		return item.Text
@@ -523,7 +523,7 @@ func messageWords(item appwire.ThreadItem) string {
 	if !framed {
 		return item.Text
 	}
-	return html.UnescapeString(strings.TrimSuffix(body, "\n</session-notification>"))
+	return html.UnescapeString(strings.TrimSuffix(body, "\n</agent-peer-message>"))
 }
 
 // apply writes one read of a session in one transaction, so a search sees the

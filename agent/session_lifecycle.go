@@ -620,6 +620,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// here, so the switch applies now and its marker is persisted before
 		// the process can retire. Between-turn picks are the loop site above's.
 		s.applyPendingModelSwitch()
+		// A delegate delivery put aside while this input ran waits the same
+		// way when the input ended without reaching a completed turn's
+		// boundary, which is where one is taken.
+		s.takeDeferredDelegateDeliveries()
 	}()
 
 	// A test-only seam: fail the turn before its user entry is recorded, the
@@ -1115,9 +1119,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// Idle transition: clear the in-turn flag and kick a goal that was set in the
 		// turn-tail window (after the gate's store read) so it is not stranded until
 		// the next user message (spec §7). No-op when no fresh goal is pending.
-		if err := s.flushPendingDelegateDeliveries(); err != nil {
-			s.emit(events.WarningData{Message: "delegate delivery retry at processing boundary failed: " + err.Error()})
-		}
+		s.flushDelegateDeliveriesAtBoundary()
 		// A hook-stopped input arms no goal: the idle kick would queue the very
 		// continuation that runs without the stopping hook and sends the stopped
 		// prompt to the model. Settling still clears the in-turn flag below.
@@ -1686,9 +1688,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.totalRounds++
 		s.mu.Unlock()
 
-		if sessionLifecycleFault(ctx, "round_cancel") != nil {
-			cancel()
-		}
 		select {
 		case <-ctx.Done():
 			s.emit(errorDataFromError(ctx.Err()))
@@ -1910,7 +1909,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// "presented in a settled call of this turn".
 		s.promoteStagedAttentionCoverage(req)
 
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_log")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
@@ -1924,7 +1923,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// reaches the model before the next round's model call.
 		s.maybeNudgeSelfCompact(len(sys))
 
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_usage")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
@@ -2018,7 +2017,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 			bareStop.ModelContext = nil
 		}
-		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), sessionLifecycleFault(ctx, "emit_assistant"), stopErr); abortErr != nil {
+		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 			return "", progressed, abortErr
 		}
 		if googleTerminalSettlement {
@@ -2077,7 +2076,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return reply, progressed, err
 			}
 			yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &toolSigs, &toolSigFailed)
-			steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 			if steerErr != nil {
 				return "", progressed, steerErr
 			}
@@ -2131,10 +2129,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		tracker.consecutiveEmpty = 0
 		tracker.consecutiveBareText = 0
 
-		if sessionLifecycleFault(ctx, "abort_before_tools_cancel") != nil {
-			cancel()
-		}
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_before_tools")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			if ctx.Err() != nil && !s.isClosingOrClosed() {
 				s.appendCanceledToolResults(calls, nil, abortErr)
 			}
@@ -2183,7 +2178,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// --- Phase: Persistence ---
 		tPhaseStart = s.sclock().Now()
 
-		if persistErr := errors.Join(s.persistToolResults(ctx, calls, results), sessionLifecycleFault(ctx, "persist_tools")); persistErr != nil {
+		if persistErr := s.persistToolResults(ctx, calls, results); persistErr != nil {
 			return "", progressed, persistErr
 		}
 
@@ -2237,7 +2232,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		tPhaseStart = s.sclock().Now()
 
 		// Notify the context strategy that a tool round completed.
-		if afterErr := errors.Join(s.notifyStrategyAfterAction(ctx), sessionLifecycleFault(ctx, "after_action")); afterErr != nil {
+		if afterErr := s.notifyStrategyAfterAction(ctx); afterErr != nil {
 			return "", progressed, afterErr
 		}
 
@@ -2254,7 +2249,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		})
 
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
-		steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 		if steerErr != nil {
 			return "", progressed, steerErr
 		}

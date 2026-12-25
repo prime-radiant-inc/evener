@@ -13,29 +13,33 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func FuzzFieldsOf(f *testing.F) {
-	for _, seed := range []uint8{0, 1, 2} {
-		f.Add(seed)
-	}
+func TestFieldsOfOnlyDescribesStructs(t *testing.T) {
 	type sample struct {
 		Visible string `json:"visible,omitempty"`
 		Ignored string `json:"-"`
 		Default int
+		hidden  bool
 	}
-	f.Fuzz(func(t *testing.T, which uint8) {
-		var typ reflect.Type
-		switch which % 3 {
-		case 0:
-		case 1:
-			typ = reflect.TypeFor[int]()
-		default:
-			typ = reflect.TypeFor[sample]()
+	_ = sample{}.hidden
+
+	for name, typ := range map[string]reflect.Type{
+		"nil":             nil,
+		"int":             reflect.TypeFor[int](),
+		"pointer":         reflect.TypeFor[*sample](),
+		"slice of struct": reflect.TypeFor[[]sample](),
+	} {
+		if got := fieldsOf(typ); got != nil {
+			t.Fatalf("fieldsOf(%s) = %+v, want nil", name, got)
 		}
-		fields := fieldsOf(typ)
-		if typ != nil && typ.Kind() == reflect.Struct && len(fields) != 2 {
-			t.Fatalf("fieldsOf returned %+v", fields)
-		}
-	})
+	}
+
+	want := []fieldView{
+		{JSON: "visible", GoType: "string", Omitempty: true},
+		{JSON: "Default", GoType: "int"},
+	}
+	if got := fieldsOf(reflect.TypeFor[sample]()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fieldsOf(sample) = %+v, want %+v", got, want)
+	}
 }
 
 func TestRun(t *testing.T) {

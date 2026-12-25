@@ -117,7 +117,7 @@ it("projects only the exact target's recovery rows, in intent order", () => {
 	expect(rows.map((row) => row.status)).toEqual(["rejected", "orphaned"]);
 });
 
-it("offers restore only for an eligible rejected record", () => {
+it("offers restore for a refused or orphaned record whose text can come back", () => {
 	const eligible = recovery(TARGET_A, "eligible", 1, "rejected");
 	expect(nativeMutationRecoveryActions(eligible)).toEqual(["restore", "discard"]);
 	// No text a restore could write.
@@ -139,8 +139,8 @@ it("offers restore only for an eligible rejected record", () => {
 			}),
 		),
 	).toEqual(["discard"]);
-	// An orphaned record has no daemon message to replay.
-	expect(nativeMutationRecoveryActions(recovery(TARGET_A, "orphan", 1, "orphaned"))).toEqual(["discard"]);
+	// Its session is gone, so the text can go elsewhere.
+	expect(nativeMutationRecoveryActions(recovery(TARGET_A, "orphan", 1, "orphaned"))).toEqual(["restore", "discard"]);
 });
 
 it("carries restoreOffered from the record alone, and the row's actions agree with it", () => {

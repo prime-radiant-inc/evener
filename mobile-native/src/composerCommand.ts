@@ -7,7 +7,7 @@ import {
 	matchBuiltinInvocation,
 	mergeSlashCommands,
 } from "@evener/appwire-client";
-import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
+import type { ComposerMention, ForkParent, InputItem, ThreadClearResponse } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -57,7 +57,7 @@ const commands = [
 ] as const;
 
 /** What the completion registry and submission both read off the session. */
-export type ComposerCommandSession = ControlsSource & Pick<MobileConversation, "harness">;
+export type ComposerCommandSession = ControlsSource & Pick<MobileConversation, "harness"> & ForkParent;
 
 export type ComposerCommandSpec = (typeof commands)[number];
 
@@ -89,8 +89,11 @@ export class CommandNotSentError extends CommandArgumentError {}
 
 /** Starts an aside and names the session it opens, for /aside and the
  * Session menu's Ask aside alike. */
-export async function startAside(service: ConversationForkActions): Promise<{ ref: string; title: string }> {
-	const { thread } = await service.forkAside();
+export async function startAside(
+	service: ConversationForkActions,
+	parent: ForkParent | null,
+): Promise<{ ref: string; title: string }> {
+	const { thread } = await service.forkAside(parent);
 	return { ref: thread.evener.ref, title: thread.name || thread.preview || "Aside" };
 }
 
@@ -183,7 +186,7 @@ export async function submitComposerCommand(
 		};
 	} else if (id === "aside") {
 		operation = async () => {
-			const aside = await startAside(service);
+			const aside = await startAside(service, context.turn());
 			afterSubmit = () => context.openAside(aside.ref, aside.title);
 		};
 	} else if (id === "steer" || id === "queue" || id === "drain-as-steer") {

@@ -97,23 +97,11 @@ func (h *freshInstallerHost) runner(t *testing.T) *fakeRunner {
 			return nil, nil
 		case opResolveExec, opCreateTarget:
 			return []byte(runTarget + "\n"), nil
-		case opMakeDir, opInstallDirProbe, opSystemdUnits:
+		case opMakeDir, opInstallDirProbe:
 			return nil, nil
-		case opListenerProbe:
-			if h.relaunched {
-				return []byte("4242\n"), nil
-			}
-			return []byte(noListenerMarker + "\n"), nil
 		case opRelaunch:
 			h.relaunched = true
 			return nil, nil
-		case opHealth:
-			if !h.relaunched {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			// A moved snapshot tip has no controller pin: an empty (or different)
-			// backend_git_sha must be accepted once the version matches.
-			return []byte(fmt.Sprintf(`{"version":%q,"backend_git_sha":"","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`, h.installedVersion)), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
