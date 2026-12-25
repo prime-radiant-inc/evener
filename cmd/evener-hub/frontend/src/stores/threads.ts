@@ -6677,6 +6677,7 @@ async function publishAndReconcileThreadHydration(
     });
   }
   pruneConsumedQueueRows(ref, published);
+  retireUnlistedQueueRows(ref, pending, hydration.response, published);
   const snapshotCurrent =
     mutationStateGeneration === undefined || (mutationStateGenerations.get(ref) ?? 0) === mutationStateGeneration;
   threadsStore.setState((state) => {
@@ -8314,7 +8315,12 @@ const pendingConsumedSettlements = new Map<string, Set<string>>();
 // this client never held a local copy of them. One entry per ref owns both the
 // rows and the array the projection reads, so the array stays the same identity
 // until the rows change and invalidation is a single delete.
-type ConsumedQueueRows = { rows: Map<string, ConsumedQueueEntry>; list: ConsumedQueueEntry[] | undefined };
+// `leftAfterRead` is the newest read asked for when a row was last added.
+type ConsumedQueueRows = {
+  rows: Map<string, ConsumedQueueEntry>;
+  list: ConsumedQueueEntry[] | undefined;
+  leftAfterRead: number;
+};
 const consumedQueueRows = new Map<string, ConsumedQueueRows>();
 
 function invalidateConsumedQueueRows(ref: string): void {
@@ -8357,8 +8363,11 @@ function consumeQueueRows(
     // retire is the permanent-Delivering bug this whole path exists to end.
     const vanished = disappeared.has(entryId) && !!clientMutationId;
     if (!carried && !vanished) continue;
-    if (!entry?.rows.has(entryId)) added = true;
-    entry ??= { rows: new Map(), list: undefined };
+    entry ??= { rows: new Map(), list: undefined, leftAfterRead: 0 };
+    if (!entry.rows.has(entryId)) {
+      added = true;
+      entry.leftAfterRead = threadReadSequences.get(ref) ?? 0;
+    }
     entry.list = undefined;
     entry.rows.set(entryId, {
       entryId,
@@ -8377,7 +8386,8 @@ function consumeQueueRows(
 
 // The consumed rows still awaiting an authoritative replacement. A published,
 // current, mutation-authoritative snapshot that records the entry's own
-// identity settles them: the projection hides them from then on.
+// identity settles them: the projection hides them from then on. So does a
+// read that no longer lists the entry as waiting (retireUnlistedQueueRows).
 const NO_CONSUMED_QUEUE_ENTRIES: ConsumedQueueEntry[] = [];
 
 export function consumedQueueEntriesFor(ref: string): ConsumedQueueEntry[] {
@@ -8422,6 +8432,45 @@ function pruneConsumedQueueRows(ref: string, model: ThreadModel | undefined): vo
     changed = true;
   }
   if (!changed) return;
+  if (entry.rows.size === 0) consumedQueueRows.delete(ref);
+  else invalidateConsumedQueueRows(ref);
+}
+
+// Retire carried rows that a read shows wait no longer. The daemon lists an
+// input as queued or pending until the transcript records it, so a live
+// session's read that lists it as neither proves that it is recorded or
+// canceled, also when the message lies before the page. A read asked for
+// before the entry left the queue may be older than that change, and an empty
+// page may come from a session that has not loaded its history: neither proves
+// anything. A delta repeats the queue and the pending set but not the held rows.
+function retireUnlistedQueueRows(
+  ref: string,
+  read: PendingThreadHydration,
+  response: ThreadReadResponse,
+  published: ThreadModel,
+): void {
+  const entry = consumedQueueRows.get(ref);
+  if (!entry || read.readSequence <= entry.leftAfterRead) return;
+  const { evener, status, turns } = response.thread;
+  if (
+    evener.mutationStateAuthoritative !== true ||
+    evener.resumeRequired === true ||
+    status.type === "restartRequired" ||
+    status.type === "notLoaded"
+  )
+    return;
+  const page = response.deltaOnly === true ? published.history?.turns : turns;
+  if (!page?.some((turn) => (turn.items?.length ?? 0) > 0)) return;
+  const waiting = new Set([...(evener.queue?.ids ?? []), ...(evener.queue?.clientMutationIds ?? [])]);
+  for (const mutation of evener.pendingMutations ?? []) {
+    waiting.add(mutation.clientMutationId);
+    for (const id of mutation.queueEntryIds ?? []) waiting.add(id);
+  }
+  const before = entry.rows.size;
+  for (const [entryId, row] of entry.rows) {
+    if (!waiting.has(entryId) && !waiting.has(row.clientMutationId)) entry.rows.delete(entryId);
+  }
+  if (entry.rows.size === before) return;
   if (entry.rows.size === 0) consumedQueueRows.delete(ref);
   else invalidateConsumedQueueRows(ref);
 }
