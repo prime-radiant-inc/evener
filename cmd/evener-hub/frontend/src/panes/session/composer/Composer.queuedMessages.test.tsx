@@ -1887,3 +1887,28 @@ test("an uncertain queued message offers Remove like any other row", async () =>
   });
   await waitFor(async () => expect(await storage.getOutbox(record.clientMutationId)).toBeUndefined());
 });
+
+test("messages sent while the hub is away leave the box, stay editable and removable, and keep their order", async () => {
+  const { storage, fake } = await setup();
+  const { source } = mount(fake);
+  await flushPendingTurnsProjectionForTests();
+  const user = userEvent.setup();
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  for (const text of ["first", "second"]) {
+    await user.click(editor);
+    await user.keyboard(text);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await settleComposerAfterPress();
+    await waitFor(() => expect(source.getSnapshot().text).toBe(""));
+    await flushPendingTurnsProjectionForTests();
+  }
+
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Edit message" })).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: "Remove from queue" })).toHaveLength(2);
+  // The second message waits behind the first, so it must not open a turn.
+  expect(await storage.listOutbox("root")).toMatchObject([
+    { method: "turn/start", composerText: "first" },
+    { method: "turn/queue", composerText: "second" },
+  ]);
+});

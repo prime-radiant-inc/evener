@@ -2338,6 +2338,11 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		stopped := sub.driveStopped
 		sub.driveCancel, sub.driveStopped = nil, false
 		sub.mu.Unlock()
+		if stopped {
+			// A tool call already in flight when the Stop landed can have armed
+			// a timer behind it. The turn arms no more, so this ends the last.
+			childSess.endOwnTimers()
+		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
@@ -2390,6 +2395,9 @@ func (a *subagent) gateFatalRun(err error) error {
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
+		// The gate refuses every turn a timer could start, so an armed one would
+		// hold the runtime without ever waking the delegate.
+		a.sess.endOwnTimers()
 		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
 		return cleanupErr
 	}
@@ -3032,11 +3040,18 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	}
 	done := a.done
 	a.endEmitted = true
+	userStopped := a.userStopRequested
 	a.mu.Unlock()
 	if hook := a.sess.cfg.testOnly.subagentAfterFinalStatePublish; hook != nil {
 		hook(a)
 	}
 	if f.stableRun && a.sess.delegateController != nil {
+		// A tool call already in flight when the Stop landed can have armed a
+		// timer behind it. The run arms no more, so this ends the last one
+		// before the Stop reports itself complete.
+		if userStopped || a.sess.delegateController.stopPending(f.lease.delegateID) {
+			a.sess.endOwnTimers()
+		}
 		f.finish.endedAt = finalizeTime
 		// The report this finish queues carries this run's lineage, whatever
 		// delivery plan it gets: a report queued behind an undelivered head
