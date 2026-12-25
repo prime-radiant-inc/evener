@@ -68,7 +68,7 @@ func StartHost(kind string, argv []string) (*Host, error) {
 	if err := syscall.Pipe2(out[:], syscall.O_CLOEXEC); err != nil {
 		return nil, err
 	}
-	pid, err := syscall.ForkExec(argv[0], argv, &syscall.ProcAttr{Env: os.Environ(), Files: []uintptr{uintptr(in[0]), uintptr(out[1]), 2}})
+	pid, err := syscall.ForkExec(argv[0], argv, &syscall.ProcAttr{Env: os.Environ(), Files: []uintptr{uintptr(in[0]), uintptr(out[1]), 2}, Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}})
 	if err != nil {
 		return nil, fmt.Errorf("start %s client host: %w", kind, err)
 	}
