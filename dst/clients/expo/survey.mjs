@@ -51,6 +51,7 @@ export function lines(root, skip = () => false) {
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
+    else if (props.testID === "question-dock") place = "question";
     else if (isRow(el)) place = "row";
     const speaks = DRAWN.has(el.type) || label !== undefined || props.accessibilityState !== undefined || typeof props.onPress === "function";
     if (speaks) {
@@ -77,7 +78,9 @@ function lineOf(el, text, place) {
   const { props, type } = el;
   if (AT_REST.test(idOf(el))) return "note-status";
   // Whether there is something to send depends on the draft.
-  const state = stateOf(props).filter((word) => word !== "disabled" || place !== "composer");
+  // A choice in an open question is this phone's until its answer is taken.
+  const own = { composer: ["disabled"], question: ["disabled", "checked", "unchecked"] }[place] ?? [];
+  const state = stateOf(props).filter((word) => !own.includes(word));
   const parts = [];
   const label = props.accessibilityLabel;
   if (label !== undefined && squeeze(label) !== text) parts.push(`(${clocks(el, squeeze(label))})`);
@@ -87,7 +90,7 @@ function lineOf(el, text, place) {
   if (type === "Switch") parts.push(props.value ? "= on" : "= off");
   if (text !== "") parts.push(clocks(el, text));
   if (parts.length === 0 && state.length === 0 && (type === "Text" || type === "Pressable" || type === "View")) return null;
-  const name = props.testID ?? props.accessibilityRole ?? type.toLowerCase();
+  const name = place === "question" && idOf(el).startsWith("question-primary:") ? "question-primary" : (props.testID ?? props.accessibilityRole ?? type.toLowerCase());
   return `${name}${state.length > 0 ? `[${state.join(" ")}]` : ""} ${parts.join(" ")}`.trimEnd();
 }
 
