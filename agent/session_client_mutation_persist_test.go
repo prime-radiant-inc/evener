@@ -70,11 +70,13 @@ func TestClientMutationSnapshotAnswersDuringAnotherMutationsDurableWrite(t *test
 }
 
 func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
+	// The project is new: only the state root was there before.
+	const dir = "/state/projects/one"
 	disk, err := fault.NewPowerLossFs("/state")
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newClientMutationStoreFS(disk, "/state", "session-1", clientMutationFaults{})
+	store, err := newClientMutationStoreFS(disk, dir, "session-1", clientMutationFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +88,7 @@ func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		for cut, after := range disk.AfterPowerLoss() {
-			restored, err := newClientMutationStoreFS(after, "/state", "session-1", clientMutationFaults{})
+			restored, err := newClientMutationStoreFS(after, dir, "session-1", clientMutationFaults{})
 			if err != nil {
 				t.Fatalf("%s, after save %d: %v", cut, revision+1, err)
 			}
@@ -324,6 +326,7 @@ func TestClientMutationPersist_FullSnapshotRoundTrip(t *testing.T) {
 			QueueEntryIDs:    []string{"queue-11", "queue-12"},
 			ProjectionState:  appwire.MutationProjectionPending,
 		}
+		record.OperationState = clientMutationOperationApplied
 		record.ExecutionState = "queued"
 		record.ProjectionState = appwire.MutationProjectionPending
 		return nil
@@ -588,7 +591,7 @@ func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
 	const mutationID = "fresh-session-mutation"
 	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: mutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "persist me"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. persist me"}},
 	})
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
@@ -606,7 +609,7 @@ func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
 		ClientMutationID: rejectedMutationID,
 		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
 	}); err == nil {
-		t.Fatal("a reply behind a waiting start was accepted")
+		t.Fatal("a reply behind a waiting reply was accepted")
 	}
 	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending := snapshot.PendingExecutions[mutationID]

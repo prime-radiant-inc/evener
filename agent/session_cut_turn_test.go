@@ -521,10 +521,12 @@ func TestATurnTheDiskCutShortKeepsItsRoundBudget(t *testing.T) {
 	}
 }
 
-// A goal goes on after the disk cut one of its turns short: the disk is not the
-// person, so nothing says they interrupted it and nothing blocks the goal.
+// A goal goes on after the disk cut one of its turns short, in that same turn:
+// the disk is not the person, so nothing says they interrupted it and nothing
+// blocks the goal.
 func TestAGoalGoesOnAfterTheDiskCutItsTurnShort(t *testing.T) {
 	r := newDiskRun(t)
+	w := serveWakesOf(r.Session)
 	var kicks atomic.Int32
 	r.SetKickFunc(func(string) { kicks.Add(1) })
 	r.adapter.script(
@@ -536,9 +538,16 @@ func TestAGoalGoesOnAfterTheDiskCutItsTurnShort(t *testing.T) {
 		},
 		func(context.Context) (llm.Response, error) {
 			r.full.Store(true)
-			return agenttest.CommunicateResponse(true, "never recorded"), nil
+			return agenttest.CommunicateResponse(true, "half of it"), nil
+		},
+		func(context.Context) (llm.Response, error) {
+			if err := r.ClearGoal(); err != nil {
+				t.Error(err)
+			}
+			return agenttest.CommunicateResponse(true, "all of it"), nil
 		},
 	)
+	r.answers(2)
 	_, _ = r.ProcessInput(context.Background(), "work", nil)
 	r.requireStopped(t)
 	kicks.Store(0)
@@ -546,13 +555,30 @@ func TestAGoalGoesOnAfterTheDiskCutItsTurnShort(t *testing.T) {
 	if status, _, _ := r.GoalStatus(); status != string(goal.StatusActive) {
 		t.Errorf("the goal is %q once the disk is back, want it active", status)
 	}
-	if got := kicks.Load(); got != 1 {
-		t.Errorf("%d goal continuations once the disk is back, want 1", got)
+	if err := w.run(t); err != nil {
+		t.Fatalf("the goal's turn did not go on: %v", err)
+	}
+	if got := kicks.Load(); got != 0 {
+		t.Errorf("%d goal continuations beside the turn that went on, want none", got)
+	}
+	if r.asked != 0 {
+		t.Errorf("%d model calls beyond the scripted ones", r.asked)
 	}
 	r.served.settle(r.Session)
-	for _, turn := range transcriptTurnsOf(t, r.Session) {
+	turns := transcriptTurnsOf(t, r.Session)
+	var said []string
+	for _, turn := range turns {
+		if turn.Kind == schema.TurnCommunicate {
+			said = append(said, turn.Communicate.Message)
+		}
 		if turn.SteeringKind == events.SteeringKindInterrupted {
 			t.Error("history says the person interrupted the turn")
 		}
+	}
+	if !slices.Equal(said, []string{"started", "half of it", "all of it"}) {
+		t.Errorf("history holds the messages %q", said)
+	}
+	if completed := completedTurns(turns); len(completed) != 3 {
+		t.Errorf("completed turns = %v, want three", completed)
 	}
 }

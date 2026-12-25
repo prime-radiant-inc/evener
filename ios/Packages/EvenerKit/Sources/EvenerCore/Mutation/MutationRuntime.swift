@@ -45,8 +45,8 @@ public protocol MutationThreadSource: AnyObject {
     /// bare ref with no identity. Nil when the hub will not serve the session
     /// at all.
     var provisionalTarget: MutationTarget? { get }
-    /// Whether the last read found that the hub could not read the session's
-    /// history. It holds until a read lands.
+    /// Whether a read found that the hub could not read the session's history
+    /// and none has landed since.
     var historyUnreadable: Bool { get }
     /// Reads the session's latest window again, folds it into `thread`, and
     /// returns the answer. Throws when the read fails.
@@ -333,6 +333,9 @@ public final class MutationRuntime {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
                 try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
+                // No turn comes of a message that has ended, so the next one
+                // does not wait behind this phone's copy of it.
+                settleIdentities(params.pendingMutations.filter(\.hasEnded).map(\.clientMutationId))
             } else if let params = try? notification.params(as: .evenerThreadResync),
                 restingStops.contains(params.ref) || !store.accepted(for: params.ref).isEmpty {
                 // The hub asks for a new read once a daemon serves the session,
@@ -572,7 +575,7 @@ public final class MutationRuntime {
         guard store.awaitsBinding(targetRef) else { return }
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
         let target = MutationTarget(thread)
-        var pendingSend = hasPendingSend(to: targetRef, countingProvisional: false)
+        var pendingSend = hasPendingSend(to: targetRef, on: thread, countingProvisional: false)
         try store.bindProvisional(targetRef) { record in
             var bound = target
             if let shown = record.instanceId, shown != target.expectedInstanceId {
@@ -909,20 +912,22 @@ public final class MutationRuntime {
 
     /// Whether this phone has input of its own on its way to `ref` that opens
     /// a turn on a session that reads idle (ownPendingSend): the next message
-    /// then queues behind it. A turn/start counts until the session shows it.
+    /// then queues behind it. A turn/start counts until the session shows it,
+    /// unless `thread` shows it waiting behind something a Stop parked.
     /// Any other input counts while it waits in the outbox, which sends it
     /// first; once accepted, the session orders it, and a plain Send may
     /// still have to run ahead of what a Stop parked there. A provisional
     /// message counts: whatever its verb becomes, it was pressed first.
-    public func hasPendingSend(to ref: String) -> Bool {
-        hasPendingSend(to: ref, countingProvisional: true)
+    public func hasPendingSend(to ref: String, on thread: ThreadModel?) -> Bool {
+        hasPendingSend(to: ref, on: thread, countingProvisional: true)
     }
 
-    private func hasPendingSend(to ref: String, countingProvisional: Bool) -> Bool {
-        store.outbox(for: ref).contains {
+    private func hasPendingSend(to ref: String, on thread: ThreadModel?, countingProvisional: Bool) -> Bool {
+        let behindParked = thread?.startsBehindParked ?? []
+        return store.outbox(for: ref).contains {
             $0.payload.isPendingTurn && $0.state != .canceled && (countingProvisional || $0.provisional != true)
         } || store.accepted(for: ref).contains {
-            if case .start = $0.payload { true } else { false }
+            if case .start = $0.payload { !behindParked.contains($0.clientMutationId) } else { false }
         }
     }
 
@@ -943,6 +948,8 @@ public final class MutationRuntime {
         )
         projected.attachmentItems = attachments
         if case .promote(let params) = record.payload { projected.promotedEntryId = params.expectedEntryId }
+        if kind == .drain { projected.takenEntryIds = record.queueEntryIds ?? [] }
+        projected.isQueueOnlySteer = record.isQueueOnlySteer
         return projected
     }
 }

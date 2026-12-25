@@ -66,8 +66,9 @@ final class ThreadHistoryWire {
             let request = ThreadHistoryItemsFetchParams(ref: ref, incarnation: snapshot.incarnation, positions: positions)
             let result = try await wire.request(.evenerThreadHistoryItemsFetch, request)
             guard result.snapshot?.incarnation == snapshot.incarnation, result.bootGeneration == bootGeneration,
-                result.epoch == epoch, result.missingPositions.isEmpty,
-                result.remainingPositions.count < positions.count else { return nil }
+                result.epoch == epoch else { return nil }
+            guard result.missingPositions.isEmpty else { throw MissingBodies(positions: Set(result.missingPositions)) }
+            guard result.remainingPositions.count < positions.count else { return nil }
             for item in result.items {
                 if let position = item.position { bodies[position] = item }
             }
@@ -98,4 +99,10 @@ final class ThreadHistoryWire {
             return try await wire.request(plain, params, apply: apply)
         }
     }
+}
+
+/// The hub answered for the history asked about, and holds no body at these
+/// positions.
+struct MissingBodies: Error {
+    let positions: Set<ThreadItemPosition>
 }

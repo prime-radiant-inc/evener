@@ -12,6 +12,9 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
         /// The session has it and no turn has taken it: a steer waits for a
         /// turn to join.
         case accepted
+        /// Its turn ended, by a Stop or a failure, before the conversation held
+        /// it. The session records it and never runs it.
+        case ended
         /// It went out and no answer came back, so whether the hub has it is
         /// unknown until the thread is read again.
         case uncertain
@@ -57,6 +60,12 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
     public var attachmentCount: Int
     public var attachmentItems: [InputItem] = []
     var promotedEntryId: String?
+    /// The queue entries an accepted steer took, by its receipt. Their words
+    /// are not in `text` until the session names the steer.
+    var takenEntryIds: [String] = []
+    /// Whether it steers with the queue alone and brings no message of its
+    /// own. `text` then names the action.
+    var isQueueOnlySteer = false
     public var delivery: Delivery
     public var kind: Kind
 

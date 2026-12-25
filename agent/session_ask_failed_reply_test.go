@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -16,18 +22,20 @@ import (
 // queued for the test to serve, the way the serve loop's input channel does.
 type failedReplySession struct {
 	*Session
-	wakes atomic.Int32
-	calls atomic.Int32
+	client *llm.Client
+	wakes  atomic.Int32
+	calls  atomic.Int32
 }
 
 func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
 	t.Helper()
+	noted := func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") }
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
-	}, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })
+	}, noted, noted)
 	client := llm.NewClient()
 	client.Register(adapter)
-	f := &failedReplySession{}
+	f := &failedReplySession{client: client}
 	client.Use(llm.MiddlewareFunc{
 		Stream: func(ctx context.Context, req llm.Request, next llm.StreamFunc) (llm.Stream, error) {
 			if err := refuse(int(f.calls.Add(1)) - 1); err != nil {
@@ -42,6 +50,24 @@ func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedRep
 	f.SetNotifyFunc(func() { f.wakes.Add(1) })
 	driveAsk(t, f.Session)
 	return f
+}
+
+// restart leaves f to the next daemon, as a process killed now does.
+func (f *failedReplySession) restart(t *testing.T) {
+	t.Helper()
+	dir, id := filepath.Join(t.TempDir(), "killed"), f.ID()
+	copyCrashImage(t, f.stateDir, dir)
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Session, err = RestoreSessionFromMetaWithConfig(f.client, withTestSessionNamer(f.client, NewOpenAIProfile("gpt-5.2")),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{StateDir: dir, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Close)
+	f.SetNotifyFunc(func() { f.wakes.Add(1) })
 }
 
 // finishJob ends a background job and serves the wake it sends.
@@ -189,5 +215,112 @@ func TestCancelledReplySendsNoNotificationWake(t *testing.T) {
 	}
 	if got := f.peekNotifications(); got != 1 {
 		t.Fatalf("owed notifications = %d, want 1", got)
+	}
+}
+
+// A reply that a hook kept from the model holds back the notice whose wake the
+// question refused, because the model would read that reply in the notice's turn.
+// The session rests, and the notice goes out with the next input, or behind it
+// when that one fails. A reply the model did read holds nothing back.
+func TestReplyAHookStoppedResendsTheRefusedWakeOnlyIfTheModelReadIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		hook            plugin.HookEvent
+		held, nextFails bool
+	}{
+		{name: "kept from the model", hook: plugin.HookUserPromptSubmit, held: true},
+		{name: "kept from the model, and the next input fails", hook: plugin.HookUserPromptSubmit, held: true, nextFails: true},
+		{name: "stopped behind the model's answer", hook: plugin.HookStop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 && tc.nextFails {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			f.finishJob(t, "job_a")
+			f.hookRunner = stoppingHook(tc.hook)
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped reply: %v", err)
+			}
+			f.hookRunner = nil
+			if tc.held {
+				if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+					t.Fatalf("behind the stopped reply: %d model calls and %d wakes, want 1 and none", calls, wakes)
+				}
+				if state := f.WireState(); state != string(SessionIdle) {
+					t.Errorf("state = %q while nothing moves the session, want it at rest", state)
+				}
+				if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); (err != nil) != tc.nextFails {
+					t.Fatalf("the next input ended with %v", err)
+				}
+			}
+			if !tc.held || tc.nextFails {
+				if err := f.serveWake(t); err != nil {
+					t.Fatalf("notification turn: %v", err)
+				}
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// stoppingHook runs a hook that ends the input at event.
+func stoppingHook(event plugin.HookEvent) *hooks.Runner {
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(event, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Timeout: 5,
+		Command: `printf '%s' '{"continue":false,"stopReason":"enough"}'`,
+	})
+	return runner
+}
+
+// A prompt that a hook kept from the model is not read because a job ends behind
+// it: the job's notice waits for the person's next input, also over a restart.
+func TestAJobThatEndsBehindAStoppedPromptWaitsForTheNextInput(t *testing.T) {
+	t.Parallel()
+	for name, restart := range map[string]bool{"in the same daemon": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(int) error { return nil })
+			f.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped prompt: %v", err)
+			}
+			f.hookRunner = nil
+			if restart {
+				f.restart(t)
+			}
+			f.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+			f.finishJob(t, "job_a")
+			if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+				t.Fatalf("behind the stopped prompt: %d model calls and %d wakes, want 1 and none", calls, wakes)
+			}
+			if state := f.WireState(); state != string(SessionIdle) {
+				t.Errorf("state = %q while nothing moves the session, want it at rest", state)
+			}
+			if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); err != nil {
+				t.Fatalf("the next input: %v", err)
+			}
+			if f.wakes.Load() != 0 {
+				if err := f.serveWake(t); err != nil {
+					t.Fatalf("notification turn: %v", err)
+				}
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
 	}
 }

@@ -60,7 +60,8 @@ func (w *acpWorker) ensureInputLocked() (*agent.HeadlessClientMutationStore, err
 		return w.input, nil
 	}
 	input, err := agent.NewHeadlessClientMutationStore(w.stateDir, w.id, agent.HeadlessClientMutationConfig{
-		UpdateMeta: w.store.UpdateMeta,
+		UpdateMeta:      w.store.UpdateMeta,
+		QuestionReplied: func() bool { return w.fullHost != nil && w.fullHost.session.QuestionReplied() },
 	})
 	if err != nil {
 		return nil, err
@@ -532,6 +533,10 @@ func (w *acpWorker) startNextLocked() {
 	if w.active != nil || w.dead || w.shuttingDown.Load() || w.ctx.Err() != nil || w.child == nil || w.input == nil {
 		return
 	}
+	w.recordStoppedInputLocked()
+	if w.dead {
+		return
+	}
 	claim, ok, err := w.input.ClaimNextTurn(w.askPendingLocked())
 	if err != nil {
 		normalized := agent.NormalizeClientMutationError("", err)
@@ -678,11 +683,47 @@ func acpClaimResolvesAsk(claim agent.HeadlessInputClaim) bool {
 	return false
 }
 
+// recordUndispatchedTurn records a turn whose message never reached the
+// harness: the user row and the completion that says how it ended.
+func (w *acpWorker) recordUndispatchedTurn(outcome agent.HeadlessRecoveredOutcome, status acpbridge.ReceiptStatus) error {
+	if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
+		return err
+	}
+	row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, outcome.Actor)
+	if err := w.store.RecordPromptTurn(row); err != nil {
+		return err
+	}
+	return w.store.FinishPromptTurn(outcome.TurnID, status, outcome.Reason)
+}
+
+// recordStoppedInputLocked records the message a Stop ended before a turn took
+// it, as a stopped turn, ahead of whatever runs next. A record that fails
+// retires the harness, and the next open writes it. The caller holds w.mu.
+func (w *acpWorker) recordStoppedInputLocked() {
+	if w.active != nil || w.dead || w.input == nil || w.store == nil {
+		return
+	}
+	outcomes, err := w.input.SettleStoppedStarts()
+	for _, outcome := range outcomes {
+		if err == nil {
+			err = w.recordUndispatchedTurn(outcome, acpbridge.StatusInterrupted)
+		}
+		if err == nil {
+			err = w.input.AcknowledgeRecoveryOutcome(outcome)
+		}
+	}
+	if err != nil {
+		serveLogf(w.serveDiag, w.id, "ACP stopped input: %v", err)
+		w.retireLocked("", "")
+	}
+}
+
 // recoverInputs reconciles durable input left by a previous owner with the
 // transcript at open, then records the completion rows recovery decided on.
-// A pre-dispatch start is recorded with its user row and an interrupted
-// completion; a dispatched-but-unconfirmed turn gets an uncertain completion
-// with its explanation.
+// A start that a Stop named before its user row was written is recorded with
+// that row and an interrupted completion; a dispatched-but-unconfirmed turn gets
+// an uncertain completion with its explanation. Input that was not written down
+// was not sent and is left to run.
 func (w *acpWorker) recoverInputs() error {
 	if w.input == nil || w.store == nil {
 		return nil
@@ -722,14 +763,7 @@ func (w *acpWorker) recoverInputs() error {
 		completed := completedTurns[outcome.TurnID]
 		switch {
 		case outcome.WriteUserText != "" && !recordedUser && !completed:
-			if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
-				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
-			}
-			row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, acpHumanActor())
-			if err := w.store.RecordPromptTurn(row); err != nil {
-				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
-			}
-			if err := w.store.FinishPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
+			if err := w.recordUndispatchedTurn(outcome, status); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
 			completedTurns[outcome.TurnID] = true

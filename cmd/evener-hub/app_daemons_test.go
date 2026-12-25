@@ -1134,6 +1134,77 @@ func TestDaemonArchivedRowDisablesRetire(t *testing.T) {
 	}
 }
 
+// A daemon that serves the replacement session of a cleared conversation is
+// archived when the conversation is, for the list and for a retire of a row
+// rendered before the decision. A decision on the replacement itself counts
+// only while the conversation has none.
+func TestDaemonOfAClearedConversationFollowsItsArchiveDecision(t *testing.T) {
+	for name, tc := range map[string]struct {
+		conversation, replacement []bool // the decision, if there is one
+		archived                  bool
+	}{
+		"conversation archived":                        {conversation: []bool{true}, archived: true},
+		"conversation unarchived over the replacement": {conversation: []bool{false}, replacement: []bool{true}},
+		"replacement archived":                         {replacement: []bool{true}, archived: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runDir := t.TempDir()
+			entry := residentEntryForTest(t, 5202)
+			opened := entry.SessionID
+			entry.SessionID = hubtest.SessionID(t)
+			entry.ThreadID = entry.SessionID
+			retireCalls := 0
+			daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+			appserver.HandleTyped(daemon.Router(), appwire.MethodEvenerDaemonRetire, func(context.Context, appwire.DaemonRetireParams) (appwire.DaemonRetireResponse, error) {
+				retireCalls++
+				return appwire.DaemonRetireResponse{Accepted: true, Lifecycle: *residentLifecycleForTest()}, nil
+			})
+			daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+			t.Cleanup(daemonHTTP.Close)
+			entry.Endpoint = "ws" + daemonHTTP.URL[len("http"):]
+			writeRendezvous(t, runDir, entry)
+			prober := forceStopProberFunc(func(e rendezvous.Entry) hubcore.ProbeResult {
+				return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: "idle", Lifecycle: residentLifecycleForTest(), LifecycleFresh: true}
+			})
+			roster := hubcore.NewRoster(runDir, prober).SetProcessAlive(func(int) bool { return true })
+			roster.Refresh()
+			archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "index.db")))
+			for id, decision := range map[string][]bool{opened: tc.conversation, entry.SessionID: tc.replacement} {
+				for _, archived := range decision {
+					if err := archive.Set("", "session", id, archived, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, ResumeLocks: hubcore.NewResumeLocks(), Roster: roster, Archive: archive, DaemonIdleTimeout: time.Hour})
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+
+			list, err := client.DaemonList(t.Context(), appwire.DaemonListParams{})
+			if err != nil || len(list.Daemons) != 1 {
+				t.Fatalf("daemon list = %+v, %v", list, err)
+			}
+			if row := list.Daemons[0]; row.Archived != tc.archived || row.CanRetire == tc.archived {
+				t.Errorf("row archived=%t canRetire=%t, want archived=%t and the opposite", row.Archived, row.CanRetire, tc.archived)
+			}
+			_, err = client.DaemonRetire(t.Context(), appwire.DaemonRetireParams{Identity: list.Daemons[0].Identity})
+			if !tc.archived {
+				if err != nil || retireCalls != 1 {
+					t.Fatalf("retire = %v after %d calls to the daemon, want it retired", err, retireCalls)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("retire of an archived conversation's daemon was accepted")
+			}
+			requireWireError(t, err, appwire.CodeConflict)
+			if retireCalls != 0 {
+				t.Fatalf("the refused retire reached the daemon %d times", retireCalls)
+			}
+		})
+	}
+}
+
 // TestDaemonActionRetireRefusesIncompatiblePeer proves there is no automatic
 // fallback against a daemon that cannot speak the current protocol: the hub
 // refuses before dialing, and the peer never sees an RPC.

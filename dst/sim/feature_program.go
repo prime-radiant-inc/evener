@@ -86,7 +86,7 @@ func (r *Runner) program(s Step) {
 		at := w.Now().Microseconds()
 		done = func(outcome string) {
 			if outcome == agreed {
-				r.Ends = append(r.Ends, End{chat.ID, at, "stopped", chat})
+				r.Ends = append(r.Ends, End{chat.ID, at, "stopped", chat, ""})
 			}
 		}
 	case "answer":
@@ -107,6 +107,9 @@ func (r *Runner) program(s Step) {
 	params := map[string]any{"ref": ref, "expectedInstanceId": chat.ID, "clientMutationId": fmt.Sprintf("70726f67-7261-4d00-8000-%012d", r.scripts)}
 	if method != "turn/interrupt" {
 		params["input"] = []any{map[string]any{"type": "text", "text": text}}
+		if s.Do != "answer" {
+			params["input"] = inputOf(text)
+		}
 	}
 	r.insist(method, params, done)
 	if s.Do != "stop" && r.peer != nil {

@@ -70,12 +70,17 @@ func (s *clientMutationStore) retirementInputPending() bool {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	state := &s.state
-	if state.ActiveTurnID != "" || len(state.InputQueue) != 0 || len(state.PendingExecutions) != 0 || len(state.BudgetReservations) != 0 || state.InterruptFence != nil || len(state.SteeringOrder) != 0 {
+	if state.ActiveTurnID != "" || len(state.InputQueue) != 0 || len(state.PendingExecutions) != 0 || state.InterruptFence != nil || len(state.SteeringOrder) != 0 {
 		return true
 	}
+	// A dead process's request runs only if its client retries it, so neither it
+	// nor the turn it reserved owes this daemon anything.
+	for id := range state.BudgetReservations {
+		if !state.Journal[id].reservationReleased {
+			return true
+		}
+	}
 	for _, record := range state.Journal {
-		// A dead process's request runs only if its client retries it, so it owes
-		// this daemon nothing.
 		if record.reservationReleased {
 			continue
 		}

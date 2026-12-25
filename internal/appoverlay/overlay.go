@@ -275,7 +275,8 @@ func (o *Overlay) Event(ev events.SessionEvent) []Change {
 
 // Recorded applies one recorded entry: covers streams of its round, the
 // preview of its communicate call, the tool state of its results; learns
-// call history keys from ASSISTANT entries; advances the notice anchor.
+// call history keys from ASSISTANT entries; advances the notice anchor. A
+// compaction fold copy only advances the anchor.
 // It returns nothing: clients apply the same coverage from history.
 func (o *Overlay) Recorded(rec transcript.Record) {
 	if !rec.Recorded {
@@ -288,6 +289,13 @@ func (o *Overlay) Recorded(rec transcript.Record) {
 	}
 	o.anchorEntry = max(o.anchorEntry, rec.Ordinal+1)
 	entry := rec.Turn
+	if entry.OriginalOrdinal != nil {
+		// A compaction fold copy repeats an entry recorded before it, and
+		// history shows the original alone. A call keeps the key its original
+		// taught, and a copied result settles nothing: a provider can reuse a
+		// settled call's id for a call that runs now.
+		return
+	}
 	switch entry.Kind {
 	case schema.TurnAssistant:
 		o.coverRound(entry.RoundID, rec.Offset+rec.Length)

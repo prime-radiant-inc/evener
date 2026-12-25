@@ -84,7 +84,7 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 		default:
 			params["clientMutationId"], params["expectedInstanceId"] = fmt.Sprintf("script-%d-%d", len(r.recitals), i), chat.ID
 			if l.verb != "stop" {
-				params["input"] = []any{map[string]any{"type": "text", "text": l.rest}}
+				params["input"] = inputOf(l.rest)
 				l.said = &Submission{Marker: markerOf(l.rest), Client: "peer", Chat: chat.Slot, Mode: l.verb, At: w.Now().Microseconds(), text: l.rest}
 				r.Sent = append(r.Sent, l.said)
 			}
@@ -99,7 +99,7 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 			l.said.Taken, l.said.Why = l.outcome == agreed, cmp.Or(end.why, l.outcome)
 		}
 		if l.verb == "stop" && l.outcome == agreed {
-			r.Ends = append(r.Ends, End{chat.ID, x.at.Microseconds(), "stopped", chat})
+			r.Ends = append(r.Ends, End{chat.ID, x.at.Microseconds(), "stopped", chat, ""})
 		}
 		w.K.Trace.Note("script", l.verb, markerOf(l.rest)+" "+l.outcome)
 	})

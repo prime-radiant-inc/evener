@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm"
 )
 
@@ -608,12 +610,17 @@ func NewWriterNoSync(path string, header Header) (*Writer, error) {
 // newWriterFS is the filesystem-injecting seam behind NewWriter. Production
 // passes afero.NewOsFs() (byte-identical to direct os calls); tests and the
 // persistence fuzzer inject an in-memory or sandboxed filesystem. sync
-// controls whether the header write is fsynced before return.
+// controls whether the header, the file's name and the directories created for it
+// are fsynced before return.
 func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, error) {
 	header.Kind = "header"
 	header.FormatVersion = FormatVersion
 
-	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	mkdirAll := fs.MkdirAll
+	if sync {
+		mkdirAll = func(dir string, perm os.FileMode) error { return fsatomic.MkdirAllFS(fs, dir, perm) }
+	}
+	if err := mkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create transcript dir: %w", err)
 	}
 
@@ -651,6 +658,9 @@ func writeTranscriptHeader(fs afero.Fs, f afero.File, tail *appendTail, header H
 	if sync {
 		if err := f.Sync(); err != nil {
 			return nil, fmt.Errorf("sync transcript header: %w", err)
+		}
+		if err := fsatomic.SyncDirFS(fs, filepath.Dir(f.Name())); err != nil {
+			return nil, fmt.Errorf("sync transcript name: %w", err)
 		}
 	}
 
@@ -734,8 +744,8 @@ func (w *Writer) appendPlaced(turns []Placed, door Door) (records []Record, reta
 // any failure. Every failure is classified in one place, settleFailedWriteLocked.
 // It returns retained — the sync-failure diagnostic of a whole line left
 // unsynced in the file — separately from err, a hard failure that recorded
-// nothing. records holds one Record per turn when the batch was recorded, and
-// is nil when it was not.
+// nothing. records holds one Record per turn given when the batch was recorded,
+// and is nil when it was not.
 func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRetained bool) (records []Record, retained, err error) {
 	// The tail is held to the end of the append, rollback included; see
 	// appendTail.
@@ -750,7 +760,11 @@ func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRet
 	// Place every turn against a copy of the tail's turn state; the copy
 	// becomes the tail's state only if the batch is recorded.
 	placed := w.tail.turns
-	for i := range turns {
+	marked := -1 // where the batch holds a reopen marker
+	for i := 0; i < len(turns); i++ {
+		if marker, due := placed.reopenMarker(turns[i]); due {
+			turns, marked = slices.Insert(turns, i, marker), i
+		}
 		skip, placeErr := placed.place(&turns[i].Turn, turns[i].Place)
 		if placeErr != nil {
 			return nil, nil, placeErr
@@ -830,6 +844,9 @@ func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRet
 		}
 	}
 	w.commitBatchLocked(batch, placed)
+	if marked >= 0 {
+		batch = slices.Delete(batch, marked, marked+1)
+	}
 	return batch, retained, nil
 }
 

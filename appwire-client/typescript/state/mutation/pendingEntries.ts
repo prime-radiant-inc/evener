@@ -1,6 +1,6 @@
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel, TurnModel } from "../../model";
-import { SHUT_DOWN_STATUSES } from "../../submitRouting";
+import { isQueueParked, isSessionResting, SHUT_DOWN_STATUSES } from "../../submitRouting";
 import { clip } from "../../toolCallText";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { type ComposerVerb, composerVerb } from "./composerMethods";
@@ -16,9 +16,12 @@ export type PendingMethod = ComposerVerb;
 export type { ConsumedQueueEntry } from "./pendingMessages";
 // "canceled" is the durable Stop cancellation state surfaced as-is: the entry
 // stays visible (with its Retry affordance) until the user retries it or the
-// thread goes away. "held" is input a session accepted and shut down before
-// running: nothing carries it anywhere until the session resumes.
-export type PendingTurnState = "submitting" | "blockedUnknown" | "canceled" | "accepted" | "claimed" | "held";
+// thread goes away. "held" is input a session accepted that goes with the next
+// turn: the session shut down before running it, or it is a start behind a
+// message a Stop parked (`behindParked`). "ended" is a send whose turn ended, by a
+// Stop or a failure, before the conversation held it: it never runs, and the row
+// stands in for it until the session records it.
+export type PendingTurnState = "submitting" | "blockedUnknown" | "canceled" | "accepted" | "claimed" | "held" | "ended";
 
 export interface PendingTurnEntry {
   id: string;
@@ -35,6 +38,8 @@ export interface PendingTurnEntry {
   commandNames?: string[];
   createdAt?: number;
   state: PendingTurnState;
+  // A held start of a session at rest: the next Send runs ahead of it.
+  behindParked?: true;
   source: "outbox" | "optimistic" | "authoritative";
   // Whether THIS client submitted the mutation. Separate from `source`, which
   // names the projection currently DESCRIBING the row and flips to
@@ -189,15 +194,14 @@ export function queueEntryAt(
 // An accepted send of this client counts until the session reflects it, and an
 // accepted queued message until the session shows it. From then on the session
 // orders its queue, and a plain send may have to run ahead of what a Stop
-// parked.
+// parked, a start behind it included.
 //
 // Input the session accepted from another client never counts: a routing
 // decision must not follow another tab's or the TUI's. It is fromThisClient,
 // not entry.source, that says whose a send is, because a hydrate landing
 // mid-send re-describes this client's own unsettled send as "authoritative".
 // blockedUnknown counts: the response was lost, so its turn may already be
-// running. A canceled row does not count: Stop wrote its cancellation before
-// dispatch, so no turn can be running because of it.
+// running. What never runs does not count (isOver).
 //
 // The answer is "held" when the session already has all of it: sends that wait
 // in a session that shut down before running them, and accepted queued
@@ -209,11 +213,18 @@ export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | und
   const unshownQueue = (entry: PendingTurnEntry) => entry.method === "queue" && entry.source === "optimistic";
   const ahead = (entries ?? []).filter(
     (entry) =>
-      entry.state !== "canceled" &&
+      !isOver(entry) &&
+      !entry.behindParked &&
       (entry.source === "outbox" || (entry.fromThisClient && (entry.method === "send" || unshownQueue(entry)))),
   );
   if (ahead.length === 0) return "none";
   return ahead.every((entry) => entry.state === "held" || unshownQueue(entry)) ? "held" : "sending";
+}
+
+// No turn can be running or coming because of these: Stop wrote a canceled
+// row's cancellation before dispatch, and an ended one's turn is over.
+function isOver(entry: PendingTurnEntry): boolean {
+  return entry.state === "canceled" || entry.state === "ended";
 }
 
 // Whether THIS client has any composer input still unresolved, for Retry's
@@ -229,8 +240,7 @@ export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | und
 // ownPendingSend above instead.
 export function ownPendingTurnInput(entries: readonly PendingTurnEntry[] | null | undefined): boolean {
   return (entries ?? []).some(
-    (entry) =>
-      (entry.method === "send" || entry.method === "queue") && entry.fromThisClient && entry.state !== "canceled",
+    (entry) => (entry.method === "send" || entry.method === "queue") && entry.fromThisClient && !isOver(entry),
   );
 }
 
@@ -256,6 +266,49 @@ export function compareKnownNumber(left: number | undefined, right: number | und
   if (left === undefined) return 1;
   if (right === undefined) return -1;
   return left - right;
+}
+
+// Where the session has each accepted input in its order, by mutation id and
+// by the ids of the queue entries the input took. A list whose reserved turns
+// do not ascend comes from a daemon that sorts it by id: it places nothing. An
+// input without a turn waits in the queue, which has its own order.
+export function sessionPlaces(pending: readonly PendingMutation[] | undefined): ReadonlyMap<string, number> {
+  const places = new Map<string, number>();
+  let last = 0;
+  for (const [index, mutation] of (pending ?? []).entries()) {
+    if (!mutation.turnId) continue;
+    const reserved = Number(/^turn_m(\d+)$/.exec(mutation.turnId)?.[1] ?? last);
+    if (reserved < last) return new Map();
+    last = reserved;
+    for (const id of [mutation.clientMutationId, ...(mutation.queueEntryIds ?? [])]) places.set(id, index);
+  }
+  return places;
+}
+
+// The number each item sorts by before any time does. An item the session has
+// placed keeps that place, whatever its own time says. Any other item shares
+// the number of the first placed one known to be written after it, or comes
+// after them all when there is none. Times therefore only decide between items
+// that share a number, which keeps the order total.
+export function sessionSeats<T>(
+  items: readonly T[],
+  placeOf: (item: T) => number | undefined,
+  writtenBefore: (item: T, other: T) => boolean,
+): ReadonlyMap<T, number> {
+  const placed = items.flatMap((item) => {
+    const place = placeOf(item);
+    return place === undefined ? [] : [{ item, place }];
+  });
+  return new Map(
+    items.map((item) => [
+      item,
+      placeOf(item) ??
+        Math.min(
+          Number.MAX_SAFE_INTEGER,
+          ...placed.filter((other) => writtenBefore(item, other.item)).map((other) => other.place),
+        ),
+    ]),
+  );
 }
 
 interface TextualInput {
@@ -451,6 +504,37 @@ function outboxEntry(
   };
 }
 
+// The place the session accepted an input in: the N of its "turn_m<N>".
+function acceptedPlace(mutation: PendingMutation): number | undefined {
+  const digits = /^turn_m(\d+)$/.exec(mutation.turnId ?? "")?.[1];
+  return digits === undefined ? undefined : Number(digits);
+}
+
+// Whether an accepted start waits behind something a Stop parked, instead of
+// beginning a turn of its own. A session at rest holds only what is parked: a
+// queued message, or a person's steer. Another session's message is never in
+// `pendingMutations`, and a start does not wait for it.
+function startsBehindParked(model: ThreadModel | undefined, start: PendingMutation): boolean {
+  if (!model || start.method !== "turn/start" || start.executionState !== "accepted") return false;
+  if (!isSessionResting(model.status.type)) return false;
+  if (isQueueParked(model.status.type, model.queue?.depth ?? 0) && !model.startsDue?.includes(start.clientMutationId))
+    return true;
+  const place = acceptedPlace(start);
+  return (model.pendingMutations ?? []).some((other) => {
+    const verb = composerVerb(other.method);
+    if (other.executionState !== "accepted" || (verb !== "steer" && verb !== "drain" && verb !== "promote"))
+      return false;
+    const ahead = acceptedPlace(other);
+    return ahead !== undefined && place !== undefined && ahead < place;
+  });
+}
+
+function authoritativeState(executionState: string, held: boolean): PendingTurnState {
+  if (executionState === "failureRecording") return "ended";
+  if (held) return "held";
+  return executionState === "claimed" ? "claimed" : "accepted";
+}
+
 function authoritativeEntry(
   ref: string,
   mutation: PendingMutation,
@@ -458,6 +542,7 @@ function authoritativeEntry(
   submittedHere: ReadonlyMap<string, number>,
   durableCreatedAt: number | undefined,
   shutDown: boolean,
+  behindParked: boolean,
 ): PendingTurnEntry | undefined {
   const method = composerVerb(mutation.method);
   if (!method) return undefined;
@@ -470,9 +555,10 @@ function authoritativeEntry(
     // page-session carrier after settle; while a matching durable record
     // exists, its timestamp is known regardless of which client submitted it.
     createdAt: submittedHere.get(mutation.clientMutationId) ?? durableCreatedAt,
-    state: shutDown ? "held" : mutation.executionState === "claimed" ? "claimed" : "accepted",
+    state: authoritativeState(mutation.executionState, shutDown || behindParked),
     source: "authoritative",
     fromThisClient,
+    ...(behindParked ? { behindParked } : {}),
   };
 }
 
@@ -567,16 +653,34 @@ export function reconcilePendingEntries(
     // submittedHere is the only provenance and timestamp carrier for the id.
     const existing = entries.get(mutation.clientMutationId);
     const fromThisClient = existing ? existing.fromThisClient : submittedHere.has(mutation.clientMutationId);
-    const entry = authoritativeEntry(ref, mutation, fromThisClient, submittedHere, existing?.createdAt, shutDown);
+    const entry = authoritativeEntry(
+      ref,
+      mutation,
+      fromThisClient,
+      submittedHere,
+      existing?.createdAt,
+      shutDown,
+      startsBehindParked(model, mutation),
+    );
     if (entry) entries.set(entry.id, entry);
   }
 
-  // Known-createdAt first, ascending; entries without one after them (the
-  // daemon sorts pendingMutations lexicographically by id, so their
-  // relative order is stable within a snapshot only). The stable sort keeps
-  // array order for equal createdAt - a same-millisecond double-submit
+  // What the session holds stands in its order, and the rest around it by
+  // time: known createdAt first, ascending, unknown after them. The stable sort
+  // keeps array order for equal createdAt - a same-millisecond double-submit
   // keeps submission order in-session, an accepted corner. No entry here is
   // a queue row, so no queue position applies; projectPendingMessages places
   // these entries around the session's queue.
-  return [...entries.values()].sort((left, right) => compareKnownNumber(left.createdAt, right.createdAt));
+  const places = sessionPlaces(model?.pendingMutations);
+  const placeById = new Map([...entries].map(([wireId, entry]) => [entry, places.get(wireId)]));
+  const sorted = [...entries.values()];
+  const seats = sessionSeats(
+    sorted,
+    (entry) => placeById.get(entry),
+    (entry, other) => other.createdAt !== undefined && compareKnownNumber(entry.createdAt, other.createdAt) < 0,
+  );
+  return sorted.sort(
+    (left, right) =>
+      compareKnownNumber(seats.get(left), seats.get(right)) || compareKnownNumber(left.createdAt, right.createdAt),
+  );
 }

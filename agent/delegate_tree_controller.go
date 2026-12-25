@@ -138,6 +138,9 @@ type delegateTreeController struct {
 	// drops all of it at once. Process-local.
 	attention             map[string]*delegateAttentionState
 	attentionRestoreHolds map[string]int
+	// runBars holds the delegates whose failed run bars automatic ones.
+	// Process-local.
+	runBars map[string]*delegateRunBar
 	// laneHandoffs fences an in-flight worktree-lane handoff over the whole
 	// subtree rooted at the key delegate. laneRestores counts cold attention
 	// restore windows from their commit through runtime installation. Both are

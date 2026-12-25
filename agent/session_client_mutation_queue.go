@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,8 +33,18 @@ type clientMutationTranscriptItems struct {
 	StableTurnID string
 	User         bool
 	Failure      bool
+	// Interruption: the transcript says that the person stopped the turn. The
+	// entry names no mutation, so only Session.clientMutationTranscriptItems
+	// sets it.
+	Interruption bool
 	// Steering: the transcript holds a steering turn for the mutation.
 	Steering bool
+}
+
+// recordsEnd reports whether the transcript holds the message of an input that
+// ended as record says, and how it ended.
+func (items clientMutationTranscriptItems) recordsEnd(record clientMutationRecord) bool {
+	return items.User && (record.stopped() && items.Interruption || !record.stopped() && items.Failure)
 }
 
 // steeringOutcome is the terminal state the transcript's entry for a steer
@@ -154,10 +165,49 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 	for _, mutation := range pendingByID {
 		pending = append(pending, mutation)
 	}
-	slices.SortFunc(pending, func(a, b appwire.PendingMutation) int {
-		return strings.Compare(a.ClientMutationID, b.ClientMutationID)
-	})
+	sortPendingInSessionOrder(&snapshot, pending)
 	return queue, pending
+}
+
+// sortPendingInSessionOrder sorts pending mutations in the order the session
+// accepted them: by the turn each reserved then. Claims at rest follow that
+// order. A running turn does not: it takes the steers that are not held while
+// messages accepted before them still wait in the queue. The steering rail and
+// the input queue each run front to back, so an entry never sorts ahead of the
+// one before it on its own rail. An id that carries no place belongs to an
+// inherited start, which goes first, or to a queued message, which waits for
+// every start.
+func sortPendingInSessionOrder(snapshot *clientMutationSnapshot, pending []appwire.PendingMutation) {
+	type sessionPlace struct {
+		sequence uint64
+		index    int
+	}
+	places := make(map[string]sessionPlace, len(pending))
+	for _, mutation := range pending {
+		sequence, _ := clientMutationStartSequence(cmp.Or(mutation.TurnID, snapshot.Journal[mutation.ClientMutationID].StableTurnID))
+		places[mutation.ClientMutationID] = sessionPlace{sequence: sequence}
+	}
+	queued := clientMutationQueueClientMutationIDs(snapshot.InputQueue)
+	for _, id := range queued {
+		if places[id].sequence == 0 {
+			places[id] = sessionPlace{sequence: math.MaxUint64}
+		}
+	}
+	for _, rail := range [][]string{snapshot.SteeringOrder, queued} {
+		var last uint64
+		for i, id := range rail {
+			last = max(last, places[id].sequence)
+			places[id] = sessionPlace{sequence: last, index: i}
+		}
+	}
+	slices.SortFunc(pending, func(a, b appwire.PendingMutation) int {
+		left, right := places[a.ClientMutationID], places[b.ClientMutationID]
+		return cmp.Or(
+			cmp.Compare(left.sequence, right.sequence),
+			cmp.Compare(left.index, right.index),
+			strings.Compare(a.ClientMutationID, b.ClientMutationID),
+		)
+	})
 }
 
 func (s *Session) ensureClientMutationStore() error {
@@ -306,6 +356,10 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	}
 	defer release()
 	if err := s.ensureClientMutationStore(); err != nil {
+		return "", false, err
+	}
+	// A message the transcript is owed goes before every one behind it.
+	if err := s.recordOwedClientInputAtRest(); err != nil {
 		return "", false, err
 	}
 	// Each claim below decides the poisoned-transcript refusal on the same
@@ -1543,21 +1597,18 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 	return false
 }
 
-// settleDeadQueueReservations decides the queue entries that in-flight records
-// hold when nobody carries those out: the process that reserved them is gone, or
-// they ended without their effect. No retry has to come. A cancel is carried out,
-// because the person removed its message; a retry that does come is a replay.
-// Every other record lets go of its entries but keeps their ids, so a retry acts
-// on the same messages or is refused. An in-flight turn/queue names only the
-// entry it has yet to add, so it holds none.
-func settleDeadQueueReservations(snapshot *clientMutationSnapshot, sessionID string) error {
+// settleDeadReservations decides the in-flight records that nobody carries out:
+// the process that reserved them is gone, or they ended without their effect.
+// owners holds the attempts that still run. No retry has to come. A cancel is
+// carried out, because the person removed its message; a retry that does come is
+// a replay. Every other record lets go of what it reserved but keeps the ids, so
+// a retry acts on the same messages or is refused.
+func settleDeadReservations(snapshot *clientMutationSnapshot, sessionID string, owners map[string]clientMutationOwner) error {
 	for id, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight ||
-			record.Method == clientMutationMethodQueue ||
-			len(record.StableQueueEntryIDs) == 0 {
+		if _, owned := owners[id]; owned || record.OperationState != clientMutationOperationInFlight {
 			continue
 		}
-		if record.Method == clientMutationMethodCancel {
+		if record.Method == clientMutationMethodCancel && len(record.StableQueueEntryIDs) != 0 {
 			var response appwire.TurnCancelQueuedResponse
 			if err := applyCancelQueuedInput(sessionID, snapshot, &record, &response, nil); err != nil {
 				return fmt.Errorf("carry out queue cancellation %q: %w", id, err)
@@ -1762,7 +1813,8 @@ func (s *Session) restoreDurableClientMutationQueues() {
 func reconcileClientMutationsWithTranscript(snapshot *clientMutationSnapshot, incorporated, steeringOutcome map[string]string) error {
 	for id, pending := range snapshot.PendingExecutions {
 		record := snapshot.Journal[id]
-		if pending.ExecutionState == "failureRecording" {
+		if pending.ExecutionState == appwire.PendingMutationEnded {
+			// It ended; what is left is its record (recordOwedClientInput).
 			continue
 		}
 		if pending.Method != clientMutationMethodQueue && pending.Method != clientMutationMethodStart {
@@ -1893,19 +1945,20 @@ func (s *Session) clientMutationTranscriptHolds(clientMutationID, stableTurnID s
 	return items.User || items.Failure
 }
 
-// claimedQueuedRecordedInTranscript samples which of this session's claimed queue
-// executions the transcript already holds, keyed by client mutation id.
+// claimedInputRecordedInTranscript samples which of this session's claimed starts
+// and queue entries the transcript already holds, keyed by client mutation id.
 //
 // Callers MUST take this before they enter the store serializer: the transcript
 // scan takes Session.mu, and the serializer never waits on it. It is the same
 // shape as recordedSteeringAwaitingMark, which exists for the same reason.
-func (s *Session) claimedQueuedRecordedInTranscript() map[string]bool {
+func (s *Session) claimedInputRecordedInTranscript() map[string]bool {
 	if s == nil || s.clientMutations == nil {
 		return nil
 	}
 	var recorded map[string]bool
 	for id, pending := range s.clientMutations.committed().PendingExecutions {
-		if pending.Method != clientMutationMethodQueue || pending.ExecutionState != "claimed" {
+		if pending.Method != clientMutationMethodQueue && pending.Method != clientMutationMethodStart ||
+			pending.ExecutionState != "claimed" {
 			continue
 		}
 		if s.clientMutationTranscriptHolds(id, pending.TurnID) {
@@ -1925,105 +1978,198 @@ func (s *Session) beginClientMutationFailure(clientMutationID string, cause erro
 			return fmt.Errorf("client input %q is not pending", clientMutationID)
 		}
 		record := snapshot.Journal[clientMutationID]
-		record.ExecutionState = "failureRecording"
+		record.ExecutionState = appwire.PendingMutationEnded
 		record.Failure = &clientMutationFailure{Message: cause.Error()}
-		pending.ExecutionState = "failureRecording"
+		pending.ExecutionState = appwire.PendingMutationEnded
 		snapshot.Journal[clientMutationID] = record
 		snapshot.PendingExecutions[clientMutationID] = pending
 		return nil
 	})
 }
 
-func (s *Session) recoverClientMutationFailures(publishEnvironment bool) error {
+// owesClientInput reports whether the transcript is owed the message of an
+// input that ended without it: one whose start failed, or a start a Stop ended
+// first.
+func (s *Session) owesClientInput() bool {
 	if s == nil || s.clientMutations == nil {
-		return nil
+		return false
 	}
-	snapshot := s.clientMutations.snapshot()
-	for id, pending := range snapshot.PendingExecutions {
-		record := snapshot.Journal[id]
-		if (pending.Method != clientMutationMethodStart && pending.Method != clientMutationMethodQueue) ||
-			pending.ExecutionState != "failureRecording" ||
-			record.Failure == nil {
-			continue
-		}
-		// At restore no execution runs: the failed start's entries form its
-		// own execution, which ends failed. Inside a running turn they join it.
-		// A failure whose entries are all recorded has nothing to add, but a
-		// crash may have left its execution open without a completion: that is
-		// completed failed here, not left for a later restart to call
-		// interrupted.
-		items := s.clientMutationTranscriptItems(id, pending.TurnID)
-		idle := s.attachedTranscript().RunningTurnID() == ""
-		own := idle && (!items.User || !items.Failure)
-		// Only peeked here: taking it now, before the record below runs,
-		// would drop it for good if that record fails — closeAbandonedExecutions
-		// can then never close the turn. It is taken below, once the record
-		// that lets this branch complete the turn has actually succeeded.
-		wasOpen := idle && s.hasOpenPendingExecution(pending.TurnID)
-		if own {
-			s.beginExecution(pending.TurnID)
-		}
-		err := s.recordClientMutationFailure(id, pending, record.Files, *record.Failure, publishEnvironment)
-		switch {
-		case own && err == nil:
-			s.completeExecution(schema.TurnFailed)
-			if wasOpen {
-				// This turn also crashed open once before (closeCrashedExecutions
-				// left the marker at restore) and is completed above, now that
-				// the record it completes over has actually landed:
-				// closeAbandonedExecutions must not find the marker still here
-				// and complete it a second time, interrupted, over the failed
-				// completion just written.
-				s.takeOpenPendingExecution(pending.TurnID)
-			}
-		case wasOpen && err == nil:
-			// Take the marker only once the completion it lets close has
-			// actually landed: taking it first, before the write below runs,
-			// would drop it for good if that write fails, and nothing else
-			// ever completes this turn -- a later restart would then close
-			// it interrupted instead of failed (the same care the "own"
-			// branch above takes with this same marker).
-			rec, completeErr := s.completeTurn(pending.TurnID, schema.TurnFailed)
-			if retained := retainedUnsyncedError(completeErr); retained != nil {
-				// Recorded but not yet durable: adopted, not an error --
-				// chase durability the same way completeExecution does,
-				// rather than leaving the debt with nothing to retry it.
-				s.settleRetainedUnsynced(retained, "a turn completion")
-			} else if completeErr != nil {
-				err = fmt.Errorf("complete recovered failed turn: %w", completeErr)
-			}
-			if rec.Recorded {
-				s.takeOpenPendingExecution(pending.TurnID)
-				s.mu.Lock()
-				s.clientMutationAppendedTurn = true // restore re-reads what it appended
-				s.mu.Unlock()
-			}
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	owed := false
+	s.clientMutations.read(func(snapshot *clientMutationSnapshot) { owed = len(owedClientInputs(snapshot)) != 0 })
+	return owed
 }
 
-func (s *Session) recordClientMutationFailure(
+// owesStoppedInput reports whether the transcript is owed the message of this
+// input because a Stop ended it first.
+func (s *Session) owesStoppedInput(clientMutationID string) bool {
+	snapshot := s.clientMutations.committed()
+	return snapshot.PendingExecutions[clientMutationID].ExecutionState == appwire.PendingMutationEnded &&
+		snapshot.Journal[clientMutationID].stopped()
+}
+
+// owedClientInputs names the inputs whose record the transcript is owed, in the
+// order they were accepted.
+func owedClientInputs(snapshot *clientMutationSnapshot) []string {
+	var ids []string
+	for id, pending := range snapshot.PendingExecutions {
+		if pending.Method != clientMutationMethodStart && pending.Method != clientMutationMethodQueue {
+			continue
+		}
+		if pending.ExecutionState == appwire.PendingMutationEnded && snapshot.Journal[id].Failure != nil {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		first, _ := clientMutationStartSequence(snapshot.PendingExecutions[a].TurnID)
+		second, _ := clientMutationStartSequence(snapshot.PendingExecutions[b].TurnID)
+		return cmp.Or(cmp.Compare(first, second), strings.Compare(a, b))
+	})
+	return ids
+}
+
+// recordOwedClientInputAtRest records what recordOwedClientInputs does while no
+// turn runs, and settles the session as the end of a stopped turn does. Only
+// the runner calls it, before it claims or runs anything else, so a message
+// keeps its place ahead of the ones behind it.
+func (s *Session) recordOwedClientInputAtRest() error {
+	if !s.owesClientInput() {
+		return nil
+	}
+	s.inputsInFlight.Add(1)
+	defer s.inputsInFlight.Add(-1)
+	s.mu.Lock()
+	if s.closingOrClosedLocked() {
+		s.mu.Unlock()
+		return nil // the next resume records it
+	}
+	s.rearmSessionEndLocked()
+	s.mu.Unlock()
+	s.repairOrphanedToolResults(context.Background(), "before recording a message that did not run")
+	stopped, err := s.recordOwedClientInputs(true)
+	s.mu.Lock()
+	if (stopped || err == nil) && s.state == SessionAwaiting && len(s.askPending) == 0 {
+		s.state = SessionIdle
+	}
+	goalDue := err == nil && s.goalAwaitsRecord
+	s.goalAwaitsRecord = s.goalAwaitsRecord && !goalDue
+	s.mu.Unlock()
+	if stopped {
+		s.endInputAtInterruption()
+	} else if err == nil {
+		s.endInputAtTurnFailure()
+	}
+	if goalDue {
+		s.settleGoalOnIdle()
+	}
+	return err
+}
+
+// recordOwedClientInputs records every message the transcript is owed, and
+// reports whether one of them was stopped. live is false only while a resume
+// has announced nothing yet. A live session whose disk refuses a record keeps
+// the message and tries again (waitForDisk).
+func (s *Session) recordOwedClientInputs(live bool) (stopped bool, err error) {
+	if !s.owesClientInput() {
+		return false, nil
+	}
+	snapshot := s.clientMutations.snapshot()
+	for _, id := range owedClientInputs(&snapshot) {
+		pending, record := snapshot.PendingExecutions[id], snapshot.Journal[id]
+		s.mu.Lock()
+		execution := s.execution
+		s.mu.Unlock()
+		if execution.running && execution.slotID != pending.TurnID {
+			// Another turn runs, and what is recorded now would join it.
+			continue
+		}
+		if err := s.recordOwedClientInput(id, pending, record, live); err != nil {
+			if live {
+				s.waitForDisk()
+			}
+			return stopped, err
+		}
+		stopped = stopped || record.stopped()
+	}
+	return stopped, nil
+}
+
+// recordOwedClientInput records the turn of one input that ended without its
+// message in the transcript, and then settles the input. It writes only what
+// the transcript does not hold yet, so a retry and a resume repeat nothing.
+func (s *Session) recordOwedClientInput(id string, pending appwire.PendingMutation, record clientMutationRecord, live bool) error {
+	ended := schema.TurnFailed
+	if record.stopped() {
+		ended = schema.TurnInterrupted
+	}
+	// With no execution running, the input's entries form its own execution,
+	// which ends as the input did. Inside a running turn they join it. An
+	// input whose entries are all recorded has nothing to add, but a crash may
+	// have left its execution open without a completion: that is completed
+	// here, not left for a later restart to call interrupted.
+	items := s.clientMutationTranscriptItems(id, pending.TurnID)
+	s.mu.Lock()
+	idle := !s.execution.running
+	s.mu.Unlock()
+	own := idle && !items.recordsEnd(record)
+	// Only peeked here: taking it now, before the record below runs,
+	// would drop it for good if that record fails — closeAbandonedExecutions
+	// can then never close the turn. It is taken below, once the record
+	// that lets this branch complete the turn has actually succeeded.
+	wasOpen := idle && s.hasOpenPendingExecution(pending.TurnID)
+	if own {
+		s.beginExecution(pending.TurnID)
+	}
+	err := s.recordOwedClientInputEntries(id, pending, record, live)
+	_, owed := s.clientMutations.committed().PendingExecutions[id]
+	switch {
+	case owed && err != nil && (own || !idle):
+		// The turn stays open for the next try.
+		s.leaveExecutionOpen(ended)
+	case own:
+		s.completeExecution(ended)
+	case wasOpen && err == nil:
+		// Take the marker only once the completion it lets close has
+		// actually landed: taking it first, before the write below runs,
+		// would drop it for good if that write fails, and nothing else
+		// ever completes this turn -- a later restart would then close
+		// it interrupted instead of failed.
+		rec, completeErr := s.completeTurn(pending.TurnID, ended)
+		if retained := retainedUnsyncedError(completeErr); retained != nil {
+			// Recorded but not yet durable: adopted, not an error --
+			// chase durability the same way completeExecution does,
+			// rather than leaving the debt with nothing to retry it.
+			s.settleRetainedUnsynced(retained, "a turn completion")
+		} else if completeErr != nil {
+			err = fmt.Errorf("complete recovered turn: %w", completeErr)
+		}
+		if rec.Recorded {
+			s.takeOpenPendingExecution(pending.TurnID)
+			s.mu.Lock()
+			s.clientMutationAppendedTurn = true // restore re-reads what it appended
+			s.mu.Unlock()
+		}
+	}
+	return err
+}
+
+func (s *Session) recordOwedClientInputEntries(
 	clientMutationID string,
 	pending appwire.PendingMutation,
-	files []schema.AttachedFile,
-	failure clientMutationFailure,
-	publishEnvironment bool,
+	record clientMutationRecord,
+	live bool,
 ) error {
+	stopped := record.stopped()
 	items := s.clientMutationTranscriptItems(clientMutationID, pending.TurnID)
-	queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input, Files: files})
+	queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input, Files: record.Files})
 	if !items.User {
 		if err := s.clientMutationFailureFault("before_user"); err != nil {
 			return err
 		}
-		if err := s.appendEnvironmentContext(publishEnvironment); err != nil {
+		if err := s.appendEnvironmentContext(live); err != nil {
 			return fmt.Errorf("append environment context: %w", err)
 		}
-		// Persist the failed start's attachments before its turn is built so
-		// the message can name their durable paths (agent/attachment_persist.go);
+		// Persist the input's attachments before its turn is built so the
+		// message can name their durable paths (agent/attachment_persist.go);
 		// idempotent by content, so a first attempt that already wrote the
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)
@@ -2031,12 +2177,17 @@ func (s *Session) recordClientMutationFailure(
 		turn.Authorship = humanTranscriptAuthorship()
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
+		if stopped {
+			// The next request carries a stopped message, so it counts as one
+			// the conversation admitted. A failed start's never does.
+			turn.ConversationInputIDs = s.conversationInputIDs(clientMutationID)
+		}
 		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
 		turn.Actor = s.clientMutationActor(clientMutationID)
 		turn.StableTurnID = pending.TurnID
 		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")
-		// The typed selection must ride the persisted failed input before the
+		// The typed selection must ride the persisted input before the
 		// journal payload cleanup below clears it: the record keeps both the
 		// names and the original prose for correction and explicit retry.
 		if len(queued.SkillNames) > 0 {
@@ -2050,16 +2201,39 @@ func (s *Session) recordClientMutationFailure(
 				s.history = append(s.history, turn)
 			},
 		); err != nil {
-			return fmt.Errorf("append failed client start input: %w", err)
+			return fmt.Errorf("append client input: %w", err)
+		}
+		// The entry answers its questions, whatever becomes of the ones after it.
+		// A stopped message counts as a turn and leaves no question waiting.
+		if stopped {
+			s.mu.Lock()
+			s.turns++
+			s.mu.Unlock()
+			if live {
+				s.clearAskPending()
+				s.announceUnrunInput(clientMutationID, pending.TurnID, queued)
+			}
+		} else if live {
+			s.clearAskPendingResolution(turn.AskResolution)
 		}
 		if err := s.clientMutationFailureFault("after_user"); err != nil {
 			return err
 		}
 	}
-	if !items.Failure {
+	if stopped && !items.Interruption {
+		// The model reads that the message was interrupted.
+		if err := s.appendInterruption(live); err != nil {
+			return fmt.Errorf("append interruption: %w", err)
+		}
+		if err := s.clientMutationFailureFault("after_interruption"); err != nil {
+			return err
+		}
+	}
+	if !stopped && !items.Failure {
 		if err := s.clientMutationFailureFault("before_failure"); err != nil {
 			return err
 		}
+		failure := *record.Failure
 		info := &schema.TurnFailureInfo{Message: failure.Message}
 		turn := schema.NewTurn(schema.TurnFailure, llm.System(failure.Message))
 		turn.ClientMutationID = clientMutationID
@@ -2079,14 +2253,18 @@ func (s *Session) recordClientMutationFailure(
 			return err
 		}
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
 		}
 		record := snapshot.Journal[clientMutationID]
 		record.OperationState = clientMutationOperationTerminal
-		record.ExecutionState = "failed"
+		if stopped {
+			record.Failure = nil
+		} else {
+			record.ExecutionState = "failed"
+		}
 		record.ProjectionState = appwire.MutationProjectionReflected
 		record.Payload = nil
 		snapshot.Journal[clientMutationID] = record
@@ -2095,7 +2273,49 @@ func (s *Session) recordClientMutationFailure(
 			snapshot.ActiveTurnID = ""
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	if live && !stopped {
+		s.announceUnrunInput(clientMutationID, pending.TurnID, queued)
+		s.emit(errorDataFromError(errors.New(record.Failure.Message)))
+	}
+	return nil
+}
+
+// announceUnrunInput tells clients of a recorded message that did not run.
+func (s *Session) announceUnrunInput(clientMutationID, turnID string, queued queuedInput) {
+	s.mu.Lock()
+	position := len(s.history)
+	s.mu.Unlock()
+	s.emit(events.UserInputData{
+		Text:             queued.Text,
+		Images:           userInputImagesFromAttachments(queued.Images),
+		Files:            userInputFilesFromAttachments(queued.Files),
+		ClientMutationID: clientMutationID,
+		StableTurnID:     turnID,
+		Turn:             s.recordedUserInputTurn(position),
 	})
+}
+
+// appendInterruption records, in the running execution, that the person stopped
+// it.
+func (s *Session) appendInterruption(live bool) error {
+	turn := kindedSteeringTurn(interruptedTurnReminder(), events.SteeringKindInterrupted, s.activeTurnOwner())
+	if err := s.appendTurnAfterTranscriptWrite(
+		turn,
+		func() error { return s.writeTranscriptSyncedLocked(turn) },
+		func() {
+			s.clientMutationAppendedTurn = true
+			s.history = append(s.history, turn)
+		},
+	); err != nil {
+		return err
+	}
+	if live {
+		s.emit(events.SteeringInjectedData{Text: interruptedTurnReminder(), Kind: events.SteeringKindInterrupted})
+	}
+	return nil
 }
 
 func (s *Session) clientMutationTranscriptItems(clientMutationID, stableTurnID string) clientMutationTranscriptItems {
@@ -2106,6 +2326,9 @@ func (s *Session) clientMutationTranscriptItems(clientMutationID, stableTurnID s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, turn := range s.history {
+		if turn.SteeringKind == events.SteeringKindInterrupted && turn.OwningTurnID == stableTurnID {
+			items.Interruption = true
+		}
 		if turn.ClientMutationID != clientMutationID || turn.StableTurnID != stableTurnID {
 			continue
 		}
@@ -2188,7 +2411,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 	// Whether the transcript already holds this execution's turn, also sampled
 	// outside the mutate: the transcript scan takes Session.mu, and the store
 	// serializer must never wait on it.
-	claimedRecorded := s.claimedQueuedRecordedInTranscript()
+	claimedRecorded := s.claimedInputRecordedInTranscript()
 	fenceFinalized := false
 	err = s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
@@ -2240,6 +2463,17 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 				}
 				return nil
 			}
+		}
+		if pending.ExecutionState == "claimed" && pending.Method == clientMutationMethodStart &&
+			snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID {
+			// A Stop ended this start before its turn marked the message as
+			// recorded. The fence settles it: interrupted when the transcript
+			// holds the message, owed to the transcript when it does not.
+			stopFinalized = true
+			fenceFinalized = true
+			finalized, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
+			returned = finalized
+			return finalizeErr
 		}
 		if pending.ExecutionState != "incorporated" {
 			return nil

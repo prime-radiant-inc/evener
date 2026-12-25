@@ -79,6 +79,8 @@ earlier message"
 `{"do":"form"}` open the new-session form as it stands (web and Expo)
 `{"do":"send","text","images","mode":"auto|queue|steer"}` compose and submit in the open session. `auto` and `queue` press the one
 Send control, which queues while a turn runs; `steer` presses Steer.
+`{"do":"latest"}` (Expo) open the waiting messages that the list only counts and close them again; refused when one of
+them is not there
 `{"do":"latest"}` (web) go back to the end of the open session, with the button the page offers to a reader further up
 `{"do":"draft","text","images"}` compose without sending
 `{"do":"stop","session"?}` press Stop, or for a session that is not open choose it in its menu in the list
@@ -174,7 +176,7 @@ any guard the component applies (a disabled Send must report `taken:false`, not 
    "questions":[{"batch","questions":[{"key","header","question","options"}]}],
    "draft":{"text","images":[sha]},
    "canSend":bool,"canSteer":bool,"canStop":bool,"hasOlder":bool},
- "pages":[name]?,"listed":{name:[key]}?,"alerts":[text]?}
+ "pages":[name]?,"listed":{name:[key]}?,"folded":bool?,"alerts":[text]?}
 ```
 
 `model` is `provider/model` as the client holds it, `effort` the chosen level, empty while the model's own applies.
@@ -182,7 +184,7 @@ any guard the component applies (a disabled Send must report `taken:false`, not 
 agent spelled the path another way; a `harness` one has a title. `choices` are the texts of the buttons that can be pressed
 now, so a request whose answer is under way has none.
 `path` is the page's address on the web and the front screen's route name on the phone. `pages` names the pages of `hello`
-that stand open now, whoever opened them. `listed` has the identities of the rows of such a page where they have one, as
+that stand open now, whoever opened them. `folded` says that a part of the listed page stands closed, so that rows can be in it. `listed` has the identities of the rows of such a page where they have one, as
 the agents and jobs of a session do. The phone's `alerts` are the warnings that stand on its pages.
 `rows` + `pending` is exactly what the transcript renders, in render order, computed with the
 client's own selectors/projections - never recomputed by the harness. `offScreen` marks rows the virtual list

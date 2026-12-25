@@ -2,8 +2,12 @@
 
 import { loneSurrogateUnits } from "@evener/appwire-client/testing/loneSurrogates";
 import { expect, test } from "vitest";
+import type { ThreadModel } from "../../model";
+import { applyNotification } from "../../reducer";
+import { BROWSER_SEND_QUEUE_POLICY, sendQueueGate } from "../../sendQueueGate";
 import { SHUT_DOWN_STATUSES } from "../../submitRouting";
-import type { InputItem, PendingMutation } from "../../types.gen";
+import { withHeldWaitingInput } from "../../transcriptHistory";
+import type { InputItem, PendingMutation, QueueState } from "../../types.gen";
 import type { PendingTurnEntry } from "./pendingEntries";
 import {
   filePlaceholder,
@@ -586,6 +590,28 @@ test("sorts known-createdAt entries first, ascending, with unknown-createdAt aft
   expect(entries.map((entry) => entry.id)).toEqual(["mutation_10", "mutation_20", "mutation_30", "mutation_remote"]);
 });
 
+test("entries the session holds stand in its order, whatever time this client knows for them", () => {
+  const steer = (id: string, sequence: number): PendingMutation => ({
+    clientMutationId: id,
+    method: "turn/steer",
+    input: [{ type: "text", text: id }],
+    executionState: "accepted",
+    projectionState: "pending",
+    turnId: `turn_m${sequence}`,
+  });
+  const order = (pendingMutations: PendingMutation[]) =>
+    reconcilePendingEntries(
+      "ref_a",
+      [{ ...outbox("unsent", "turn/steer", "unsent"), createdAt: 30 }],
+      model({ pendingMutations }),
+      new Map([["own", 20]]),
+      UNATTRIBUTED_ONLY,
+    ).map((entry) => entry.id);
+  expect(order([steer("z", 7), steer("own", 9), steer("a", 10)])).toEqual(["z", "own", "a", "unsent"]);
+  // Sorted by id against the turns the session reserved, the list says nothing.
+  expect(order([steer("a", 10), steer("own", 9), steer("z", 7)])).toEqual(["own", "unsent", "a", "z"]);
+});
+
 test("the map carrier hands an authoritative entry its createdAt after the settle removed the record", () => {
   const pending: PendingMutation = {
     clientMutationId: "mutation_1",
@@ -632,6 +658,132 @@ test("input a shut-down session accepted is held until it resumes", () => {
   }
   expect(read("active")).toMatchObject([{ id: "mutation_1", state: "accepted" }]);
   expect(ownPendingSend(read("active"))).toBe("sending");
+});
+
+const QUEUED: QueueState = {
+  depth: 1,
+  revision: 1,
+  ids: ["queue_1"],
+  clientMutationIds: ["queued"],
+  texts: ["queued"],
+};
+const waits = (id: string, method: string, place: number, over: Partial<PendingMutation> = {}): PendingMutation => ({
+  clientMutationId: id,
+  method,
+  turnId: `turn_m${place}`,
+  executionState: "accepted",
+  projectionState: "pending",
+  ...over,
+});
+// A queued message names its entry and no turn.
+const QUEUED_MUTATION = waits("queued", "turn/queue", 0, { turnId: undefined, queueEntryIds: ["queue_1"] });
+const START = waits("start", "turn/start", 3);
+const read = (shown: ThreadModel) =>
+  reconcilePendingEntries("ref_a", [], shown, new Map([["start", 42]]), UNATTRIBUTED_ONLY);
+const startOf = (shown: ThreadModel) => read(shown).find((entry) => entry.id === "start");
+
+test("a start behind something parked is held, and the next Send runs ahead of it", () => {
+  const steers = ["turn/steer", "turn/drainAsSteer", "turn/promoteQueuedAsSteer"];
+  const parked = [
+    { queue: QUEUED, pendingMutations: [QUEUED_MUTATION, START] },
+    ...steers.map((method) => ({ queue: null, pendingMutations: [START, waits("a steer", method, 2)] })),
+  ];
+  for (const waiting of parked) {
+    for (const type of ["idle", "systemError"]) {
+      const shown = model({ status: { type }, ...waiting });
+      expect(startOf(shown)?.state).toBe("held");
+      const pendingSend = ownPendingSend(read(shown));
+      expect(pendingSend).toBe("none");
+      const gate = { statusType: type, capabilities: { send: true, queue: true }, pendingSend, connected: true };
+      expect(sendQueueGate({ ...gate, recovery: { kind: "none" }, policy: BROWSER_SEND_QUEUE_POLICY }).action).toBe(
+        "send",
+      );
+    }
+    const running = model({ status: { type: "active" }, ...waiting });
+    expect(startOf(running)?.state).toBe("accepted");
+    expect(ownPendingSend(read(running))).toBe("sending");
+  }
+});
+
+test("a start with nothing parked ahead of it is on its way", () => {
+  const cases: Partial<ThreadModel>[] = [
+    { pendingMutations: [START] },
+    // The steer came later, and one of an older daemon does not say when.
+    { pendingMutations: [START, waits("a steer", "turn/steer", 4)] },
+    { pendingMutations: [START, waits("a steer", "turn/steer", 0, { turnId: undefined })] },
+    { pendingMutations: [START, waits("a steer", "turn/steer", 2, { executionState: "claimed" })] },
+    // The queue behind a question runs by itself.
+    { status: { type: "awaiting" }, queue: QUEUED, pendingMutations: [QUEUED_MUTATION, START] },
+  ];
+  for (const over of cases) {
+    const shown = model({ status: { type: "idle" }, ...over });
+    expect(startOf(shown)?.state).toBe("accepted");
+    expect(ownPendingSend(read(shown))).toBe("sending");
+  }
+  const claimed = { ...START, executionState: "claimed" };
+  const taken = model({ status: { type: "idle" }, queue: QUEUED, pendingMutations: [QUEUED_MUTATION, claimed] });
+  expect(startOf(taken)?.state).toBe("claimed");
+});
+
+test("the frames tell a start that begins at once from one that a Stop left behind the queue", () => {
+  const target = { threadId: "thr_a", ref: "ref_a" };
+  const lists = (shown: ThreadModel, ...pendingMutations: PendingMutation[]) =>
+    applyNotification(
+      shown,
+      { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations } },
+      0,
+    );
+  const turns = (shown: ThreadModel, type: string) =>
+    applyNotification(shown, { method: "thread/status/changed", params: { ...target, status: { type } } }, 0);
+  const at = (type: string, over: Partial<ThreadModel> = {}) => model({ ...target, status: { type }, ...over });
+  const withQueue = { queue: QUEUED, pendingMutations: [QUEUED_MUTATION] };
+
+  // Accepted at rest: it released the hold and runs first.
+  const fresh = lists(at("idle", withQueue), QUEUED_MUTATION, START);
+  expect(startOf(fresh)?.state).toBe("accepted");
+  expect(startOf(lists(fresh, QUEUED_MUTATION, START))?.state).toBe("accepted");
+
+  // A read keeps that while the start waits, and not once a turn took it.
+  const second = waits("second", "turn/start", 5);
+  const reads = (...pendingMutations: PendingMutation[]) =>
+    read(withHeldWaitingInput(at("idle", { queue: QUEUED, pendingMutations }), fresh));
+  expect(reads(QUEUED_MUTATION, START).find((entry) => entry.id === "start")?.state).toBe("accepted");
+  expect(reads(QUEUED_MUTATION, second).find((entry) => entry.id === "second")?.state).toBe("held");
+
+  // One accepted behind it waits with the queue when a Stop ends its turn.
+  const both = lists(fresh, QUEUED_MUTATION, START, second);
+  const stopped = turns(lists(turns(both, "active"), QUEUED_MUTATION, second), "idle");
+  expect(read(stopped).find((entry) => entry.id === "second")?.state).toBe("held");
+
+  // Accepted during a turn, behind the queue and ahead of it.
+  const behind = lists(at("active", withQueue), QUEUED_MUTATION, START);
+  expect(startOf(turns(behind, "idle"))?.state).toBe("held");
+  const ahead = lists({ ...lists(at("active"), START), queue: QUEUED }, QUEUED_MUTATION, START);
+  expect(startOf(turns(ahead, "idle"))?.state).toBe("accepted");
+});
+
+// The session still owes it to the conversation. Nothing of it is
+// on its way, so the next message neither waits behind it nor queues.
+test("a start that ended before the conversation held it is not waiting", () => {
+  const pending: PendingMutation = {
+    clientMutationId: "mutation_1",
+    method: "turn/start",
+    input: [{ type: "text", text: "hello" }],
+    executionState: "failureRecording",
+    projectionState: "pending",
+  };
+  for (const type of [...SHUT_DOWN_STATUSES, "active", "idle"]) {
+    const entries = reconcilePendingEntries(
+      "ref_a",
+      [],
+      model({ status: { type }, pendingMutations: [pending] }),
+      new Map([["mutation_1", 42]]),
+      UNATTRIBUTED_ONLY,
+    );
+    expect(entries).toMatchObject([{ id: "mutation_1", state: "ended", text: "hello" }]);
+    expect(ownPendingSend(entries)).toBe("none");
+    expect(ownPendingTurnInput(entries)).toBe(false);
+  }
 });
 
 test("ownPendingSend reads a send on its way over one a stopped session holds", () => {

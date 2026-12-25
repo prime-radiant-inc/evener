@@ -42,8 +42,11 @@ export function useColdStartSkeleton(sessionRef: string, model: ThreadModel | nu
   // by Retry or thread teardown. The same exclusion the Composer's
   // ownPendingSend and PendingChips' isOptimistic carry; the canceled row
   // itself stays visible where its Retry affordance lives (the pending rows).
-  // A held send belongs to a session that shut down: nothing is starting.
-  const hasPendingSend = pendingSends.some((entry) => entry.state !== "canceled" && entry.state !== "held");
+  // A held send belongs to a session that shut down, and an ended one never
+  // runs: nothing is starting.
+  const hasPendingSend = pendingSends.some(
+    (entry) => entry.state !== "canceled" && entry.state !== "held" && entry.state !== "ended",
+  );
   return model !== null && model !== undefined && shouldShowColdStart(model, hasPendingSend, awaitingFirstFrame);
 }
 

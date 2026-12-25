@@ -7,6 +7,7 @@ import type { ThreadModel, SessionActivityCounts } from "@evener/appwire-client"
 import { attentionState, compactDuration, taskSettledCount } from "@evener/appwire-client";
 import { type BoardState, hubTime } from "@evener/appwire-client/state/navigation";
 import { timeAgo } from "./format";
+import { waitingQueueIndexes } from "./ghosts";
 import type { TrayLine } from "./trayLine";
 
 export interface SessionStateLine {
@@ -127,7 +128,7 @@ export interface ContextChip {
  * session's count can stay unknown for good, so the Agents chip shows no
  * count until the summary knows it. */
 export function contextChips(
-	session: Pick<ThreadModel, "delegates" | "tasks" | "goal" | "queue">,
+	session: Pick<ThreadModel, "delegates" | "tasks" | "goal" | "queue" | "turns">,
 	connected: boolean,
 	files: { count: number; fresh: boolean } = { count: 0, fresh: false },
 	subagents: SessionActivityCounts | null = null,
@@ -178,13 +179,13 @@ export function contextChips(
 			accessibilityLabel: blocked ? "Goal, blocked" : "Goal",
 		});
 	}
-	const depth = session.queue?.depth ?? 0;
-	if (depth > 0)
+	const waiting = waitingQueueIndexes(session).length;
+	if (waiting > 0)
 		chips.push({
 			kind: "queue",
-			label: `Queue ${depth}`,
+			label: `Queue ${waiting}`,
 			attention: false,
-			accessibilityLabel: `${depth} queued ${depth === 1 ? "message" : "messages"}`,
+			accessibilityLabel: `${waiting} queued ${waiting === 1 ? "message" : "messages"}`,
 		});
 	return chips;
 }

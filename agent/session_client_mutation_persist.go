@@ -64,7 +64,7 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
-	if err := settleDeadQueueReservations(&snapshot, sessionID); err != nil {
+	if err := settleDeadReservations(&snapshot, sessionID, nil); err != nil {
 		return clientMutationSnapshot{}, err
 	}
 	return snapshot, nil
@@ -123,11 +123,12 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 	if err != nil {
 		return appwire.QueueState{}, nil, err
 	}
-	// A failed input keeps its execution until its failure is recorded too. A
-	// resume records the failure and never runs the input.
+	// A failed input keeps its execution until its failure is recorded too. One
+	// whose words the transcript does not hold is reported as input that ended:
+	// a resume records it and never runs it.
 	maps.DeleteFunc(snapshot.PendingExecutions, func(id string, pending appwire.PendingMutation) bool {
 		turnID, ok := incorporated[id]
-		return pending.ExecutionState == "failureRecording" || ok && turnID == pending.TurnID
+		return ok && turnID == pending.TurnID
 	})
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, nil
@@ -137,7 +138,8 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 // finished, from the files a stopped process left: those still waiting and the
 // one whose turn was cut off, by mutation ID in sorted order. runs is whether a
 // restored session would take any of them up without anyone acting; what a Stop
-// parked waits for its user.
+// parked waits for its user. A turn that holds no accepted message goes on after
+// a restore too (reclaimWakeTurn), but is no reason for one.
 //
 // Like ReadPersistedClientMutationProjection, it answers for a session no
 // process runs and saves nothing.
@@ -153,7 +155,41 @@ func ReadPersistedUnfinishedInput(ctx context.Context, stateDir, sessionID strin
 	for _, entry := range snapshot.InputQueue {
 		unfinished[entry.ClientMutationID] = true
 	}
-	return slices.Sorted(maps.Keys(unfinished)), unfinishedInputRuns(&snapshot), nil
+	steers, err := cutOffSteers(ctx, stateDir, sessionID, snapshot)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, id := range steers {
+		unfinished[id] = true
+	}
+	return slices.Sorted(maps.Keys(unfinished)), len(steers) != 0 || unfinishedInputRuns(&snapshot), nil
+}
+
+// cutOffSteers names the accepted messages that steer the turn a restore would let
+// go on for them (reclaimWakeTurn). The store settles such a message once a turn
+// has taken it, so only the transcript tells, and it is read only for a session
+// that ever accepted one. Steering the daemon wrote itself is in no journal, and a
+// turn whose answer is recorded has only its end left to do.
+func cutOffSteers(ctx context.Context, stateDir, sessionID string, snapshot clientMutationSnapshot) ([]string, error) {
+	steers := func(id string) bool {
+		switch snapshot.Journal[id].Method {
+		case clientMutationMethodSteer, clientMutationMethodPromote, clientMutationMethodDrain,
+			clientMutationMethodSessionMessage, clientMutationMethodNotesHumanSet:
+			return true
+		}
+		return false
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(snapshot.Journal)), steers) {
+		return nil, nil
+	}
+	var last lastExecution
+	if err := scanSavedTurns(ctx, stateDir, sessionID, last.note); err != nil {
+		return nil, err
+	}
+	if turnID := last.cutWakeTurn(); turnID == "" || stopEndsTurn(snapshot, turnID) || last.answered() {
+		return nil, nil
+	}
+	return slices.DeleteFunc(last.steers, func(id string) bool { return !steers(id) }), nil
 }
 
 // unfinishedInputRuns asks the claim paths' own questions of a settled
@@ -215,8 +251,9 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 	if err := reconcileClientMutationsWithTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
 		return clientMutationSnapshot{}, nil, err
 	}
-	// The input a Stop ended never runs, so it is not waiting. The steers and
-	// claims the transcript decides are already settled above.
+	// The input a Stop ended never runs; a start among it is still owed its
+	// record. The steers and claims the transcript decides are already settled
+	// above.
 	unrecorded := func(string) string { return "" }
 	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
 		return clientMutationSnapshot{}, nil, err
@@ -226,21 +263,30 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 
 func readClientMutationTranscriptItems(ctx context.Context, stateDir, sessionID string) (map[string]clientMutationTranscriptItems, error) {
 	recorded := map[string]clientMutationTranscriptItems{}
-	f, err := openTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return recorded, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("open transcript: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	if _, err := transcript.Scan(ctx, f, transcript.DefaultMaxLineBytes, func(_ []byte, entry transcript.Entry) error {
-		noteClientMutationTranscriptItem(recorded, entry.Turn)
-		return nil
+	if err := scanSavedTurns(ctx, stateDir, sessionID, func(turn schema.Turn) {
+		noteClientMutationTranscriptItem(recorded, turn)
 	}); err != nil {
 		return nil, err
 	}
 	return recorded, nil
+}
+
+// scanSavedTurns shows visit every entry of a session's transcript in its order,
+// none when there is no transcript.
+func scanSavedTurns(ctx context.Context, stateDir, sessionID string, visit func(schema.Turn)) error {
+	f, err := openTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open transcript: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	_, err = transcript.Scan(ctx, f, transcript.DefaultMaxLineBytes, func(_ []byte, entry transcript.Entry) error {
+		visit(entry.Turn)
+		return nil
+	})
+	return err
 }
 
 // ClientMutationInputIdentities validates a persisted snapshot and maps stable
@@ -321,6 +367,10 @@ func saveClientMutationSnapshotFS(
 
 	path := clientMutationFilePath(stateDir, sessionID)
 	dir := filepath.Dir(path)
+	// The store confirms the name of dir (see save), not of those above it.
+	if err := fsatomic.MkdirAllFS(fs, stateDir, 0o755); err != nil {
+		return false, fmt.Errorf("create state dir: %w", err)
+	}
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("create client mutations dir: %w", err)
 	}

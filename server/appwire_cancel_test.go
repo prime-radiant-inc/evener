@@ -230,20 +230,8 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 		t.Fatalf("thread queue Texts = %#v, want full untruncated texts", queue.Texts)
 	}
 
-	// Review F1: a cancel naming the WRONG entry id (a stale snapshot) is a
-	// Conflict and leaves the queue fully intact — nothing is removed.
-	mismatch := cancelRPC(conn, 3, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-mismatch", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: queue.IDs[1]})
-	if mismatch.Kind() != appwire.MessageError {
-		t.Fatalf("mismatch cancel: expected error, got %v", mismatch.Kind())
-	}
-	if mismatch.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("mismatch error=%+v, want Conflict", mismatch.Error.Error)
-	}
-	if preview := queuePreview(sess); len(preview) != 2 {
-		t.Fatalf("QueuePreview after mismatch: got %#v, want both entries intact", preview)
-	}
-
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: queue.IDs[0]})
+	// The entry id names the message, whatever index the client saw it at.
+	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 1, ExpectedEntryID: queue.IDs[0]})
 	if resp.Kind() != appwire.MessageResponse {
 		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
 	}
@@ -256,6 +244,19 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 	}
 	if preview := queuePreview(sess); len(preview) != 1 || preview[0] != "bravo" {
 		t.Fatalf("QueuePreview after cancel: got %#v, want [bravo]", preview)
+	}
+
+	// A message that has left the queue is refused, and the one that stands at
+	// its index stays.
+	gone := cancelRPC(conn, 3, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-gone", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: queue.IDs[0]})
+	if gone.Kind() != appwire.MessageError {
+		t.Fatalf("cancel of a removed message: expected error, got %v", gone.Kind())
+	}
+	if gone.Error.Error.Code != appwire.CodeConflict {
+		t.Fatalf("cancel of a removed message: error=%+v, want Conflict", gone.Error.Error)
+	}
+	if preview := queuePreview(sess); len(preview) != 1 {
+		t.Fatalf("QueuePreview after the refusal: got %#v, want [bravo]", preview)
 	}
 	cancel()
 	select {

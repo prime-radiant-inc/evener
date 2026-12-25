@@ -94,7 +94,7 @@ func (r *Runner) Settle() {
 		}
 	})
 	r.reopenPhones()
-	r.retryFirst()
+	r.openAgain()
 	r.settled()
 	for _, c := range w.Clients {
 		if c.Running() {
@@ -151,7 +151,11 @@ func (r *Runner) reopenPhones() {
 		if v == nil {
 			continue
 		}
-		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "sending" || x.State == "waiting" })
+		accepted := r.accepted()
+		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
+			// What a daemon has taken only waits for its turn, whoever sent it.
+			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(markersIn(x.Text), func(m string) bool { return accepted[m] })
+		})
 		if stuck {
 			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")
 		}
@@ -190,21 +194,11 @@ func (r *Runner) startAgain(c *Client) {
 	}
 }
 
-// retryFirst presses Retry in clients that say they gave up their first
-// connection; that they do not go on by themselves is case C01. A client that
-// says it is connecting leaves its user waiting.
-func (r *Runner) retryFirst() {
+// openAgain has the person open a client again that could not read which hubs it
+// knows, and asks for that.
+func (r *Runner) openAgain() {
 	for _, c := range r.W.Clients {
-		if v := c.Look(); v != nil && !v.Connected && !c.joined && v.Phase == "closed" {
-			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
-			for range 12 { // the button shows up after a while
-				taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry", "strip": true})
-				r.W.Run(2*time.Second, nil)
-				if taken {
-					break
-				}
-			}
-		} else if v != nil && !v.Connected && v.Path == "Hubs" { // it could not read which hubs it knows, and asks to be opened again
+		if v := c.Look(); v != nil && !v.Connected && v.Path == "Hubs" {
 			c.Stop(false)
 			_ = c.Start()
 			r.W.Run(5*time.Second, nil)
@@ -351,7 +345,8 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 }
 
 // atEnd returns what a client shows at the end of the conversation. What waits
-// is there, and a web page draws only what is on its screen.
+// is there, and a web page draws only what is on its screen. Android draws the
+// first messages that wait and counts the others, which open from there.
 func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if c.Host.Kind == "web" {
 		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
@@ -361,6 +356,11 @@ func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
 	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
 		return v
+	}
+	if c.Host.Kind == "expo" && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.Unseen }) {
+		if shown, _ := r.act(c, map[string]any{"do": "latest"}); shown {
+			return v
+		}
 	}
 	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {
 		if x.Unseen {

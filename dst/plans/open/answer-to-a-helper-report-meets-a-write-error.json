@@ -1,0 +1,74 @@
+{
+ "seed": 1250535,
+ "slow": 97,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 3621796,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 3,
+   "text": "m9 [crew 1008 1 14 556]"
+  },
+  {
+   "at": 3621796,
+   "do": "pause",
+   "chat": 3,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "file": "delegates.jsonl",
+    "from": "helper",
+    "after": true,
+    "for": 1246,
+    "locks": 56,
+    "any": true,
+    "limit": 9000
+   }
+  },
+  {
+   "at": 3621803,
+   "do": "fail",
+   "on": "daemon",
+   "chat": 3,
+   "text": "transcript.jsonl$",
+   "mode": "io",
+   "line": "\"kind\":\"ASSISTANT\"",
+   "n": 1,
+   "for": 300
+  },
+  {
+   "at": 3621843,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 3,
+   "text": "m10 [say]",
+   "hasty": true
+  },
+  {
+   "at": 3663215,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 4,
+   "text": "m29 [wait 617]",
+   "mode": "queue"
+  }
+ ],
+ "uses": [
+  "disk",
+  "quiet",
+  "tree",
+  "watch"
+ ],
+ "wake": true
+}

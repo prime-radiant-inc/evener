@@ -162,6 +162,17 @@ func lockStateFromPorcelain(porcelain []worktree.PorcelainEntry, path string) (l
 	return false, ""
 }
 
+// porcelainEntryAt finds the record of the worktree at path.
+func porcelainEntryAt(porcelain []worktree.PorcelainEntry, path string) (worktree.PorcelainEntry, bool) {
+	target := canonicalOrClean(path)
+	for _, e := range porcelain {
+		if canonicalOrClean(e.Path) == target {
+			return e, true
+		}
+	}
+	return worktree.PorcelainEntry{}, false
+}
+
 // branchOfCheckout resolves the branch checked out in the worktree at path
 // from git's own worktree list — the only authoritative source once the
 // metadata sidecar is gone. A bare or detached worktree names no branch.

@@ -193,6 +193,9 @@ type Session struct {
 	// delegate mid-turn with a background shell has the same count — so the
 	// row states the hold and uses the count only to phrase it.
 	drainHeld atomic.Bool
+	// jobTreeDraining is set while a job-tree drain of this session runs and
+	// notify wakes it.
+	jobTreeDraining atomic.Bool
 	// subagentTallyForTest overrides SubagentTally's answer when set. A fresh
 	// session with no subagents reports the same empty tally as any other, so
 	// a cross-package test that needs to tell two sessions' tally seams apart
@@ -805,8 +808,9 @@ type Session struct {
 	// write, unset when it recorded nothing; guarded by mu and meaningful only
 	// inside the attentionMu hold that made the write.
 	lastRecorded recordedOrdinal
-	// openPendingExecutions holds the executions restore found open and left
-	// open because pending client work owns them; guarded by mu.
+	// openPendingExecutions holds the executions left open because pending
+	// client work owns them: restore found them open, or the record of their
+	// message was refused. Guarded by mu.
 	openPendingExecutions map[string]bool
 	// cutOffRounds holds the last round of each execution pending client work
 	// will run again; guarded by mu. See resumeCutOffRound.
@@ -1412,6 +1416,10 @@ type Session struct {
 	// Guarded by s.mu.
 	goalParkedOnDependents bool
 	goalHoldEpoch          uint64
+	// goalAwaitsRecord records that a goal continuation was turned away because
+	// the transcript is owed an earlier message. The record of that message
+	// sends it again. Guarded by s.mu.
+	goalAwaitsRecord bool
 	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
 	// per-continuation turn state from admission to armGoalContinuation.
 	// goalHandoff carries the drain-local stop-versus-cut decision to the next
@@ -4304,11 +4312,15 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	if err != nil && !rec.Recorded && !writer.Closed() && !errors.Is(err, transcript.ErrUnencodable) {
 		err = refusedEntryError{error: err, entry: t}
 	}
-	if door == transcript.DoorSynced && rec.Recorded && err == nil {
+	if door == transcript.DoorSynced && rec.Recorded && err == nil && t.Kind != schema.TurnCompletion {
 		s.diskTookEntry()
 	}
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
+	if !rec.Recorded && err == nil && t.OriginalOrdinal == nil {
+		// A session that keeps no transcript asks and is answered all the same.
+		s.conversation.reply = s.conversation.reply.after(t)
+	}
 	s.mu.Unlock()
 	if rec.Recorded {
 		s.publishTranscriptLocked(rec.Offset + rec.Length)

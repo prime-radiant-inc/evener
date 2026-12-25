@@ -26,10 +26,6 @@ extension ThreadStore: MutationThreadSource {
         return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
     }
 
-    public var historyUnreadable: Bool {
-        readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue
-    }
-
     public func reread() async throws -> ThreadHistoryReadResponse {
         try await readLatestWindow()
     }
@@ -251,7 +247,8 @@ public final class SessionScope {
     public var title: String {
         let name = thread.model?.name
         if let name, !name.isEmpty, !SessionTitle.isStandIn(name) { return name }
-        return SessionTitle.best(name, boardRow?.title, transcript.savedCheckpoint?.title)
+        guard let saved = transcript.savedCheckpoint else { return SessionTitle.best(name, boardRow?.title) }
+        return SessionTitle.best(boardRow?.title(of: saved.sessionID), saved.title)
     }
 
     /// A fork can also have a parent ref. It does not belong to the
@@ -476,7 +473,7 @@ public final class SessionScope {
             return
         }
         guard var record = thread.conversationCheckpoint else { return }
-        record.title = SessionTitle.best(record.title, boardRow?.title)
+        record.takeTitle(from: boardRow)
         guard record != lastCheckpoint else { return }
         lastCheckpoint = record
         checkpointWrite?.cancel()

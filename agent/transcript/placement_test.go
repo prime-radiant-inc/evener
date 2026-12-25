@@ -135,6 +135,41 @@ func TestReopenedExecutionDoesNotRestampTurnKind(t *testing.T) {
 	}
 }
 
+// A run of a recorded turn that may come to nothing records its reopen marker
+// with its first entry, and leaves the turn alone when it records none.
+func TestAReopenedExecutionRecordsItsMarkerWithItsFirstEntry(t *testing.T) {
+	w := newPlacementWriter(t)
+	w.BeginExecution("turn_m3", false)
+	recordPlaced(t, w, steeringTurn("ran"), PlaceSession)
+	recordPlaced(t, w, completionTurn(), PlaceCompletion)
+	var recorded []Record
+	w.OnRecorded(func(r Record) { recorded = append(recorded, r) })
+
+	w.ReopenExecution("turn_m3")
+	if r, err := w.Record(completionTurn(), RecordOptions{Door: DoorDurable, Place: PlaceCompletion}); err != nil || r.Recorded || len(recorded) != 0 {
+		t.Fatalf("a run that recorded nothing left %+v, %v", recorded, err)
+	}
+
+	w.ReopenExecution("turn_m3")
+	if _, err := w.Record(steeringTurn("a delivery"), RecordOptions{Door: DoorSynced, Place: PlaceDelivery}); err != nil || len(recorded) != 1 {
+		t.Fatalf("a delivery beside the run left %+v, %v", recorded, err)
+	}
+	recorded = nil
+	first, err := w.Record(steeringTurn("runs again"), RecordOptions{Door: DoorDurable, Place: PlaceSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordPlaced(t, w, steeringTurn("goes on"), PlaceSession)
+	if len(recorded) != 3 || recorded[0].Turn.Kind != schema.TurnReopen || recorded[1].Ordinal != first.Ordinal || first.Turn.Kind != schema.TurnSteering {
+		t.Fatalf("the run recorded %+v, want the marker, %+v and one entry more", recorded, first)
+	}
+	for _, r := range recorded {
+		if r.Turn.TurnID != "turn_m3" || r.Turn.TurnKind != "" {
+			t.Errorf("entry %d is of turn %q with TurnKind %q, want turn_m3 and none", r.Ordinal, r.Turn.TurnID, r.Turn.TurnKind)
+		}
+	}
+}
+
 func TestResumedTailIsNotInThePrelude(t *testing.T) {
 	path := newSharedFileTranscript(t)
 	w := openSharedFileWriter(t, path)

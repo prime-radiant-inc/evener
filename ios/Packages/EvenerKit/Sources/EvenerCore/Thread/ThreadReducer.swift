@@ -5,6 +5,60 @@ import Foundation
 // notification at a time into a thread. A read replaces or merges whole
 // (HistoryReads.swift); everything here is one frame's change.
 
+/// Which of the notifications delivered between a read's request and its
+/// answer to fold onto that answer, in order. A source sends its answer after
+/// every update the answer contains and before every later one, but a hub that
+/// forwards the read to another hub can deliver later updates first. A
+/// history/updated of the same record with a greater length proves it.
+///
+/// The buffer then runs from before the answer's cut to after it, so folding
+/// it whole ends at the newest state. Only two kinds must stay out from before
+/// the proof: updates the answer contains, and text appended to an overlay
+/// item that began before the buffer, which the answer can already show.
+///
+/// Without the proof nothing is kept. A saved-history answer orders nothing
+/// against live updates.
+func notificationsPastRead(
+    _ response: ThreadHistoryReadResponse, _ buffered: [ThreadNotification]
+) -> [ThreadNotification] {
+    guard response.snapshot != nil, !response.isHistoryFallback else { return [] }
+    let read = ReadIdentity(response)
+    let proof = buffered.firstIndex { notification in
+        guard case .historyUpdated(let params) = notification else { return false }
+        return params.snapshot.incarnation == read.incarnation && params.epoch == read.epoch
+            && BootGeneration.compare(held: read.bootGeneration, incoming: params.bootGeneration) == .apply
+            && UInt(max(0, params.snapshot.length)) > read.length
+    }
+    guard let proof else { return [] }
+    var begun = Set<String>()
+    return buffered.enumerated().filter { index, notification in
+        if case .overlayUpserted(let params) = notification { begun.insert(params.item.key) }
+        if index >= proof { return true }
+        switch notification {
+        case .overlayDelta(let params): return begun.contains(params.key)
+        case .historyUpdated: return false
+        default: return true
+        }
+    }.map(\.element)
+}
+
+extension ThreadModel {
+    /// Whether the held queue is newer than the frame's, as after a read that
+    /// overtook the frame. Revisions order the queues of one conversation. A
+    /// daemon that numbers none sends 0.
+    func hasOvertaken(_ frame: ThreadQueueChangedParams) -> Bool {
+        guard let queue, frame.queue.revision != 0, frame.threadId.isEmpty || frame.threadId == threadId else { return false }
+        return frame.queue.revision < queue.revision
+    }
+
+    /// Whether the held provenance is newer than `provenance`. Revisions order
+    /// the states of one conversation instance.
+    func hasOvertaken(_ provenance: ConversationProvenanceState) -> Bool {
+        guard let held = conversationProvenance, held.instanceId == provenance.instanceId else { return false }
+        return provenance.revision < held.revision
+    }
+}
+
 extension ThreadSyncState {
     /// Folds `notification` at `now`. A notification about another thread
     /// changes nothing.
@@ -51,21 +105,24 @@ extension ThreadSyncState {
             applyOverlayChange(now: now) { $0.removing { $0.kind != .notice && $0.roundId == params.roundId } }
 
         case .queueChanged(let params):
+            let overtaken = model.hasOvertaken(params)
             update {
-                $0.queue = params.queue
+                if !overtaken { $0.queue = params.queue }
                 $0.lastFrameAt = now
             }
 
         case .provenanceChanged(let params):
             // The state names inputs that ended before reaching history: the
             // only durable evidence a pending row's message will never arrive.
+            let overtaken = params.provenance.map(model.hasOvertaken) == true
             update {
-                if let provenance = params.provenance { $0.conversationProvenance = provenance }
+                if let provenance = params.provenance, !overtaken { $0.conversationProvenance = provenance }
                 $0.lastFrameAt = now
             }
 
         case .pendingMutationsChanged(let params):
             update { model in
+                model.startsDue = model.dueStarts(in: params.pendingMutations)
                 let held = model.pendingMutations
                 model.pendingMutations = params.pendingMutations.map { pushed in
                     pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
@@ -327,6 +384,9 @@ extension ThreadSyncState {
             model.modelRetry = endedWaitChip ? nil : heldChip
             // The running turn is the frame's; an idle frame ends it.
             model.runningTurnId = frameTurnId
+            // A turn that begins takes the start that was due, and a Stop of
+            // it can park the ones behind it.
+            if active, model.status.type != ThreadStatusValue.active { model.startsDue = [] }
             model.status = status
             // Absent (an older daemon's or a descendant's frame) means no
             // update.

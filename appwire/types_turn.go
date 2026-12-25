@@ -1250,6 +1250,11 @@ func ValidateMutationStatusParams(p MutationStatusParams) error {
 	return nil
 }
 
+// PendingMutationEnded is the ExecutionState of a message whose turn ended, by a
+// failure or a Stop, before the conversation held it. It does not run. It stays
+// in the pending set until the conversation holds it.
+const PendingMutationEnded = "failureRecording"
+
 type PendingMutation struct {
 	Actor            SessionActor            `json:"actor,omitzero"`
 	ClientMutationID string                  `json:"clientMutationId"`
@@ -1264,10 +1269,11 @@ type PendingMutation struct {
 // PendingMutationsChangedParams is the params shape for
 // thread/pending-mutations/changed. PendingMutations is the complete set, the
 // value a thread/read answers in EvenerThread.PendingMutations but for the Data
-// of its image items, which only a read carries. It replaces what a client held,
-// except that a client keeps the image bytes it has for the same item of the
-// same ClientMutationID. It is never omitted: an empty set says nothing waits. A
-// daemon that sends no such frame reports the set only through reads.
+// of its image items, which only a read carries, and in the same order. It
+// replaces what a client held, except that a client keeps the image bytes it has
+// for the same item of the same ClientMutationID. It is never omitted: an empty
+// set says nothing waits. A daemon that sends no such frame reports the set only
+// through reads.
 type PendingMutationsChangedParams struct {
 	ThreadID         string            `json:"threadId"`
 	Ref              string            `json:"ref"`
@@ -1355,18 +1361,18 @@ type TurnPromoteQueuedAsSteerResponse struct {
 	Receipt MutationReceipt `json:"receipt"`
 }
 
-// TurnCancelQueuedParams is the wire shape for turn/cancelQueued (issue
-// #23): removes the queued follow-up at Index so it is never consumed. It
-// is also the removal half of the web UI's edit action (edit = restore the
-// full text from QueueState.Texts into the composer, then cancel the queued
-// copy). ExpectedEntryID plays the same review-F1 role as on
-// turn/promoteQueuedAsSteer: when non-empty it must match the id the daemon
-// minted for the entry at Index, so a queue that shifted under the client's
-// snapshot is a Conflict rather than removing the wrong message. Unlike
-// promote, cancel does NOT require an in-flight turn — a queued entry is
-// cancellable whenever it is still queued. The daemon returns Conflict when
-// the index is out of range (e.g. the entry was already consumed) or the
-// expected id no longer matches.
+// TurnCancelQueuedParams is the wire shape for turn/cancelQueued: removes one
+// queued follow-up so it is never consumed. It is also the removal half of the
+// clients' edit action, which takes the full text into the composer once the
+// daemon has removed the queued copy. ExpectedEntryID is the id the daemon
+// minted for the entry, and names it wherever it stands in the queue; Index is
+// where the client saw it, and an older daemon refuses the request when
+// another entry stands there now. A repeat under the same ClientMutationID gets
+// the first answer, whatever Index it names. Unlike promote, cancel does NOT
+// require an in-flight turn — a queued entry is cancellable whenever it is
+// still queued.
+// The daemon returns Conflict, saying what became of the message, when the
+// queue no longer holds it.
 type TurnCancelQueuedParams struct {
 	Ref                string `json:"ref"`
 	Index              int    `json:"index"`

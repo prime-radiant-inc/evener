@@ -584,8 +584,8 @@ the host lacks it. On an unrestricted host nothing skips; on a sandboxed host th
 infeasible tests skip individually instead of failing into a denied bind.
 
 `ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the non-fuzz
-`Test`/`Example` name filter. The runner excludes the explicitly fuzz-owned
-sanity functions; their deterministic replay, and all other fuzz coverage, is
+`Test`/`Example` name filter. The runner excludes the rapid
+sequence and schema tests; their deterministic replay, and all other fuzz coverage, is
 owned and run by `make fuzz`. Ordinary `make test` keeps the root wave in short
 mode unless `ROOT_FULL=1` is set.
 
@@ -624,8 +624,8 @@ required aggregate job passes only when every part does:
 | | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
-| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
-| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index`, `internal`, `rest` |
+| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 The native gate runs as `make test-native-checks` and two shards of `make
@@ -1058,6 +1058,9 @@ exhausted. An unavailable machine probe falls back to four. Native uses isolated
 forks, so it can run with one worker without the frontend VM pool's two-worker
 floor. The budget is sampled when each command starts; it does not coordinate
 concurrent gates or change per-test deadlines or file isolation.
+The script also points `TMPDIR` at `/dev/shm` when the host offers it, as the Go
+gate does: the SQLite suites commit to real files, and on a stalled disk the
+syncs alone outlast a test's deadline.
 
 `make test-native` starts by bundling the real Android entry point (`make
 test-native-bundle`, `scripts/native/test-native-bundle.sh`). Nothing else in the
@@ -1832,8 +1835,9 @@ slip through shows up on the hub's stderr:
 ## Driving Turns from a Go Fixture
 
 A session runs one turn at a time. A `turn/start` during an active turn is
-refused with `turn is already active`, so a fixture must wait for each turn to
-finish before starting the next.
+accepted and runs after it, in the order of acceptance. Set `requireIdle` on the
+start when it must be refused while the session is busy. A fixture that checks
+what one turn did must wait for that turn to finish before it starts the next.
 
 To wait on the turn lifecycle, call `thread/read` with `ThreadReadParams{Ref: ref,
 Subscribe: true}` on the same daemon connection before `TurnStart`. Without

@@ -248,11 +248,14 @@ struct QuestionStoreTests {
         #expect(store.questions.isEmpty)
     }
 
-    @Test func aRefusedAnswerDoesNotBringBackAQuestionAnsweredElsewhere() async throws {
-        let (store, _, _) = try await answerRefused { [source] _, _ in
+    @Test func aRefusedAnswerToAQuestionAnsweredElsewhereComesBackAsAnOrdinaryMessage() async throws {
+        let (store, runtime, _) = try await answerRefused { [source] _, _ in
             source.thread = askingThread([("c1", false)], resolvedAfter: true)
         }
         #expect(store.questions.isEmpty)
+        let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: InMemoryPersistence(), draftKey: "d2")
+        try composer.restoreRefused(try #require(composer.refused.first).clientMutationId)
+        #expect(composer.draft.text == "1. [H-c1] → \"No\"")
     }
 
     @Test func theAnswersGoOutAsAPlainSendThroughTheComposer() throws {

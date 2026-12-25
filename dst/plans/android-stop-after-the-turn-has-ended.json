@@ -2,33 +2,11 @@
  "guards": "shows a Stop as failed",
  "seed": 77,
  "lag": 1500,
- "clients": [
-  {
-   "id": "expo-1",
-   "kind": "expo"
-  }
- ],
+ "clients": [{"id": "expo-1", "kind": "expo"}],
+ "undo": "refused-stop-settles.patch",
  "steps": [
-  {
-   "at": 100,
-   "do": "start",
-   "on": "expo-1",
-   "chat": 1,
-   "text": "m1 [say]"
-  },
-  {
-   "at": 9000,
-   "do": "send",
-   "on": "expo-1",
-   "chat": 1,
-   "text": "m2 [wait 700]"
-  },
-  {
-   "at": 11200,
-   "do": "stop",
-   "on": "expo-1",
-   "chat": 1
-  }
- ],
- "undo": "refused-stop-settles.patch"
+  {"at": 100, "do": "start", "on": "expo-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 9000, "do": "send", "on": "expo-1", "chat": 1, "text": "m2 [wait 700]"},
+  {"at": 9100, "do": "stop", "on": "expo-1", "chat": 1, "when": {"on": "daemon", "op": 0, "from": "said", "for": 140, "limit": 20000}}
+ ]
 }

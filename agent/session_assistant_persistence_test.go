@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
@@ -260,5 +261,59 @@ func TestSession_AssistantTranscriptFailureStopsBeforeToolDispatch(t *testing.T)
 	}
 	if entry.Turn.Kind != schema.TurnUserInput {
 		t.Fatalf("persisted turn kind = %s, want %s", entry.Turn.Kind, schema.TurnUserInput)
+	}
+}
+
+// A failed transcript append warns the client exactly once, whichever path
+// wrote the turn. The durable and assistant paths also return the failure.
+func TestSession_TranscriptAppendFailureEmitsOneWarning(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		returnsErr bool
+		run        func(*Session) error
+	}{
+		{"user input", false, func(s *Session) error {
+			s.appendTurn(schema.TurnUserInput, llm.User("append"))
+			return nil
+		}},
+		{"durable steering", true, func(s *Session) error {
+			return s.appendSteeringTurnDurably("durable", "")
+		}},
+		{"assistant response", true, func(s *Session) error {
+			return s.appendAssistantTurn(llm.Response{Message: llm.Assistant("assistant")}, ModelAttemptMetadata{})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
+			writer, err := transcript.NewWriterWithFS(fs, "/session.jsonl", transcript.Header{})
+			if err != nil {
+				t.Fatalf("NewWriterWithFS: %v", err)
+			}
+			t.Cleanup(func() { _ = writer.Close() })
+			fs.fail = true
+			s := &Session{transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 8), clock: agenttest.NewFakeClock()}
+
+			err = tc.run(s)
+			if tc.returnsErr && !errors.Is(err, errInjectedTranscriptWrite) {
+				t.Fatalf("append error = %v, want injected transcript write failure", err)
+			}
+			warnings := 0
+			for done := false; !done; {
+				select {
+				case ev := <-s.events:
+					if ev.Kind == events.EventWarning {
+						warnings++
+					}
+				default:
+					done = true
+				}
+			}
+			if warnings != 1 {
+				t.Fatalf("warning events = %d, want 1", warnings)
+			}
+		})
 	}
 }

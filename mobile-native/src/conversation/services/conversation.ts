@@ -32,6 +32,7 @@ import type {
 	ThreadCapabilities,
 	ThreadClearResponse,
 	ThreadForkResponse,
+	ThreadHistoryItemsFetchResponse,
 	ThreadItemPosition,
 	ThreadReadResponse,
 	ThreadTurnsListResponse,
@@ -41,6 +42,7 @@ import type {
 import {
 	acquireThreadSubscription,
 	hydrateThread,
+	isOutlineUnsupportedError,
 	isStaleCursorError,
 	isThreadNotFound,
 	mutationErrorData,
@@ -122,6 +124,9 @@ export interface ConversationServiceOptions<ReadLease = unknown> {
 	readonly onReadComplete?: (lease: ReadLease | undefined, response: ThreadReadResponse) => void | Promise<unknown>;
 }
 
+/** The most positions one request for rows may name. */
+export const MAX_ROWS_AT = 64;
+
 export interface ConversationReadProjection {
 	conversation: MobileConversation;
 	// The store applies out-of-window changes to the older pages it holds.
@@ -164,6 +169,9 @@ export interface ConversationService {
 		hasEarlierItems?: boolean;
 		hasLaterItems?: boolean;
 	}>;
+	/** The current rows at up to MAX_ROWS_AT positions of one record, or null when
+	 * the hub or the session's daemon cannot name rows by position. */
+	rowsAt(incarnation: string, positions: ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse | null>;
 	subscribeNotifications(handler: (n: AnyNotification) => void): () => void;
 	send(input: InputItem[]): Promise<MutationReceipt>;
 	queue(input: InputItem[]): Promise<MutationReceipt>;
@@ -197,13 +205,9 @@ export interface LiveConversationService extends ConversationService {
 	readProjection(ref: string, heldSnapshot?: SnapshotIdentity): Promise<ConversationReadProjection>;
 }
 
-/** A read of the session closed the binding this catalog read belongs to, or
- * has not opened one yet. It says nothing about the hub: the binding a later
- * read opens can ask again. */
-export class ModelCatalogUnboundError extends Error {}
-
 export interface ConversationModelCatalog {
-	/** Rejects with ModelCatalogUnboundError when no one binding spans the read. */
+	/** Rejects when the service is at another session by the time the list
+	 * arrives, or the session's harness or directory changed. */
 	models(): Promise<ModelListResponse>;
 }
 
@@ -347,7 +351,7 @@ export function sessionIsGone(error: unknown): boolean {
 	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
 }
 
-/** An action the service refused by itself, before anything left the phone. */
+/** An action the service refused by itself, before the hub was asked for it. */
 export class ActionNotSentError extends Error {}
 
 function requireObject(raw: unknown, label: string): Record<string, unknown> {
@@ -613,7 +617,7 @@ export function createConversationService<ReadLease = unknown>(
 	function beginOpen(threadRef: string, catchUp = false): number {
 		opening = {
 			ref: threadRef,
-			threadId: ref === threadRef ? threadId : null,
+			threadId: ref === threadRef && !replacedElsewhere ? threadId : null,
 			pushed: null,
 		};
 		// Starting a read invalidates the prior epoch, so a stale answer installs
@@ -852,6 +856,17 @@ export function createConversationService<ReadLease = unknown>(
 			};
 		},
 
+		async rowsAt(incarnation, positions) {
+			const threadRef = requireRef();
+			if (client.initializeResult?.features?.historyOutlineV1 !== true) return null;
+			try {
+				return await client.request("evener/thread/history/items/fetch", { ref: threadRef, incarnation, positions });
+			} catch (error) {
+				if (isOutlineUnsupportedError(error)) return null;
+				throw error;
+			}
+		},
+
 		subscribeNotifications(handler) {
 			if (notificationUnsub !== null) {
 				notificationUnsub();
@@ -1049,13 +1064,14 @@ export function createConversationService<ReadLease = unknown>(
 		},
 
 		async models() {
-			if (ref === null || !modelScope) throw new ModelCatalogUnboundError("No model catalog scope is available.");
-			const epoch = openEpoch;
+			if (ref === null || !modelScope) throw new ActionNotSentError("No model catalog scope is available.");
+			const threadRef = ref;
 			const scope = modelScope;
 			const catalog = await client.request("model/list", { ...scope });
-			// A catch-up read that was already out can move the session elsewhere.
-			if (epoch !== openEpoch || modelScope?.harness !== scope.harness || modelScope?.cwd !== scope.cwd)
-				throw new ModelCatalogUnboundError("The conversation changed while loading models.");
+			// The list depends on the harness and the directory alone, so a read of
+			// the session meanwhile takes nothing from it unless it finds either moved.
+			if (ref !== threadRef || modelScope?.harness !== scope.harness || modelScope?.cwd !== scope.cwd)
+				throw new ActionNotSentError("The conversation changed while loading models.");
 			return catalog;
 		},
 

@@ -40,6 +40,18 @@ import type {
 } from "./types.gen";
 import { foldWarningParams } from "./warningFold";
 
+// The starts of `next` with no queued message parked ahead of them. A start
+// accepted while no turn runs releases what a Stop parked and runs first; one
+// accepted during a turn stands behind the messages queued by then.
+function startsDueIn(model: ThreadModel, next: readonly PendingMutation[]): string[] {
+  const held = new Set((model.pendingMutations ?? []).map((mutation) => mutation.clientMutationId));
+  const due = new Set(model.startsDue);
+  const arrivesDue = model.status.type !== "active" || !next.some((mutation) => mutation.method === "turn/queue");
+  return next
+    .filter(({ method, clientMutationId: id }) => method === "turn/start" && (held.has(id) ? due.has(id) : arrivesDue))
+    .map((mutation) => mutation.clientMutationId);
+}
+
 // history/updated: the full current form of every recorded item and turn an
 // entry changed, merged by version under the one generation state machine.
 function applyHistoryUpdated<M extends ThreadModel>(model: M, params: HistoryUpdatedParams, now: number): M {
@@ -374,6 +386,27 @@ export function notificationTouchesTranscript(method: string): boolean {
 }
 
 /**
+ * Refreshes the turns and items the model already holds from updates that a
+ * read's answer covers but may not repeat: an answer of whole rows names its
+ * window only. Versions decide, so no row returns to an older state. Nothing
+ * is added, the model's position in the record stays, and an update of another
+ * history is ignored.
+ */
+export function refreshHeldRows<M extends ThreadModel>(model: M, notifications: readonly AnyNotification[]): M {
+  const { history } = model;
+  if (!history || history.failed !== undefined || history.invalidatedAtGeneration !== undefined) return model;
+  let turns = history.turns;
+  for (const n of notifications) {
+    if (n.method !== "history/updated" || !notificationTargetsThread(n, model)) continue;
+    const { bootGeneration, epoch, snapshot } = n.params;
+    if (classifySignal(history, { bootGeneration, epoch, incarnation: snapshot.incarnation }) !== "apply") continue;
+    const fragment = wireFragment(n.params.turns, n.params.items, modelImageSessionRoute(model));
+    turns = mergeHistory(turns, withoutNewerPageOmissions(history, fragment, snapshot.length), true);
+  }
+  return turns === history.turns ? model : withDisplay(model, { ...history, turns }, model.overlay ?? {});
+}
+
+/**
  * Which of the notifications delivered between a read's request and its answer
  * to fold onto that answer, in order. A source sends its answer after every
  * update the answer contains and before every later one, but a hub that
@@ -490,7 +523,7 @@ function applyNotificationToThread<M extends ThreadModel>(
     case "thread/pending-mutations/changed": {
       if (!notificationTargetsThread(n, model)) return model;
       const pendingMutations = withHeldImageBytes(n.params.pendingMutations, model.pendingMutations ?? []);
-      return { ...model, pendingMutations, lastFrameAt: now };
+      return { ...model, pendingMutations, startsDue: startsDueIn(model, pendingMutations), lastFrameAt: now };
     }
 
     case "thread/status/changed": {
@@ -503,6 +536,7 @@ function applyNotificationToThread<M extends ThreadModel>(
         quotaResumesAt: heldQuotaResumesAt,
         quotaWaitStartedAt: heldQuotaStamp,
         modelRetry: heldChip,
+        startsDue,
         ...rest
       } = model;
       // A wait ends with its turn — a terminal transition, or a replacement:
@@ -541,6 +575,9 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(rest as M),
         ...(heldChip !== undefined && !endedWaitChip ? { modelRetry: heldChip } : {}),
         ...(n.params.activeTurnId ? { runningTurnId: n.params.activeTurnId } : {}),
+        // A turn that begins takes the start that was due, and a Stop of it can
+        // park the ones behind it.
+        ...(startsDue && (model.status.type === "active" || status.type !== "active") ? { startsDue } : {}),
         status,
         // The context, token, cost and work figures, complete: a figure the
         // block leaves out is one a read leaves out too. A frame without the

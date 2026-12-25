@@ -9,7 +9,7 @@ import {
 	mutationErrorData,
 } from "@evener/appwire-client";
 import type { ComposerMention, ForkParent, InputItem, ThreadClearResponse } from "@evener/appwire-client";
-import { ActionNotSentError, ModelCatalogUnboundError } from "./conversation/services/conversation";
+import { ActionNotSentError } from "./conversation/services/conversation";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -94,7 +94,7 @@ export class CommandNotSentError extends CommandArgumentError {}
  * refused by itself is told apart as not sent. */
 function orNotSent<T>(id: ComposerCommandSpec["id"], call: Promise<T>): Promise<T> {
 	return call.catch((error: unknown) => {
-		if (error instanceof ActionNotSentError || error instanceof ModelCatalogUnboundError)
+		if (error instanceof ActionNotSentError)
 			throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
 		throw error;
 	});

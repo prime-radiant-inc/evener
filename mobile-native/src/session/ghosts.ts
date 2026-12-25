@@ -9,6 +9,7 @@ import {
 	hasForeignHarness,
 	isQueueParked,
 	isTurnActive,
+	runsWithoutDaemon,
 	SHUT_DOWN_STATUSES,
 	sessionControls,
 	type ThreadModel,
@@ -21,10 +22,11 @@ import {
 	type PendingTurnEntry,
 	pendingEntryPreview,
 	queueEntryAt,
+	transcriptMutationIds,
 } from "@evener/appwire-client/state/mutation";
 import type { NativeMutationRecoveryRow } from "../MutationRecoveryPanel";
 
-export type GhostState = "steering" | "queued" | "held" | "sending" | "unconfirmed" | "parked" | "refused";
+export type GhostState = "steering" | "queued" | "held" | "ended" | "sending" | "unconfirmed" | "parked" | "refused";
 
 export type GhostAction = "steerNow" | "sendNow" | "edit" | "cancel" | "check" | "discard";
 
@@ -37,7 +39,9 @@ export type RecoveryGhostRow = Pick<
 	NativeMutationRecoveryRow,
 	"clientMutationId" | "status" | "reason" | "text" | "actions"
 > &
-	Partial<Pick<NativeMutationRecoveryRow, "carriesAttachments" | "queuedText" | "stop">>;
+	Partial<
+		Pick<NativeMutationRecoveryRow, "carriesAttachments" | "queuedText" | "promotedEntryId" | "stop" | "unconfirmed">
+	>;
 
 export type GhostOrigin =
 	| { kind: "queue"; entry: QueueEntryRef }
@@ -67,7 +71,10 @@ export interface Ghost {
 	showDraftAttachments?: boolean;
 }
 
-export type GhostSource = Pick<ThreadModel, "status" | "capabilities" | "queue" | "harness">;
+export type GhostSource = Pick<
+	ThreadModel,
+	"status" | "capabilities" | "queue" | "turns" | "harness" | "servingFacts" | "waitingInputUnknown"
+>;
 
 export interface LocalQueuedEditReadiness {
 	/** The current DraftDocument snapshot, or null when unavailable. */
@@ -108,6 +115,7 @@ const CAPTIONS: Record<GhostState, string> = {
 	steering: "Steering · arrives at the next step",
 	queued: "Queued · sends when this turn ends",
 	held: "Held · you stopped this turn",
+	ended: "Did not run",
 	sending: "Sending…",
 	unconfirmed: "Couldn't confirm this was sent",
 	parked: "Replaced by your new draft",
@@ -136,7 +144,7 @@ const WAITING_BEHIND_UNCONFIRMED = "Will send once you check or discard the unco
 
 const STEERS = new Set(["steer", "drain", "promote"]);
 /** The states of an input the daemon has, whichever client sent it. */
-const HELD_BY_SESSION = new Set(["accepted", "claimed", "held"]);
+const HELD_BY_SESSION = new Set(["accepted", "claimed", "held", "ended"]);
 
 /** `session` is null until the session first loads: the phone's own
  * unconfirmed send and refused messages still show. `connected` is whether
@@ -241,6 +249,9 @@ export function ghosts(
 			);
 		} else if (entry.state === "blockedUnknown") out.push(pendingGhost(entry, "unconfirmed", confirmButtons));
 		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], SENDS_NEXT_TURN));
+		// Its turn ended before the conversation held it: it never sends, and
+		// the session records it as it is.
+		else if (entry.state === "ended") out.push(pendingGhost(entry, "ended", []));
 		else out.push(pendingGhost(entry, "sending", [], sendingCaption(entry)));
 		if (removable) {
 			const ghost = out[first];
@@ -277,13 +288,43 @@ export function ghosts(
 			origin: { kind: "parked", parkId: parked.id },
 		});
 	}
-	for (const row of recovery) out.push(recoveryGhost(row, confirmButtons));
+	// A refused promotion took nothing while its message still waits in the
+	// queue, so the queue alone shows that message. The row comes back if the
+	// message leaves the queue and nothing has settled the promotion.
+	const waitingEntries = new Set(connected ? currentQueueIds(session) : []);
+	for (const row of recovery) {
+		if (row.promotedEntryId !== undefined && waitingEntries.has(row.promotedEntryId)) continue;
+		out.push(recoveryGhost(row, confirmButtons));
+	}
 	return out;
+}
+
+/** The places in the daemon's queue of the messages to show as waiting. The
+ * daemon's history can name a message before its queue lets go of it, and then
+ * the transcript alone shows it. An entry without a submission id stays. */
+export function waitingQueueIndexes({ queue, turns }: Pick<ThreadModel, "queue" | "turns">): number[] {
+	const all = Array.from({ length: queue?.depth ?? 0 }, (_, index) => index);
+	const ids = queue?.clientMutationIds;
+	if (!ids?.length) return all;
+	const recorded = transcriptMutationIds(undefined, turns);
+	return all.filter((index) => !recorded.has(ids[index] ?? ""));
 }
 
 /** What a queued message says: its full text, else its preview, else "". */
 export function queuedMessageText(queue: GhostSource["queue"], index: number): string {
 	return queue?.texts?.[index] || queue?.preview?.[index] || "";
+}
+
+/** The entries the authority over the queue lists: a running daemon, or the
+ * session's journal while no daemon runs it. Every other queue can be out of
+ * date: history that stands in for a failed read, an answer of unknown origin,
+ * a daemon's answer once its session has shut down, and a queue held over from
+ * before because the journal could not be read. */
+function currentQueueIds(session: GhostSource | null): readonly string[] {
+	if (session === null || session.waitingInputUnknown) return [];
+	const { status, servingFacts } = session;
+	const fromDaemon = servingFacts?.servedFrom === "live-daemon" && !SHUT_DOWN_STATUSES.has(status.type);
+	return fromDaemon || runsWithoutDaemon(status, servingFacts) ? (session.queue?.ids ?? []) : [];
 }
 
 function drainsShownQueue(session: GhostSource | null, entry: PendingTurnEntry): boolean {
@@ -312,7 +353,7 @@ function queueGhosts(session: GhostSource): Ghost[] {
 	// Changing the queue of a stopped session takes the runtime it lost.
 	const stopped = SHUT_DOWN_STATUSES.has(session.status.type);
 	const canDrain = sessionControls(session.status.type, session.capabilities, depth).drain;
-	return Array.from({ length: depth }, (_, index): Ghost => {
+	return waitingQueueIndexes(session).map((index): Ghost => {
 		const id = queue?.ids?.[index];
 		const fullText = queue?.texts?.[index] ?? "";
 		const text = queuedMessageText(queue, index) || "Queued message";
@@ -358,7 +399,7 @@ function pendingGhost(
 
 function recoveryGhost(row: RecoveryGhostRow, confirmButtons: GhostAction[]): Ghost {
 	const gone = row.status === "orphaned";
-	const refused = gone || row.status === "rejected";
+	const refused = gone || (row.status === "rejected" && !row.unconfirmed);
 	const canEdit = row.actions.includes("restore");
 	const buttons: GhostAction[] = refused ? (canEdit ? ["edit", "discard"] : ["discard"]) : confirmButtons;
 	let refusal = row.queuedText === undefined ? CAPTIONS.refused : STEER_REFUSED;

@@ -731,9 +731,9 @@ func claimQueueHeadInput(snapshot *clientMutationSnapshot, opts queueHeadClaimOp
 //
 // Accepted input runs in the order it was accepted, so a turn/start or a
 // leftover steer accepted before the head also refuses it: the start path or a
-// steering carrier runs first.
+// steering carrier runs first. So does a turn that waits to go on.
 func queueHeadClaimable(snapshot *clientMutationSnapshot, steering steeringSample) bool {
-	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
+	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld || steering.turnWaits {
 		return false
 	}
 	if _, _, unfinished := activeIncorporatedQueueMutation(snapshot); unfinished {
@@ -977,18 +977,43 @@ func (s *Session) drainSteering() []steeringMessage {
 // and that finalization the steer is in flight (steeringInFlight), which is
 // what keeps reflectDurableClientSteering from putting it back in the queue.
 func (s *Session) popSteeringHead() (steeringMessage, bool) {
-	return s.popSteering(false)
+	return s.popSteering(steeringHolds{})
 }
 
-// popSteering is popSteeringHead for a drain that may hold other sessions'
-// messages: holdPeers skips them, leaving them queued in their order.
-func (s *Session) popSteering(holdPeers bool) (steeringMessage, bool) {
+// steeringHolds names the queued steering that waits for the user. A drain
+// takes everything else and leaves the held entries queued in their order.
+type steeringHolds struct {
+	// peers: other sessions' messages wait (holdsPeerMessages).
+	peers bool
+	// sent: a Stop parked the steers a person sent (userSteeringHeld).
+	sent bool
+}
+
+// keep reports whether msg stays queued. The daemon's own steering and
+// human-note edits always go with the turn that runs.
+func (h steeringHolds) keep(msg steeringMessage) bool {
+	if msg.Source == events.SteeringSourcePeer {
+		return h.peers
+	}
+	return h.sent && msg.ClientMutationID != "" && msg.Kind != events.SteeringKindHumanNote
+}
+
+// withoutHeldSteering takes out of msgs, a copy of the steering queue, what
+// waits for the user, and returns the holds it applied. It is the one place
+// that decides what a drain delivers. The holds are read after the queue: an
+// entry is queued only once the store has settled its hold, so a held one
+// cannot be in msgs unseen.
+func (s *Session) withoutHeldSteering(msgs []steeringMessage) ([]steeringMessage, steeringHolds) {
+	holds := steeringHolds{peers: s.holdsPeerMessages(), sent: s.userSteeringHeld()}
+	return slices.DeleteFunc(msgs, holds.keep), holds
+}
+
+// popSteering is popSteeringHead for a drain that leaves held entries queued.
+func (s *Session) popSteering(holds steeringHolds) (steeringMessage, bool) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
 	s.mu.Lock()
-	head := slices.IndexFunc(s.steeringQueue, func(msg steeringMessage) bool {
-		return !holdPeers || msg.Source != events.SteeringSourcePeer
-	})
+	head := slices.IndexFunc(s.steeringQueue, func(msg steeringMessage) bool { return !holds.keep(msg) })
 	if head < 0 {
 		s.mu.Unlock()
 		return steeringMessage{}, false
@@ -1080,19 +1105,21 @@ func (s *Session) steeringParkedNow() bool {
 
 // steeringSample is what the session alone knows about the work its store calls
 // accepted: the steers a turn took (steeringInFlight), whether a failed attempt
-// parked the rest (steeringParked), and whether nothing here claims a start. A
+// parked the rest (steeringParked), whether a turn waits to go on ahead of all of
+// it (turnToGoOn), and whether nothing here claims a start. A
 // session no serve loop drives, as in `evener run --resume`, leaves a start for
 // the next daemon, so the start holds up nothing that can run now.
 type steeringSample struct {
 	inFlight      map[string]string
 	parked        bool
+	turnWaits     bool
 	noStartRunner bool
 }
 
 // sampleSteering reads steeringSample under s.mu, for a caller about to decide
 // what runs next inside the store's serializer (which must never wait on s.mu).
 func (s *Session) sampleSteering() steeringSample {
-	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), noStartRunner: !s.hasStartRunner()}
+	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), turnWaits: s.turnToGoOn() != nil, noStartRunner: !s.hasStartRunner()}
 }
 
 // hasStartRunner reports whether a serve loop claims this session's starts.
@@ -1164,9 +1191,9 @@ func (s *Session) recordedSteeringAwaitingMark() (ids []string, recorded func(st
 // is now in the transcript that no model request has read. A pass that only
 // retired failed selections, or drained nothing, delivered nothing.
 func (s *Session) injectDrainedSteering() (delivered bool) {
-	batch, holdPeers := s.peekSteeringForTurn()
+	batch, holds := s.peekSteeringForTurn()
 	for range batch {
-		msg, ok := s.popSteering(holdPeers)
+		msg, ok := s.popSteering(holds)
 		if !ok {
 			break
 		}
@@ -1570,14 +1597,19 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 	return err
 }
 
+// interruptedTurnReminder tells the model, on its next request, that the user
+// stopped the turn before.
+func interruptedTurnReminder() string {
+	return systemReminderBlock("The user interrupted the previous turn before it completed. Any partial tool output above is incomplete. Wait for the user's next message before continuing.")
+}
+
 // hasPendingSteering reports whether the next drain would deliver anything.
 func (s *Session) hasPendingSteering() bool {
-	holdPeers := s.holdsPeerMessages()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.ContainsFunc(s.steeringQueue, func(msg steeringMessage) bool {
-		return !holdPeers || msg.Source != events.SteeringSourcePeer
-	})
+	msgs := slices.Clone(s.steeringQueue)
+	s.mu.Unlock()
+	msgs, _ = s.withoutHeldSteering(msgs)
+	return len(msgs) > 0
 }
 
 // hasRunnableUserSteering reports whether user steering is pending that the

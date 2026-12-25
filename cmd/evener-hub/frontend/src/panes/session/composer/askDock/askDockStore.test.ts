@@ -35,6 +35,7 @@ import {
 import { MemoryTranscriptCachePort } from "../../../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../../threadTestUtils";
+import { recoveryComposerDraft } from "../recovery/recoveryDraft";
 import { askDockStore, resetAskDockStoreForTests } from "./askDockStore";
 import { ackAskUserCall, askPendingStatusChanged, ONE_QUESTION } from "./askDockTestUtils";
 
@@ -717,13 +718,15 @@ describe("an answer taken back from the outbox", () => {
     expect(batches()).toEqual([]);
   });
 
-  test("a refusal does not bring back a question that somebody else answered", async () => {
+  test("a refusal does not bring back a question that somebody else answered, and keeps the words for a message", async () => {
     const { batches } = await answerThatWaits((params) => {
       putThreadModel("ref_a", hydrateThread(readResponse("ref_a"), "ref_a", Date.now()));
       throw refusal(params);
     });
     await vi.waitFor(async () => expect(await refusedIds()).toHaveLength(1));
     expect(batches()).toEqual([]);
+    const { recovery } = await readMutationPersistence("ref_a");
+    expect(recovery.map((record) => recoveryComposerDraft(record).text)).toEqual(['1. [Deploy?] → "Yes"']);
   });
 });
 

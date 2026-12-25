@@ -257,7 +257,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source, ""})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)
@@ -294,8 +294,8 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 			old.Ref = cmp.Or(old.Host, "local") + ":" + old.ID
 		}
 		r.Chats[old.Slot] = &old
-		for _, c := range r.chats() { // copies were made of what it was
-			if c.From == source {
+		for _, c := range r.chats() { // copies were made of what it was, but for one made while the answer was on its way
+			if c.From == source && (c.File == "" || parentOf(c, c.ID) != m.Thread.ID) {
 				c.From = &old
 			}
 		}
@@ -379,9 +379,16 @@ func (r *Runner) recordOf(id string) string {
 // copy.
 func (e Entry) same() string { return fmt.Sprint(e.At.UnixNano(), e.Kind, e.Text) }
 
-// inherit marks the entries of a copy that come from its source.
+// inherit marks the entries of a copy that come from its source. Once the
+// source is deleted, they are those from before the copy was made.
 func inherit(rec, source *Record) {
-	if rec == nil || source == nil {
+	if rec == nil {
+		return
+	}
+	if source == nil {
+		for i, e := range rec.Entries {
+			rec.Entries[i].Old = e.At.Before(rec.Made)
+		}
 		return
 	}
 	has := map[string]bool{}

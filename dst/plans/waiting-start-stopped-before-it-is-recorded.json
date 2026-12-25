@@ -1,0 +1,111 @@
+{
+ "seed": 1028780,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 90,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 2616,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 5650,
+   "do": "kill",
+   "on": "hub",
+   "for": 1110
+  },
+  {
+   "at": 5687,
+   "do": "stop",
+   "on": "ios-3",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 25,
+    "file": "transcript.jsonl$",
+    "after": true,
+    "for": 29,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 7054,
+   "do": "archive",
+   "on": "ios-3",
+   "chat": 1
+  },
+  {
+   "at": 7054,
+   "do": "open",
+   "on": "ios-3",
+   "chat": 1
+  },
+  {
+   "at": 7054,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m8 [say]",
+   "when": {
+    "on": "daemon",
+    "op": 16,
+    "quiet": 45000,
+    "after": true,
+    "for": 1718,
+    "limit": 150000
+   }
+  },
+  {
+   "at": 7524,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m9 [say]"
+  },
+  {
+   "at": 7631,
+   "do": "stop",
+   "on": "ios-3",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 8,
+    "file": "mutations/",
+    "from": "said",
+    "after": true,
+    "for": 1137,
+    "locks": 13,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 8157,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m12 [say]",
+   "hasty": true
+  }
+ ],
+ "uses": [
+  "compact",
+  "quiet",
+  "turns"
+ ]
+}

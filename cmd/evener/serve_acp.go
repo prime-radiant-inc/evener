@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
@@ -664,7 +665,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return err
 	}
 	hooks := srv.TranscriptHistoryHooks(id)
-	w.store.SetHistoryHooks(hooks.Recorded, hooks.Published)
+	w.store.SetHistoryHooks(func(rec transcript.Record) {
+		hooks.Recorded(rec)
+		if fullHost != nil {
+			fullHost.session.NoteExternalRecorded(rec.Turn)
+		}
+	}, hooks.Published)
 	// A delegated child's transcript lives beside the root's, under the same
 	// state-dir convention every session/transcript lookup in this codebase
 	// uses; the child's history is projected from it from its first record on.

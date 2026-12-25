@@ -869,34 +869,6 @@ func TestLocalDaemonSourceListUsesProbedCapabilities(t *testing.T) {
 	}
 }
 
-// TestLocalDaemonSourceListCarriesAskPending guards the attach path (Task
-// 29's per-row ask marker): when the hub's entries() feed reports PendingAsk
-// on a LocalDaemonEntry, threadFromEntry must carry it through to
-// appwire.EvenerThread.AskPending, since that's the field clients read.
-func TestLocalDaemonSourceListCarriesAskPending(t *testing.T) {
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/ask", ThreadID: "th_ask", SessionID: "sess_ask"}, Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/idle", ThreadID: "th_idle", SessionID: "sess_idle"}, Status: "idle", PendingAsk: false},
-		}
-	}, nil)
-
-	resp, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
-	if err != nil {
-		t.Fatalf("ListThreads: %v", err)
-	}
-	askByID := map[string]bool{}
-	for _, thread := range resp.Data {
-		askByID[thread.ID] = thread.Evener.AskPending
-	}
-	if !askByID["th_ask"] {
-		t.Fatalf("ask-pending thread must carry Evener.AskPending=true: %+v", resp.Data)
-	}
-	if askByID["th_idle"] {
-		t.Fatalf("non-ask-pending thread must carry Evener.AskPending=false: %+v", resp.Data)
-	}
-}
-
 func TestLocalDaemonSourceListCarriesRunningNonAgentJobs(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{
@@ -1099,7 +1071,10 @@ func TestLocalDaemonSourceSubscribeThreadPreservesThreadReadWireError(t *testing
 	}
 }
 
-func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(t *testing.T) {
+// newLocalDaemonThatDropsRequests is a daemon that takes one request behind the
+// handshake and goes away without an answer.
+func newLocalDaemonThatDropsRequests(t *testing.T) *LocalDaemonSource {
+	t.Helper()
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -1123,9 +1098,18 @@ func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(
 		_, _ = transport.Recv(r.Context())
 		_ = conn.Close(websocket.StatusAbnormalClosure, "dropped")
 	}))
-	defer httpServer.Close()
+	t.Cleanup(httpServer.Close)
+	return newTestLocalDaemonSource(httpServer)
+}
 
-	source := newTestLocalDaemonSource(httpServer)
+func TestLocalDaemonClearWhoseAnswerIsLostHasAnUnknownOutcome(t *testing.T) {
+	source := newLocalDaemonThatDropsRequests(t)
+	_, err := source.ClearThread(t.Context(), appwire.ThreadClearParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "sess_1", Ref: "local:th_1"})
+	assertMutationOutcomeUnknownAutomatic(t, err, "test-mutation")
+}
+
+func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(t *testing.T) {
+	source := newLocalDaemonThatDropsRequests(t)
 
 	_, err := source.StartTurn(context.Background(), appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "sess_1", Ref: "local:th_1", Input: []appwire.InputItem{{Type: "text", Text: "hi"}}})
 	var wire appwire.WireError

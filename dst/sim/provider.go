@@ -4,6 +4,7 @@ package sim
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -66,6 +67,7 @@ type Call struct {
 	bare    bool          // answers with text instead of the communicate tool
 	form    bool          // the last answer has to fill in a form
 	heard   []chatMessage // the request, until it is answered
+	from    *kernel.Proc  // who asked
 }
 
 func newProvider(w *World) *Provider {
@@ -80,9 +82,15 @@ func (p *Provider) run(*kernel.Proc) int {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", p.models)
 	mux.HandleFunc("/v1/chat/completions", p.chat)
-	_ = http.Serve(l, mux)
+	s := http.Server{Handler: mux, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, asker{}, c.(*kernel.Conn).Peer())
+	}}
+	_ = s.Serve(l)
 	return 0
 }
+
+// asker names the process at the other end of a request's connection.
+type asker struct{}
 
 func (p *Provider) models(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("Content-Type", "application/json")
@@ -134,6 +142,24 @@ var (
 		`|Watch frame\n(?:(?:[a-z_]+:| ).*(?:\n|\z))*`)
 	watchNote = regexp.MustCompile(`V-[md][0-9]+\.[0-9]+\.[0-9]+#[0-9]+`) // is in every message of a watch on work
 )
+
+// idle counts the turns at the end of a conversation that ended without a word
+// from anybody else after them.
+func idle(messages []chatMessage) int {
+	n := 0
+	for _, m := range slices.Backward(messages) {
+		if m.Role == "tool" {
+			continue
+		}
+		if m.Role != "assistant" || slices.ContainsFunc(m.ToolCalls, func(t chatToolCall) bool {
+			return t.Function.Name != "communicate" || !strings.Contains(t.Function.Arguments, "end_turn")
+		}) {
+			break
+		}
+		n++
+	}
+	return n
+}
 
 type directive struct {
 	verb string
@@ -216,6 +242,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		defer func() { p.away-- }()
 	}
 	c := &Call{At: p.w.Now().Microseconds(), Begun: begun, Session: r.Header.Get("session_id"), Model: body.Model, Effort: body.Effort}
+	c.from, _ = r.Context().Value(asker{}).(*kernel.Proc)
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {
@@ -299,6 +326,9 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	c.Did, c.last = d.verb, c.Round+1 >= len(script) || d.verb == "ask" || d.verb == "hush"
 	c.form = slices.ContainsFunc(body.Tools, func(tool json.RawMessage) bool { return bytes.Contains(tool, []byte(reportForm)) })
 	p.w.K.Trace.Note("provider", "asked", fmt.Sprintf("%s round %d try %d: %s", c.Marker, c.Round, c.Try, d.verb))
+	if idle(body.Messages) == 3 { // news that came while the model thought is new to it in the next turn
+		p.w.fault("loop", c.Marker+" begins one turn after the other, though nobody tells it anything")
+	}
 	c.heard = body.Messages
 	defer func() { c.heard = nil }()
 	if !pause(r, p.thinks()) {

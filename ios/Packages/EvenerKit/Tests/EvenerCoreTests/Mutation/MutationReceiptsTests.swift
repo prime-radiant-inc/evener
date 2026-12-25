@@ -157,8 +157,8 @@ struct MutationDispatchOutcomeTests {
             return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
         }
         let record = try send(runtime, "busy")
-        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
-        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.attempted == false })
+        await until { connection.calls(to: .turnStart).count == 1 }
+        await until { runtime.store.outbox(record.clientMutationId)?.attempted == false }
         #expect(runtime.store.outbox(record.clientMutationId)?.state == .submitting)
         await runtime.scan()
         #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [record.clientMutationId, record.clientMutationId])

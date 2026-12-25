@@ -455,7 +455,7 @@ public final class ComposerStore {
             statusType: thread?.status.type ?? "",
             capabilities: thread?.capabilities ?? ThreadCapabilities(),
             queueDepth: thread?.queue?.depth ?? 0,
-            hasPendingSend: runtime.hasPendingSend(to: ref),
+            hasPendingSend: runtime.hasPendingSend(to: ref, on: thread),
             connected: runtime.isConnected,
             recovery: recovery,
             policy: .native,
@@ -599,7 +599,7 @@ public final class ComposerStore {
             verb = .send
         } else {
             verb = try self.verb(for: thread.sendDecision(
-                hasPendingSend: runtime.hasPendingSend(to: ref), connected: runtime.isConnected))
+                hasPendingSend: runtime.hasPendingSend(to: ref, on: thread), connected: runtime.isConnected))
         }
         let input = ComposerInput.build(text: text)
         return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
@@ -645,16 +645,18 @@ public final class ComposerStore {
     /// with its attachments restaged, and drops the refused row.
     public func restoreRefused(_ clientMutationId: String) throws {
         guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
-        try restore(record)
+        try restore(record, refused: true)
         try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
     }
 
-    private func restore(_ record: MutationRecord) throws {
+    private func restore(_ record: MutationRecord, refused: Bool = false) throws {
         guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
-        let refusedText = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
-        var original = ComposerDraft(text: refusedText)
+        let text = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
+        // Mentions hold positions in the text; a form's reply has none.
+        let formReply = refused && (record.composerMentions ?? []).isEmpty
+        var original = ComposerDraft(text: formReply ? AskQuestions.refusedReplyText(text) : text)
         original.inlineSelections = record.composerMentions
         original.stagedAnchors = record.composerAttachmentAnchors
         var nextMarker = draft.nextMarker
@@ -749,8 +751,8 @@ public final class ComposerStore {
                let record = runtime.store.waitingInput(clientMutationId, targetRef: ref) {
                 return record.canRestoreDraft ? [.edit, .remove] : [.remove]
             }
-            let isUnsent = runtime.store.outbox(clientMutationId)?.isUnsent == true
-            return isUnsent || row.state == .uncertain ? [.remove] : []
+            // The row can be older than what the phone knows of its message.
+            return runtime.store.outbox(clientMutationId)?.isDiscardable == true ? [.remove] : []
         case .queue:
             guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
                 let entry = liveEntry(of: row, in: thread)

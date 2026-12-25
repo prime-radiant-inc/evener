@@ -35,6 +35,7 @@ type Submission struct {
 	Withdrawn string `json:"withdrawn,omitempty"`
 	starting  bool   // the first message of a new session
 	again     bool   // it came back to the box and was sent anew
+	heldUp    bool   // Start waited for the answer to an earlier command
 	blind     bool   // it started a session at a hub that cannot tell a repeated start from a new one
 	text      string // as planned
 	boot      int    // which start of the client took it
@@ -88,6 +89,7 @@ type Runner struct {
 	unsure   map[string]bool             // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                      // counts while the runner listens
 	answered map[string]time.Duration    // by client and batch: when a question was answered
+	picked   []pickedAnswer              // the answers that people gave
 	settling bool                        // the disturbances are over
 	leaving  *kernel.Proc                // the hub that was last asked to end
 	vanished time.Duration               // when connections last led nowhere
@@ -563,7 +565,7 @@ func (r *Runner) Do(s Step) {
 func (r *Runner) pressStop(c *Client, chat *Chat, action map[string]any, tries int) {
 	stopped := func(taken bool, _ string) {
 		if taken && chat != nil {
-			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat})
+			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat, c.ID})
 		}
 	}
 	for {
@@ -743,14 +745,23 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		// The session started before opened in its place. The form keeps what was
 		// typed, and the person opens it again.
 		away := why == "the new-session form went away"
+		// The hub answers one connection in order, so what the form reads waits
+		// behind a command whose daemon is slow (docs/product/friction.md, H18).
+		// The form has to fill by itself soon after that command is answered.
+		behind := x.starting && !taken && why == "Start is disabled: waiting" && r.behindCommand(c)
 		if taken {
 			r.tookBy[x.Marker] = c
+			if x.heldUp {
+				r.W.known("a slow session holds up the client", fmt.Sprintf("%s could start %s only after an earlier command was answered", c.ID, x.Marker))
+			}
+		} else if x.heldUp = x.heldUp || behind; behind {
+			tries++
 		} else if !away || tries == 1 {
 			down.why = why
 			r.turnedDown(down)
 		}
 		r.W.K.Trace.Note(x.Client, "sent", fmt.Sprintf("%s taken=%v %s", x.Marker, taken, why))
-		if chat != nil && (away || why == "the model is not offered") && tries > 1 {
+		if chat != nil && (away || behind || why == "the model is not offered") && tries > 1 {
 			chat.starting = c
 			r.W.After(2*time.Second, func() {
 				chat.starting = nil
@@ -777,6 +788,23 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 		return
 	}
 	note(taken, why)
+}
+
+// behindCommand reports whether a command of this client to a session is still
+// without an answer, or one that took long was answered so recently that the
+// form may still be filling.
+func (r *Runner) behindCommand(c *Client) bool {
+	if c.released > 0 && r.W.Now()-c.released < 5*time.Second {
+		return true
+	}
+	for _, s := range c.conns {
+		for _, a := range s.asks {
+			if strings.HasPrefix(a.method, "turn/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // machineOf is what a person chooses in the form of a new session that shall
@@ -878,10 +906,12 @@ type ViewState struct {
 	Toasts   []string            `json:"toasts"`
 	Pages    []string            `json:"pages"`
 	Listed   map[string][]string `json:"listed"`
+	Folded   bool                `json:"folded"` // a part of that page stands closed
 	Alerts   []string            `json:"alerts"`
 	Projects []struct {
 		Key      string `json:"key"`
 		Favorite bool   `json:"favorite"`
+		Folded   bool   `json:"folded"`
 	} `json:"projects"`
 }
 
@@ -919,7 +949,8 @@ type PaneState struct {
 		Batch     string `json:"batch"`
 		Sending   bool   `json:"sending"`
 		Questions []struct {
-			Key string `json:"key"`
+			Key    string `json:"key"`
+			Header string `json:"header"`
 		} `json:"questions"`
 	} `json:"questions"`
 }
@@ -967,6 +998,13 @@ func (c *Client) shows(marker string) bool {
 	})
 }
 
+// pickedAnswer is an answer that a person gave in a client. The header names its first
+// question.
+type pickedAnswer struct {
+	client, ref, header string
+	at                  int64
+}
+
 // answer picks an answer to the first question on the screen. It reports
 // whether the client sends it.
 func (r *Runner) answer(c *Client, pick int) bool {
@@ -985,7 +1023,11 @@ func (r *Runner) answer(c *Client, pick int) bool {
 	for range v.Open.Questions[0].Questions {
 		answers = append(answers, []string{"left", "right"}[pick%2])
 	}
+	at := r.W.Now().Microseconds()
 	taken, why := r.act(c, map[string]any{"do": "answer", "answers": answers})
+	if taken || why == "pending" {
+		r.picked = append(r.picked, pickedAnswer{c.ID, v.Open.Ref, v.Open.Questions[0].Questions[0].Header, at})
+	}
 	if taken {
 		key := c.ID + " " + v.Open.Questions[0].Questions[0].Key
 		if at, ok := r.answered[key]; ok && r.calm(at, 10*time.Second, 5*time.Second) {

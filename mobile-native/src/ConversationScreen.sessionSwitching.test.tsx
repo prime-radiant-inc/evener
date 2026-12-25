@@ -136,6 +136,50 @@ describe("moving between sessions (spec 8.3, 13.2)", () => {
 		expect(navigation.setParams).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.anything() }));
 	});
 
+	it("drops the title it was opened by when a Clear puts another conversation under the ref", async () => {
+		const ref = "ref-cleared";
+		const standIn = "session b2C3d4";
+		const served = thread(ref, "idle");
+		const evener = { ...served.evener, capabilities: { ...CAPABILITIES, clear: true } };
+		const opened = { ...served, name: "session a1B2c3", evener };
+		const replacement = {
+			...opened,
+			id: "thread-replacement",
+			name: standIn,
+			evener: { ...evener, instanceId: "instance-replacement" },
+		};
+		const { tree, hub, route } = await mount(opened, { title: "Look at the flaky test" });
+		const answer = hub.client.request.bind(hub.client);
+		vi.spyOn(hub.client, "request").mockImplementation((async (method: string, params: Record<string, unknown>) => {
+			if (method !== "thread/clear") return answer(method as never, params as never);
+			otherThreads.set(ref, replacement);
+			return {
+				ref,
+				thread: replacement,
+				receipt: {
+					clientMutationId: params.clientMutationId,
+					disposition: "applied",
+					threadId: replacement.id,
+					projectionState: "reflected",
+					instanceId: "instance-replacement",
+				},
+			};
+		}) as never);
+		vi.mocked(navigation.setParams).mockClear();
+
+		await type(tree, "/clear");
+		await press(tree, "Clear");
+		await settle();
+		expect(vi.mocked(navigation.setParams).mock.calls.at(-1)).toEqual([{ title: standIn }]);
+
+		// A title the screen gets for the new conversation is that one's own.
+		vi.mocked(navigation.setParams).mockClear();
+		const retitled = { ...route, params: { ...route.params, title: "Look at the second one" } };
+		await act(async () => tree.update(<SessionScreen route={retitled} navigation={navigation} />));
+		await settle();
+		expect(navigation.setParams).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.anything() }));
+	});
+
 	it("never counts this session, and shows no Next when nobody else needs you", async () => {
 		fleet.live = [];
 		fleet.needsYou = [fleetSession("ref-alone", { state: "errored", updated_at: at(1) })];

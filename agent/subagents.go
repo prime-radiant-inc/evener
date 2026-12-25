@@ -122,7 +122,8 @@ type subagent struct {
 	driving          bool                      // a drive-down notification turn (§3), or a committed delegate start not yet handed to its run, is in flight on this idle child
 	driveCancel      context.CancelFunc        // cancels the drive turn in flight; nil when none is
 	driveStopped     bool                      // a Stop (stopDrive) cancelled the drive turn in flight
-	fatalRunGated    bool                      // terminal run error freezes automatic drives until an explicit resume
+	fatalRunGated    bool                      // terminal run error freezes automatic drives; delegateRunBar says until when
+	diskCuts         int                       // consecutive runs that only the disk ended
 	finalizing       bool                      // the run accepts no input while owned work drains and terminal state/notify ownership are handed off
 	// disposeGated freezes a quiescent, retained TERMINAL child while a dispose op
 	// (spec §P1 step 4) evaluates and evicts it: no wake-edge drive may launch and
@@ -2188,7 +2189,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -2335,6 +2336,11 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		stopped := sub.driveStopped
 		sub.driveCancel, sub.driveStopped = nil, false
 		sub.mu.Unlock()
+		if stopped {
+			// A tool call already in flight when the Stop landed can have armed
+			// a timer behind it. The turn arms no more, so this ends the last.
+			childSess.endOwnTimers()
+		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
@@ -2381,12 +2387,28 @@ func (a *subagent) gateFatalRun(err error) error {
 	if a == nil || err == nil {
 		return nil
 	}
+	byDisk := stoppedByDisk(err)
 	a.mu.Lock()
 	a.fatalRunGated = true
+	if byDisk {
+		a.diskCuts++
+	} else {
+		a.diskCuts = 0
+	}
+	diskCuts := a.diskCuts
 	a.mu.Unlock()
+	if stableDelegateChild(a.sess) {
+		bar := a.sess.delegateController.barDelegateRuns(a.sess.owningDelegateID, byDisk)
+		if byDisk {
+			a.awaitDisk(bar, backoffDelay(diskCuts-1, jobNotificationRetryInitialDelay, diskRunRetryMaxDelay))
+		}
+	}
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
+		// The gate refuses every turn a timer could start, so an armed one would
+		// hold the runtime without ever waking the delegate.
+		a.sess.endOwnTimers()
 		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
 		return cleanupErr
 	}
@@ -2434,6 +2456,21 @@ func resetSubagentForRunLocked(sub *subagent, cancel context.CancelFunc, started
 	// The run drains the child's attention, so a refusal recorded on the guard
 	// it takes over is no longer owed a re-drive.
 	sub.attentionDriveRefused = false
+}
+
+// endWithoutRun ends a child whose first run failed to start with err. A new
+// child counts as running from its construction on, and only the run it was
+// built for ends that otherwise.
+func (a *subagent) endWithoutRun(err error) {
+	endedAt := a.sess.sclock().Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cancel()
+	a.running = false
+	a.status = SubagentFailed
+	a.err = err
+	a.endedAt = &endedAt
+	close(a.done)
 }
 
 func (s *Session) launchSubagentRun(runCtx context.Context, sub *subagent, runCancel context.CancelFunc, input string, inputProvenance *provenance.Causal) {
@@ -3027,6 +3064,9 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	a.endedAt = &finalizeTime
 	runEnd := classifyRunEnd(f.err, a.cancelRequested)
 	a.status = runEnd.status
+	if !stoppedByDisk(f.err) {
+		a.diskCuts = 0
+	}
 	// The payload is non-nil exactly when the run published Exhausted
 	// (classifier contract), so its presence alone is the overwrite decision.
 	if runEnd.exhaustion != nil {
@@ -3034,11 +3074,18 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	}
 	done := a.done
 	a.endEmitted = true
+	userStopped := a.userStopRequested
 	a.mu.Unlock()
 	if hook := a.sess.cfg.testOnly.subagentAfterFinalStatePublish; hook != nil {
 		hook(a)
 	}
 	if f.stableRun && a.sess.delegateController != nil {
+		// A tool call already in flight when the Stop landed can have armed a
+		// timer behind it. The run arms no more, so this ends the last one
+		// before the Stop reports itself complete.
+		if userStopped || a.sess.delegateController.stopPending(f.lease.delegateID) {
+			a.sess.endOwnTimers()
+		}
 		f.finish.endedAt = finalizeTime
 		// The report this finish queues carries this run's lineage, whatever
 		// delivery plan it gets: a report queued behind an undelivered head

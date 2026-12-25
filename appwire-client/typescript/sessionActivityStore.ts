@@ -129,6 +129,9 @@ interface ResourceRead {
   failures: number;
   /** The last failure was the subscription's, before this resource was asked. */
   subscriptionFailed: boolean;
+  /** The read was asked for only because a served collection put its refusal in
+   * doubt. Any other demand that starts or joins it clears this. */
+  revived: boolean;
   timer: unknown | null;
   cursor: string | undefined;
   epoch: string | undefined;
@@ -183,6 +186,7 @@ const resourceRead = (): ResourceRead => ({
   pageQueued: false,
   failures: 0,
   subscriptionFailed: false,
+  revived: false,
   timer: null,
   cursor: undefined,
   epoch: undefined,
@@ -580,10 +584,16 @@ export class SessionActivityStore {
     }
     return generation;
   }
-  private request(resource: SessionActivityResource, mode: "root" | "page", explicit = false): Promise<void> {
+  private request(
+    resource: SessionActivityResource,
+    mode: "root" | "page",
+    explicit = false,
+    revived = false,
+  ): Promise<void> {
     if (this.disposed || (!explicit && this.readState(resource).permanent)) return Promise.resolve();
     this.listen();
     const read = this.reads[resource];
+    read.revived = revived;
     this.cancelTimer(read);
     if (explicit) read.oneShot = true;
     if (mode === "root") read.rootQueued = true;
@@ -925,8 +935,10 @@ export class SessionActivityStore {
         // A read that was standing in for the delegates failed for good: the
         // invalidation suppressed the delegate read because this one would carry
         // the capability back, and nothing else would now reveal that the
-        // ancestor released its runtime.
-        if (permanent && resource !== "delegates") this.reconcileDelegates();
+        // ancestor released its runtime. A revived summary stood in for
+        // nothing: the collection that revived it carried the capability, and a
+        // delegate read here would be served and revive the summary again.
+        if (permanent && resource !== "delegates" && !read.revived) this.reconcileDelegates();
         if (!permanent) this.retry(resource, cursor ? "page" : "root");
         else if (subscribed && resource === "summary" && this.warmedCounts.size > 0) this.reviveSummary();
       }
@@ -964,12 +976,13 @@ export class SessionActivityStore {
   }
   /** A served collection disproves a refusal that the session has no source to
    * answer, so the summary is asked for again: once for each served read, since
-   * sending it empties `warmedCounts`. A source that refuses the request itself
-   * refuses it whatever else it serves. */
+   * sending it empties `warmedCounts`. Refused again, it causes no collection
+   * read of its own, so a summary that stays refused comes to rest. A source
+   * that refuses the request itself refuses it whatever else it serves. */
   private reviveSummary(): void {
     if (this.reads.summary.observers === 0 || requestRefused(this.state.summaryState.error)) return;
     this.change("summary", { permanent: false, pending: true });
-    this.schedule("summary", 100);
+    this.schedule("summary", 100, "root", true);
   }
   /** A read that subscribes to the session disproves the refusal that kept
    * resources from being asked at all, whoever sent it. Observed ones are asked
@@ -1779,17 +1792,22 @@ export class SessionActivityStore {
     }
   }
   private retry(resource: SessionActivityResource, mode: "root" | "page" = "root"): void {
-    const failures = this.reads[resource].failures;
-    this.schedule(resource, Math.min(30000, 1000 * 2 ** Math.min(5, Math.max(0, failures - 1))), mode);
+    const { failures, revived } = this.reads[resource];
+    this.schedule(resource, Math.min(30000, 1000 * 2 ** Math.min(5, Math.max(0, failures - 1))), mode, revived);
   }
-  private schedule(resource: SessionActivityResource, delayMs: number, mode: "root" | "page" = "root"): void {
+  private schedule(
+    resource: SessionActivityResource,
+    delayMs: number,
+    mode: "root" | "page" = "root",
+    revived = false,
+  ): void {
     const read = this.reads[resource];
     if (this.disposed || read.observers === 0 || this.client.state !== "ready" || this.readState(resource).permanent)
       return;
     this.cancelTimer(read);
     read.timer = this.clock.setTimeout(() => {
       read.timer = null;
-      void this.request(resource, mode);
+      void this.request(resource, mode, false, revived);
     }, delayMs);
   }
   private pacePage(read: ResourceRead): Promise<void> {

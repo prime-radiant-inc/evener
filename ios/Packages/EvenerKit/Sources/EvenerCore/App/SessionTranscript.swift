@@ -81,8 +81,8 @@ public final class SessionTranscript {
     @ObservationIgnored private var displayCache: TranscriptTimelineCache?
     @ObservationIgnored private var searchCache: TranscriptTimelineCache?
     /// The client mutation ids of the items `rows` was projected from, and of
-    /// the messages those items brought. A pending input named here is already
-    /// on screen as its recorded row.
+    /// the messages those items brought. A pending input or queue entry named
+    /// here is already on screen as its recorded row.
     private var recorded: Set<String> = []
     private var reading: ReadingRecord
     @ObservationIgnored private var projectedTurns: [TurnModel]?
@@ -147,7 +147,7 @@ public final class SessionTranscript {
             !recorded.contains($0.clientMutationId) && !retired.contains(clientInputPrefix + $0.clientMutationId)
         }
         return PendingRows(queue: model?.queue, statusType: model?.status.type ?? "", pending: inputs,
-                           projected: projected)
+                           projected: projected, startsBehindParked: model?.startsBehindParked ?? [], recorded: recorded)
     }
 
     /// Whether the dock under this transcript has its cards for waiting

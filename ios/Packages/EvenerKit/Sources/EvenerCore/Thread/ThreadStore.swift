@@ -66,6 +66,10 @@ public final class ThreadStore {
     public private(set) var unplacedWarnings: [UnplacedWarning] = []
     /// Set while the newest read failed; cleared by the next success.
     public private(set) var readFailure: ThreadReadFailure?
+    /// Set when a read finds that the hub cannot read the history. A later
+    /// read that fails for another reason says nothing of the history, so only
+    /// one that lands clears it.
+    public private(set) var historyUnreadable = false
     /// Older-page demand. `olderPages.request()` asks for the page before the
     /// oldest loaded one. It reads nothing once the store is closed.
     @ObservationIgnored public let olderPages: HistoryPaging
@@ -81,7 +85,7 @@ public final class ThreadStore {
     @ObservationIgnored private let wire: any ThreadWire
     @ObservationIgnored private let history: ThreadHistoryWire
     @ObservationIgnored private let lease: ThreadLease
-    @ObservationIgnored private let clock: any SessionClock
+    @ObservationIgnored let clock: any SessionClock
     @ObservationIgnored private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var readInFlight = false
     @ObservationIgnored private var rereadRequested = false
@@ -98,7 +102,7 @@ public final class ThreadStore {
     private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextWarningID = 0
     /// Counts connection changes, so a page from before one is dropped.
-    @ObservationIgnored private var connectionEpoch = 0
+    @ObservationIgnored private(set) var connectionEpoch = 0
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var checkpointLoad: Task<ConversationCheckpoint?, Never>?
     @ObservationIgnored private var reconnectCheckpoint: ConversationCheckpoint?
@@ -112,6 +116,11 @@ public final class ThreadStore {
     @ObservationIgnored private let pageRereads: HistoryPaging
     @ObservationIgnored private var bodyFetch: Task<Void, any Error>?
     private var usesOutline: Bool { supportsOutline && wire.offersHistoryOutlines }
+    /// What arrived since the newest latest-window read went out. Only its
+    /// answer tells which of it the answer lacks (`notificationsPastRead`).
+    /// Nil when no read is out, or when frames were lost since it went out:
+    /// what follows a loss cannot fold onto an answer from before it.
+    @ObservationIgnored private var framesDuringRead: FramesDuringRead?
     /// A body fetch completes an outline read at its original position in the frame stream.
     @ObservationIgnored private var framesAfterOutline: [ThreadNotification]?
     @ObservationIgnored private var coldWarningSource: ConversationCheckpoint?
@@ -147,6 +156,12 @@ public final class ThreadStore {
         var since: SnapshotIdentity
         /// Tells a read started before the newest resync from one after it.
         var resyncs: Int
+    }
+
+    private struct FramesDuringRead {
+        /// The read went out with no thread to fold them into meanwhile.
+        let foundNoThread: Bool
+        var notifications: [ThreadNotification] = []
     }
 
     private struct StalePages {
@@ -233,6 +248,7 @@ public final class ThreadStore {
     func connectionChanged() {
         supportsOutline = true
         if let checkpoint = conversationCheckpoint { reconnectCheckpoint = checkpoint }
+        framesDuringRead = nil
         framesAfterOutline = nil
         pageRereads.cancel("store")
         connectionEpoch += 1
@@ -258,16 +274,24 @@ public final class ThreadStore {
             if framesAfterOutline?.count == 512 { replayFramesAfterOutline() }
             return
         }
+        framesDuringRead?.notifications.append(notification)
+        fold(notification)
+    }
+
+    /// Folds `notification` into the held thread, if there is one. `again` is
+    /// a frame an answer replaced the effect of: the reread it asked for and
+    /// the warning it left still stand.
+    private func fold(_ notification: ThreadNotification, again: Bool = false) {
         guard !closed, let before = state.map({ FoldFacts($0, for: notification) }) else { return }
         state?.apply(notification, now: clock.wallTime())
         guard let after = state.map({ FoldFacts($0, for: notification) }) else { return }
-        if case .warning(let params) = notification, !after.showsActiveTurn {
+        if !again, case .warning(let params) = notification, !after.showsActiveTurn {
             recordUnplacedWarning(params, afterItem: before.lastShownItem)
         }
         if case .resync = notification, let since = completeCut {
             missed = MissedFrames(since: since, resyncs: (missed?.resyncs ?? 0) + 1)
         }
-        if owesReread(notification, before: before, after: after) { requestRead() }
+        if !again, owesReread(notification, before: before, after: after) { requestRead() }
     }
 
     /// What deciding a fold's aftermath takes from the thread on either side
@@ -290,7 +314,7 @@ public final class ThreadStore {
             invalidatedAtGeneration = state.model.history?.invalidatedAtGeneration
             activeTurnId = state.model.activeTurnId
             turnsRevision = state.turnsRevision
-            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue {
+            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue, !state.model.hasOvertaken(frame) {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
@@ -505,6 +529,8 @@ public final class ThreadStore {
             return true
         } catch let error as WireCallError where error.evenerErrorInfo == ErrorInfo.transcriptItemCursorStale.rawValue {
             return false
+        } catch is MissingBodies {
+            return false
         } catch where isMethodNotFound(error) || (error as? WireCallError)?.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
             if epoch == connectionEpoch { supportsOutline = false }
             return false
@@ -531,6 +557,7 @@ public final class ThreadStore {
                 appliedGeneration: 0, issuedGeneration: answer.requestGeneration, turns: checkpoint.turns)
             fields.history?.observedPages = checkpoint.observedPages ?? []
             fields.history?.unansweredResync = model?.history?.unansweredResync
+            if let held = model { fields.keepWaitingInput(of: held) }
             state = ThreadSyncState(model: fields)
         }
         readLanded(read, answer)
@@ -540,6 +567,12 @@ public final class ThreadStore {
         let frames = framesAfterOutline
         framesAfterOutline = nil
         for frame in frames ?? [] { receive(frame) }
+    }
+
+    /// Folds what overtook `response` onto it.
+    private func replayFramesPastRead(_ response: ThreadHistoryReadResponse) {
+        guard let during = framesDuringRead else { return }
+        for frame in notificationsPastRead(response, during.notifications) { fold(frame, again: !during.foundNoThread) }
     }
 
     private func readLanded(_ read: Int, _ response: ThreadHistoryReadResponse) {
@@ -556,10 +589,15 @@ public final class ThreadStore {
         if !closed {
             applyRead(response)
             settleMissedFrames(read, response, disposition)
-            if disposition != .discard { readObserver?(response, readStartedAt) }
+            // A discarded answer replaced nothing, so nothing is folded again.
+            if disposition != .discard {
+                replayFramesPastRead(response)
+                readObserver?(response, readStartedAt)
+            }
         }
         replayFramesAfterOutline()
         readFailure = nil
+        historyUnreadable = false
         // A retry an earlier failure scheduled has nothing left to do.
         retryTask?.cancel()
         retryTask = nil
@@ -596,6 +634,7 @@ public final class ThreadStore {
 
     private func readSettled(_ read: Int, _ outcome: Result<ThreadHistoryReadResponse, any Error>) {
         readInFlight = false
+        framesDuringRead = nil
         let settled = readWaiters.filter { $0.read <= read }
         readWaiters.removeAll { $0.read <= read }
         for waiter in settled { waiter.continuation.resume(with: outcome) }
@@ -606,6 +645,7 @@ public final class ThreadStore {
     }
 
     private func issueRead() -> UInt {
+        framesDuringRead = FramesDuringRead(foundNoThread: state == nil)
         guard state?.model.history != nil else {
             issuedWithoutHistory += 1
             return issuedWithoutHistory
@@ -676,6 +716,7 @@ public final class ThreadStore {
             // The history shown stays, marked failed, until a read lands. The
             // hub can serve it again without an event to say so.
             mutate { $0.applyHistoryReadFailure(HistoryFailure(errorInfo: info), requestGeneration: generation) }
+            historyUnreadable = true
         }
         let deleted = wireError?.mutationOutcome == .targetDeleted
         let permanent = info == ErrorInfo.upgradeRequired.rawValue || deleted
@@ -882,7 +923,8 @@ public final class ThreadStore {
         guard !wanted.isEmpty else { return }
         while !Task.isCancelled, !closed {
             if let bodyFetch {
-                try await bodyFetch.value
+                // Its failure belongs to the rows it asked for.
+                _ = await bodyFetch.result
                 continue
             }
             guard let model, let held = model.history, held.isLive, let incarnation = held.incarnation else {
@@ -919,6 +961,9 @@ public final class ThreadStore {
                         requestRead()
                     }
                     throw error
+                } catch let missing as MissingBodies {
+                    if current() { requestRead() }
+                    throw missing
                 }
                 guard let bodies = fetched, current() else {
                     if current() { requestRead() }

@@ -159,6 +159,9 @@ func (c *Client) asked(s *socket, data string) {
 		}
 		if m.Params.Mutation != "" {
 			c.w.first[m.Params.Mutation] = first
+			if !again && len(m.Params.Input) > 0 {
+				c.spoke = append(c.spoke, c.w.Now())
+			}
 		}
 		a := ask{c.ID, m.Method, m.Params.Ref, string(m.Raw), len(m.Params.Input) > 0 && strings.HasPrefix(m.Params.Input[0].Text, "[answers]"), now, first, c.w.decision(m.Method, c.ID, m.Raw)}
 		s.asks[m.ID.String()] = a
@@ -295,6 +298,9 @@ func (c *Client) answered(s *socket, data []byte) {
 	}
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
+	if now := c.w.Now(); strings.HasPrefix(from.method, "turn/") && now-time.Duration(from.at)*time.Microsecond > time.Second {
+		c.released = now
+	}
 	c.w.took(from)
 	if m.Error == nil {
 		if bytes.Contains(data, []byte(`"pendingEscalations":[{`)) { // a client that comes later hears of the request this way
@@ -434,11 +440,7 @@ func (w *World) entries(by string, data []byte) {
 			}
 			if a, b := was.fields[k], o[k]; !reflect.DeepEqual(a, b) {
 				what := fmt.Sprintf("%s was told that %s of a %s is %.80q, and %s that it is %.80q", was.by, k, text(o["type"]), fmt.Sprint(a), by, fmt.Sprint(b))
-				if w.misread {
-					w.known("a damaged index is believed", what)
-				} else {
-					w.fault("disagree", what)
-				}
+				w.fault("disagree", what)
 				return
 			}
 		}
@@ -610,6 +612,10 @@ func (r *Runner) checkWire() {
 	w := r.W
 	for _, x := range w.Refusals {
 		at := time.Duration(x.At) * time.Microsecond
+		if r.versions != nil && x.mutation != "" && r.versions.declined[x.mutation] { // an older daemon does that; nothing may get lost by it
+			w.known("refused by an older version", fmt.Sprintf("%s of %s: %s", x.Method, x.Client, x.Message))
+			continue
+		}
 		if x.Method == "turn/drainAsSteer" && x.Info == "conflict" && r.client(x.Client) != nil { // it acts on what waits when it arrives
 			w.fault("refused", fmt.Sprintf("the hub refused %s of %s: %s", x.Method, x.Client, x.Message))
 		}
@@ -651,11 +657,20 @@ func (r *Runner) checkWire() {
 		if x.Outcome == "" && x.Message == "context canceled" {
 			continue
 		}
+		// Nothing is queued while a Stop is being carried out.
+		if x.Method == "turn/queue" && x.Info == "conflict" && strings.HasSuffix(x.Message, "turn interrupt is pending") && r.midStop(x) {
+			continue
+		}
 		if x.Info == "conflict" && r.clearedAt(x) {
 			w.known("cleared meanwhile", what)
 			continue
 		}
-		if x.Answer && x.Info == "conflict" && r.repliedBefore(x) { // docs/product/session-input.md: a question takes one reply
+		// docs/product/session-input.md: a question takes one reply. Tabs of one
+		// browser deliver each other's words, so the first tab may hear it about
+		// the reply of the second.
+		if x.Answer && x.Info == "conflict" && slices.ContainsFunc(w.Refusals, func(y Refusal) bool {
+			return y.Answer && y.mutation == x.mutation && r.repliedBefore(y)
+		}) {
 			continue
 		}
 		w.fault("refused", what)
@@ -676,17 +691,18 @@ func (r *Runner) idleStops(c *Client, rows []Row) {
 	}
 }
 
-// repliedBefore reports whether another message or reply went to the question
-// that x was meant to answer. A client sees what it sent itself and takes the
-// question away; the program sends without looking.
+// repliedBefore reports whether the question that x was meant to answer had
+// its one reply: a message or a reply that somebody else sent after it stood.
+// A client sees what it sent itself and takes the question away; the program
+// sends without looking.
 func (r *Runner) repliedBefore(x Refusal) bool {
 	chat := r.chatOf(x.Thread)
 	if chat == nil {
 		return false
 	}
-	asked := int64(-1)
+	asked := int64(-1) // the next question may stand before the reply to this one is refused
 	for _, c := range r.W.Provider.Calls {
-		if c.Session == chat.ID && c.Did == "ask" && c.Done && c.Ended <= x.At {
+		if c.Session == chat.ID && c.Did == "ask" && c.Done && c.Ended <= x.First {
 			asked = c.Ended
 		}
 	}
@@ -708,6 +724,15 @@ func (r *Runner) about(x Refusal) string {
 		}
 	}
 	return x.Thread[strings.LastIndex(x.Thread, ":")+1:]
+}
+
+// midStop reports whether x was under way while somebody's Stop of the
+// conversation was carried out. One whose answer got lost takes a few seconds.
+func (r *Runner) midStop(x Refusal) bool {
+	_, id, _ := strings.Cut(x.Thread, ":")
+	return slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Why == "stopped" && e.Session == id && e.At <= x.At && min(r.heededAt(e), e.At+10e6) >= x.Asked
+	})
 }
 
 // clearedAt reports whether somebody cleared the conversation at the moment
@@ -741,7 +766,7 @@ func (r *Runner) unknowable(client string, markers []string) bool {
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`host protocol incompatible|a crashed session could not be restarted.*signal: killed|keepalive ping failed|error(: |="?)context canceled|^context canceled$|committed mutation failed: context canceled|Could not attach live updates to the started session .*context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|^Summary failed for \S.*: cancelled$|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
+var expected = regexp.MustCompile(`host protocol incompatible|a crashed session could not be restarted.*(signal: killed|still restoring before rendezvous|launch-check canceled)|keepalive ping failed|error(: |="?)context canceled|^context canceled$|committed mutation failed: context canceled|Could not attach live updates to the started session .*context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|^Summary failed for \S.*: cancelled$|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound: what it wrote to its log and what it warned people of.

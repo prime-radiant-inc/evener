@@ -584,6 +584,13 @@ func TestAppWireRenameOfStoppedSessionReachesEverySubscriber(t *testing.T) {
 			}
 		}
 	}
+	meta, err := schema.LoadSessionMeta(fixture.stateDir, fixture.original.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := titles[len(titles)-1]; meta.Name != last {
+		t.Errorf("saved title = %q, want the last announced %q", meta.Name, last)
+	}
 }
 
 func awaitThreadNameChanged(ctx context.Context, t *testing.T, reader string, client *appwire.Client) appwire.ThreadNameChangedParams {

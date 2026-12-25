@@ -149,6 +149,7 @@ struct PendingBubble: View, Equatable {
         case _ where pending.awaitsHistory: "clock"
         case .sending: "arrow.up.circle"
         case .queued, .nextTurn, .held: "clock"
+        case .ended: "stop.circle"
         case .uncertain: "questionmark.circle"
         }
     }
@@ -161,6 +162,7 @@ struct PendingBubble: View, Equatable {
             case .queued: Text("Queued", comment: "Under a message waiting in the session's queue for the turn to end.")
             case .nextTurn: Text("Delivers with the next turn", comment: "Under a message the session has while no turn runs.")
             case .held: Text("Queued · sends with the next turn", comment: "Under a queued message while the session rests.")
+            case .ended: Text("Did not run", comment: "Under a message whose turn ended before it began.")
             case .uncertain: Text("Sent, not confirmed", comment: "Under a message that went out with no answer from the hub yet.")
             }
         guard pending.attachmentCount > 0 else { return words }

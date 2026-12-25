@@ -14,14 +14,17 @@ func TestThreadRestsOnceTurnAndCompactionAreOver(t *testing.T) {
 	compact := func(on bool) func(*Server) { return func(s *Server) { s.SetCompacting("th", on) } }
 	startTurn := func(s *Server) { s.SetProcessingTurn("turn") }
 	endTurn := func(s *Server) { s.SetProcessing(false) }
-	const active, idle = appwire.ThreadStatusActive, appwire.ThreadStatusIdle
+	setAwaiting := func(s *Server) { s.SetState(appwire.ThreadStatusAwaiting) }
+	const active, idle, awaiting = appwire.ThreadStatusActive, appwire.ThreadStatusIdle, appwire.ThreadStatusAwaiting
 	for name, tc := range map[string]struct {
 		steps []func(*Server)
 		want  []string
+		rest  string
 	}{
-		"turn ends first":       {[]func(*Server){compact(true), startTurn, endTurn, compact(false)}, []string{active, active, active, idle}},
-		"compaction ends first": {[]func(*Server){compact(true), startTurn, compact(false), endTurn}, []string{active, active, idle}},
-		"another session":       {[]func(*Server){func(s *Server) { s.SetCompacting("replaced", true) }}, nil},
+		"turn ends first":       {[]func(*Server){compact(true), startTurn, endTurn, compact(false)}, []string{active, active, active, idle}, idle},
+		"compaction ends first": {[]func(*Server){compact(true), startTurn, compact(false), endTurn}, []string{active, active, idle}, idle},
+		"another session":       {[]func(*Server){func(s *Server) { s.SetCompacting("replaced", true) }}, nil, idle},
+		"waits for an answer":   {[]func(*Server){setAwaiting, compact(true), compact(false)}, []string{active, awaiting}, awaiting},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewServer(ServerConfig{AppReplaySize: 100})
@@ -36,8 +39,8 @@ func TestThreadRestsOnceTurnAndCompactionAreOver(t *testing.T) {
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("published statuses = %v, want %v", got, tc.want)
 			}
-			if read := s.appThread().Status.Type; read != idle {
-				t.Errorf("thread reads %q at the end, want idle", read)
+			if read := s.appThread().Status.Type; read != tc.rest {
+				t.Errorf("thread reads %q at the end, want %q", read, tc.rest)
 			}
 		})
 	}

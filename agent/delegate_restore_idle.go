@@ -246,6 +246,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		startedAt:        now,
 		endedAt:          &now,
 		stableDescriptor: &stableDescriptor,
+		fatalRunGated:    s.delegateController.delegateRunsBarred(started.lease.delegateID, nil),
 	}
 	// The parent-drive notify edge installed here fires from inside the
 	// restore, so a test-side disarm cannot fence it in the window before the

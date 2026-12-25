@@ -5,7 +5,7 @@
 
 import * as events from "../lib/events.mjs";
 import { describe } from "../lib/pictures.mjs";
-import { changes, outdated, Survey } from "../lib/survey.mjs";
+import { changes, outdated, reopened, Survey } from "../lib/survey.mjs";
 import { button, find, findAll, hidden, propsAbove, visible } from "./page.mjs";
 
 // ---- reading ----
@@ -241,7 +241,7 @@ const PATIENCE = 5000;
 
 export const isNarrow = (window) => window.innerWidth < 900;
 const railOf = (doc) => find(doc, "[data-testid=rail]");
-const panelOf = (doc) => find(doc, "[data-testid=activity-sidebar]");
+export const panelOf = (doc) => find(doc, "[data-testid=activity-sidebar]");
 const tabName = (tab) => /-tab-(\w+)$/.exec(tab.id)[1];
 const notesPanelOf = (doc) => find(doc, "[data-testid=top-notes-panel]");
 const notesOf = (doc) => find(doc, "[data-testid=top-notes-expanded-content]");
@@ -376,7 +376,7 @@ export async function survey(page, of) {
       await s.rest();
       // What more of a page was brought on screen is folded again when the page is opened anew.
       const folded = realm.visited?.name === name && realm.visited.more > 0;
-      found.push(...(folded ? outdated(was, s.regions[name]) : changes(was, read(page, name))));
+      found.push(...(folded ? outdated(was, s.regions[name]) : reopened(was, read(page, name), s.regions[name])));
     }
     if (s.wants("corrected")) s.regions.corrected = found;
   } finally {

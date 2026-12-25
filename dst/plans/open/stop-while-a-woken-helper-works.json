@@ -1,8 +1,0 @@
-{"guards": "^stuck", "seed": 2019, "yield": 1000, "think": 20000, "clients": [{"id": "ios-1", "kind": "ios"}, {"id": "ios-2", "kind": "ios"}, {"id": "ios-3", "kind": "ios"}], "uses": ["compact", "tree"], "wake": true, "steps": [
-  {"at": 258, "do": "start", "on": "ios-3", "chat": 1, "text": "m1 [say]"},
-  {"at": 2849, "do": "send", "on": "ios-3", "chat": 1, "text": "m3 [write] [heirs 1001 3 8 5466] [say]"},
-  {"at": 5673, "do": "kill", "on": "daemon", "chat": 1, "when": {"on": "daemon", "op": 0, "owed": 1, "limit": 12000}},
-  {"at": 5673, "do": "slowfile", "text": "transcript.jsonl$", "mode": "read", "n": 578, "for": 15793},
-  {"at": 5705, "do": "send", "on": "ios-3", "chat": 1, "text": "m8 [say]"},
-  {"at": 10721, "do": "stop", "on": "ios-3", "chat": 1}
-]}

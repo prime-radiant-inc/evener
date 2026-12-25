@@ -182,7 +182,9 @@ describe("the state line and the Board", () => {
 
 describe("the context chips (spec 8.1)", () => {
 	it("appear only with content", () => {
-		expect(contextChips({ delegates: [], tasks: null, goal: null, queue: null }, true, noFiles, counts())).toEqual([]);
+		expect(
+			contextChips({ delegates: [], tasks: null, goal: null, queue: null, turns: [] }, true, noFiles, counts()),
+		).toEqual([]);
 	});
 
 	it("uses the authoritative total without a failure suffix", () => {
@@ -192,6 +194,7 @@ describe("the context chips (spec 8.1)", () => {
 				tasks: null,
 				goal: null,
 				queue: null,
+				turns: [],
 			},
 			true,
 			noFiles,
@@ -212,6 +215,7 @@ describe("the context chips (spec 8.1)", () => {
 				tasks: { total: 7, done: 3 },
 				goal: { objective: "Ship it", status: "blocked", iterations: 2 },
 				queue: { revision: 1, depth: 1 },
+				turns: [],
 			},
 			true,
 			noFiles,
@@ -229,6 +233,29 @@ describe("the context chips (spec 8.1)", () => {
 		]);
 	});
 
+	it("counts only the queued messages the transcript does not hold yet", () => {
+		const recorded = (id: string): StateSource["turns"] => [
+			{
+				id: "t1",
+				status: "inProgress",
+				items: [{ id: "i1", turnId: "t1", type: "userMessage", text: id, clientMutationId: id }],
+			},
+		];
+		const queueChip = (ids: string[], turns: StateSource["turns"]) =>
+			contextChips(
+				{
+					delegates: [],
+					tasks: null,
+					goal: null,
+					queue: { revision: 1, depth: ids.length, clientMutationIds: ids },
+					turns,
+				},
+				true,
+			).find((chip) => chip.kind === "queue");
+		expect(queueChip(["m1", "m2"], recorded("m1"))).toEqual(queueChip(["m2"], []));
+		expect(queueChip(["m1"], recorded("m1"))).toBeUndefined();
+	});
+
 	it("counts cancelled tasks toward the Tasks chip's settled count", () => {
 		const chips = contextChips(
 			{
@@ -236,6 +263,7 @@ describe("the context chips (spec 8.1)", () => {
 				tasks: { total: 7, done: 3, cancelled: 1 },
 				goal: null,
 				queue: null,
+				turns: [],
 			},
 			true,
 			noFiles,
@@ -252,7 +280,13 @@ describe("the context chips (spec 8.1)", () => {
 	});
 
 	it("follow Subagents with Files and its count, dotted when a document is new or changed", () => {
-		const session = { delegates: [delegate("running", 1)], tasks: { total: 7, done: 3 }, goal: null, queue: null };
+		const session = {
+			delegates: [delegate("running", 1)],
+			tasks: { total: 7, done: 3 },
+			goal: null,
+			queue: null,
+			turns: [],
+		};
 		const chips = contextChips(session, true, { count: 4, fresh: false }, counts(1));
 		expect(chips.map((chip) => chip.kind)).toEqual(["subagents", "files", "tasks"]);
 		expect(chips[1]).toEqual({
@@ -279,6 +313,7 @@ describe("the context chips (spec 8.1)", () => {
 				tasks: { total: 7, done: 3 },
 				goal: { objective: "Ship it", status: "on_track", iterations: 1 },
 				queue: { revision: 1, depth: 1 },
+				turns: [],
 			},
 			false,
 		);
@@ -290,8 +325,8 @@ describe("the context chips (spec 8.1)", () => {
 // count source; the transcript's roster is only evidence that subagents exist.
 describe("the Subagents chip", () => {
 	const unknown = { ...counts(), known: false };
-	const withSubagents = { delegates: [delegate("running", 1)], tasks: null, goal: null, queue: null };
-	const without = { delegates: [], tasks: null, goal: null, queue: null };
+	const withSubagents = { delegates: [delegate("running", 1)], tasks: null, goal: null, queue: null, turns: [] };
+	const without = { delegates: [], tasks: null, goal: null, queue: null, turns: [] };
 	const subagentsChip = (session: Parameters<typeof contextChips>[0], summary: Parameters<typeof contextChips>[3]) =>
 		contextChips(session, true, noFiles, summary).find((chip) => chip.kind === "subagents");
 

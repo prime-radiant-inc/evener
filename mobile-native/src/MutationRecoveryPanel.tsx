@@ -21,7 +21,7 @@ import type {
 	MutationRecoveryKind,
 	MutationRecoveryRecord,
 } from "@evener/appwire-client/state/mutation";
-import { COMPOSER_METHODS } from "@evener/appwire-client/state/mutation";
+import { COMPOSER_METHODS, settlementRetiresRecovery } from "@evener/appwire-client/state/mutation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { mutationFailure } from "./conversation/state/conversationMutation";
@@ -42,11 +42,17 @@ export interface NativeMutationRecoveryRow {
 	intentSequence: number;
 	status: NativeMutationRecoveryStatus;
 	reason?: string;
+	/** Whether an earlier attempt of the refused message may still have reached
+	 * the session. */
+	unconfirmed?: true;
 	/** The text a restore writes into the composer. */
 	text: string;
 	/** The queued messages a refused steer from the queue was for. It sends
 	 * no text of its own, so there is nothing to restore. */
 	queuedText?: string;
+	/** The queue entry a refused promotion named, while the record holds no text
+	 * of the person's own. */
+	promotedEntryId?: string;
 	/** Whether the record is a Stop, which carries no message. */
 	stop?: true;
 	/** Whether the record carries image inputs a composer restore cannot
@@ -116,6 +122,15 @@ function queuedSteerText(record: MutationRecoveryRecord<MutationAttachmentRef>):
 	return inputText((record.optimisticDisplay as { input?: unknown } | null)?.input);
 }
 
+// The queue entry a refused promotion would have taken. A composition the person
+// edited is their own unsent text, which no queue entry stands for.
+function promotedEntryId(record: MutationRecoveryRecord<MutationAttachmentRef>): string | undefined {
+	if (record.method !== COMPOSER_METHODS.promote || record.recoveryKind !== "rejected") return undefined;
+	if (!settlementRetiresRecovery(record)) return undefined;
+	const entryId = record.payload.expectedEntryId;
+	return typeof entryId === "string" ? entryId : undefined;
+}
+
 // Whether a record can offer a restore at all, independent of the composer: a
 // refused or orphaned, non-interrupt mutation whose text a restore can write and
 // which carries no attachment a text-only restore would drop. A Stop's interrupt is
@@ -164,14 +179,20 @@ export function projectNativeMutationRecovery(
 		const carriesAttachments = recordCarriesAttachments(record);
 		const restoreOffered = recordOffersRestore(record);
 		const queuedText = text === "" ? queuedSteerText(record) : undefined;
+		const entryId = promotedEntryId(record);
 		rows.push({
 			targetKey,
 			clientMutationId: record.clientMutationId,
 			intentSequence: record.intentSequence,
 			status: record.recoveryKind,
 			...(record.recoveryReason === undefined ? {} : { reason: record.recoveryReason }),
+			// Pressing Stop again runs nothing twice, so a refused Stop keeps its reason.
+			...(record.recoveryKind === "rejected" && record.state === "blockedUnknown" && record.method !== "turn/interrupt"
+				? { unconfirmed: true as const }
+				: {}),
 			text,
 			...(queuedText === undefined ? {} : { queuedText }),
+			...(entryId === undefined ? {} : { promotedEntryId: entryId }),
 			...(record.method === "turn/interrupt" ? { stop: true as const } : {}),
 			carriesAttachments,
 			restoreOffered,

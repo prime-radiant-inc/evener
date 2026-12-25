@@ -148,7 +148,10 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	s.mu.Lock()
 	closed := s.closingOrClosedLocked()
 	s.mu.Unlock()
-	if closed {
+	// A shutdown cancels the context the whole tree lives under before it marks
+	// any session closing. A run started then ends unread, and its end would
+	// drive the same row again: the row stays queued for the close to settle.
+	if closed || sub.sess.sessionContext().Err() != nil {
 		return true
 	}
 	// The first read precedes the child claim. Another drive may present and
@@ -351,6 +354,10 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	}
 	if restored {
 		candidate := sub
+		// Bind before admission: once admitted, a wake can start the child's
+		// next generation, whose lease a later bind would replace. A resident
+		// child keeps the binding of its last start for the same reason.
+		bindDelegateActivityToOwner(candidate.sess, s.delegateController, started.lease, owner)
 		tracked, inserted, trackErr := owner.subagents.admitReconstructed(candidate, attach)
 		if trackErr != nil {
 			candidate.sess.discardRestoredCandidate()
@@ -369,7 +376,6 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	if restored && owner.delegateRestoreBeforeSideEffects != nil {
 		owner.delegateRestoreBeforeSideEffects(sub.sess)
 	}
-	bindDelegateActivityToOwner(sub.sess, s.delegateController, started.lease, owner)
 	if restored && len(gates) != 0 {
 		if err := gates[0].add(owner, sub, started); err != nil {
 			finishRestore(nil, err)
@@ -442,6 +448,12 @@ func (s *Session) drivePendingDelegateAttention() bool {
 	s.delegateAttentionWarningResolved(delegateAttentionRestoreLabel, delegateID)
 	if hook := s.cfg.testOnly.afterDelegateAttentionRestore; hook != nil {
 		hook(delegateID, sub)
+	}
+	// A report put aside for the delegate refuses the start, and while the
+	// delegate owes attention no other turn of it runs to take the report. The
+	// drive itself cannot: a delivery may wake it under its own lock.
+	if sub.sess.hasPendingDelegateDeliveries() && !sub.sess.turnInFlight() {
+		sub.sess.flushDelegateDeliveriesAtBoundary()
 	}
 	owner.driveDelegateAttention(sub)
 	if s.delegateController.hasPendingDelegateAttention() {

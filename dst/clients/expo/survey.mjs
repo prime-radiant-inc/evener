@@ -1,7 +1,7 @@
 // Everything a person could read on the phone, for comparing two clients. The survey goes through the screens with the
 // app's own controls and reads the elements it rendered; nothing is recomputed. See "Screen" in ../PROTOCOL.md.
 
-import { changes, outdated, Survey } from "../lib/survey.mjs";
+import { changes, outdated, reopened, Survey } from "../lib/survey.mjs";
 import { describe } from "../lib/pictures.mjs";
 import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
 import { isOwn, isRow, moreQueued, transcript, waiting } from "./view.mjs";
@@ -294,7 +294,7 @@ export async function survey(phone, of, open) {
       await s.rest();
       // What more of a page was brought on screen is folded again when the page is opened anew.
       const { visited } = phone.realm;
-      found.push(...(visited?.name === left && visited.more > 0 ? outdated(was, s.regions[left]) : changes(was, lines(phone.screen))));
+      found.push(...(visited?.name === left && visited.more > 0 ? outdated(was, s.regions[left]) : reopened(was, lines(phone.screen), s.regions[left])));
     }
     if (s.wants("corrected")) s.regions.corrected = found;
     return s.end();

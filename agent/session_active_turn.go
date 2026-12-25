@@ -233,7 +233,7 @@ const (
 // releaseRunningTurnID clears an id minted by mintRunningTurnID. It is a
 // no-op for any other id, so a turn that ended after a client mutation took
 // the slot cannot clear that mutation's identity out from under its own
-// settle path.
+// settle path. It is a no-op too for a turn that waits to go on (turnToGoOn).
 //
 // A store that refuses the write is the case that strands the session. The id
 // left in the slot names a turn that is already over, and what would take the
@@ -243,6 +243,9 @@ const (
 // re-attempted rather than dropped (kata fbmy).
 func (s *Session) releaseRunningTurnID(turnID string) turnNameReleaseResult {
 	if turnID == "" || s.clientMutations == nil {
+		return turnNameReleaseNoop
+	}
+	if cut := s.turnToGoOn(); cut != nil && cut.name == turnID {
 		return turnNameReleaseNoop
 	}
 	clearing := false

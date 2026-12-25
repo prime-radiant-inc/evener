@@ -86,6 +86,34 @@ func TestResolvedSessionMappingRequiresCompletedCurrentEpoch(t *testing.T) {
 	}
 }
 
+// The saved records of a pending recovery agree, whoever asks to leave it: a hub
+// that starts on records that disagree has no recovery authority at all.
+func TestPendingRecoveryKeepsItsGroup(t *testing.T) {
+	root := t.TempDir()
+	locks, err := NewPersistentResumeLocks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := locks.BeginForceStop([]string{"stable", "replaced"})
+	if _, err := locks.PersistForceStop([]string{"stable", "replaced"}, "replaced", daemonprocess.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	locks.LeaveRecoveryGroup("replaced")
+	if err := locks.ConfirmForceStop("stable"); err != nil {
+		t.Fatal(err)
+	}
+	fence.Finish(true)
+	restarted, err := NewPersistentResumeLocks(root)
+	if err != nil {
+		t.Fatalf("restart on the saved recovery: %v", err)
+	}
+	for _, id := range []string{"stable", "replaced"} {
+		if state := restarted.RecoveryState(id); !state.ResumeRequired || !state.ExitConfirmed {
+			t.Errorf("recovery of %s after a restart = %+v, want it pending with its exit confirmed", id, state)
+		}
+	}
+}
+
 // TestRejectForceStopRestoresConnectionSequence is the Medium RoboRev reported
 // against the refused force-stop fence's follow-through: BeginForceStop and
 // its finish.Finish(false) release each write the fenced aliases' connection-level

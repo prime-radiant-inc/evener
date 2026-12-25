@@ -1,0 +1,49 @@
+{
+ "name": "messages-taken-while-the-conversation-cannot-be-opened",
+ "guards": "^(unanswered|lost|repeated|stuck|refused|harness)",
+ "seed": 1198180,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 50,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 5000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [wait 1750]"
+  },
+  {
+   "at": 5500,
+   "do": "badfile",
+   "chat": 1,
+   "text": "transcript.jsonl$",
+   "mode": "read",
+   "for": 30000
+  },
+  {
+   "at": 9000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [say]"
+  },
+  {
+   "at": 11000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m5 [say]"
+  }
+ ]
+}

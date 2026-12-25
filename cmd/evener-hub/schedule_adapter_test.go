@@ -1397,6 +1397,17 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 			wantBusy: true,
 		},
 		{
+			name: "a stopped start leaves the session at rest",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-start", Method: appwire.MethodTurnStart, ExecutionState: appwire.PendingMutationEnded, TurnID: "turn-stopped"},
+					},
+				},
+			},
+		},
+		{
 			name: "pending note blocks interrupt even with active turn",
 			thread: appwire.Thread{
 				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
@@ -1537,6 +1548,47 @@ func TestTargetFromThreadReadUnfinishedInputHoldsATurnOnlyWhileADaemonRuns(t *te
 				if target := targetFromThreadRead(resp); !target.Exists || target.Busy != tc.wantBusy || target.ActiveTurn {
 					t.Errorf("%s input: target = %+v, want busy=%v", name, target, tc.wantBusy)
 				}
+			}
+		})
+	}
+}
+
+// A run whose start a Stop ended is over, also while its session still owes the
+// message to the conversation: it neither counts as running nor holds the
+// session.
+func TestScheduleAdapter_AStoppedRunIsOverBeforeItsMessageIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   string
+		turns   []appwire.Turn
+		running bool
+	}{
+		{name: "accepted", state: "accepted", running: true},
+		{name: "ended", state: appwire.PendingMutationEnded},
+		{name: "ended, its turn begun", state: appwire.PendingMutationEnded, turns: []appwire.Turn{{ID: "turn-m", Status: appwire.TurnStatusInProgress}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := stubThreadReadResp("boot", "sess-1", "peer:sess-1", "inst-1", appwire.ThreadStatusIdle)
+			resp.Thread.Turns = tc.turns
+			resp.Thread.Evener.PendingMutations = []appwire.PendingMutation{
+				{ClientMutationID: "m", Method: appwire.MethodTurnStart, ExecutionState: tc.state, TurnID: "turn-m"},
+			}
+			f := newScheduleRPCWebFixture(t, nil)
+			f.web.sources.Add(&scriptedSource{id: "peer", onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				return resp, nil
+			}})
+			ctx, cancel := scheduleBoundedContext(t)
+			defer cancel()
+			want := schedule.StatusInterrupted
+			if tc.running {
+				want = schedule.StatusRunning
+			}
+			if rs, err := f.adapter.PollTurn(ctx, "peer:sess-1", "sess-1", "turn-m"); err != nil || rs.Status != want || rs.DaemonDead {
+				t.Errorf("PollTurn = (%+v, %v), want %v", rs, err, want)
+			}
+			target := targetFromThreadRead(resp)
+			if holds := slices.Contains(target.PendingTurnIDs, "turn-m"); holds != tc.running || target.Busy != tc.running {
+				t.Errorf("target = %+v, want the run to hold the session: %v", target, tc.running)
 			}
 		})
 	}
