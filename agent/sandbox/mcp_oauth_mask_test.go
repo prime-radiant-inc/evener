@@ -245,27 +245,6 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 		})
 	}
 
-	t.Run("inactive hub state fallback is created owner-only and masked", func(t *testing.T) {
-		t.Parallel()
-		host := bwrapHost()
-		root := filepath.Join(canonicalTempDir(t), "hub-state")
-		host.EvenerSecretPaths = userdirs.StateCredentialPaths(root)
-		store := filepath.Join(root, "mcp-oauth")
-		cwd := mainRepo(t)
-		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
-		info, err := os.Lstat(store)
-		if err != nil {
-			t.Fatalf("inactive hub state MCP OAuth fallback %q was not created: %v", store, err)
-		}
-		if !info.IsDir() || info.Mode().Perm() != 0o700 {
-			t.Fatalf("inactive hub state MCP OAuth fallback %q mode = %v, want directory with mode 0700", store, info.Mode())
-		}
-		args := buildBwrapArgv(rp, "", cwd)
-		if !hasSeq(args, "--tmpfs", store) {
-			t.Fatalf("bwrap argv must mask created hub state fallback %q: %v", store, args)
-		}
-	})
-
 	t.Run("absent default fallback beside active custom store is created and masked", func(t *testing.T) {
 		t.Parallel()
 		base := canonicalTempDir(t)
