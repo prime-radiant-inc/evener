@@ -109,11 +109,28 @@ func (r *Runner) checkPages() {
 			if want == nil || own == nil {
 				continue
 			}
-			if d := diff(want, own); d != "" {
+			d := diff(want, own)
+			if d != "" && folds(c) != folds(fresh) { // the person chose that, or looked before there was anything to unfold
+				for _, x := range []*Client{c, fresh} {
+					r.act(x, map[string]any{"do": "visit", "page": page, "more": everything})
+				}
+				w.Run(5*time.Second, nil)
+				d = diff(r.standing(fresh, region), r.standing(c, region))
+			}
+			if d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
 			}
 		}
 	}
+}
+
+// everything unfolds a page as far as it goes.
+const everything = 10
+
+// folds reports whether a part of the page that a client shows stands closed.
+func folds(c *Client) bool {
+	v := c.Look()
+	return v != nil && v.Folded
 }
 
 // standing reads a page of a client as it stands, without touching it.

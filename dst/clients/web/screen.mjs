@@ -241,7 +241,7 @@ const PATIENCE = 5000;
 
 export const isNarrow = (window) => window.innerWidth < 900;
 const railOf = (doc) => find(doc, "[data-testid=rail]");
-const panelOf = (doc) => find(doc, "[data-testid=activity-sidebar]");
+export const panelOf = (doc) => find(doc, "[data-testid=activity-sidebar]");
 const tabName = (tab) => /-tab-(\w+)$/.exec(tab.id)[1];
 const notesPanelOf = (doc) => find(doc, "[data-testid=top-notes-panel]");
 const notesOf = (doc) => find(doc, "[data-testid=top-notes-expanded-content]");

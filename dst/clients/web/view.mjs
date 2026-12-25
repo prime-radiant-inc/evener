@@ -3,7 +3,7 @@
 
 import { digestOf, promised, sha, shownAs } from "../lib/pictures.mjs";
 import { editorText, enabled, find, findAll, labelOf, propsAbove, propsBelow, stateAbove } from "./page.mjs";
-import { pagesShown } from "./screen.mjs";
+import { pagesShown, panelOf } from "./screen.mjs";
 
 export const toastsOf = (doc) => findAll(doc, "section[aria-label=Notifications] > [data-kind]", (el) => el.getAttribute("data-motion") !== "closing");
 
@@ -17,7 +17,7 @@ export function view(realm) {
   const pages = pagesShown(realm.window);
   if (pages.length > 0) out.pages = pages;
   const activity = pages.find((name) => name.startsWith("overview "));
-  if (activity !== undefined && findAll(doc, "[role=tabpanel] details:not([open])").some((el) => el.closest("[data-activity-anchor]") === null)) out.folded = true;
+  if (activity !== undefined && findAll(panelOf(doc), "[role=tabpanel] details").some((el) => !el.open && el.closest("[data-activity-anchor]") === null)) out.folded = true;
   if (activity !== undefined) out.listed = { [activity]: findAll(doc, "[data-activity-anchor]").map((el) => el.getAttribute("data-activity-anchor")) };
   const toasts = toastsOf(doc).map((el) => el.textContent);
   if (toasts.length > 0) out.toasts = toasts;
