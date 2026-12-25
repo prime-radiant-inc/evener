@@ -87,6 +87,8 @@ After Edit on Android the text stays in the composer below the question, and
 Send answers with it. The browser hides its composer while a question waits and
 keeps the text in the draft.
 
+- The iPhone app offers Remove and Edit on an unsent message only when a Stop
+  holds it or the history cannot be read; the same rule applies there.
 - An answer that was attempted, or whose delivery is uncertain, stays the
   answer when its row goes away: it may already have settled the question.
 - An answer a Stop holds is still the person's to send, so its question returns
