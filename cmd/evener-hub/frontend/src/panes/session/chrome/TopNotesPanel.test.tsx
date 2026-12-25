@@ -362,7 +362,7 @@ test("collapsed summary follows model updates after the draft record goes clean"
   expect(screen.getByText("Updated by another tab")).toBeTruthy();
 });
 
-test("a session that turns read-only shows the saved note, not the stranded draft", async () => {
+test("a session that turns read-only keeps previewing the unsaved draft", async () => {
   const user = userEvent.setup();
   const model = makeModel({ humanNote: "Saved note" });
   const view = render(<TopNotesPanel sessionRef={model.ref} model={model} />);
@@ -371,11 +371,24 @@ test("a session that turns read-only shows the saved note, not the stranded draf
   await user.type(screen.getByRole("textbox", { name: "Human note" }), " never saved");
   await user.click(panelSummary());
 
-  // The session ends with the edit unsaved: the read-only body shows the
-  // saved note, so the summary must agree with what expanding will show.
+  // The session ends with the edit unsaved: the summary and the read-only
+  // body both show the typed words.
   view.rerender(<TopNotesPanel sessionRef={model.ref} model={{ ...model, status: { type: "ended" } }} />);
-  expect(screen.queryByText("Saved note never saved")).toBeNull();
-  expect(screen.getByText("Saved note")).toBeTruthy();
+  expect(screen.getByText("Saved note never saved")).toBeTruthy();
+  await user.click(panelSummary());
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("Saved note never saved");
+});
+
+test("a read-only summary does not claim there is no note while an unsaved one exists", async () => {
+  const user = userEvent.setup();
+  const model = makeModel();
+  const view = render(<TopNotesPanel sessionRef={model.ref} model={model} />);
+  await user.click(panelSummary());
+  await user.type(screen.getByRole("textbox", { name: "Human note" }), "first words");
+  await user.click(panelSummary());
+  view.rerender(<TopNotesPanel sessionRef={model.ref} model={{ ...model, status: { type: "ended" } }} />);
+  expect(summaryPlaceholderReason()).toBeUndefined();
+  expect(screen.getByText("first words")).toBeTruthy();
 });
 
 test("a focus request never lands on another session's editor after pane reuse", async () => {
@@ -646,7 +659,7 @@ test("mobile collapsed whiteboard rests as one quiet count line and carries firs
   }
 });
 
-test("mobile whiteboard expands to full editor and tracks draft, remote updates, and read-only fallback on aria-label", async () => {
+test("mobile whiteboard expands to full editor and tracks draft, remote updates, and a read-only draft on aria-label", async () => {
   restoreViewport = installMobileViewport();
   resetMobileViewportForTests();
   const user = userEvent.setup();
@@ -688,11 +701,9 @@ test("mobile whiteboard expands to full editor and tracks draft, remote updates,
   const lineSpan = panelSummary().querySelector("span span");
   expect(lineSpan?.tagName).toBe("SPAN");
 
-  // Turning read-only while a draft is unsaved falls back to the saved note.
+  // Turning read-only while a draft is unsaved keeps the draft.
   view.rerender(<TopNotesPanel sessionRef={model.ref} model={{ ...updatedModel, status: { type: "ended" } }} />);
-  const readOnlyAria = panelSummary().getAttribute("aria-label") ?? "";
-  expect(readOnlyAria).toContain("remote-update-sentinel");
-  expect(readOnlyAria).not.toContain("draft-delta");
+  expect(panelSummary().getAttribute("aria-label")).toContain("remote-update-sentinel draft-delta");
 });
 
 // --- dismissal: a press outside the panel collapses it ---------------------
