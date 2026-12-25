@@ -297,6 +297,9 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 			c.mu.Unlock()
 			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
 		}
+		if live := c.live[targetID]; live != nil && agg.CurrentRunOpen && agg.Generation > expectedGen {
+			live.silencedGeneration = agg.Generation
+		}
 		stop := c.stop
 		root := c.rootRuntime
 		driver, startDriver := c.ensureStopDriverLocked(stop)
@@ -310,10 +313,18 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 }
 
 // messagedSinceLocked reports whether a message began or joined a generation of
-// delegateID after generation. The caller holds c.mu.
+// delegateID after generation, or is still being recorded into one. The caller
+// holds c.mu.
 func (c *delegateTreeController) messagedSinceLocked(delegateID string, generation uint64) bool {
-	live := c.live[delegateID]
-	return live != nil && live.messagedGeneration > generation
+	if live := c.live[delegateID]; live != nil && live.messagedGeneration > generation {
+		return true
+	}
+	for _, claim := range c.steeringClaims {
+		if claim != nil && claim.delegateID == delegateID && claim.lease.generation > generation {
+			return true
+		}
+	}
+	return false
 }
 
 // waitFinalizationQuiesced blocks until any finalizing tail fence for

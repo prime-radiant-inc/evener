@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -671,6 +673,268 @@ func TestDelegateOwnTimer_ScriptStopSparesAnAgentMessagedSince(t *testing.T) {
 					t.Fatalf("the newer run ended as %+v, want completed", outcome)
 				}
 				f.fireTimer(t)
+			})
+		}
+	}
+}
+
+// stopBeforeCommit stops the agent while its next start is reserved and not yet
+// committed. The returned hook runs there and holds the start until the stop is
+// admitted or answered; wait then returns the stop's answer.
+func (f *ownTimerFixture) stopBeforeCommit(t *testing.T, d delegateResult, stop func(context.Context, *ownTimerFixture, delegateResult) error) (hook func(), wait func() error) {
+	t.Helper()
+	answered := make(chan struct{})
+	var answer error
+	hook = sync.OnceFunc(func() {
+		tree := f.root.delegateController
+		tree.mu.Lock()
+		reserved := tree.reservationForDelegateLocked(d.DelegateID) != nil
+		tree.mu.Unlock()
+		if !reserved {
+			t.Error("the start is not reserved when the stop arrives")
+		}
+		go func() {
+			defer close(answered)
+			answer = stop(t.Context(), f, d)
+		}()
+		testwait.Until(t, "the stop to be admitted or answered", func() bool {
+			return channelClosed(answered) || tree.stopPending(d.DelegateID)
+		})
+	})
+	return hook, func() error {
+		<-answered
+		return answer
+	}
+}
+
+// A message that has reserved its run is already a newer request than the
+// script's hold, whatever ran in between.
+func TestDelegateOwnTimer_ScriptStopSparesAReservedMessage(t *testing.T) {
+	t.Parallel()
+	for name, stop := range scriptStops {
+		for _, timerRan := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/timer ran=%t", name, timerRan), func(t *testing.T) {
+				t.Parallel()
+				f := newOwnTimerFixture(t)
+				d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+				if timerRan {
+					f.fireTimer(t)
+					f.awaitRest(t, d)
+				}
+				before := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).Generation
+				hook, wait := f.stopBeforeCommit(t, d, stop)
+				updateSessionTestConfig(f.root, func(cfg *testConfig) {
+					cfg.delegateSendStartClaimed = func(string) { hook() }
+				})
+
+				f.message(t, d)
+
+				if err := wait(); err != nil {
+					t.Fatal(err)
+				}
+				f.awaitRest(t, d)
+				after := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID)
+				if after.Generation != before+1 || after.LatestOutcome == nil || after.LatestOutcome.Status != delegatestore.OutcomeCompleted {
+					t.Fatalf("after the stop: run %d ended as %+v, want run %d completed", after.Generation, after.LatestOutcome, before+1)
+				}
+				f.fireTimer(t)
+			})
+		}
+	}
+}
+
+// A run the agent's own timer has only reserved does not outrank the stop.
+func TestDelegateOwnTimer_ScriptStopCancelsAReservedTimerRun(t *testing.T) {
+	t.Parallel()
+	for name, stop := range scriptStops {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+			before := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).Generation
+			hook, wait := f.stopBeforeCommit(t, d, stop)
+			updateSessionTestConfig(f.root, func(cfg *testConfig) {
+				cfg.delegateAttentionCommitStartFault = func() error { hook(); return nil }
+			})
+
+			f.clock.Advance(time.Minute)
+
+			if err := wait(); err != nil {
+				t.Fatal(err)
+			}
+			f.awaitStopped(t, d)
+			if f.root.delegateController.residentDelegateRuntime(d.DelegateID).holdsRuntimeForOwnTimer() {
+				t.Fatal("the stopped agent still has an armed timer")
+			}
+			f.clock.Advance(time.Hour)
+			f.clock.Drain()
+			if got := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).Generation; got != before {
+				t.Fatalf("the stopped agent started %d more runs", got-before)
+			}
+		})
+	}
+}
+
+// reports lists the runs whose report the root holds in its history or is still
+// owed.
+func (f *ownTimerFixture) reports(t *testing.T, d delegateResult) map[uint64]bool {
+	t.Helper()
+	runs := make(map[uint64]bool)
+	aggregate := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID)
+	for _, owed := range aggregate.PendingDeliveries {
+		runs[owed.Generation] = true
+	}
+	f.root.mu.Lock()
+	defer f.root.mu.Unlock()
+	for run := uint64(1); run <= aggregate.Generation; run++ {
+		id := delegateAttentionID(delegateDeliveryID(d.DelegateID, run))
+		if slices.ContainsFunc(f.root.history, func(turn schema.Turn) bool { return turn.AttentionID == id }) {
+			runs[run] = true
+		}
+	}
+	return runs
+}
+
+// holdRootTurn makes the root read as mid-turn, as it is while its script runs,
+// until the returned func runs. Nothing wakes it meanwhile.
+func (f *ownTimerFixture) holdRootTurn() func() {
+	f.root.SetNotifyFunc(func() {})
+	f.root.mu.Lock()
+	defer f.root.mu.Unlock()
+	was := f.root.state
+	f.root.state = SessionProcessing
+	return func() {
+		f.root.mu.Lock()
+		defer f.root.mu.Unlock()
+		f.root.state = was
+	}
+}
+
+// The run a script's stop ends has nobody left to report to; one that ended by
+// itself before the stop still reports.
+func TestDelegateOwnTimer_ScriptStopSilencesOnlyTheRunItEnds(t *testing.T) {
+	t.Parallel()
+	for name, stop := range scriptStops {
+		t.Run(name+"/run in progress", func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+			open := f.adapter.holdTurns(t)
+			f.fireTimer(t)
+
+			f.stopThroughHeldRun(t, d, stop, open)
+
+			f.awaitRest(t, d)
+			if got := f.reports(t, d); got[2] {
+				t.Fatalf("reports of runs %v reached the parent, want none of run 2", got)
+			}
+		})
+		t.Run(name+"/run finished and not yet announced", func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+			finished, announce := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			agent := f.root.delegateController.residentDelegateRuntime(d.DelegateID)
+			updateSessionTestConfig(agent, func(cfg *testConfig) {
+				cfg.subagentBeforeGenerationAnnounced = func(*subagent) {
+					once.Do(func() {
+						close(finished)
+						<-announce
+					})
+				}
+			})
+			open := sync.OnceFunc(func() { close(announce) })
+			t.Cleanup(open)
+			f.fireTimer(t)
+			<-finished
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- stop(t.Context(), f, d) }()
+			testwait.Until(t, "the stop to end the agent's timer", func() bool {
+				return !agent.holdsRuntimeForOwnTimer()
+			})
+			open()
+			if err := <-stopped; err != nil {
+				t.Fatal(err)
+			}
+
+			f.awaitRest(t, d)
+			if got := f.reports(t, d); !got[2] {
+				t.Fatalf("reports of runs %v reached the parent, want run 2", got)
+			}
+		})
+		t.Run(name+"/run in progress behind an earlier report", func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+			endTurn := f.holdRootTurn()
+			f.fireTimer(t)
+			f.awaitRest(t, d)
+			open := f.adapter.holdTurns(t)
+			f.fireTimer(t)
+
+			f.stopThroughHeldRun(t, d, stop, open)
+
+			f.awaitRest(t, d)
+			if owed := delegateAggregateSnapshot(t, f.root.delegateController, d.DelegateID).PendingDeliveries; len(owed) == 0 || owed[0].Generation != 2 {
+				t.Fatalf("deliveries owed to the working parent = %+v, want run 2 first", owed)
+			}
+			endTurn()
+			if err := f.root.flushPendingDelegateDeliveries(); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.reports(t, d); !got[2] || got[3] {
+				t.Fatalf("reports of runs %v reached the parent, want run 2 and not run 3", got)
+			}
+		})
+	}
+}
+
+// Only a message that was accepted, or still may be, outranks the script's hold.
+func TestDelegateOwnTimer_ScriptStopWeighsAnOpenMessage(t *testing.T) {
+	t.Parallel()
+	for name, stop := range scriptStops {
+		for _, givenBack := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/given back=%t", name, givenBack), func(t *testing.T) {
+				t.Parallel()
+				f := newOwnTimerFixture(t)
+				d := f.spawnAtRest(t, `{"operation":"create","repeat_seconds":60}`)
+				open := f.adapter.holdTurns(t)
+				f.fireTimer(t)
+				tree := f.root.delegateController
+				actor, err := f.root.delegateActor(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				claim, err := tree.BeginSteerPersistence(actor, d.DelegateID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				giveBack := sync.OnceFunc(func() {
+					if err := tree.AbortSteerPersistence(claim); err != nil {
+						t.Error(err)
+					}
+				})
+				t.Cleanup(giveBack)
+				if givenBack {
+					giveBack()
+				}
+
+				f.stopThroughHeldRun(t, d, stop, open)
+
+				giveBack()
+				f.awaitRest(t, d)
+				want := delegatestore.OutcomeCompleted
+				if givenBack {
+					want = delegatestore.OutcomeStopped
+				}
+				if outcome := delegateAggregateSnapshot(t, tree, d.DelegateID).LatestOutcome; outcome == nil || outcome.Status != want {
+					t.Fatalf("run 2 ended as %+v, want %q", outcome, want)
+				}
+				if armed := tree.residentDelegateRuntime(d.DelegateID).holdsRuntimeForOwnTimer(); armed == givenBack {
+					t.Fatalf("the agent's timer is armed = %t, want %t", armed, !givenBack)
+				}
 			})
 		}
 	}

@@ -506,6 +506,10 @@ func (c *delegateTreeController) completeDeliveryAckLocked(token delegateDeliver
 	if committedWake {
 		c.resetDelegateAttentionAttemptsLocked(receipt.ownerID)
 	}
+	if live := c.live[receipt.delegateID]; live != nil && live.silencedGeneration != 0 {
+		// The silenced generation's report may have waited behind this delivery.
+		_, _ = c.dismissInlineOnlyPendingDeliveriesLocked(receipt.delegateID, live.silencedGeneration)
+	}
 	c.evidenceVersion++
 	return delegateDeliveryAck{
 		planned:      true,
@@ -1657,16 +1661,19 @@ func (c *delegateTreeController) dismissInlineOnlyPendingDeliveries(delegateID s
 }
 
 // dismissInlineOnlyPendingDeliveriesLocked batch-acknowledges all contiguous
-// unclaimed InlineOnly pending deliveries at the head of delegateID's queue.
+// unclaimed pending deliveries at the head of delegateID's queue whose
+// generation is InlineOnly or silenced.
 // When expectedGen is 0, any generation qualifies.
 func (c *delegateTreeController) dismissInlineOnlyPendingDeliveriesLocked(delegateID string, expectedGen uint64) (int, error) {
 	agg := c.durable[delegateID]
 	if agg == nil || len(agg.PendingDeliveries) == 0 {
 		return 0, nil
 	}
+	live := c.live[delegateID]
 	var acks []delegatestore.Event
 	for _, head := range agg.PendingDeliveries {
-		if !head.InlineOnly || (expectedGen != 0 && head.Generation != expectedGen) {
+		silenced := live != nil && live.silencedGeneration == head.Generation
+		if !head.InlineOnly && !silenced || (expectedGen != 0 && head.Generation != expectedGen) {
 			break
 		}
 		if c.hasLiveInlineWaiterLocked(delegateID, head.Generation) || c.deliveryClaims[head.DeliveryID] != nil || c.hasDeliveryReceiptLocked(head.DeliveryID) {

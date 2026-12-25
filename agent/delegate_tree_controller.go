@@ -351,6 +351,10 @@ type delegateLiveState struct {
 	// steered into. Every later one began from the delegate's own attention: a
 	// timer or watch it armed, or work it started.
 	messagedGeneration uint64
+	// silencedGeneration is the generation a generation-fenced stop ended after
+	// the one its caller holds. Like an inline generation without a waiter, it
+	// has nobody left to report to.
+	silencedGeneration uint64
 	pendingSteers      []delegateSteeringAdmission
 	attentionIDs       []string
 	waiters            map[uint64]*delegateInlineWaiter
