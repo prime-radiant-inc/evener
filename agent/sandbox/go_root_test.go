@@ -215,8 +215,11 @@ func TestProbeGoRootContributesNothing(t *testing.T) {
 func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 	t.Parallel()
 	onPath, _ := goRootDirs(t)
-	withGo, withoutGo := t.TempDir(), t.TempDir()
+	withGo, withoutGo, withGoDirectory := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := os.Symlink(filepath.Join(onPath, "bin", "go"), filepath.Join(withGo, "go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(withGoDirectory, "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,6 +238,12 @@ func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 		{
 			name:        "the command PATH holds no go",
 			commandPath: withoutGo,
+			system:      goRootProbeSystem{goBin: filepath.Join(onPath, "bin", "go"), outsideModule: onPath, goBinaryPresent: true},
+			want:        onPath,
+		},
+		{
+			name:        "the command PATH names a directory called go",
+			commandPath: withGoDirectory,
 			system:      goRootProbeSystem{goBin: filepath.Join(onPath, "bin", "go"), outsideModule: onPath, goBinaryPresent: true},
 			want:        onPath,
 		},

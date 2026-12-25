@@ -1186,9 +1186,7 @@ type liveKick struct {
 
 var runnerLoadClient = cmdutil.LoadClient
 var runnerAttachAPILogger = cmdutil.AttachAPILogger
-var runnerProbeSandboxHost = func() sandbox.HostFacts {
-	return sandbox.RealProber{CommandPATH: execenv.LoginShellPATH()}.Probe()
-}
+var runnerProbeSandboxHost = func() sandbox.HostFacts { return sandbox.RealProber{}.Probe() }
 
 // liveProbeSandboxHost scopes the live harness's sandbox to the probe's WorkDir:
 // its parent is a GIT_CEILING_DIRECTORIES boundary, so a WorkDir nested inside

@@ -377,20 +377,21 @@ type Prober interface {
 	Probe() HostFacts
 }
 
-// RealProber probes the live host. It is used only behind explicit opt-in (the
-// gated TestRealProberOptIn / eventual production wiring in M3+): the unit path
-// never constructs it, so unit runs stay hermetic. The private system field is
-// an explicit command/filesystem boundary for deterministic package tests;
-// production sets CommandPATH and receives hostProbeSystem.
+// RealProber probes the live host. Production sets CommandPATH to the PATH its
+// spawned commands get. The private system field is an explicit
+// command/filesystem boundary for deterministic package tests: a test injects a
+// stub there, so the policy resolver and its tests never need a process-wide
+// seam or a real bwrap installation.
 type RealProber struct {
 	system probeSystem
 
-	// CommandPATH, when non-empty, is the PATH spawned commands resolve their
-	// tools on. It differs from this process's own PATH when a daemon started
-	// outside the login shell (launchd, systemd, a GUI app) inherits one without
-	// the developer tool directories. The Go toolchain probe resolves go there,
-	// because that is the go a spawned command runs. Empty means this process's
-	// PATH.
+	// CommandPATH, when non-empty, is the PATH the caller's spawned commands
+	// resolve their tools on. It differs from this process's own PATH when a
+	// daemon started outside the login shell (launchd, systemd, a GUI app)
+	// inherits one without the developer tool directories and replaces PATH
+	// with the login shell's. The Go toolchain probe resolves go there, because
+	// that is the go a spawned command runs. A caller whose spawned commands
+	// inherit this process's PATH leaves it empty, which means exactly that.
 	CommandPATH string
 }
 
@@ -524,6 +525,8 @@ func (s commandPathSystem) lookPath(name string) (string, error) {
 		return s.probeSystem.lookPath(name)
 	}
 	for _, dir := range filepath.SplitList(s.commandPath) {
+		// A relative entry would be resolved against this process's working
+		// directory, which is not where a spawned command looks.
 		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
