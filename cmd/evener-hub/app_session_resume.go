@@ -41,6 +41,7 @@ func withSessionResume[R any](
 	}
 	resp, err := attempt()
 	if err == nil {
+		noteDelivery(cfg, ref, "", nil)
 		return resp, nil
 	}
 	if !isSessionUnavailableError(err) {
@@ -84,6 +85,7 @@ func withSessionResume[R any](
 	// correlateRetryFailure). Only wrap when this request actually carries an
 	// id to correlate against.
 	resp, retryErr := attempt()
+	noteDelivery(cfg, ref, "", retryErr)
 	// The resumed daemon names the id it trimmed; rewrite it back to the
 	// caller's own id before anything compares or returns it, so a canonical
 	// match is recognized and the response still carries exactly the id the
@@ -116,12 +118,37 @@ func resumeForWaitingMessage(cfg hubcore.WebConfig, ref, threadID string, resume
 	return err
 }
 
+// errDaemonDiedAgain is the failure of a resume whose daemon was gone again
+// before it was of any use.
+var errDaemonDiedAgain = errors.New("the session's daemon died right after it was started")
+
+// noteDelivery records whether a daemon took a message, for the pause of its
+// session's resumes. Only a daemon that took one ends the pause. One that a
+// resume started, and that is gone before it did, counts as a failed resume.
+func noteDelivery(cfg hubcore.WebConfig, ref, threadID string, err error) {
+	sessionID := deletionThreadID(ref, threadID)
+	switch {
+	case err == nil:
+		cfg.ResumeLocks.EndResumePause(sessionID)
+	case isSessionUnavailableError(err) || isMutationOutcomeUnknownError(err):
+		cfg.ResumeLocks.PauseResume(sessionID, errDaemonDiedAgain)
+	}
+}
+
 // shutdownThreadTolerateExited runs thread/shutdown and treats an
 // already-exited session as a no-op success. Shutdown's goal is a stopped
 // daemon; if the session the hub knows is already gone, that goal is met, so
 // we must NOT resurrect it just to kill it (kata qp94 carve-out). An unknown
 // ref or any non-session-unavailable failure is still returned unchanged.
-func shutdownThreadTolerateExited(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadShutdownParams) error {
+//
+// A daemon that dies while it shuts down leaves what a crash leaves, so the
+// session is kept from restarting by itself.
+func shutdownThreadTolerateExited(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadShutdownParams) (shutdownErr error) {
+	defer func() {
+		if shutdownErr == nil {
+			cfg.ResumeLocks.HoldCrashRestart(currentSessionID(cfg, params.Ref, ""), true)
+		}
+	}()
 	if err := shutdownCleanupError(cfg, params.Ref); err != nil {
 		return err
 	}
