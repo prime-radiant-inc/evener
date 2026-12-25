@@ -42,7 +42,8 @@ func seedSavedDelegates(t *testing.T) savedDelegates {
 	return s
 }
 
-func (s savedDelegates) writeDelegate(t *testing.T, stateDir, id, parentID string) {
+// writeDelegate records two plain turns, then the extra entries as given.
+func (s savedDelegates) writeDelegate(t *testing.T, stateDir, id, parentID string, extra ...schema.Turn) {
 	t.Helper()
 	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
 		t.Fatal(err)
@@ -54,15 +55,18 @@ func (s savedDelegates) writeDelegate(t *testing.T, stateDir, id, parentID strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	var entries []schema.Turn
 	for _, turn := range []string{"t1", "t2"} {
-		for _, entry := range []schema.Turn{
+		entries = append(
+			entries,
 			execution(turn, schema.NewTurn(schema.TurnUserInput, llm.User("ask-"+turn+id))),
 			execution(turn, schema.NewTurn(schema.TurnAssistant, llm.Assistant("answer-"+turn+id))),
 			completedExecution(turn),
-		} {
-			if _, err := writer.Record(entry, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatal(err)
-			}
+		)
+	}
+	for _, entry := range append(entries, extra...) {
+		if _, err := writer.Record(entry, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if err := writer.Close(); err != nil {
