@@ -1,6 +1,6 @@
-import { HistoryPaging } from "@evener/appwire-client";
+import { comparePositions, HistoryPaging, type ThreadItemPosition } from "@evener/appwire-client";
 import type { ConversationService } from "../conversation/services/conversation";
-import { type ConversationState, olderPageKey } from "../conversation/state/conversation";
+import { type ConversationState, olderPageBoundary, olderPageKey } from "../conversation/state/conversation";
 import { perHub } from "../board/perHub";
 import type { FindState } from "./findInSession";
 
@@ -14,7 +14,7 @@ export interface OlderHistoryOwner {
 	find: FindState | null;
 	reader: symbol | null;
 	retired: boolean;
-	requestedPage: string | null;
+	requestedPage: { key: string; boundary: ThreadItemPosition | undefined } | null;
 	paging: HistoryPaging;
 }
 
@@ -52,19 +52,28 @@ export function createHistoryOwner(hubId: string, ref: string, binding: string |
 				if (!current?.conversation || current.conversation.instanceId !== owner.binding) return undefined;
 				const page = olderPageKey(current);
 				if (page === null) owner.requestedPage = null;
-				return page === null ? null : (owner.requestedPage ?? page);
+				return page === null ? null : (owner.requestedPage?.key ?? page);
 			},
 			async () => {
 				const { store, service } = owner;
 				if (!store || !service) return;
-				const page = olderPageKey(store.getState());
-				owner.requestedPage ??= page;
+				const before = store.getState();
+				const page = olderPageKey(before);
+				const boundary = olderPageBoundary(before);
+				if (page !== null) owner.requestedPage ??= { key: page, boundary };
 				const result = await store.getState().loadOlder(service);
 				// An old screen's completion cannot advance a freshly hydrated
 				// reader. Rebuild earlier pages until its requested boundary is read.
+				// The hub can replace a cursor, so the row tells the boundary too.
 				if (owner.store === store && result.status === "loaded") {
 					const nextPage = olderPageKey(store.getState());
-					if (nextPage === null || (page === owner.requestedPage && nextPage !== page)) owner.requestedPage = null;
+					const requested = owner.requestedPage;
+					const atBoundary =
+						page === requested?.key ||
+						(boundary !== undefined &&
+							requested?.boundary !== undefined &&
+							comparePositions(boundary, requested.boundary) <= 0);
+					if (nextPage === null || (atBoundary && nextPage !== page)) owner.requestedPage = null;
 				}
 				if (result.status === "failed") throw result.error;
 			},
