@@ -233,6 +233,29 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
 - Signing the browser out keeps the record, as it keeps composer drafts. Records
   belong to the page's origin, so a hub at another address does not see them.
 
+## One message in several tabs
+
+The tabs of a browser share the outbox but not their connections. The tab that
+sees a message recorded removes its row for all of them, while another tab, on
+a slow or silent connection, may not have the message in its history yet. That
+tab keeps showing the message as on its way until it has it.
+
+- The tab that removes a row because its history names the message tells the
+  others which message it was. It names no other row. A message the person
+  removes, edits or cancels is not named, and goes or changes in every tab.
+- The other tab keeps a copy of a row it showed. It does so also when it found
+  the row gone before the word arrived; between the two the message is not
+  shown. When the word is lost, or comes from a tab that does not send it, the
+  message returns with the tab's next history.
+- The copy ends as soon as the tab's own history names the message, on its own or
+  as part of the message that steered or drained it. It also ends with a read of
+  the session that the tab asked for after it learned that the row was gone, from
+  the word or by finding it gone: a message that still waits is then in the
+  session's own queue. A page without any rows, or saved history that stands in
+  for a live read that failed, does not end it.
+- The copy ends with its conversation, when a Clear replaces it or the tab leaves
+  the session. It is in memory only: a reloaded tab reads the session anew.
+
 ## Input a stopped session still holds
 
 A daemon can stop after it accepted a message and before it recorded it. The
@@ -368,10 +391,6 @@ working agent, or resume). A message written against an instance that has
 since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
-
-Each authoritative read of an open conversation on the iPhone also retires the
-copies accepted before that read started which it does not name. A read of only
-the changed rows counts the rows the phone holds as named.
 
 Each authoritative read of an open conversation on the iPhone also retires the
 copies accepted before that read started which it does not name. A read of only

@@ -17,7 +17,7 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 		collect func(t *testing.T, r *wtRepo, delegateID, lanePath string)
 	}{
 		{name: "dispose", collect: func(t *testing.T, r *wtRepo, delegateID, _ string) {
-			if _, err := r.s.worktreeDispose(context.Background(), delegateID, false, false); err == nil {
+			if _, err := r.s.worktreeDispose(context.Background(), delegateID, disposeOptions{}); err == nil {
 				t.Error("dispose accepted a lane whose branch holds unmerged commits")
 			}
 		}},
