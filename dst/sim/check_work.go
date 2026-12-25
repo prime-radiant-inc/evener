@@ -183,6 +183,10 @@ func readHelpers(file string) map[string]*helper {
 	return all
 }
 
+// cutOff is in the result of a call that a crash cut off. It tells the model
+// not to assume either way, so what the call did may be there.
+const cutOff = "was interrupted before recording output"
+
 // hurt reports whether a helper has lost something that it cannot work without.
 func (r *Runner) hurt(h *helper) bool {
 	return r.isLost(h.session) || r.without != "" && h.account == r.without
@@ -256,7 +260,7 @@ func (r *Runner) checkWork(last bool) (open bool) {
 			there := func(m string) bool {
 				return slices.ContainsFunc(sessions[h.session].entries(), func(x Entry) bool { return slices.Contains(markersIn(x.Text), m) })
 			}
-			for _, d := range sessions[boss].sent(h.id, func(c SavedCall) bool { return c.Failed }) {
+			for _, d := range sessions[boss].sent(h.id, func(c SavedCall) bool { return c.Failed && !strings.Contains(c.Text, cutOff) }) {
 				if there(d) {
 					r.W.fault("disagree", fmt.Sprintf("message %s to %s was refused, but it is saved there", d, names[h.session]))
 				}
