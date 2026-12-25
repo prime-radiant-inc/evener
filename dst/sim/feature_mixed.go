@@ -47,22 +47,28 @@ var _ = Register(&Feature{
 		return ""
 	},
 	Fault: []Move{
-		{90, func(g *generator, _ int) (Step, bool) {
+		{140, func(g *generator, _ int) (Step, bool) {
 			s := Step{Do: "upgrade", On: "hub", Mode: g.r.pick("kill", "term", "restart"), For: int64(g.r.in(100, 4000))}
 			for _, v := range g.p.Steps { // not every update leads to the last version
 				if lacks := strings.Fields(v.Text); v.Do == "version" && v.On == "hub" && len(lacks) > 1 && g.r.one(25) {
 					s.Text = strings.Join(lacks[g.r.in(1, len(lacks)-1):], " ")
 				}
 			}
+			// A page is as old as the hub that it was loaded from. Somebody loads one again, and the others stay open.
+			var pages []string
+			for _, c := range g.p.Clients {
+				if c.Kind == "web" {
+					pages = append(pages, c.ID)
+				}
+			}
+			if len(pages) > 1 && g.r.one(70) {
+				g.add(s)
+				return Step{Do: "reload", On: g.r.pick(pages...), Mode: "close", For: s.For + int64(g.r.in(500, 5000))}, true
+			}
 			return s, true
 		}},
 		{35, func(g *generator, c int) (Step, bool) {
 			return Step{Do: "upgrade", On: g.p.Clients[c].ID, For: g.hold()}, g.p.Clients[c].Kind != "web"
-		}},
-		// A page is as old as the hub that it was loaded from. Somebody loads one again after an update, and the others stay open.
-		{120, func(g *generator, c int) (Step, bool) {
-			updated := slices.ContainsFunc(g.p.Steps, func(s Step) bool { return s.Do == "upgrade" && s.On == "hub" })
-			return Step{Do: "reload", On: g.p.Clients[c].ID, Mode: "close", For: int64(g.r.in(200, 3000))}, updated && g.p.Clients[c].Kind == "web"
 		}},
 		{20, func(g *generator, _ int) (Step, bool) {
 			return Step{Do: "upgrade", On: farHost, Mode: g.r.pick("kill", "term"), For: g.hold()}, slices.Contains(g.p.Uses, "machine")
