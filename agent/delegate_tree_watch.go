@@ -301,6 +301,22 @@ func (c *delegateTreeController) deliverColdWatchSends(receivers map[string]stru
 	return errors.Join(errs...)
 }
 
+// deliverColdWatchSendsFrom hands over every send that waits in the journal of
+// the delegate, unless a runtime has it and does so itself.
+func (c *delegateTreeController) deliverColdWatchSendsFrom(sourceID string) error {
+	c.mu.Lock()
+	cold := c.coldWatchSourceLocked(sourceID)
+	receivers := map[string]struct{}{"": {}}
+	for id := range c.durable {
+		receivers[id] = struct{}{}
+	}
+	c.mu.Unlock()
+	if !cold {
+		return nil
+	}
+	return c.deliverColdWatchSendsOf(sourceID, receivers)
+}
+
 // coldWatchSourceLocked reports whether nothing has the journal of the delegate
 // open or is about to open it. Callers must hold c.mu.
 func (c *delegateTreeController) coldWatchSourceLocked(sourceID string) bool {

@@ -105,9 +105,6 @@ func TestDelegateStorage_UnreadableFilesSetOnlyTheirDelegateAside(t *testing.T) 
 			if got := len(delegateStorageNotices(restored, fixture.delegateID)); got != told+1 {
 				t.Fatalf("notices about the delegate = %d after its return, want %d", got, told+1)
 			}
-			if restored.delegateController.residentDelegateRuntime(fixture.delegateID) == nil {
-				t.Fatal("the returned delegate has no runtime to settle what it owes")
-			}
 			if ids := restored.delegateController.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 1 || ids[0] != attentionID {
 				t.Fatalf("owed attention after the return = %v, want %q", ids, attentionID)
 			}
@@ -656,7 +653,7 @@ func TestDelegateStorage_ReturnsAfterARefusedRestoreInput(t *testing.T) {
 			assertDelegateSetAside(t, restored, fixture)
 			refuse.Store(false)
 			retryDelegateStorage(clk)
-			if restored.delegateController.residentDelegateRuntime(fixture.delegateID) == nil {
+			if restored.delegateController.storageUnavailable(fixture.delegateID) {
 				t.Fatal("the delegate did not return")
 			}
 			if ids := restored.delegateController.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 1 || ids[0] != attentionID {
@@ -786,6 +783,55 @@ func TestDelegateStorage_ADelegateStartedDuringItsReturnIsBack(t *testing.T) {
 	}
 	if c.storageUnavailable(fixture.delegateID) {
 		t.Fatal("the delegate that has started is listed as away")
+	}
+}
+
+// A return is no reason to run: a delegate whose run was lost rests afterwards,
+// as it does after any start, with the ends of its commands in its journal. The
+// watch news it had for others goes out all the same.
+func TestDelegateStorage_ADelegateThatLostItsRunRestsAfterItsReturn(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	at := time.Unix(1_700_000_300, 0).UTC()
+	appendToDelegateJournal(t, &fixture, delegateControllerRunStartedEvent(fixture.delegateID, 1, delegatestore.TriggerInitial, at))
+	journal, childID := delegateCommandJournal(fixture), delegateChildSession(fixture)
+	shell := func(jobID string) jobstore.Event {
+		return jobstore.Event{Kind: jobstore.EventJobStarted, TS: at, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: childID, ParentDelegateID: fixture.delegateID, StartedAt: &at}
+	}
+	appendDelegateShellEventsAt(t, journal, shell("job-running"), shell("job-ended"),
+		jobstore.Event{Kind: jobstore.EventJobFinished, TS: at, JobID: "job-ended", Status: jobstore.StatusCompleted, EndedAt: &at, TerminalGen: "terminal-ended"})
+	news := watchSendOwedTo(fixture, "for-root", 0)
+	news.Key.VisibleSessionID, news.Key.ResolvedSendTo = childID, fixture.meta.ID
+	news.SourceDelegateID, news.SourceDelegateGeneration = fixture.delegateID, 1
+	news.ReceiverDelegateID, news.ReceiverSessionID = "", fixture.meta.ID
+	saveWatchSend(t, journal, news)
+	heal := replaceFileForTest(t, journal, zeroMiddle)
+	clk := agenttest.NewFakeClock()
+	restored := restoreWithDelegateStorage(t, fixture, clk)
+	defer restored.Close()
+	c := restored.delegateController
+	if !c.storageUnavailable(fixture.delegateID) {
+		t.Fatal("the delegate was not set aside")
+	}
+	heal()
+	retryDelegateStorage(clk)
+	if c.storageUnavailable(fixture.delegateID) {
+		t.Fatal("the delegate did not return")
+	}
+	if ids := c.unheldDelegateAttentionIDs(fixture.delegateID); len(ids) != 0 {
+		t.Errorf("the return wakes the resting delegate for %v", ids)
+	}
+	if c.residentDelegateRuntime(fixture.delegateID) != nil {
+		t.Error("the return opened a delegate that owes nothing")
+	}
+	records, err := loadJobRecordsForTest(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !records["job-running"].Status.IsTerminal() {
+		t.Error("the lost command has no end")
+	}
+	if got := countAttentionEntries(t, transcriptPath(fixture.stateDir, fixture.meta.ID), stableWatchAttentionID(news)); got != 1 {
+		t.Errorf("the root has the news of the returned delegate %d times, want once", got)
 	}
 }
 
@@ -1072,14 +1118,17 @@ func TestDelegateStorage_ParentHearsTheReturnedDelegate(t *testing.T) {
 	heal := replaceFileForTest(t, journal, zeroMiddle)
 	const report = "report-of-the-returned-delegate"
 	var heard atomic.Bool
-	delegateTurn := func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, report) }
-	parentTurn := func(req llm.Request) llm.Response {
+	// The notice can start a turn of the parent before the delegate has run.
+	turn := func(req llm.Request) llm.Response {
+		if !offersTools(req) {
+			return agenttest.CommunicateResponse(true, report)
+		}
 		if requestContainsText(req, report) {
 			heard.Store(true)
 		}
 		return agenttest.CommunicateResponse(true, "thanks")
 	}
-	cold.adapter.setSteps([]func(llm.Request) llm.Response{delegateTurn, parentTurn, parentTurn, parentTurn})
+	cold.adapter.setSteps(slices.Repeat([]func(llm.Request) llm.Response{turn}, 10))
 	clk := agenttest.NewFakeClock()
 	restored, err := restoreDelegateResourceBootstrapSessionWithClock(fixture.client, fixture.profile, fixture.rootWorkingDir, fixture.meta, fixture.stateDir,
 		testConfig{sandboxProber: bwrapCapableProber(fixture.rootWorkingDir)}, clk)
@@ -1092,8 +1141,12 @@ func TestDelegateStorage_ParentHearsTheReturnedDelegate(t *testing.T) {
 	}
 	heal()
 	retryDelegateStorage(clk)
+	// The wake that a return sends starts such a turn.
+	if _, err := restored.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+		t.Fatal(err)
+	}
 	waitForRootAttention(t, restored, 1)
-	if _, err := restored.ProcessInput(context.Background(), "go on", nil); err != nil {
+	if _, err := restored.ProcessInput(tripwireCtx(t), "go on", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !heard.Load() {

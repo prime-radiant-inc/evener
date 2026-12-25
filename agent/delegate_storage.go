@@ -454,7 +454,11 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 		return
 	}
 	defer release()
-	if err := s.repairRecoveredDelegateShells(delegateID, descriptor); err != nil {
+	err = s.repairRecoveredDelegateShells(delegateID, descriptor)
+	if err == nil {
+		err = c.handOverShellCompletions(delegateID, descriptor)
+	}
+	if err != nil {
 		c.stillUnavailable(delegateID, err)
 		return
 	}
@@ -543,7 +547,8 @@ func (s *Session) settleCopiesOfRecovered(descriptor delegatestore.Descriptor) e
 }
 
 // resumeRecoveredDelegate returns the delegate, and the delegates that could
-// not run without it, to the work they owe.
+// not run without it, to the work they owe. It opens none of them: the attention
+// drive opens those that owe a turn, and the others rest, as after any start.
 func (s *Session) resumeRecoveredDelegate(delegateID string) error {
 	c := s.delegateController
 	c.mu.Lock()
@@ -570,13 +575,10 @@ func (s *Session) resumeRecoveredDelegate(delegateID string) error {
 	if err := c.deliverColdWatchSends(returned); err != nil {
 		s.emit(warningDataFromError("deliver watch news to a delegate whose files can be read again", err))
 	}
-	// The delegate's own restore delivers the command completions its journal
-	// still holds.
-	if c.residentDelegateRuntime(delegateID) != nil {
-		return failed
+	if err := c.deliverColdWatchSendsFrom(delegateID); err != nil {
+		s.emit(warningDataFromError("deliver watch news of a delegate whose files can be read again", err))
 	}
-	_, _, err := s.restoreColdDelegateAttentionRuntime(delegateID)
-	return errors.Join(failed, err)
+	return failed
 }
 
 // delegateStopHistory knows, from the events of the delegate journal, which
