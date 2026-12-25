@@ -19,6 +19,8 @@ type stoppedNewsFixture struct {
 	clk *agenttest.FakeClock
 	// readBoth is set once one request of the delegate shows old and new news.
 	readBoth atomic.Bool
+	// drives counts the notification turns that delegates were given.
+	drives atomic.Int64
 }
 
 func newStoppedNewsFixture(t *testing.T) *stoppedNewsFixture {
@@ -41,7 +43,10 @@ func (f *stoppedNewsFixture) start(t *testing.T, at time.Time) *Session {
 	f.clk = agenttest.NewFakeClock()
 	f.clk.Advance(at.Sub(f.clk.Now()))
 	root, err := restoreDelegateResourceBootstrapSessionWithClock(f.client, f.profile, f.rootWorkingDir, f.meta, f.stateDir,
-		testConfig{sandboxProber: bwrapCapableProber(f.rootWorkingDir)}, f.clk)
+		testConfig{
+			sandboxProber:  bwrapCapableProber(f.rootWorkingDir),
+			driveLaunching: func() { f.drives.Add(1) },
+		}, f.clk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,4 +203,55 @@ func TestNewsSavedBeforeTheStartAndDeliveredLaterStartsNoRun(t *testing.T) {
 		}
 		f.requireNoRun(t, root, 2+i)
 	}
+}
+
+// A delegate that owes a send held by a stop is not driven for as long as the
+// stop takes, and its send goes out when the stop is over.
+func TestWatchSendHeldByAStopDoesNotDriveItsSource(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	receiver := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_receiver", "")
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	_, sub, err := root.restoreColdDelegateAttentionRuntime(f.delegateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := sub.sess
+	c := root.delegateController
+	if _, _, _, err := c.StopSubtree(rootDelegateActor(root.ID()), receiver.delegateID); err != nil {
+		t.Fatal(err)
+	}
+	state := watchSendOwedTo(receiver, "held", 0)
+	state.Key.VisibleSessionID, state.SourceDelegateID = source.ID(), f.delegateID
+	oweWatchSend(t, source, state)
+
+	// A drive rests when it is over or waits on the clock for its next pass.
+	waiters := f.clk.BlockedCount()
+	rests := func() bool {
+		sub.mu.Lock()
+		driving := sub.driving
+		sub.mu.Unlock()
+		return source.inputsInFlight.Load() == 0 || !driving && f.clk.BlockedCount() > waiters
+	}
+	if !root.driveSubagentNotificationTurn(sub) {
+		t.Fatal("the source was not driven")
+	}
+	const seconds = 10
+	for range seconds {
+		testwait.Until(t, "the drive of the source to rest", rests)
+		f.clk.Advance(driveRedriveMinInterval)
+	}
+	testwait.Until(t, "the drive of the source to rest", rests)
+	if drives := f.drives.Load(); drives != 1 {
+		t.Fatalf("the source was driven %d times in %d seconds of the stop, want once", drives, seconds)
+	}
+
+	c.mu.Lock()
+	stop := c.stop
+	c.mu.Unlock()
+	if err := c.drainStop(tripwireCtx(t), stop, root); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the held send to go out", func() bool { return !source.jobManager.hasPendingWatchSends() })
+	requireWatchSendReceived(t, receiver, state, 1)
 }
