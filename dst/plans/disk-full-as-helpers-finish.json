@@ -1,0 +1,71 @@
+{
+ "guards": "^(stuck|disagree|harness)",
+ "seed": 1001354,
+ "lag": 800,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 235,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [say 4 184]"
+  },
+  {
+   "at": 16509,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 16961,
+   "do": "open",
+   "on": "ios-3",
+   "chat": 1
+  },
+  {
+   "at": 27060,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m2 [say 7 120]"
+  },
+  {
+   "at": 27065,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m3 [crew 1001 4 6 2117] [say 6 101]"
+  },
+  {
+   "at": 27071,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [say]"
+  },
+  {
+   "at": 33639,
+   "do": "full",
+   "n": 1912,
+   "for": 1457
+  }
+ ],
+ "uses": [
+  "tree"
+ ]
+}
