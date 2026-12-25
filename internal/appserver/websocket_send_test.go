@@ -98,3 +98,28 @@ func TestWebSocketSendLoopBoundsEachWrite(t *testing.T) {
 		t.Fatal("send loop did not exit after context cancellation")
 	}
 }
+
+// The send loop ends when its context is canceled with nothing queued, and when
+// the outbound channel is closed.
+func TestWebSocketSendLoopEndsWithContextAndWithClosedChannel(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	closed := make(chan appwire.Message)
+	close(closed)
+
+	for name, run := range map[string]func(){
+		"canceled context": func() { runWebSocketSendLoop(canceled, &deadlineCapturingTransport{}, make(chan appwire.Message)) },
+		"closed channel":   func() { runWebSocketSendLoop(context.Background(), &deadlineCapturingTransport{}, closed) },
+	} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			run()
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatalf("send loop kept running after %s", name)
+		}
+	}
+}

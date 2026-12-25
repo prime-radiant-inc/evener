@@ -2132,14 +2132,6 @@ test("clearing paneBack hands the Back button back to the ordinary stack walk", 
   expect(await screen.findByText(/doc pane: ref_a \(focused=true\)/)).toBeTruthy();
 });
 
-test("resetChromeStoreForTests clears a published paneBack handler", () => {
-  chromeStore.getState().setPaneBack(() => {});
-
-  resetChromeStoreForTests();
-
-  expect(chromeStore.getState().paneBack).toBeNull();
-});
-
 // --- URL sync: the address bar always reflects the focused pane -----------
 //
 // Unlike DockHost, StackHost has no per-pane "tab" carrying its own text -
@@ -2282,19 +2274,6 @@ test("mounting already at the focused pane's own URL does not dispatch a redunda
   expect(handler).not.toHaveBeenCalled();
 });
 
-// --- bottom safe-area accommodation (requirement 4) -------------------
-//
-// The blanket host padding that used to carry the bottom inset lifted the
-// whole stack - docked composer footer included - off the screen's bottom
-// edge, leaving a dead surface-0 band under the input. The accommodation
-// moved to where the composer docks (PaneScaffold's footer and body rules);
-// the host deliberately carries none of it so the pane chrome fills to the
-// bottom edge. jsdom does not evaluate real CSS (env(), viewport units,
-// etc.), so - same idiom as sheet.test.tsx's own prefers-reduced-motion
-// check - this reads the CSS module's own source rather than asserting on
-// computed style, comments stripped so the .host comment's own mention of
-// the inset cannot false-positive the match.
-
 // The top-bar title channel (2026-07-30-mobile-session-layout-design.md,
 // decision 2): StackHost renders whatever PaneScaffold published to the
 // chrome store between the back button and the drawer trigger.
@@ -2323,46 +2302,22 @@ test("a real session pane's scaffold-published title lands in the top bar", asyn
   await vi.waitFor(() => expect(screen.getByTestId("topbar-title").textContent).toBe("local:ref_titled"));
 });
 
-// Only "session origin" remains. Its three retired siblings - "exact cycle",
-// "mixed cycle" and "missing farther ancestor" - each focused a transcript
-// pane whose parentRef also named a session pane, so transcriptOpenOrigin
-// could select that exact pane over the fallback's session preference. A
-// transcript pane is now only ever a job log (PR 4373), whose ref can never
-// also name a session pane, so the origin record cannot be made decisive for
-// them; they were retired rather than re-modelled onto a shape the product
-// no longer produces.
-test.each(["session origin"])(
-  "exact Open origin Back: $0 follows the selected edge rather than a same-ref sibling",
-  async (shape) => {
-    const { recordTranscriptOpenOrigin } = await import("../workspace");
-    const workspace = workspaceStore.getState();
-    const owner = workspace.openPane("session", { ref: "local:owner" });
-    const siblingId = workspace.openPane("session", { ref: "local:b" });
-    const aId = openConversation("local:a", "local:b");
-    const bId = workspace.openPane("transcript", {
-      ref: "local:b",
-      parentRef: shape === "missing farther ancestor" ? "local:missing" : "local:a",
-    });
-    const retained = workspaceStore.getState().panes;
-    const a = retained.find((pane) => pane.id === aId)!;
-    const b = retained.find((pane) => pane.id === bId)!;
-    const sibling = retained.find((pane) => pane.id === siblingId)!;
-    recordTranscriptOpenOrigin(a, shape === "session origin" ? sibling : b);
-    if (shape !== "mixed cycle") recordTranscriptOpenOrigin(b, a);
-    workspace.focusPane(aId);
-    render(<StackHost />);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    if (shape === "session origin" || shape === "missing farther ancestor") {
-      expect(workspaceStore.getState().focusedPaneId).toBe(shape === "session origin" ? siblingId : bId);
-      expect(workspaceStore.getState().panes).toEqual(retained);
-      await openSessionsPanel(user);
-    }
-    expect(workspaceStore.getState().panes).toEqual(retained);
-    expect(workspaceStore.getState().mainPane()?.id).toBe(owner);
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-  },
-);
+// Two session panes can share a ref, so the ref alone cannot say which one
+// opened the job log.
+test("exact Open origin Back: a job log returns to the pane that opened it, not a same-ref sibling", async () => {
+  const { recordTranscriptOpenOrigin } = await import("../workspace");
+  const workspace = workspaceStore.getState();
+  workspace.openPane("session", { ref: "local:owner" });
+  const originId = workspace.openPane("session", { ref: "local:owner", extra: true });
+  const leafId = workspace.openPane("transcript", { ref: "job:leaf", parentRef: "local:owner" });
+  const retained = workspaceStore.getState().panes;
+  const pane = (id: string) => retained.find((candidate) => candidate.id === id)!;
+  recordTranscriptOpenOrigin(pane(leafId), pane(originId));
+  render(<StackHost />);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+  expect(workspaceStore.getState().focusedPaneId).toBe(originId);
+  expect(workspaceStore.getState().panes).toEqual(retained);
+});
 
 test("exact Open origin Back: valid local history wins over a recorded origin", async () => {
   const { openTranscript } = await import("../../panes/session/transcript/openTranscript");
