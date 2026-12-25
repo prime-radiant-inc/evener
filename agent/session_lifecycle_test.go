@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -870,17 +871,32 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 	}
 }
 
-// checkpointTrackingEnv wraps cleanupTrackingEnv and replaces the sleep-based
-// ordering check with a synchronous checkpoint handshake. When Cleanup() is
-// done with the actual environment teardown it closes checkpointCh to ask the
-// consumer goroutine to drain all currently-buffered events; the consumer closes
-// checkpointAck once done. This ensures that in the wrong ordering (SESSION_END
-// emitted before Cleanup), "session_end_received" appears before "cleanup_end"
-// in the shared log without any wall-clock dependency.
+// checkpointTrackingEnv wraps an execenv.ExecutionEnvironment and records the
+// order of operations during shutdown, using a synchronous checkpoint handshake
+// instead of a sleep. When Cleanup() is done with the actual environment
+// teardown it closes checkpointCh to ask the consumer goroutine to drain all
+// currently-buffered events; the consumer closes checkpointAck once done. This
+// ensures that in the wrong ordering (SESSION_END emitted before Cleanup),
+// "session_end_received" appears before "cleanup_end" in the shared log without
+// any wall-clock dependency.
 type checkpointTrackingEnv struct {
-	cleanupTrackingEnv
+	execenv.ExecutionEnvironment
+	mu            sync.Mutex
+	log           []string
 	checkpointCh  chan struct{} // closed by Cleanup() to trigger consumer drain
 	checkpointAck chan struct{} // closed by consumer after draining buffered events
+}
+
+func (e *checkpointTrackingEnv) Log() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string{}, e.log...)
+}
+
+func (e *checkpointTrackingEnv) Append(op string) {
+	e.mu.Lock()
+	e.log = append(e.log, op)
+	e.mu.Unlock()
 }
 
 func (e *checkpointTrackingEnv) Cleanup() {
@@ -890,7 +906,7 @@ func (e *checkpointTrackingEnv) Cleanup() {
 	// "cleanup_end". In the correct ordering, no events are buffered yet
 	// (SESSION_END hasn't been emitted), so the consumer acks immediately.
 	// In the wrong ordering, the consumer drains SESSION_END first and records
-	// "session_end_received" before acking — placing it before "cleanup_end"
+	// "session_end_received" before acking, placing it before "cleanup_end"
 	// in the log so the ordering assertion detects the violation.
 	close(e.checkpointCh)
 	<-e.checkpointAck
@@ -1672,13 +1688,16 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	}
 }
 
-// TestSelectDrainNextActionRunsASkillOnlyQueuedEntry: a queued entry that
-// carries only skill selections -- no text, no images -- is queued input like
-// any other. popQueueHead has already claimed it durably, so a ladder that
-// read it as "nothing queued" would fall through to the goal gate or idle and
-// strand an entry no wake will ever run again. It runs, awaiting or not, and
-// outranks a pending notification the way a text entry does.
-func TestSelectDrainNextActionRunsASkillOnlyQueuedEntry(t *testing.T) {
+// TestSelectDrainNextAction pins the drain ladder. A queued entry runs whether
+// it carries text, images, skill selections, a command, or only the steering
+// carrier: popQueueHead has already claimed it durably, so a ladder that read
+// it as "nothing queued" would fall through to the goal gate or idle and strand
+// an entry no wake will ever run again. Queued work outranks a pending
+// notification and a deferred continuation, runs while awaiting, and still
+// runs behind parked steering. Without queued work, a notification runs unless
+// the turn that just ran was one, parked steering or an await goes idle, and
+// the goal gate arms only when nothing autonomous is skipped.
+func TestSelectDrainNextAction(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
@@ -1686,9 +1705,26 @@ func TestSelectDrainNextActionRunsASkillOnlyQueuedEntry(t *testing.T) {
 		want drainAction
 		skip bool
 	}{
+		{"text entry while awaiting runs", drainInputs{Awaiting: true, QueuedText: "reply"}, runQueued, true},
+		{"carrier while awaiting runs", drainInputs{Awaiting: true, QueuedCarrier: true}, runQueued, true},
+		{"nothing queued while awaiting goes idle", drainInputs{Awaiting: true}, goIdle, true},
+		{"notification does not run while awaiting", drainInputs{Awaiting: true, NotificationsPending: true}, goIdle, true},
+		{"image-only entry runs", drainInputs{QueuedImages: 1}, runQueued, false},
 		{"skill-only entry runs", drainInputs{QueuedSkills: 1}, runQueued, false},
 		{"skill-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedSkills: 1}, runQueued, true},
 		{"skill-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedSkills: 2}, runQueued, false},
+		{"command-only entry runs", drainInputs{QueuedCommands: 1}, runQueued, false},
+		{"command-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedCommands: 1}, runQueued, true},
+		{"command-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedCommands: 2}, runQueued, false},
+		{"command-only entry outranks a deferred continuation", drainInputs{HaveDeferredCont: true, QueuedCommands: 1}, runQueued, true},
+		{"carrier outranks a notification", drainInputs{NotificationsPending: true, QueuedCarrier: true}, runQueued, false},
+		{"parked steering with a notification goes idle", drainInputs{NotificationsPending: true, SteeringParked: true}, goIdle, true},
+		{"queued text runs behind parked steering", drainInputs{QueuedText: "queued", SteeringParked: true}, runQueued, true},
+		{"notification runs", drainInputs{NotificationsPending: true}, runNotification, false},
+		{"nothing pending arms the goal gate", drainInputs{}, armGoalGate, false},
+		{"deferred continuation runs after a notification turn", drainInputs{RanKind: EntryNotification, HaveDeferredCont: true}, runDeferredContInline, true},
+		{"notification turn with nothing deferred goes idle", drainInputs{RanKind: EntryNotification}, goIdle, true},
+		{"notification turn does not run another notification", drainInputs{RanKind: EntryNotification, NotificationsPending: true}, goIdle, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1761,5 +1797,105 @@ func TestEnvWorkJoinWaitsAfterSignallingUntilItsBudgetEnds(t *testing.T) {
 	warnings := fenceWarnings(drainBufferedWarnings(s))
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "held work") {
 		t.Fatalf("fence warnings = %q, want one naming the held work", warnings)
+	}
+}
+
+// An input that cannot start, because the caller's context is already
+// cancelled or the session is closed, ends with an error before any model
+// request is sent.
+func TestProcessInputKindDoesNotStartWhenCancelledOrClosed(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		closed  bool
+		wantErr error
+	}{
+		{name: "cancelled context", ctx: cancelled, wantErr: context.Canceled},
+		{name: "closed session", ctx: context.Background(), closed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+			s := newSession(t, withAdapter(adapter))
+			if tc.closed {
+				s.Close()
+			}
+			if _, err := s.ProcessInputKind(tc.ctx, "scripted input", nil, EntryUserInput); err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("ProcessInputKind error = %v, want %v", err, tc.wantErr)
+			}
+			if got := len(adapter.Requests()); got != 0 {
+				t.Fatalf("model requests = %d, want none", got)
+			}
+		})
+	}
+}
+
+// processOneInput refuses a session that is closing, without running a turn.
+func TestProcessOneInputRefusesAClosingSession(t *testing.T) {
+	t.Parallel()
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+	s := newSession(t, withAdapter(adapter))
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	if _, _, err := s.processOneInput(context.Background(), "closed", nil, EntryUserInput, nil); err == nil {
+		t.Fatal("processOneInput on a closing session returned no error")
+	}
+	if got := len(adapter.Requests()); got != 0 {
+		t.Fatalf("model requests = %d, want none", got)
+	}
+}
+
+// An autonomous wake that arrives while a question is pending does not run a
+// turn: the session keeps waiting for the answer.
+func TestProcessInputKindContinuationWakeWaitsForAPendingQuestion(t *testing.T) {
+	t.Parallel()
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+	s := newSession(t, withAdapter(adapter))
+	s.mu.Lock()
+	s.askPending = []askQuestion{{Header: "question", Question: "pending"}}
+	s.mu.Unlock()
+	out, err := s.ProcessInputKind(context.Background(), "wake", nil, EntryContinuation)
+	if err != nil || out != "" {
+		t.Fatalf("wake while awaiting = (%q, %v), want no output and no error", out, err)
+	}
+	if got := len(adapter.Requests()); got != 0 {
+		t.Fatalf("model requests = %d, want none", got)
+	}
+}
+
+// A notification turn that reaches the model with deliverable steering and
+// answers with a quiet yield ends on its first model response; it is not asked
+// again.
+func TestQuietYieldEndsANotificationTurnOnItsFirstModelResponse(t *testing.T) {
+	t.Parallel()
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return quietYieldResponse("quiet-ack", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+	}}
+	s := newSession(t, withAdapter(adapter))
+	s.mu.Lock()
+	s.steeringQueue = append(s.steeringQueue, steeringMessage{Text: "quiet steering"})
+	s.mu.Unlock()
+	if _, err := s.ProcessInputKind(tripwireCtx(t), "scripted input", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1: the quiet yield should end the notification turn on its first round", got)
+	}
+}
+
+// The empty-response exhaustion error is the empty-response sentinel and no
+// other.
+func TestEmptyResponseExhaustedErrorMatchesOnlyItsSentinel(t *testing.T) {
+	t.Parallel()
+	err := &emptyResponseExhaustedError{retries: maxEmptyRetries}
+	if !errors.Is(err, errEmptyResponseExhausted) {
+		t.Fatal("empty-response exhaustion lost sentinel identity")
+	}
+	if errors.Is(err, errBareTextWithoutResultTool) {
+		t.Fatal("empty-response exhaustion matched an unrelated sentinel")
 	}
 }

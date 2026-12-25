@@ -207,3 +207,41 @@ func TestStreamCommandWaitReturnsWithSetsidPipeHolder(t *testing.T) {
 		t.Fatal("Wait deadlocked with setsid descendant holding output pipe open")
 	}
 }
+
+// A command that ignores SIGTERM is ended by the SIGKILL that follows the grace
+// period, and not before it.
+func TestExecCommand_SIGTERM_ThenSIGKILL_Escalation(t *testing.T) {
+	root := t.TempDir()
+	env := NewLocalExecutionEnvironment(root)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.ExecCommand(ctx, "trap '' TERM; echo $$ > trapped; sleep 300", 300_000, "", nil)
+		done <- err
+	}()
+	var group int
+	testwait.Until(t, "the command to ignore SIGTERM", func() bool {
+		data, _ := os.ReadFile(filepath.Join(root, "trapped"))
+		group, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		return group > 0
+	})
+	t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled command reported success")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("SIGKILL never ended the command")
+	}
+	if elapsed := time.Since(start); elapsed < terminateGrace {
+		t.Fatalf("command ended after %s, before the %s grace period", elapsed, terminateGrace)
+	}
+	// ExecCommand returns after a bounded wait even if the command survives.
+	testwait.Until(t, "the command's process group to be gone", func() bool {
+		return syscall.Kill(-group, 0) == syscall.ESRCH
+	})
+}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -66,8 +67,11 @@ test('collect reads where recordWebFailure writes, whatever TMPDIR says', async 
  const original = process.env.TMPDIR;
  process.env.TMPDIR = root;
  t.after(() => { if (original === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = original; });
- await recordWebFailure(error, 'folder-confirm', {rpc: [], picker: []});
+ // Other runs leave records in the same directory, so this one needs a phase of
+ // its own. A phase may hold letters but no digits.
+ const phase = `own-record-${randomUUID().replace(/\d/g, digit => 'ghijklmnop'[digit]).slice(0, 23)}`;
+ await recordWebFailure(error, phase, {rpc: [], picker: []});
  t.after(() => rm(dirname(error.diagnosticsPath), {recursive: true, force: true}));
  const failures = await collectDiagnostics({out: join(root, 'out')});
- assert.ok(failures.some(f => f.phase === 'folder-confirm'));
+ assert.equal(failures.filter(f => f.phase === phase).length, 1);
 });

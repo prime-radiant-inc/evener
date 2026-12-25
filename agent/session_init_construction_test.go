@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -152,5 +156,62 @@ func TestRestorePropagatesMCPOAuthStoreRoot(t *testing.T) {
 	t.Cleanup(restored.Close)
 	if restored.cfg.MCPOAuthStoreRoot != storeRoot {
 		t.Fatalf("restored MCPOAuthStoreRoot = %q, want %q", restored.cfg.MCPOAuthStoreRoot, storeRoot)
+	}
+}
+
+// NewSession refuses a missing client, profile, or execution environment, and
+// returns no session when it does.
+func TestNewSessionRejectsMissingCollaborators(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	profile := NewOpenAIProfile("gpt-5.2")
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	for name, args := range map[string]struct {
+		client  *llm.Client
+		profile *provider.Profile
+		env     execenv.ExecutionEnvironment
+	}{
+		"no client":      {nil, profile, env},
+		"no profile":     {client, nil, env},
+		"no environment": {client, profile, nil},
+		"nothing":        {nil, nil, nil},
+	} {
+		sess, err := NewSession(args.client, args.profile, args.env, SessionConfig{})
+		if err == nil || sess != nil {
+			t.Errorf("%s: NewSession = (%v, %v), want an error and no session", name, sess, err)
+		}
+	}
+}
+
+// Session-start hook bookkeeping on a nil session does nothing and reports no
+// pending work, so a caller holding no session cannot fault or run a hook.
+func TestNilSessionSessionStartHookBookkeepingIsInert(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	s.deferSessionStartHooks(plugin.SessionStartKindStartup)
+	if _, _, have, run := s.pendingSessionStartForUserTurn(context.Background()); have || run {
+		t.Fatal("a nil session returned pending session-start work")
+	}
+	if _, ok := s.beginPendingSessionStartHooksForRestoreSideEffects(); ok {
+		t.Fatal("a nil session began a pending restore hook")
+	}
+	s.finishPendingSessionStartHooksForRestoreSideEffects(plugin.SessionStartKindStartup, hooks.RunResult{})
+	if got := s.runSessionStartHooksWithContext(context.Background(), plugin.SessionStartKindStartup); len(got.ModelContext)+len(got.UserMessages) != 0 {
+		t.Fatal("a nil session ran session-start hooks")
+	}
+	s.logPluginLoadDiag(plugin.Instance{})
+	s.logSessionStartHookDispatch(plugin.SessionStartKindStartup, 1)
+	if err := s.runDeferredRestoreSideEffects(); err != nil {
+		t.Fatalf("a nil session ran restore side effects: %v", err)
+	}
+}
+
+// A value JSON cannot encode is kept by the shallow copy rather than lost.
+func TestCloneMapKeepsValuesJSONCannotEncode(t *testing.T) {
+	t.Parallel()
+	got := cloneMap(map[string]any{"unencodable": func() {}})
+	if got["unencodable"] == nil {
+		t.Fatal("cloneMap lost a value JSON cannot encode")
 	}
 }

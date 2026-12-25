@@ -45,7 +45,6 @@ type SessionLogEntry struct {
 type SessionLog struct {
 	path    string
 	fs      afero.Fs
-	marshal func(any) ([]byte, error)
 	mu      sync.RWMutex
 	entries []SessionLogEntry
 }
@@ -66,7 +65,6 @@ func newSessionLogFS(path string, fs afero.Fs) (*SessionLog, error) {
 	log := &SessionLog{
 		path:    path,
 		fs:      fs,
-		marshal: json.Marshal,
 		entries: []SessionLogEntry{},
 	}
 
@@ -121,7 +119,7 @@ func (l *SessionLog) Append(entry SessionLogEntry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	data, err := marshalEntry(entry, l.marshal)
+	data, err := marshalEntry(entry)
 	if err != nil {
 		return err
 	}
@@ -141,7 +139,7 @@ func (l *SessionLog) Append(entry SessionLogEntry) error {
 // O_APPEND write without loading or parsing existing entries. It enforces the
 // same record-size bound and torn-tail separator as SessionLog.Append.
 func AppendEntry(path string, entry SessionLogEntry) error {
-	data, err := marshalEntry(entry, json.Marshal)
+	data, err := marshalEntry(entry)
 	if err != nil {
 		return err
 	}
@@ -170,8 +168,8 @@ func writeRecord(fs afero.Fs, path string, data []byte) error {
 	return err
 }
 
-func marshalEntry(entry SessionLogEntry, marshal func(any) ([]byte, error)) ([]byte, error) {
-	data, err := marshal(entry)
+func marshalEntry(entry SessionLogEntry) ([]byte, error) {
+	data, err := json.Marshal(entry)
 	if err != nil {
 		return nil, err
 	}

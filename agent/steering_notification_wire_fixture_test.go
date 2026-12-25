@@ -372,5 +372,5 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		}
 		got = append(got, notificationWireFixture{Case: tc.name, Note: tc.note, Item: items[0]})
 	}
-	checkWireFixture(t, notificationWireFixturePath, got, "the AppWire package and mobile-native tests that read it")
+	checkWireFixture(t, notificationWireFixturePath, got, "the AppWire package, frontend and iPhone tests that read it")
 }
