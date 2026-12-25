@@ -121,6 +121,9 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 				next = tool.CommunicateNextSendAndEndTurn
 			}
 			response, state := communicateVerdict(next, accepted, []string{})
+			// A turn that runs on did not end with this answer. Its completion
+			// names the one it does end with.
+			state.BoundaryPending = r.over && accepted && info.EndTurn && !info.AwaitAnswer
 			output, _ := json.Marshal(response)
 			toolState, _ := json.Marshal(state)
 			*part.ToolResult = llm.ToolResultData{
@@ -250,6 +253,7 @@ func (s *Session) recordCutOffResults(turnID string) {
 	if round == nil {
 		return
 	}
+	round.over = true
 	if _, err := s.recordMissingResults(turnID, round); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
