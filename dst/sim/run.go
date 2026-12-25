@@ -853,7 +853,7 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	r.W.Run(100*time.Millisecond, nil)
 	again := left()
 	for _, x := range r.Sent {
-		if x.Marker == held && (again == "" || starting) { // the form of a new session keeps its text until the hub has answered
+		if x.Marker == held { // the box may keep the text until the hub or the browser's storage has answered
 			x.again = true
 		}
 	}
