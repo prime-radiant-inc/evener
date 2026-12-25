@@ -12,7 +12,7 @@
 import type { ComposerMention } from "../../composerInput";
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel } from "../../model";
-import { isQueueParked } from "../../submitRouting";
+import { isQueueParked, SHUT_DOWN_STATUSES } from "../../submitRouting";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { composerVerb } from "./composerMethods";
 import {
@@ -436,6 +436,12 @@ function methodState(method: PendingMethod, claimed: boolean): PendingMessageSta
 
 function entryState(state: string, method: PendingMethod): PendingMessageState {
   switch (state) {
+    case "claimed":
+      return methodState(method, true);
+    case "held":
+      // Queued or not, the message runs when the session resumes. A steer keeps
+      // its own state, which already waits for the next turn.
+      return method === "send" || method === "queue" ? "held" : methodState(method, false);
     case "blockedUnknown":
       return "uncertain";
     case "canceled":
@@ -447,18 +453,14 @@ function entryState(state: string, method: PendingMethod): PendingMessageState {
 
 function durableState<A extends MutationAttachmentRef>(
   family: LocalFamily<A> | undefined,
-  pending: PendingMutation | undefined,
-  method: PendingMethod,
+  authoritative: PendingMessageState | undefined,
 ): PendingMessageState | undefined {
   const recovery = family?.recovery;
   if (recovery) return recovery.recoveryKind === "orphaned" ? "orphaned" : "refused";
   const outbox = family?.outbox;
   if (outbox?.state === "blockedUnknown") return "uncertain";
   if (outbox?.state === "canceled") return "canceled";
-  if (pending) {
-    const claimed = pending.executionState === "claimed";
-    return methodState(method, claimed);
-  }
+  if (authoritative) return authoritative;
   if (outbox?.state === "submitting") return outbox.attempted === false ? "waiting" : "sending";
   if (family?.optimistic) {
     // The daemon no longer lists the execution and the transcript has not
@@ -517,7 +519,8 @@ function rowFromBase<A extends MutationAttachmentRef>(
   const commandNames = content?.commandNames ?? entry.commandNames ?? [];
   const familyEntry = familyRecord(baseFamily);
   const method = entry.method;
-  const state = durableState(baseFamily, pending, method) ?? entryState(entry.state, method);
+  const described = entryState(entry.state, method);
+  const state = durableState(baseFamily, pending ? described : undefined) ?? described;
   const queueEntryIds = pending?.queueEntryIds ?? (entry.queueEntryId ? [entry.queueEntryId] : []);
   const localQueueEntryIds =
     baseFamily?.optimistic?.queueEntryIds ??
@@ -1018,6 +1021,10 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   }
   // A depth-only snapshot counts work but does not identify individual messages.
   const rowCount = queue?.preview?.length ?? queue?.texts?.length ?? queue?.ids?.length ?? 0;
+  // No running turn is about to take these: a Stop parked them, or the session
+  // shut down with them.
+  const statusType = model?.status.type ?? "";
+  const queueHeld = isQueueParked(statusType, queue?.depth ?? 0) || SHUT_DOWN_STATUSES.has(statusType);
   const queueRows: PendingMessage<A>[] = [];
   const ownerByEntryId = new Map<string, PendingMessage<A>>();
   for (const row of rows.values()) {
@@ -1052,7 +1059,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       id,
       ref,
       method: "queue",
-      state: isQueueParked(model?.status.type ?? "", queue?.depth ?? 0) ? "held" : "queued",
+      state: queueHeld ? "held" : "queued",
       text,
       displayText:
         fullText !== undefined
