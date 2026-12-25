@@ -135,7 +135,7 @@ public final class SessionScope {
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
         // The read that settles this session's mutations is the one the
         // conversation folds.
-        context.mutations.attach(thread, to: ref)
+        context.mutations.attach(thread, to: ref) { [weak questions] id in questions?.takeBack(id) }
         checkpointRead = Task { [weak self] in
             guard let saved = await cached.value, !Task.isCancelled, let self,
                   !closed, thread.model == nil, thread.readFailure?.targetDeleted != true else { return }

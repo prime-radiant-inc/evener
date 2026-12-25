@@ -196,6 +196,65 @@ struct QuestionStoreTests {
         #expect(store.questions.isEmpty)
     }
 
+    /// Answers the one live question of a session whose hub refuses the first
+    /// message for good; `meanwhile` runs before the hub answers. Returns once
+    /// the refused message is in recovery.
+    private func answerRefused(
+        cause: String = "", meanwhile: @escaping @MainActor (MutationRuntime, String) throws -> Void = { _, _ in }
+    ) async throws -> (store: QuestionStore, runtime: MutationRuntime, connection: FakeHubConnection) {
+        let connection = FakeHubConnection()
+        source.response = historyRead()
+        source.thread = askingThread([("c1", false)])
+        let runtime = MutationRuntime(
+            store: MutationOutboxStore(persistence: InMemoryPersistence(), key: "outbox", now: { Date() }),
+            connection: connection,
+            clock: ManualClock()
+        )
+        var refused = false
+        connection.handlers["turn/start"] = { [weak runtime] params in
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            if !refused, let runtime {
+                refused = true
+                try meanwhile(runtime, id)
+                throw mutationError(id, outcome: .notAccepted, cause: cause)
+            }
+            return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
+        }
+        let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: InMemoryPersistence(), draftKey: "d")
+        let store = QuestionStore(source: source) { try composer.sendText($0).clientMutationId }
+        runtime.attach(source, to: testTarget.ref) { store.takeBack($0) }
+        store.reconcile()
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        #expect(await settled { !runtime.refused(for: testTarget.ref).isEmpty })
+        return (store, runtime, connection)
+    }
+
+    @Test(arguments: ["", "journaledRejection"])
+    func anAnswerRefusedForGoodOffersItsQuestionAgainAndEachAnswerGoesOutOnce(cause: String) async throws {
+        let (store, runtime, connection) = try await answerRefused(cause: cause)
+        #expect(store.questions.map(\.key) == [askID("c1")])
+        #expect(store.answers[askID("c1")]?.resolution == .option(labels: ["No"]))
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        #expect(await settled { connection.calls(to: .turnStart).count == 2 && runtime.store.outbox(for: testTarget.ref).isEmpty })
+        #expect(store.questions.isEmpty)
+        let sent = try connection.params(of: .turnStart).map(\.clientMutationId)
+        #expect(Set(sent).count == 2)
+        #expect(runtime.refused(for: testTarget.ref).map(\.clientMutationId) == [sent[0]])
+    }
+
+    @Test func aRefusedAnswerStaysTheAnswerWhileAnotherAttemptMayHaveLanded() async throws {
+        let (store, _, _) = try await answerRefused { runtime, id in try runtime.store.markAttempted(id) }
+        #expect(store.questions.isEmpty)
+    }
+
+    @Test func aRefusedAnswerDoesNotBringBackAQuestionAnsweredElsewhere() async throws {
+        let (store, _, _) = try await answerRefused { [source] _, _ in
+            source.thread = askingThread([("c1", false)], resolvedAfter: true)
+        }
+        #expect(store.questions.isEmpty)
+    }
+
     @Test func theAnswersGoOutAsAPlainSendThroughTheComposer() throws {
         let connection = FakeHubConnection()
         source.thread = askingThread([("c1", true)])
