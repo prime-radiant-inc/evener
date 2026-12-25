@@ -48,6 +48,9 @@ export const BODY_HYDRATOR_BATCH_MS = 16;
 /** The hub accepts at most this many positions in one bounded read. */
 export const BODY_HYDRATOR_MAX_BATCH = 64;
 export const BODY_HYDRATOR_MAX_CONCURRENT = 2;
+/** An open row's failed read repeats after this pause, doubling up to the cap. */
+export const BODY_HYDRATOR_RETRY_MS = 1_000;
+export const BODY_HYDRATOR_RETRY_MAX_MS = 30_000;
 
 const STORAGE_STALL_MS = 2_000;
 const PREVIEW_LIMIT = 512;
@@ -85,8 +88,12 @@ interface PendingBodyRequest {
   version?: number;
   priority: BodyHydrationPriority;
   sequence: number;
-  /** Deferred positions wait for the next coalescing window, not this flush. */
+  /** Earliest performance.now() at which a deferred position may be asked for. */
   notBefore: number;
+  /** Reads that failed since the row opened or the connection came back. */
+  failures: number;
+  /** Only an open disclosure wants this body, so closing it ends the request. */
+  openRow: boolean;
   waiters: Array<(body: ItemModel | undefined) => void>;
 }
 
@@ -119,8 +126,10 @@ interface LayeredTurn {
   layered: TurnModel;
 }
 
+type BodyClient = Pick<AppwireClientLike, "threadHistoryItemsFetch"> & Partial<Pick<AppwireClientLike, "onReady">>;
+
 export interface BodyHydratorOptions {
-  client?: Pick<AppwireClientLike, "threadHistoryItemsFetch">;
+  client?: BodyClient;
   incarnation: string;
   threadId?: string;
   ref?: string;
@@ -488,7 +497,8 @@ function layerRows<T>(rows: readonly T[], layer: (row: T, index: number) => T): 
  * incarnation of one session; a new incarnation starts a new instance.
  */
 export class BodyHydrator {
-  readonly #client: Pick<AppwireClientLike, "threadHistoryItemsFetch"> | undefined;
+  readonly #client: BodyClient | undefined;
+  readonly #stopReady: (() => void) | undefined;
   readonly #incarnation: string;
   readonly #threadId: string | undefined;
   readonly #ref: string | undefined;
@@ -519,7 +529,11 @@ export class BodyHydrator {
   #bodyRevision = 0;
   readonly #bodyBytes = new WeakMap<ItemModel, number>();
   readonly #pending = new Map<string, PendingBodyRequest>();
-  readonly #pins = new Map<BodyPinCategory, Set<string>>();
+  /** Versions the hub said it does not hold, by position. Within one
+   * incarnation only a newer version of the row can bring a body. */
+  readonly #missing = new Map<string, number>();
+  // Two panes can open the same row, so a disclosure counts its holders.
+  readonly #pins = new Map<BodyPinCategory, Map<string, number>>();
   readonly #offered = new WeakSet<ItemModel>();
   readonly #listeners = new Set<() => void>();
   // While a Find typing landing owns the view, every automatic body read stays
@@ -531,6 +545,7 @@ export class BodyHydrator {
   #sequence = 0;
   #revision = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #timerDue = 0;
   #closed = false;
 
   constructor(options: BodyHydratorOptions) {
@@ -551,6 +566,7 @@ export class BodyHydrator {
     this.#maxConcurrent = options.maxConcurrent ?? BODY_HYDRATOR_MAX_CONCURRENT;
     this.#storageStallMs = options.storageStallMs ?? STORAGE_STALL_MS;
     this.#now = options.now ?? Date.now;
+    this.#stopReady = this.#client?.onReady?.(() => this.#retryNow());
   }
 
   get revision(): number {
@@ -583,6 +599,16 @@ export class BodyHydrator {
       this.#bodies.set(transcriptKey, resident);
     }
     return resident;
+  }
+
+  /** Whether the hub said it holds no body for this version of the row. A
+   * failed or lost read says nothing and leaves this false. */
+  isMissing(item: Pick<ItemModel, "position" | "version">): boolean {
+    return item.position !== undefined && this.#holdsNoBody(positionKey(item.position), item.version);
+  }
+
+  #holdsNoBody(key: string, version: number | undefined): boolean {
+    return (this.#missing.get(key) ?? -1) >= (version ?? 0);
   }
 
   layerItem(item: ItemModel, touch = true): ItemModel {
@@ -688,17 +714,25 @@ export class BodyHydrator {
   pin(category: BodyPinCategory, transcriptKey: string): void {
     let keys = this.#pins.get(category);
     if (keys === undefined) {
-      keys = new Set();
+      keys = new Map();
       this.#pins.set(category, keys);
     }
-    keys.add(transcriptKey);
+    keys.set(transcriptKey, category === "disclosure" ? (keys.get(transcriptKey) ?? 0) + 1 : 1);
   }
 
   unpin(category: BodyPinCategory, transcriptKey: string): void {
     const keys = this.#pins.get(category);
     if (keys === undefined) return;
+    const holders = keys.get(transcriptKey) ?? 0;
+    if (holders > 1) {
+      keys.set(transcriptKey, holders - 1);
+      return;
+    }
     keys.delete(transcriptKey);
     if (keys.size === 0) this.#pins.delete(category);
+    // A row that renders a new item lets go and pins again in the same commit;
+    // that is still one open row, with its pause running.
+    if (category === "disclosure" && this.#pending.size > 0) queueMicrotask(() => this.#dropClosedRows());
   }
 
   isPinned(category: BodyPinCategory, transcriptKey: string): boolean {
@@ -734,8 +768,12 @@ export class BodyHydrator {
     let added = false;
     for (const request of admitted) {
       const key = positionKey(request.position);
+      if (this.#holdsNoBody(key, request.version)) continue;
+      const openRow = priority !== "visible" && this.#rowOpen(request.transcriptKey);
       const existing = this.#pending.get(key);
       if (existing !== undefined) {
+        if (priority === "visible") existing.openRow = false;
+        else if (openRow && existing.priority === "overscan") existing.openRow = true;
         if (PRIORITY_RANK[priority] < PRIORITY_RANK[existing.priority]) existing.priority = priority;
         if ((request.version ?? 0) > (existing.version ?? 0)) existing.version = request.version;
         continue;
@@ -750,6 +788,8 @@ export class BodyHydrator {
         priority,
         sequence: this.#sequence++,
         notBefore: 0,
+        failures: 0,
+        openRow,
         waiters: [],
       });
       added = true;
@@ -836,10 +876,8 @@ export class BodyHydrator {
 
   close(): void {
     this.#closed = true;
-    if (this.#timer !== undefined) {
-      clearTimeout(this.#timer);
-      this.#timer = undefined;
-    }
+    this.#stopReady?.();
+    this.#clearTimer();
     for (const pending of this.#pending.values()) {
       for (const resolve of pending.waiters) resolve(undefined);
     }
@@ -863,12 +901,48 @@ export class BodyHydrator {
     }
   }
 
+  #rowOpen(transcriptKey: string | undefined): boolean {
+    return transcriptKey !== undefined && this.isPinned("disclosure", transcriptKey);
+  }
+
+  #dropClosedRows(): void {
+    for (const [key, pending] of [...this.#pending]) {
+      if (!pending.openRow || this.#rowOpen(pending.transcriptKey)) continue;
+      this.#pending.delete(key);
+      this.#resolve(pending, undefined);
+    }
+    if (this.#pending.size === 0) this.#clearTimer();
+  }
+
+  /** A new connection owes nothing to the old one's failures. */
+  #retryNow(): void {
+    for (const pending of this.#pending.values()) {
+      if (pending.failures === 0) continue;
+      pending.failures = 0;
+      pending.notBefore = 0;
+    }
+    this.#flush();
+  }
+
+  #clearTimer(): void {
+    if (this.#timer !== undefined) clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+
+  /** Arms the one timer for the earliest pending position. */
   #schedule(): void {
-    if (this.#timer !== undefined || this.#closed) return;
+    if (this.#closed || this.#pending.size === 0) return;
+    let notBefore = Number.POSITIVE_INFINITY;
+    for (const pending of this.#pending.values()) notBefore = Math.min(notBefore, pending.notBefore);
+    const now = performance.now();
+    const due = Math.max(now + this.#batchMs, notBefore);
+    if (this.#timer !== undefined && this.#timerDue <= due) return;
+    this.#clearTimer();
+    this.#timerDue = due;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#flush();
-    }, this.#batchMs);
+    }, due - now);
   }
 
   #flush(): void {
@@ -876,7 +950,10 @@ export class BodyHydrator {
     if (this.#held) return;
     while (this.#inFlight < this.#maxConcurrent) {
       const batch = this.#takeBatch();
-      if (batch.length === 0) return;
+      if (batch.length === 0) {
+        this.#schedule();
+        return;
+      }
       this.#inFlight += 1;
       void this.#runBatch(batch).finally(() => {
         this.#inFlight -= 1;
@@ -886,7 +963,7 @@ export class BodyHydrator {
   }
 
   #takeBatch(): PendingBodyRequest[] {
-    const now = this.#now();
+    const now = performance.now();
     const ready = [...this.#pending.entries()]
       .filter(([, pending]) => pending.notBefore <= now)
       .sort(
@@ -924,6 +1001,12 @@ export class BodyHydrator {
         }
       }
     }
+    misses = misses.filter((pending) => {
+      const closed = this.#closed || (pending.openRow && !this.#rowOpen(pending.transcriptKey));
+      if (!closed && !this.residentCovers(pending.transcriptKey, pending.version)) return true;
+      this.#resolve(pending, this.bodyFor(pending));
+      return false;
+    });
     if (misses.length > 0) {
       if (this.#client === undefined) {
         for (const pending of misses) this.#resolve(pending, undefined);
@@ -934,11 +1017,7 @@ export class BodyHydrator {
     if (residentChanged.size > 0) this.#notify();
   }
 
-  async #fetchBatch(
-    client: Pick<AppwireClientLike, "threadHistoryItemsFetch">,
-    batch: PendingBodyRequest[],
-    residentChanged: Set<ItemModel>,
-  ): Promise<void> {
+  async #fetchBatch(client: BodyClient, batch: PendingBodyRequest[], residentChanged: Set<ItemModel>): Promise<void> {
     let response: ThreadHistoryItemsFetchResponse;
     try {
       response = await client.threadHistoryItemsFetch({
@@ -948,7 +1027,7 @@ export class BodyHydrator {
         positions: batch.map((pending) => pending.position),
       });
     } catch {
-      for (const pending of batch) this.#resolve(pending, undefined);
+      for (const pending of batch) this.#retryLater(pending);
       return;
     }
     const byPosition = new Map<string, ItemModel>();
@@ -963,6 +1042,7 @@ export class BodyHydrator {
     }
     const missing = new Set((response.missingPositions ?? []).map(positionKey));
     const resolved = new Set<string>();
+    let learnedMissing = false;
     for (const pending of batch) {
       const key = positionKey(pending.position);
       const body =
@@ -970,10 +1050,14 @@ export class BodyHydrator {
       if (body !== undefined) {
         resolved.add(key);
         this.#resolve(pending, body);
+        // A server that is behind can answer with an older body than the row shows.
+        if (!this.residentCovers(pending.transcriptKey, pending.version)) this.#retryLater(pending);
         continue;
       }
       if (missing.has(key)) {
         resolved.add(key);
+        this.#missing.set(key, pending.version ?? 0);
+        learnedMissing = true;
         this.#resolve(pending, undefined);
       }
     }
@@ -982,6 +1066,7 @@ export class BodyHydrator {
       this.#requeue(pending);
     }
     if (fetched.length > 0) this.#persist(fetched);
+    if (learnedMissing) this.#notify();
   }
 
   #requeue(pending: PendingBodyRequest): void {
@@ -991,9 +1076,30 @@ export class BodyHydrator {
     }
     // A continuation waits for the next coalescing window so a burst of
     // deferrals cannot spin the hydrator in a tight fetch loop.
-    pending.notBefore = this.#now() + this.#batchMs;
+    pending.notBefore = performance.now() + this.#batchMs;
     this.#pending.set(positionKey(pending.position), pending);
     this.#schedule();
+  }
+
+  /** An open row keeps its failed request, after a growing pause; any other
+   * demand ends here and may ask again. */
+  #retryLater(pending: PendingBodyRequest): void {
+    this.#resolve(pending, undefined);
+    if (this.#closed || !this.#rowOpen(pending.transcriptKey)) return;
+    const key = positionKey(pending.position);
+    // A redraw during the failed read may have queued the same position; it
+    // waits out this pause too.
+    const queued = this.#pending.get(key);
+    const pause = Math.min(BODY_HYDRATOR_RETRY_MS * 2 ** Math.min(pending.failures, 5), BODY_HYDRATOR_RETRY_MAX_MS);
+    this.#pending.set(key, {
+      ...pending,
+      version: Math.max(pending.version ?? 0, queued?.version ?? 0),
+      priority: "disclosure",
+      failures: pending.failures + 1,
+      notBefore: performance.now() + pause,
+      openRow: queued?.openRow ?? true,
+      waiters: queued?.waiters ?? [],
+    });
   }
 
   #resolve(pending: PendingBodyRequest, body: ItemModel | undefined): void {

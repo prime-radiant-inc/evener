@@ -803,3 +803,75 @@ func TestCreationStoreConcurrentAcquireCoalescingAndWaiterCancellation(t *testin
 		t.Fatalf("coalesced failure err = %v, want %v", err, wantErr)
 	}
 }
+
+// TestCreationStoreForkRecordReadsAsAStartRecord pins what a hub that knows only
+// thread/start meets in the file: known fields and states, beside untouched
+// records of starts, and an ID no start can take over.
+func TestCreationStoreForkRecordReadsAsAStartRecord(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store, err := NewCreationStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startHash, err := CreationPayloadHash(testCreationParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Acquire(t.Context(), "start", startHash, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitSpawned("start", "local:s", "s", "i"); err != nil {
+		t.Fatal(err)
+	}
+	forkHash, err := ForkPayloadHash(appwire.ThreadForkParams{Ref: "local:parent", Aside: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcquireFork(t.Context(), "fork", forkHash, "local:child", "child"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The record shape of a hub without keyed forks, read as strictly as it does.
+	var older struct {
+		Version uint64 `json:"version"`
+		Records []struct {
+			ClientMutationID      string          `json:"client_mutation_id"`
+			PayloadHash           string          `json:"payload_hash"`
+			HasInitialInput       bool            `json:"has_initial_input"`
+			InitialTurnMutationID string          `json:"initial_turn_mutation_id"`
+			State                 string          `json:"state"`
+			CreatedRef            string          `json:"created_ref"`
+			CreatedSessionID      string          `json:"created_session_id"`
+			CreatedInstanceID     string          `json:"created_instance_id"`
+			ThreadSnapshot        *appwire.Thread `json:"thread_snapshot"`
+			TurnSnapshot          *appwire.Turn   `json:"turn_snapshot"`
+			UpdatedAt             time.Time       `json:"updated_at"`
+		} `json:"records"`
+	}
+	raw, err := os.ReadFile(creationStatePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeStateFileStrict(raw, "creation", &older); err != nil {
+		t.Fatalf("strict decode: %v", err)
+	}
+	if older.Version != 1 || len(older.Records) != 2 || older.Records[0].State != "spawned" || older.Records[1].State != "spawned" {
+		t.Fatalf("snapshot = %+v", older)
+	}
+
+	reopened, err := NewCreationStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reopened.LookupExisting(t.Context(), "fork", startHash); err == nil {
+		t.Fatal("a start took over a fork's record")
+	}
+	res, err := reopened.AcquireFork(t.Context(), "fork", forkHash, "local:other", "other")
+	if err != nil || res.Owner == nil || res.Record.CreatedSessionID != "child" {
+		t.Fatalf("reopened fork = %+v, %v, want the owner of child", res, err)
+	}
+	if res, found, err := reopened.LookupExisting(t.Context(), "start", startHash); err != nil || !found || res.Record.CreatedSessionID != "s" {
+		t.Fatalf("reopened start = %+v, %v, %v", res, found, err)
+	}
+}

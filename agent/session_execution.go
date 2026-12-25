@@ -315,13 +315,14 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 	return func(rec transcript.Record) { fn(sessionID, rec) }
 }
 
-// closeCrashedExecutions records an interrupted completion for every
-// execution a crash left open in entries, except the turns pending client
-// work will run again: recovery reclaims those, and they reopen. It runs once
-// at restore, after the writer is attached, and reports whether it recorded
-// anything.
+// closeCrashedExecutions ends every execution a crash left open in entries: one
+// that had given its final answer is finished, completed, and the rest record
+// an interrupted completion, except the turns pending client work will run
+// again: recovery reclaims those, and they reopen. It runs once at restore,
+// after the writer is attached, and reports whether it recorded anything.
 func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry]) bool {
 	executions := transcript.ExecutionTurns(entries)
+	recorded := s.finishAnsweredExecutions(entries, executions)
 	pending := s.turnsPendingWork()
 	s.mu.Lock()
 	for turnID, open := range executions {
@@ -334,7 +335,6 @@ func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry
 		}
 	}
 	s.mu.Unlock()
-	recorded := false
 	for _, turnID := range closeCrashedExecutionTargets(executions, pending) {
 		rec, err := s.completeTurn(turnID, schema.TurnInterrupted)
 		if err != nil {
@@ -375,8 +375,13 @@ func (s *Session) closeAbandonedExecutions() bool {
 // completeTurn records a completion of status for turnID, an execution no
 // running process owns any more, through the synced door.
 func (s *Session) completeTurn(turnID string, status schema.TurnCompletionStatus) (transcript.Record, error) {
-	now := s.sclock().Now().UTC()
-	turn := schema.Turn{Kind: schema.TurnCompletion, Timestamp: now, Completion: &schema.TurnCompletionInfo{Status: status, CompletedAt: now}}
+	return s.recordInTurn(turnID, schema.Turn{Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: status, CompletedAt: s.sclock().Now().UTC()}})
+}
+
+// recordInTurn records an entry of turnID, an execution no running process
+// owns any more, through the synced door.
+func (s *Session) recordInTurn(turnID string, turn schema.Turn) (transcript.Record, error) {
+	turn.Timestamp = s.sclock().Now().UTC()
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	return s.recordTranscriptLocked(turn, transcript.DoorSynced, transcript.PlaceInTurn(turnID))

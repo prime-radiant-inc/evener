@@ -288,6 +288,34 @@ Body.
 	}
 }
 
+func TestParseAgent_BlockScalarDescription(t *testing.T) {
+	// Real plugins write a long description as a YAML block scalar with blank
+	// lines and markup inside; the agent keeps the whole text.
+	data := []byte(`---
+name: block-description
+description: |
+  Use this agent when reviewing.
+
+  <example>
+  Context: a change just landed
+  </example>
+tools: Read, Grep
+---
+Body.
+`)
+	agent, err := ParseAgent(data, "p")
+	if err != nil {
+		t.Fatalf("ParseAgent error: %v", err)
+	}
+	const want = "Use this agent when reviewing.\n\n<example>\nContext: a change just landed\n</example>\n"
+	if agent.Description != want {
+		t.Errorf("Description = %q, want %q", agent.Description, want)
+	}
+	if len(agent.Tools) != 2 || agent.Tools[0] != "read_file" || agent.Tools[1] != "grep" {
+		t.Errorf("Tools = %v, want [read_file grep]", agent.Tools)
+	}
+}
+
 func TestParseAgent_ToolsSingleString(t *testing.T) {
 	data := []byte(`---
 name: single-tool

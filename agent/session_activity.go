@@ -566,11 +566,12 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			sourceOwners[row.Descriptor.ChildSessionID] = true
 		}
 	}
+	newSources := read.newSources()
 	if controller != nil {
 		controller.mu.Unlock()
 	}
 	var err error
-	result.RefreshPending, result.Issues, err = read.refreshWarmSources(ctx, sourceOwners, &pageBudget)
+	result.RefreshPending, result.Issues, err = read.refreshWarmSources(ctx, sourceOwners, newSources, &pageBudget)
 	if err != nil {
 		return result, err
 	}
@@ -592,7 +593,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		result.Delegates = appwire.SessionActivityCounts{}
 		result.ActiveDelegatePrefix = nil
 	}
-	// Cold sources have no complete authority to catch up from.
+	// A source that is neither established nor new has no authority to count from.
 	result.Jobs.Known = true
 	for owner := range owners {
 		index := read.index.jobs[owner]
@@ -601,7 +602,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			break
 		}
 		for _, job := range index.Jobs {
-			if !activityJobEligible(job) {
+			if !activityJobEligible(job) || !read.showsJob(owner, job, func(id string) bool { return owners[id] }) {
 				continue
 			}
 			terminal, outcome := activityOutcome(job.Status)

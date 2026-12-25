@@ -2687,6 +2687,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	var restoreParentDriveNotify func()
 	var finish delegateFinish
 	var noActionClaim *delegateSettlementClaim
+	var settlementErr error
 	iteration := 0
 	for {
 		iteration++
@@ -2947,7 +2948,10 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
 			settleErr = executeErr
 		}
-		if settleErr != nil {
+		settlementErr = settleErr
+		// A journal that cannot take the result yet is not the run's failure:
+		// the finish keeps the run's own outcome for the retry.
+		if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(lease, settleErr) {
 			if !errors.Is(settleErr, errDelegateTargetBusy) {
 				err = errors.Join(err, settleErr)
 			}
@@ -2965,6 +2969,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		lease:                    lease,
 		stableRun:                stableRun,
 		attentionRun:             attentionRun,
+		settlementErr:            settlementErr,
 		noActionClaim:            noActionClaim,
 		restoreParentDriveNotify: restoreParentDriveNotify,
 		inputProvenance:          inputProvenance,
@@ -2988,7 +2993,10 @@ type subagentFinalize struct {
 	// attentionUnpresented marks a run that consumed its attention row but never
 	// reached the model (a hook stopped it), so the row is still unpresented
 	// even though the run settled cleanly.
-	attentionUnpresented     bool
+	attentionUnpresented bool
+	// settlementErr is why the settlement ahead of the finish failed, when it
+	// did.
+	settlementErr            error
 	noActionClaim            *delegateSettlementClaim
 	restoreParentDriveNotify func()
 	inputProvenance          *provenance.Causal
@@ -3029,22 +3037,16 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	}
 	done := a.done
 	a.endEmitted = true
-	stopRequestedBeforeFinish := a.userStopRequested
+	userStopped := a.userStopRequested
 	a.mu.Unlock()
 	if hook := a.sess.cfg.testOnly.subagentAfterFinalStatePublish; hook != nil {
 		hook(a)
 	}
-	// The finished generation's announcements (its idle snapshot, and its
-	// result to the parent and any waiting send) wait until the tail's end:
-	// see announceFinishedGeneration.
-	var announcements delegateMutationPlans
-	var finishErr error
-	var finishBatchErr error
 	if f.stableRun && a.sess.delegateController != nil {
 		// A tool call already in flight when the Stop landed can have armed a
 		// timer behind it. The run arms no more, so this ends the last one
 		// before the Stop reports itself complete.
-		if stopRequestedBeforeFinish || a.sess.delegateController.stopPending(f.lease.delegateID) {
+		if userStopped || a.sess.delegateController.stopPending(f.lease.delegateID) {
 			a.sess.endOwnTimers()
 		}
 		f.finish.endedAt = finalizeTime
@@ -3052,6 +3054,66 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		// delivery plan it gets: a report queued behind an undelivered head
 		// has no plan to register it from.
 		f.finish.cause = delegateCause{sessionID: a.sess.id, lineage: a.runProvenance}
+	}
+	retryOwed := false
+	if finishErr := a.settleRun(f); finishErr != nil {
+		if f.settlementErr != nil && errors.Is(finishErr, errDelegateTargetBusy) {
+			// The finish met only the latch that the failed settlement set.
+			finishErr = f.settlementErr
+		}
+		// The one warning about this run's end: the retries stay silent.
+		a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
+		retryOwed = a.sess.delegateController.finalizationRetryOwed(f.lease, finishErr)
+	}
+	if retryOwed {
+		a.scheduleFinalizationRetry(f, jobNotificationRetryInitialDelay)
+	} else {
+		a.rearmRemainingAttention(f)
+	}
+	if done != nil {
+		close(done)
+	}
+	a.scheduleRunIdleRelease(f)
+}
+
+// scheduleRunIdleRelease arms the idle release of a finalized generation.
+func (a *subagent) scheduleRunIdleRelease(f subagentFinalize) {
+	if f.stableRun && a.sess.delegateController != nil {
+		// The schedule is armed whether or not the quiescence report
+		// succeeded, and that is load-bearing: a failed report is
+		// stale-shaped — this generation superseded, the resident runtime
+		// replaced by a racing restore, or the controller closing — and the
+		// release's own generation and claim guards refuse on exactly those,
+		// while a replacement runtime of the still-current generation is the
+		// restored-idle resident this release exists to reap. Scheduling only
+		// on report success would strand that replacement, which has no
+		// finalize tail of its own. The retention rationale and the fixture
+		// opt-out live on the seam's field comment.
+		// The seam is runtime-mutable through updateSessionTestConfig, so its
+		// read shares the setter's session mutex.
+		a.sess.mu.Lock()
+		releaseDisabled := a.sess.cfg.testOnly.disableDelegateIdleRelease
+		a.sess.mu.Unlock()
+		if !releaseDisabled {
+			a.sess.scheduleIdleRuntimeRelease(f.lease.generation)
+		}
+	}
+}
+
+// settleRun is the finalize tail's part that a finalization retry repeats: the
+// generation's finish, its trigger and its announcements. It returns why the
+// generation is not settled.
+func (a *subagent) settleRun(f subagentFinalize) error {
+	// The finished generation's announcements (its idle snapshot, and its
+	// result to the parent and any waiting send) wait until the tail's end:
+	// see announceFinishedGeneration.
+	var announcements delegateMutationPlans
+	var finishErr error
+	var finishBatchErr error
+	if f.stableRun && a.sess.delegateController != nil {
+		a.mu.Lock()
+		stopRequestedBeforeFinish := a.userStopRequested
+		a.mu.Unlock()
 		var plans delegateMutationPlans
 		if f.attentionRun && (stopRequestedBeforeFinish || f.attentionUnpresented) {
 			// The stop that just settled this run is newer evidence than the
@@ -3071,9 +3133,6 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		plans.updates, plans.deliveries = nil, nil
 		if executeErr := a.sess.executeDelegateMutationPlans(plans); finishErr == nil {
 			finishErr = executeErr
-		}
-		if finishErr != nil {
-			a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
 		}
 	}
 	if f.restoreParentDriveNotify != nil {
@@ -3117,49 +3176,61 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		}
 		a.announceFinishedGeneration(f.lease, announcements)
 	}
-	// Remaining attention is re-armed only once the finished generation is
-	// announced and released: a successor generation must not start ahead
-	// of its predecessor's result. With none remaining, the generation may
-	// have consumed attention it presented (finishAttentionTurn), which no
-	// attention reservation reported, so it lowers the controller's lingering
-	// needs-attention projection itself instead of leaving it for a parent
-	// drive that may never come.
-	if f.stableRun {
-		if pending, pendingErr := a.sess.pendingDelegateAttentionIDs(); pendingErr != nil {
-			a.sess.emit(warningDataFromError("inspect remaining delegate attention", pendingErr))
-		} else if len(pending) != 0 {
-			// pendingDelegateAttentionIDs returns only UNHELD rows, so a row a
-			// user or hook stop just held is not re-armed here: the stop's quiet
-			// stands until a fresh wake or an explicit send clears it. Every row
-			// the stop never touched still presents through the ordinary arm.
-			if armErr := a.sess.armDelegateAttention(pending[0]); armErr != nil {
-				a.sess.emit(warningDataFromError("rearm remaining delegate attention", armErr))
-			}
+	return finishErr
+}
+
+// rearmRemainingAttention arms the attention a finished generation left, once
+// that generation is announced and released: a successor generation must not
+// start ahead of its predecessor's result, and a finish the journal still owes
+// keeps every one of them out. With none remaining, the generation may have
+// consumed attention it presented (finishAttentionTurn), which no attention
+// reservation reported, so it lowers the controller's lingering needs-attention
+// projection itself instead of leaving it for a parent drive that may never
+// come.
+func (a *subagent) rearmRemainingAttention(f subagentFinalize) {
+	if !f.stableRun {
+		return
+	}
+	pending, err := a.sess.pendingDelegateAttentionIDs()
+	if err != nil {
+		a.sess.emit(warningDataFromError("inspect remaining delegate attention", err))
+		return
+	}
+	if len(pending) == 0 {
+		return
+	}
+	// pendingDelegateAttentionIDs returns only UNHELD rows, so a row a user or
+	// hook stop just held is not re-armed here: the stop's quiet stands until a
+	// fresh wake or an explicit send clears it. Every row the stop never touched
+	// still presents through the ordinary arm.
+	if err := a.sess.armDelegateAttention(pending[0]); err != nil {
+		a.sess.emit(warningDataFromError("rearm remaining delegate attention", err))
+	}
+}
+
+// scheduleFinalizationRetry settles a finished generation the journal could not
+// take yet, with the outcome its run left in memory, once the journal takes it
+// again. A stop or a close that comes first owns the generation and ends the
+// retries.
+func (a *subagent) scheduleFinalizationRetry(f subagentFinalize, delay time.Duration) {
+	f.restoreParentDriveNotify = nil
+	controller := a.sess.delegateController
+	a.sess.sclock().AfterFunc(delay, func() {
+		if !controller.resumeFinalization(f.lease, a.sess) {
+			return
 		}
-	}
-	if done != nil {
-		close(done)
-	}
-	if f.stableRun && a.sess.delegateController != nil {
-		// The schedule is armed whether or not the quiescence report
-		// succeeded, and that is load-bearing: a failed report is
-		// stale-shaped — this generation superseded, the resident runtime
-		// replaced by a racing restore, or the controller closing — and the
-		// release's own generation and claim guards refuse on exactly those,
-		// while a replacement runtime of the still-current generation is the
-		// restored-idle resident this release exists to reap. Scheduling only
-		// on report success would strand that replacement, which has no
-		// finalize tail of its own. The retention rationale and the fixture
-		// opt-out live on the seam's field comment.
-		// The seam is runtime-mutable through updateSessionTestConfig, so its
-		// read shares the setter's session mutex.
-		a.sess.mu.Lock()
-		releaseDisabled := a.sess.cfg.testOnly.disableDelegateIdleRelease
-		a.sess.mu.Unlock()
-		if !releaseDisabled {
-			a.sess.scheduleIdleRuntimeRelease(f.lease.generation)
+		a.mu.Lock()
+		a.finalizing = true
+		a.mu.Unlock()
+		// settleRun ends finalizing itself, before it releases the delegate to a
+		// successor run.
+		if err := a.settleRun(f); err != nil && controller.suspendFinalization(f.lease, err) {
+			a.scheduleFinalizationRetry(f, min(delay*2, jobNotificationRetryMaxDelay))
+			return
 		}
-	}
+		a.rearmRemainingAttention(f)
+		a.scheduleRunIdleRelease(f)
+	})
 }
 
 // announceFinishedGeneration is a stable run's last step for its finished

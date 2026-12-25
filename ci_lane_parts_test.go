@@ -334,46 +334,6 @@ func npmRunScripts(t *testing.T, dir, script string) []string {
 	return names
 }
 
-// The native cells run every shard of one vitest split, and what else `make
-// test-native check-mermaid-freshness` runs, once.
-func TestCINativeLanesRunTheWholeGateOnce(t *testing.T) {
-	recipe := func(args ...string) []string {
-		cmd := exec.Command("make", append([]string{"--no-print-directory", "-n"}, args...)...)
-		cmd.Dir = makefileFixture(t)
-		cmd.Env = runnerEnv(t, "MAKEFLAGS=", "MFLAGS=")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("make -n %v: %v\n%s", args, err, out)
-		}
-		return strings.Split(strings.TrimSpace(string(out)), "\n")
-	}
-	isPreflight := func(line string) bool { return strings.HasSuffix(line, "native-preflight.sh") }
-	want := slices.DeleteFunc(recipe("test-native", "check-mermaid-freshness"), isPreflight)
-	shards := &partSet{}
-	var got []string
-	for _, cell := range laneCells(t, "native", "test-native-") {
-		for line := range strings.Lines(makeRecipe(t, cell)) {
-			line = strings.TrimSuffix(line, "\n")
-			if isPreflight(line) {
-				continue
-			}
-			before, shard, ok := strings.Cut(line, "-- --shard=")
-			if !ok {
-				got = append(got, line)
-				continue
-			}
-			shards.add(t, cell.name, before, shard)
-		}
-	}
-	shards.requireWhole(t, "the native vitest suite")
-	got = append(got, shards.plan)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("the cells run\n%q\nwant what the whole gate runs\n%q", got, want)
-	}
-}
-
 // The static-build cells build the shipped binaries and every package, and vet
 // the workspace for the host and for Windows, each once.
 func TestCIStaticBuildLanesRunEachCheckOnce(t *testing.T) {

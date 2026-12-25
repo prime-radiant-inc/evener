@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -70,9 +69,7 @@ func TestRestoreRerunAfterStopBlockRestsIdle(t *testing.T) {
 	}
 	// The crash image: the state directory as the dying process left it.
 	crashDir := filepath.Join(t.TempDir(), "crashed")
-	if err := os.CopyFS(crashDir, os.DirFS(dir)); err != nil {
-		t.Fatalf("copy the crash image: %v", err)
-	}
+	copyCrashImage(t, dir, crashDir)
 	cancel()
 	crashed.Close()
 

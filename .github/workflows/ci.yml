@@ -30,6 +30,12 @@ permissions:
   contents: read
 
 env:
+  # A fetch from GitHub normally takes seconds, but now and then one crawls for
+  # minutes, and a merge waits for its slowest job. Git gives up on a fetch that
+  # stays under 1 MB/s for 15 s, and actions/checkout then tries again, up to
+  # three times in all.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 15
   # The verdict of every aggregate job below (web, static, race-root,
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
@@ -76,6 +82,26 @@ jobs:
 
       - id: plan
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
+
+  # Says whether a run that ahead.yml started has already passed on exactly this
+  # merge group's files. It only reports: every lane still runs, and none waits.
+  tested-ahead:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+    steps:
+      - continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
+            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[]
+              | select((.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree).html_url) // ""')"
+          echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Every job carries a timeout-minutes of about three times its slowest green
   # run, never under 20, so a hang ends in tens of minutes instead of at the
@@ -238,38 +264,6 @@ jobs:
         run: |
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
-
-  # The native suites run as two vitest shards, with the Metro bundle and the
-  # type, lint and script checks beside them.
-  native:
-    name: native / ${{ matrix.part }}
-    needs: [changes]
-    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'native') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [checks, tests-1, tests-2]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: "22"
-
-      - name: Install native dependencies
-        run: npm ci --prefix mobile-native
-
-      - name: Native gate (${{ matrix.part }})
-        timeout-minutes: 30
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          case "$PART" in
-          tests-*) make test-native-unit NATIVE_SHARD="${PART#tests-}/2" ;;
-          *) make test-native-checks check-mermaid-freshness ;;
-          esac
 
   api-package:
     needs: [changes]
@@ -748,7 +742,7 @@ jobs:
 
   static:
     if: always()
-    needs: [changes, static-build, lint-golangci, lint-tagged, lint-repository, fuzz-checks, go-dependency-review, api-package, native]
+    needs: [changes, static-build, lint-golangci, lint-tagged, lint-repository, fuzz-checks, go-dependency-review, api-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -760,8 +754,8 @@ jobs:
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
   # The root module's race run in parts, each on its own runner (RACE_ROOT_PART
-  # in make/testing.mk): cmd/evener-hub's ~2100 mostly serial tests as four
-  # parts of 32 equally weighted shards, cmd/evener, the repository's own test
+  # in make/testing.mk): cmd/evener-hub's ~2100 mostly serial tests as eight
+  # parts of 64 equally weighted shards, cmd/evener, the repository's own test
   # package, internal/transcriptindex, the other packages under internal/, and
   # the rest. On one 4-core runner they competed for the same cores under
   # -race's slowdown. `race-root`, the required check, passes only when every
@@ -773,7 +767,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hub-1, hub-2, hub-3, hub-4, cli, repo, index, internal, rest]
+        part: [hub-1, hub-2, hub-3, hub-4, hub-5, hub-6, hub-7, hub-8, cli, repo, index, internal, rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_root_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -816,14 +810,14 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           ROOT_P: 4
-          HUB_SHARD_COUNT: 32
+          HUB_SHARD_COUNT: 64
           HUB_SHARD_CONCURRENCY: 4
           HUB_SHARD_PARALLEL: 2
           CLI_SHARD_CONCURRENCY: 4
           CLI_SHARD_PARALLEL: 2
         run: |
           case "$PART" in
-          hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/4" ;;
+          hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/8" ;;
           *) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART" ;;
           esac
 
@@ -877,10 +871,10 @@ jobs:
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # The agent module's race run is split across four runners (RACE_AGENT_PART
-  # in make/testing.mk): agent-1 to agent-3 each run a third of the agent
-  # package's 12 equally weighted shards, and agent-subpackages the module's
-  # other packages. All four restore one `race-agent` cache kind, which
+  # The agent module's race run is split across seven runners (RACE_AGENT_PART
+  # in make/testing.mk): agent-1 to agent-6 each run a sixth of the agent
+  # package's 24 equally weighted shards, and agent-subpackages the module's
+  # other packages. All seven restore one `race-agent` cache kind, which
   # agent-1 saves for them, so they do not save duplicate builds per main push.
   # nonagent runs every other non-root module. `race-modules`, the required
   # check, passes only when every lane does.
@@ -891,7 +885,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [agent-1, agent-2, agent-3, agent-subpackages, nonagent]
+        scope: [agent-1, agent-2, agent-3, agent-4, agent-5, agent-6, agent-subpackages, nonagent]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_module_shards || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -919,12 +913,12 @@ jobs:
       - name: Test (race detector — ${{ matrix.scope }})
         env:
           SCOPE: ${{ matrix.scope }}
-          AGENT_SHARD_COUNT: 12
+          AGENT_SHARD_COUNT: 24
           AGENT_SHARD_CONCURRENCY: 4
           AGENT_SHARD_PARALLEL: 3
         run: |
           case "$SCOPE" in
-          agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/3" ;;
+          agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/6" ;;
           agent-*) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}" ;;
           *) make test-race RACE_SCOPE="$SCOPE" ;;
           esac

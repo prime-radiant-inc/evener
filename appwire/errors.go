@@ -34,6 +34,9 @@ const (
 	ErrorProviderUnavailable ErrorInfo = "providerUnavailable"
 	ErrorSessionUnavailable  ErrorInfo = "sessionUnavailable"
 	ErrorConflict            ErrorInfo = "conflict"
+	// ErrorTurnNotRunning refuses a turn/interrupt because no turn runs that it
+	// could end. It shares CodeConflict with the other refusals of an interrupt.
+	ErrorTurnNotRunning ErrorInfo = "turnNotRunning"
 	// ErrorAskFenceMismatch refuses an answer or page against a changed ask set.
 	ErrorAskFenceMismatch ErrorInfo = "ask-fence-mismatch"
 	// ErrorAskFenceUnsupportedOnDaemon refuses fenced work before forwarding it
@@ -1029,6 +1032,15 @@ func Conflict(message string) WireError {
 		Code:    CodeConflict,
 		Message: message,
 		Data:    ErrorData{EvenerErrorInfo: ErrorConflict},
+	}
+}
+
+// TurnNotRunning refuses an interrupt of a session that runs no turn.
+func TurnNotRunning() WireError {
+	return WireError{
+		Code:    CodeConflict,
+		Message: "session is not processing",
+		Data:    ErrorData{EvenerErrorInfo: ErrorTurnNotRunning},
 	}
 }
 

@@ -579,11 +579,9 @@ func TestRestoreReleasesACarrierClaimThatNeverRan(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("turn/start after the restart: %v", err)
 	}
-	if _, _, err := restored.ProcessClientMutationStart(context.Background(), nil); err != nil {
-		t.Fatalf("ProcessClientMutationStart: %v", err)
-	}
-	if _, still := restored.clientMutations.snapshot().PendingExecutions["cm-carrier-crash"]; still {
-		t.Fatal("the steer is still pending after the user's run; want it carried")
+	runServeProbes(t, restored)
+	if pending := restored.clientMutations.snapshot().PendingExecutions; len(pending) != 0 {
+		t.Fatalf("still pending after the session ran: %v; want the steer carried and the start run", pending)
 	}
 }
 
@@ -796,6 +794,12 @@ func TestInjectDrainedSteeringStopsAtTheFirstFailedAppend(t *testing.T) {
 	serveSessionWithMutationStore(t, s)
 	refusal := refuseSteerAppends(s, "steer-first")
 	refusal.refuse.Store(true)
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "running-turn",
+		Input:            []appwire.InputItem{{Type: "text", Text: "do the thing"}},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
 	for _, steer := range []struct{ id, text string }{{"steer-first", "first steer"}, {"steer-second", "second steer"}} {
 		if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
 			ClientMutationID: steer.id,
@@ -804,9 +808,9 @@ func TestInjectDrainedSteeringStopsAtTheFirstFailedAppend(t *testing.T) {
 			t.Fatalf("steer %s: %v", steer.id, err)
 		}
 	}
-	// The turn's acceptance drains the steering queue once: injectDrainedSteering
-	// runs inside acceptUserInput.
-	runningStartTurn(t, s, "running-turn", "do the thing")
+	// Recording the turn's message drains the steering queue once:
+	// injectDrainedSteering runs inside acceptUserInput.
+	openAcceptedStart(t, s)
 
 	if got := refusal.refusals.Load(); got != 1 {
 		t.Fatalf("steer appends attempted = %d after one drain, want 1: the loop re-popped the failed steer", got)
@@ -914,6 +918,12 @@ func TestFailedSteeringSelectionWhoseRecordFailsStopsTheDrain(t *testing.T) {
 		}
 		return s.writeTranscriptDurableLocked(turn)
 	}
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "running-turn",
+		Input:            []appwire.InputItem{{Type: "text", Text: "do the thing"}},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
 	for _, steer := range []appwire.TurnSteerParams{
 		{ClientMutationID: "steer-bad-skill", Input: []appwire.InputItem{{Type: "skill", Name: "no-such-skill"}}},
 		{ClientMutationID: "steer-behind", Input: []appwire.InputItem{{Type: "text", Text: "behind it"}}},
@@ -922,8 +932,8 @@ func TestFailedSteeringSelectionWhoseRecordFailsStopsTheDrain(t *testing.T) {
 			t.Fatalf("steer %s: %v", steer.ClientMutationID, err)
 		}
 	}
-	// The turn's acceptance drains the steering queue once.
-	runningStartTurn(t, s, "running-turn", "do the thing")
+	// Recording the turn's message drains the steering queue once.
+	openAcceptedStart(t, s)
 
 	if got := refusals.Load(); got != 1 {
 		t.Fatalf("failure records attempted = %d in one drain, want 1: the drain re-popped the steer whose record failed", got)

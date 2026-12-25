@@ -20,6 +20,7 @@ public enum ThreadNotification: Hashable, Sendable {
     case overlayEnd(OverlayEndParams)
     case queueChanged(ThreadQueueChangedParams)
     case provenanceChanged(ConversationProvenanceChangedParams)
+    case pendingMutationsChanged(PendingMutationsChangedParams)
     case statusChanged(ThreadStatusChangedParams)
     case modelChanged(ThreadModelChangedParams)
     case reasoningEffortChanged(ThreadReasoningEffortChangedParams)
@@ -66,6 +67,8 @@ public enum ThreadNotification: Hashable, Sendable {
             case WireNotification.threadQueueChanged.name: decode(.threadQueueChanged, Self.queueChanged)
             case WireNotification.threadConversationProvenanceChanged.name:
                 decode(.threadConversationProvenanceChanged, Self.provenanceChanged)
+            case WireNotification.threadPendingMutationsChanged.name:
+                decode(.threadPendingMutationsChanged, Self.pendingMutationsChanged)
             case WireNotification.threadStatusChanged.name: decode(.threadStatusChanged, Self.statusChanged)
             case WireNotification.threadModelChanged.name: decode(.threadModelChanged, Self.modelChanged)
             case WireNotification.threadReasoningEffortChanged.name:
@@ -115,6 +118,7 @@ public enum ThreadNotification: Hashable, Sendable {
         case .overlayEnd(let p): (p.ref, p.threadId)
         case .queueChanged(let p): (p.ref, p.threadId)
         case .provenanceChanged(let p): (p.ref, p.threadId)
+        case .pendingMutationsChanged(let p): (p.ref, p.threadId)
         case .statusChanged(let p): (p.ref, p.threadId)
         case .modelChanged(let p): (p.ref, p.threadId)
         case .reasoningEffortChanged(let p): (p.ref, p.threadId)
@@ -151,8 +155,8 @@ public enum ThreadNotification: Hashable, Sendable {
     /// toward rereading.
     var touchesTranscript: Bool {
         switch self {
-        case .queueChanged, .provenanceChanged, .statusChanged, .modelChanged, .reasoningEffortChanged,
-            .goalUpdated, .notesUpdated, .urlsUpdated, .visionModelChanged, .taskUpdated, .nameChanged,
+        case .queueChanged, .provenanceChanged, .pendingMutationsChanged, .statusChanged, .modelChanged,
+            .reasoningEffortChanged, .goalUpdated, .notesUpdated, .urlsUpdated, .visionModelChanged, .taskUpdated, .nameChanged,
             .escalationRequested, .escalationResolved, .jobStarted, .jobFinished, .delegateUpdated,
             .acpPermissionsChanged, .jobsTreeUpdated, .modelRetry:
             false
@@ -168,6 +172,7 @@ public enum ThreadNotification: Hashable, Sendable {
     private static let scalarOnlyMethods: Set<String> = [
         WireNotification.threadQueueChanged.name,
         WireNotification.threadConversationProvenanceChanged.name,
+        WireNotification.threadPendingMutationsChanged.name,
         WireNotification.threadStatusChanged.name,
         WireNotification.threadModelChanged.name,
         WireNotification.threadReasoningEffortChanged.name,

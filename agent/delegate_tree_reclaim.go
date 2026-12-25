@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -546,6 +547,7 @@ func (s *Session) reclaimDelegateRuntimeCapacity(required int) (err error) {
 		return err
 	}
 	completed = true
+	s.publishReleasedWatchActivity(slices.Collect(maps.Values(closed))...)
 
 	s.mu.Lock()
 	closeRuntime := s.cfg.testOnly.delegateRuntimeReclaimClose
@@ -781,6 +783,7 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 		return false
 	}
 	completed = true
+	s.publishReleasedWatchActivity(slices.Collect(maps.Values(closed))...)
 
 	s.teardownReclaimedRuntimes(claim.entries)
 	return true

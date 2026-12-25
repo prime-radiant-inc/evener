@@ -1688,7 +1688,13 @@ job_notification_delivered
 job_notification_consumed
 ```
 
-The first canonical terminal durable record/event for a job defines `terminal_generation`. A duplicate reconstructed terminal write for the same job must not create a new `terminal_generation`. Implementations may use a durable event ID, monotonic sequence, or equivalent stable identity, but the identity must be stable across restart and visible-session forwarding.
+The first canonical terminal durable record/event for a job defines `terminal_generation`. A duplicate reconstructed terminal write for the same job must not create a new `terminal_generation`. `runtime_lost` is the exception: it says that nobody saw the end, so an end that was seen replaces it, with its own generation and its own notification. Implementations may use a durable event ID, monotonic sequence, or equivalent stable identity, but the identity must be stable across restart and visible-session forwarding.
+
+A journal has one writer at a time. The session that owns it holds its store
+open, and recovery that has something to add for a delegate that is running
+writes through that store, so the event numbers of a journal never repeat. A
+subtree stop leaves the journals of running delegates outside the subtree alone.
+A journal that holds repeated numbers still folds to the ends that were seen.
 
 Stable delegate lifecycle, descriptor, lineage, resumability, transcript
 reference, last outcome, and ordered owner delivery live in the root
@@ -1983,11 +1989,17 @@ restart. Reconciliation is provider-free:
 
 1. Fold the root stable-delegate journal and each shell store without creating a
    Session or model runtime.
-2. Finalize shell records still marked running as `stopped/runtime_lost` once,
-   preserving their established terminal notification contract.
-3. Finalize a stable delegate's lost running generation as
+2. Finalize a stable delegate's lost running generation as
    `failed/runtime_lost`, leaving the resource idle and resumable when its
    durable descriptor and transcript still permit restore.
+3. Finalize shell records still marked running as `stopped/runtime_lost` once, in
+   the journal of the session that ran them, deepest delegate first. A forwarded
+   copy takes the end its owner's journal records. When the root holds copies of
+   a delegate that the delegate journal does not name, and that one's shell
+   journal cannot be read, they stay as they are and the root warns once. The
+   established terminal notification contract holds, except that a delegate whose
+   generation step 2 finalized is not woken: its notices are written when its
+   runtime is next restored.
 4. Rebuild ordered delegate delivery and pending receiver-transcript attention
    by exact durable ID; acknowledge already-committed receiver entries and re-arm
    unresolved work.
