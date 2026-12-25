@@ -1,0 +1,44 @@
+{
+	"name": "iphone-steer-runs-with-a-notice-after-a-stop",
+	"guards": "^(unheeded|unanswered|lost|repeated|order|disagree|stuck|harness)",
+	"seed": 7,
+	"clients": [
+		{
+			"id": "ios-1",
+			"kind": "ios"
+		}
+	],
+	"steps": [
+		{
+			"at": 100,
+			"do": "start",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m1 [job 3000] [wait 20000] [say]"
+		},
+		{
+			"at": 9000,
+			"do": "send",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m2 [say]",
+			"mode": "steer"
+		},
+		{
+			"at": 14000,
+			"do": "stop",
+			"on": "ios-1",
+			"chat": 1
+		},
+		{
+			"at": 40000,
+			"do": "send",
+			"on": "ios-1",
+			"chat": 1,
+			"text": "m3 [say]"
+		}
+	],
+	"uses": [
+		"script"
+	]
+}
