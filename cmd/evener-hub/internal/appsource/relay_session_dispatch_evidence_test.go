@@ -263,8 +263,13 @@ func TestRelaySessionRemovesListenerWhenItsContextEnds(t *testing.T) {
 		if registered != 0 {
 			t.Fatalf("registered listeners = %d after context end, want 0", registered)
 		}
-		if _, open := <-out; open {
-			t.Fatal("listener channel delivered after its context ended")
+		select {
+		case _, open := <-out:
+			if open {
+				t.Fatal("listener channel delivered after its context ended")
+			}
+		default:
+			t.Fatal("listener channel still open after its context ended")
 		}
 		s.removeListener(999)
 	})
