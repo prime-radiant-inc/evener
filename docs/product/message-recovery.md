@@ -722,6 +722,15 @@ messages leave. When the phone's storage fails while such a read is
 being taken in, the client reads the session again by itself, at growing
 intervals, until messages can leave.
 
+A read that catches the Android client up on the session already open takes no
+action away. A model change, a rename or another direct action pressed meanwhile
+goes out at once, by the capabilities of the last read and of every status since;
+one that a status has withdrawn is refused. The client refuses direct actions,
+sending nothing, while another session opens or while it reads a replacement the
+hub has named for this one, so none reaches a session the person has not seen.
+It refuses them too after a read that says the session is gone, or whose answer
+it cannot take in, until a later read succeeds.
+
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
 with the message's text and Discard. As in the browser, the row goes by itself
 once the conversation shows that the message ran or was taken out of the queue,
