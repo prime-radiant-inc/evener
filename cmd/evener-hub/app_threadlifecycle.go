@@ -946,11 +946,14 @@ func hubThreadAutoResumeWithModel(ctx context.Context, cfg hubcore.WebConfig, so
 
 func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, reason resumeReason, modelOverride string) (response appwire.ThreadResumeResponse, resumeErr error) {
 	automatic := reason == automaticResume
+	// Runs after every other defer, so a client's re-read finds the session's
+	// ownership released and its recovery fence cleared.
 	defer func() {
 		if resumeErr == nil {
 			if reason == explicitResume {
 				cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
 			}
+			sources.AnnounceSessionResumed(response.Thread)
 		}
 	}()
 	callerCtx := ctx
@@ -1078,6 +1081,28 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	launched, launchErr := resumeThreadLockedLaunch(ctx, cfg, sources, lockedParams, &launch, modelOverride)
 	cleanupErr = launch.cleanupErr
 	return launched, launchErr
+}
+
+// finishAbandonedResume ends the resume behind claim for a caller that left
+// before it saw the daemon. The daemon comes up without that caller, and nobody
+// else is sure to ask for it.
+func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, claim *hubcore.PendingLaunch) {
+	// Every launch settles its claim, at the latest when the hub shuts down.
+	entry, err := claim.Await(context.Background())
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), resumeRendezvousTimeout)
+	defer cancel()
+	// The caller holds the session's ownership until it has returned.
+	ownership := cfg.ResumeLocks.For(sessionID)
+	if err := ownership.LockContext(ctx); err != nil {
+		return
+	}
+	ownership.Unlock()
+	if response, err := confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil); err == nil {
+		sources.AnnounceSessionResumed(response.Thread)
+	}
 }
 
 // resumeThreadLocked runs the discovery-and-spawn half of resumeThread with
@@ -1340,6 +1365,16 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			return joinPendingResume(ctx, cfg, sources, sessionID, claim, modelOverride)
 		}
 		resumeReq.PendingLaunch = claim
+		// A stop ends ctx, too, but not the caller; it wants no daemon.
+		caller := launch.caller
+		if caller == nil {
+			caller = ctx
+		}
+		defer func() {
+			if caller.Err() != nil {
+				go finishAbandonedResume(cfg, sources, sessionID, claim)
+			}
+		}()
 		// A spawner that returns without settling - one that refuses before
 		// starting a child - must not strand the claim: a stranded claim would
 		// park every later resume for this session until its budget expired.

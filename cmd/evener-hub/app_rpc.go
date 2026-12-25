@@ -1492,6 +1492,9 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	})
 	pluginsController := &hubPluginsController{mgr: mgr, launchConfigRoot: hubLaunchConfigRoot(cfg), log: hubLog}
 	relay := newHubRelay(server, cfg, sources)
+	if sources != nil {
+		sources.SetOnSessionResumed(relay.resyncResumedThread)
+	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
