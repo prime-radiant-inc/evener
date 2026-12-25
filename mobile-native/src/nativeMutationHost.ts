@@ -2,7 +2,7 @@ import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-clie
 import {
 	type ConversationMutationSubmitter,
 	mutationFailure,
-	NOT_KEPT_ON_PHONE,
+	MutationNotKeptError,
 } from "./conversation/state/conversationMutation";
 import { NativeMutationRuntime, type NativeMutationReadLease } from "./nativeMutationRuntime";
 
@@ -40,7 +40,7 @@ export function createDurableSubmitter(host: () => NativeMutationHost | null): C
 	return {
 		submit: (request) => {
 			const live = host();
-			return live === null ? Promise.reject(new Error(NOT_KEPT_ON_PHONE)) : live.submit(request);
+			return live === null ? Promise.reject(new MutationNotKeptError()) : live.submit(request);
 		},
 	};
 }
@@ -74,7 +74,7 @@ export function createNativeMutationHost(
 			return startPromise;
 		},
 		submit: async (request) => {
-			if (unregister === undefined) throw new Error(NOT_KEPT_ON_PHONE);
+			if (unregister === undefined) throw new MutationNotKeptError();
 			try {
 				return await runtime.submit(request);
 			} catch (error) {
