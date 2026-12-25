@@ -62,6 +62,7 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 		if controller != nil {
 			controller.mu.Lock()
 		}
+		walk.Admission = read.latestAdmission()
 		owners := read.owners()
 		if watches {
 			owners = map[string]bool{read.rootID: true}
@@ -102,7 +103,7 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 		}
 		owner := walk.Owners[walk.SourcePosition]
 		if !walk.UnavailableSources[owner] {
-			ready, err := read.advanceJobs(ctx, owner)
+			ready, err := read.advanceJobs(ctx, owner, walk.Admission)
 			if err != nil && !read.excludeUnavailableSource(walk, owner, err) {
 				return false, err
 			}
@@ -136,10 +137,12 @@ func (read *sessionActivityRead) excludeUnavailableSource(walk *sessionActivityW
 	return true
 }
 
-func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string) (bool, error) {
+// advanceJobs folds one bounded step of owner's journal. admission is recorded
+// only when this call opens the fold.
+func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string, admission uint64) (bool, error) {
 	index := read.index.jobs[owner]
 	if index == nil {
-		index = &sessionActivityJobIndex{Jobs: make(map[string]*jobstore.JobRecord), Watches: make(map[string]*jobstore.WatchRecord), Configs: make(map[string]*jobstore.WatchConfigSnapshot), Created: make(map[string]time.Time), CreationOffsets: make(map[string]int64), Delivered: make(map[string]bool), DeliveryTimes: make(map[string][]string), DeliveryCounts: make(map[string]int)}
+		index = &sessionActivityJobIndex{Admission: admission, Jobs: make(map[string]*jobstore.JobRecord), Watches: make(map[string]*jobstore.WatchRecord), Configs: make(map[string]*jobstore.WatchConfigSnapshot), Created: make(map[string]time.Time), CreationOffsets: make(map[string]int64), Delivered: make(map[string]bool), DeliveryTimes: make(map[string][]string), DeliveryCounts: make(map[string]int)}
 		read.index.jobs[owner] = index
 	}
 	path := filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl")
@@ -276,13 +279,83 @@ func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string) 
 	return index.Complete, nil
 }
 
+// latestAdmission is the newest delegate admission this read can see. The caller
+// holds the controller's lock when there is one.
+func (read *sessionActivityRead) latestAdmission() uint64 {
+	if controller := read.index.controller; controller != nil {
+		return controller.activityAdmission
+	}
+	return uint64(max(0, read.index.delegateCursor.Journal.Offset))
+}
+
+func (read *sessionActivityRead) admissionOf(delegateID string) uint64 {
+	if controller := read.index.controller; controller != nil {
+		return controller.activityAdmissions[delegateID]
+	}
+	return uint64(max(0, read.index.delegateOffsets[delegateID]))
+}
+
+// newSources names the unestablished descendants whose whole journal is newer
+// than an established source above them, with the admission that source was
+// opened at. A source opened after its own branch was admitted proves nothing
+// about that branch, so the climb goes on to the sources above it. A branch below an unestablished older descendant is not new: its
+// ancestor's journal still has no complete authority. The caller holds the
+// controller's lock when there is one.
+func (read *sessionActivityRead) newSources() map[string]uint64 {
+	type membership struct {
+		parent    string
+		admission uint64
+	}
+	state := read.state()
+	members := make(map[string]membership, len(state))
+	for id, row := range state {
+		if row != nil {
+			members[row.Descriptor.ChildSessionID] = membership{parent: sessionActivityDelegateOwner(state, row), admission: read.admissionOf(id)}
+		}
+	}
+	established := func(owner string) *sessionActivityJobIndex {
+		if source := read.index.jobs[owner]; source != nil && source.Established {
+			return source
+		}
+		return nil
+	}
+	found := make(map[string]uint64)
+	for owner := range members {
+		if established(owner) != nil {
+			continue
+		}
+		current := owner
+		for range members {
+			member, ok := members[current]
+			if !ok {
+				break
+			}
+			if source := established(member.parent); source != nil && member.admission > source.Admission {
+				found[owner] = source.Admission
+				break
+			}
+			current = member.parent
+		}
+	}
+	return found
+}
+
 // Summary demand catches up only sources whose complete authority was already
-// established. Source replacement retires that eligibility with the index.
-func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners map[string]bool, pageBudget *sessionActivityPageBudget) (bool, []appwire.SessionActivityIssue, error) {
+// established, and the new descendants of such a source, whose journals hold
+// nothing older than that authority. Source replacement retires that
+// eligibility with the index.
+func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners map[string]bool, newSources map[string]uint64, pageBudget *sessionActivityPageBudget) (bool, []appwire.SessionActivityIssue, error) {
+	settled := func(owner string) bool {
+		source := read.index.jobs[owner]
+		if source == nil || !source.Established {
+			_, isNew := newSources[owner]
+			return !isNew
+		}
+		return source.Complete && source.Version == read.index.revision.Load()
+	}
 	var ordered []string
 	for owner := range owners {
-		source := read.index.jobs[owner]
-		if source == nil || !source.Established || source.Complete && source.Version == read.index.revision.Load() {
+		if settled(owner) {
 			continue
 		}
 		ordered = append(ordered, owner)
@@ -304,8 +377,7 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 	}
 	pending := false
 	for _, owner := range ordered {
-		source := read.index.jobs[owner]
-		if source == nil || !source.Established || source.Complete && source.Version == read.index.revision.Load() {
+		if settled(owner) {
 			continue
 		}
 		if read.budget == 0 || read.bytes <= 128 {
@@ -325,7 +397,7 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 			break
 		}
 		read.index.summaryOwner = owner
-		complete, err := read.advanceJobs(ctx, owner)
+		complete, err := read.advanceJobs(ctx, owner, newSources[owner])
 		if err != nil {
 			// Source checks can fail before journal scanning spends allowance.
 			// Failed scans already consume the remaining request budget.
