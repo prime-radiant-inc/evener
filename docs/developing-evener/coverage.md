@@ -17,7 +17,7 @@ are a report: nothing blocks a pull request on them.
 | `ios-kit` | The Swift sources of `ios/Packages/EvenerKit`, without the generated wire types |
 
 The native app and the Swift screens in `EvenerUI` have no coverage number.
-`ios-kit` needs a Mac with Xcode; elsewhere its row reads `not measured`.
+`ios-kit` needs a Mac with Xcode; elsewhere `make coverage` leaves its row out.
 
 `scripts/coverage/coverage-areas.txt` assigns Go packages to areas. It leaves dev
 tools, code generators and test helpers out, and `coverage.exclude` in the

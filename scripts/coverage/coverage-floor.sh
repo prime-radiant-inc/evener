@@ -52,9 +52,7 @@ set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 floors_file="${EVENER_COVFLOORS:-$repo_root/scripts/coverage/coverage-floors.txt}"
 areas_file="$repo_root/scripts/coverage/coverage-areas.txt"
-# "web" is the frontend, which also covers the shared client, and "ios-kit" the
-# Swift package.
-modules=". agent llm auth envvars invariant identifier execsupport web ios-kit"
+modules=""
 only=""
 tolerance="0.5"
 timeout="30m"
@@ -84,8 +82,19 @@ if [ -n "$measure_dir" ] && [ -n "$report_dir" ]; then
 	exit 2
 fi
 
+# The Swift package's tests run on a Mac only. Elsewhere a run of everything
+# leaves the row out, so its exit code still speaks for the rows it can measure;
+# --report prints the row from what a Mac measured.
+ios_kit="ios-kit"
+if [ "$(uname)" != Darwin ] && [ -z "$only$modules$report_dir" ]; then
+	ios_kit=""
+fi
+# "web" is the frontend, which also covers the shared client, and "ios-kit" the
+# Swift package.
+modules="${modules:-. agent llm auth envvars invariant identifier execsupport web $ios_kit}"
+
 go_areas="$(awk '{sub(/#.*/, "")} NF && $1 != "-" && !seen[$1]++ {print $1}' "$areas_file")"
-all_areas="$go_areas web client ios-kit"
+all_areas="$go_areas web client $ios_kit"
 for area in $only; do
 	case " $(echo $all_areas) " in
 		*" $area "*) ;;
@@ -432,6 +441,7 @@ else
 fi
 if [ -z "$only" ]; then
 	echo "Not measured by any tool yet: native, ios-ui."
+	[ -n "$ios_kit" ] || echo "Not measured here: ios-kit, which needs a Mac."
 fi
 
 if [ -n "$status_line" ]; then
