@@ -68,6 +68,7 @@ type Runner struct {
 	spoils   []spoiled
 	lacks    map[string][]string       // what the hub and the daemons that start now are too old for
 	version  map[*kernel.Proc][]string // the same for those that run
+	stopping *kernel.Proc              // the hub that a step ends, which also says when it comes back
 }
 
 type restore struct {
@@ -415,6 +416,7 @@ func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
 	if p == nil || p.Exited || p.Ending {
 		return
 	}
+	r.stopping = p
 	prev := w.K.OnExit
 	w.K.OnExit = func(x *kernel.Proc) {
 		if prev != nil {
@@ -427,6 +429,10 @@ func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
 	}
 	stop(p)
 }
+
+// restartPause is how long the service manager waits before it starts a hub
+// again that failed by itself.
+const restartPause = 5000
 
 func (r *Runner) act(c *Client, action map[string]any) (bool, string) {
 	return r.actThen(c, action, nil)

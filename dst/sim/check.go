@@ -216,8 +216,9 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 			if x.ID == freshOf(x) || v == nil || f == nil || len(f.Sessions) == 0 || len(v.Sessions) == 0 {
 				continue
 			}
-			want := listLines(f.Sessions)
-			if d := diff(want, listLines(v.Sessions)); d != "" && !said[x.ID+d] {
+			seen := !slices.Contains(r.lacks["hub"], "seen")
+			want := listLines(f.Sessions, seen)
+			if d := diff(want, listLines(v.Sessions, seen)); d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}
@@ -229,9 +230,12 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 // when everything has settled.
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
-func listLines(list []Listed) []string {
+// listLines writes the list out. Without a hub that keeps what was seen, every
+// device knows only what it showed itself.
+func listLines(list []Listed, seen bool) []string {
 	var out []string
 	for _, x := range list {
+		x.Unread = x.Unread && seen
 		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, x.Unread))
 	}
 	return out
@@ -663,6 +667,9 @@ func (r *Runner) watchProcesses() {
 		}
 		if p.WaitStatus != 0 && (p.Label == "hub" || strings.HasPrefix(p.Label, "daemon")) {
 			r.disturb("death")
+			if p == r.W.Hub && p != r.stopping {
+				r.later("start hub", restartPause, r.startHub)
+			}
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p {

@@ -221,7 +221,7 @@ function pending(ghost, screen, onScreen) {
     key: ghost.key,
     text: ghost.text,
     images: drawn === null ? [] : stagedImages(drawn),
-    state: ghost.localQueued ? "waiting" : ghost.state === "steering" && WAITS.test(ghost.caption) ? "held" : STATES[ghost.state],
+    state: ghost.localQueued && ghost.state !== "held" ? "waiting" : ghost.state === "steering" && WAITS.test(ghost.caption) ? "held" : STATES[ghost.state],
     kind: ghost.state,
     caption: ghost.caption,
     ...(ghost.origin.clientMutationId ? { mutation: ghost.origin.clientMutationId } : {}),

@@ -70,6 +70,9 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 				continue
 			}
 			a, b := readable(fresh[region]), readable(own[region])
+			if slices.Contains(r.lacks["hub"], "seen") { // every device knows only what it showed itself
+				a, b = seen(a), seen(b)
+			}
 			if d := diff(a, b); d != "" {
 				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
 			}
@@ -92,6 +95,17 @@ func readable(lines []string) []string {
 	var out []string
 	for _, l := range lines {
 		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}"))
+	}
+	return out
+}
+
+// seen takes the marks of unread sessions out of a list.
+func seen(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "rail-row-unread-label") {
+			out = append(out, strings.ReplaceAll(l, "[unread]", ""))
+		}
 	}
 	return out
 }
