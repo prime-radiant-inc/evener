@@ -106,6 +106,48 @@ func TestBuildTreeClearReplacementUsesStableWorkspaceRef(t *testing.T) {
 	}
 }
 
+// The replacement keeps the conversation's one row after its daemon has ended:
+// the saved record names the conversation, and the session that was cleared does
+// not come back beside it or in its place.
+func TestBuildTreeEndedClearReplacementKeepsTheConversationsRow(t *testing.T) {
+	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
+	meta := func(id, workspaceRef string, created time.Time) schema.SessionMeta {
+		return schema.SessionMeta{
+			ID: id, WorkspaceRef: workspaceRef, CreatedAt: created, UpdatedAt: created, OriginalPrompt: id,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/workspace"},
+		}
+	}
+	metas := []schema.SessionMeta{
+		meta("opened", "", now.Add(-3*time.Hour)),
+		// Every replacement keeps its claim, so the newest one decides.
+		meta("between", "local:opened", now.Add(-2*time.Hour)),
+		meta("current", "local:opened", now.Add(-time.Hour)),
+	}
+	projects := map[string]identifier.Project{"/workspace": {ID: "project", CanonicalPath: "/workspace"}}
+	rows := func(decisions map[ArchiveKey]bool) map[string]string {
+		tree := BuildTreeAt(metas, nil, decisions, now, projects)
+		refs := map[string]string{}
+		for _, project := range append(tree.Projects, tree.ArchivedProjects...) {
+			for _, tier := range []string{"current", "recent", "archived"} {
+				nodes, _ := project.TierRows(tier)
+				for _, node := range nodes {
+					refs[node.ID] = tier + " " + node.Ref
+				}
+			}
+		}
+		return refs
+	}
+
+	if got := rows(nil); len(got) != 1 || got["current"] != "current local:opened" {
+		t.Errorf("rows = %v, want the newest replacement alone under the conversation's ref", got)
+	}
+	// A person archives the row they see, which the client names by its ref.
+	archived := map[ArchiveKey]bool{{Kind: "session", ID: NormalizeDecisionSessionID("local:opened")}: true}
+	if got := rows(archived); got["current"] != "archived local:opened" {
+		t.Errorf("rows = %v, want the archived conversation in the archived tier", got)
+	}
+}
+
 // A replaced daemon's NeedsYou row must carry the same stable workspace ref as
 // its Live and project rows. The NeedsYou node literal omitted Ref, so
 // navigationNodeRef fell back to the new instance ID; a client that matches

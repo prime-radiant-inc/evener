@@ -189,7 +189,7 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 		if liveEntryArchived(o.cfg, live, decisions, now) {
 			return refuse("that session is archived")
 		}
-	} else if past, ok := o.cfg.Past.FindForRead(ref.ThreadID); ok && pastArchived(past, decisions, now) {
+	} else if past, ok := o.cfg.Past.FindForRead(o.cfg.Past.CurrentSession(ref.ThreadID)); ok && pastArchived(past, decisions, now) {
 		return refuse("that session is archived")
 	}
 	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {
