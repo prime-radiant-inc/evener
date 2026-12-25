@@ -993,9 +993,11 @@ that arrives after a newer read subscribed is ignored. A refused subscription
 says nothing about the summary or lists it kept from being read: when any owner's
 read later subscribes, the activity store asks once more for each one it
 observes, and for a closed list when it next opens. A list or summary that the
-hub itself refused is not asked for again by a subscription. On a
-same-thread resync, session and subtree activity owners share one pending
-metadata refresh. Each scope publishes
+hub itself refused is not asked for again by a subscription. A list served after
+the hub refused the summary asks for the summary once more. Refused again, the
+summary causes no list read, so it rests until a list is served for another
+reason. On a same-thread resync, session and subtree activity owners share one
+pending metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
 retires the pending refresh. Ordinary reads, including transcript reads, remain
 independent. Only the last holder unsubscribes. Transcript and activity
