@@ -140,3 +140,13 @@ func TestMissingFileIsAnEmptyTally(t *testing.T) {
 		t.Errorf("%v %v", x, err)
 	}
 }
+
+func TestGistKeepsWhatTellsProblemsApart(t *testing.T) {
+	first := Gist(`web-3, chat 1 open: "sessions" of this one: row 18 is "Idle m4"`)
+	if other := Gist(`web-1, chat 2 open: "sessions" of this one: row 7 is "Busy m9"`); other != first {
+		t.Errorf("%q and %q are one problem", first, other)
+	}
+	if other := Gist(`web-3, chat 1 open: "transcript" of this one: row 18 is "Idle m4"`); other == first {
+		t.Errorf("%q hides which part of the screen is wrong", first)
+	}
+}

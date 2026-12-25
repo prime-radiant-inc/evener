@@ -147,6 +147,7 @@ func (p *Part) fail(f *Failure) {
 
 var (
 	quoted = regexp.MustCompile(`"[^"\n]*"`)
+	word   = regexp.MustCompile(`^"[a-z]+"$`) // names a part of the screen or a reason
 	names  = regexp.MustCompile(`[\w.+-]*\d[\w.+-]*`)
 	paths  = regexp.MustCompile(`[^\s"]*/[^\s"]*`)
 )
@@ -155,7 +156,12 @@ var (
 // belong to one run.
 func Gist(detail string) string {
 	line, _, _ := strings.Cut(detail, "\n")
-	line = quoted.ReplaceAllString(line, `""`)
+	line = quoted.ReplaceAllStringFunc(line, func(s string) string {
+		if word.MatchString(s) {
+			return s
+		}
+		return `""`
+	})
 	line = paths.ReplaceAllStringFunc(line, func(s string) string { return names.ReplaceAllString(s, "*") })
 	return cut(names.ReplaceAllString(line, "#"), 160)
 }
