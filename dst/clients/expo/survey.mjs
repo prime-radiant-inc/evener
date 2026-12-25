@@ -317,12 +317,13 @@ async function session(s) {
     const focused = field !== undefined && phone.device.focused === field;
     field?.focus();
     await phone.settled();
-    // What Send does depends on the messages that only this phone still holds.
+    // What Send does depends on the messages that only this phone still holds, and on a command in the field.
+    const command = field?.text.startsWith("/") ?? false;
     const holds = waiting(at()).some(({ ghost }) => isOwn(ghost));
     const isSend = (el) => el.type === "Pressable" && propsAbove(el, (p) => p.sendLabel !== undefined)?.sendLabel === labelOf(el);
     await s.read("session", at, (el) => el === transcript(at()) || isPill(el) || isSend(el));
     const sends = find(at(), isSend);
-    regions["session send"] = holds || sends === null ? null : [labelOf(sends)];
+    regions["session send"] = holds || command || sends === null ? null : [labelOf(sends)];
     if (!focused) field?.blur();
     await phone.settled();
   }
