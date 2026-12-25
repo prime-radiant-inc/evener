@@ -561,6 +561,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 				HeadSHA:      metadata.Worktree.HeadSHA,
 				Ahead:        metadata.Worktree.Ahead,
 				Dirty:        metadata.Worktree.Dirty,
+				Unchanged:    metadata.Worktree.Unchanged,
 				DisposalHint: metadata.Worktree.DisposalHint,
 			}
 		}

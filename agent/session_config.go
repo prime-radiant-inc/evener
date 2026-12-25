@@ -630,6 +630,11 @@ type spawnConfig struct {
 	// including all-tools agent types — the one piece of §9 step 2's deny
 	// that allowedToolNames/deniedToolNames cannot express on their own.
 	isolation string
+
+	// ownWorktree marks a delegate whose worktree was created for it. isolation
+	// does not say that: a child spawned without one starts from its parent's
+	// configuration and keeps the parent's tool restrictions.
+	ownWorktree bool
 }
 
 // defaultMaxSubagentDepth is the nesting depth a launch gets when it does not
