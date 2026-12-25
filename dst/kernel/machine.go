@@ -159,7 +159,7 @@ func (m *Machine) absent(path string) (string, bool) {
 			owner = o
 		}
 	}
-	if owner == m || path == m.k.Root {
+	if owner == m || filepath.Clean(path) == m.k.Root {
 		return "", false
 	}
 	return filepath.Join(m.Root, ".proc", "absent", filepath.Base(path)), true
