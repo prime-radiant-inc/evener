@@ -341,6 +341,15 @@ that waits there counts in every tab, whichever tab wrote it.
   that is not in the queue, such as one still being sent, uncertain or refused,
   stands before the first message this client wrote after it, and behind the
   whole queue when there is none.
+- The session also lists the other input it accepted and still holds, such as
+  steers a Stop parked, in the order it accepted them, also when no daemon runs
+  it. The browser shows those messages in that order, whichever client wrote
+  them, and so does Android within its steers, which it shows first, and within
+  the messages that start a turn. The session's order wins over the time a client
+  wrote a message; that time only places a message the session has not accepted
+  yet. A daemon that lists them by their ids gives no such order: there a client
+  shows its own messages by when they were written, and those of other clients
+  after them.
 - An uncertain message that the browser reopens by itself after a history check
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.

@@ -586,6 +586,28 @@ test("sorts known-createdAt entries first, ascending, with unknown-createdAt aft
   expect(entries.map((entry) => entry.id)).toEqual(["mutation_10", "mutation_20", "mutation_30", "mutation_remote"]);
 });
 
+test("entries the session holds stand in its order, whatever time this client knows for them", () => {
+  const steer = (id: string, sequence: number): PendingMutation => ({
+    clientMutationId: id,
+    method: "turn/steer",
+    input: [{ type: "text", text: id }],
+    executionState: "accepted",
+    projectionState: "pending",
+    turnId: `turn_m${sequence}`,
+  });
+  const order = (pendingMutations: PendingMutation[]) =>
+    reconcilePendingEntries(
+      "ref_a",
+      [{ ...outbox("unsent", "turn/steer", "unsent"), createdAt: 30 }],
+      model({ pendingMutations }),
+      new Map([["own", 20]]),
+      UNATTRIBUTED_ONLY,
+    ).map((entry) => entry.id);
+  expect(order([steer("z", 7), steer("own", 9), steer("a", 10)])).toEqual(["z", "own", "a", "unsent"]);
+  // Sorted by id against the turns the session reserved, the list says nothing.
+  expect(order([steer("a", 10), steer("own", 9), steer("z", 7)])).toEqual(["own", "unsent", "a", "z"]);
+});
+
 test("the map carrier hands an authoritative entry its createdAt after the settle removed the record", () => {
   const pending: PendingMutation = {
     clientMutationId: "mutation_1",

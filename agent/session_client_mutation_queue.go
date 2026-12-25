@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -154,10 +155,47 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 	for _, mutation := range pendingByID {
 		pending = append(pending, mutation)
 	}
-	slices.SortFunc(pending, func(a, b appwire.PendingMutation) int {
-		return strings.Compare(a.ClientMutationID, b.ClientMutationID)
-	})
+	sortPendingInSessionOrder(&snapshot, pending)
 	return queue, pending
+}
+
+// sortPendingInSessionOrder sorts pending mutations as the session takes them:
+// by the turn each reserved when it was accepted, which is the order the claims
+// follow. The steering rail and the input queue each run front to back, so an
+// entry never sorts ahead of the one before it on its own rail. An id that
+// carries no place belongs to an inherited start, which goes first, or to a
+// queued message, which waits for every start.
+func sortPendingInSessionOrder(snapshot *clientMutationSnapshot, pending []appwire.PendingMutation) {
+	type sessionPlace struct {
+		sequence uint64
+		index    int
+	}
+	places := make(map[string]sessionPlace, len(pending))
+	for _, mutation := range pending {
+		sequence, _ := clientMutationStartSequence(cmp.Or(mutation.TurnID, snapshot.Journal[mutation.ClientMutationID].StableTurnID))
+		places[mutation.ClientMutationID] = sessionPlace{sequence: sequence}
+	}
+	queued := clientMutationQueueClientMutationIDs(snapshot.InputQueue)
+	for _, id := range queued {
+		if places[id].sequence == 0 {
+			places[id] = sessionPlace{sequence: math.MaxUint64}
+		}
+	}
+	for _, rail := range [][]string{snapshot.SteeringOrder, queued} {
+		var last uint64
+		for i, id := range rail {
+			last = max(last, places[id].sequence)
+			places[id] = sessionPlace{sequence: last, index: i}
+		}
+	}
+	slices.SortFunc(pending, func(a, b appwire.PendingMutation) int {
+		left, right := places[a.ClientMutationID], places[b.ClientMutationID]
+		return cmp.Or(
+			cmp.Compare(left.sequence, right.sequence),
+			cmp.Compare(left.index, right.index),
+			strings.Compare(a.ClientMutationID, b.ClientMutationID),
+		)
+	})
 }
 
 func (s *Session) ensureClientMutationStore() error {

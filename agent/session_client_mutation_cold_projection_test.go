@@ -96,7 +96,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 		{"accepted", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			acceptQueue(t, sess)
-		}, []string{queue, start}, nil},
+		}, []string{start, queue}, nil},
 		{"start claimed, not recorded", func(t *testing.T, sess *Session) {
 			acceptStart(t, sess)
 			claim(t, sess)
