@@ -77,7 +77,7 @@ func Main(evener func()) {
 	flag.StringVar(&o.Heap, "heapprofile", "", "write what the simulator holds at the end of a run")
 	flag.StringVar(&o.Steps, "steps", "", "write the scheduler's decisions to this file")
 	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
-	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses and the second time without skipping what was computed before, and report a difference as a problem")
+	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
 	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
 	limit := flag.Duration("limit", 0, "start no more runs after this long")
 	sumFile := flag.String("sum", "", "add the runs up in this file, and leave out the seeds that it has already; with files as arguments, run nothing and merge them into it")

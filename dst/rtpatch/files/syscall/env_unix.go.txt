@@ -15,7 +15,6 @@ type envTable struct {
 	lock sync.RWMutex
 	pos  map[string]int
 	envs []string
-	gen  uint64 // changes with the table
 }
 
 var (
@@ -48,9 +47,6 @@ func curEnv() *envTable {
 	return simrt.Slot(envSlot, func() any { return newEnvTable(nil) }).(*envTable)
 }
 
-// SimEnvGen tells apart the states of the calling process's environment.
-func SimEnvGen() uint64 { return curEnv().gen }
-
 // SimSetEnviron installs a new process's environment.
 func SimSetEnviron(envs []string) { *curEnv() = *newEnvTable(envs) }
 
@@ -58,7 +54,6 @@ func Unsetenv(key string) error {
 	t := curEnv()
 	t.lock.Lock()
 	defer t.lock.Unlock()
-	t.gen++
 	if i, ok := t.pos[key]; ok {
 		t.envs[i] = ""
 		delete(t.pos, key)
@@ -97,7 +92,6 @@ func Setenv(key, value string) error {
 	t := curEnv()
 	t.lock.Lock()
 	defer t.lock.Unlock()
-	t.gen++
 	kv := key + "=" + value
 	if i, ok := t.pos[key]; ok {
 		t.envs[i] = kv
@@ -112,7 +106,6 @@ func Clearenv() {
 	t := curEnv()
 	t.lock.Lock()
 	defer t.lock.Unlock()
-	t.gen++
 	t.pos = map[string]int{}
 	t.envs = nil
 }

@@ -6,7 +6,6 @@ package main
 import (
 	"compress/gzip"
 	"context"
-	"embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -50,9 +49,6 @@ func run(out, work, tags, patch string, pkgs []string) error {
 		}
 	}
 	if err := addMain(overlay, work); err != nil {
-		return err
-	}
-	if err := addReplay(overlay, work); err != nil {
 		return err
 	}
 	if err := trimCatalog(overlay, work); err != nil {
@@ -106,83 +102,32 @@ func addMain(overlay map[string]string, work string) error {
 	if err != nil {
 		return err
 	}
-	text, err := current(overlay, src)
-	if err != nil {
-		return err
-	}
-	if strings.Count(text, "\nfunc main() {\n") != 1 {
-		return fmt.Errorf("%s: no single func main", src)
-	}
-	for name, body := range map[string]string{
-		"main.go":    strings.Replace(text, "\nfunc main() {\n", "\nfunc evenerMain() {\n", 1),
-		"dst_sim.go": "package main\n\nimport \"primeradiant.com/evener/dst/sim\"\n\nfunc main() { sim.Main(evenerMain) }\n",
-	} {
-		if err := put(overlay, filepath.Join(filepath.Dir(src), name), filepath.Join(work, "evener", name), body); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-//go:embed files
-var files embed.FS
-
-// addReplay puts dst/replay in front of functions of the product that are
-// called again and again with the same input. Each file in files defines the
-// function anew and calls the product's own one by its new name.
-func addReplay(overlay map[string]string, work string) error {
-	for _, x := range []struct{ file, dir, src, old, renamed string }{
-		{"credentials", "internal/credentials", "", "", ""},
-		{"cmdutil", "cmdutil", "", "", ""},
-		{"registry", "llm/registry", "resolve.go", "func (r *Registry) ResolveInstancePresence(", "func (r *Registry) simResolveInstancePresence("},
-		{"registry", "llm/registry", "instances.go", "func (r *Registry) resolveDefaultRow(", "func (r *Registry) simResolveDefaultRow("},
-	} {
-		dir, err := filepath.Abs(x.dir)
-		if err != nil {
-			return err
-		}
-		text, err := files.ReadFile("files/" + x.file + ".go.txt")
-		if err != nil {
-			return err
-		}
-		if err := put(overlay, filepath.Join(dir, "dst_replay.go"), filepath.Join(work, "replay", x.dir, "dst_replay.go"), string(text)); err != nil {
-			return err
-		}
-		if x.src == "" {
-			continue
-		}
-		src := filepath.Join(dir, x.src)
-		product, err := current(overlay, src)
-		if err != nil {
-			return err
-		}
-		if strings.Count(product, "\n"+x.old) != 1 {
-			return fmt.Errorf("%s: no single %s", src, x.old)
-		}
-		if err := put(overlay, src, filepath.Join(work, "replay", x.dir, x.src), strings.Replace(product, "\n"+x.old, "\n"+x.renamed, 1)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// current is the text that a source file has in the build so far.
-func current(overlay map[string]string, src string) (string, error) {
 	from := src
 	if o := overlay[src]; o != "" {
 		from = o
 	}
 	text, err := os.ReadFile(from)
-	return string(text), err
-}
-
-// put gives a source file another text in the build, kept in the file at.
-func put(overlay map[string]string, src, at, text string) error {
-	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+	if err != nil {
 		return err
 	}
-	overlay[src] = at
-	return os.WriteFile(at, []byte(text), 0o644)
+	if strings.Count(string(text), "\nfunc main() {\n") != 1 {
+		return fmt.Errorf("%s: no single func main", src)
+	}
+	dir := filepath.Join(work, "evener")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, body := range map[string]string{
+		"main.go":    strings.Replace(string(text), "\nfunc main() {\n", "\nfunc evenerMain() {\n", 1),
+		"dst_sim.go": "package main\n\nimport \"primeradiant.com/evener/dst/sim\"\n\nfunc main() { sim.Main(evenerMain) }\n",
+	} {
+		out := filepath.Join(dir, name)
+		if err := os.WriteFile(out, []byte(body), 0o644); err != nil {
+			return err
+		}
+		overlay[filepath.Join(filepath.Dir(src), name)] = out
+	}
+	return nil
 }
 
 // catalogKeep are the vendors whose models stay in the built-in catalog.

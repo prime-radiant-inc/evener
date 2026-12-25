@@ -1,8 +1,0 @@
-package cmdutil
-
-func (s StoreCredentialSource) SimPeek(name string) (key string, has, ok bool) {
-	if s.Store == nil {
-		return "", false, true
-	}
-	return s.Store.SimPeek(name)
-}

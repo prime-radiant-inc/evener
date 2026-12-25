@@ -39,8 +39,8 @@ The web and Expo clients are bundled on first use. After a change to their code,
 change to the iPhone code, run `build.sh` again: a host that was built from other
 sources refuses to start.
 
-Useful flags: `-twice` (run each plan again at other memory addresses, without
-skipping any computation, and report a difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
+Useful flags: `-twice` (run each plan again at other memory addresses and report a
+difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
 features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
 `ROOT/kept`; client wire logs are in `kept/log/<client>.jsonl`, daemon logs in
 `kept/home/.local/state/evener/run/logs`), `-show` (what each client shows at the
@@ -97,19 +97,12 @@ seeds, as the nightly CI run does.
 | `rtpatch` | Patches a copy of the Go runtime and standard library: seeded scheduling, simulated time, processes that can be killed, system calls handed to `kernel` |
 | `globals` | Gives every simulated process its own package-level variables |
 | `kernel` | Processes, signals, pipes, files with faults, locks, `/proc`, the network |
-| `replay` | Skips computations of the product that were done before with the same input |
 | `sim` | Plans, users, faults, the scripted model, the checks, shrinking, films |
 | `clients` | The client hosts and the protocol the simulator drives them with (`clients/PROTOCOL.md`) |
 | `real` | The same plans on real processes with a real browser |
 | `cmd` | The builder and the recall counter |
 
 Production code is not changed: the builder uses `go build -overlay`.
-
-`replay` stands in front of a few functions that the product calls again and again
-with the same input, such as resolving an instance's credentials for each periodic
-look at the sign-in states (`cmd/dstbuild/files`). A skipped call still draws its
-random numbers and passes its yield points, so the run stays the same. To add one,
-name all that the function reads in its input, and prove it with `-twice`.
 
 ## Add a kind of work, a fault or a check
 

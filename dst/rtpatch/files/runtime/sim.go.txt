@@ -28,13 +28,10 @@ var sim struct {
 	schedRand uint64
 	userRand  uint64
 	hostRand  uint64 // for the simulator itself, so that watching a run does not change it
-	asideRand uint64
 	yield     uint32 // a yield point yields when a 32-bit draw is below this
 	lag       uint32 // a yield point falls asleep when a 32-bit draw is below this
 	lagRand   uint64
 	lags      uint64 // how often that happened
-	calls     uint64 // system calls that nodes made, other than getting the state of a file, and random picks of select
-	aside     bool   // the simulator is doing something of its own in a node's goroutine
 	stall     struct { // one stall at a chosen place
 		gp   guintptr // of this goroutine, or
 		node int32    // of any goroutine of this node
@@ -72,12 +69,11 @@ const simIDs = 1 << 19
 
 type simID struct{ addr, id uint64 }
 
-//go:nosplit
 func simOnHeap(x uint64) bool { return x>>36 == 0xc000000000>>36 }
 
 //go:nosplit
 func simHashKey(x uint64) uint64 {
-	if !simOnHeap(x) || sim.ids == nil || sim.aside {
+	if !simOnHeap(x) || sim.ids == nil {
 		return x
 	}
 	i := (x * 0x9e3779b97f4a7c15) >> (64 - 19)
@@ -212,8 +208,6 @@ func sim_fork() (pid int, errno uintptr) {
 }
 
 const _SYS_clone_sim = 56
-
-const simNewfstatat = 262
 
 //go:linkname sim_log simrt.Log
 func sim_log(buf []uint64) { sim.log, sim.logged = buf, 0 }
@@ -355,140 +349,27 @@ func simYield_m(gp *g) {
 //
 //go:nosplit
 func simYield() {
-	if simQuiet() {
+	if sim.yield == 0 && sim.lag == 0 && sim.stall.in == 0 {
 		return
 	}
 	gp := getg()
-	if gp.simnode == 0 || gp.m.curg != gp || gp.m.locks != 0 || gp.simlocks != 0 || sim.aside {
+	if gp.simnode == 0 || gp.m.curg != gp || gp.m.locks != 0 || gp.simlocks != 0 {
 		return
 	}
-	for m := gp.simmeter; m != nil; m = m.up {
-		m.point()
-	}
-	if s := &sim.stall; simStalls(gp) {
+	if s := &sim.stall; s.in != 0 && (s.gp.ptr() == gp || s.gp == 0 && s.node == gp.simnode) {
 		if s.in--; s.in == 0 {
 			s.met, s.n = true, callers(1, s.pcs[:])
-			simMeterStop(gp)
 			timeSleep(s.d)
-			simMeterStart(gp)
 			return
 		}
 	}
 	if sim.lag != 0 && uint32(simmix(&sim.lagRand)>>32) < sim.lag {
-		simMeterStop(gp)
 		simLag()
-		simMeterStart(gp)
 		return
 	}
 	if uint32(simmix(&sim.schedRand)>>32) < sim.yield {
-		simMeterStop(gp)
 		mcall(simYield_m)
-		simMeterStart(gp)
 	}
-}
-
-// simQuiet reports whether yield points do nothing.
-//
-//go:linkname simQuiet simrt.quiet
-//go:nosplit
-func simQuiet() bool { return sim.yield == 0 && sim.lag == 0 && sim.stall.in == 0 }
-
-// simMeter measures what a computation takes from the simulation while its
-// goroutine has the processor. To compute the same once more takes the same.
-type simMeter struct {
-	points uint64     // yield points that it passed
-	user   uint64     // what it added to userRand, and
-	at     [64]uint64 // had added when it came to each point
-	looks  uint64     // how often it got the state of a file, and
-	looked [4]simLooked
-	quiet  bool // yield points did nothing and were not counted
-	more   bool // it did more than compute, or too much to measure
-
-	up                    *simMeter // of the computation around this one
-	userRand              uint64
-	steps, calls, idCount uint64
-	now                   int64
-}
-
-// simLooked is a file whose state a node got.
-type simLooked struct {
-	path  [256]byte
-	flags uintptr
-}
-
-//go:nosplit
-func (m *simMeter) point() {
-	if m.points < uint64(len(m.at)) {
-		m.at[m.points] = m.user + sim.userRand - m.userRand
-	} else {
-		m.more = true
-	}
-	m.points++
-}
-
-//go:nosplit
-func simMeterStart(gp *g) {
-	for m := gp.simmeter; m != nil; m = m.up {
-		m.userRand, m.steps, m.calls, m.idCount, m.now = sim.userRand, sim.steps, sim.calls, sim.idCount, faketime
-	}
-}
-
-// simMeterStop runs when the goroutine is about to lose the processor at a
-// yield point, or is done.
-//
-//go:nosplit
-func simMeterStop(gp *g) {
-	for m := gp.simmeter; m != nil; m = m.up {
-		m.user += sim.userRand - m.userRand
-		if m.steps != sim.steps || m.calls != sim.calls || m.idCount != sim.idCount || m.now != faketime || m.quiet != simQuiet() {
-			m.more = true
-		}
-	}
-}
-
-// sim_measure runs f and measures it. The result shows that f did more than
-// compute, and get the state of a few files, if it waited for something, read
-// the clock, made another system call or hashed an address for the first time.
-//
-//go:linkname sim_measure simrt.Measure
-func sim_measure(m *simMeter, f func()) {
-	gp := getg()
-	*m = simMeter{up: gp.simmeter, quiet: simQuiet(), more: gp.simlocks != 0}
-	simMeterStop(gp)
-	gp.simmeter = m
-	simMeterStart(gp)
-	defer func() {
-		simMeterStop(gp)
-		gp.simmeter = m.up
-		simMeterStart(gp)
-	}()
-	f()
-}
-
-// sim_again takes from the simulation what a computation took before.
-//
-//go:linkname sim_again simrt.Again
-func sim_again(m *simMeter) {
-	if m.looks != 0 {
-		sim.calls++ // no computation around this one can know the files
-	}
-	user := uint64(0)
-	if !m.quiet {
-		for _, at := range m.at[:m.points] {
-			sim.userRand += at - user
-			user = at
-			simYield()
-		}
-	}
-	sim.userRand += m.user - user
-}
-
-// simStalls reports whether the stall that is to come counts gp's yield points.
-//
-//go:nosplit
-func simStalls(gp *g) bool {
-	s := &sim.stall
-	return s.in != 0 && (s.gp.ptr() == gp || s.gp == 0 && s.node == gp.simnode)
 }
 
 // simLag keeps the goroutine from running for between 1 ms and 4 s, as when a
@@ -580,28 +461,6 @@ const (
 	simStdio    = 4 // give it to the handler only for descriptors 0-2
 )
 
-//go:nosplit
-func simLook(gp *g, path, flags uintptr) {
-	for m := gp.simmeter; m != nil; m = m.up {
-		if m.looks == uint64(len(m.looked)) {
-			m.more = true
-			return
-		}
-		l := &m.looked[m.looks]
-		m.looks++
-		l.flags = flags
-		for i := range l.path {
-			l.path[i] = *(*byte)(unsafe.Pointer(path + uintptr(i)))
-			if l.path[i] == 0 {
-				break
-			}
-			if i == len(l.path)-1 {
-				m.more = true
-			}
-		}
-	}
-}
-
 // simTrap gives the current goroutine's system call to the simulated kernel.
 // The arguments may point into this goroutine's stack, so the stack must
 // neither grow nor shrink here: everything on this path is nosplit and
@@ -613,34 +472,22 @@ func simTrap(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr, done 
 	if gp.simnode == 0 || sim.class == nil || gp.m.curg != gp || trap >= 1024 {
 		return 0, 0, 0, false
 	}
-	if sim.aside {
-		return 0, 0, 0, false
-	}
 	switch sim.class[trap] {
 	case simPass:
-		sim.calls++
 		return 0, 0, 0, false
 	case simPathAt:
 		if a2 != 0 && simPlainPath(unsafe.Pointer(a2)) {
-			if trap == simNewfstatat {
-				simLook(gp, a2, a4)
-			} else {
-				sim.calls++
-			}
 			return 0, 0, 0, false
 		}
 	case simPathOnly:
 		if a1 != 0 && simPlainPath(unsafe.Pointer(a1)) {
-			sim.calls++
 			return 0, 0, 0, false
 		}
 	case simStdio:
 		if a1 > 2 {
-			sim.calls++
 			return 0, 0, 0, false
 		}
 	}
-	sim.calls++
 	if gp.m.locks != 0 {
 		return 0, 0, 0, false
 	}
@@ -752,24 +599,10 @@ func sim_userDraw() uint64 { return simRand() }
 
 //go:nosplit
 func simRand() uint64 {
-	if sim.aside {
-		return simmix(&sim.asideRand)
-	}
 	if gp := getg().m.curg; gp == nil || gp.simnode == 0 {
 		return simmix(&sim.hostRand)
 	}
 	return simmix(&sim.userRand)
-}
-
-// sim_aside runs f, which must neither block nor read the clock, without
-// taking anything from the simulation.
-//
-//go:linkname sim_aside simrt.Aside
-func sim_aside(f func()) {
-	was := sim.aside
-	sim.aside = true
-	f()
-	sim.aside = was
 }
 
 //go:linkname sim_setClass simrt.setClass
