@@ -915,14 +915,14 @@ jobs:
         with:
           go-cache-kind: race-nonagent
 
-      # Sized to the runner, as race-root's hub lane is: the load-aware
-      # budgets would read a fresh runner's checkout load and start too few.
+      # Sized to the runner, as the tests lanes are: the load-aware budgets
+      # would read a fresh runner's checkout load and start too few packages
+      # and shards at once.
       - name: Test (race detector — ${{ matrix.scope }})
         env:
           SCOPE: ${{ matrix.scope }}
+          LOAD_AWARE_LOAD1: "0"
           AGENT_SHARD_COUNT: 24
-          AGENT_SHARD_CONCURRENCY: 4
-          AGENT_SHARD_PARALLEL: 3
         run: |
           case "$SCOPE" in
           agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/6" ;;
