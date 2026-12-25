@@ -520,15 +520,20 @@ async function transcript(s, pane) {
     await s.rest();
   }
   const rows = new Map();
-  for (;;) {
+  for (let past = 0; ; ) {
     const close = await s.unfold(() => list);
     for (const row of findAll(list, "[data-index]")) rows.set(Number(row.getAttribute("data-index")), lines(row));
     await close();
-    const at = port.scrollTop;
     if (isAtEnd(port)) break;
-    port.scrollTop = at + port.clientHeight / 2;
+    // Closing what was open can move the page up by more than one step goes down.
+    past = Math.max(past, port.scrollTop) + port.clientHeight / 2;
+    // Nothing new comes in sight before the end of a row that is higher than the screen.
+    const { top, bottom } = port.getBoundingClientRect();
+    const tall = findAll(list, "[data-index]").map((row) => row.getBoundingClientRect()).find((row) => row.top <= top && row.bottom > bottom);
+    if (tall !== undefined) past = Math.max(past, port.scrollTop + tall.bottom - bottom);
+    port.scrollTop = past;
     await page.settled();
-    if (port.scrollTop === at) break;
+    if (port.scrollTop < past) break;
   }
   s.regions.transcript = [...rows].sort((a, b) => a[0] - b[0]).flatMap(([, text]) => text);
   port.scrollTop = atEnd ? port.scrollHeight : from;
