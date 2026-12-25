@@ -993,6 +993,10 @@ records the file still holds, truncating a torn tail a crash may have left.
 Until then the transcript reads as it stands: wherever a crash ended it, inside
 a line or between a call and its result, readers serve its complete lines, and
 at most one index repair makes every later read work. A
+record whose sync waits for the writer's interval is synced when the interval
+ends, although nothing follows it: a tool that runs for minutes does not leave
+the answer before it exposed to a power loss. A disk that refuses that sync is
+reported once and asked again, at a growing distance, until the debt is settled. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
 history; the fold's replay tail and merged-back turns are re-appended only
