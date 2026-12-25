@@ -35,7 +35,7 @@ func TestDeriveAttention_PlainAwaitingLeavesNeedsYou(t *testing.T) {
 	}
 }
 
-func fuzzScenarioDeriveAttention_SummaryCountsTierEligibleOnly(t *testing.T) {
+func TestDeriveAttention_SummaryCountsTierEligibleOnly(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -67,7 +67,7 @@ func fuzzScenarioDeriveAttention_SummaryCountsTierEligibleOnly(t *testing.T) {
 	}
 }
 
-func fuzzScenarioDeriveAttention_StaleUnarchivedNeverDecays(t *testing.T) {
+func TestDeriveAttention_StaleUnarchivedNeverDecays(t *testing.T) {
 	// A live awaiting session whose meta is older than the sidebar's 14-day
 	// age-archive window must STILL carry attention unless the user explicitly
 	// archived it: the badge summary is defined as the tier-eligible set, and
@@ -99,7 +99,7 @@ func fuzzScenarioDeriveAttention_StaleUnarchivedNeverDecays(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAttentionWatcher_DiffEmitsOncePerChangeAndSeedsSilently(t *testing.T) {
+func TestAttentionWatcher_DiffEmitsOncePerChangeAndSeedsSilently(t *testing.T) {
 	var emitted []appwire.AttentionChangedPayload
 	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { emitted = append(emitted, p) })
 	first := map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you"}}
@@ -124,7 +124,7 @@ func fuzzScenarioAttentionWatcher_DiffEmitsOncePerChangeAndSeedsSilently(t *test
 	}
 }
 
-func fuzzScenarioDeriveAttention_CarriesAskPending(t *testing.T) {
+func TestDeriveAttention_CarriesAskPending(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{SessionID: "01A", Status: "awaiting", PendingAsk: true}}
 	entries, _ := DeriveAttention(metas, live, nil)
@@ -133,11 +133,11 @@ func fuzzScenarioDeriveAttention_CarriesAskPending(t *testing.T) {
 	}
 }
 
-// fuzzScenarioDeriveAttention_CarriesNeedsResponse: a session that rests
+// TestDeriveAttention_CarriesNeedsResponse: a session that rests
 // awaiting without a pending question ended its turn with needs_response, and
 // the entry says so, so a client can treat a needs-your-reply like a question.
 // A plain reply rests idle, so it never carries the flag.
-func fuzzScenarioDeriveAttention_CarriesNeedsResponse(t *testing.T) {
+func TestDeriveAttention_CarriesNeedsResponse(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	for _, tc := range []struct {
 		name string
@@ -161,10 +161,10 @@ func fuzzScenarioDeriveAttention_CarriesNeedsResponse(t *testing.T) {
 	}
 }
 
-// fuzzScenarioDeriveAttention_CarriesAwaitingAnswer: a send_and_await_answer
+// TestDeriveAttention_CarriesAwaitingAnswer: a send_and_await_answer
 // raise needs a person without a pending ask_user question. The attention
 // entry says so, is needs_you, and is not the legacy needs_response rest.
-func fuzzScenarioDeriveAttention_CarriesAwaitingAnswer(t *testing.T) {
+func TestDeriveAttention_CarriesAwaitingAnswer(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	entries, sum := DeriveAttention(metas, []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true}}, nil)
 	e := entries["01A"]
@@ -176,10 +176,10 @@ func fuzzScenarioDeriveAttention_CarriesAwaitingAnswer(t *testing.T) {
 	}
 }
 
-// fuzzScenarioDeriveAttention_CarriesApprovalPending: the attention entry says
+// TestDeriveAttention_CarriesApprovalPending: the attention entry says
 // why an escalation-promoted session needs you, beside the promotion, so a
 // client can show an approval.
-func fuzzScenarioDeriveAttention_CarriesApprovalPending(t *testing.T) {
+func TestDeriveAttention_CarriesApprovalPending(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusActive, PendingEscalation: true}}
 	entries, _ := DeriveAttention(metas, live, nil)
@@ -193,7 +193,7 @@ func fuzzScenarioDeriveAttention_CarriesApprovalPending(t *testing.T) {
 	}
 }
 
-func fuzzScenarioDeriveAttention_PendingEscalationPromotesToNeedsYou(t *testing.T) {
+func TestDeriveAttention_PendingEscalationPromotesToNeedsYou(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	// A sandbox escalation blocks MID-TURN, so the daemon status is still "active"
 	// (level "working"). The pending-escalation flag must promote it to needs_you so
@@ -215,7 +215,7 @@ func fuzzScenarioDeriveAttention_PendingEscalationPromotesToNeedsYou(t *testing.
 	}
 }
 
-func fuzzScenarioDeriveAttention_PendingEscalationNeverDowngradesError(t *testing.T) {
+func TestDeriveAttention_PendingEscalationNeverDowngradesError(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusSystemError, PendingEscalation: true}}
 	entries, _ := DeriveAttention(metas, live, nil)
@@ -224,7 +224,7 @@ func fuzzScenarioDeriveAttention_PendingEscalationNeverDowngradesError(t *testin
 	}
 }
 
-func fuzzScenarioAttentionWatcher_TicksOnAskOnlyFlip(t *testing.T) {
+func TestAttentionWatcher_TicksOnAskOnlyFlip(t *testing.T) {
 	var got []appwire.AttentionChangedPayload
 	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
 	base := map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AskPending: false}}
@@ -240,10 +240,10 @@ func fuzzScenarioAttentionWatcher_TicksOnAskOnlyFlip(t *testing.T) {
 	}
 }
 
-// fuzzScenarioAttentionWatcher_TicksOnApprovalOnlyFlip: level and ask can hold
+// TestAttentionWatcher_TicksOnApprovalOnlyFlip: level and ask can hold
 // still while the approval moves; a client keyed on the approval must hear it,
 // and a session that goes away clears it.
-func fuzzScenarioAttentionWatcher_TicksOnApprovalOnlyFlip(t *testing.T) {
+func TestAttentionWatcher_TicksOnApprovalOnlyFlip(t *testing.T) {
 	var got []appwire.AttentionChangedPayload
 	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
 	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AskPending: true}}, appwire.AttentionSummary{})
@@ -257,11 +257,11 @@ func fuzzScenarioAttentionWatcher_TicksOnApprovalOnlyFlip(t *testing.T) {
 	}
 }
 
-// fuzzScenarioAttentionWatcher_TicksOnNeedsResponseOnlyFlip: level and ask can
+// TestAttentionWatcher_TicksOnNeedsResponseOnlyFlip: level and ask can
 // hold still while needs_response moves (a warning settling into the rest), so
 // the hub reports the flip like an ask or approval flip, and a session that
 // goes away clears it; the web fires when the flip makes the row loud.
-func fuzzScenarioAttentionWatcher_TicksOnNeedsResponseOnlyFlip(t *testing.T) {
+func TestAttentionWatcher_TicksOnNeedsResponseOnlyFlip(t *testing.T) {
 	var got []appwire.AttentionChangedPayload
 	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
 	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you"}}, appwire.AttentionSummary{})
@@ -275,10 +275,10 @@ func fuzzScenarioAttentionWatcher_TicksOnNeedsResponseOnlyFlip(t *testing.T) {
 	}
 }
 
-// fuzzScenarioAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip: level and the
+// TestAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip: level and the
 // other pending flags can hold still while awaitingAnswer moves, so the hub
 // reports that flip too, and a session that goes away clears it.
-func fuzzScenarioAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip(t *testing.T) {
+func TestAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip(t *testing.T) {
 	var got []appwire.AttentionChangedPayload
 	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
 	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you"}}, appwire.AttentionSummary{})

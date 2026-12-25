@@ -344,7 +344,7 @@ func runHubTestGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func fuzzScenarioBuildTree_GroupsByProjectWithSubagentsAndForks(t *testing.T) {
+func TestBuildTree_GroupsByProjectWithSubagentsAndForks(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		// Active branch — newer, holds the original session's name. Top-level.
@@ -430,7 +430,7 @@ func fuzzScenarioBuildTree_GroupsByProjectWithSubagentsAndForks(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_ProjectsRunningSubagentOnChild(t *testing.T) {
+func TestBuildTree_ProjectsRunningSubagentOnChild(t *testing.T) {
 	now := time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01PARENT", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
@@ -477,7 +477,7 @@ func fuzzScenarioBuildTree_ProjectsRunningSubagentOnChild(t *testing.T) {
 // active: liveness alone is not activity, and a settled-but-resumable
 // delegate that the daemon failed to carry a state for would otherwise keep
 // the project working forever, inflating the working count.
-func fuzzScenarioBuildTree_RunningSubagentUsesCarriedState(t *testing.T) {
+func TestBuildTree_RunningSubagentUsesCarriedState(t *testing.T) {
 	now := time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01PARENT", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
@@ -517,11 +517,7 @@ func fuzzScenarioBuildTree_RunningSubagentUsesCarriedState(t *testing.T) {
 	}
 }
 
-func TestBuildTree_RunningSubagentUsesCarriedState(t *testing.T) {
-	fuzzScenarioBuildTree_RunningSubagentUsesCarriedState(t)
-}
-
-func fuzzScenarioBuildTree_UsesGeneratedNameForSessionTitle(t *testing.T) {
+func TestBuildTree_UsesGeneratedNameForSessionTitle(t *testing.T) {
 	tree := buildTree([]schema.SessionMeta{{
 		ID:             "01NAMED",
 		Name:           "Launch Config Cheap Model",
@@ -536,7 +532,7 @@ func fuzzScenarioBuildTree_UsesGeneratedNameForSessionTitle(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_TruncatesLongOriginalPromptTitles(t *testing.T) {
+func TestBuildTree_TruncatesLongOriginalPromptTitles(t *testing.T) {
 	long := strings.Repeat("é", 5000) // multi-byte runes: truncation must be rune-safe
 	tree := buildTree([]schema.SessionMeta{{
 		ID:             "01LONG",
@@ -552,7 +548,7 @@ func fuzzScenarioBuildTree_TruncatesLongOriginalPromptTitles(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_TruncatesLongForkBaseTitleKeepingLabel(t *testing.T) {
+func TestBuildTree_TruncatesLongForkBaseTitleKeepingLabel(t *testing.T) {
 	long := strings.Repeat("x", 300)
 	tree := buildTree([]schema.SessionMeta{{
 		ID:             "01LONGFORK",
@@ -566,7 +562,7 @@ func fuzzScenarioBuildTree_TruncatesLongForkBaseTitleKeepingLabel(t *testing.T) 
 	}
 }
 
-func fuzzScenarioBuildTree_ShortTitleNotTruncated(t *testing.T) {
+func TestBuildTree_ShortTitleNotTruncated(t *testing.T) {
 	tree := buildTree([]schema.SessionMeta{{
 		ID:             "01SHORT",
 		OriginalPrompt: strings.Repeat("a", 200),
@@ -577,7 +573,7 @@ func fuzzScenarioBuildTree_ShortTitleNotTruncated(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_UsesGeneratedNameForForkBaseTitle(t *testing.T) {
+func TestBuildTree_UsesGeneratedNameForForkBaseTitle(t *testing.T) {
 	tree := buildTree([]schema.SessionMeta{{
 		ID:             "01FORK",
 		Name:           "Generated Base",
@@ -593,7 +589,7 @@ func fuzzScenarioBuildTree_UsesGeneratedNameForForkBaseTitle(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_AttentionSortsLive(t *testing.T) {
+func TestBuildTree_AttentionSortsLive(t *testing.T) {
 	// Three live sessions: idle, awaiting, processing.
 	// Live should sort: awaiting, processing, idle.
 	now := time.Now()
@@ -634,12 +630,12 @@ func fuzzScenarioBuildTree_AttentionSortsLive(t *testing.T) {
 	}
 }
 
-// fuzzScenarioLiveTier_ApprovalRanksWithAwaiting: the Live tier sorts by
+// TestLiveTier_ApprovalRanksWithAwaiting: the Live tier sorts by
 // attention, and an approval waits on a person the way a question does while
 // its session keeps reporting "active" (the escalation blocks mid-turn), so
 // it sorts with the awaiting rows, ahead of the working ones. A failure still
 // ranks first, pending approval or not, and every row keeps its real state.
-func fuzzScenarioLiveTier_ApprovalRanksWithAwaiting(t *testing.T) {
+func TestLiveTier_ApprovalRanksWithAwaiting(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01WORKING", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/alpha"}},
@@ -665,7 +661,7 @@ func fuzzScenarioLiveTier_ApprovalRanksWithAwaiting(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersProjectSessionsByCreatedTitleAndID(t *testing.T) {
+func TestBuildTree_OrdersProjectSessionsByCreatedTitleAndID(t *testing.T) {
 	updated := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "02wMz5Txv2enqVTitaig6F", CreatedAt: updated.Add(-2 * time.Hour), UpdatedAt: updated, OriginalPrompt: "beta task",
@@ -698,7 +694,7 @@ func fuzzScenarioBuildTree_OrdersProjectSessionsByCreatedTitleAndID(t *testing.T
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersLiveRowsWithoutMetasByStartedAtAndID(t *testing.T) {
+func TestBuildTree_OrdersLiveRowsWithoutMetasByStartedAtAndID(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	live := []LiveEntry{
 		{PID: 1, StartedAt: base.Add(-time.Hour), SessionID: "02wMz5Txv2enqVTitaig6F", Status: appwire.ThreadStatusIdle},
@@ -718,7 +714,7 @@ func fuzzScenarioBuildTree_OrdersLiveRowsWithoutMetasByStartedAtAndID(t *testing
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersMixedLiveRowsByMergedMetadata(t *testing.T) {
+func TestBuildTree_OrdersMixedLiveRowsByMergedMetadata(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{
 		ID:             "01META",
@@ -745,7 +741,7 @@ func fuzzScenarioBuildTree_OrdersMixedLiveRowsByMergedMetadata(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_NoProjectFallback(t *testing.T) {
+func TestBuildTree_NoProjectFallback(t *testing.T) {
 	// A meta with empty WorkingDir — project name "(no project)".
 	now := time.Now()
 	metas := []schema.SessionMeta{
@@ -789,7 +785,7 @@ func fuzzScenarioBuildTree_NoProjectFallback(t *testing.T) {
 // TreeProject.WorkingDir) under its restore root, not the worktree path —
 // else it lands under a phantom project named after the worktree leaf
 // (e.g. "dlg_01H...").
-func fuzzScenarioBuildTree_GroupsByRestoreRootWhenWorktreeActive(t *testing.T) {
+func TestBuildTree_GroupsByRestoreRootWhenWorktreeActive(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()
 	restoreRoot := filepath.Join(root, "evener-hub")
@@ -826,7 +822,7 @@ func fuzzScenarioBuildTree_GroupsByRestoreRootWhenWorktreeActive(t *testing.T) {
 // TestBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot proves
 // the non-managed by-path case migrates too — spec §7 is explicit that both
 // switch modes swap the env and so must both use the restore root.
-func fuzzScenarioBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot(t *testing.T) {
+func TestBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()
 	restoreRoot := filepath.Join(root, "evener-hub")
@@ -898,7 +894,7 @@ func projectNames(ps []TreeProject) []string {
 	return names
 }
 
-func fuzzScenarioBuildTreeSessionTiersAndProjectOrder(t *testing.T) {
+func TestBuildTreeSessionTiersAndProjectOrder(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mk := func(id, proj string, createdAgo, updatedAgo time.Duration) schema.SessionMeta {
 		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-createdAgo), UpdatedAt: now.Add(-updatedAgo),
@@ -932,7 +928,7 @@ func fuzzScenarioBuildTreeSessionTiersAndProjectOrder(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTreeArchivedProjectPlacement(t *testing.T) {
+func TestBuildTreeArchivedProjectPlacement(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mk := func(id, proj string, updatedAgo time.Duration) schema.SessionMeta {
 		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-updatedAgo), UpdatedAt: now.Add(-updatedAgo),
@@ -967,7 +963,7 @@ func fuzzScenarioBuildTreeArchivedProjectPlacement(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTreeManualSessionArchiveAndUnarchive(t *testing.T) {
+func TestBuildTreeManualSessionArchiveAndUnarchive(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mk := func(id string, updatedAgo time.Duration) schema.SessionMeta {
 		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-updatedAgo), UpdatedAt: now.Add(-updatedAgo),
@@ -992,7 +988,7 @@ func fuzzScenarioBuildTreeManualSessionArchiveAndUnarchive(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTreeE2eProjectsClassifyByRecency(t *testing.T) {
+func TestBuildTreeE2eProjectsClassifyByRecency(t *testing.T) {
 	// The evener-e2e-* prefix bucket is gone: a fresh e2e project flows through
 	// the normal model (active, classified by age), and a stale one auto-archives.
 	now := time.Unix(1_700_000_000, 0)
@@ -1013,14 +1009,14 @@ func fuzzScenarioBuildTreeE2eProjectsClassifyByRecency(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive: issue #2557. A
+// TestBuildTree_RollupCapsNestedSubagentToActive: issue #2557. A
 // project's rollup takes the worst state anywhere in each top-level
 // session's task tree, but a descendant (any depth) may only ever raise
 // that state to "active" — never to an attention state. A nested
 // (grandchild) delegate resting errored, as #2514 projects a failed last
 // turn, must not turn an otherwise idle coordinator's project red; the same
 // delegate genuinely working (active) does keep the project working.
-func fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive(t *testing.T) {
+func TestBuildTree_RollupCapsNestedSubagentToActive(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01COORD", CreatedAt: now, UpdatedAt: now,
@@ -1069,18 +1065,14 @@ func fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive(t *testing.T) {
 	}
 }
 
-func TestBuildTree_RollupCapsNestedSubagentToActive(t *testing.T) {
-	fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive(t)
-}
-
-// fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts: issue #2557. Only
+// TestBuildTree_RollupCoordinatorErrorStillCounts: issue #2557. Only
 // a top-level session's own state may raise its project's rollup into an
 // attention state. A coordinator that is itself errored must still turn the
 // project red and count once toward RollupAttn. The delegate under it is
 // genuinely active — the one state that raises a task tree's rollup at
 // all — to prove the errored coordinator's own state is never downgraded
 // (or double-counted) by a child that legitimately ranks below it.
-func fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts(t *testing.T) {
+func TestBuildTree_RollupCoordinatorErrorStillCounts(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01FAILEDCOORD", CreatedAt: now, UpdatedAt: now,
@@ -1105,14 +1097,10 @@ func fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts(t *testing.T) {
 	}
 }
 
-func TestBuildTree_RollupCoordinatorErrorStillCounts(t *testing.T) {
-	fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts(t)
-}
-
-// fuzzScenarioBuildTree_RollupIgnoresChildAwaiting: issue #2557. A direct
+// TestBuildTree_RollupIgnoresChildAwaiting: issue #2557. A direct
 // child's awaiting state — not only a nested grandchild's — must not raise
 // the project's rollup into an attention state either.
-func fuzzScenarioBuildTree_RollupIgnoresChildAwaiting(t *testing.T) {
+func TestBuildTree_RollupIgnoresChildAwaiting(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01COORD2", CreatedAt: now, UpdatedAt: now,
@@ -1134,18 +1122,14 @@ func fuzzScenarioBuildTree_RollupIgnoresChildAwaiting(t *testing.T) {
 	}
 }
 
-func TestBuildTree_RollupIgnoresChildAwaiting(t *testing.T) {
-	fuzzScenarioBuildTree_RollupIgnoresChildAwaiting(t)
-}
-
-// fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive: issue #2557's
+// TestBuildTree_RollupNestedRunningJobsCountAsActive: issue #2557's
 // fix shape lets a descendant raise the rollup to "active" via running jobs
 // as well as via its own active state. A grandchild whose own projected
 // state is idle, but which is running a non-agent job (shell, watch), must
 // still keep the project working — the RunningJobs check in
 // includeDescendants applies at every depth, not only to the top-level
 // session.
-func fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive(t *testing.T) {
+func TestBuildTree_RollupNestedRunningJobsCountAsActive(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01COORD3", CreatedAt: now, UpdatedAt: now,
@@ -1174,11 +1158,7 @@ func fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive(t *testing.T) {
 	}
 }
 
-func TestBuildTree_RollupNestedRunningJobsCountAsActive(t *testing.T) {
-	fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive(t)
-}
-
-func fuzzScenarioBuildTree_RollupMagnitudeCountsLiveAndAttention(t *testing.T) {
+func TestBuildTree_RollupMagnitudeCountsLiveAndAttention(t *testing.T) {
 	// mockup #10 spine: a project header carries a *magnitude* rollup
 	// (how many are live vs. how many need you), not a single ambiguous dot.
 	now := time.Now()
@@ -1213,12 +1193,12 @@ func fuzzScenarioBuildTree_RollupMagnitudeCountsLiveAndAttention(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_RollupCountsAnApprovalAsAttention: a session blocked
+// TestBuildTree_RollupCountsAnApprovalAsAttention: a session blocked
 // on an approval keeps reporting "active", yet its task needs a person, so
 // the project header counts it in RollupAttn (not RollupLive) and its dot
 // goes to the needs-you "awaiting". A failed task keeps "errored" whether or
 // not an approval is also pending.
-func fuzzScenarioBuildTree_RollupCountsAnApprovalAsAttention(t *testing.T) {
+func TestBuildTree_RollupCountsAnApprovalAsAttention(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01WORK", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
@@ -1241,7 +1221,7 @@ func fuzzScenarioBuildTree_RollupCountsAnApprovalAsAttention(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_NeedsYouAggregatesAwaitingAcrossProjects(t *testing.T) {
+func TestBuildTree_NeedsYouAggregatesAwaitingAcrossProjects(t *testing.T) {
 	// mockup #11 rec: a single "Needs you" tier that aggregates every awaiting
 	// session across all projects, oldest-first, hidden when nothing awaits.
 	now := time.Now()
@@ -1278,7 +1258,7 @@ func fuzzScenarioBuildTree_NeedsYouAggregatesAwaitingAcrossProjects(t *testing.T
 	}
 }
 
-func fuzzScenarioBuildTree_NeedsYouEmptyWhenNothingAwaits(t *testing.T) {
+func TestBuildTree_NeedsYouEmptyWhenNothingAwaits(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01LIVE", UpdatedAt: now, OriginalPrompt: "working",
@@ -1322,7 +1302,7 @@ func TestBuildTree_PlainAwaitingLeavesNeedsYou(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_KeepsRepeatedTitlesAsPlainRows(t *testing.T) {
+func TestBuildTree_KeepsRepeatedTitlesAsPlainRows(t *testing.T) {
 	// Session titles are agentic and not expected to repeat, so equal titles
 	// are never folded: N ended same-titled sessions are N plain rows.
 	now := time.Now()
@@ -1440,7 +1420,7 @@ func TestBuildTree_MalformedSubagentLineageTerminatesWithoutRows(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersProjectsByName(t *testing.T) {
+func TestBuildTree_OrdersProjectsByName(t *testing.T) {
 	// Projects are emitted in name order. The clock order below deliberately
 	// disagrees with the name order, so a recency sort cannot pass this.
 	now := time.Unix(1_700_000_000, 0)
@@ -1461,7 +1441,7 @@ func fuzzScenarioBuildTree_OrdersProjectsByName(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersProjectsByNameNotLastActivity(t *testing.T) {
+func TestBuildTree_OrdersProjectsByNameNotLastActivity(t *testing.T) {
 	// A project's position does not move when its sessions are touched. The
 	// project touched moments ago is named "zulu" and the stale project is
 	// named "alpha"; name order puts alpha first even though zulu is the
@@ -1483,7 +1463,7 @@ func fuzzScenarioBuildTree_OrdersProjectsByNameNotLastActivity(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_ExpandedOnlyForLiveProjects(t *testing.T) {
+func TestBuildTree_ExpandedOnlyForLiveProjects(t *testing.T) {
 	// A project auto-expands only when it has a live (working) or awaiting
 	// (needs-you) session — RollupLive > 0 || RollupAttn > 0. Idle-only and
 	// archived projects stay collapsed.
@@ -1525,7 +1505,7 @@ func fuzzScenarioBuildTree_ExpandedOnlyForLiveProjects(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_ExpandedForAwaitingProject(t *testing.T) {
+func TestBuildTree_ExpandedForAwaitingProject(t *testing.T) {
 	// An awaiting (needs-you) session counts toward RollupAttn, which auto-expands.
 	now := time.Now()
 	metas := []schema.SessionMeta{
@@ -1541,7 +1521,7 @@ func fuzzScenarioBuildTree_ExpandedForAwaitingProject(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_CapsSessionsPerTierWithOverflowCounts(t *testing.T) {
+func TestBuildTree_CapsSessionsPerTierWithOverflowCounts(t *testing.T) {
 	// Each tier is capped at maxSidebarSessionsPerTier; the overflow count is
 	// recorded so the sidebar can show a "+N older" note instead of every row.
 	now := time.Unix(1_700_000_000, 0)
@@ -1570,7 +1550,7 @@ func fuzzScenarioBuildTree_CapsSessionsPerTierWithOverflowCounts(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_NoOverflowWhenUnderCap(t *testing.T) {
+func TestBuildTree_NoOverflowWhenUnderCap(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	metas := []schema.SessionMeta{
 		{ID: "01A", OriginalPrompt: "a", CreatedAt: now, UpdatedAt: now,
@@ -1583,7 +1563,7 @@ func fuzzScenarioBuildTree_NoOverflowWhenUnderCap(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_ReturnsSingleProjectTiers(t *testing.T) {
+func TestBuildProjectTree_ReturnsSingleProjectTiers(t *testing.T) {
 	// The lazy-load helper rebuilds one canonical project's tiers from the full meta
 	// set, ignoring sessions from other projects.
 	now := time.Unix(1_700_000_000, 0)
@@ -1631,7 +1611,7 @@ func fuzzScenarioBuildProjectTree_ReturnsSingleProjectTiers(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_FindsArchivedProject(t *testing.T) {
+func TestBuildProjectTree_FindsArchivedProject(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	gammaDir := filepath.Join(t.TempDir(), "gamma")
 	if err := os.MkdirAll(gammaDir, 0o755); err != nil {
@@ -1655,7 +1635,7 @@ func fuzzScenarioBuildProjectTree_FindsArchivedProject(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_UsesCanonicalIDForSameBasename(t *testing.T) {
+func TestBuildProjectTree_UsesCanonicalIDForSameBasename(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	olderDir := filepath.Join(root, "older", "shared")
@@ -1691,7 +1671,7 @@ func fuzzScenarioBuildProjectTree_UsesCanonicalIDForSameBasename(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_UnknownProjectReturnsFalse(t *testing.T) {
+func TestBuildProjectTree_UnknownProjectReturnsFalse(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	metas := []schema.SessionMeta{
 		{ID: "a", OriginalPrompt: "a", CreatedAt: now, UpdatedAt: now,
@@ -1702,7 +1682,7 @@ func fuzzScenarioBuildProjectTree_UnknownProjectReturnsFalse(t *testing.T) {
 	}
 }
 
-func fuzzScenarioClassifySession(t *testing.T) {
+func TestClassifySession(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	yes, no := true, false
 	cases := []struct {
@@ -1729,7 +1709,7 @@ func fuzzScenarioClassifySession(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNormalizeState(t *testing.T) {
+func TestNormalizeState(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"", "idle"},
 		{"awaiting", "awaiting"},
@@ -1749,7 +1729,7 @@ func fuzzScenarioNormalizeState(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAttentionRank(t *testing.T) {
+func TestAttentionRank(t *testing.T) {
 	cases := []struct {
 		in            string
 		ask, approval bool
@@ -1772,7 +1752,7 @@ func fuzzScenarioAttentionRank(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRollupRank(t *testing.T) {
+func TestRollupRank(t *testing.T) {
 	cases := []struct {
 		in            string
 		ask, approval bool
@@ -1794,7 +1774,7 @@ func fuzzScenarioRollupRank(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAgeString(t *testing.T) {
+func TestAgeString(t *testing.T) {
 	// AgeString calls time.Since internally so we keep inputs well within each
 	// bucket (≥10s of margin). The 59s boundary cannot be reliably tested
 	// without clock injection — use 45s (15s margin) to stay in "now".
@@ -1822,7 +1802,7 @@ func fuzzScenarioAgeString(t *testing.T) {
 	}
 }
 
-func fuzzScenarioShortID(t *testing.T) {
+func TestShortID(t *testing.T) {
 	if got := ShortID("01A"); got != "01A" {
 		t.Errorf("ShortID(01A) = %q, want 01A", got)
 	}
@@ -1839,7 +1819,7 @@ func fuzzScenarioShortID(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNodeTitle_EmptyBaseWithForkLabel(t *testing.T) {
+func TestNodeTitle_EmptyBaseWithForkLabel(t *testing.T) {
 	m := schema.SessionMeta{ID: "", Name: "", OriginalPrompt: ""}
 	got := nodeTitle(m, "fork")
 	if got != "" {
@@ -1879,7 +1859,7 @@ func fuzzScenarioNodeTitle_EmptyBaseWithForkLabel(t *testing.T) {
 // The fix belongs here and not in SessionDisplayName: eight other callers
 // (agent tools, transcript render, appwire preview) rely on its bare-ID last
 // resort, and the rail is the only surface with a one-line budget.
-func fuzzScenarioNodeTitle_UnnamedSessionKeepsTheShortForm(t *testing.T) {
+func TestNodeTitle_UnnamedSessionKeepsTheShortForm(t *testing.T) {
 	const id = "033vq9Kif27AzZgnbjr55t" // a real 22-char UUIDv7 base62 payload
 
 	unnamed := schema.SessionMeta{ID: id}
@@ -1921,7 +1901,7 @@ func fuzzScenarioNodeTitle_UnnamedSessionKeepsTheShortForm(t *testing.T) {
 // the same title in both. This is the assertion that would have caught the
 // reported symptom, which nodeTitle's unit test alone cannot see - the live
 // tier reaches ShortID by a completely separate line of code.
-func fuzzScenarioBuildTree_UnnamedSessionTitleSurvivesItsMetaLanding(t *testing.T) {
+func TestBuildTree_UnnamedSessionTitleSurvivesItsMetaLanding(t *testing.T) {
 	const id = "033vq9Kif27AzZgnbjr55t"
 	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
 	live := []LiveEntry{{
@@ -1961,7 +1941,7 @@ func fuzzScenarioBuildTree_UnnamedSessionTitleSurvivesItsMetaLanding(t *testing.
 	}
 }
 
-func fuzzScenarioCompareOrderText(t *testing.T) {
+func TestCompareOrderText(t *testing.T) {
 	if got := compareOrderText("alpha", "beta"); got != -1 {
 		t.Errorf("compareOrderText(alpha, beta) = %d, want -1", got)
 	}
@@ -1976,7 +1956,7 @@ func fuzzScenarioCompareOrderText(t *testing.T) {
 	}
 }
 
-func fuzzScenarioOrderUpdatedAt(t *testing.T) {
+func TestOrderUpdatedAt(t *testing.T) {
 	now := time.Now()
 	if got := OrderUpdatedAt(now.Add(time.Hour), now); got != now.Add(time.Hour) {
 		t.Errorf("OrderUpdatedAt(updated, created) = %v, want updated", got)
@@ -1986,7 +1966,7 @@ func fuzzScenarioOrderUpdatedAt(t *testing.T) {
 	}
 }
 
-func fuzzScenarioOrderCreatedAt(t *testing.T) {
+func TestOrderCreatedAt(t *testing.T) {
 	now := time.Now()
 	if got := OrderCreatedAt(now.Add(time.Hour), now); got != now.Add(time.Hour) {
 		t.Errorf("OrderCreatedAt(created, updated) = %v, want created", got)
@@ -1996,7 +1976,7 @@ func fuzzScenarioOrderCreatedAt(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAttentionRanks_Errored(t *testing.T) {
+func TestAttentionRanks_Errored(t *testing.T) {
 	if hubapi.AttentionRank("errored", false, false, false) <= hubapi.AttentionRank("awaiting", true, false, false) {
 		t.Fatal("errored must outrank awaiting")
 	}
@@ -2005,7 +1985,7 @@ func fuzzScenarioAttentionRanks_Errored(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T) {
+func TestNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01AWAIT", UpdatedAt: now.Add(-1 * time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2031,7 +2011,7 @@ func fuzzScenarioNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T
 	}
 }
 
-func fuzzScenarioNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
+func TestNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01ARCH", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting}}
@@ -2041,7 +2021,7 @@ func fuzzScenarioNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
 	}
 }
 
-func fuzzScenarioCoBasenameProjectsAreDistinctNodes(t *testing.T) {
+func TestCoBasenameProjectsAreDistinctNodes(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	aFoo := filepath.Join(root, "a", "foo")
@@ -2077,7 +2057,7 @@ func fuzzScenarioCoBasenameProjectsAreDistinctNodes(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNoProjectKeyIsStable(t *testing.T) {
+func TestNoProjectKeyIsStable(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	metas := []schema.SessionMeta{{ID: "01A", CreatedAt: now, UpdatedAt: now}}
 	tree := buildTreeAtResolved(metas, nil, map[ArchiveKey]bool{}, now)
@@ -2086,7 +2066,7 @@ func fuzzScenarioNoProjectKeyIsStable(t *testing.T) {
 	}
 }
 
-func fuzzScenarioProjectArchiveDecisionUsesCanonicalID(t *testing.T) {
+func TestProjectArchiveDecisionUsesCanonicalID(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	aFoo := filepath.Join(root, "a", "foo")
@@ -2169,7 +2149,7 @@ func TestTreeSnapshotClonesAuthoritativeTierRows(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAllTestSessionsFollowArchiveStatus(t *testing.T) {
+func TestAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	dir := func(name string) string {
@@ -2194,7 +2174,7 @@ func fuzzScenarioAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNeedsYou_CarriesAskPendingFromLiveEntry(t *testing.T) {
+func TestNeedsYou_CarriesAskPendingFromLiveEntry(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
@@ -2208,7 +2188,7 @@ func fuzzScenarioNeedsYou_CarriesAskPendingFromLiveEntry(t *testing.T) {
 // TreeNode builder silently dropping AskPending: a session that's ask-pending
 // in NeedsYou must show the same marker in the flat Live rail, or the sidebar
 // disagrees with itself about the same session.
-func fuzzScenarioLiveTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
+func TestLiveTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
@@ -2218,10 +2198,10 @@ func fuzzScenarioLiveTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
 	}
 }
 
-// fuzzScenarioLiveTier_LiveOnlyLeafCarriesApprovalPending: a live session the
+// TestLiveTier_LiveOnlyLeafCarriesApprovalPending: a live session the
 // past index has not caught up with is built as a meta-less leaf, and that
 // builder carries the approval too.
-func fuzzScenarioLiveTier_LiveOnlyLeafCarriesApprovalPending(t *testing.T) {
+func TestLiveTier_LiveOnlyLeafCarriesApprovalPending(t *testing.T) {
 	live := []LiveEntry{{PID: 1, SessionID: "01NOMETA", Status: appwire.ThreadStatusActive, PendingEscalation: true}}
 	tree := buildTree(nil, live)
 	if len(tree.Live) != 1 || !tree.Live[0].ApprovalPending {
@@ -2229,9 +2209,9 @@ func fuzzScenarioLiveTier_LiveOnlyLeafCarriesApprovalPending(t *testing.T) {
 	}
 }
 
-// fuzzScenarioLiveTier_LiveOnlyLeafCarriesTheFirstApproval: the meta-less leaf
+// TestLiveTier_LiveOnlyLeafCarriesTheFirstApproval: the meta-less leaf
 // builder names the oldest pending card's tool and target too.
-func fuzzScenarioLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
+func TestLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
 	live := []LiveEntry{{PID: 1, SessionID: "01NOMETA", Status: appwire.ThreadStatusActive, PendingEscalation: true, PendingEscalations: []appwire.SandboxEscalationRequested{
 		{EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/home/me/sites/docs/index.md"},
 		{EscalationID: "esc_2", Tool: "edit_file", Kind: "file_tool", DeniedPath: "/etc/hosts"},
@@ -2246,7 +2226,7 @@ func fuzzScenarioLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
 // per-project TreeNode builder silently dropping AskPending: the same
 // ask-pending session rendered under its project (Current tier) must carry
 // the marker too, or the project row disagrees with its NeedsYou tile.
-func fuzzScenarioProjectTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
+func TestProjectTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
@@ -2263,7 +2243,7 @@ func fuzzScenarioProjectTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
 // A pending question is the only awaiting condition that earns a Needs-you
 // row: a turn that merely ended on needs_response is finished and stays in
 // Live, out of the triage tier and its bands (#2629).
-func fuzzScenarioNeedsYou_PlainAwaitingLeavesTheNeedsResponseBand(t *testing.T) {
+func TestNeedsYou_PlainAwaitingLeavesTheNeedsResponseBand(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01OLD_YOURMOVE", UpdatedAt: now.Add(-3 * time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2297,12 +2277,12 @@ func fuzzScenarioNeedsYou_PlainAwaitingLeavesTheNeedsResponseBand(t *testing.T) 
 	}
 }
 
-// fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand pins the spec's one
+// TestNeedsYou_ApprovalSharesTheQuestionBand pins the spec's one
 // ordering (principle 1, section 7.1): failed first, then the sessions blocked
 // on a person, questions and approvals together and oldest waiting first
 // (#4093). The approval's session keeps reporting "active" (the escalation
 // blocks mid-turn), so only its ApprovalPending can place it.
-func fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
+func TestNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01ASK", UpdatedAt: now.Add(-1 * time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2326,7 +2306,7 @@ func fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
 	}
 }
 
-// fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary is the
+// TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary is the
 // wave-6 wire-honesty regression: attention.go's AttentionSummary already
 // promoted a live, top-level, active session with a pending sandbox-
 // exemption escalation (M7) into needs_you, but BuildTree's needs-you tier
@@ -2337,7 +2317,7 @@ func fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
 // summary can't drift apart again. 01SUB (subagent) and 01ARCH (manually
 // archived) prove the promotion is additive, not a widening of who's
 // tier-eligible in the first place.
-func fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
+func TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2368,11 +2348,7 @@ func fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testin
 	}
 }
 
-func TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
-	fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t)
-}
-
-// fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary is the
+// TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary is the
 // round-4-review regression: the escalation-promotion unification (above)
 // shared *which states count*, but left *which sessions are even eligible*
 // as two independent copies. DeriveAttention (attention.go) excluded only
@@ -2385,7 +2361,7 @@ func TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
 // same bug class, different axis. Both now derive eligibility from the same
 // nestedSessionIDs + tierEligible calls, so a session can't be top-level to
 // one and nested to the other.
-func fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) {
+func TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) {
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		// "branch" is the active continuation: it forked from "fork" (edited a
@@ -2414,11 +2390,7 @@ func fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *tes
 	}
 }
 
-func TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) {
-	fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t)
-}
-
-// fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary: archiving a
+// TestNeedsYou_ProjectArchiveUnifiesWithAttentionSummary: archiving a
 // project is a clearing verb for every session under it, and the Live tier
 // already reads that fact (LiveSessionArchived consults the project decision).
 // The attention summary and the needs-you tier read the session decision only,
@@ -2426,7 +2398,7 @@ func TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) 
 // and band lit after its Live row was gone — a session nothing can show the
 // reader still claiming to need them. All three now consult the same archive
 // facts.
-func fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T) {
+func TestNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T) {
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 	const path = "/srv/archived/alpha"
 	projects := map[string]identifier.Project{path: {ID: "proj-alpha", CanonicalPath: path}}
@@ -2452,10 +2424,6 @@ func fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T
 	if got, want := len(tree.NeedsYou), sum.NeedsYou+sum.Error; got != want {
 		t.Fatalf("tree.NeedsYou has %d entries but the summary counts %d (needsYou+error) for the same inputs — the tier and the badge disagree", got, want)
 	}
-}
-
-func TestNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T) {
-	fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t)
 }
 
 func TestRootIndexTopLevelExcludesNestedAndForkRows(t *testing.T) {

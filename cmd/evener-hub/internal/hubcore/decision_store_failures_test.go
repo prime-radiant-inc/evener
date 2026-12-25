@@ -11,11 +11,11 @@ import (
 	"github.com/spf13/afero"
 )
 
-// fuzzScenarioDecisionStoresSurfaceStorageFailures pins the archive and
+// TestDecisionStoresSurfaceStorageFailures pins the archive and
 // favorite decision stores at their storage edges: with no database path they
 // accept writes as no-ops and read empty, and every filesystem, database,
 // schema and row-decoding failure is returned to the caller.
-func fuzzScenarioDecisionStoresSurfaceStorageFailures(t *testing.T) {
+func TestDecisionStoresSurfaceStorageFailures(t *testing.T) {
 	t.Run("setters callbacks and empty paths", func(t *testing.T) {
 		calls := 0
 		a := closeOnCleanup(t, NewArchiveStore("").SetFs(afero.NewMemMapFs()))
