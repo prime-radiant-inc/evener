@@ -63,6 +63,7 @@ func markersIn(text string) []string {
 // Check compares everything at the end of a settled run.
 func (r *Runner) Check() {
 	w := r.W
+	r.identify()
 	for i, e := range r.Ends {
 		r.Ends[i].Session = cmp.Or(e.Session, e.chat.ID)
 	}
@@ -480,6 +481,16 @@ func (r *Runner) endedSince(c *Chat, from int64) bool {
 // by marker and by text: an answer to a question has no marker.
 func (r *Runner) accepted() map[string]bool {
 	out := map[string]bool{}
+	r.journals(func(_, state, text string) {
+		for _, m := range append(markersIn(text), text) {
+			out[m] = out[m] || state != "terminal"
+		}
+	})
+	return out
+}
+
+// journals goes through the messages that daemons took over.
+func (r *Runner) journals(each func(session, state, text string)) {
 	var files []string
 	for _, root := range r.W.roots() {
 		some, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/projects/*/mutations/*.json"))
@@ -502,13 +513,22 @@ func (r *Runner) accepted() map[string]bool {
 		}
 		for _, e := range j.Journal {
 			for _, x := range e.Payload.Input {
-				for _, m := range append(markersIn(x.Text), x.Text) {
-					out[m] = out[m] || e.State != "terminal"
-				}
+				each(strings.TrimSuffix(filepath.Base(f), ".json"), e.State, x.Text)
 			}
 		}
 	}
-	return out
+}
+
+// identify finds the conversations of which nothing could be saved but that a
+// daemon had their first message.
+func (r *Runner) identify() {
+	r.journals(func(session, _, text string) {
+		for _, c := range r.Chats {
+			if c.ID == "" && strings.HasPrefix(text, c.First+" [") {
+				c.ID = session
+			}
+		}
+	})
 }
 
 // checkAnswers compares what the model said with what was saved.
@@ -734,7 +754,13 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 					continue
 				}
 				if !asked[m] && !r.stoppedChat(c) {
-					w.fault("unanswered", fmt.Sprintf("message %s in chat %d never reached the model", m, c.Slot))
+					what := fmt.Sprintf("message %s in chat %d never reached the model", m, c.Slot)
+					failed := slices.ContainsFunc(rec.Entries, func(x Entry) bool { return x.Turn == e.Turn && x.Broken == "failed" })
+					if at := e.At.Sub(Epoch); failed && w.hadBadDisk(at, at+time.Second) {
+						w.known("R01", what)
+						continue
+					}
+					w.fault("unanswered", what)
 				}
 			}
 		}
