@@ -153,6 +153,7 @@ import {
   forgetStartedForm,
   holdDraftSaving,
   markModelChoice,
+  namesUnansweredStart,
   prepareShareAppend,
   reseedSpawnDirectory,
   resumeDraftSaving,
@@ -453,7 +454,12 @@ function SpawnForm({
   // This is the same `sources.length > 0` gate component 06b's `submittedSource`
   // reads, so both branches agree on the wire value in every case.
   const chosenSource = sources.find((candidate) => candidate.id === source);
-  const hostChoice = chosenSource?.online ? chosenSource.id : "local";
+  // A form whose start has no answer yet does not fall back: the machine may have
+  // made that session, and only the same request finds it again. Start waits for
+  // the machine, or the person chooses another one.
+  const keepsStart = useStore(draft.fields, (fields) => namesUnansweredStart(fields, draft.cwd));
+  const startHostAway = sources.length > 0 && keepsStart && !isLocalHost(source) && !chosenSource?.online;
+  const hostChoice = chosenSource?.online || startHostAway ? source : "local";
   // `sources` is empty both while the manifest loads (and if it never arrives)
   // and when it genuinely lists no remote host, so its emptiness is not
   // evidence the draft's host is gone. Until the manifest lists the sources,
@@ -715,7 +721,9 @@ function SpawnForm({
   // The one host list is shared by the quiet-row disclosure and the phone
   // Sheet. The manifest labels every source, including the hub itself
   // ("<hostname> (hub)"), so the picker renders those rows directly.
-  const showHostPicker = displaySources.some((candidate) => candidate.id !== "local");
+  // A form that waits for a machine the manifest no longer lists still needs the
+  // picker, to choose another one.
+  const showHostPicker = startHostAway || displaySources.some((candidate) => candidate.id !== "local");
   const displayHostLabel =
     displaySources.find((candidate) => candidate.id === displayHostChoice)?.label ?? displayHostChoice;
   const cwd = draft.cwd;
@@ -845,10 +853,10 @@ function SpawnForm({
   // confirm can race this effect.
   const createDialogHostRef = useRef(submittedSource);
   useEffect(() => {
-    if (createDialogHostRef.current === submittedSource) return;
+    if (createDialogHostRef.current === submittedSource && !startHostAway) return;
     createDialogHostRef.current = submittedSource;
     closeCreateDialog();
-  }, [submittedSource, closeCreateDialog]);
+  }, [submittedSource, startHostAway, closeCreateDialog]);
   // The working directory a new session is seeded with belongs to the machine
   // the session starts on - the cwd half of the same owner model the create
   // dialog above, the branch readout, and the plugin/model gates follow. A
@@ -1842,6 +1850,17 @@ function SpawnForm({
     .join(" ");
   const [catalogRetryRevision, setCatalogRetryRevision] = useState(0);
   const retryHostCatalogs = useCallback(() => setCatalogRetryRevision((revision) => revision + 1), []);
+  // What the form asked a machine that was away has failed, and its return is no
+  // change of host that would ask again.
+  const awayHostRef = useRef<string | null>(null);
+  const retryProviderSetup = providerSetup.retry;
+  useEffect(() => {
+    const returned = !startHostAway && awayHostRef.current === submittedSource;
+    awayHostRef.current = startHostAway ? submittedSource : null;
+    if (!returned) return;
+    retryHostCatalogs();
+    void retryProviderSetup();
+  }, [startHostAway, submittedSource, retryHostCatalogs, retryProviderSetup]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: catalogRetryRevision is a trigger-only dep - Retry bumps it to read both catalogs again
   useEffect(() => {
     let active = true;
@@ -2917,17 +2936,17 @@ function SpawnForm({
       submission.attachments,
     );
     const existing = draft.fields.getState().pendingStart;
-    // A key from a saved form goes back with the request it went out with: what
-    // the hub defaults fill in may not have loaded again, or may have changed.
+    // A key from a saved form or an unanswered start goes back with the request it
+    // went out with: what the hub defaults fill in may not have loaded again, or
+    // may have changed.
     const { composition, launch } = splitSpawnRequest(resolvedReq);
-    const spawnReq: SpawnRequest =
-      existing?.fingerprint === null && existing.form === form
-        ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
-        : resolvedReq;
+    const repeatsForm =
+      existing !== null && (existing.fingerprint === null || existing.uncertain) && existing.form === form;
+    const spawnReq: SpawnRequest = repeatsForm
+      ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
+      : resolvedReq;
     const fingerprint = spawnRequestFingerprint(spawnReq);
-    const repeatsExisting =
-      existing !== null &&
-      (existing.fingerprint === null ? existing.form === form : existing.fingerprint === fingerprint);
+    const repeatsExisting = existing !== null && (repeatsForm || existing.fingerprint === fingerprint);
     let clientMutationId: string | undefined;
     let retriesUncertainStart = false;
     if (repeatsExisting && (supportsStartIdempotency || startIdempotencyUnknown)) {
@@ -3050,7 +3069,7 @@ function SpawnForm({
 
   async function handleSpawn(): Promise<void> {
     // kata 61v2: busyRef, not `busy` state - see its declaration for why.
-    if (busyRef.current) return;
+    if (busyRef.current || startHostAway) return;
     // kata xgk8: the Start button is already disabled in this state, but the
     // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
     // - a submit that CANNOT succeed must never fire regardless of path in.
@@ -3142,7 +3161,14 @@ function SpawnForm({
     // held briefly, never dead-ended, and the same reasoning as handleSpawn's
     // applies (the state is already explained, and a repeating chord must not
     // stack toasts).
-    if (hostCatalogPending || modelHostPending || harnessUnavailable || fileStartBlocked || hasUnbackedReference)
+    if (
+      startHostAway ||
+      hostCatalogPending ||
+      modelHostPending ||
+      harnessUnavailable ||
+      fileStartBlocked ||
+      hasUnbackedReference
+    )
       return;
     startBusy();
     const submission = captureLaunchPrompt();
@@ -3238,6 +3264,7 @@ function SpawnForm({
   const fileStartBlocked = nativeSettings ? carriesFiles && !canStartWithFiles : attachments.items.length > 0;
   const startBlocked =
     busy ||
+    startHostAway ||
     modelRequired ||
     sessionModelExcluded ||
     providerRequired ||
@@ -3252,25 +3279,27 @@ function SpawnForm({
   const startBlockedReason =
     !startBlocked || busy
       ? undefined
-      : harnessUnavailable
-        ? `This host hasn't offered ${harness}. Choose an available harness to start.`
-        : providerRequired
-          ? "Connect a provider to start."
-          : modelRequired || sessionModelExcluded
-            ? "Choose a model to start."
-            : explicitSelectionLoading
-              ? "Waiting for the host to answer; Start is available when it does."
-              : pluginSelectionBlocked
-                ? "Resolve the plugin selection to start."
-                : fileStartBlocked
-                  ? "This session can't take file attachments. Remove them to start."
-                  : memoryOffHeld
-                    ? memoryOffUnoffered
-                      ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
-                      : "Waiting for the host to answer; Start is available when it does."
-                    : hostCatalogPending || modelHostPending
-                      ? "Waiting for the host to answer; Start is available when it does."
-                      : undefined;
+      : startHostAway
+        ? "Waiting for the host to answer; Start is available when it does."
+        : harnessUnavailable
+          ? `This host hasn't offered ${harness}. Choose an available harness to start.`
+          : providerRequired
+            ? "Connect a provider to start."
+            : modelRequired || sessionModelExcluded
+              ? "Choose a model to start."
+              : explicitSelectionLoading
+                ? "Waiting for the host to answer; Start is available when it does."
+                : pluginSelectionBlocked
+                  ? "Resolve the plugin selection to start."
+                  : fileStartBlocked
+                    ? "This session can't take file attachments. Remove them to start."
+                    : memoryOffHeld
+                      ? memoryOffUnoffered
+                        ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
+                        : "Waiting for the host to answer; Start is available when it does."
+                      : hostCatalogPending || modelHostPending
+                        ? "Waiting for the host to answer; Start is available when it does."
+                        : undefined;
   const cwdSplit = cwd ? splitDirectoryPath(cwd) : null;
   const customHarnessLabel =
     harness !== "" && harness !== "evener"

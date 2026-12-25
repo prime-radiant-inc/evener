@@ -409,6 +409,14 @@ function draftBody({ fields, attachments, saved }: DraftStores): DraftBody {
   };
 }
 
+/** Whether the form still names the machine and the folder of a start that has no
+ * answer yet. That machine may have carried it out, so only the person moves
+ * such a form. */
+export function namesUnansweredStart({ pendingStart, busy, source }: DraftFields, cwd: string): boolean {
+  if (pendingStart === null || !(pendingStart.uncertain || busy)) return false;
+  return pendingStart.launch.source === source && pendingStart.launch.cwd === cwd;
+}
+
 /** A form with nothing to lose. An empty form is a valid start, so one whose
  * Start has no answer yet still has its key to lose, also while the settings
  * its record left out have not all been entered again. */
