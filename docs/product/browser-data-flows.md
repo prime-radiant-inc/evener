@@ -360,6 +360,10 @@ for the background queue.
   hydrated tool results. It keeps choices by ref and sends ordinary text.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
+  An older daemon's status frames
+  [leave out what the session waits for](session-questions.md#live-ownership).
+  The thread store then reads that session once when it starts to wait, and once
+  when it leaves a wait the page still shows.
 
 ## Attention, activity and panels
 
