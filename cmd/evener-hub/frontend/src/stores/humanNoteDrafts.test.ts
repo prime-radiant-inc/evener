@@ -10,6 +10,7 @@ import {
   acknowledgeHumanNote,
   blurHumanNote,
   editHumanNote,
+  focusHumanNote,
   syncHumanNote,
   useHumanNoteDraft,
 } from "./humanNoteDrafts";
@@ -1216,14 +1217,12 @@ test("an instance rotation inside the debounce window saves against the current 
   });
 });
 
-test.each([
-  ["shared-notes capability missing", { capabilities: { ...NOTE_CAPABILITIES, sharedNotes: false } }],
-  ["recovery fence closed", { resumeRequired: true }],
-] as const)("a closed write gate still refuses without dispatching (%s)", async (_case, overrides) => {
+test("an ended session refuses a due note without dispatching", async () => {
   const { seen } = noteHarness();
   const ref = "ref-gate";
-  const model = noteModel(ref, { instanceId: "instance-a", ...overrides });
-  threadsStore.setState({ threads: new Map([[ref, model]]) });
+  threadsStore.setState({
+    threads: new Map([[ref, noteModel(ref, { instanceId: "instance-a", status: { type: "ended" } })]]),
+  });
   await threadsStore.getState().ensureThread(ref);
   syncHumanNote(ref, "");
   editHumanNote(ref, "gated draft");
@@ -1231,9 +1230,198 @@ test.each([
   act(() => blurHumanNote(ref, Symbol("owner")));
   await advance(10_000);
   await settled(result);
+  expect(result.current).toMatchObject({ text: "gated draft", dirty: true });
   expect(result.current?.submitted).toBeUndefined();
-  expect(result.current?.error).toContain("Session cannot accept notes");
+  expect(result.current?.error).toBeTruthy();
   expect(seen).toHaveLength(0);
+});
+
+// --- a due note waits for its session -----------------------------------------
+
+const settleStorage = () =>
+  act(async () => {
+    await flushIndexedDBUntil(() => false, 40);
+  });
+
+// One session, open and read, whose reads answer with `response` as it stands.
+async function openSession(ref: string) {
+  const harness = noteHarness();
+  const response = hydrationResponse(ref, "instance-a");
+  harness.fake.on("thread/read", () => structuredClone(response));
+  await threadsStore.getState().ensureThread(ref);
+  syncHumanNote(ref, "");
+  const { result } = renderHook(() => useHumanNoteDraft(ref));
+  const owner = Symbol("editor");
+  const write = (text: string) =>
+    act(() => {
+      focusHumanNote(ref, owner);
+      editHumanNote(ref, text);
+      blurHumanNote(ref, owner);
+    });
+  const connection = async (state: "reconnecting" | "ready") => {
+    act(() => harness.fake.emitStateChange(state));
+    await settleStorage();
+  };
+  return { ...harness, response, result, owner, write, connection };
+}
+
+test("a note due while reconnecting waits without an error and is saved once on reconnect", async () => {
+  const ref = "ref-a";
+  const { seen, result, write, connection } = await openSession(ref);
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true, saved: false, error: null });
+  expect(seen).toHaveLength(0);
+  expect(await storage.listOutbox()).toEqual([]);
+
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["kept words"]);
+  expect(threadsStore.getState().threads.get(ref)?.humanNote).toBe("kept words");
+});
+
+test("an edit made while a note waits replaces its words", async () => {
+  const { seen, write, connection } = await openSession("ref-a");
+  write("older words");
+  await connection("reconnecting");
+  await advance(10_000);
+  write("newest words");
+  await advance(10_000);
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["newest words"]);
+});
+
+test("returning to the field holds a waiting note until it is left again", async () => {
+  const ref = "ref-a";
+  const { seen, owner, write, connection } = await openSession(ref);
+  write("first words");
+  await connection("reconnecting");
+  await advance(10_000);
+  act(() => focusHumanNote(ref, owner));
+  await connection("ready");
+  await advance(10_000);
+  await settleStorage();
+  expect(seen).toHaveLength(0);
+
+  act(() => blurHumanNote(ref, owner));
+  await advance(10_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["first words"]);
+});
+
+test("a note due before its session ever loaded waits for a connection that is long in coming", async () => {
+  const ref = "ref-cold";
+  const { fake: first } = noteHarness();
+  first.emitStateChange("reconnecting");
+  const second = new FakeClient("connecting");
+  const seen: NotesHumanSetParams[] = [];
+  second.on("thread/read", () => hydrationResponse(ref, "instance-a"));
+  second.on("notes/human/set", (params) => {
+    seen.push(params);
+    throw new Error("ambiguous transport");
+  });
+  syncHumanNote(ref, "");
+  editHumanNote(ref, "cold words");
+  const { result } = renderHook(() => useHumanNoteDraft(ref));
+  act(() => blurHumanNote(ref, Symbol("owner")));
+  await advance(0);
+  act(() => connectionStore.getState().connect(second));
+  await advance(60_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "cold words", dirty: true, error: null });
+
+  act(() => second.emitStateChange("ready"));
+  await settleStorage();
+  await advance(1_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["cold words"]);
+});
+
+test("a session that takes no notes on reconnect gets the waiting note once it does", async () => {
+  const ref = "ref-a";
+  const { fake, seen, response, result, write, connection } = await openSession(ref);
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  response.thread.evener.resumeRequired = true;
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true, error: null });
+  expect(seen).toHaveLength(0);
+  expect(await storage.listOutbox()).toEqual([]);
+
+  response.thread.evener.resumeRequired = false;
+  await act(async () => threadsStore.getState().refreshThread(ref));
+  await settleStorage();
+  await advance(10_000);
+  await settleStorage();
+  expect(seen.map(({ note }) => note)).toEqual(["kept words"]);
+  expect(fake.calls.filter(({ method }) => method === "thread/resume")).toEqual([]);
+});
+
+test("a session that ended while a note waited refuses it on reconnect", async () => {
+  const { seen, response, result, write, connection } = await openSession("ref-a");
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  response.thread.status = { type: "ended" };
+  await connection("ready");
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true });
+  expect(result.current?.error).toBeTruthy();
+  expect(seen).toHaveLength(0);
+});
+
+test("a due note judges the session by the read of the new connection, not the one before it", async () => {
+  const { fake, seen, response, write, connection } = await openSession("ref-a");
+  write("kept words");
+  await connection("reconnecting");
+  await advance(10_000);
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  fake.on("thread/read", async () => {
+    await answered;
+    return structuredClone(response);
+  });
+  await connection("ready");
+  expect(await storage.listOutbox()).toEqual([]);
+  response.thread.evener.instanceId = "instance-b";
+  answer();
+  await settleStorage();
+  await advance(10_000);
+  await settleStorage();
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ note: "kept words", expectedInstanceId: "instance-b" });
+});
+
+test("a client failure never puts its own text beside the note", async () => {
+  const { result, write } = await openSession("ref-a");
+  const spy = vi.spyOn(storage, "enqueueIntent").mockRejectedValue(new Error("marker internals"));
+  onTestFinished(() => spy.mockRestore());
+  write("kept words");
+  await advance(10_000);
+  await settled(result);
+  expect(spy).toHaveBeenCalled();
+  expect(result.current?.error).toBeTruthy();
+  expect(result.current?.error).not.toContain("marker internals");
+});
+
+test("a refusal without a sentence shows no wire code", async () => {
+  const record = await persisted("refused words");
+  await storage.transferToRecovery(record.clientMutationId, "rejected", "markerCode");
+  syncHumanNote("ref-a", "");
+  const { result } = renderHook(() => useHumanNoteDraft("ref-a"));
+  await waitFor(() => expect(result.current?.submitted?.state).toBe("rejected"));
+  expect(result.current?.error).toBeTruthy();
+  expect(result.current?.error).not.toContain("markerCode");
 });
 
 // --- eviction: the drafts store is bounded by open panes ----------------------

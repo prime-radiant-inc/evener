@@ -1,13 +1,7 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import {
-	collectAuthoritativeMutationIds,
-	isThreadNotFound,
-	mutationErrorData,
-	needsHarnessReconnect,
-	servedWithoutDaemon,
-} from "@evener/appwire-client";
+import { collectAuthoritativeMutationIds, needsHarnessReconnect, servedWithoutDaemon } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -32,7 +26,7 @@ import {
 	type QueuedMessageStorage,
 	type SecureRandomSource,
 } from "@evener/appwire-client/state/mutation";
-import { READ_ITEM_LIMIT } from "./conversation/services/conversation";
+import { READ_ITEM_LIMIT, sessionIsGone } from "./conversation/services/conversation";
 import {
 	type ConversationMutationAdmission,
 	type ConversationMutationKind,
@@ -210,12 +204,6 @@ export type NativeMutationRequest = ConversationMutationRequest;
 // lets it feed createMutationProjectionFence with no adapter.
 export interface NativeMutationPersistenceRead {
 	read(targetRef: string): Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
-}
-
-/** Whether a refused read says that no later one can serve the session: it was
- * deleted, or the hub finds neither a daemon nor saved history for it. */
-function sessionIsGone(error: unknown): boolean {
-	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
 }
 
 export class NativeMutationRuntime implements ConversationMutationSubmitter, NativeMutationPersistenceRead {

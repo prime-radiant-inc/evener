@@ -726,18 +726,16 @@ describe("a catalog reply that a resync overtakes", () => {
 		await act(async () => tree.unmount());
 	});
 
-	it("waits through a resync that fails, and asks after the next one that lands", async () => {
+	it("asks again while the resync's read is out, and needs none of the reads to land", async () => {
 		const { tree, catalog, resync, resyncs, modelReads } = await overtaken();
 		const failing = await resync();
 		catalog.resolve(named);
 		await settle();
+		expect(modelReads()).toBe(2);
 		failing.reject(new Error("read failed"));
 		await settle();
-		expect(modelReads()).toBe(1);
 		// The screen has read the session again by itself.
 		expect(resyncs).toHaveLength(2);
-		resyncs[1].resolve({ thread: read });
-		await settle();
 		expect({ reads: modelReads(), label: sessionInfoHost().modelLabel }).toEqual({
 			reads: 2,
 			label: "DeepSeek 4.1 Flash",

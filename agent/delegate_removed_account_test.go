@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -48,5 +49,25 @@ base = "no-such-provider"
 	}
 	if _, err := r.Resolve("broken/some-model"); err == nil {
 		t.Error("the broken account resolved, so it proves nothing")
+	}
+}
+
+// A helper whose account the settings no longer hold cannot be restored. What
+// it is owed reaches the root at the first try, long before the give-up limit.
+func TestAttentionOfAHelperWithoutItsAccountReachesTheRootAtOnce(t *testing.T) {
+	fenced := newFencedGrandchildAttention(t)
+	root, fixture := fenced.root, fenced.fixture
+	root.resolveProfile = func(ref string) (*provider.Profile, error) {
+		return nil, fmt.Errorf("resolve %q: %w", ref, registry.ErrUnknownInstance)
+	}
+
+	root.drivePendingDelegateAttention()
+
+	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	if err != nil {
+		t.Fatalf("read root attention fold: %v", err)
+	}
+	if got := rootFold.content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
+		t.Fatalf("root attention content = %q, want the grandchild's original message handed over", got)
 	}
 }

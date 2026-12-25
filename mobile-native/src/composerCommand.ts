@@ -8,8 +8,8 @@ import {
 	mergeSlashCommands,
 	mutationErrorData,
 } from "@evener/appwire-client";
-import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
-import { ActionNotSentError } from "./conversation/services/conversation";
+import type { ComposerMention, ForkParent, InputItem, ThreadClearResponse } from "@evener/appwire-client";
+import { ActionNotSentError, ModelCatalogUnboundError } from "./conversation/services/conversation";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -59,7 +59,7 @@ const commands = [
 ] as const;
 
 /** What the completion registry and submission both read off the session. */
-export type ComposerCommandSession = ControlsSource & Pick<MobileConversation, "harness">;
+export type ComposerCommandSession = ControlsSource & Pick<MobileConversation, "harness"> & ForkParent;
 
 export type ComposerCommandSpec = (typeof commands)[number];
 
@@ -90,10 +90,23 @@ export class CommandArgumentError extends Error {}
  * submitComposerCommand does. */
 export class CommandNotSentError extends CommandArgumentError {}
 
+/** The outcome of a command's call to the session, where one that the phone
+ * refused by itself is told apart as not sent. */
+function orNotSent<T>(id: ComposerCommandSpec["id"], call: Promise<T>): Promise<T> {
+	return call.catch((error: unknown) => {
+		if (error instanceof ActionNotSentError || error instanceof ModelCatalogUnboundError)
+			throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
+		throw error;
+	});
+}
+
 /** Starts an aside and names the session it opens, for /aside and the
  * Session menu's Ask aside alike. */
-export async function startAside(service: ConversationForkActions): Promise<{ ref: string; title: string }> {
-	const { thread } = await service.forkAside();
+export async function startAside(
+	service: ConversationForkActions,
+	parent: ForkParent | null,
+): Promise<{ ref: string; title: string }> {
+	const { thread } = await service.forkAside(parent);
 	return { ref: thread.evener.ref, title: thread.name || thread.preview || "Aside" };
 }
 
@@ -191,7 +204,7 @@ export async function submitComposerCommand(
 		};
 	} else if (id === "aside") {
 		operation = async () => {
-			const aside = await startAside(service);
+			const aside = await startAside(service, context.turn());
 			afterSubmit = () => context.openAside(aside.ref, aside.title);
 		};
 	} else if (id === "steer" || id === "queue" || id === "drain-as-steer") {
@@ -236,7 +249,7 @@ export async function submitComposerCommand(
 				});
 		}
 	} else if (id === "model") {
-		const catalog = await service.models();
+		const catalog = await orNotSent(id, service.models());
 		// A catalog request must never consume text edited while it was loading,
 		// or mutate the session after its screen loses ownership.
 		if (!context.isCurrent() || document.getSnapshot().record !== record) return null;
@@ -279,11 +292,7 @@ export async function submitComposerCommand(
 			id === "steer" || id === "queue" ? document.submit.bind(document) : document.submitBuiltinCommand.bind(document);
 		await submit(async (_text, _images, captureContext) => {
 			if (!context.isCurrent()) return false;
-			await operation(captureContext).catch((error: unknown) => {
-				if (error instanceof ActionNotSentError)
-					throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
-				throw error;
-			});
+			await orNotSent(id, operation(captureContext));
 			completed = match.command.id;
 			return true;
 		});

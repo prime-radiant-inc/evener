@@ -547,6 +547,21 @@ public final class MutationRuntime {
         return !read.servedWithoutDaemon && read.showsEnd(ofTurn: turnId)
     }
 
+    /// Retires the accepted copies that an open conversation's own read shows
+    /// are no longer waiting. A delta names only changed rows, so the rows the
+    /// phone holds count as named too.
+    private func readLanded(_ read: ThreadHistoryReadResponse, started: Date, for targetRef: String) {
+        guard !closed, read.listsAllWaitingInput, read.thread.evener.ref == targetRef,
+            !store.accepted(for: targetRef).isEmpty else { return }
+        var ids = authoritativeMutationIds(thread: read.thread, changes: read.changes)
+        if read.deltaOnly {
+            let held = sources[targetRef]?.source?.thread?.history?.turns ?? []
+            ids.formUnion(held.flatMap(\.items).compactMap(\.clientMutationId))
+        }
+        // Display copies only: a write that fails leaves them for the next read.
+        _ = try? store.pruneUnlistedAccepted(targetRef, acceptedBefore: started, authoritativeIds: ids)
+    }
+
     /// No later read of a deleted session can open the target or confirm an
     /// accepted message, so everything waits with the refused ones. After any
     /// other failure a later read can: the messages stay as they are.
