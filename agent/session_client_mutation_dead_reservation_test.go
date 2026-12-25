@@ -234,7 +234,7 @@ func TestHeadlessDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim, ok, err := reopened.ClaimNextTurn()
+	claim, ok, err := reopened.ClaimNextTurn(false)
 	if err != nil || !ok || claim.ClientMutationID != "first" {
 		t.Fatalf("claim = %+v ok=%t err=%v, want the waiting message", claim, ok, err)
 	}
