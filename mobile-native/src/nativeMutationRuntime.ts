@@ -57,6 +57,9 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
 		cancelUnattempted(targetRef: string): void;
+		/** Moves a gone session's unsettled messages to recovery and returns the
+		 * ids that moved. */
+		orphanTarget(targetRef: string): Promise<string[]>;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
