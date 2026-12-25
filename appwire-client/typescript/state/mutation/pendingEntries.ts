@@ -185,8 +185,8 @@ export function queueEntryAt(
 
 // Whether THIS client has a turn/start of its own that the session has not
 // reflected yet: deriveSendQueueAvailability's tier 6 input. A fast second
-// message is composed while the thread still reads idle; routed to
-// turn/start it is refused with Conflict("turn is already active").
+// message is composed while the thread still reads idle, and belongs in the
+// queue behind the first.
 //
 // Someone else's pending send never counts: a routing decision must not
 // follow another tab's or the TUI's send. It is fromThisClient, not
