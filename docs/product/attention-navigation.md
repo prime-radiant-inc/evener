@@ -145,6 +145,9 @@ The shared model bands a row nowhere when its host is offline, it has ended,
 or it has not loaded; the rail and the phone Board both keep such a Live row
 at the end of Idle rather than dropping it
 ([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
+A host out of reach says nothing about its sessions, so the hub keeps the state
+that the host last reported and marks the rows offline. They count for nobody's
+attention until the host is back, because nobody can answer them.
 
 Live is grouped by attention in every Organize-by mode; hosts group the
 Hosts/Projects section below it. Live rows use the three-line reading target
