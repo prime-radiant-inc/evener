@@ -24,7 +24,7 @@ Managed worktrees sit under Evener's session state directory, outside the projec
 
 ## Delegate worktrees
 
-`isolation: "worktree"` gives a delegate its own worktree for its whole life. An active sandbox moves to that worktree. A delegate in a worktree cannot create or switch worktrees; one with delegates of its own can only `dispose` of theirs. Each result reports the path, branch, commits ahead, whether there are uncommitted changes, and whether the worktree is unchanged and safe to dispose.
+`isolation: "worktree"` gives a delegate its own worktree for its whole life. An active sandbox moves to that worktree. A delegate in a worktree cannot create or switch worktrees; one with delegates of its own can only `dispose` of theirs. Each result reports the path, branch, commits ahead, whether there are uncommitted changes, and whether the worktree is unchanged (no new commits or uncommitted changes). Disposal still deletes ignored files.
 
 ## When the owning session closes
 

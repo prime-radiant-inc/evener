@@ -74,7 +74,8 @@ The [default system prompt](../../agent/prompts/system.md.tmpl) asks for this:
   started, deletes the temp files, installs and build output it created, and names
   any ignored file its parent should keep. It leaves its own lane in place.
 - **A parent, once it needs no more follow-up from a delegate,** disposes the
-  delegate's lane, with `keep_branch` when the commits are unmerged.
+  delegate's lane, with `keep_branch` when the commits are unmerged, after copying
+  out any ignored file the delegate asked it to keep.
 - **A session, for worktrees it created,** removes each one once everything worth
   keeping is committed, without waiting for the merge. `remove` keeps the branch;
   `delete_branch=true` follows once the commits are upstream.
@@ -251,7 +252,9 @@ not. Uncommitted changes still refuse without `force_dirty`, and commits on a
 detached `HEAD` that no branch, tag or remote ref holds refuse without `force`, as
 they do for `remove`. The result names the branch. The lane's removal record
 stays, so `prune` deletes the branch once it merges, as it does for a branch
-`remove` keeps.
+`remove` keeps. If the folder is already gone, `keep_branch` also removes git's
+record of it, unless someone else holds its lock, so the branch can be checked
+out again.
 
 Disposal permanently ends the delegate, so a lane is never disposed just because
 the delegate finished: a parent often sends a follow-up.
@@ -322,7 +325,8 @@ locked by the child's own session marker also cannot be entered by the parent's
 Every job result from an isolated delegate reports the lane's path, its branch, how
 many commits it's ahead of where it started, whether it's dirty, and whether it is
 `unchanged` (nothing past the base on `HEAD` or the branch, and a clean tree), in
-which case the parent can dispose of it without losing anything. That's enough for
+which case disposal loses no commits or uncommitted work. Ignored files still go
+with the folder. That's enough for
 the parent to merge a lane's work from the main checkout at any point between jobs,
 without switching into the lane itself — in fact it can't: the delegate holds the
 lock on its own lane for as long as the delegate exists, so `switch` into a live
