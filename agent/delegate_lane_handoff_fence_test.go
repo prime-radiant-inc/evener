@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // seedNestedIdleDelegate seeds an idle, resumable delegate under parentID.
@@ -69,6 +70,10 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 
 	seamArrived := make(chan struct{})
 	seamRelease := make(chan struct{})
+	release := sync.OnceFunc(func() { close(seamRelease) })
+	// The session's close runs git through the same seam, so an early failure
+	// must open it first.
+	t.Cleanup(release)
 	var once sync.Once
 	scriptedGitRunner(r.s, func(args []string) (string, error, bool) {
 		if scriptedArgs(args, statusArgv(lanePath)...) {
@@ -85,7 +90,13 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 		_, err := r.s.worktreeDispose(context.Background(), parentID, false, false)
 		disposeDone <- err
 	}()
-	waitForTestSignal(t, seamArrived, "the dispose lane-evaluation seam")
+	select {
+	case <-seamArrived:
+	case err := <-disposeDone:
+		t.Fatalf("dispose returned before its lane evaluation: %v", err)
+	case <-time.After(testwait.Budget(t)): // TRIPWIRE: the dispose reaches the seam in milliseconds.
+		t.Fatal("dispose neither reached its lane evaluation nor returned")
+	}
 
 	commit, _, commitErr := r.s.delegateController.idleDelegateRestoreCommit(nestedID)
 	installation, installErr := r.s.delegateController.beginIdleRuntimeInstallation(nestedID)
@@ -94,7 +105,7 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 	}
 	_, _, restoreErr := r.s.restoreColdDelegateAttentionRuntime(nestedID)
 
-	close(seamRelease)
+	release()
 	var disposeErr error
 	select {
 	case disposeErr = <-disposeDone:
