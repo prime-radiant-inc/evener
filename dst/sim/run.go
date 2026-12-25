@@ -46,6 +46,8 @@ type Chat struct {
 	Daemon *kernel.Proc
 	Host   string // the machine it runs on; "" is the hub's own
 	Cut    bool   // an older version ended while a call of a tool had no result yet
+
+	instead int // the chat whose unfinished start the person finished in place of this one
 }
 
 // Runner carries out a plan.
@@ -277,6 +279,9 @@ func (r *Runner) Do(s Step) {
 		}
 		r.submit(c, s, form)
 	case "send":
+		if chat != nil && chat.instead != 0 {
+			s.Chat = chat.instead
+		}
 		r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": orAuto(s.Mode)})
 	case "open":
 		if chat != nil && chat.ID != "" {
@@ -465,6 +470,11 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	}
 	if held := r.pressAgain(c, action["do"] == "start", x.Marker); held != "" {
 		x.Why = "the box still holds " + held
+		for _, y := range r.Sent {
+			if y.Marker == held && action["do"] == "start" {
+				r.Chats[s.Chat].instead = y.Chat
+			}
+		}
 		return
 	}
 	x.starting, x.boot = action["do"] == "start", c.Boot
