@@ -354,8 +354,8 @@ for the background queue.
   cancels unattempted sends as it records the session interrupt.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. A [compaction](lifecycles.md#requested-compaction) that outlasts its
-  request is no failure; the thread's status follows it. A fork without an answer
+  consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its
+  answer; the thread's status follows it. A fork without an answer
   keeps its `clientMutationId` in page memory; the same fork asked again sends
   that id, so the hub returns the session it already made. An aside copies the
   session as it stands, so one asked after another message reached the session is

@@ -68,8 +68,8 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
-    /// The hub answers a compaction when it ends, which can take longer than
-    /// a call waits.
+    /// A daemon of an older version answers a compaction when it ends, which
+    /// can take longer than a call waits.
     @Test func aCompactionThatOutlastsItsCallIsNotAFailure() async throws {
         let ref = "local:session"
         var history = Kit.read([])

@@ -9479,8 +9479,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     try {
       await requestMappingConflict("thread/compact/start", { ref });
     } catch (error) {
-      // The answer comes when the compaction ends, however long that takes. The
-      // thread's status shows it running and over.
+      // A daemon of an older version answers when the compaction ends, however
+      // long that takes. The thread's status shows it running and over.
       if (!(error instanceof RequestTimeoutError)) throw error;
     }
   },
