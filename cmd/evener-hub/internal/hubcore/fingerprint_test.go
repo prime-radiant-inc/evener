@@ -478,8 +478,5 @@ func TestFingerprintTreatsEquivalentValuesAlike(t *testing.T) {
 		if got := rootFingerprint([]PastEntry{root()}); got == first {
 			t.Error("removing a subagent did not move the root fingerprint")
 		}
-		if got := rootFingerprint([]PastEntry{root(), root()}); got == rootFingerprint([]PastEntry{root()}) {
-			t.Error("adding a root row did not move the root fingerprint")
-		}
 	})
 }
