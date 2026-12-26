@@ -87,7 +87,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	for _, n := range append(carried, jobNotifs...) {
 		notificationProvenance = provenance.Union(notificationProvenance, n.notification.Provenance)
 	}
-	s.replaceActiveProvenance(notificationProvenance)
+	s.replaceActiveProvenanceKeepingSessionMessages(notificationProvenance)
 
 	// Capture the paused send_and_await_answer origin for this admitted
 	// notification wake (job notification, delegate attention, or carried

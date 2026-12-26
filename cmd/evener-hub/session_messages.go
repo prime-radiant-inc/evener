@@ -114,9 +114,6 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 // receiver whose process has exited.
 func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
-	if m.ClientMutationID == "" {
-		return none, appwire.InvalidParams("a session message needs a clientMutationId")
-	}
 	proof := &appwire.SessionActorProof{CallerRef: sender.Ref, Actor: appwire.SessionActor{Kind: "peer"}}
 	fresh, err := o.admitSessionMessage(ctx, appwire.ManagerView{Ref: sender.Ref}, m)
 	if err != nil {
@@ -139,14 +136,10 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 			return o.messageRates.pin(sender.Ref, m.ClientMutationID, instance)
 		})
 	})
-	wire, ok := errors.AsType[appwire.WireError](err)
-	if ok && wire.Code == appwire.CodeMethodNotFound {
-		wire = appwire.InvalidRequest("that session runs an older Evener and must restart before it can receive messages").NotAccepted(m.ClientMutationID)
-		err = wire
+	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
+		err = appwire.InvalidRequest("that session runs an older Evener and must restart before it can receive messages").NotAccepted(m.ClientMutationID)
 	}
-	if data, _ := appwire.DecodedErrorData(wire.Data); fresh && data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
-		o.messageRates.release(sender.Ref, m.ClientMutationID)
-	}
+	o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)
 	return response, err
 }
 
@@ -161,6 +154,44 @@ func (o *sessionOperations) liveEntry(ref string) (hubcore.LiveEntry, bool) {
 	return hubcore.LiveEntry{}, false
 }
 
+func (o *sessionOperations) validateSessionMessageContent(m appwire.SessionMessageRequest) error {
+	if m.ClientMutationID == "" {
+		return appwire.InvalidParams("a session message needs a clientMutationId")
+	}
+	if !o.cfg.PeerMessaging {
+		return errPeerMessagingOff.NotAccepted(m.ClientMutationID)
+	}
+	if strings.TrimSpace(m.Text) == "" {
+		return appwire.InvalidRequest("the message has no text").NotAccepted(m.ClientMutationID)
+	}
+	if len(m.Text) > maxSessionMessageBytes {
+		return appwire.InvalidRequest(fmt.Sprintf("the message is %d bytes and the limit is %d; put larger content in a file and send its path", len(m.Text), maxSessionMessageBytes)).NotAccepted(m.ClientMutationID)
+	}
+	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {
+		return appwire.InvalidRequest(fmt.Sprintf("this exchange has reached %d messages without its users; continue without a reply or ask your user", maxLineageSessionMessages)).NotAccepted(m.ClientMutationID)
+	}
+	return nil
+}
+
+func (o *sessionOperations) admitSenderMessageRate(senderRef, id string) (bool, error) {
+	fresh, admitted := o.messageRates.admit(senderRef, id)
+	if !admitted {
+		return false, appwire.InvalidRequest(fmt.Sprintf("this session has sent %d messages in %s; wait before sending more", maxSessionMessagesPerWindow, sessionMessageWindow)).NotAccepted(id)
+	}
+	return fresh, nil
+}
+
+func (o *sessionOperations) releaseRefusedMessageRate(senderRef, id string, fresh bool, err error) {
+	if !fresh || err == nil {
+		return
+	}
+	if wire, ok := errors.AsType[appwire.WireError](err); ok {
+		if data, _ := appwire.DecodedErrorData(wire.Data); data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
+			o.messageRates.release(senderRef, id)
+		}
+	}
+}
+
 // admitSessionMessage explains why m cannot be sent, or counts it against the
 // sender's rate limit and reports whether it is new. The rate limit is last, so
 // a refused message does not use it up.
@@ -168,14 +199,8 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 	refuse := func(format string, args ...any) (bool, error) {
 		return false, appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
 	}
-	if !o.cfg.PeerMessaging {
-		return false, errPeerMessagingOff.NotAccepted(m.ClientMutationID)
-	}
-	if strings.TrimSpace(m.Text) == "" {
-		return refuse("the message has no text")
-	}
-	if len(m.Text) > maxSessionMessageBytes {
-		return refuse("the message is %d bytes and the limit is %d; put larger content in a file and send its path", len(m.Text), maxSessionMessageBytes)
+	if err := o.validateSessionMessageContent(m); err != nil {
+		return false, err
 	}
 	ref, err := appwire.ParseRef(m.Ref)
 	if err != nil {
@@ -205,12 +230,5 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 	} else if past, ok := o.cfg.Past.FindForRead(o.cfg.Past.CurrentSession(ref.ThreadID)); ok && pastArchived(past, decisions, now) {
 		return refuse("that session is archived")
 	}
-	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {
-		return refuse("this exchange has reached %d messages without its users; continue without a reply or ask your user", maxLineageSessionMessages)
-	}
-	fresh, admitted := o.messageRates.admit(caller.Ref, m.ClientMutationID)
-	if !admitted {
-		return refuse("this session has sent %d messages in %s; wait before sending more", maxSessionMessagesPerWindow, sessionMessageWindow)
-	}
-	return fresh, nil
+	return o.admitSenderMessageRate(caller.Ref, m.ClientMutationID)
 }

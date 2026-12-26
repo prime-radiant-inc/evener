@@ -282,10 +282,13 @@ sender has been told it was delivered.
 
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
-user. A receiver holds at most 20 unread. Each refusal names its limit.
+user; autonomous goal continuations and background wakes retain the exchange's
+count until a human turn renews it. A receiver holds at most 20 unread. Each
+refusal names its limit.
 
-Between hubs, the sender's hub names the sender and the receiver's hub applies
-every rule above. See
+Between hubs, the sender's hub names the sender and checks message bounds,
+exchange depth, and the sender's ten-minute rate window before forwarding, and
+the receiver's hub applies every rule above. See
 [messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images

@@ -709,6 +709,10 @@ type Session struct {
 	// recent processing boundary. Subagent follow-up turns use it to preserve
 	// watch keys accumulated during the just-finished run.
 	completedInputProvenance provenance.Causal
+	// unrenewedSessionMessageIDs retains the distinct peer-message IDs
+	// accumulated since the most recent human user turn, so autonomous
+	// continuations cannot reset the peer-exchange cap without human input.
+	unrenewedSessionMessageIDs []string
 
 	// inputQueue holds messages submitted via Enqueue while a turn is in
 	// flight. Kata 111a: text typed during a running turn returns to the
