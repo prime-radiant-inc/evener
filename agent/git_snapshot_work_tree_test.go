@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,10 +143,7 @@ func TestSnapshotGitReportsEachUnansweredProbeAsAFailure(t *testing.T) {
 
 	t.Run("truncated log", func(t *testing.T) {
 		t.Parallel()
-		results := map[string]execenv.ExecResult{}
-		for k, v := range answers {
-			results[k] = v
-		}
+		results := maps.Clone(answers)
 		results["log -n 5 --pretty=format:%h%x20%s"] = execenv.ExecResult{Stdout: "abc first\n", StdoutTruncated: true}
 		_, _, _, _, commits, _, probeFailed := snapshotGit(context.Background(), truncationGitEnv{results: results}, root)
 		if !probeFailed || len(commits) != 0 {
