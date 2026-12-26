@@ -74,6 +74,10 @@ type oauthSessionOptions struct {
 	refresh string
 	// configureRecord adjusts the seeded token record before it is saved.
 	configureRecord func(*mcpauth.TokenRecord)
+	// configureAuth runs after the store and authenticator are created and
+	// before the token record is saved, so scenarios can bind their token
+	// manager before the manager builds its HTTP transport.
+	configureAuth func(*oauthSessionFixture)
 	// storeRoot overrides the credential store directory; empty keeps the
 	// newManagerAuth store under t.TempDir()/mcp-oauth.
 	storeRoot string
@@ -86,6 +90,9 @@ type oauthSessionOptions struct {
 	// withoutMetadata skips registering the /prm and authorization-server
 	// metadata handlers when the scenario serves its own metadata routes.
 	withoutMetadata bool
+	// withoutConfig skips building the default OAuth ServerConfig when the
+	// scenario builds its own configurations.
+	withoutConfig bool
 	// beforeMCPServer runs after the authorization servers are created and
 	// before the MCP echo server is created, so scenarios can register cleanup
 	// callbacks in the order their inline setup used.
@@ -135,6 +142,9 @@ func newOAuthSessionFixture(t *testing.T, opts oauthSessionOptions) *oauthSessio
 	} else {
 		f.store, f.auth = newManagerAuth(t, authServers...)
 	}
+	if opts.configureAuth != nil {
+		opts.configureAuth(f)
+	}
 	if opts.token != "" {
 		record := managerTokenRecord(oauth.srv.URL, f.endpoint, opts.token, opts.refresh)
 		if opts.configureRecord != nil {
@@ -142,7 +152,9 @@ func newOAuthSessionFixture(t *testing.T, opts oauthSessionOptions) *oauthSessio
 		}
 		saveManagerAuthToken(t, f.store, record)
 	}
-	f.cfg = oauthSessionConfig(opts.name, f.srv)
+	if !opts.withoutConfig {
+		f.cfg = oauthSessionConfig(opts.name, f.srv)
+	}
 	return f
 }
 
@@ -175,11 +187,16 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 		requests := &managerRequestLog{}
 		var holdFirstCall atomic.Bool
 		holdFirstCall.Store(true)
+		var tokenMgr *mcpauth.TokenManager
 		f := newOAuthSessionFixture(t, oauthSessionOptions{
 			name:    "logout",
 			reply:   "ok-a",
 			token:   tokenA,
 			refresh: "refresh-a",
+			configureAuth: func(f *oauthSessionFixture) {
+				tokenMgr = mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
+				f.auth.Manager = tokenMgr
+			},
 			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 				return func(next http.Handler) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,8 +216,6 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 		})
 		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
-		tokenMgr := mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
-		f.auth.Manager = tokenMgr
 
 		type res struct {
 			out string
@@ -416,6 +431,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 		var activeIssuer atomic.Value
 		activeIssuer.Store(oauthA.srv.URL)
 		requests := &managerRequestLog{}
+		var tokenMgr *mcpauth.TokenManager
 		f := newOAuthSessionFixture(t, oauthSessionOptions{
 			name:              "sw401",
 			reply:             "ok-issuer-b",
@@ -423,6 +439,10 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			extraOAuthServers: []*managerOAuthServer{oauthB},
 			token:             tokenA,
 			refresh:           "refresh-a",
+			configureAuth: func(f *oauthSessionFixture) {
+				tokenMgr = mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
+				f.auth.Manager = tokenMgr
+			},
 			wrap: func(_ *oauthSessionFixture) func(http.Handler) http.Handler {
 				return func(next http.Handler) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -449,8 +469,6 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 		})
 		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
-		tokenMgr := mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
-		f.auth.Manager = tokenMgr
 
 		firstCh := make(chan error, 1)
 		go func() {
@@ -1900,6 +1918,7 @@ func TestManager_DisableOAuthWithholdsHostToken(t *testing.T) {
 		token:                hostToken,
 		refresh:              "refresh-host",
 		withoutTokenEndpoint: true,
+		withoutConfig:        true,
 		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 			return func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2405,6 +2424,7 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 			reply:           "ok",
 			oauth:           oauth,
 			withoutMetadata: true,
+			withoutConfig:   true,
 			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 				return func(next http.Handler) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2557,6 +2577,7 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 			reply:           "ok",
 			oauth:           oauth,
 			withoutMetadata: true,
+			withoutConfig:   true,
 			beforeMCPServer: func() { t.Cleanup(releaseFirstGet) },
 			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 				return func(next http.Handler) http.Handler {
