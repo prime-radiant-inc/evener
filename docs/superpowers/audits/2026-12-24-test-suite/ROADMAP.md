@@ -28,7 +28,7 @@ Doing all 330 items means at least 701 PRs, which is too much process for the re
 
 A script computed these from the item tables below. An item that says "several PRs" counts as one.
 
-- **Do now:** all of Wave 0. Its gated items and PRs wait for their answer.
+- **Do now:** all of Wave 0 (for `CL-08`, the initial `CL-08a` non-transcript nightly matrix; `CL-08b`'s transcript entries follow `CL-44`). Its gated items and PRs wait for their answer.
 - **Do next:** the 98 Wave 1 folds worth 300 net lines or more per PR, the 14 kits and smaller items they depend on, and three that finish Wave 0: CV-06 (tests for uncovered behavior), FZ-02 (fuzz housekeeping) and CI-13 (timing budget).
 - **Only when already in the file:** the rest. Do one when you are changing that file for another reason, and check its dependencies first. Skipping them all gives up 38,524 lines of possible savings.
 
@@ -36,13 +36,13 @@ Nothing in the first two groups names an item in the third as a dependency. CI-1
 
 **Do next, folds:** AP-G1, AP-G2, AP-G3, AP-G4, AP-G5, AP-G6, AP-G7, AP-G8, AP-G9, AP-G10, AP-G11, AP-G12, AS-16, AS-17, AS-23, AS-24, AS-25, AS-29, AS-30, AS-31, AS-33, AS-34, AS-35, AS-37, AS-38, AS-39, AS-41, AS-42, HB-18, HB-19, HB-20, HB-21, HB-17, HB-24, HB-25, HB-26, HB-27, HB-28, HB-33, HB-36, HB-37, HB-38, HB-39, GO-D1, GO-D2, GO-D6, GO-D7, GO-D8, GO-D11, GO-D12, GO-E1, GO-E2, GO-E3, GO-E5, GO-E6, GO-E7, GO-E8, GO-E10, GO-E11, GO-F1, GO-F3, GO-F4, GO-F7, GO-G2, GO-G4, GO-G5, GO-G6, GO-G7, GO-G8, DT-01, DT-02, GO-G11, CL-16, CL-18, CL-20, CL-22, WB-04, WB-05, WB-06, WB-07, WB-10, WB-11, WB-12, WB-13, WB-14, WB-15, WB-16, WB-17, CL-27, CL-28, CL-31, CL-32, CL-33, CL-34, CL-35, CL-36, CL-37, CL-38.
 
-**Do next, needed by those folds:** AP-H1, AS-28, AS-07, HB-15, GO-G1, KT-01, CL-09, CL-10, XT-01, WB-08, WB-09, CL-11, CL-12, CL-13.
+**Do next, needed by those folds:** AP-H1, AS-28, AS-07, HB-15, GO-G1, KT-01, CL-10, XT-01, WB-08, WB-09 *(historical native prerequisites `CL-09`, `CL-11`, `CL-12`, `CL-13` are superseded by #9682)*.
 
 **Do next, finishing Wave 0:** CV-06, FZ-02, CI-13.
 
 **Only when already in the file, Wave 1:** AP-B1, AP-B2, KT-05, KT-06, AP-I1, XL-02, AS-06, AS-18, AS-19, AS-21, AS-22, AS-20, AS-05, AS-26, AS-27, AS-32, AS-36, AS-40, AS-43, HB-16, HB-22, HB-23, HB-29, HB-30, HB-31, HB-32, HB-34, HB-35, HB-40, HB-41, XL-05, GO-D3, GO-D4, GO-D5, GO-D9, GO-D10, XL-03, GO-C3, GO-E4, GO-C2, GO-E9, GO-E13, GO-C4, XL-01, GO-F2, GO-F5, GO-F6, GO-F8, XL-07, GO-C1, GO-G3, GO-G9, GO-G10, KT-09, KT-08, KT-07, KT-02, KT-03, KT-04, KT-10, CL-15, CL-17, CL-19, CL-21, CL-23, CL-24, CL-25, XT-03, XL-04, XL-06, XT-02, CL-29, CL-30, CL-39, CL-46, CL-14, CL-45, CL-40, CL-41, CL-42, CL-43.
 
-**Only when already in the file, Wave 2:** MV-06, AP-J1, AP-J2, MV-01, MV-03, MV-09, AP-F5, AP-K1, HB-42, HB-43, HB-44, MV-02, MV-07, MV-08, GO-E12, GO-F9, MV-04, MV-05, MV-10, WB-18, LY-05, WB-19, CL-44, DOC-02, DOC-01, LY-02, LY-04, LY-01, LY-03.
+**Only when already in the file, Wave 2:** MV-06, AP-J1, AP-J2, MV-01, MV-03, MV-09, AP-F5, AP-K1, HB-42, HB-43, HB-44, MV-02, MV-07, MV-08, GO-E12, GO-F9, MV-04, MV-05, MV-10, WB-18, LY-05, WB-19, CL-44 (followed by CL-08b for nightly transcript classes), DOC-02, DOC-01, LY-02, LY-04, LY-01, LY-03.
 
 ### Start here
 
@@ -126,10 +126,10 @@ Items in a lane touch the same files, so they merge in the order shown. Differen
 | 12. evener CLI and daemon | GO-A4, GO-B4, GO-C4, GO-F1, XL-01, GO-F2, GO-F3, GO-F4, GO-F5, GO-F6, GO-F7, GO-F8, XL-07, GO-F9 | -6,311 | 8, 14 |
 | 13. Go tools, plugins, root scripts | GO-A1, GO-A5, GO-A9, GO-B3, GO-B5, GO-B6, GO-B7, GO-B8, GO-B9, GO-B10, GO-B11, GO-B12, GO-B13, GO-C1, GO-G1, GO-G2, GO-G3, GO-G4, GO-G5, GO-G6, GO-G7, GO-G8, DT-01, DT-02, GO-G9, GO-G10, GO-G11, FZ-02, MV-04, MV-05, MV-10 | -15,300 | 14 |
 | 14. Shared Go kits | KT-01, KT-09, KT-08, KT-07, KT-02, KT-03, KT-04, KT-10 | -9,020 | 4, 5, 6, 7, 8, 10, 12, 13 |
-| 15. Shared client (TypeScript) | CL-02, CL-05, CL-06, CL-26, CL-09, CL-10, XT-01, CL-15, CL-16, CL-17, CL-18, CL-19, CL-20, CL-21, CL-22, CL-23, CL-24, CL-25, XT-03 | -8,457 | 16, 17 |
+| 15. Shared client (TypeScript) | CL-02, CL-05, CL-06, CL-26, CL-09 *(superseded by #9682)*, CL-10, XT-01, CL-15, CL-16, CL-17, CL-18, CL-19, CL-20, CL-21, CL-22, CL-23, CL-24, CL-25, XT-03 | -8,457 | 16, 17 |
 | 16. Web | WB-01, WB-02, WB-03, WB-04, WB-05, WB-06, WB-07, WB-08, WB-09, WB-10, WB-11, WB-12, WB-13, WB-14, WB-15, WB-16, WB-17, XL-04, XL-06, XT-02, WB-18, LY-05, WB-19 | -30,051 | 15 |
 | 17. Native *(superseded by #9682)* | CL-03, CL-04, CL-11, CL-12, CL-13, CL-27, CL-28, CL-29, CL-30, CL-31, CL-32, CL-33, CL-34, CL-35, CL-36, CL-37, CL-38, CL-39, CL-46 | -10,271 | 15 |
-| 18. iOS | CL-07, CL-08, CL-14, CL-45, CL-40, CL-41, CL-42, CL-43, CL-44 | -643 | none |
+| 18. iOS | CL-07, CL-08a, CL-14, CL-45, CL-40, CL-41, CL-42, CL-43, CL-44, CL-08b | -643 | none |
 | 19. Docs and scripts | AU-01, GO-H1, PE-01, PE-02, DOC-02, DOC-01 | -3,107 | none |
 | 20. Layout sweep | LY-02, LY-04, LY-01, LY-03 | -3,130 | 4 |
 
@@ -1393,8 +1393,8 @@ Lane 15. Net +34 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
 Lane 15. Net -470 over 1 PR. Risk: medium. Gate: Decision: Small deletions. Depends on: CV-03.
 
-- **Steps:** Recipe D. Keep `pendingTextJoined` as a plain join. Web, native, `transcriptItems.ts:5` and `scripts/qualify-package.mjs:161` use it. Delete `appendChunk`, the proxy view and `chunkViewBackingForTests`, then `chunkview.test.ts` and `testing/reducerHooks.ts`. Feed plain arrays to `currentTranscript.test.ts:1978-2019` and keep its round-trip checks. Leave the `index.ts` export, the imports in `transcriptItems.ts` and `tokenFlood.bench.ts`, and the `tsconfig.build.json` entry in place, and fix the comments that name `appendChunk`. Largest pieces: The append machinery is tested but has no production caller.
-- **Proof:** `pendingTextJoined` drops the last chunk; `trayLine` and `projectedRows` fail.
+- **Steps:** Recipe D. Keep `pendingTextJoined` as a plain join. Web, `transcriptItems.ts:5` and `scripts/qualify-package.mjs:161` use it (`mobile-native/` was removed in #9682). Delete `appendChunk`, the proxy view and `chunkViewBackingForTests`, then `chunkview.test.ts` and `testing/reducerHooks.ts`. Feed plain arrays to `currentTranscript.test.ts:1978-2019` and keep its round-trip checks. Leave the `index.ts` export, the imports in `transcriptItems.ts` and `tokenFlood.bench.ts`, and the `tsconfig.build.json` entry in place, and fix the comments that name `appendChunk`. Largest pieces: The append machinery is tested but has no production caller.
+- **Proof:** `pendingTextJoined` drops the last chunk; `make test-api-package` fails at `appwire-client/typescript/scripts/qualify-package.mjs:161` (`pendingTextJoined(["a", "b"]) === "ab"`).
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
@@ -1484,15 +1484,16 @@ Lane 18. Net +63 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
 #### CL-08. Run the iPhone UI tests nightly
 
-Lane 18. Net +43 over 1 PR. Risk: low. Gate: none. Depends on: nothing for green non-transcript UI classes; CL-44 before adding `TranscriptTests` split classes to the nightly matrix.
+Lane 18. Net +43 over 2 PRs (`CL-08a` in Wave 0, `CL-08b` after `CL-44`). Risk: low. Gate: none. Depends on: nothing for `CL-08a` (green non-transcript UI classes); `CL-08a` and `CL-44` for `CL-08b` (split transcript classes).
 
-- **Steps:** Recipe R. *(Note: the live-suite half of CL-08 already merged in PR #9419 / `9c444848ad`; see `stage1-log/client-fixes.md`.)* For the remaining nightly UI matrix: run `EvenerUITests` once by hand and record results and time per class, then add green non-transcript classes to the nightly matrix independently; hold transcript entries until CL-44 splits `TranscriptTests.swift` into bounded classes. Largest pieces: 317 of 344 UI tests run in no CI job; CI builds a disposable hub, then runs two of the eleven live tests.
+- **Steps:** Recipe R. *(Note: the live-suite half of CL-08 already merged in PR #9419 / `9c444848ad`; see `stage1-log/client-fixes.md`.)* `CL-08a` (Wave 0): run `EvenerUITests` once by hand, record results and time per class, and land the nightly matrix of green non-transcript classes independently. `CL-08b` (follow-up after `CL-44`): once `CL-44` splits `TranscriptTests.swift` into bounded classes, add those green split transcript classes to the nightly matrix. Largest pieces: 317 of 344 UI tests run in no CI job; CI builds a disposable hub, then runs two of the eleven live tests.
 - **Proof:** A deliberately failing test in a newly added class turns the job red.
 - **Docs:** `docs` page on iOS builds, `ios/README.md`.
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
-| CL-08 | `ios-swift-2` 1; `ios-swift-1` 3 | +43 | `ios/Packages/EvenerKit/Tests/EvenerCoreTests/App/`: AppModelLiveTests.swift; `.github/workflows/`: ios-swift.yml, ios-board-nightly.yml; `ios/Packages/EvenerKit/Tests/AppWireTests/`: LiveHubTests.swift; `ios/UITests/`: TranscriptTests.swift, LiveObjectTapsTests.swift; `ios/scripts/`: test-live.sh |
+| CL-08a | `ios-swift-2` 1; `ios-swift-1` 3 | +35 | `ios/Packages/EvenerKit/Tests/EvenerCoreTests/App/`: AppModelLiveTests.swift; `.github/workflows/`: ios-swift.yml, ios-board-nightly.yml; `ios/Packages/EvenerKit/Tests/AppWireTests/`: LiveHubTests.swift; `ios/UITests/`: LiveObjectTapsTests.swift; `ios/scripts/`: test-live.sh |
+| CL-08b (after CL-44) | `ios-swift-2` 1 | +8 | `.github/workflows/`: ios-board-nightly.yml; `ios/UITests/`: split `Transcript*Tests.swift` classes; `ios/README.md` |
 
 ### Wave 0, lane 19: Docs and scripts
 
@@ -3506,9 +3507,9 @@ Lane 14. Net -1,320 over 4 PRs. Risk: low. Gate: none. Depends on: AP-H1.
 
 ### Wave 1, lane 15: Shared client (TypeScript)
 
-#### CL-09. Capability constants and `threadModel`
+#### CL-09. Capability constants and `threadModel` *(superseded by #9682)*
 
-Lane 15. Net -465 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
+Lane 15. Net -465 over 1 PR (historical estimate; `mobile-native/` was removed in #9682 — surviving shared-client or web items below skip CL-09 and keep any needed capability or `ThreadModel` fixture changes scoped to `appwire-client/typescript` or `web/`). Risk: low. Gate: none. Depends on: nothing.
 
 - **Steps:** Recipe K. Then migrate client and native literals by directory. Existing `ALL_TRUE_CAPS` is not all true (`sharedNotes` false, `pageBefore` true): do not spread it blindly.
 - **Proof:** Inventory unchanged; hydrated defaults that differ are passed explicitly.
@@ -3520,7 +3521,7 @@ Lane 15. Net -465 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
 #### CL-10. Socket, wait and deferred helpers
 
-Lane 15. Net -240 over 1 PR. Risk: low. Gate: none. Depends on: CL-09.
+Lane 15. Net -240 over 1 PR. Risk: low. Gate: none. Depends on: nothing *(historical CL-09 prerequisite superseded by #9682; scope any shared-client fixture updates to `appwire-client/typescript`)*.
 
 - **Steps:** Recipe K. The wait at `client.test.ts:1576` expects a condition that never holds, so give it a fixed drain. Never use `nextMacrotask` under fake timers. Largest pieces: client, reconnect and the web store tests each own a copy of the connection harness; Deferred promises and macrotask waits are rebuilt instead of imported; Counted microtask loops stand in for settling.
 - **Proof:** Point one wait at a false condition; it fails by name.
@@ -3533,7 +3534,7 @@ Lane 15. Net -240 over 1 PR. Risk: low. Gate: none. Depends on: CL-09.
 
 #### XT-01. Navigation rows and store seeding
 
-Lane 15. Net -400 over 1 PR. Risk: low. Gate: none. Depends on: CL-09.
+Lane 15. Net -400 over 1 PR. Risk: low. Gate: none. Depends on: nothing *(historical CL-09 prerequisite superseded by #9682; scope row/seeding helpers to `appwire-client/typescript` and `web/`)*.
 
 - **Steps:** Recipe K. One typed row builder and one seeding helper in `appwire-client/typescript/testing/navigation.ts`. WB-14 and CL-33 adopt it. Largest pieces: The navigation store resource record is hand-seeded in about 12 places; 44 hand-written navigation session row builders.
 - **Proof:** Break the component branch each fixture feeds: the same tests fail before and after.
@@ -3547,7 +3548,7 @@ Lane 15. Net -400 over 1 PR. Risk: low. Gate: none. Depends on: CL-09.
 
 #### CL-15. Reducer tables, then split by topic
 
-Lane 15. Net -880 over 3 PRs. Risk: medium. Gate: none. Depends on: CL-02, CL-05, CL-09.
+Lane 15. Net -880 over 3 PRs. Risk: medium. Gate: none. Depends on: CL-02, CL-05 *(historical CL-09 prerequisite superseded by #9682; scope any capability/threadModel fixture changes to `appwire-client/typescript`)*.
 
 - **Steps:** Recipe F. Largest pieces: About 40 warning tests go through the reducer to test foldWarningParams; reducer.test.ts carries residue of removed notifications; The delegate join ladder is tested through two consumers and never directly.
 - **Proof:** Remove each text cap; flip `activityAfter`; flip each consumer's revision check; remove each method's thread guard. Keep every drain-hold test.
@@ -3561,7 +3562,7 @@ Lane 15. Net -880 over 3 PRs. Risk: medium. Gate: none. Depends on: CL-02, CL-05
 
 #### CL-16. Quota retry builder, item-field table, wire-turn builder; then split
 
-Lane 15. Net -870 over 2 PRs. Risk: medium. Gate: none. Depends on: CL-09.
+Lane 15. Net -870 over 2 PRs. Risk: medium. Gate: none. Depends on: nothing *(historical CL-09 prerequisite superseded by #9682; scope any capability/threadModel fixture changes to `appwire-client/typescript`)*.
 
 - **Steps:** Recipe F. Largest pieces: turnHistoryMerge.test.ts hand-writes turns and pages that existing builders can make; Quota-wait tests spell out the same modelRetry frame 16 times while a builder sits unused in reducer.test.ts; Hydrate tests use one full turn literal per carried field.
 - **Proof:** Drop each mapped field; drop the runtime-change guard; reverse one merge precedence per family.
@@ -3771,7 +3772,7 @@ Lane 16. Net -1,587 over 4 PRs. Risk: medium. Gate: none. Depends on: WB-02.
 
 #### WB-08. Model, thread and workspace fixtures
 
-Lane 16. Net -1,100 over 4 PRs. Risk: low. Gate: none. Depends on: WB-04, CL-09.
+Lane 16. Net -1,100 over 4 PRs. Risk: low. Gate: none. Depends on: WB-04 *(historical CL-09 prerequisite superseded by #9682; scope `ThreadModel` and capability fixture unification to `web/`)*.
 
 - **Steps:** Recipe K. Largest pieces: Full ThreadModel literals and the scroll harness are copied across files; The 37-line ThreadModel fixture is copied at least 12 times; Three byte-identical ThreadModel builders in palette tests, nine across the frontend.
 - **Proof:** No test names change.
@@ -4576,7 +4577,7 @@ Lane 16. Net -400 in several PRs, one per file or subject. Risk: low. Gate: none
 
 #### CL-44. Split `TranscriptTests.swift`
 
-Lane 18. Net +12 in several PRs, one per file or subject. Risk: low. Gate: none. Depends on: CL-08 (before its nightly entry).
+Lane 18. Net +12 in several PRs, one per file or subject. Risk: low. Gate: none. Depends on: CL-08a (`CL-08b` adds the split transcript classes to nightly after this lands).
 
 - **Steps:** Recipe M. Do this before giving it a nightly entry. Largest pieces: TranscriptTests.swift holds 13 marked sections in 4,017 lines; UI tests set transcript detail by driving the Settings sheet; The long-notice opening is copied into three UI tests.
 - **Proof:** A preset that does not reach the transcript fails the long-session test.
