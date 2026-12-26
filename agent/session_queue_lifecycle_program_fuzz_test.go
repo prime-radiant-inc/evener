@@ -39,6 +39,7 @@ func FuzzSessionQueueLifecycleProgram(f *testing.F) {
 		{32, 48, 6, 3, 14, 3, 32},
 		{0, 1, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 		{102, 119, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220},
+		{112, 3}, // blank text with an image: the queue holds the image and no text
 	} {
 		f.Add(seed)
 	}
@@ -95,7 +96,12 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 				if len(got) != len(want)+1 {
 					t.Fatalf("queue after enqueue = %v, want %d entries", got, len(want)+1)
 				}
-				want = append(want, qlifQueueEntry{ID: got[len(got)-1].ID, Text: text})
+				// Input keeps nonblank text exactly and drops blank text.
+				queuedText := text
+				if strings.TrimSpace(text) == "" {
+					queuedText = ""
+				}
+				want = append(want, qlifQueueEntry{ID: got[len(got)-1].ID, Text: queuedText})
 			}
 			if err == nil && len(images) > 0 {
 				images[0] = ImageAttachment{Name: "replacement"}
