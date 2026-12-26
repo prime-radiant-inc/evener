@@ -138,19 +138,11 @@ func TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns(t
 	const running = "turn_running"
 	srv.SetProcessingTurn(running)
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	read := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{
 		Ref:          "local:th_1",
 		IncludeTurns: true,
-	}))
-	if read.Kind() != appwire.MessageResponse {
-		t.Fatalf("read=%+v", read)
-	}
-	out, ok := read.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("read response=%T", read.Response.Result)
-	}
+	})
 	// The seeded user+assistant pair is one logical turn; the started live
 	// id is deliberately absent from turns.
 	if len(out.Thread.Turns) != 1 {
@@ -178,19 +170,11 @@ func TestServerAppWireGoalSetInvokesGoalFunc(t *testing.T) {
 		return true, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodGoalSet, appwire.GoalSetParams{
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{
 		Ref:       "local:th_1",
 		Objective: "improve coverage",
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	out, ok := resp.Response.Result.(appwire.GoalSetResponse)
-	if !ok {
-		t.Fatalf("response result=%T", resp.Response.Result)
-	}
+	})
 	if !out.Started {
 		t.Fatalf("started=%v, want true", out.Started)
 	}
@@ -208,16 +192,11 @@ func TestServerAppWireGoalSetEmptyObjectiveRoutesThroughGoalFunc(t *testing.T) {
 		return false, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodGoalSet, appwire.GoalSetParams{
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{
 		Ref:       "local:th_1",
 		Objective: "",
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	out := resp.Response.Result.(appwire.GoalSetResponse)
+	})
 	if out.Started {
 		t.Fatalf("started=%v, want false for clear", out.Started)
 	}
@@ -230,14 +209,16 @@ func TestServerAppWireGoalSetWithoutGoalFuncIsUnavailable(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodGoalSet, appwire.GoalSetParams{
+	conn := newAppWireTestConn(t, srv)
+	resp := conn.send(appwire.MethodGoalSet, appwire.GoalSetParams{
 		Ref:       "local:th_1",
 		Objective: "x",
-	}))
+	})
 	if resp.Kind() != appwire.MessageError {
 		t.Fatalf("resp=%v, want error when goalFunc unwired", resp.Kind())
+	}
+	if resp.Error.Error.Code != appwire.CodeUnavailable {
+		t.Fatalf("error=%+v, want Unavailable when goalFunc is unwired", resp.Error.Error)
 	}
 }
 
@@ -253,21 +234,14 @@ func TestServerAppWireTurnStartAcceptsCodexInput(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
+	conn := newAppWireTestConn(t, srv)
+	appWireResponse(t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
 		ThreadID: "th_1",
 		Input: []appwire.InputItem{
 			{Type: "text", Text: "hello"},
 			{Type: "image", MediaType: "image/png", Data: []byte("png"), Name: "shot.png"},
 		},
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
+	})
 	if gotText != "hello" {
 		t.Fatalf("text=%q", gotText)
 	}
@@ -283,16 +257,8 @@ func TestServerAppWireThreadReadIncludesRecordedTurns(t *testing.T) {
 	)
 	srv := st.srv
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1", IncludeTurns: true, ItemsView: "full"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1", IncludeTurns: true, ItemsView: "full"})
 	if len(data.Thread.Turns) != 1 {
 		t.Fatalf("turns=%+v", data.Thread.Turns)
 	}
@@ -412,15 +378,8 @@ func TestServerAppWireThreadReadUsesCommunicateAsAssistantMessage(t *testing.T) 
 
 func TestServerAppWireInitializeReportsBuildVersion(t *testing.T) {
 	srv := NewServer(ServerConfig{})
-	conn := srv.AppServer().NewConnection("test")
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.InitializeResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
 	if strings.TrimSpace(data.ServerInfo.Version) == "" {
 		t.Fatal("initialize must report a build version so strict AppWire clients can connect")
 	}
@@ -428,15 +387,8 @@ func TestServerAppWireInitializeReportsBuildVersion(t *testing.T) {
 
 func TestServerAppWireInitializeAdvertisesTurnList(t *testing.T) {
 	srv := NewServer(ServerConfig{})
-	conn := srv.AppServer().NewConnection("test")
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.InitializeResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
 	// thread/turns/list is implemented (lazy transcript loading).
 	if !data.Features.ThreadTurnsList {
 		t.Fatalf("ThreadTurnsList not advertised despite handlers: %+v", data.Features)
@@ -455,18 +407,14 @@ func TestServerAppWireTurnSteerPreservesImages(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
+	conn := newAppWireTestConn(t, srv)
+	appWireResponse(t, conn, appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
 		Ref: "local:th_1",
 		Input: []appwire.InputItem{
 			{Type: "text", Text: "look at this"},
 			{Type: "image", MediaType: "image/png", Name: "shot.png", Data: []byte("png")},
 		},
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("steer response=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	})
 	if gotText != "look at this" {
 		t.Fatalf("text=%q, want look at this", gotText)
 	}
@@ -490,17 +438,13 @@ func TestServerAppWireTurnSteerPreservesAuthorityImageRejection(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
 		Ref:   "local:th_1",
 		Input: []appwire.InputItem{{Type: "image", MediaType: "image/png", Name: "shot.png", Data: []byte("png")}},
-	}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("steer response=%v, want error", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Fatalf("error=%+v", resp.Error.Error)
+	})
+	if werr.Code != appwire.CodeUnavailable {
+		t.Fatalf("error=%+v", werr)
 	}
 	if len(steered) != 0 {
 		t.Fatalf("text steer invoked despite image input: %v", steered)
@@ -516,16 +460,12 @@ func TestServerAppWireThreadModelSetKeepsProviderApart(t *testing.T) {
 		return nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{
+	conn := newAppWireTestConn(t, srv)
+	appWireResponse(t, conn, appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{
 		Ref:           "local:th_1",
 		ModelProvider: "openai",
 		Model:         "gpt-5",
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	})
 	if gotProvider != "openai" || gotModel != "gpt-5" {
 		t.Fatalf("hook got provider %q model %q, want openai and gpt-5 apart", gotProvider, gotModel)
 	}
@@ -1386,16 +1326,8 @@ func TestServerAppWireThreadReadReturnsStatus(t *testing.T) {
 		}
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	if data.Thread.ID != "th_1" || data.Thread.SessionID != "sess_1" || data.Thread.Evener.Ref != "local:th_1" {
 		t.Fatalf("thread=%+v", data.Thread)
 	}
@@ -1427,16 +1359,8 @@ func TestServerAppWireThreadReadCarriesTurnCountWithoutTurns(t *testing.T) {
 	setAppIdentity(t, srv, "local", "th_1")
 	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "idle", Turns: 37})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	if data.Thread.Evener.TurnCount != 37 {
 		t.Fatalf("turnCount=%d, want 37", data.Thread.Evener.TurnCount)
 	}
@@ -1458,16 +1382,8 @@ func TestServerAppWireThreadReadIncludesWorkMetrics(t *testing.T) {
 		e.turnStartedAt = 1234567890
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	evener := data.Thread.Evener
 	if evener.WorkMillis != 4200 {
 		t.Fatalf("workMillis=%d, want 4200", evener.WorkMillis)
@@ -1490,13 +1406,8 @@ func TestServerAppWireThreadReadTaskAggregatePresence(t *testing.T) {
 			setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.tasks = aggregate })
 		}
 
-		conn := srv.AppServer().NewConnection("test")
-		conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-		resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-		data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-		if !ok {
-			t.Fatalf("result=%T", resp.Response.Result)
-		}
+		conn := newAppWireTestConn(t, srv)
+		data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 		return data.Thread.Evener.Tasks
 	}
 
@@ -1538,13 +1449,8 @@ func TestServerAppWireThreadReadIncludesCostTotal(t *testing.T) {
 			e.usage = &appwire.EvenerUsage{InputTokens: 100_000, OutputTokens: 20_000, TotalTokens: 120_000}
 			e.turnStartedAt = 0
 		})
-		conn := srv.AppServer().NewConnection("test")
-		conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-		resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-		data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-		if !ok {
-			t.Fatalf("result=%T", resp.Response.Result)
-		}
+		conn := newAppWireTestConn(t, srv)
+		data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 		return data.Thread.Evener
 	}
 
@@ -1572,13 +1478,8 @@ func TestServerAppWireThreadReadOmitsCostWithoutLookup(t *testing.T) {
 	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
 		e.usage = &appwire.EvenerUsage{InputTokens: 100_000, OutputTokens: 20_000, TotalTokens: 120_000}
 	})
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	if evener := data.Thread.Evener; evener.Usage == nil || evener.Cost != "" {
 		t.Fatalf("evener usage=%+v cost=%q, want usage present and cost absent", evener.Usage, evener.Cost)
 	}
@@ -1592,16 +1493,8 @@ func TestServerAppWireThreadReadOmitsWorkMetricsWhenUnwired(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	evener := data.Thread.Evener
 	if evener.Usage != nil || evener.WorkMillis != 0 || evener.ActiveTurnStartedAt != 0 {
 		t.Fatalf("evener=%+v, want zero work metrics when unwired", evener)
@@ -1976,12 +1869,8 @@ func TestServerAppWireThreadReadDoesNotSubscribeByDefault(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
+	conn := newAppWireTestConn(t, srv)
+	appWireResponse(t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	if got := srv.AppSubscriberCount("th_1"); got != 0 {
 		t.Fatalf("subscriber count=%d, want 0", got)
 	}
@@ -2043,9 +1932,8 @@ func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
+	conn := newAppWireTestConn(t, srv)
+	appWireResponse(t, conn, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
 		Ref: "local:th_1",
 		Input: []appwire.InputItem{{Type: "text", Text: "composer payload"}, {
 			Type:      "image",
@@ -2053,10 +1941,7 @@ func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
 			Data:      []byte("png"),
 			Name:      "shot.png",
 		}},
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	})
 	if gotText != "composer payload" {
 		t.Fatalf("text=%q, want composer payload", gotText)
 	}

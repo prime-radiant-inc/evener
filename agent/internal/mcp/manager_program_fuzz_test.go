@@ -241,11 +241,7 @@ func mcpProgramServerWithTools(t *testing.T, replies map[string]string) (*mcpsdk
 			}, nil
 		})
 	}
-	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
-	session, err := server.Connect(context.Background(), serverTransport, nil)
-	if err != nil {
-		t.Fatalf("connect in-memory MCP server: %v", err)
-	}
+	session, clientTransport := connectManagerInMemoryServer(t, server)
 	return session, clientTransport
 }
 

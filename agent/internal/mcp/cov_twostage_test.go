@@ -24,19 +24,7 @@ func TestIntgMCP_NewManager_SiblingSurvivesFailure(t *testing.T) {
 	ctx := context.Background()
 
 	// Server "a": initialize succeeds but tools/list is rejected by middleware.
-	failingServer := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "a", Version: "v1"}, nil)
-	failingServer.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
-		return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
-			if method == "tools/list" {
-				return nil, errors.New("intg: tools/list disabled")
-			}
-			return next(ctx, method, req)
-		}
-	})
-	stA, ctA := mcpsdk.NewInMemoryTransports()
-	if _, err := failingServer.Connect(ctx, stA, nil); err != nil {
-		t.Fatalf("server a connect: %v", err)
-	}
+	_, ctA := connectManagerInMemoryServer(t, newManagerListFailServer("a", errors.New("intg: tools/list disabled")))
 
 	// Server "b": a normal healthy server with one "echo" tool.
 	healthyServer := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "b", Version: "v1"}, nil)
@@ -60,10 +48,7 @@ func TestIntgMCP_NewManager_SiblingSurvivesFailure(t *testing.T) {
 			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "echo: " + msg}},
 		}, nil
 	})
-	stB, ctB := mcpsdk.NewInMemoryTransports()
-	if _, err := healthyServer.Connect(ctx, stB, nil); err != nil {
-		t.Fatalf("server b connect: %v", err)
-	}
+	_, ctB := connectManagerInMemoryServer(t, healthyServer)
 
 	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
 		{Name: "a", Type: "stdio"},
