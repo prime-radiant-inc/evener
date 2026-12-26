@@ -1,11 +1,18 @@
 package llm_test
 
 import (
+	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 	"primeradiant.com/evener/llm/providers/anthropic"
 	"primeradiant.com/evener/llm/providers/chatcompletions"
 	"primeradiant.com/evener/llm/providers/google"
@@ -207,4 +214,119 @@ func providerRequest(provider, model string) llm.Request {
 		Model:    model,
 		Messages: []llm.Message{llm.User("hi")},
 	}
+}
+
+// redirectProviderOptions parameterizes the redirect server the core wire
+// capture tests drive: one redirecting response for the first hop, the
+// completion body the redirect target serves, and whether the server keeps
+// redirecting on every path.
+type redirectProviderOptions struct {
+	status         int
+	redirectBody   []byte
+	redirectLength int
+	cookie         bool
+	alwaysRedirect bool
+	startSignal    bool
+	requestBuffer  int
+	completeBody   string
+}
+
+// redirectProvider is a test server that redirects its first hop to
+// /redirect-target and records every request it receives.
+type redirectProvider struct {
+	server        *httptest.Server
+	requests      chan redirectRequest
+	secondStarted chan struct{}
+}
+
+// newRedirectProvider starts a redirecting server and returns its recorded
+// request channel. The default status is 302 and the default request buffer is
+// two hops; tests that expect one request or need to observe the second hop
+// starting set the corresponding option.
+func newRedirectProvider(t *testing.T, opts redirectProviderOptions) *redirectProvider {
+	t.Helper()
+	status := opts.status
+	if status == 0 {
+		status = http.StatusFound
+	}
+	requestBuffer := opts.requestBuffer
+	if requestBuffer == 0 {
+		requestBuffer = 2
+	}
+	provider := &redirectProvider{requests: make(chan redirectRequest, requestBuffer)}
+	if opts.startSignal {
+		provider.secondStarted = make(chan struct{})
+	}
+	provider.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+			return
+		}
+		provider.requests <- redirectRequest{method: r.Method, url: cloneURL(r.URL), header: r.Header.Clone(), body: body}
+		if opts.alwaysRedirect || r.URL.Path != "/redirect-target" {
+			if opts.cookie {
+				http.SetCookie(w, &http.Cookie{Name: "redirect_cookie", Value: "present", Path: "/"})
+			}
+			w.Header().Set("Location", "/redirect-target")
+			if opts.redirectLength > 0 {
+				w.Header().Set("Content-Length", strconv.Itoa(opts.redirectLength))
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write(opts.redirectBody)
+			return
+		}
+		if provider.secondStarted != nil {
+			close(provider.secondStarted)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(opts.completeBody))
+	}))
+	t.Cleanup(provider.server.Close)
+	return provider
+}
+
+// blockingAttemptSink blocks the first canonical append until the test
+// releases it, so a redirect test can prove the first hop's recording waits
+// for the redirect chain to return.
+type blockingAttemptSink struct {
+	transporttest.CaptureSink
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+	releaseOnce  sync.Once
+}
+
+func newBlockingAttemptSink() *blockingAttemptSink {
+	return &blockingAttemptSink{
+		firstEntered: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+	}
+}
+
+func (s *blockingAttemptSink) release() {
+	s.releaseOnce.Do(func() { close(s.releaseFirst) })
+}
+
+func (s *blockingAttemptSink) AppendAttempt(ctx context.Context, record apilog.APIAttemptRecord) error {
+	if record.AttemptIndex == 1 {
+		close(s.firstEntered)
+		<-s.releaseFirst
+	}
+	return s.CaptureSink.AppendAttempt(ctx, record)
+}
+
+// newProviderJSONServer serves body as an application/json response on path;
+// an empty path answers every request and other paths return 404.
+func newProviderJSONServer(t *testing.T, path, body string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path != "" && r.URL.Path != path {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	return server
 }

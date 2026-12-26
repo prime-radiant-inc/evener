@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -703,7 +704,9 @@ func TestNonHTTPErrorsHaveNoHTTPFacts(t *testing.T) {
 		hasCause     bool
 	}{
 		{"configuration", &ConfigurationError{Message: " bad ", Cause: cause}, "", true},
+		{"configuration error facts", &ConfigurationError{Message: "bad config"}, "", false},
 		{"abort", NewAbortError("", cause), "", true},
+		{"abort error facts", &AbortError{nonHTTPBaseError{message: "aborted"}}, "", false},
 		{"stream", NewStreamError("p", "", cause), "p", true},
 		{"no object", NewNoObjectGeneratedError("bad", "raw", cause), "", true},
 		{"unsupported tool choice", NewUnsupportedToolChoiceError("p", ""), "p", false},
@@ -727,5 +730,457 @@ func TestNonHTTPErrorsHaveNoHTTPFacts(t *testing.T) {
 	var cfg Error = &ConfigurationError{Message: "bad"}
 	if cfg.Retryable() {
 		t.Fatal("a configuration error must not be retryable")
+	}
+}
+
+func requireError(t *testing.T, err error) Error {
+	t.Helper()
+	var e Error
+	if !errors.As(err, &e) {
+		t.Fatalf("error %T does not satisfy llm.Error", err)
+	}
+	return e
+}
+
+// TestParseRetryAfter pins both Retry-After forms against a fixed clock.
+func TestParseRetryAfter(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 2, 7, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{"seconds", "12", 12 * time.Second},
+		{"HTTP date", "Sat, 07 Feb 2026 00:00:10 GMT", 10 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ParseRetryAfter(tc.value, now)
+			if d == nil || *d != tc.want {
+				t.Fatalf("ParseRetryAfter(%q) = %v, want %v", tc.value, d, tc.want)
+			}
+		})
+	}
+}
+
+// TestErrorFromHTTPStatusCases pins the concrete error type, category, and
+// retryability ErrorFromHTTPStatus constructs for each status, error code and
+// message shape. Rows from the status-only table also check the concrete type;
+// rows from the message and error-code tables check the copied kind and
+// retryable flag.
+func TestErrorFromHTTPStatusCases(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		provider  string
+		status    int
+		message   string
+		raw       any
+		wantType  any
+		wantKind  ErrorKind
+		retryable bool
+	}{
+		// Status-only mapping.
+		{name: "400 invalid request", status: 400, message: "msg", wantType: &invalidRequestError{}, wantKind: KindInvalidRequest},
+		{name: "401 authentication", status: 401, message: "msg", wantType: &authenticationError{}, wantKind: KindAuthentication},
+		{name: "402 quota exceeded", status: 402, message: "msg", wantType: &quotaExceededError{}, wantKind: KindQuotaExceeded},
+		{name: "403 access denied", status: 403, message: "msg", wantType: &accessDeniedError{}, wantKind: KindAccessDenied},
+		{name: "404 not found", status: 404, message: "msg", wantType: &notFoundError{}, wantKind: KindNotFound},
+		{name: "408 timeout", status: 408, message: "msg", wantType: &requestTimeoutError{}, wantKind: KindTimeout, retryable: true},
+		{name: "413 context length", status: 413, message: "msg", wantType: &contextLengthError{}, wantKind: KindContextLength},
+		{name: "422 invalid request", status: 422, message: "msg", wantType: &invalidRequestError{}, wantKind: KindInvalidRequest},
+		{name: "429 rate limit", status: 429, message: "msg", wantType: &rateLimitError{}, wantKind: KindRateLimit, retryable: true},
+		{name: "500 server error", status: 500, message: "msg", wantType: &serverError{}, wantKind: KindServer, retryable: true},
+		{name: "503 server error", status: 503, message: "msg", wantType: &serverError{}, wantKind: KindServer, retryable: true},
+		{name: "599 unknown HTTP error", status: 599, message: "msg", wantType: &unknownHTTPError{}, wantKind: KindUnknown, retryable: true},
+
+		// Error-code classification on an ambiguous 400.
+		{
+			name:     "invalid_prompt code",
+			provider: "openai",
+			status:   400,
+			message:  "some generic message",
+			raw:      map[string]any{"error": map[string]any{"code": "invalid_prompt"}},
+			wantKind: KindContentFilter,
+		},
+		{
+			name:     "content_policy_violation code",
+			provider: "openai",
+			status:   400,
+			message:  "some generic message",
+			raw:      map[string]any{"error": map[string]any{"code": "content_policy_violation"}},
+			wantKind: KindContentFilter,
+		},
+		{
+			name:     "unrecognized code falls through",
+			provider: "openai",
+			status:   400,
+			message:  "bad request",
+			raw:      map[string]any{"error": map[string]any{"code": "some_other_code"}},
+			wantKind: KindInvalidRequest,
+		},
+
+		// Ambiguous 400/422 classified by message — classifyByMessage must not set retryable.
+		{name: "400 content filter", status: 400, message: "content filter policy violated", wantKind: KindContentFilter},
+		{name: "400 safety", status: 400, message: "blocked by safety settings", wantKind: KindContentFilter},
+		{name: "400 context length", status: 400, message: "context length exceeded", wantKind: KindContextLength},
+		{name: "400 too many tokens", status: 400, message: "too many tokens in request", wantKind: KindContextLength},
+		{name: "400 quota", status: 400, message: "quota exceeded for billing account", wantKind: KindQuotaExceeded},
+		{name: "400 billing", status: 400, message: "billing issue on account", wantKind: KindQuotaExceeded},
+		{name: "400 not found", status: 400, message: "model does not exist", wantKind: KindNotFound},
+		{name: "400 plain", status: 400, message: "bad request", wantKind: KindInvalidRequest},
+
+		// Unambiguous status codes are not overridden by message.
+		{name: "401 always auth", status: 401, message: "content filter something", wantKind: KindAuthentication},
+		{name: "429 always rate", status: 429, message: "quota exceeded", wantKind: KindRateLimit, retryable: true},
+		{name: "404 always notfound", status: 404, message: "quota exceeded", wantKind: KindNotFound},
+
+		// 422 is ambiguous like 400.
+		{name: "422 content filter", status: 422, message: "this violates safety policy", wantKind: KindContentFilter},
+		{name: "422 plain", status: 422, message: "invalid field", wantKind: KindInvalidRequest},
+
+		// OpenAI usage policy violation (invalid_prompt).
+		{name: "400 usage policy", status: 400, message: "Your prompt was flagged as potentially violating our usage policy", wantKind: KindContentFilter},
+
+		// Message-classification authentication arm.
+		{name: "400 invalid key", provider: "openai", status: 400, message: "invalid key supplied", wantKind: KindAuthentication},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := tc.provider
+			if provider == "" {
+				provider = "p"
+			}
+			err := ErrorFromHTTPStatus(provider, tc.status, tc.message, tc.raw, nil)
+			if tc.wantType != nil {
+				if got, want := reflect.TypeOf(err), reflect.TypeOf(tc.wantType); got != want {
+					t.Fatalf("status %d: got %v, want %v", tc.status, got, want)
+				}
+			}
+			e := requireError(t, err)
+			if got := Kind(err); got != tc.wantKind {
+				t.Fatalf("ErrorFromHTTPStatus(%d, %q) kind = %v, want %v", tc.status, tc.message, got, tc.wantKind)
+			}
+			if e.Retryable() != tc.retryable {
+				t.Fatalf("status %d: retryable=%t want %t", tc.status, e.Retryable(), tc.retryable)
+			}
+		})
+	}
+}
+
+// TestErrorFromHTTPStatusForbidden pins every 403 arm: the transient
+// cyber_policy_violation ban and its retry-after default, ordinary access
+// denials, and the billing-cycle usage limit body.
+func TestErrorFromHTTPStatusForbidden(t *testing.T) {
+	t.Parallel()
+	cyberPolicyRaw := map[string]any{"error": map[string]any{"code": "cyber_policy_violation"}}
+	serverRetryAfter := 90 * time.Second
+	cases := []struct {
+		name       string
+		provider   string
+		message    string
+		raw        any
+		retryAfter *time.Duration
+		check      func(t *testing.T, err error, e Error)
+	}{
+		{
+			name:     "cyber_policy_violation is retryable",
+			provider: "openai",
+			message:  "flagged by cyber policy",
+			raw:      cyberPolicyRaw,
+			check: func(t *testing.T, _ error, e Error) {
+				if !e.Retryable() {
+					t.Fatal("cyber_policy_violation should be retryable (temporary account ban)")
+				}
+				if e.ErrorCode() != "cyber_policy_violation" {
+					t.Fatalf("ErrorCode() = %q, want %q", e.ErrorCode(), "cyber_policy_violation")
+				}
+			},
+		},
+		{
+			name:     "cyber_policy_violation defaults retry-after to 60s",
+			provider: "openai",
+			message:  "flagged",
+			raw:      cyberPolicyRaw,
+			check: func(t *testing.T, _ error, e Error) {
+				ra := e.RetryAfter()
+				if ra == nil {
+					t.Fatal("RetryAfter() should default to 60s for cyber_policy_violation")
+				}
+				if *ra != 60*time.Second {
+					t.Fatalf("RetryAfter() = %v, want 60s", *ra)
+				}
+			},
+		},
+		{
+			name:       "cyber_policy_violation respects server retry-after",
+			provider:   "openai",
+			message:    "flagged",
+			raw:        cyberPolicyRaw,
+			retryAfter: &serverRetryAfter,
+			check: func(t *testing.T, _ error, e Error) {
+				ra := e.RetryAfter()
+				if ra == nil || *ra != 90*time.Second {
+					t.Fatalf("RetryAfter() = %v, want 90s (server-provided)", ra)
+				}
+			},
+		},
+		{
+			name:     "regular 403 is not retryable",
+			provider: "openai",
+			message:  "access denied",
+			check: func(t *testing.T, _ error, e Error) {
+				if e.Retryable() {
+					t.Fatal("regular 403 should NOT be retryable")
+				}
+			},
+		},
+		{
+			// A 403 with a body-bearing error that names no usage limit must
+			// still classify as access-denied, not quota-exceeded — the
+			// message fallback added for the Kimi billing-cycle case must not
+			// over-fire on ordinary permission errors.
+			name:     "regular 403 with body stays access denied",
+			provider: "openai",
+			message:  "insufficient permissions",
+			raw:      map[string]any{"error": map[string]any{"type": "permission_error", "message": "insufficient permissions"}},
+			check: func(t *testing.T, err error, e Error) {
+				if _, ok := errors.AsType[*accessDeniedError](err); !ok {
+					t.Fatalf("got %T, want *accessDeniedError", err)
+				}
+				if got := Kind(err); got != KindAccessDenied {
+					t.Errorf("Kind = %v, want KindAccessDenied", got)
+				}
+				if e.Retryable() {
+					t.Error("Retryable = true, want false: a plain access-denied 403 is not retryable")
+				}
+			},
+		},
+		{
+			// The real captured Kimi billing-cycle 403 body (session
+			// 0341i3MDP7PKYfPqGhqPWO) must classify as quota-exceeded, not
+			// access-denied, so orchestrators stop re-dispatching delegate
+			// waves into a spent quota.
+			name:     "usage limit 403 is quota exceeded",
+			provider: "kimi-anthropic",
+			message:  "messages.create failed",
+			raw:      rawBody(t, kimiBillingCycle403Body),
+			check: func(t *testing.T, err error, e Error) {
+				if _, ok := errors.AsType[*quotaExceededError](err); !ok {
+					t.Fatalf("got %T, want *quotaExceededError", err)
+				}
+				if got := Kind(err); got != KindQuotaExceeded {
+					t.Errorf("Kind = %v, want KindQuotaExceeded", got)
+				}
+				if e.Retryable() {
+					t.Error("Retryable = true, want false: a billing-cycle usage limit must not be retried")
+				}
+				if got := e.StatusCode(); got != 403 {
+					t.Errorf("StatusCode = %d, want 403 preserved", got)
+				}
+				if !strings.Contains(err.Error(), "usage limit for this billing cycle") {
+					t.Errorf("message = %q, want it to contain %q", err.Error(), "usage limit for this billing cycle")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ErrorFromHTTPStatus(tc.provider, 403, tc.message, tc.raw, tc.retryAfter)
+			e := requireError(t, err)
+			tc.check(t, err, e)
+		})
+	}
+}
+
+// TestErrorCode pins ErrorCode's extraction: a structured code first, the
+// provider's error type as fallback, empty when no raw body is present.
+func TestErrorCode(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		provider string
+		status   int
+		message  string
+		raw      any
+		want     string
+	}{
+		{
+			name:     "code on HTTP error",
+			provider: "openai",
+			status:   404,
+			message:  "not found",
+			raw:      map[string]any{"error": map[string]any{"code": "model_not_found"}},
+			want:     "model_not_found",
+		},
+		{
+			name:     "falls back to type",
+			provider: "anthropic",
+			status:   400,
+			message:  "bad request",
+			raw:      map[string]any{"error": map[string]any{"type": "invalid_request_error"}},
+			want:     "invalid_request_error",
+		},
+		{
+			name:     "empty when no raw",
+			provider: "openai",
+			status:   500,
+			message:  "server error",
+			want:     "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := requireError(t, ErrorFromHTTPStatus(tc.provider, tc.status, tc.message, tc.raw, nil))
+			if e.ErrorCode() != tc.want {
+				t.Fatalf("ErrorCode() = %q, want %q", e.ErrorCode(), tc.want)
+			}
+		})
+	}
+}
+
+// TestUnwrap pins cause exposure through errors.Is/errors.Unwrap for HTTP,
+// non-HTTP, and configuration errors, including a configuration error with no
+// cause.
+func TestUnwrap(t *testing.T) {
+	t.Parallel()
+	serverCause := errors.New("underlying network problem")
+	abortCause := errors.New("context canceled")
+	configCause := errors.New("missing API key")
+	cases := []struct {
+		name  string
+		err   error
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "HTTP error chain",
+			err: &serverError{httpBaseError{
+				provider:   "openai",
+				statusCode: 500,
+				message:    "server error",
+				retryable:  true,
+				cause:      serverCause,
+			}},
+			check: func(t *testing.T, err error) {
+				if !errors.Is(err, serverCause) {
+					t.Fatal("errors.Is should find cause through Unwrap")
+				}
+			},
+		},
+		{
+			name: "non-HTTP abort error chain",
+			err: &AbortError{nonHTTPBaseError{
+				message: "aborted",
+				cause:   abortCause,
+			}},
+			check: func(t *testing.T, err error) {
+				if !errors.Is(err, abortCause) {
+					t.Fatal("errors.Is should find cause through Unwrap on non-HTTP errors")
+				}
+			},
+		},
+		{
+			name: "configuration error exposes cause",
+			err:  &ConfigurationError{Message: "bad config", Cause: configCause},
+			check: func(t *testing.T, err error) {
+				// Unwrap returns cause.
+				if got := errors.Unwrap(err); !errors.Is(got, configCause) {
+					t.Fatalf("Unwrap() = %v, want %v", got, configCause)
+				}
+				// errors.Is traverses the chain.
+				if !errors.Is(err, configCause) {
+					t.Fatal("errors.Is should find cause through Unwrap")
+				}
+			},
+		},
+		{
+			name: "configuration error without cause",
+			err:  &ConfigurationError{Message: "no cause"},
+			check: func(t *testing.T, err error) {
+				if got := errors.Unwrap(err); got != nil {
+					t.Fatalf("Unwrap() = %v, want nil", got)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, tc.err)
+		})
+	}
+}
+
+// TestErrorConstructors pins the non-HTTP constructors' retryability, status,
+// attribution, and cause chain.
+func TestErrorConstructors(t *testing.T) {
+	t.Parallel()
+	refused := errors.New(`oauth2: "invalid_grant" "Token has been expired or revoked."`)
+	cases := []struct {
+		name  string
+		err   error
+		check func(t *testing.T, err error, e Error)
+	}{
+		{
+			name: "request timeout is retryable",
+			err:  NewRequestTimeoutError("openai", `Post "https://api.openai.com/v1/responses": context deadline exceeded`, nil),
+			check: func(t *testing.T, err error, e Error) {
+				if !e.Retryable() {
+					t.Fatal("NewRequestTimeoutError should be retryable (HTTP-level timeouts should be retried)")
+				}
+				if e.StatusCode() != 0 {
+					t.Fatalf("StatusCode() = %d, want 0", e.StatusCode())
+				}
+				// Verify the retry util also considers it retryable.
+				if !retryableError(err) {
+					t.Fatal("retryableError() should return true for NewRequestTimeoutError")
+				}
+			},
+		},
+		{
+			name: "authentication error is not retryable",
+			err:  NewAuthenticationError("vertex", `instance "vertex": application-default credentials were refused (invalid_grant)`, refused),
+			check: func(t *testing.T, err error, e Error) {
+				if Kind(err) != KindAuthentication {
+					t.Fatalf("Kind() = %v, want KindAuthentication", Kind(err))
+				}
+				if e.Retryable() || retryableError(err) {
+					t.Fatal("a refused credential must not be retried")
+				}
+				if e.StatusCode() != 0 || providerOf(err) != "vertex" {
+					t.Fatalf("StatusCode() = %d, provider = %q, want 0 / vertex", e.StatusCode(), providerOf(err))
+				}
+				if !errors.Is(err, refused) {
+					t.Fatal("the refusal must stay in the chain")
+				}
+			},
+		},
+		{
+			name: "response header timeout is retryable",
+			err:  newResponseHeaderTimeoutError("openai", "timed out awaiting response headers", context.DeadlineExceeded),
+			check: func(t *testing.T, err error, e Error) {
+				if got := Kind(err); got != KindTimeout {
+					t.Fatalf("Kind(error) = %v, want %v", got, KindTimeout)
+				}
+				if got := Classify(err); got != ErrorClassRetryable {
+					t.Fatalf("Classify(error) = %v, want %v", got, ErrorClassRetryable)
+				}
+				if !e.Retryable() {
+					t.Fatal("response-header timeout must be retryable")
+				}
+				if !retryableError(err) {
+					t.Fatal("retryableError(response-header timeout) = false, want true")
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("error = %v, want context deadline cause", err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := requireError(t, tc.err)
+			tc.check(t, tc.err, e)
+		})
 	}
 }
