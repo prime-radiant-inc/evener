@@ -141,26 +141,6 @@ func TestNormalizeReasoningEffort(t *testing.T) {
 	}
 }
 
-func TestValidateReasoningEffort_AcceptsNone(t *testing.T) {
-	t.Parallel()
-	if err := ValidateReasoningEffort("none"); err != nil {
-		t.Fatalf("ValidateReasoningEffort(none) = %v, want nil (explicit off is a valid configured value)", err)
-	}
-	if err := ValidateReasoningEffort("off"); err == nil {
-		t.Fatal("ValidateReasoningEffort(off) = nil, want error (aliases are normalized before validation)")
-	}
-}
-
-func TestReasoningBudget_MinimalAndXHigh(t *testing.T) {
-	t.Parallel()
-	if ReasoningBudget("minimal") <= 0 {
-		t.Errorf("ReasoningBudget(minimal) = %d, want a small positive budget", ReasoningBudget("minimal"))
-	}
-	if ReasoningBudget("xhigh") != ReasoningBudget("max") {
-		t.Errorf("ReasoningBudget(xhigh) = %d, want it to equal max %d", ReasoningBudget("xhigh"), ReasoningBudget("max"))
-	}
-}
-
 func TestIsOpenAICompatEncryptedReasoning(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

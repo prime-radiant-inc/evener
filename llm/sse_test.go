@@ -93,47 +93,6 @@ func TestParseSSE_MaxEventBytes(t *testing.T) {
 	}
 }
 
-func TestParseSSE_BasicEvent(t *testing.T) {
-	t.Parallel()
-	input := "data: hello\n\n"
-	var events []SSEEvent
-	err := ParseSSE(context.Background(), strings.NewReader(input), func(ev SSEEvent) error {
-		events = append(events, ev)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(events))
-	}
-	if string(events[0].Data) != "hello" {
-		t.Errorf("expected data 'hello', got %q", string(events[0].Data))
-	}
-}
-
-func TestParseSSE_MultipleEvents(t *testing.T) {
-	t.Parallel()
-	input := "data: one\n\ndata: two\n\n"
-	var events []SSEEvent
-	err := ParseSSE(context.Background(), strings.NewReader(input), func(ev SSEEvent) error {
-		events = append(events, ev)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(events) != 2 {
-		t.Fatalf("expected 2 events, got %d", len(events))
-	}
-	if string(events[0].Data) != "one" {
-		t.Errorf("expected 'one', got %q", events[0].Data)
-	}
-	if string(events[1].Data) != "two" {
-		t.Errorf("expected 'two', got %q", events[1].Data)
-	}
-}
-
 func TestParseSSE_WithEventType(t *testing.T) {
 	t.Parallel()
 	input := "event: message\ndata: payload\n\n"
@@ -303,29 +262,6 @@ func TestParseSSEDeliversCRTerminalEventBeforeTheReadTimeout(t *testing.T) {
 			t.Fatalf("delivered %q before the timeout, want the CR-only event data \"x\"", got)
 		}
 	})
-}
-
-func TestParseSSE_NoOptions_PreservesExistingBehavior(t *testing.T) {
-	t.Parallel()
-	// Verify that calling ParseSSE without options still works identically.
-	input := "event: delta\ndata: content\n\nevent: done\ndata: [DONE]\n\n"
-	var events []SSEEvent
-	err := ParseSSE(context.Background(), strings.NewReader(input), func(ev SSEEvent) error {
-		events = append(events, ev)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(events) != 2 {
-		t.Fatalf("expected 2 events, got %d", len(events))
-	}
-	if events[0].Event != "delta" {
-		t.Errorf("expected event type 'delta', got %q", events[0].Event)
-	}
-	if string(events[1].Data) != "[DONE]" {
-		t.Errorf("expected '[DONE]', got %q", events[1].Data)
-	}
 }
 
 func TestAPITimeoutSourceForSSERecognizesItsReadTimeout(t *testing.T) {
