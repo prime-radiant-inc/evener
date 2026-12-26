@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"primeradiant.com/evener/execsupport/fsatomic"
@@ -34,6 +35,12 @@ var scratchDirOwnedByProcess = scratchInfoOwnedByProcess
 // UserTempDir is this user's directory in the temp base.
 func UserTempDir(base string) string {
 	return filepath.Join(base, userTempDirPrefix+strconv.Itoa(os.Getuid()))
+}
+
+// InUserTempDir reports whether path is beneath this user's directory in some
+// temp base.
+func InUserTempDir(path string) bool {
+	return slices.Contains(RelComponents(filepath.Dir(filepath.Clean(path))), UserTempDir(""))
 }
 
 // isUserTempTree reports whether dir is the named tree of a per-user directory.

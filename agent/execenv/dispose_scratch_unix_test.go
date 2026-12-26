@@ -572,13 +572,7 @@ func TestSessionDirsInACheckoutStayOutOfItsStatus(t *testing.T) {
 				if inCheckout {
 					gittest.Run(t, checkout, "init", "-q")
 				}
-				base := filepath.Join(checkout, "tmp")
-				if err := os.Mkdir(base, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(base, 0o777|os.ModeSticky); err != nil {
-					t.Fatal(err)
-				}
+				base := openTempBase(t, filepath.Join(checkout, "tmp"))
 				t.Setenv("TMPDIR", base)
 				t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
 				env := namedSessionEnv(t, "", checkout, "ROOT", "S1", policy(t, home, checkout))
@@ -602,5 +596,39 @@ func TestSessionDirsInACheckoutStayOutOfItsStatus(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A search in a session's own directories finds what is there, whichever
+// checkout the temp directory lies in.
+func TestSearchFindsFilesInSessionDirsInACheckout(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	for _, engine := range []string{"rg", "native"} {
+		t.Run(engine, func(t *testing.T) {
+			checkout := resolvedTempBase(t)
+			gittest.Run(t, checkout, "init", "-q")
+			base := openTempBase(t, filepath.Join(checkout, "tmp"))
+			t.Setenv("TMPDIR", base)
+			t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
+			env := namedSessionEnv(t, "", checkout, "ROOT", "S1", nil)
+			t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+			scratch := env.SessionScratchDir()
+			if engine == "native" {
+				t.Setenv("PATH", t.TempDir())
+			} else if _, err := env.findExecutable("rg"); err != nil {
+				t.Skip("no ripgrep on this host")
+			}
+			for _, dir := range []string{scratch, filepath.Join(sandbox.UserTempDir(base), "tmp", "S1")} {
+				if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("needle\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := env.Grep(context.Background(), "needle", dir, "", false, 10, "content"); err != nil || !strings.Contains(out, "needle") {
+					t.Errorf("grep in %s: %q, %v", dir, out, err)
+				}
+				if found, err := env.Glob(context.Background(), "*.txt", dir); err != nil || len(found) != 1 {
+					t.Errorf("glob in %s: %v, %v", dir, found, err)
+				}
+			}
+		})
 	}
 }
