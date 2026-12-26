@@ -18,4 +18,13 @@ struct LaunchFieldSeedTests {
         let models = LaunchOption(wireField: "modelFallbacks", kind: "modelList")
         #expect(LaunchFieldEditor.seed(models, original: nil, inherited: inherited) == inherited)
     }
+
+    @Test func aBooleanOverrideStartsFromTheInheritedValueUntilItIsOverriddenOff() {
+        let spawning = LaunchOption(
+            wireField: "sessionSpawning", kind: "boolean", defaultableLayers: ["global"], perLaunch: true,
+            builtinDefaultBool: false
+        )
+        #expect(LaunchFieldEditor.seed(spawning, original: nil, inherited: .bool(false)) == .bool(false))
+        #expect(LaunchFieldEditor.seed(spawning, original: .bool(false), inherited: .bool(true)) == .bool(false))
+    }
 }
