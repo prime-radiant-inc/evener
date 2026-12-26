@@ -110,6 +110,40 @@ describe("save", () => {
     await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
     await waitFor(() => expect(screen.getByText("post-save warning")).toBeTruthy());
   });
+
+  test("a global-only session spawning option saves explicit false to the global layer", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "session_spawning",
+          wireField: "sessionSpawning",
+          label: "Session spawning",
+          group: "Agent",
+          kind: "boolean",
+          perLaunch: true,
+          defaultableLayers: ["global"],
+          driverSupport: { evener: true },
+          builtinDefaultBool: false,
+        },
+      ],
+    }));
+    fake.on("evener/launch/getLayer", () => ({}));
+    fake.on("evener/launch/resolve", () => RESOLVED);
+    const saved: unknown[] = [];
+    fake.on("evener/launch/setLayer", (params) => {
+      saved.push(params);
+      return RESOLVED;
+    });
+    render(<LaunchServerSection sectionId="launch-evener" />);
+    const select = (await screen.findByLabelText("Session spawning")) as HTMLSelectElement;
+    expect(select.value).toBe("");
+    const user = userEvent.setup();
+    await user.selectOptions(select, "false");
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({ cwd: "/", layer: "global", config: { sessionSpawning: false } });
+  });
 });
 
 describe("resolved-default labels", () => {

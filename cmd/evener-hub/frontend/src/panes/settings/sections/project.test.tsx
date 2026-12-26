@@ -129,6 +129,30 @@ describe("3-state loaded contract", () => {
     await screen.findByLabelText("Agent");
     expect(screen.queryByTestId("diagnostics")).toBeNull();
   });
+
+  test("a global-only option is not editable as a project setting", async () => {
+    setQueryCwd("/repo");
+    const fake = connectReadyFakeClient();
+    fake.on("evener/launch/schema", () => ({
+      options: [
+        ...SCHEMA.options,
+        {
+          field: "session_spawning",
+          wireField: "sessionSpawning",
+          label: "Session spawning",
+          group: "Agent",
+          kind: "boolean",
+          perLaunch: true,
+          defaultableLayers: ["global"],
+        },
+      ],
+    }));
+    fake.on("evener/launch/getLayer", () => ({}));
+    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    render(<ProjectSection sectionId="project" />);
+    await screen.findByLabelText("Agent");
+    expect(screen.queryByLabelText("Session spawning")).toBeNull();
+  });
 });
 
 describe("save", () => {
