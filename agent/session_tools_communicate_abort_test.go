@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -12,12 +13,22 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// communicate checks for an abort again after it has parsed and validated the
-// call and before it delivers anything: a session aborted in that window gets
-// the abort back, and the message is neither announced nor captured as the
-// terminal result.
-func TestCommunicateAbortAfterValidationDeliversNothing(t *testing.T) {
+// communicate checks for an abort when the call starts and again after it has
+// parsed and validated the call, before it delivers anything: a session aborted
+// at either point gets the abort back, and the message is neither announced nor
+// captured as the terminal result.
+func TestCommunicateAbortDeliversNothing(t *testing.T) {
 	t.Parallel()
+	for _, abortOnCheck := range []int{1, 2} {
+		t.Run(fmt.Sprintf("check %d", abortOnCheck), func(t *testing.T) {
+			t.Parallel()
+			assertCommunicateAbortedOnCheck(t, abortOnCheck)
+		})
+	}
+}
+
+func assertCommunicateAbortedOnCheck(t *testing.T, abortOnCheck int) {
+	t.Helper()
 	abortErr := errors.New("session aborted")
 	checks := 0
 	delivered, captured := 0, 0
@@ -26,7 +37,7 @@ func TestCommunicateAbortAfterValidationDeliversNothing(t *testing.T) {
 		deliverCommunicate: func(events.CommunicateData) error { delivered++; return nil },
 		abort: func(context.Context) error {
 			checks++
-			if checks == 2 {
+			if checks == abortOnCheck {
 				return abortErr
 			}
 			return nil
@@ -54,7 +65,7 @@ func TestCommunicateAbortAfterValidationDeliversNothing(t *testing.T) {
 	if !result.IsError || !errors.Is(result.Err, abortErr) {
 		t.Fatalf("result = %#v, want the abort error", result)
 	}
-	if checks != 2 || delivered != 0 || captured != 0 {
-		t.Fatalf("abort checks = %d, delivered = %d, captured = %d; want 2, 0, 0", checks, delivered, captured)
+	if checks != abortOnCheck || delivered != 0 || captured != 0 {
+		t.Fatalf("abort checks = %d, delivered = %d, captured = %d; want %d, 0, 0", checks, delivered, captured, abortOnCheck)
 	}
 }

@@ -83,3 +83,31 @@ func TestTurnPlainTextSkipsAThinkingPartWithoutAPayload(t *testing.T) {
 		t.Fatalf("turnPlainText = %q, want only the text part", got)
 	}
 }
+
+// An assistant turn with no tool calls is outlined by its first line of text,
+// and a turn with nothing to say adds nothing after the label.
+func TestAssistantOutlineSegmentsForATurnWithoutToolCalls(t *testing.T) {
+	t.Parallel()
+	idx := &resultIndex{}
+	spoken := schema.NewTurn(schema.TurnAssistant, llm.Assistant("first line\nsecond line"))
+	if got := assistantOutlineSegments(spoken, idx); len(got) != 1 || got[0] != "first line" {
+		t.Fatalf("text turn segments = %q, want just the first line", got)
+	}
+	silent := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant})
+	if got := assistantOutlineSegments(silent, idx); len(got) != 0 {
+		t.Fatalf("empty turn segments = %q, want none", got)
+	}
+}
+
+// A job lifecycle call still waiting for its result has no bracket yet, so the
+// turn is outlined as an ordinary pending call.
+func TestRenderOutlineLifecycleCallWithoutAResultIsPending(t *testing.T) {
+	t.Parallel()
+	entries := s3cov_entries(
+		s3cov_assistantCall("delegating", &llm.ToolCallData{ID: "d1", Name: "delegate"}),
+	)
+	content, _, _ := renderOutline(entries, 0, len(entries)-1)
+	if strings.Contains(content, "[status=") || !strings.Contains(content, "pending") {
+		t.Fatalf("outline for an unanswered delegate:\n%s", content)
+	}
+}
