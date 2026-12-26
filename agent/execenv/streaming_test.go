@@ -242,12 +242,21 @@ func TestStreamCommandSignalLetsTheCommandCleanUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(-h.Pid, syscall.SIGKILL) })
+	// Once Wait returns, the process id may belong to another process.
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = syscall.Kill(-h.Pid, syscall.SIGKILL)
+			_, _ = h.Wait()
+		}
+	})
 	testwait.Receive(t, "the command to install its handler", out.ready)
 
 	h.Signal()
 
-	if code, err := h.Wait(); err != nil || code != 7 {
+	code, err := h.Wait()
+	waited = true
+	if err != nil || code != 7 {
 		t.Fatalf("Wait = (%d, %v), want the command's own exit code 7", code, err)
 	}
 	if !strings.Contains(out.String(), "CLEANED") {
