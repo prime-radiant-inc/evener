@@ -385,6 +385,7 @@ func TestProject_JobLifecycleNotification(t *testing.T) {
 			wantMethod: appwire.NotifyEvenerJobStarted,
 			wantID:     "job_1",
 			wantStatus: "running",
+			wantIntent: "",
 		},
 		{
 			name: "finished with intent",
@@ -413,7 +414,7 @@ func TestProject_JobLifecycleNotification(t *testing.T) {
 				params.Job.JobID != tc.wantID || params.Job.Status != tc.wantStatus {
 				t.Fatalf("params = %+v", params)
 			}
-			if tc.wantIntent != "" && params.Job.Intent != tc.wantIntent {
+			if params.Job.Intent != tc.wantIntent {
 				t.Fatalf("params.Job.Intent = %q, want %q", params.Job.Intent, tc.wantIntent)
 			}
 		})
