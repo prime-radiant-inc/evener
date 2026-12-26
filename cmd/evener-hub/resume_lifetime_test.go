@@ -26,6 +26,96 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// scriptedResumeChild scripts the launch boundary of resumeDaemon. Wait closes
+// waiting when the launcher waits for the child and returns after the test
+// releases it; Kill closes killed once and reports killErr. A successful kill
+// fails the test if the launcher kills it more than once; a configured kill
+// failure is retried until reaped.
+type scriptedResumeChild struct {
+	waiting, killed, allowExit chan struct{}
+	exit                       chan error
+	exited, reaped             chan struct{}
+	t                          *testing.T
+	killErr                    error
+	kills                      atomic.Int32
+	releaseOnce                sync.Once
+}
+
+func newScriptedResumeChild(t *testing.T) *scriptedResumeChild {
+	return &scriptedResumeChild{
+		t:         t,
+		waiting:   make(chan struct{}),
+		killed:    make(chan struct{}),
+		allowExit: make(chan struct{}),
+	}
+}
+
+func (c *scriptedResumeChild) install(t *testing.T) {
+	t.Helper()
+	installResumeChild(t, func(*exec.Cmd) (resumeChild, error) { return c.resumeChild(), nil })
+}
+
+func (c *scriptedResumeChild) resumeChild() resumeChild {
+	return resumeChild{pid: 4242, kill: c.kill, wait: c.wait}
+}
+
+func (c *scriptedResumeChild) kill() error {
+	if c.exited != nil {
+		select {
+		case <-c.exited:
+			return os.ErrProcessDone
+		default:
+		}
+	}
+	if n := c.kills.Add(1); n > 1 {
+		if c.killErr == nil {
+			c.t.Errorf("scripted resume child killed %d times", n)
+		}
+		return c.killErr
+	}
+	close(c.killed)
+	return c.killErr
+}
+
+func (c *scriptedResumeChild) wait() error {
+	close(c.waiting) // A second Wait panics rather than silently consuming twice.
+	if c.exit != nil {
+		err := <-c.exit
+		if c.exited != nil {
+			close(c.exited)
+		}
+		return err
+	}
+	<-c.allowExit
+	if c.reaped != nil {
+		close(c.reaped)
+	}
+	return nil
+}
+
+func (c *scriptedResumeChild) release() {
+	c.releaseOnce.Do(func() { close(c.allowExit) })
+}
+
+func installResumeChild(t *testing.T, start func(*exec.Cmd) (resumeChild, error)) {
+	t.Helper()
+	original := startResumeChild
+	t.Cleanup(func() { startResumeChild = original })
+	startResumeChild = start
+}
+
+// confirmedStoppedLocks stages durable confirmed-stopped authority for aliases
+// on locks: the force-stop fence persists current, confirms its exit, and
+// finishes while ResumeRequired remains set with ExitConfirmed true.
+func confirmedStoppedLocks(t *testing.T, locks *hubcore.ResumeLocks, aliases []string, current string) {
+	t.Helper()
+	finish := beginForceStopRecoveryForTest(t, locks, aliases, current)
+	if err := locks.ConfirmForceStop(current); err != nil {
+		t.Fatal(err)
+	}
+	finish.Finish(true)
+}
+
 // The registration models an active launch at its ownership boundary; real hub
 // RPC dispatch and forceStopThread must cancel it and await cleanup before the
 // scripted external process controller may inspect or signal a ready daemon.
