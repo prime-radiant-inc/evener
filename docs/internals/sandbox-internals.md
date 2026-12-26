@@ -232,16 +232,14 @@ An individual filesystem call already in progress may still block until it retur
   A directory counts as the toolchain only when it holds the toolchain's own
   tools, so a wrapper script named `go` elsewhere grants nothing beside itself.
   It runs nothing and follows no version manager's shim: the probe works before
-  any sandbox exists, and `PATH` may name a program a project supplies. When
-  `PATH` reaches `go` through a link outside the toolchain, the resolver records
-  the link's path and the toolchain's own `go` it led to when the session
-  starts. Bubblewrap creates the link from that pair and never reads the
-  host's link. Seatbelt allows the link on that path's spelling as metadata and
-  nothing else; the kernel follows the host's link, and wherever it then leads
-  is still subject to the read roots and the denylist. A link inside an admitted
-  tree is the host's own and is left as it is; the resolver follows it to the
-  link's target and presents the first spelling outside every admitted tree,
-  pointing that at the toolchain's own `go`. The root passes through the same
+  any sandbox exists, and `PATH` may name a program a project supplies.
+  `PATH` often reaches `go` through a link, and the grant follows it to the
+  toolchain the link ends in. A link inside an admitted directory (Homebrew's
+  `/opt/homebrew/bin/go`, `/usr/local/go/bin/go`) runs as it does outside the
+  sandbox. A link from a directory the sandbox does not admit, such as
+  `~/.local/bin/go` or a Homebrew installation under the home directory, is not
+  presented, and `go` then fails in `restricted` mode; putting the toolchain's
+  own `bin` directory on `PATH` avoids it. The root passes through the same
   shared-tree guard as the developer-toolchain directories, the grant reaches
   the spawned layer only, and it adds nothing to any write surface. A toolchain
   kept inside a worktree of the session's repository is admitted with that
@@ -250,9 +248,9 @@ An individual filesystem call already in progress may still block until it retur
   no root for it, because the worktree it sits in is writable by the session
   working there. An exported `GOROOT` that reaches the admitted toolchain through
   a link (`GOROOT=$HOME/go-current`) is set to the toolchain's real path for the
-  spawn, because the sandbox presents only the launcher from that link and go
-  would otherwise look for its tools under the link's path. Any other `GOROOT`
-  stays as the user set it.
+  spawn, because the sandbox grants the toolchain only there and `go` would
+  otherwise look for its tools under the link's path. Any other `GOROOT` stays as
+  the user set it.
 
   The probed directories are treated as untrusted input, because `xcode-select -p`
   honours `$DEVELOPER_DIR`: each candidate passes through the **same shared-tree

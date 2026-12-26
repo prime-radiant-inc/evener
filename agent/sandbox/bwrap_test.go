@@ -1351,29 +1351,6 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderDevShm(t *testing.T) {
 	}
 }
 
-// TestBuildBwrapArgvLinksASpawnedLinkToItsTarget: a link the sandbox must present
-// is created from the admitted target the resolver recorded. The host's own link
-// is never read or bound: a project that repoints it between spawns must not
-// change what the sandbox exposes, and a bind over the link's path would put the
-// target file there and leave go looking for its toolchain beside the link.
-func TestBuildBwrapArgvLinksASpawnedLinkToItsTarget(t *testing.T) {
-	base := t.TempDir()
-	toolchain := filepath.Join(base, "sdk", "go")
-	link := filepath.Join(base, "local-bin", "go")
-
-	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
-	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, toolchain)
-	rp.SpawnedLinks = []PathLink{{Path: link, Target: filepath.Join(toolchain, "bin", "go")}}
-	args := buildBwrapArgv(rp, "", cwd)
-
-	if !hasSeq(args, "--symlink", filepath.Join(toolchain, "bin", "go"), link) {
-		t.Errorf("a spawned link must be created from its admitted target: %v", args)
-	}
-	if hasSeq(args, "--ro-bind", link, link) {
-		t.Errorf("a spawned link's path must not be bound: %v", args)
-	}
-}
-
 // TestBuildBwrapArgvBindsALinkedDirectoryRoot// TestBuildBwrapArgvBindsALinkedDirectoryRoot: a read root that is a link to a
 // DIRECTORY keeps the bind it always had. On a merged-usr host /bin, /sbin and
 // /lib are links into /usr, and recreating those as links changed every

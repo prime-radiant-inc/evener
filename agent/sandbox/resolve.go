@@ -112,15 +112,6 @@ type AccessScope struct {
 	WriteRoots []string
 }
 
-// PathLink is a path a spawned process names that the sandbox presents as a
-// symbolic link to Target, a file an admitted read root exposes. The host's own
-// link is never read: a link in a place the session can write can be repointed
-// between spawns, and the sandbox must keep leading to the admitted file.
-type PathLink struct {
-	Path   string
-	Target string
-}
-
 // ResolvedPolicy is the fully-resolved, backend-independent enforcement contract
 // for a session: the exact grants (per-layer read/write roots), denials
 // (MaskedPaths, git ProtectedPaths), network decision, cache strategy, and the
@@ -153,10 +144,6 @@ type ResolvedPolicy struct {
 	FileTool AccessScope
 	// Spawned is the kernel-wrapped process layer's grants (M3/M6 satisfy).
 	Spawned AccessScope
-	// SpawnedLinks are the links the sandbox presents to a spawned process
-	// (PathLink). Restricted mode only: its filesystem is built from admitted
-	// roots, and a program PATH names through a link needs that link to exist.
-	SpawnedLinks []PathLink
 
 	// MaskedPaths are absolute paths denied in BOTH layers (the secrets +
 	// pseudo-fs denylist). Enforcement treats each as a subtree prefix (masking
@@ -429,89 +416,20 @@ var defaultSystemReadRoots = []string{
 // the session's own worktree.
 var sharedTempRoots = []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
 
-// maxGoLauncherHops bounds the links goToolchainLinks follows from the launcher
-// on PATH: more than any real installation chains, so a loop ends in no link
-// presented.
-const maxGoLauncherHops = 8
-
-// goToolchainLinks names the Go toolchain's launcher for restricted mode: the
-// link PATH uses when it lies outside the toolchain, paired with the toolchain's
-// own go, which an admitted read root exposes. The sandbox makes the link from
-// that pair and never reads the host's, so a link a task repoints between
-// spawns leads nowhere new. A spelling an admitted tree already exposes is the
-// host's own link, and the sandbox follows it to that link's target, so the
-// target must be exposed too, and so on until the executable. The first
-// spelling outside every admitted tree is the one presented; it points
-// straight at the executable, so the links after it never matter.
-func goToolchainLinks(host HostFacts, granted []string, worktree string) []PathLink {
-	target := filepath.Join(host.GoRoot, "bin", "go")
-	if host.GoRoot == "" || host.GoLinkPath == "" || host.GoLinkPath == target {
-		return nil
-	}
-	if !slices.Contains(granted, host.GoRoot) && !underByIdentity(host.GoRoot, worktree) {
-		return nil // the toolchain itself was not admitted
-	}
-	for path, hops := host.GoLinkPath, 0; hops < maxGoLauncherHops; hops++ {
-		if path == target {
-			return nil
-		}
-		if !isUnderAnyRoot(path, granted) {
-			link := guardedHostRoots([]string{path}, host.Home, worktree)
-			if len(link) != 1 {
-				return nil
-			}
-			return []PathLink{{Path: link[0], Target: target}}
-		}
-		next, err := os.Readlink(path)
-		if err != nil {
-			return nil // the admitted tree holds the executable itself
-		}
-		if !filepath.IsAbs(next) {
-			next = filepath.Join(filepath.Dir(path), next)
-		}
-		path = filepath.Clean(next)
-	}
-	return nil
-}
-
-// repositoryWorktrees lists the working-tree roots of the repository layout
-// belongs to: the main worktree when the common dir is a repository's own .git,
-// and every linked worktree its registry still names. Like ClassifyWorkspace
-// it reads git's metadata directly (<common>/worktrees/<id>/gitdir holds a
-// linked worktree's .git path), so resolving runs no git.
-func repositoryWorktrees(layout GitLayout) []string {
-	var roots []string
-	if filepath.Base(layout.CommonDir) == ".git" {
-		roots = append(roots, filepath.Dir(layout.CommonDir))
-	}
-	registry := filepath.Join(layout.CommonDir, "worktrees")
-	entries, err := os.ReadDir(registry)
+// insideAnotherWorktree reports whether the Go toolchain at dir sits inside a
+// worktree of the session's repository other than the worktree being resolved.
+// The toolchain's own nearest git entry answers that: a toolchain sharing the
+// session's common git directory below another worktree's root lies in a tree
+// the session working there can write. git's worktree registry is not read: an
+// entry naming a directory that is no longer a worktree suppresses nothing.
+// An entry that cannot be read counts as another worktree, so the toolchain is
+// not granted.
+func insideAnotherWorktree(dir string, layout GitLayout, worktree string, ceilings []string) bool {
+	around, err := ClassifyWorkspace(dir, ceilings)
 	if err != nil {
-		return roots
+		return true
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		named, err := os.ReadFile(filepath.Join(registry, entry.Name(), "gitdir"))
-		if err != nil {
-			continue
-		}
-		gitdir := strings.TrimSpace(string(named))
-		if filepath.Base(gitdir) != ".git" {
-			continue
-		}
-		roots = append(roots, filepath.Dir(gitdir))
-	}
-	return roots
-}
-
-// insideAnotherWorktree reports whether dir lies in a worktree of layout's
-// repository other than the one being resolved.
-func insideAnotherWorktree(dir string, layout GitLayout, worktree string) bool {
-	return slices.ContainsFunc(repositoryWorktrees(layout), func(root string) bool {
-		return !sameFile(root, worktree) && underByIdentity(dir, root)
-	})
+	return around.Kind != NonGit && sameFile(around.CommonDir, layout.CommonDir) && !sameFile(around.WorktreeRoot, worktree)
 }
 
 // guardedHostRoots filters host-derived grant candidates (the developer-toolchain
@@ -662,9 +580,6 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		resolveHost:         host,
 	}
 	rp.FileTool, rp.Spawned = scopesFor(policy, host, layout, worktree)
-	if policy.Mode == ModeRestricted {
-		rp.SpawnedLinks = goToolchainLinks(host, rp.Spawned.ReadRoots, worktree)
-	}
 	rp.configMasks = configMasks
 	// The masks' state is recorded before admission judges them, so a mask
 	// that changes in between differs from this record and is judged again
@@ -696,9 +611,6 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	rp.FileTool.WriteRoots = filterMasked(rp.FileTool.WriteRoots, rp)
 	rp.Spawned.ReadRoots = filterMasked(rp.Spawned.ReadRoots, wholeMask)
 	rp.Spawned.WriteRoots = filterMasked(rp.Spawned.WriteRoots, rp)
-	rp.SpawnedLinks = slices.DeleteFunc(rp.SpawnedLinks, func(l PathLink) bool {
-		return len(filterMasked([]string{l.Path}, wholeMask)) == 0
-	})
 	// Caches are overlaid, and a missing root is created on the host, so a
 	// cache root must never be a masked path either (#4542 review).
 	rp.CacheRoots = filterMasked(rp.CacheRoots, wholeMask)
@@ -1209,7 +1121,7 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
 		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
-		if len(goRoot) == 1 && (underByIdentity(goRoot[0], worktree) || insideAnotherWorktree(goRoot[0], layout, worktree)) {
+		if len(goRoot) == 1 && (underByIdentity(goRoot[0], worktree) || insideAnotherWorktree(goRoot[0], layout, worktree, host.GitCeilingDirs)) {
 			// Admitted with a worktree of this repository, this session's or
 			// another's. Naming it again would grant whatever a task working
 			// in that worktree replaces it with. Containment is judged by file

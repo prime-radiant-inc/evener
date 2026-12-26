@@ -120,7 +120,6 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 			for name, base := range goRootHosts(tc.goRoot) {
 				host := base
 				host.Home = home
-				host.GoLinkPath = tc.goRoot
 				rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
 				if err != nil {
 					t.Fatalf("Resolve(%s): %v", name, err)
@@ -138,39 +137,9 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 	}
 }
 
-// TestRestrictedGrantsGoLinkToSpawnedOnly: when PATH reaches go through a link
-// outside the toolchain, the sandbox presents that link's path as a link to the
-// toolchain's own go. The pair names the admitted file, so a host link repointed
-// between spawns leads nowhere new, and the link is never a read root of its own.
-func TestRestrictedGrantsGoLinkToSpawnedOnly(t *testing.T) {
-	t.Parallel()
-	root := goRootDir(t)
-	link := goLink(t, filepath.Join(root, "bin", "go"), t.TempDir())
-	cwd := mainRepo(t)
-
-	for name, base := range goRootHosts(root) {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			host := base
-			host.GoLinkPath = link
-			rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
-			if err != nil {
-				t.Fatalf("Resolve(restricted): %v", err)
-			}
-			want := []PathLink{{Path: link, Target: filepath.Join(root, "bin", "go")}}
-			if !slices.Equal(rp.SpawnedLinks, want) {
-				t.Errorf("restricted spawned links = %+v, want %+v", rp.SpawnedLinks, want)
-			}
-			if slices.Contains(rp.Spawned.ReadRoots, link) || slices.Contains(rp.FileTool.ReadRoots, link) {
-				t.Errorf("the go link %q must not be a read root: spawned %v, file tool %v", link, rp.Spawned.ReadRoots, rp.FileTool.ReadRoots)
-			}
-		})
-	}
-}
-
 // TestGoToolchainInsideTheWorktreeAddsNoRoot: a toolchain the checkout ships is
 // admitted with the worktree. Naming it again as a root would grant whatever
-// replaces it, so only a launcher link outside the worktree is still recorded.
+// replaces it.
 func TestGoToolchainInsideTheWorktreeAddsNoRoot(t *testing.T) {
 	t.Parallel()
 	cwd := writableMainRepo(t)
@@ -179,19 +148,15 @@ func TestGoToolchainInsideTheWorktreeAddsNoRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cwd, "vendor")) })
-	link := goLink(t, filepath.Join(toolchain, "bin", "go"), t.TempDir())
 
 	host := darwinSeatbeltHost()
-	host.GoRoot, host.GoLinkPath = toolchain, link
+	host.GoRoot = toolchain
 	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
 	if err != nil {
 		t.Fatalf("Resolve(restricted): %v", err)
 	}
 	if slices.Contains(rp.Spawned.ReadRoots, toolchain) {
 		t.Errorf("a toolchain inside the worktree must not be a read root of its own: %v", rp.Spawned.ReadRoots)
-	}
-	if want := []PathLink{{Path: link, Target: filepath.Join(toolchain, "bin", "go")}}; !slices.Equal(rp.SpawnedLinks, want) {
-		t.Errorf("spawned links = %+v, want %+v", rp.SpawnedLinks, want)
 	}
 }
 
@@ -226,19 +191,14 @@ func TestProbeGoRootNamesTheToolchainOnPath(t *testing.T) {
 	goBin := filepath.Join(root, "bin", "go")
 	link := goLink(t, goBin, t.TempDir())
 
-	// PATH reaches go through the toolchain's own bin directory, or through a
-	// link from another bin directory. Either way the grant is the toolchain
-	// the binary lives in; a link outside it is reported too, because that is
-	// the spelling a spawned command runs.
-	for name, tc := range map[string]struct{ path, wantLink string }{
-		"the toolchain's own bin directory": {goBin, ""},
-		"a link from another bin directory": {link, link},
+	for name, path := range map[string]string{
+		"the toolchain's own bin directory": goBin,
+		"a link from another bin directory": link,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, gotLink := probeGoRoot(goRootProbeSystem{goBin: tc.path})
-			if got != root || gotLink != tc.wantLink {
-				t.Errorf("probeGoRoot(%q) = (%q, %q), want (%q, %q)", tc.path, got, gotLink, root, tc.wantLink)
+			if got := probeGoRoot(goRootProbeSystem{goBin: path}); got != root {
+				t.Errorf("probeGoRoot(%q) = %q, want %q", path, got, root)
 			}
 		})
 	}
@@ -274,8 +234,8 @@ func TestProbeGoRootContributesNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got, link := probeGoRoot(goRootProbeSystem{goBin: tc.path}); got != "" || link != "" {
-				t.Errorf("probeGoRoot(%q) = (%q, %q), want nothing", tc.path, got, link)
+			if got := probeGoRoot(goRootProbeSystem{goBin: tc.path}); got != "" {
+				t.Errorf("probeGoRoot(%q) = %q, want nothing", tc.path, got)
 			}
 		})
 	}
@@ -305,19 +265,18 @@ func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 		commandPath string
 		system      goRootProbeSystem
 		wantRoot    string
-		wantLink    string
 	}{
-		{"go is on the command PATH only", direct, goRootProbeSystem{noGoOnProcessPath: true}, root, filepath.Join(direct, "go")},
-		{"the command PATH links to it", linked, goRootProbeSystem{noGoOnProcessPath: true}, root, filepath.Join(linked, "go")},
-		{"the command PATH names a directory called go", directory, goRootProbeSystem{goBin: goBin}, "", ""},
-		{"the command PATH holds no go", empty, goRootProbeSystem{goBin: goBin}, "", ""},
-		{"no command PATH leaves this process's", "", goRootProbeSystem{goBin: goBin}, root, ""},
+		{"go is on the command PATH only", direct, goRootProbeSystem{noGoOnProcessPath: true}, root},
+		{"the command PATH links to it", linked, goRootProbeSystem{noGoOnProcessPath: true}, root},
+		{"the command PATH names a directory called go", directory, goRootProbeSystem{goBin: goBin}, ""},
+		{"the command PATH holds no go", empty, goRootProbeSystem{goBin: goBin}, ""},
+		{"no command PATH leaves this process's", "", goRootProbeSystem{goBin: goBin}, root},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			facts := (RealProber{system: tc.system, CommandPATH: tc.commandPath}).Probe()
-			if facts.GoRoot != tc.wantRoot || facts.GoLinkPath != tc.wantLink {
-				t.Errorf("probe = (%q, %q), want (%q, %q)", facts.GoRoot, facts.GoLinkPath, tc.wantRoot, tc.wantLink)
+			if facts.GoRoot != tc.wantRoot {
+				t.Errorf("probe found the toolchain at %q, want %q", facts.GoRoot, tc.wantRoot)
 			}
 		})
 	}
@@ -362,38 +321,6 @@ func TestGoToolchainInsideTheWorktreeIsKnownByIdentity(t *testing.T) {
 	}
 }
 
-// TestRestrictedPresentsEachLauncherHopOutsideAdmittedTrees: a launcher
-// inside an admitted tree is the host's own link and the sandbox follows it to
-// its next hop. When that hop lies outside every admitted tree the sandbox has
-// nothing there, so the resolver presents that spelling as a link to the
-// toolchain's go and leaves the hop inside the admitted tree as it is.
-func TestRestrictedPresentsEachLauncherHopOutsideAdmittedTrees(t *testing.T) {
-	t.Parallel()
-	root := goRootDir(t)
-	target := filepath.Join(root, "bin", "go")
-	next := goLink(t, target, t.TempDir())
-	cwd := writableMainRepo(t)
-	if err := os.MkdirAll(filepath.Join(cwd, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cwd, "bin")) })
-	visible := filepath.Join(cwd, "bin", "go")
-	if err := os.Symlink(next, visible); err != nil {
-		t.Fatal(err)
-	}
-
-	host := darwinSeatbeltHost()
-	host.GoRoot, host.GoLinkPath = root, visible
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
-	if err != nil {
-		t.Fatalf("Resolve(restricted): %v", err)
-	}
-	want := []PathLink{{Path: next, Target: target}}
-	if !slices.Equal(rp.SpawnedLinks, want) {
-		t.Errorf("restricted spawned links = %+v, want the hop outside the admitted trees alone, %+v", rp.SpawnedLinks, want)
-	}
-}
-
 // namesToolchain reports whether any granted root is the toolchain directory
 // or lies inside it: the toolchain granted as a root of its own.
 func namesToolchain(roots []string, toolchain string) bool {
@@ -414,13 +341,10 @@ func TestRestrictedAdmitsAToolchainInAnotherWorktreeOnlyThere(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	link := goLink(t, filepath.Join(toolchain, "bin", "go"), t.TempDir())
-
 	for name, base := range goRootHosts(toolchain) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			host := base
-			host.GoLinkPath = link
 			inItsWorktree, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, laneA)
 			if err != nil {
 				t.Fatalf("Resolve(restricted) in the toolchain's worktree: %v", err)
@@ -428,19 +352,12 @@ func TestRestrictedAdmitsAToolchainInAnotherWorktreeOnlyThere(t *testing.T) {
 			if namesToolchain(inItsWorktree.Spawned.ReadRoots, toolchain) {
 				t.Errorf("a toolchain inside the worktree became a read root of its own: %v", inItsWorktree.Spawned.ReadRoots)
 			}
-			if len(inItsWorktree.SpawnedLinks) != 1 {
-				t.Errorf("the launcher outside the worktree must still be presented: %+v", inItsWorktree.SpawnedLinks)
-			}
-
 			elsewhere, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, laneB)
 			if err != nil {
 				t.Fatalf("Resolve(restricted) in a sibling worktree: %v", err)
 			}
 			if namesToolchain(elsewhere.Spawned.ReadRoots, toolchain) {
 				t.Errorf("a toolchain kept in another worktree became a read root here: %v", elsewhere.Spawned.ReadRoots)
-			}
-			if len(elsewhere.SpawnedLinks) != 0 {
-				t.Errorf("a launcher for a toolchain kept in another worktree must not be presented: %+v", elsewhere.SpawnedLinks)
 			}
 			moved, err := elsewhere.ReRoot(laneA)
 			if err != nil {
@@ -457,5 +374,52 @@ func TestRestrictedAdmitsAToolchainInAnotherWorktreeOnlyThere(t *testing.T) {
 				t.Errorf("after moving out of the toolchain's worktree it became a read root of its own: %v", moved.Spawned.ReadRoots)
 			}
 		})
+	}
+}
+
+// TestRestrictedGrantsAToolchainUnderAStaleWorktreeRegistration: git's worktree
+// registry can still name a directory that is no longer a worktree. A toolchain
+// installed there is an ordinary one outside every worktree and is granted;
+// what decides is the toolchain's own place, not an old registration.
+func TestRestrictedGrantsAToolchainUnderAStaleWorktreeRegistration(t *testing.T) {
+	t.Parallel()
+	cwd := writableMainRepo(t)
+	outside := t.TempDir()
+	toolchain := filepath.Join(outside, "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(cwd, ".git", "worktrees", "stale")
+	if err := os.MkdirAll(registry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, "gitdir"), []byte(filepath.Join(outside, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	host := darwinSeatbeltHost()
+	host.GoRoot = toolchain
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	if !slices.Contains(rp.Spawned.ReadRoots, toolchain) {
+		t.Errorf("a toolchain under a directory an old registry entry names was not granted: %v", rp.Spawned.ReadRoots)
+	}
+}
+
+// TestRestrictedGrantsAToolchainToASessionOutsideAnyRepository: a session in a
+// directory that is not a git worktree gets the toolchain grant as usual.
+func TestRestrictedGrantsAToolchainToASessionOutsideAnyRepository(t *testing.T) {
+	t.Parallel()
+	toolchain := goRootDir(t)
+	host := darwinSeatbeltHost()
+	host.GoRoot = toolchain
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, t.TempDir())
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	if !slices.Contains(rp.Spawned.ReadRoots, toolchain) {
+		t.Errorf("a toolchain was not granted to a session outside any repository: %v", rp.Spawned.ReadRoots)
 	}
 }

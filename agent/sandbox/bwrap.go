@@ -138,12 +138,6 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 		reboundRO[r] = true
 		add("--ro-bind", r, r)
 	}
-	// A link the sandbox must present is made from the admitted target the
-	// resolver recorded (PathLink). The host's own link is never read or bound,
-	// and the link is created after every bind above so none covers it.
-	for _, link := range rp.SpawnedLinks {
-		add("--symlink", link.Target, link.Path)
-	}
 	// A re-bound root can contain the session tmp (the scratch tree, or a
 	// /dev/shm workspace whose session scratch lives beneath it); its read-only
 	// mount would cover the writable session tmp bound above, so bind the
