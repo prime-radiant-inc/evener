@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -2058,6 +2059,16 @@ func TestHubRelayIdleRetirementYieldsToSubscriptionAtCaptureBoundary(t *testing.
 	if err := <-rejoinResult; err != nil {
 		t.Fatalf("rejoin ThreadRead: %v", err)
 	}
+	// The fan-out reads a delivery only once its idle pass has decided.
+	select {
+	case lease.deliveries <- appsource.RelayDelivery{Notification: appwire.Notification{
+		Method: appwire.NotifyOverlayDelta,
+		Params: testRawJSON(t, appwire.OverlayDeltaParams{Ref: thread.Evener.Ref, ThreadID: thread.ID, Delta: "live"}),
+	}}:
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("the idle pass retired the listener of a live subscriber")
+	}
+	awaitHubNotification(t, rejoin, appwire.NotifyOverlayDelta)
 	if got := lease.listenCallCount(); got != 1 {
 		t.Fatalf("RelaySession Listen calls = %d, want the boundary subscription to retain the existing listener", got)
 	}
