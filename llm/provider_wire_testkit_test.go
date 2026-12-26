@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,6 +215,31 @@ func providerRequest(provider, model string) llm.Request {
 		Model:    model,
 		Messages: []llm.Message{llm.User("hi")},
 	}
+}
+
+// attemptContext attaches a fresh attempt group and sink to the background
+// context, the shape every wire test's completion call uses.
+func attemptContext(groupID string, sink llm.APIAttemptSink) context.Context {
+	return llm.WithAPIAttemptSink(
+		llm.WithAPIAttemptGroup(context.Background(), llm.NewAPIAttemptGroup(groupID)),
+		sink,
+	)
+}
+
+// redirectRequest is one request a redirect test's server received.
+type redirectRequest struct {
+	method string
+	url    *url.URL
+	header http.Header
+	body   []byte
+}
+
+func cloneURL(source *url.URL) *url.URL {
+	if source == nil {
+		return nil
+	}
+	clone := *source
+	return &clone
 }
 
 // redirectProviderOptions parameterizes the redirect server the core wire
