@@ -605,7 +605,7 @@ func mustRegister(t *testing.T, r *Registry, tool RegisteredTool) {
 	}
 }
 
-func registerTextResultTool(t *testing.T, reg *Registry, result TextResult, limit schema.ToolOutputLimit) {
+func registerResultTool(t *testing.T, reg *Registry, result any, limit schema.ToolOutputLimit) {
 	t.Helper()
 	mustRegister(t, reg, RegisteredTool{
 		Definition: llm.ToolDefinition{Name: "t"},
@@ -633,7 +633,7 @@ func TestToolRegistry_TruncatedTextResultKeepsModelSource(t *testing.T) {
 	reg := NewRegistry()
 	large := strings.Repeat("model-facing\n", 3000)
 	event := "different event-facing body"
-	registerTextResultTool(t, reg, TextResult{Output: large, FullOutput: event},
+	registerResultTool(t, reg, TextResult{Output: large, FullOutput: event},
 		schema.ToolOutputLimit{MaxChars: 100, Strategy: schema.TruncHeadTail})
 
 	got := executeTestTool(t, reg)
@@ -650,10 +650,14 @@ func TestToolRegistry_TruncatedTextResultKeepsModelSource(t *testing.T) {
 
 func TestToolRegistry_TruncatedResultsKeepRecoverableSource(t *testing.T) {
 	tests := []struct {
-		name       string
-		model      string
-		limit      schema.ToolOutputLimit
-		wantMarker string
+		name            string
+		model           string
+		limit           schema.ToolOutputLimit
+		wantMarker      string
+		plain           bool
+		wantContains    []string
+		wantNotContains []string
+		maxOutputChars  int
 	}{
 		{
 			name:       "head-tail characters",
@@ -685,13 +689,35 @@ func TestToolRegistry_TruncatedResultsKeepRecoverableSource(t *testing.T) {
 			limit:      schema.ToolOutputLimit{MaxChars: 1000, MaxLines: 4, Strategy: schema.TruncHeadTail},
 			wantMarker: "[... 4 lines omitted ...]",
 		},
+		{
+			name:           "plain tail characters keep full output and bound",
+			model:          strings.Repeat("x", 2000),
+			limit:          schema.ToolOutputLimit{MaxChars: 200, Strategy: schema.TruncTail},
+			wantMarker:     "[Output truncated: 1800 characters removed from the beginning.]",
+			plain:          true,
+			maxOutputChars: 400,
+		},
+		{
+			name:            "head-tail lines keep both ends",
+			model:           "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9",
+			limit:           schema.ToolOutputLimit{MaxChars: 10_000, MaxLines: 4, Strategy: schema.TruncHeadTail},
+			wantMarker:      "[... 6 lines omitted ...]",
+			plain:           true,
+			wantContains:    []string{"l0", "l1", "l8", "l9"},
+			wantNotContains: []string{"l2", "l7"},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reg := NewRegistry()
-			event := "event-facing " + tt.name
-			registerTextResultTool(t, reg, TextResult{Output: tt.model, FullOutput: event}, tt.limit)
+			result := any(tt.model)
+			wantFullOutput := tt.model
+			if !tt.plain {
+				wantFullOutput = "event-facing " + tt.name
+				result = TextResult{Output: tt.model, FullOutput: wantFullOutput}
+			}
+			registerResultTool(t, reg, result, tt.limit)
 
 			got := executeTestTool(t, reg)
 			if !got.Truncated {
@@ -703,11 +729,24 @@ func TestToolRegistry_TruncatedResultsKeepRecoverableSource(t *testing.T) {
 			if got.RecoverableOutput != tt.model {
 				t.Fatalf("RecoverableOutput changed: got %q, want %q", got.RecoverableOutput, tt.model)
 			}
-			if got.FullOutput != event {
-				t.Fatalf("FullOutput = %q, want %q", got.FullOutput, event)
+			if got.FullOutput != wantFullOutput {
+				t.Fatalf("FullOutput = %q, want %q", got.FullOutput, wantFullOutput)
 			}
 			if !strings.Contains(got.Output, tt.wantMarker) {
 				t.Fatalf("Output missing neutral count marker %q: %q", tt.wantMarker, got.Output)
+			}
+			for _, want := range tt.wantContains {
+				if !strings.Contains(got.Output, want) {
+					t.Fatalf("Output missing %q: %q", want, got.Output)
+				}
+			}
+			for _, forbidden := range tt.wantNotContains {
+				if strings.Contains(got.Output, forbidden) {
+					t.Fatalf("Output contains omitted content %q: %q", forbidden, got.Output)
+				}
+			}
+			if tt.maxOutputChars > 0 && len(got.Output) > tt.maxOutputChars {
+				t.Fatalf("Output length = %d, want at most %d: %q", len(got.Output), tt.maxOutputChars, got.Output)
 			}
 			lowerOutput := strings.ToLower(got.Output)
 			for _, forbidden := range []string{"event stream", "re-run", "rerun", "narrow", "target"} {
@@ -735,7 +774,7 @@ func TestToolRegistry_SearchTruncationMarkersAreNotes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := NewRegistry()
-			registerTextResultTool(t, reg, TextResult{Output: tc.model}, tc.limit)
+			registerResultTool(t, reg, TextResult{Output: tc.model}, tc.limit)
 			got := executeTestTool(t, reg)
 			if !got.Truncated {
 				t.Fatal("expected Truncated")
@@ -766,7 +805,7 @@ func TestToolRegistry_IsTruncatedOutput(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := NewRegistry()
-			registerTextResultTool(t, reg, TextResult{Output: body}, tc.limit)
+			registerResultTool(t, reg, TextResult{Output: body}, tc.limit)
 			got := executeTestTool(t, reg)
 			if !got.Truncated {
 				t.Fatal("expected Truncated")
@@ -823,7 +862,7 @@ func TestToolRegistry_TruncatedMarkerCollisionsStillReportLimiting(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reg := NewRegistry()
-			registerTextResultTool(t, reg, TextResult{Output: tt.model, FullOutput: "event-facing body"}, tt.limit)
+			registerResultTool(t, reg, TextResult{Output: tt.model, FullOutput: "event-facing body"}, tt.limit)
 
 			got := executeTestTool(t, reg)
 			if !got.Truncated {
@@ -843,7 +882,7 @@ func TestToolRegistry_UntruncatedSplitTextResultKeepsModelSource(t *testing.T) {
 	reg := NewRegistry()
 	model := "model-facing body"
 	event := "different event-facing body"
-	registerTextResultTool(t, reg, TextResult{Output: model, FullOutput: event},
+	registerResultTool(t, reg, TextResult{Output: model, FullOutput: event},
 		schema.ToolOutputLimit{MaxChars: 100, Strategy: schema.TruncHeadTail})
 
 	got := executeTestTool(t, reg)
@@ -862,22 +901,10 @@ func TestToolRegistry_UntruncatedSplitTextResultKeepsModelSource(t *testing.T) {
 }
 
 func TestToolRegistry_TextResultKeepsFullOutput(t *testing.T) {
-	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return TextResult{Output: "short", FullOutput: strings.Repeat("x", 2000)}, nil
-		},
-		Limit: schema.ToolOutputLimit{MaxChars: 10, Strategy: schema.TruncTail},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: json.RawMessage(`{}`),
-	})
-	if res.IsError {
-		t.Fatalf("unexpected error")
-	}
+	reg := NewRegistry()
+	registerResultTool(t, reg, TextResult{Output: "short", FullOutput: strings.Repeat("x", 2000)},
+		schema.ToolOutputLimit{MaxChars: 10, Strategy: schema.TruncTail})
+	res := executeTestTool(t, reg)
 	if res.Output != "short" {
 		t.Fatalf("Output = %q, want short", res.Output)
 	}
@@ -887,26 +914,10 @@ func TestToolRegistry_TextResultKeepsFullOutput(t *testing.T) {
 }
 
 func TestToolRegistry_TruncationOrder_CharsFirstThenLines(t *testing.T) {
-	r := NewRegistry()
 	full := strings.Repeat("0123456789\n", 100) // ~1100 chars, many lines
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			_ = args
-			return full, nil
-		},
-		Limit: schema.ToolOutputLimit{MaxChars: 200, MaxLines: 2, Strategy: schema.TruncTail},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: json.RawMessage(`{}`),
-	})
-	if res.IsError {
-		t.Fatalf("unexpected error")
-	}
+	reg := NewRegistry()
+	registerResultTool(t, reg, full, schema.ToolOutputLimit{MaxChars: 200, MaxLines: 2, Strategy: schema.TruncTail})
+	res := executeTestTool(t, reg)
 	if !strings.Contains(res.Output, "characters removed from the beginning") {
 		t.Fatalf("expected character truncation marker (chars-first), got:\n%s", res.Output)
 	}
@@ -1562,18 +1573,10 @@ func TestToolRegistry_GlobAndGrep_HeadFirstBoundedNoFrontTruncation(t *testing.T
 func TestToolRegistry_RequireCompleteOutputFailsOnTruncation(t *testing.T) {
 	r := NewRegistry()
 	body := strings.Repeat("complete-content-line\n", 400)
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "big_state"},
-		Limit:      schema.ToolOutputLimit{MaxChars: 128, Strategy: schema.TruncTail},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			_ = args
-			return StateResult{Output: body, RequireCompleteOutput: true, State: map[string]any{"id": 1}}, nil
-		},
-	})
+	registerResultTool(t, r, StateResult{Output: body, RequireCompleteOutput: true, State: map[string]any{"id": 1}},
+		schema.ToolOutputLimit{MaxChars: 128, Strategy: schema.TruncTail})
 	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID: "c1", Name: "big_state", Arguments: json.RawMessage(`{}`),
+		ID: "c1", Name: "t", Arguments: json.RawMessage(`{}`),
 	})
 	if !res.IsError {
 		t.Fatalf("expected complete-delivery failure, got output of %d chars", len(res.Output))
@@ -1593,17 +1596,10 @@ func TestToolRegistry_RequireCompleteOutputFailsOnTruncation(t *testing.T) {
 // A complete output under the configured limit passes through untouched.
 func TestToolRegistry_RequireCompleteOutputWithinLimit(t *testing.T) {
 	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "small_state"},
-		Limit:      schema.ToolOutputLimit{MaxChars: 128, Strategy: schema.TruncTail},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return StateResult{Output: "complete", RequireCompleteOutput: true}, nil
-		},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID: "c1", Name: "small_state", Arguments: json.RawMessage(`{}`),
-	})
-	if res.IsError || res.Truncated || res.Output != "complete" || res.FullOutput != "complete" {
+	registerResultTool(t, r, StateResult{Output: "complete", RequireCompleteOutput: true},
+		schema.ToolOutputLimit{MaxChars: 128, Strategy: schema.TruncTail})
+	res := executeTestTool(t, r)
+	if res.Truncated || res.Output != "complete" || res.FullOutput != "complete" {
 		t.Fatalf("complete in-limit result = %+v", res)
 	}
 }
@@ -1613,17 +1609,9 @@ func TestToolRegistry_RequireCompleteOutputWithinLimit(t *testing.T) {
 func TestToolRegistry_StateResultWithoutOptInStillTruncates(t *testing.T) {
 	r := NewRegistry()
 	body := strings.Repeat("partial-content-line\n", 400)
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "ordinary_state"},
-		Limit:      schema.ToolOutputLimit{MaxChars: 128, Strategy: schema.TruncTail},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return StateResult{Output: body}, nil
-		},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID: "c1", Name: "ordinary_state", Arguments: json.RawMessage(`{}`),
-	})
-	if res.IsError || !res.Truncated || len(res.Output) >= len(body) {
+	registerResultTool(t, r, StateResult{Output: body}, schema.ToolOutputLimit{MaxChars: 128, Strategy: schema.TruncTail})
+	res := executeTestTool(t, r)
+	if !res.Truncated || len(res.Output) >= len(body) {
 		t.Fatalf("ordinary over-limit result = error=%v truncated=%v outputLen=%d", res.IsError, res.Truncated, len(res.Output))
 	}
 }
@@ -1698,6 +1686,7 @@ func TestToolRegistry_ExecuteCall_AskUserShorthandPreservesIntent(t *testing.T) 
 func TestRegistry_MarksPreExecutionRejections(t *testing.T) {
 	// registerProbe registers a tool that counts its own executions, so a
 	type probeOpts struct {
+		parameters    map[string]any
 		preValidate   func(map[string]any) error
 		normalizeArgs func(map[string]any) (map[string]any, error)
 	}
@@ -1708,11 +1697,7 @@ func TestRegistry_MarksPreExecutionRejections(t *testing.T) {
 			Definition: llm.ToolDefinition{
 				Name:        name,
 				Description: "rejection probe",
-				Parameters: map[string]any{
-					"type":       "object",
-					"properties": map[string]any{"path": map[string]any{"type": "string"}},
-					"required":   []string{"path"},
-				},
+				Parameters:  opts.parameters,
 			},
 			PreValidate:   opts.preValidate,
 			NormalizeArgs: opts.normalizeArgs,
@@ -1727,6 +1712,11 @@ func TestRegistry_MarksPreExecutionRejections(t *testing.T) {
 		}
 		return &calls
 	}
+	probeParameters := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"path": map[string]any{"type": "string"}},
+		"required":   []string{"path"},
+	}
 	// assertRejectedRefusal checks the refusal named its flag and that the tool
 	// never executed.
 	assertRejectedRefusal := func(t *testing.T, res ExecResult, calls *int) {
@@ -1739,61 +1729,105 @@ func TestRegistry_MarksPreExecutionRejections(t *testing.T) {
 		}
 	}
 
-	t.Run("unknown_tool", func(t *testing.T) {
-		reg := NewRegistry()
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "unknown_tool", ID: "id", Arguments: json.RawMessage(`{}`)})
-		assertRejectedRefusal(t, res, nil)
-	})
-
-	t.Run("validate_raw_arguments", func(t *testing.T) {
-		reg := NewRegistry()
-		calls := registerProbe(t, reg, "probe", probeOpts{})
-		oversized := json.RawMessage(strings.Repeat("a", MaxToolArgumentBytes+1))
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "probe", ID: "id", Arguments: oversized})
-		assertRejectedRefusal(t, res, calls)
-	})
-
-	t.Run("invalid_arguments_json", func(t *testing.T) {
-		reg := NewRegistry()
-		calls := registerProbe(t, reg, "probe", probeOpts{})
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{"path":`)})
-		assertRejectedRefusal(t, res, calls)
-	})
-
-	t.Run("ask_user_shorthand_normalization", func(t *testing.T) {
-		reg := NewRegistry()
-		calls := registerProbe(t, reg, "ask_user", probeOpts{})
-		// A question without its options is the incomplete-shorthand refusal.
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "ask_user", ID: "id", Arguments: json.RawMessage(`{"question":"q"}`)})
-		assertRejectedRefusal(t, res, calls)
-	})
-
-	t.Run("normalize_args", func(t *testing.T) {
-		reg := NewRegistry()
-		calls := registerProbe(t, reg, "probe", probeOpts{
+	oversized := json.RawMessage(strings.Repeat("a", MaxToolArgumentBytes+1))
+	atSizeCap := json.RawMessage(strings.Repeat("a", MaxToolArgumentBytes))
+	for _, tc := range []struct {
+		name            string
+		registerName    string
+		parameters      map[string]any
+		preValidate     func(map[string]any) error
+		normalizeArgs   func(map[string]any) (map[string]any, error)
+		call            llm.ToolCallData
+		wantSubstrings  []string
+		wantOutput      string
+		wantNotContains []string
+	}{
+		{
+			name:           "unknown_tool",
+			call:           llm.ToolCallData{Name: "unknown_tool", ID: "id", Arguments: json.RawMessage(`{}`)},
+			wantSubstrings: []string{"unknown tool"},
+		},
+		{
+			name:         "validate_raw_arguments",
+			registerName: "probe",
+			parameters:   probeParameters,
+			call:         llm.ToolCallData{Name: "probe", ID: "id", Arguments: oversized},
+			wantOutput:   fmt.Sprintf("tool arguments too large: %d bytes exceeds the %d byte limit", len(oversized), MaxToolArgumentBytes),
+		},
+		{
+			name:            "arguments_at_size_cap",
+			registerName:    "t",
+			call:            llm.ToolCallData{Name: "t", ID: "c1", Arguments: atSizeCap},
+			wantSubstrings:  []string{"invalid tool arguments JSON"},
+			wantNotContains: []string{"too large"},
+		},
+		{
+			name:           "invalid_arguments_json",
+			registerName:   "probe",
+			parameters:     probeParameters,
+			call:           llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{"path":`)},
+			wantSubstrings: []string{"invalid tool arguments JSON"},
+		},
+		{
+			// A question without its options is the incomplete-shorthand refusal.
+			name:         "ask_user_shorthand_normalization",
+			registerName: "ask_user",
+			parameters:   probeParameters,
+			call:         llm.ToolCallData{Name: "ask_user", ID: "id", Arguments: json.RawMessage(`{"question":"q"}`)},
+		},
+		{
+			name:         "normalize_args",
+			registerName: "probe",
+			parameters:   probeParameters,
 			normalizeArgs: func(map[string]any) (map[string]any, error) {
 				return nil, errors.New("normalize refused")
 			},
+			call: llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{"path":"x"}`)},
+		},
+		{
+			name:         "prevalidate",
+			registerName: "probe",
+			parameters:   probeParameters,
+			preValidate: func(map[string]any) error {
+				return errors.New("prevalidate refused")
+			},
+			call: llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{"path":"x"}`)},
+		},
+		{
+			name:           "schema_validation",
+			registerName:   "probe",
+			parameters:     probeParameters,
+			call:           llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{}`)},
+			wantSubstrings: []string{"schema validation failed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewRegistry()
+			var calls *int
+			if tc.registerName != "" {
+				calls = registerProbe(t, reg, tc.registerName, probeOpts{
+					parameters:    tc.parameters,
+					preValidate:   tc.preValidate,
+					normalizeArgs: tc.normalizeArgs,
+				})
+			}
+			res := reg.ExecuteCall(context.Background(), nil, tc.call)
+			assertRejectedRefusal(t, res, calls)
+			for _, want := range tc.wantSubstrings {
+				if !strings.Contains(res.Output, want) {
+					t.Fatalf("Output = %q, want substring %q", res.Output, want)
+				}
+			}
+			if tc.wantOutput != "" && res.Output != tc.wantOutput {
+				t.Fatalf("Output = %q, want %q", res.Output, tc.wantOutput)
+			}
+			for _, forbidden := range tc.wantNotContains {
+				if strings.Contains(res.Output, forbidden) {
+					t.Fatalf("Output = %q, must not contain %q", res.Output, forbidden)
+				}
+			}
 		})
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{"path":"x"}`)})
-		assertRejectedRefusal(t, res, calls)
-	})
-
-	t.Run("prevalidate", func(t *testing.T) {
-		reg := NewRegistry()
-		calls := registerProbe(t, reg, "probe", probeOpts{preValidate: func(map[string]any) error {
-			return errors.New("prevalidate refused")
-		}})
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{"path":"x"}`)})
-		assertRejectedRefusal(t, res, calls)
-	})
-
-	t.Run("schema_validation", func(t *testing.T) {
-		reg := NewRegistry()
-		calls := registerProbe(t, reg, "probe", probeOpts{})
-		res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{Name: "probe", ID: "id", Arguments: json.RawMessage(`{}`)})
-		assertRejectedRefusal(t, res, calls)
-	})
+	}
 
 	t.Run("breaker_park", func(t *testing.T) {
 		reg := NewRegistry()
