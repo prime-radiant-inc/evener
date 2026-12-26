@@ -516,6 +516,46 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(stepBlocks(alone).map(\.row.key) == [revealed.key])
     }
 
+    @Test func findOnlyNoticesBetweenTurnsLeaveAdjacentActionsTogether() throws {
+        var level = TranscriptVerbosity.tools
+        level.advanced.roundTimings = true
+        let timing = makeItem("timing", "systemMessage", text: "needle") { $0.eventKind = .roundTimings }
+        let first = makeTurn([tool("a"), timing])
+        let second = makeTurn([tool("b", turnId: "turn-2")], id: "turn-2")
+        var rows = sessionRows([first, second], verbosity: level)
+        let index = try #require(rows.firstIndex { $0.id == timing.id })
+        rows[index].revealedByFind = true
+        func shown(_ rows: [TranscriptRow], divider: String? = nil, warnings: [UnplacedWarning] = []) -> [TranscriptBlock] {
+            TranscriptBlock.arrange(rows: rows, verbosity: .tools, dividerTurnId: divider, warnings: warnings, reply: { _ in nil })
+        }
+
+        let group = try #require(actionGroup(shown(sessionRows([first, second])))?.block)
+        for turn in [first.id, second.id] {
+            rows[index].turnId = turn
+            let found = shown(rows)
+            #expect(shape(found) == ["actions:2:open", "step:a:closed", "row", "step:b:closed"])
+            #expect(found.first?.actionFoldIDs == group.actionFoldIDs)
+            #expect(found.first { $0.rowKey == rows[index].key }?.memberOf == group.id)
+        }
+
+        rows[index].turnId = first.id
+        let end = shown(Array(rows.prefix(through: index)))
+        #expect(shape(end) == ["actions:1:open", "step:a:closed", "row"])
+        #expect(end.last?.memberOf == nil)
+        var separated = rows
+        separated.insert(contentsOf: sessionRows([makeTurn([user("u", turnId: second.id)], id: second.id)]), at: index + 1)
+        #expect(shape(shown(separated)) == [
+            "actions:1:open", "step:a:closed", "row", "user", "actions:1:open", "step:b:closed",
+        ])
+        let warning = UnplacedWarning(id: 1, text: "Warning", warning: ItemWarning(), afterItem: timing.id)
+        #expect(shape(shown(rows, warnings: [warning])) == [
+            "actions:1:open", "step:a:closed", "row", "warning", "actions:1:open", "step:b:closed",
+        ])
+        #expect(shape(shown(rows, divider: second.id)) == [
+            "actions:1:open", "step:a:closed", "row", "seen", "actions:1:open", "step:b:closed",
+        ])
+    }
+
     @Test func whatComesUnderMachinerySaysSo() async {
         // A machinery line brings its own space, so what follows one stands
         // closer than what follows prose.

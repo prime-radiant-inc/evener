@@ -606,7 +606,7 @@ func arrangedRows(_ rows: [TranscriptRow], dividerTurnId: String?, warnings: [Un
             groupIDs.append(actionGroupID(action.key))
             members += stretch
             stretch = []
-            if joinNext, held.isEmpty { return }
+            if joinNext { return }
         }
         if !groupIDs.isEmpty { arranged.append(.group(ids: groupIDs, members: members)) }
         groupIDs = []
@@ -622,16 +622,18 @@ func arrangedRows(_ rows: [TranscriptRow], dividerTurnId: String?, warnings: [Un
         held = []
         stretch.append(row)
     }
-    // A row that would end the stretch: held while only Find reveals it.
+    let warningAnchors = Set(warnings.compactMap(\.afterItem))
+    // A Find-only row can sit between stretches of the same group.
     func breaks(_ row: ArrangedRow) {
-        if row.firstRow.revealedByFind, !stretch.isEmpty {
+        let first = row.firstRow
+        if first.revealedByFind, !stretch.isEmpty || !groupIDs.isEmpty,
+           !warningAnchors.contains(first.transcriptKey ?? first.id) {
             held.append(row)
         } else {
             close()
             arranged.append(row)
         }
     }
-    let warningAnchors = Set(warnings.compactMap(\.afterItem))
     var divider = dividerTurnId
     for row in rows {
         // A turn may appear more than once. Only its first row carries the divider.
