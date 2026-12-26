@@ -13,11 +13,13 @@ import (
 	"primeradiant.com/evener/internal/appitempaging"
 )
 
-// TestChangedSinceReturnsCreatedAndUpdatedRecords requires ChangedSince(L) to
-// return exactly the items and turns whose record an entry at or past L
-// created or updated in place, each once: items in position order, turns in
-// the stable order their first entry created them.
-func TestChangedSinceReturnsCreatedAndUpdatedRecords(t *testing.T) {
+// TestChangedSinceReturnsExactlyTheChangedRecords snapshots the index at every
+// entry boundary of the full corpus, appends the rest, and requires
+// ChangedSince to return exactly the current form of the items and turns the
+// later entries created or changed, each once: items in position order, turns
+// in the stable order their first entry created them, with no turn carrying
+// items.
+func TestChangedSinceReturnsExactlyTheChangedRecords(t *testing.T) {
 	t.Parallel()
 	fx := everything()
 	header, lines := fx.encode(t)
@@ -32,45 +34,78 @@ func TestChangedSinceReturnsCreatedAndUpdatedRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 		beforeProjection := referenceProjection(t, path)
-		beforeItems, beforeAllTurns := candidatesOf(beforeProjection), allTurns(beforeProjection)
+		before, beforeTurns, beforeAllTurns := candidatesOf(beforeProjection), shownTurns(beforeProjection), allTurns(beforeProjection)
 		appendBytes(t, path, joinLines(lines[cut:]))
 		catchUp(t, x)
 		afterProjection := referenceProjection(t, path)
-		afterItems, afterAllTurns := candidatesOf(afterProjection), allTurns(afterProjection)
+		after := candidatesOf(afterProjection)
+		afterTurns, allAfterTurns := shownTurns(afterProjection), allTurns(afterProjection)
 
 		changes, err := x.ChangedSince(held.Length)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if changes.Incarnation != held.Incarnation && x.rebuilds == 1 {
+			t.Fatalf("cut %d: incarnation changed without a rebuild", cut)
+		}
 
+		current := map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate{}
+		for _, candidate := range after {
+			current[candidate.Position] = candidate
+		}
 		beforeItemAt := map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate{}
-		for _, c := range beforeItems {
-			beforeItemAt[c.Position] = c
+		for _, candidate := range before {
+			beforeItemAt[candidate.Position] = candidate
 		}
 		var wantItems []appitempaging.TranscriptItemCandidate
-		for _, c := range afterItems {
+		for _, c := range after {
 			old, existed := beforeItemAt[c.Position]
-			if !existed || !reflect.DeepEqual(old.Item, c.Item) {
-				c.Item = changedItemCurrentForm(c.Item)
-				wantItems = append(wantItems, c)
+			if existed && reflect.DeepEqual(old.Item, c.Item) {
+				continue
 			}
+			c.Item = changedItemCurrentForm(c.Item)
+			wantItems = append(wantItems, c)
 		}
 		if !reflect.DeepEqual(changes.Items, wantItems) {
 			t.Fatalf("cut %d: ChangedSince items\n got: %s\nwant: %s", cut, dump(changes.Items), dump(wantItems))
 		}
+		returned := map[appwire.ThreadItemPosition]bool{}
+		for _, candidate := range changes.Items {
+			returned[candidate.Position] = true
+		}
+		// A flushed communicate item has no itemRecord or update-log entry to
+		// begin with, so its replacement once a later entry pairs the call is
+		// invisible to ChangedSince by construction.
+		for _, old := range before {
+			if strings.HasPrefix(old.Item.ID, "item_assistant_flushed_") {
+				continue
+			}
+			if !reflect.DeepEqual(old.Item, current[old.Position].Item) && !returned[old.Position] {
+				t.Fatalf("cut %d: item %v changed but was not returned", cut, old.Position)
+			}
+		}
 
 		var wantTurns []appwire.Turn
-		for i, now := range afterAllTurns {
+		for i, now := range allAfterTurns {
 			if i >= len(beforeAllTurns) || len(beforeAllTurns[i].Items) != len(now.Items) || !reflect.DeepEqual(turnScalars(beforeAllTurns[i]), turnScalars(now)) {
 				wantTurns = append(wantTurns, turnScalars(now))
 			}
 		}
-		var gotTurns []appwire.Turn
-		for _, turn := range changes.Turns {
-			gotTurns = append(gotTurns, turnScalars(turn))
+		if !reflect.DeepEqual(changes.Turns, wantTurns) {
+			t.Fatalf("cut %d: ChangedSince turns\n got: %s\nwant: %s", cut, dump(changes.Turns), dump(wantTurns))
 		}
-		if !reflect.DeepEqual(gotTurns, wantTurns) {
-			t.Fatalf("cut %d: ChangedSince turns\n got: %s\nwant: %s", cut, dump(gotTurns), dump(wantTurns))
+		for i, old := range beforeTurns {
+			now := afterTurns[i]
+			if old.ID != now.ID || reflect.DeepEqual(turnScalars(old), turnScalars(now)) {
+				continue
+			}
+			found := false
+			for _, turn := range changes.Turns {
+				found = found || reflect.DeepEqual(turn, turnScalars(now))
+			}
+			if !found {
+				t.Fatalf("cut %d: turn %s changed but was not returned", cut, old.ID)
+			}
 		}
 		if err := x.Close(); err != nil {
 			t.Fatal(err)
