@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,5 +125,111 @@ func TestMCPStatusReadOnlyInitializedStore(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), storeRoot) {
 		t.Fatalf("stderr leaked the credential store path: %q", stderr.String())
+	}
+}
+
+func TestMCPStatusStoreFailureCases(t *testing.T) {
+	// Not parallel: rows inject TLS CA into http.DefaultTransport.
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) (stateDir string, servers map[string]map[string]any, want map[string]map[string]string, wantStderr []string)
+	}{
+		{
+			name: "all OAuth servers",
+			setup: func(t *testing.T) (string, map[string]map[string]any, map[string]map[string]string, []string) {
+				anonymous := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+				trustMCPTestServers(t, anonymous)
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				if err := os.WriteFile(stateDir, []byte("not a directory"), 0o600); err != nil {
+					t.Fatalf("creating unopenable store state path: %v", err)
+				}
+				return stateDir, map[string]map[string]any{
+						"anonymous": {"type": "http", "url": anonymous.Endpoint},
+					}, map[string]map[string]string{
+						"anonymous": {"transport": "http", "status": "available", "oauth": "error", "error": "status_unreadable"},
+					}, []string{"warning=anonymous:"}
+			},
+		},
+		{
+			name: "mixed OAuth and static servers",
+			setup: func(t *testing.T) (string, map[string]map[string]any, map[string]map[string]string, []string) {
+				anonymous := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+				static := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+				static.acceptToken("static-header-secret")
+				trustMCPTestServers(t, anonymous, static)
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				if err := os.WriteFile(stateDir, []byte("not a directory"), 0o600); err != nil {
+					t.Fatalf("creating unopenable store state path: %v", err)
+				}
+				return stateDir, map[string]map[string]any{
+						"anonymous": {"type": "http", "url": anonymous.Endpoint},
+						"static": {
+							"type":    "http",
+							"url":     static.Endpoint,
+							"headers": map[string]string{"Authorization": "Bearer static-header-secret"},
+						},
+					}, map[string]map[string]string{
+						"anonymous": {"status": "available", "oauth": "error", "error": "status_unreadable"},
+						"static":    {"status": "available", "oauth": "none"},
+					}, nil
+			},
+		},
+		{
+			name: "read-only store with mixed OAuth and static servers",
+			setup: func(t *testing.T) (string, map[string]map[string]any, map[string]map[string]string, []string) {
+				static := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+				static.acceptToken("static-header-secret")
+				trustMCPTestServers(t, static)
+				stateDir := makeReadOnlyStoreStateDir(t)
+				closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+				oauthURL := closed.URL + "/mcp"
+				closed.Close()
+
+				return stateDir, map[string]map[string]any{
+						"static": {
+							"type":    "http",
+							"url":     static.Endpoint,
+							"headers": map[string]string{"Authorization": "Bearer static-header-secret"},
+						},
+						"oauth": {"type": "http", "url": oauthURL},
+					}, map[string]map[string]string{
+						"static": {"status": "available", "oauth": "none"},
+						"oauth":  {"transport": "http", "oauth": "error", "error": "status_unreadable"},
+					}, []string{"warning=oauth:"}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir, servers, want, wantStderr := tc.setup(t)
+			configPath := filepath.Join(t.TempDir(), "mcp.json")
+			writeMCPConfigFile(t, configPath, servers)
+			var stdout, stderr bytes.Buffer
+			if err := runMCP([]string{
+				"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+			}, strings.NewReader(""), &stdout, &stderr); err != nil {
+				t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+			}
+			rows, _ := parseMCPStatusOutput(t, stdout.String())
+			for name, wantFields := range want {
+				row, ok := rows[name]
+				if !ok {
+					t.Errorf("missing server %q in status output\nstdout=%s", name, stdout.String())
+					continue
+				}
+				for field, wantValue := range wantFields {
+					if row[field] != wantValue {
+						t.Errorf("%s %s = %q, want %q\nrow=%v\nstdout=%s", name, field, row[field], wantValue, row, stdout.String())
+					}
+				}
+			}
+			for _, wantToken := range wantStderr {
+				if !strings.Contains(stderr.String(), wantToken) {
+					t.Errorf("stderr = %q, want %q", stderr.String(), wantToken)
+				}
+			}
+		})
 	}
 }

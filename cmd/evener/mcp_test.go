@@ -1129,6 +1129,348 @@ func TestMCPLoginSubprocessReadsURLAndStdin(t *testing.T) {
 	})
 }
 
+func TestMCPStatusSelectionCases(t *testing.T) {
+	// Not parallel: rows inject TLS CA into http.DefaultTransport and mutate
+	// process environment state.
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) (servers map[string]map[string]any, stateDir string, want map[string]map[string]string)
+	}{
+		{
+			name: "multi issuer reauth selection preserves scope",
+			setup: func(t *testing.T) (map[string]map[string]any, string, map[string]map[string]string) {
+				bothSrv, bothEP, bothIssA, bothIssB := newCLIMultiIssuerReauthServer(t, true)
+				fallbackSrv, fallbackEP, fallbackIssA, fallbackIssB := newCLIMultiIssuerReauthServer(t, false)
+				trustMCPTestServers(t, &mcpOAuthTestServer{srv: bothSrv}, &mcpOAuthTestServer{srv: fallbackSrv})
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				storeRoot := filepath.Join(stateDir, "mcp-oauth")
+
+				bothRecA := mcpTestTokenRecord(bothIssA, mcpCanonicalEndpoint(t, bothEP))
+				bothRecA.TokenEndpoint = bothIssA + "/token"
+				bothRecA.SignInGeneration = 1
+				bothRecA.State = mcpauth.TokenStateReauthRequired
+				bothRecA.GrantedScopes = []string{"old:read"}
+				bothRecA.PendingRequiredScopes = []string{"old:write"}
+				bothRecA.DeniedScopeSets = [][]string{{"old:admin"}}
+				seedMCPTokenRecord(t, storeRoot, bothRecA)
+
+				bothRecB := mcpTestTokenRecord(bothIssB, mcpCanonicalEndpoint(t, bothEP))
+				bothRecB.TokenEndpoint = bothIssB + "/token"
+				bothRecB.SignInGeneration = 2
+				bothRecB.State = mcpauth.TokenStateReauthRequired
+				bothRecB.GrantedScopes = []string{"files:read"}
+				bothRecB.PendingRequiredScopes = []string{"files:write"}
+				bothRecB.DeniedScopeSets = [][]string{{"admin:all"}}
+				seedMCPTokenRecord(t, storeRoot, bothRecB)
+
+				fbRecA := mcpTestTokenRecord(fallbackIssA, mcpCanonicalEndpoint(t, fallbackEP))
+				fbRecA.TokenEndpoint = fallbackIssA + "/token"
+				fbRecA.SignInGeneration = 1
+				fbRecA.State = mcpauth.TokenStateReauthRequired
+				fbRecA.GrantedScopes = []string{"files:read"}
+				fbRecA.PendingRequiredScopes = []string{"files:write"}
+				fbRecA.DeniedScopeSets = [][]string{{"admin:all"}}
+				seedMCPTokenRecord(t, storeRoot, fbRecA)
+
+				fbRecB := mcpTestTokenRecord(fallbackIssB, mcpCanonicalEndpoint(t, fallbackEP))
+				fbRecB.TokenEndpoint = fallbackIssB + "/token"
+				fbRecB.SignInGeneration = 2
+				fbRecB.State = mcpauth.TokenStateReauthRequired
+				fbRecB.GrantedScopes = []string{"stale:read"}
+				fbRecB.PendingRequiredScopes = []string{"stale:write"}
+				fbRecB.DeniedScopeSets = [][]string{{"stale:admin"}}
+				seedMCPTokenRecord(t, storeRoot, fbRecB)
+
+				return map[string]map[string]any{
+						"both-advertised": {"type": "http", "url": bothEP, "oauth": map[string]any{"clientId": "config-client"}},
+						"older-still-adv": {"type": "http", "url": fallbackEP, "oauth": map[string]any{"clientId": "config-client"}},
+					}, stateDir, map[string]map[string]string{
+						"both-advertised": {"status": "needs_auth", "oauth": "reauth_required", "pending_scopes": "files:write", "denied_scopes": "admin:all"},
+						"older-still-adv": {"status": "needs_auth", "oauth": "reauth_required", "pending_scopes": "files:write", "denied_scopes": "admin:all"},
+					}
+			},
+		},
+		{
+			name: "multi issuer insufficient scope uses probe issuer",
+			setup: func(t *testing.T) (map[string]map[string]any, string, map[string]map[string]string) {
+				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+				t.Setenv("EVENER_NO_USER_SKILLS", "")
+				t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+
+				var srvURL, endpoint string
+				multiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/mcp":
+						if r.Header.Get("Authorization") == "Bearer tok-a-cli" {
+							w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srvURL+`/prm", error="insufficient_scope", scope="files:write"`)
+							w.WriteHeader(http.StatusForbidden)
+							return
+						}
+						w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srvURL+`/prm"`)
+						w.WriteHeader(http.StatusUnauthorized)
+					case "/prm":
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"resource":              endpoint,
+							"authorization_servers": []string{srvURL + "/as-a"},
+							"scopes_supported":      []string{"files:read", "files:write"},
+						})
+					case "/.well-known/oauth-authorization-server/as-a":
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"issuer":                           srvURL + "/as-a",
+							"authorization_endpoint":           srvURL + "/as-a/authorize",
+							"token_endpoint":                   srvURL + "/as-a/token",
+							"code_challenge_methods_supported": []string{"S256"},
+							"authorization_response_iss_parameter_supported": true,
+						})
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				t.Cleanup(multiSrv.Close)
+				srvURL = multiSrv.URL
+				endpoint = mcpCanonicalEndpoint(t, srvURL+"/mcp")
+				issuerA := srvURL + "/as-a"
+				issuerB := "https://unadvertised-cli-b.example.test"
+
+				sameSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/mcp" {
+						w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="files:write"`)
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					http.NotFound(w, r)
+				}))
+				t.Cleanup(sameSrv.Close)
+				trustMCPTestServers(t, &mcpOAuthTestServer{srv: multiSrv}, &mcpOAuthTestServer{srv: sameSrv})
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				storeRoot := filepath.Join(stateDir, "mcp-oauth")
+
+				recA := mcpTestTokenRecord(issuerA, endpoint)
+				recA.AccessToken = "tok-a-cli"
+				recA.GrantedScopes = []string{"files:read"}
+				recA.DeniedScopeSets = [][]string{{"issuer-a:denied"}}
+				recA.SignInGeneration = 1
+				seedMCPTokenRecord(t, storeRoot, recA)
+
+				recB := mcpTestTokenRecord(issuerB, endpoint)
+				recB.AccessToken = "tok-b-cli"
+				recB.State = mcpauth.TokenStateReauthRequired
+				recB.GrantedScopes = []string{"files:read", "files:write"}
+				recB.PendingRequiredScopes = []string{"stale-b:scope"}
+				recB.DeniedScopeSets = [][]string{{"issuer-b:denied"}}
+				recB.SignInGeneration = 2
+				seedMCPTokenRecord(t, storeRoot, recB)
+
+				sameEndpoint := mcpCanonicalEndpoint(t, sameSrv.URL+"/mcp")
+				sameRec := mcpTestTokenRecord(sameSrv.URL, sameEndpoint)
+				sameRec.GrantedScopes = []string{"files:read"}
+				sameRec.DeniedScopeSets = [][]string{{"same:denied"}}
+				seedMCPTokenRecord(t, storeRoot, sameRec)
+
+				return map[string]map[string]any{
+						"multi": {
+							"type":  "http",
+							"url":   endpoint,
+							"oauth": map[string]any{"clientId": "config-client"},
+						},
+						"same": {
+							"type":  "http",
+							"url":   sameEndpoint,
+							"oauth": map[string]any{"clientId": "config-client"},
+						},
+					}, stateDir, map[string]map[string]string{
+						"multi": {"status": "needs_auth", "oauth": "signed_in", "pending_scopes": "files:write", "denied_scopes": "issuer-a:denied"},
+						"same":  {"status": "needs_auth", "oauth": "signed_in", "pending_scopes": "files:write", "denied_scopes": "same:denied"},
+					}
+			},
+		},
+		{
+			name: "distinguishes needs auth from insufficient scope",
+			setup: func(t *testing.T) (map[string]map[string]any, string, map[string]map[string]string) {
+				needsAuthSrv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
+					requireAuth:    true,
+					challengeScope: "files:read",
+					prmScopes:      []string{"files:read"},
+				})
+				stepUpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/mcp" {
+						w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="files:write"`)
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					http.NotFound(w, r)
+				}))
+				t.Cleanup(stepUpSrv.Close)
+				trustMCPTestServers(t, needsAuthSrv, &mcpOAuthTestServer{srv: stepUpSrv})
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				storeRoot := filepath.Join(stateDir, "mcp-oauth")
+
+				oldRec := mcpTestTokenRecord("https://old-issuer.example", mcpCanonicalEndpoint(t, needsAuthSrv.Endpoint))
+				oldRec.GrantedScopes = []string{"files:read"}
+				oldRec.PendingRequiredScopes = []string{"files:write"}
+				oldRec.DeniedScopeSets = [][]string{{"admin:all"}}
+				seedMCPTokenRecord(t, storeRoot, oldRec)
+
+				reauthSwitchedSrv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
+					requireAuth:    true,
+					challengeScope: "files:read",
+					prmScopes:      []string{"files:read"},
+				})
+				trustMCPTestServers(t, needsAuthSrv, reauthSwitchedSrv, &mcpOAuthTestServer{srv: stepUpSrv})
+				oldReauthRec := mcpTestTokenRecord("https://old-reauth-issuer.example", mcpCanonicalEndpoint(t, reauthSwitchedSrv.Endpoint))
+				oldReauthRec.State = mcpauth.TokenStateReauthRequired
+				oldReauthRec.GrantedScopes = []string{"files:read"}
+				oldReauthRec.PendingRequiredScopes = []string{"stale:write"}
+				oldReauthRec.DeniedScopeSets = [][]string{{"admin:all"}}
+				seedMCPTokenRecord(t, storeRoot, oldReauthRec)
+
+				stepUpEndpoint := mcpCanonicalEndpoint(t, stepUpSrv.URL+"/mcp")
+				stepUpRec := mcpTestTokenRecord(stepUpSrv.URL, stepUpEndpoint)
+				seedMCPTokenRecord(t, storeRoot, stepUpRec)
+
+				return map[string]map[string]any{
+						"switched": {
+							"type":  "http",
+							"url":   needsAuthSrv.Endpoint,
+							"oauth": map[string]any{"clientId": "config-client"},
+						},
+						"reauth-switched": {
+							"type":  "http",
+							"url":   reauthSwitchedSrv.Endpoint,
+							"oauth": map[string]any{"clientId": "config-client"},
+						},
+						"stepup": {
+							"type":  "http",
+							"url":   stepUpSrv.URL + "/mcp",
+							"oauth": map[string]any{"clientId": "config-client"},
+						},
+					}, stateDir, map[string]map[string]string{
+						"switched":        {"status": "needs_auth", "oauth": "needs_auth", "pending_scopes": "files:read", "denied_scopes": ""},
+						"reauth-switched": {"status": "needs_auth", "oauth": "needs_auth", "pending_scopes": "files:read", "denied_scopes": ""},
+						"stepup":          {"status": "needs_auth", "oauth": "signed_in", "pending_scopes": "files:write"},
+					}
+			},
+		},
+		{
+			name: "uses shared live challenge validation",
+			setup: func(t *testing.T) (map[string]map[string]any, string, map[string]map[string]string) {
+				invalidURLSrv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+				oversizedURLSrv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+				trustMCPTestServers(t, invalidURLSrv, oversizedURLSrv)
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				storeRoot := filepath.Join(stateDir, "mcp-oauth")
+				if _, err := mcpauth.OpenStore(storeRoot); err != nil {
+					t.Fatalf("OpenStore: %v", err)
+				}
+
+				writeRawChallenge := func(endpoint, metadataURL string, scopes []string) {
+					t.Helper()
+					data, err := json.Marshal(mcpauth.ChallengeRecord{
+						Version:             1,
+						Endpoint:            endpoint,
+						ConfigFingerprint:   mcpauth.EndpointFingerprint(endpoint, &mcpauth.Config{}),
+						ResourceMetadataURL: metadataURL,
+						Scopes:              scopes,
+						ObservedAt:          time.Now(),
+					})
+					if err != nil {
+						t.Fatalf("marshal challenge: %v", err)
+					}
+					path := filepath.Join(storeRoot, "challenges", mcpauth.EndpointKey(endpoint)+".json")
+					if err := os.WriteFile(path, data, 0o600); err != nil {
+						t.Fatalf("write raw challenge: %v", err)
+					}
+				}
+
+				invalidEndpoint := mcpCanonicalEndpoint(t, invalidURLSrv.Endpoint)
+				writeRawChallenge(invalidEndpoint, "http://evil.example.test/prm", []string{"files:read"})
+
+				oversizedEndpoint := mcpCanonicalEndpoint(t, oversizedURLSrv.Endpoint)
+				writeRawChallenge(oversizedEndpoint, "https://oversized.example.test/"+strings.Repeat("a", 8192), []string{"files:write"})
+
+				return map[string]map[string]any{
+						"invalid-url":   {"type": "http", "url": invalidURLSrv.Endpoint},
+						"oversized-url": {"type": "http", "url": oversizedURLSrv.Endpoint},
+					}, stateDir, map[string]map[string]string{
+						"invalid-url":   {"oauth": "needs_auth", "pending_scopes": "files:read", "error": ""},
+						"oversized-url": {"error": "challenge_unreadable"},
+					}
+			},
+		},
+		{
+			name: "surfaces denied scopes and uses status for config",
+			setup: func(t *testing.T) (map[string]map[string]any, string, map[string]map[string]string) {
+				deniedOnly := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read", "files:write"}})
+				mixed := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read", "files:write", "notes:write"}})
+				mismatch := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+				trustMCPTestServers(t, deniedOnly, mixed, mismatch)
+
+				stateDir := filepath.Join(t.TempDir(), "state")
+				storeRoot := filepath.Join(stateDir, "mcp-oauth")
+
+				deniedRec := mcpTestTokenRecord(deniedOnly.URL, mcpCanonicalEndpoint(t, deniedOnly.Endpoint))
+				deniedRec.RequestedScopes = []string{"read", "admin:read", "admin:write"}
+				deniedRec.GrantedScopes = []string{"read"}
+				deniedRec.PendingRequiredScopes = []string{"admin:read", "admin:write"}
+				deniedRec.DeniedScopeSets = [][]string{{"admin:read", "admin:write"}}
+				seedMCPTokenRecord(t, storeRoot, deniedRec)
+
+				mixedRec := mcpTestTokenRecord(mixed.URL, mcpCanonicalEndpoint(t, mixed.Endpoint))
+				mixedRec.RequestedScopes = []string{"read", "files:write"}
+				mixedRec.GrantedScopes = []string{"read"}
+				mixedRec.PendingRequiredScopes = []string{"files:write", "notes:write"}
+				mixedRec.DeniedScopeSets = [][]string{{"files:write"}}
+				seedMCPTokenRecord(t, storeRoot, mixedRec)
+
+				mismatchRec := mcpTestTokenRecord(mismatch.URL, mcpCanonicalEndpoint(t, mismatch.Endpoint))
+				mismatchRec.ClientID = "other-client"
+				seedMCPTokenRecord(t, storeRoot, mismatchRec)
+
+				return map[string]map[string]any{
+						"denied-only": {"type": "http", "url": deniedOnly.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+						"mixed":       {"type": "http", "url": mixed.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+						"mismatch":    {"type": "http", "url": mismatch.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+					}, stateDir, map[string]map[string]string{
+						"denied-only": {"oauth": "signed_in", "denied_scopes": "admin:read+admin:write", "pending_scopes": ""},
+						"mixed":       {"oauth": "signed_in", "pending_scopes": "notes:write", "denied_scopes": "files:write"},
+						"mismatch":    {"oauth": "unsigned"},
+					}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			servers, stateDir, want := tc.setup(t)
+			configPath := filepath.Join(t.TempDir(), "mcp.json")
+			writeMCPConfigFile(t, configPath, servers)
+			var stdout, stderr bytes.Buffer
+			if err := runMCP([]string{
+				"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+			}, strings.NewReader(""), &stdout, &stderr); err != nil {
+				t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+			}
+			rows, _ := parseMCPStatusOutput(t, stdout.String())
+			for name, wantFields := range want {
+				row, ok := rows[name]
+				if !ok {
+					t.Fatalf("missing server %q in status output\nstdout=%s", name, stdout.String())
+				}
+				for field, wantValue := range wantFields {
+					if row[field] != wantValue {
+						t.Errorf("%s %s = %q, want %q\nrow=%v\nstdout=%s", name, field, row[field], wantValue, row, stdout.String())
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestMCPStatusMultiIssuerInsufficientScopeUsesProbeIssuer(t *testing.T) {
 	// Not parallel: injects TLS CA into package-wide mcpTestHTTPClient and mutates XDG_CONFIG_HOME.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
