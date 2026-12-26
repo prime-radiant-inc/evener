@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -82,6 +83,14 @@ func decodeClientMutationSnapshot(data []byte, sessionID string) (clientMutation
 	}
 	if err := validateClientMutationSnapshot(snapshot, sessionID); err != nil {
 		return clientMutationSnapshot{}, fmt.Errorf("validate client mutation snapshot: %w", err)
+	}
+	// Clear legacy settlement timestamps after strict decode so subsequent
+	// writes omit settled_at instead of echoing it back through omitzero.
+	for id, record := range snapshot.Journal {
+		if !record.SettledAt.IsZero() {
+			record.SettledAt = time.Time{}
+			snapshot.Journal[id] = record
+		}
 	}
 	return snapshot, nil
 }

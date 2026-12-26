@@ -145,9 +145,19 @@ func TestClientMutationSnapshotReadsSettledAtAndStillRejectsUnknownFields(t *tes
 		t.Fatalf("reopen store with settled_at failed: %v", err)
 	}
 	reopenedHeadless := &HeadlessClientMutationStore{store: reopened}
+	if _, err := reopenedHeadless.SetHumanNote("next", "updated"); err != nil {
+		t.Fatalf("fresh SetHumanNote after reopening journal with settled_at: %v", err)
+	}
+	rewritten, err := afero.ReadFile(fs, path)
+	if err != nil {
+		t.Fatalf("read rewritten journal: %v", err)
+	}
+	if bytes.Contains(rewritten, []byte(`"settled_at"`)) {
+		t.Fatal("rewritten journal still contains settled_at after committing a fresh mutation")
+	}
 	replay, err := reopenedHeadless.SetHumanNote("settled", "the note")
 	if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
-		t.Fatalf("retry after reopening journal with settled_at = %+v, %v, want replayed", replay.Receipt, err)
+		t.Fatalf("retry after rewriting legacy journal = %+v, %v, want replayed", replay.Receipt, err)
 	}
 
 	settledRec["future_record_field"] = true

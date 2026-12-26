@@ -68,7 +68,7 @@ import Testing
         let link = try SignInLink(pairingLink: "http://Hub.Example:9180/auth/code/a%2Fb")
         #expect(link.origin.serialized == "http://hub.example:9180")
         #expect(link.code == "a/b")
-        #expect(link.exchangeURL.absoluteString == "http://hub.example:9180/auth/code/a%2FB")
+        #expect(link.exchangeURL.absoluteString == "http://hub.example:9180/auth/code/a%2Fb")
         #expect(!String(describing: link).contains("a/b"))
         #expect(!String(reflecting: link).contains("a/b"))
     }
