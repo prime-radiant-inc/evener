@@ -12,6 +12,7 @@ import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
+import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
 import { resetPrefsStoreForTests } from "../../../stores/prefs";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
@@ -44,6 +45,7 @@ import {
 import { readDraft, writeComposerDraft } from "./draft";
 import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
+import { requestQueueRowRestore, waitForQueueRowRestoreConsumed } from "./queueRowInsert";
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 import { defaultCompositionOwner } from "./sourceState";
 import { resetStoplessComposerSightingsForTests } from "./stoplessComposer";
@@ -748,6 +750,76 @@ test("an empty rejected drain is a notice, not a restored draft", async () => {
   expect(textarea().textContent).toBe("");
   expect(persistence).not.toHaveBeenCalled();
   expect(screen.getByText(/queue revision changed/)).toBeDefined();
+});
+
+async function mountBesideWaitingMessage(): Promise<MutationRecoveryRecord> {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const record = await seedRejectedRecovery(storage, "ref_a", "old message", {}, null);
+  await mountComposer("ref_a", { status: { type: "idle" } });
+  await flushPendingTurnsProjectionForTests();
+  return record;
+}
+
+async function returnMessage(record: MutationRecoveryRecord): Promise<void> {
+  await act(async () => {
+    requestQueueRowRestore("ref_a", { recoveryRecord: record, target: null });
+    // The test's own time limit bounds this wait, not a deadline a stalled
+    // worker can miss.
+    await waitForQueueRowRestoreConsumed("ref_a", 600_000);
+  });
+}
+
+test("a returned message leaves the selection in the text already being written", async () => {
+  const record = await mountBesideWaitingMessage();
+  const editor = textarea();
+  replaceEditorText(editor, "my own words");
+  selectEditorText(editor, 3, 6);
+
+  await returnMessage(record);
+
+  expect(editor.textContent).toBe("my own words\n\nold message");
+  expect(document.getSelection()?.toString()).toBe("own");
+  expect(editorCursor(editor)).toBe(6);
+});
+
+test("a caret at the end of the text being written stays there when a message returns", async () => {
+  const record = await mountBesideWaitingMessage();
+  const editor = textarea();
+  replaceEditorText(editor, "my own");
+  selectEditorText(editor, 6);
+
+  await returnMessage(record);
+  fireEvent.paste(editor, {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? " words" : ""),
+      types: ["text/plain"],
+      files: [],
+      items: [],
+    },
+  });
+
+  expect(editor.textContent).toBe("my own words\n\nold message");
+});
+
+test("a message returned below a draft nobody is writing is ready to be continued at its end", async () => {
+  const record = await mountBesideWaitingMessage();
+  const editor = textarea();
+  replaceEditorText(editor, "my own words");
+  selectEditorText(editor, 0);
+  act(() => editor.blur());
+
+  await returnMessage(record);
+
+  expect(editorCursor(editor)).toBe("my own words\n\nold message".length);
+});
+
+test("a message returned to an empty composer is ready to be continued at its end", async () => {
+  const record = await mountBesideWaitingMessage();
+
+  await returnMessage(record);
+
+  expect(editorCursor(textarea())).toBe("old message".length);
 });
 
 test("mount restore leaves an ownerless legacy row to the pending stack", async () => {
