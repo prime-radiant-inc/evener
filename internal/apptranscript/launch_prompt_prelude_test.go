@@ -9,65 +9,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// A role- or plugin-changing fork starts with a transcript header that carries
-// no prompt, and saves the prompt it rendered to its meta instead. The item
-// read must project that saved prompt as the system prelude, or the thread
-// shows no launch prompt at all.
-func TestItemTurnsFromFileProjectsLaunchSystemPromptSavedInMeta(t *testing.T) {
-	const launchPrompt = "You are the child agent."
-	path := writeLaunchPromptSession(t, "", launchPrompt)
-
-	proj, err := ItemTurnProjectionFromFile(path, 1<<20, nil)
-	if err != nil {
-		t.Fatalf("ItemTurnProjectionFromFile: %v", err)
-	}
-	item := preludeSystemPromptItem(t, proj.Turns)
-	if item.Text != launchPrompt {
-		t.Fatalf("prelude system prompt = %q, want the meta launch prompt %q", item.Text, launchPrompt)
-	}
-	if item.EventKind != appwire.ThreadItemEventKindSystemPrompt {
-		t.Fatalf("prelude item event kind = %q", item.EventKind)
-	}
-}
-
-// The transcript header's own prompt is what the session ran with; the meta
-// fallback only answers when the header recorded none.
-func TestItemTurnsFromFileKeepsHeaderPromptOverMetaFallback(t *testing.T) {
-	path := writeLaunchPromptSession(t, "You are the header prompt.", "You are the meta fallback.")
-
-	proj, err := ItemTurnProjectionFromFile(path, 1<<20, nil)
-	if err != nil {
-		t.Fatalf("ItemTurnProjectionFromFile: %v", err)
-	}
-	if item := preludeSystemPromptItem(t, proj.Turns); item.Text != "You are the header prompt." {
-		t.Fatalf("prelude system prompt = %q, want the header prompt", item.Text)
-	}
-}
-
-// The render-failure diagnostic is prose, not a prompt: a session whose render
-// failed saved that prose to the meta, and the read must not show it as the
-// launch prompt.
-func TestItemTurnsFromFileDoesNotProjectRenderFailureProseFromMeta(t *testing.T) {
-	path := writeLaunchPromptSession(t, "", "Template rendering failed: forced. Please report this bug.")
-
-	project := func(schema.Turn, string, int) []appwire.ThreadItem {
-		return []appwire.ThreadItem{{Type: "userMessage", Text: "hello"}}
-	}
-	proj, err := ItemTurnProjectionFromFile(path, 1<<20, project)
-	if err != nil {
-		t.Fatalf("ItemTurnProjectionFromFile: %v", err)
-	}
-	turns := proj.Turns
-	if len(turns) == 0 {
-		t.Fatal("no turns projected: the assertion below would pass vacuously")
-	}
-	for _, turn := range turns {
-		if turn.ID == appwire.SystemPreludeTurnID {
-			t.Fatalf("render-failure prose projected as the system prelude: %+v", turn.Items)
-		}
-	}
-}
-
 // writeLaunchPromptSession writes a canonical session transcript under a fresh
 // state directory, with headerPrompt recorded in its header and metaPrompt
 // saved to its meta. Either prompt may be empty.

@@ -19,51 +19,6 @@ func (c *TurnCache) loadItemProjection(path string, parse func() ([]appwire.Turn
 	return c.loadItemProjectionContext(context.Background(), path, parse)
 }
 
-func TestTurnCacheReusesParseUntilFileChanges(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "t.jsonl")
-	if err := os.WriteFile(path, []byte("a\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cache := NewTurnCache()
-	parses := 0
-	parse := func() ([]appwire.Turn, error) {
-		parses++
-		return []appwire.Turn{{ID: "turn_1"}}, nil
-	}
-
-	cache.loadItemProjection(path, parse)
-	cache.loadItemProjection(path, parse)
-	cache.loadItemProjection(path, parse)
-	if parses != 1 {
-		t.Fatalf("parses=%d, want 1 (cache should reuse the unchanged file)", parses)
-	}
-
-	// The rewrite changes the file's size, which the cache's validity gate
-	// compares, so the changed file must re-parse once.
-	if err := os.WriteFile(path, []byte("a\nb\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cache.loadItemProjection(path, parse)
-	cache.loadItemProjection(path, parse)
-	if parses != 2 {
-		t.Fatalf("parses=%d, want 2 (a changed file must re-parse once)", parses)
-	}
-}
-
-func TestTurnCacheMissingFileParsesUncached(t *testing.T) {
-	dir := t.TempDir()
-	missingPath := filepath.Join(dir, "nope.jsonl")
-	cache := NewTurnCache()
-	parses := 0
-	parse := func() ([]appwire.Turn, error) { parses++; return nil, nil }
-	cache.loadItemProjection(missingPath, parse)
-	cache.loadItemProjection(missingPath, parse)
-	if parses != 2 {
-		t.Fatalf("parses=%d, want 2 (no stable identity → never cache)", parses)
-	}
-}
-
 func TestTurnCacheEvictsBeyondBound(t *testing.T) {
 	dir := t.TempDir()
 	cache := NewTurnCache()

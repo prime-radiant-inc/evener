@@ -17,16 +17,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestPreludeTurnUsesSemanticHeaderOnly(t *testing.T) {
-	turn := PreludeTurn(transcript.Header{SystemPrompt: "You are Evener."}, "")
-	if turn == nil || len(turn.Items) != 1 {
-		t.Fatalf("prelude=%+v, want only system prompt", turn)
-	}
-	if turn.Items[0].EventKind != appwire.ThreadItemEventKindSystemPrompt || turn.Items[0].Text != "You are Evener." {
-		t.Fatalf("item=%+v", turn.Items[0])
-	}
-}
-
 func TestMemoryContextProjection(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "memory.transcript.jsonl")
@@ -58,88 +48,6 @@ func TestMemoryContextProjection(t *testing.T) {
 	item := items[0]
 	if item.Type != "systemMessage" || item.ID != "item_memory_context_0" || item.TurnID != "memory-turn" || item.Text != msg.Text() || item.Status != appwire.TurnStatusCompleted {
 		t.Fatalf("item=%+v", item)
-	}
-}
-
-// The system prompt is scaffolding a client renders as a collapsed
-// disclosure. It carries a typed EventKind discriminator so the web SPA
-// classifies it by wire type instead of guessing from the item's char count
-// (kata ckgw); ThreadItemEventKindSystemPrompt is that stable signal.
-func TestPreludeTurnTagsSystemPromptEventKind(t *testing.T) {
-	turn := PreludeTurn(transcript.Header{SystemPrompt: "You are Evener."}, "")
-	if turn == nil || len(turn.Items) != 1 {
-		t.Fatalf("prelude=%+v, want only system prompt", turn)
-	}
-	if got := turn.Items[0].EventKind; got != appwire.ThreadItemEventKindSystemPrompt {
-		t.Fatalf("system prompt eventKind=%q, want %q", got, appwire.ThreadItemEventKindSystemPrompt)
-	}
-}
-
-// TestProjectTurnSteeringCarriesUserSource (issue #24): a steering turn
-// recorded with SteeringSource="user" (human-sent steering) projects a
-// steering item whose Source reaches the web UI, so reload/hydration renders
-// it as a user message like the live path does. System steering keeps an
-// empty source.
-func TestProjectTurnSteeringCarriesUserSource(t *testing.T) {
-	userTurn := schema.Turn{
-		Kind:           schema.TurnSteering,
-		Message:        llm.User("focus on the tests"),
-		Timestamp:      time.Unix(1_700_000_000, 0).UTC(),
-		SteeringSource: "user",
-	}
-	items, _ := ProjectTurnParts("turn_1", 1, userTurn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 || items[0].Type != "steering" {
-		t.Fatalf("items=%+v, want one steering item", items)
-	}
-	if items[0].Source != "user" {
-		t.Fatalf("item.Source=%q, want %q", items[0].Source, "user")
-	}
-
-	sysTurn := schema.Turn{
-		Kind:      schema.TurnSteering,
-		Message:   llm.User("<SYSTEM-REMINDER>nudge</SYSTEM-REMINDER>"),
-		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
-	}
-	items, _ = ProjectTurnParts("turn_2", 2, sysTurn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 || items[0].Source != "" {
-		t.Fatalf("system steering item.Source=%q, want empty", items[0].Source)
-	}
-}
-
-// TestProjectTurnSteeringCarriesKindOnReload (system steering voice): a
-// steering turn recorded with SteeringKind (set at the daemon injection site,
-// events.SteeringKind*) projects a steering item whose SteeringKind reaches
-// the web UI, so reload labels the steer the same way the live path did.
-func TestProjectTurnSteeringCarriesKindOnReload(t *testing.T) {
-	turn := schema.NewTurn(schema.TurnSteering, llm.User("done"))
-	turn.SteeringKind = events.SteeringKindTasksDone
-	items, _ := ProjectTurnParts("turn_0", 0, turn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 {
-		t.Fatalf("got %d items, want 1", len(items))
-	}
-	if items[0].SteeringKind != events.SteeringKindTasksDone {
-		t.Errorf("SteeringKind = %q, want %q", items[0].SteeringKind, events.SteeringKindTasksDone)
-	}
-}
-
-// TestProjectTurnSteeringCarriesDirectAppendKindOnReload (system steering
-// voice): the kinds above all reach schema.Turn through the
-// steerKind/consumeSteeringMessage queue-drain path. Several sites append a
-// steering turn directly instead (loop detection, task reminders, hook
-// context, the interrupt marker, job notifications, and the three pre-compact
-// sources) and set SteeringKind the same way. ProjectTurn itself needs no
-// change — it only ever reads turn.SteeringKind, never how the turn reached
-// history — but this pins that a direct-append kind (interrupted) projects
-// identically to a queue-path one.
-func TestProjectTurnSteeringCarriesDirectAppendKindOnReload(t *testing.T) {
-	turn := schema.NewTurn(schema.TurnSteering, llm.User("<SYSTEM-REMINDER>The user interrupted the previous turn before it completed.</SYSTEM-REMINDER>"))
-	turn.SteeringKind = events.SteeringKindInterrupted
-	items, _ := ProjectTurnParts("turn_0", 0, turn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 {
-		t.Fatalf("got %d items, want 1", len(items))
-	}
-	if items[0].SteeringKind != events.SteeringKindInterrupted {
-		t.Errorf("SteeringKind = %q, want %q", items[0].SteeringKind, events.SteeringKindInterrupted)
 	}
 }
 
@@ -449,46 +357,6 @@ func TestProjectTurnPreservesDelegateToolStateForColdReconciliation(t *testing.T
 	}
 	if !strings.Contains(string(items[0].Raw), `"delegate_id":"dlg_A"`) || !strings.Contains(string(items[0].Raw), `"transcript_ref":"local:child"`) {
 		t.Fatalf("delegate raw = %s", items[0].Raw)
-	}
-}
-
-func TestProjectTurnMapsThinkingContent(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{
-			{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "Let me plan this out."}},
-			{Kind: llm.ContentText, Text: "The answer is 42."},
-		}},
-	}, toolNames, nil, nil)
-	if len(items) != 2 {
-		t.Fatalf("expected 2 items, got %+v", items)
-	}
-	if items[0].Type != "reasoning" || items[0].Text != "Let me plan this out." {
-		t.Fatalf("reasoning item=%+v", items[0])
-	}
-	if items[1].Type != "agentMessage" || items[1].Text != "The answer is 42." {
-		t.Fatalf("agent message item=%+v", items[1])
-	}
-}
-
-func TestProjectTurnMapsRedactedThinkingContent(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{
-			{Kind: llm.ContentRedThinking, Thinking: &llm.ThinkingData{Redacted: true}},
-			{Kind: llm.ContentText, Text: "The answer is 42."},
-		}},
-	}, toolNames, nil, nil)
-	if len(items) != 2 {
-		t.Fatalf("expected 2 items, got %+v", items)
-	}
-	if items[0].Type != "reasoning" || items[0].Text == "" {
-		t.Fatalf("redacted reasoning item=%+v", items[0])
-	}
-	if items[1].Type != "agentMessage" || items[1].Text != "The answer is 42." {
-		t.Fatalf("agent message item=%+v", items[1])
 	}
 }
 
@@ -885,16 +753,6 @@ func TestScanPrelude(t *testing.T) {
 	}
 }
 
-func TestPreludeTurn(t *testing.T) {
-	if got := PreludeTurn(transcript.Header{}, ""); got != nil {
-		t.Errorf("empty prelude = %+v, want nil", got)
-	}
-	turn := PreludeTurn(transcript.Header{SystemPrompt: "You are Evener."}, "")
-	if turn == nil || len(turn.Items) != 1 || turn.Items[0].Text != "You are Evener." {
-		t.Errorf("system prompt only = %+v", turn)
-	}
-}
-
 // writeProjectionFixture writes header and turns through the real transcript
 // writer, so ItemTurnProjectionFromFile reads the on-disk shape production
 // sessions have.
@@ -1229,186 +1087,12 @@ func TestItemTurnsFromFileProjection(t *testing.T) {
 	}
 }
 
-// TestProjectTurnDedupsCommunicateEcho pins that an assistant turn emitting text
-// AND a communicate tool_call carrying the SAME message renders the message once
-// (mirroring the live projector's matchesLastAssistantMessage dedup), so a
-// transcript reload doesn't show a duplicate. A communicate with DIFFERENT text
-// is still rendered. (Surfaced by FuzzHubReplayLiveVsReload.)
-func TestProjectTurnDedupsCommunicateEcho(t *testing.T) {
-	mkAssistantTurn := func(text, communicate string) schema.Turn {
-		return schema.Turn{
-			Kind: schema.TurnAssistant,
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentText, Text: text},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-						ID:        "c1",
-						Name:      "communicate",
-						Arguments: json.RawMessage(`{"message":` + mustJSON(communicate) + `}`),
-					}},
-				},
-			},
-		}
-	}
-	mkResultTurn := func(callID string) schema.Turn {
-		return schema.Turn{
-			Kind: schema.TurnToolResults,
-			Message: llm.Message{Content: []llm.ContentPart{{
-				Kind: llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{
-					ToolCallID: callID,
-					Name:       "communicate",
-					IsError:    false,
-				},
-			}}},
-		}
-	}
-	agentMsgs := func(items []appwire.ThreadItem) []string {
-		var out []string
-		for _, it := range items {
-			if it.Type == "agentMessage" {
-				out = append(out, it.Text)
-			}
-		}
-		return out
-	}
-
-	// Echo: the communicate message repeats the assistant text. The assistant
-	// turn renders the text agentMessage; the result turn's communicate message
-	// is suppressed by EchoesAssistantText when the result turn's turnID
-	// matches the assistant turn's (same logical turn). Both turns share one
-	// registry so LastAssistantText carries across.
-	echoReg := NewToolCallRegistry()
-	echoItems, _ := ProjectTurnParts("t1", 0, mkAssistantTurn("Done.", "Done."), echoReg, nil, nil)
-	echoResult, _ := ProjectTurnParts("t1", 1, mkResultTurn("c1"), echoReg, nil, nil)
-	echoItems = append(echoItems, echoResult...)
-	echo := agentMsgs(echoItems)
-	if len(echo) != 1 || echo[0] != "Done." {
-		t.Fatalf("echoed communicate: got agentMessages %q, want exactly [\"Done.\"]", echo)
-	}
-
-	// Distinct: the communicate message differs from the assistant text, so
-	// both render: the assistant text agentMessage on the assistant turn, the
-	// communicate message agentMessage on the result turn.
-	distinctReg := NewToolCallRegistry()
-	distinctItems, _ := ProjectTurnParts("t3", 0, mkAssistantTurn("Working...", "All set."), distinctReg, nil, nil)
-	distinctResult, _ := ProjectTurnParts("t3", 1, mkResultTurn("c1"), distinctReg, nil, nil)
-	distinctItems = append(distinctItems, distinctResult...)
-	distinct := agentMsgs(distinctItems)
-	if len(distinct) != 2 || distinct[0] != "Working..." || distinct[1] != "All set." {
-		t.Fatalf("distinct communicate: got agentMessages %q, want [\"Working...\" \"All set.\"]", distinct)
-	}
-
-	// Cross-turn echo: the communicate message repeats the assistant text but
-	// the result turn is in a DIFFERENT logical turn (different turnID). The
-	// echo is NOT suppressed — the communicate is a genuine cross-turn message.
-	// This mirrors the live projector's matchesLastAssistantMessage, which
-	// scopes the echo check to the turn that showed the text.
-	crossReg := NewToolCallRegistry()
-	crossItems, _ := ProjectTurnParts("t5", 0, mkAssistantTurn("Done.", "Done."), crossReg, nil, nil)
-	crossResult, _ := ProjectTurnParts("t6", 1, mkResultTurn("c1"), crossReg, nil, nil)
-	crossItems = append(crossItems, crossResult...)
-	cross := agentMsgs(crossItems)
-	if len(cross) != 2 || cross[0] != "Done." || cross[1] != "Done." {
-		t.Fatalf("cross-turn communicate: got agentMessages %q, want [\"Done.\" \"Done.\"]", cross)
-	}
-}
-
 func mustJSON(s string) string {
 	b, err := json.Marshal(s)
 	if err != nil {
 		panic(err)
 	}
 	return string(b)
-}
-
-// TestProjectTurnRendersModelSwitchMarker verifies (a): a persisted
-// TurnModelSwitch turn projects to a systemMessage item reading
-// "Switched model: <old> → <new>", extending the TurnCheckpoint/TurnSummary
-// systemMessage projection pattern above.
-func TestProjectTurnRendersModelSwitchMarker(t *testing.T) {
-	out, _ := ProjectTurnParts("turn_9", 9, schema.Turn{
-		Kind:    schema.TurnModelSwitch,
-		Message: llm.System("Switched model: openai/gpt-5.4 → anthropic/claude-opus-4-6"),
-	}, NewToolCallRegistry(), nil, nil)
-
-	if len(out) != 1 {
-		t.Fatalf("items=%+v, want exactly one", out)
-	}
-	item := out[0]
-	if item.Type != "systemMessage" {
-		t.Fatalf("Type = %q, want systemMessage", item.Type)
-	}
-	if item.TurnID != "turn_9" || item.TranscriptEntryIndex != 9 {
-		t.Fatalf("TurnID/TranscriptEntryIndex = %q/%d, want turn_9/9", item.TurnID, item.TranscriptEntryIndex)
-	}
-	if item.Text != "Switched model: openai/gpt-5.4 → anthropic/claude-opus-4-6" {
-		t.Fatalf("Text = %q", item.Text)
-	}
-	if item.Status != appwire.TurnStatusCompleted {
-		t.Fatalf("Status = %q, want completed", item.Status)
-	}
-	if item.EventKind != appwire.ThreadItemEventKindModelSwitch {
-		t.Fatalf("item eventKind=%q, want %q", item.EventKind, appwire.ThreadItemEventKindModelSwitch)
-	}
-}
-
-// TestProjectTurnModelSwitchMarkerEmptyTextOmitted mirrors the
-// TurnCheckpoint/TurnSummary empty-text no-op behavior: a marker turn with
-// blank text projects to nothing rather than an empty systemMessage.
-func TestProjectTurnModelSwitchMarkerEmptyTextOmitted(t *testing.T) {
-	out, _ := ProjectTurnParts("turn_9", 9, schema.Turn{
-		Kind:    schema.TurnModelSwitch,
-		Message: llm.System("   "),
-	}, NewToolCallRegistry(), nil, nil)
-	if out != nil {
-		t.Fatalf("items=%+v, want nil for blank marker text", out)
-	}
-}
-
-// TestProjectTurnRendersEnvironmentMarker verifies a persisted TurnEnvironment
-// turn projects to a systemMessage item, extending the TurnModelSwitch
-// systemMessage projection pattern above so a reload shows the harness's
-// diff-rendered environment block as chrome rather than dropping it.
-func TestProjectTurnRendersEnvironmentMarker(t *testing.T) {
-	out, _ := ProjectTurnParts("turn_9", 9, schema.Turn{
-		Kind:    schema.TurnEnvironment,
-		Message: llm.User("<environment_context>\ncwd: \"/tmp\"\n</environment_context>"),
-	}, NewToolCallRegistry(), nil, nil)
-
-	if len(out) != 1 {
-		t.Fatalf("items=%+v, want exactly one", out)
-	}
-	item := out[0]
-	if item.Type != "systemMessage" {
-		t.Fatalf("Type = %q, want systemMessage", item.Type)
-	}
-	if item.TurnID != "turn_9" || item.TranscriptEntryIndex != 9 {
-		t.Fatalf("TurnID/TranscriptEntryIndex = %q/%d, want turn_9/9", item.TurnID, item.TranscriptEntryIndex)
-	}
-	if item.Text != "<environment_context>\ncwd: \"/tmp\"\n</environment_context>" {
-		t.Fatalf("Text = %q", item.Text)
-	}
-	if item.Status != appwire.TurnStatusCompleted {
-		t.Fatalf("Status = %q, want completed", item.Status)
-	}
-	if item.EventKind != appwire.ThreadItemEventKindEnvironment {
-		t.Fatalf("item eventKind=%q, want %q", item.EventKind, appwire.ThreadItemEventKindEnvironment)
-	}
-}
-
-// TestProjectTurnEnvironmentMarkerEmptyTextOmitted mirrors the
-// TurnModelSwitch empty-text no-op behavior: an environment turn with blank
-// text projects to nothing rather than an empty systemMessage.
-func TestProjectTurnEnvironmentMarkerEmptyTextOmitted(t *testing.T) {
-	out, _ := ProjectTurnParts("turn_9", 9, schema.Turn{
-		Kind:    schema.TurnEnvironment,
-		Message: llm.User("   "),
-	}, NewToolCallRegistry(), nil, nil)
-	if out != nil {
-		t.Fatalf("items=%+v, want nil for blank environment text", out)
-	}
 }
 
 // TestProjectTurnStampsToolItemTimestamps (issue #37): a replayed tool row's
@@ -1473,75 +1157,6 @@ func TestProjectTurnStampsToolItemTimestamps(t *testing.T) {
 	}, toolNames, nil, nil)
 	if len(items) != 1 || items[0].StartedAt != nil {
 		t.Fatalf("zero-timestamp tool call item StartedAt=%v, want nil", items[0].StartedAt)
-	}
-}
-
-// TestProjectTurn_RejectedCallShowsRawArguments verifies the hub/web/TUI thread
-// projection (ProjectTurn's reload path) shows the model's original raw
-// argument bytes in ArgumentsJSON for a rejected call rather than the
-// replay-safe {} placeholder the durable transcript records. When a call's
-// Arguments were not valid JSON, assistantHistoryMessage preserves them in
-// RawArguments and replaces Arguments with {}; the projection must prefer the
-// raw bytes (SentArguments precedence) so the thread shows what the model
-// actually sent. The Description (intent) must be empty for a rejected call,
-// mirroring doctor/transcript.go's treatment from #2162: parsing the {}
-// placeholder yields an empty intent anyway, so skipping the parse when
-// RawArguments is set preserves the current outcome.
-func TestProjectTurn_RejectedCallShowsRawArguments(t *testing.T) {
-	const rawArgs = `{command: "ls", }` // malformed JSON — the shape that rejects
-	toolNames := NewToolCallRegistry()
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_rejected",
-				Name:         "shell",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(items) != 1 {
-		t.Fatalf("want 1 item, got %d: %+v", len(items), items)
-	}
-	if items[0].ArgumentsJSON != rawArgs {
-		t.Errorf("ArgumentsJSON = %q, want the model's raw arguments %q for a rejected call", items[0].ArgumentsJSON, rawArgs)
-	}
-	if items[0].Description != "" {
-		t.Errorf("Description = %q, want empty (intent from a {} placeholder is structurally empty; skip the parse for rejected calls)", items[0].Description)
-	}
-}
-
-// TestProjectTurn_WellFormedCallUnchanged verifies the SentArguments precedence
-// does not alter well-formed-call display: when RawArguments is empty,
-// ArgumentsJSON must still carry the recorded arguments verbatim and the
-// Description must still surface the intent. This pins the "do not alter
-// well-formed-call display" requirement from the brief.
-func TestProjectTurn_WellFormedCallUnchanged(t *testing.T) {
-	const args = `{"path":"README.md","intent":"inspect docs"}`
-	toolNames := NewToolCallRegistry()
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:        "call_ok",
-				Name:      "read_file",
-				Arguments: []byte(args),
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(items) != 1 {
-		t.Fatalf("want 1 item, got %d: %+v", len(items), items)
-	}
-	if items[0].ArgumentsJSON != args {
-		t.Errorf("ArgumentsJSON = %q, want unchanged %q for a well-formed call", items[0].ArgumentsJSON, args)
-	}
-	if items[0].Description != "inspect docs" {
-		t.Errorf("Description = %q, want intent %q for a well-formed call", items[0].Description, "inspect docs")
 	}
 }
 

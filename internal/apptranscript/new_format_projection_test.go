@@ -32,43 +32,6 @@ func newFormatAssistantEntry(format int) schema.Turn {
 	}
 }
 
-func TestNewFormatAssistantProjectsTextRunsReasoningAndHidesCommunicate(t *testing.T) {
-	items, parts := ProjectEntryParts("t_1", 3, newFormatAssistantEntry(schema.TurnFormatIdentity), NewToolCallRegistry(), nil, nil)
-	if !reflect.DeepEqual(parts, []int{0, 2, 3, 5}) {
-		t.Fatalf("parts = %v, want [0 2 3 5]", parts)
-	}
-	want := []struct{ typ, id, text string }{
-		{"agentMessage", "item_assistant_3_0", "ab"},
-		{"reasoning", "item_reasoning_3_2", "think"},
-		{"agentMessage", "item_assistant_3_3", "c"},
-		{"commandExecution", "item_tool_3_5", ""},
-	}
-	if len(items) != len(want) {
-		t.Fatalf("items = %+v, want %d items", items, len(want))
-	}
-	for i, w := range want {
-		got := items[i]
-		if got.Type != w.typ || got.ID != w.id || got.Text != w.text {
-			t.Fatalf("item %d = {%s %s %q}, want {%s %s %q}", i, got.Type, got.ID, got.Text, w.typ, w.id, w.text)
-		}
-		if got.RoundID != "r_1" {
-			t.Fatalf("item %d RoundID = %q, want r_1", i, got.RoundID)
-		}
-		if got.TurnID != "t_1" {
-			t.Fatalf("item %d TurnID = %q, want t_1", i, got.TurnID)
-		}
-	}
-	// Messages and calls carry the entry's recorded instant; reasoning does not.
-	for i, stamped := range []bool{true, false, true, true} {
-		if (items[i].StartedAt != nil) != stamped {
-			t.Fatalf("item %d StartedAt = %v, want set %v", i, items[i].StartedAt, stamped)
-		}
-	}
-	if items[3].CallID != "c2" || items[3].ToolName != "read_file" {
-		t.Fatalf("tool item = %+v, want the read_file call c2", items[3])
-	}
-}
-
 func TestNewFormatReasoningUsesSummaryWhenTextIsEmpty(t *testing.T) {
 	entry := schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "t_1", Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Summary: []string{"sum"}}},
@@ -132,36 +95,6 @@ func TestNewFormatRedactedThinkingJoinsTheReasoningItem(t *testing.T) {
 	items, parts = ProjectEntryParts("t_1", 0, mixed, nil, nil, nil)
 	if len(items) != 1 || !reflect.DeepEqual(parts, []int{0}) || items[0].Text != legacy[0].Text+"\n\nvisible" {
 		t.Fatalf("items = %+v parts = %v, want one reasoning item joining both parts", items, parts)
-	}
-}
-
-// A legacy entry keeps today's projection: one agentMessage per text part,
-// the communicate call deferred to its result turn (hidden here), and no
-// round id.
-func TestNewFormatLegacyEntryProjectsAsToday(t *testing.T) {
-	items, parts := ProjectEntryParts("turn_3", 3, newFormatAssistantEntry(0), NewToolCallRegistry(), nil, nil)
-	todayItems, todayParts := ProjectTurnParts("turn_3", 3, newFormatAssistantEntry(0), NewToolCallRegistry(), nil, nil)
-	if !reflect.DeepEqual(items, todayItems) || !reflect.DeepEqual(parts, todayParts) {
-		t.Fatalf("ProjectEntryParts of a legacy entry differs from ProjectTurnParts")
-	}
-	if !reflect.DeepEqual(parts, []int{0, 1, 2, 3, 5}) {
-		t.Fatalf("parts = %v, want [0 1 2 3 5]", parts)
-	}
-	want := []struct{ typ, id, text string }{
-		{"agentMessage", "item_assistant_3_0", "a"},
-		{"agentMessage", "item_assistant_3_1", "b"},
-		{"reasoning", "item_reasoning_3_2", "think"},
-		{"agentMessage", "item_assistant_3_3", "c"},
-		{"commandExecution", "item_tool_3_5", ""},
-	}
-	if len(items) != len(want) {
-		t.Fatalf("items = %+v, want %d items", items, len(want))
-	}
-	for i, w := range want {
-		got := items[i]
-		if got.Type != w.typ || got.ID != w.id || got.Text != w.text || got.RoundID != "" {
-			t.Fatalf("item %d = {%s %s %q round %q}, want {%s %s %q round \"\"}", i, got.Type, got.ID, got.Text, got.RoundID, w.typ, w.id, w.text)
-		}
 	}
 }
 

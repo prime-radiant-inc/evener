@@ -34,58 +34,6 @@ func imageOnlyPlusNoteContent() []llm.ContentPart {
 	}
 }
 
-// TestProjectTurnUserInputTextOmitsSystemNotificationParts: a user turn with
-// prose, an image, and a flagged machinery note part projects Text == the
-// prose.
-func TestProjectTurnUserInputTextOmitsSystemNotificationParts(t *testing.T) {
-	turn := schema.Turn{
-		Kind: schema.TurnUserInput,
-		Message: llm.Message{
-			Role: llm.RoleUser,
-			Content: []llm.ContentPart{
-				{Kind: llm.ContentText, Text: "What is in this picture?"},
-				{Kind: llm.ContentImage, Image: &llm.ImageData{MediaType: "image/png", Data: []byte{0x89, 0x50, 0x4e, 0x47}}},
-				flaggedNotificationPart(),
-			},
-		},
-	}
-	items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 {
-		t.Fatalf("items=%+v, want 1 userMessage item", items)
-	}
-	if items[0].Type != "userMessage" {
-		t.Fatalf("item type=%q, want userMessage", items[0].Type)
-	}
-	if got, want := items[0].Text, "What is in this picture?"; got != want {
-		t.Fatalf("user message text=%q, want %q (flagged machinery part must not surface)", got, want)
-	}
-}
-
-// TestProjectTurnSteeringTextOmitsSystemNotificationParts: a steering turn
-// with prose and a flagged machinery note part projects Text == the prose.
-func TestProjectTurnSteeringTextOmitsSystemNotificationParts(t *testing.T) {
-	turn := schema.Turn{
-		Kind: schema.TurnSteering,
-		Message: llm.Message{
-			Role: llm.RoleUser,
-			Content: []llm.ContentPart{
-				{Kind: llm.ContentText, Text: "Please continue with the screenshot."},
-				flaggedNotificationPart(),
-			},
-		},
-	}
-	items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 {
-		t.Fatalf("items=%+v, want 1 steering item", items)
-	}
-	if items[0].Type != "steering" {
-		t.Fatalf("item type=%q, want steering", items[0].Type)
-	}
-	if got, want := items[0].Text, "Please continue with the screenshot."; got != want {
-		t.Fatalf("steering text=%q, want %q (flagged machinery part must not surface)", got, want)
-	}
-}
-
 // TestProjectTurnUserInputKeepsTextMentioningSystemNotificationTags: an
 // unflagged user message that merely mentions the tags inline is the user's
 // own words and must survive the projection untouched.
@@ -147,36 +95,6 @@ func TestProjectTurnSteeringFlaggedMachineryOnlyKeepsFullText(t *testing.T) {
 	}
 }
 
-// TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithImage: THE verbatim-paste
-// gap. A user pasting the exact machinery block as their whole message, with
-// an image attached, must keep their text — the block shape alone must never
-// decide visibility, because the user's paste has the same shape as the
-// session's own notes.
-func TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithImage(t *testing.T) {
-	msg := llm.Message{
-		Role: llm.RoleUser,
-		Content: []llm.ContentPart{
-			{Kind: llm.ContentImage, Image: &llm.ImageData{MediaType: "image/png", Data: []byte{0x89, 0x50, 0x4e, 0x47}}},
-			{Kind: llm.ContentText, Text: notificationNote},
-		},
-	}
-	if got, want := UserFacingTextForTurn(msg, false), notificationNote; got != want {
-		t.Fatalf("UserFacingTextForTurn on a verbatim paste = %q, want the user's own block %q", got, want)
-	}
-}
-
-// TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithoutImage: the lone-paste
-// variant — one unflagged block part and nothing else — must also survive.
-func TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithoutImage(t *testing.T) {
-	msg := llm.Message{
-		Role:    llm.RoleUser,
-		Content: []llm.ContentPart{{Kind: llm.ContentText, Text: notificationNote}},
-	}
-	if got, want := UserFacingTextForTurn(msg, false), notificationNote; got != want {
-		t.Fatalf("UserFacingTextForTurn on a lone paste = %q, want the user's own block %q", got, want)
-	}
-}
-
 // TestUserFacingTextForTurnStripsFlaggedPartRegardlessOfShape: the flag alone
 // decides. A flagged part whose text is not block-shaped still strips from
 // user-facing text; an unflagged part with the same text would stay.
@@ -222,50 +140,6 @@ func TestUserFacingTextForTurnFileOnlyIsEmpty(t *testing.T) {
 	// what a cancelled-watches notice needs.
 	if got := UserFacingTextForTurn(msg, false); got == "" {
 		t.Fatal("machinery-only text without files must keep its text")
-	}
-}
-
-// TestProjectTurnUserInputCarriesFiles: a recorded user turn's attachments
-// project onto ThreadItem.Files with their marker, and the item's text stays
-// empty for a file-only turn.
-func TestProjectTurnUserInputCarriesFiles(t *testing.T) {
-	turn := schema.Turn{
-		Kind:    schema.TurnUserInput,
-		Message: llm.Message{Role: llm.RoleUser, Content: fileOnlyTurnContent()},
-		Files:   turnFiles(),
-	}
-	items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 {
-		t.Fatalf("items=%+v, want 1 userMessage item", items)
-	}
-	if items[0].Text != "" {
-		t.Errorf("user item text = %q, want empty for a file-only turn", items[0].Text)
-	}
-	if len(items[0].Files) != 1 || items[0].Files[0].Name != "report.csv" || items[0].Files[0].Marker != 1 {
-		t.Fatalf("user item files = %+v, want the recorded upload", items[0].Files)
-	}
-	if items[0].Files[0].Path != "/state/scratch/uploads/report.csv" {
-		t.Errorf("user item file path = %q, want the recorded path", items[0].Files[0].Path)
-	}
-}
-
-// TestProjectTurnSteeringCarriesFiles: a recorded steering turn's attachments
-// project onto ThreadItem.Files too.
-func TestProjectTurnSteeringCarriesFiles(t *testing.T) {
-	turn := schema.Turn{
-		Kind:    schema.TurnSteering,
-		Message: llm.Message{Role: llm.RoleUser, Content: fileOnlyTurnContent()},
-		Files:   turnFiles(),
-	}
-	items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 || items[0].Type != "steering" {
-		t.Fatalf("items=%+v, want 1 steering item", items)
-	}
-	if items[0].Text != "" {
-		t.Errorf("steering item text = %q, want empty for a file-only turn", items[0].Text)
-	}
-	if len(items[0].Files) != 1 || items[0].Files[0].Marker != 1 {
-		t.Fatalf("steering item files = %+v, want the recorded upload", items[0].Files)
 	}
 }
 

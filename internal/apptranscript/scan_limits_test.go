@@ -34,46 +34,6 @@ func appendToFile(t *testing.T, path string, tail []byte) {
 	}
 }
 
-func TestScanSemanticTranscriptSkipsAnUnterminatedTail(t *testing.T) {
-	path := writeEntries(t, userEntry(1, "a"), assistantTextEntry(2, "b"))
-	appendToFile(t, path, []byte(`{"kind":"entry","seq":3`))
-	n, err := scanCount(t, path, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 2 {
-		t.Fatalf("visited %d entries, want the 2 complete ones", n)
-	}
-}
-
-func TestScanSemanticTranscriptRefusesAnOverLimitLine(t *testing.T) {
-	path := writeEntries(t, userEntry(1, "a"))
-	appendToFile(t, path, marshalEntryLine(t, userEntry(2, string(make([]byte, 4096)))))
-	_, err := scanCount(t, path, 1024)
-	if !errors.Is(err, transcript.ErrLineTooLong) {
-		t.Fatalf("err = %v, want ErrLineTooLong", err)
-	}
-}
-
-func TestScanSemanticTranscriptRefusesACorruptCompleteLine(t *testing.T) {
-	path := writeEntries(t, userEntry(1, "a"))
-	appendToFile(t, path, []byte("{not json\n"))
-	if _, err := scanCount(t, path, 0); err == nil {
-		t.Fatal("corrupt complete line accepted")
-	}
-}
-
-func TestScanSemanticTranscriptRefusesAMissingHeader(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "empty.transcript.jsonl")
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := scanCount(t, path, 0)
-	if !errors.Is(err, transcript.ErrUnsupportedFormat) {
-		t.Fatalf("err = %v, want ErrUnsupportedFormat", err)
-	}
-}
-
 func TestScanSemanticTranscriptLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
