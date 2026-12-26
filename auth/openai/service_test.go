@@ -604,7 +604,7 @@ func TestStatusReportsAuthSourceAndExpiry(t *testing.T) {
 		{
 			name:   "stored oauth takes precedence over env key",
 			envKey: "sk-env",
-			record: func() AuthRecord { return sampleAuthRecord() },
+			record: sampleAuthRecord,
 			check: func(t *testing.T, status AuthStatus) {
 				if !status.SignedIn {
 					t.Fatal("SignedIn = false, want true")
@@ -616,7 +616,7 @@ func TestStatusReportsAuthSourceAndExpiry(t *testing.T) {
 		},
 		{
 			name:   "stored oauth reports email",
-			record: func() AuthRecord { return sampleAuthRecord() },
+			record: sampleAuthRecord,
 			check: func(t *testing.T, status AuthStatus) {
 				if !status.SignedIn {
 					t.Fatal("SignedIn = false, want true")
