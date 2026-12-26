@@ -102,7 +102,7 @@ type integrationSmokeCase struct {
 	providers          []providerConfig
 	includeUnavailable bool
 	skip               func(*testing.T)
-	prepare            func(*testing.T, *llm.Client) func(*testing.T, providerConfig)
+	prepare            func(*testing.T) func(*testing.T, *llm.Client, providerConfig)
 }
 
 func TestIntegration_Smoke(t *testing.T) {
@@ -111,8 +111,8 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "basic generation",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
-				return func(t *testing.T, p providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -139,8 +139,8 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "streaming",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
-				return func(t *testing.T, p providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -188,8 +188,8 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "tool calling",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
-				return func(t *testing.T, p providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -228,7 +228,7 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "image input",
 			providers: imageProviders,
 			skip:      skipIfNoImageProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				// Generate a 10x10 red PNG using Go's image/png encoder.
 				img := image.NewRGBA(image.Rect(0, 0, 10, 10))
 				for y := range 10 {
@@ -241,7 +241,7 @@ func TestIntegration_Smoke(t *testing.T) {
 					t.Fatalf("png.Encode: %v", err)
 				}
 				redPNG := redPNGBuf.Bytes()
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -278,7 +278,7 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "structured output",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				schema := map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -288,7 +288,7 @@ func TestIntegration_Smoke(t *testing.T) {
 					"required":             []any{"name", "age"},
 					"additionalProperties": false,
 				}
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -320,8 +320,8 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "error handling",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
-				return func(t *testing.T, p providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -349,10 +349,10 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "image input url",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				// Small, publicly accessible PNG. Use httpbin which doesn't block API servers.
 				imageURL := "https://httpbin.org/image/png"
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -383,7 +383,7 @@ func TestIntegration_Smoke(t *testing.T) {
 			name:      "streaming with tools",
 			providers: providers,
 			skip:      skipIfNoProviders,
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				weatherTool := llm.Tool{
 					Definition: llm.ToolDefinition{
 						Name:        "get_weather",
@@ -398,7 +398,7 @@ func TestIntegration_Smoke(t *testing.T) {
 						return "72F and sunny", nil
 					},
 				}
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
 
@@ -448,10 +448,10 @@ func TestIntegration_Smoke(t *testing.T) {
 					t.Skip("skipping multi-turn caching test in short mode")
 				}
 			},
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				// Use a large system prompt to make caching worthwhile.
 				systemPrompt := strings.Repeat("You are a helpful assistant. ", 200) // ~1200 words
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					if !p.available() {
 						t.Skip("provider API key not set")
 					}
@@ -516,7 +516,7 @@ func TestIntegration_Smoke(t *testing.T) {
 				}
 				skipIfNoProviders(t)
 			},
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				weatherTool := llm.Tool{
 					Definition: llm.ToolDefinition{
 						Name:        "get_weather",
@@ -530,7 +530,7 @@ func TestIntegration_Smoke(t *testing.T) {
 						},
 					},
 				}
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
@@ -571,7 +571,7 @@ func TestIntegration_Smoke(t *testing.T) {
 				}
 				skipIfNoProviders(t)
 			},
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
 				// A tool that returns unpredictable codes. The model cannot know the values
 				// without calling, so it must actually invoke the tool. Each call returns a
 				// different code from the sequence.
@@ -586,7 +586,7 @@ func TestIntegration_Smoke(t *testing.T) {
 						},
 					},
 				}
-				return func(t *testing.T, p providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 					defer cancel()
 
@@ -631,8 +631,8 @@ func TestIntegration_Smoke(t *testing.T) {
 				}
 				skipIfNoProviders(t)
 			},
-			prepare: func(t *testing.T, client *llm.Client) func(*testing.T, providerConfig) {
-				return func(t *testing.T, p providerConfig) {
+			prepare: func(t *testing.T) func(*testing.T, *llm.Client, providerConfig) {
+				return func(t *testing.T, client *llm.Client, p providerConfig) {
 					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
 
@@ -665,13 +665,13 @@ func TestIntegration_Smoke(t *testing.T) {
 			t.Parallel()
 			tc.skip(t)
 			client := liveClient(t)
-			run := tc.prepare(t, client)
+			run := tc.prepare(t)
 			for _, p := range tc.providers {
 				if !tc.includeUnavailable && !p.available() {
 					continue
 				}
 				t.Run(p.provider, func(t *testing.T) {
-					run(t, p)
+					run(t, client, p)
 				})
 			}
 		})
