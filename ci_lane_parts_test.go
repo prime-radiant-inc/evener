@@ -626,7 +626,6 @@ func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T
 		t.Fatalf("required aggregate checks = %v", got)
 	}
 	for name, needs := range needing {
-		lane := needs[slices.IndexFunc(needs, func(need string) bool { return need != "changes" })]
 		passes := func(event string, results map[string]string, skip string) bool {
 			lanes := map[string]any{}
 			for _, need := range needs {
@@ -648,15 +647,25 @@ func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T
 			if !passes(event, map[string]string{"changes": "skipped"}, "") {
 				t.Errorf("%s on %s failed when every lane succeeded", name, event)
 			}
-			if passes(event, map[string]string{"changes": "skipped", lane: "skipped"}, "") {
-				t.Errorf("%s on %s passed when %s was skipped without changes naming it", name, event, lane)
-			}
-			if passes(event, map[string]string{lane: "failure"}, "") {
-				t.Errorf("%s on %s passed when %s failed", name, event, lane)
+			for _, lane := range needs {
+				if lane == "changes" {
+					continue
+				}
+				if passes(event, map[string]string{"changes": "skipped", lane: "skipped"}, "") {
+					t.Errorf("%s on %s passed when %s was skipped without changes naming it", name, event, lane)
+				}
+				if passes(event, map[string]string{lane: "failure"}, "") {
+					t.Errorf("%s on %s passed when %s failed", name, event, lane)
+				}
 			}
 		}
-		if !passes("pull_request", map[string]string{lane: "skipped"}, fmt.Sprintf("[%q]", lane)) {
-			t.Errorf("%s on pull_request rejected a lane named in changes.outputs.skip", name)
+		for _, lane := range needs {
+			if lane == "changes" {
+				continue
+			}
+			if !passes("pull_request", map[string]string{lane: "skipped"}, fmt.Sprintf("[%q]", lane)) {
+				t.Errorf("%s on pull_request rejected %s when named in changes.outputs.skip", name, lane)
+			}
 		}
 	}
 }

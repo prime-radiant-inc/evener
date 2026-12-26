@@ -235,11 +235,12 @@ func TestCoverageWorkflowPostsFailureStatusWhenAreasFail(t *testing.T) {
 		measureResult string
 		wantState     string
 		wantCount     string
+		forbidOne     bool
 	}{
-		{"all areas measured", completeDir, "success", "state=success", ""},
-		{"one area missing", oneMissingDir, "success", "state=failure", "1 "},
-		{"two areas missing", bothMissingDir, "success", "state=failure", "2 "},
-		{"measure job failed", completeDir, "failure", "state=failure", "1 "},
+		{"all areas measured", completeDir, "success", "state=success", "", false},
+		{"one area missing", oneMissingDir, "success", "state=failure", "1 ", false},
+		{"two areas missing", bothMissingDir, "success", "state=failure", "2 ", false},
+		{"measure job failed with zero unmeasured areas", completeDir, "failure", "state=failure", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runnerTemp := t.TempDir()
@@ -291,6 +292,9 @@ func TestCoverageWorkflowPostsFailureStatusWhenAreasFail(t *testing.T) {
 			}
 			if tc.wantCount != "" && !strings.HasPrefix(desc, tc.wantCount) {
 				t.Errorf("description = %q, want prefix %q", desc, tc.wantCount)
+			}
+			if tc.forbidOne && strings.HasPrefix(desc, "1 ") {
+				t.Errorf("description = %q fabricates a 1-area count when 0 areas were unmeasured", desc)
 			}
 		})
 	}

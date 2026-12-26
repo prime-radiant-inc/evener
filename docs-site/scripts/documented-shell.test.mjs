@@ -205,7 +205,13 @@ function runDailyContinuation(t, { unwritable = false, parent = fixtureParent } 
 
 function runPracticeSetup(
   t,
-  { collision, collisionName = 'evener-first-task', failGit = false, parent = fixtureParent } = {},
+  {
+    collision,
+    collisionName = 'evener-first-task',
+    failGit = false,
+    parent = fixtureParent,
+    block = practiceSetupBlock,
+  } = {},
 ) {
   const root = realpathSync(mkdtempSync(path.join(parent, 'practice-setup-')));
   const caller = path.join(root, 'caller');
@@ -249,8 +255,18 @@ function runPracticeSetup(
     `#!/bin/sh
 printf '%s\\t%s\\n' "$PWD" "$1" >&5
 if [ "$1" = "clone" ]; then
+  url_ok=0
   dest=""
-  for arg in "$@"; do dest="$arg"; done
+  for arg in "$@"; do
+    if [ "$arg" = "https://github.com/prime-radiant-inc/evener.git" ]; then
+      url_ok=1
+    fi
+    dest="$arg"
+  done
+  if [ "$url_ok" != "1" ] || [ "$dest" = "https://github.com/prime-radiant-inc/evener.git" ]; then
+    echo "unexpected clone arguments: $*" >&2
+    exit 128
+  fi
   mkdir -p "$dest/docs/examples/first-task"
   cp "${firstTaskExamples}/README.md" "${firstTaskExamples}/receipt.py" "${firstTaskExamples}/check.py" "$dest/docs/examples/first-task/"
   exit 0
@@ -300,7 +316,7 @@ exec "${realGit}" "$@"
     }
     result = spawnSync(
       '/bin/sh',
-      ['-c', `${practiceSetupBlock}\nblock_status=$?\nprintf '%s' "$PWD" >&3\nexit "$block_status"`],
+      ['-c', `${block}\nblock_status=$?\nprintf '%s' "$PWD" >&3\nexit "$block_status"`],
       { cwd: caller, env, encoding: 'utf8', stdio, ...credentials },
     );
   } finally {
@@ -409,13 +425,27 @@ test('getting-started practice workspace initializes git in its own directory an
   symlinkSync(physical, alias, 'dir');
 
   const r = runPracticeSetup(t, { parent: alias });
-  // The last command in the practice setup (`python3 check.py`) intentionally
-  // exits nonzero to demonstrate the unfixed quantity bug.
-  assert.notEqual(r.status, 0);
+  // `python3 check.py` returns exit status 1 for the unfixed quantity bug
+  // (distinct from 2 for a missing script or 127 for a missing interpreter).
+  assert.equal(r.status, 1, r.stderr);
   assert.equal(r.callerCwd, r.workspace);
   assert.deepEqual(r.gitRoots, [{ top: r.workspace, gitDir: path.join(r.workspace, '.git') }]);
   const printedLines = r.stdout.trim().split('\n');
   assert.ok(printedLines.includes(r.workspace));
+
+  const wrongURL = runPracticeSetup(t, {
+    block: practiceSetupBlock.replace(
+      'https://github.com/prime-radiant-inc/evener.git',
+      'https://github.com/prime-radiant-inc/wrong.git',
+    ),
+  });
+  assert.equal(wrongURL.status, 128);
+  assert.deepEqual(wrongURL.gitRoots, []);
+
+  const wrongScript = runPracticeSetup(t, {
+    block: practiceSetupBlock.replace('python3 check.py', 'python3 missing-check.py'),
+  });
+  assert.notEqual(wrongScript.status, 1);
 });
 
 for (const collisionName of ['evener-docs', 'evener-first-task']) {

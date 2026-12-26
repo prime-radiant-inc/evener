@@ -13,6 +13,8 @@
 #                                                          # run these modules' tests, keep the results in DIR
 #   scripts/coverage/coverage-floor.sh --report DIR        # print the rows from DIR, running no tests
 #   scripts/coverage/coverage-floor.sh --status-line FILE  # also write the numbers as one line to FILE
+#   scripts/coverage/coverage-floor.sh --unmeasured-count FILE
+#                                                          # also write the count of unmeasured areas to FILE
 #   scripts/coverage/coverage-floor.sh --modules "agent llm" --areas-file FILE
 #                                                          # another set of modules and areas
 #
@@ -61,6 +63,7 @@ bless=false
 measure_dir=""
 report_dir=""
 status_line=""
+unmeasured_file=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--area) only="$2"; shift 2 ;;
@@ -71,6 +74,7 @@ while [ $# -gt 0 ]; do
 		--measure) measure_dir="$2"; shift 2 ;;
 		--report) report_dir="$2"; shift 2 ;;
 		--status-line) status_line="$2"; shift 2 ;;
+		--unmeasured-count) unmeasured_file="$2"; shift 2 ;;
 		--check) check=true; shift ;;
 		--bless) bless=true; shift ;;
 		-h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -444,13 +448,19 @@ if [ -z "$only" ]; then
 	[ -n "$ios_kit" ] || echo "Not measured here: ios-kit, which needs a Mac."
 fi
 
-if [ -n "$status_line" ]; then
+if [ -n "$status_line$unmeasured_file" ]; then
 	line=""
+	unmeasured=0
 	for area in $all_areas; do
-		wanted "$area" && line="$line${line:+, }$area $(measured_for "$area" | grep . || echo "n/a")"
+		if wanted "$area"; then
+			pct="$(measured_for "$area")"
+			[ -n "$pct" ] || unmeasured=$((unmeasured + 1))
+			line="$line${line:+, }$area ${pct:-n/a}"
+		fi
 	done
 	# A GitHub commit status description holds 140 characters.
-	printf '%.140s\n' "$line" >"$status_line"
+	[ -z "$status_line" ] || printf '%.140s\n' "$line" >"$status_line"
+	[ -z "$unmeasured_file" ] || printf '%d\n' "$unmeasured" >"$unmeasured_file"
 fi
 
 if $bless; then

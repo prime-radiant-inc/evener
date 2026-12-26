@@ -103,7 +103,8 @@ jobs:
         run: |
           status=0
           scripts/coverage/coverage-floor.sh --report "$RUNNER_TEMP/coverage" \
-            --status-line "$RUNNER_TEMP/status-line" >"$RUNNER_TEMP/table" || status=$?
+            --status-line "$RUNNER_TEMP/status-line" \
+            --unmeasured-count "$RUNNER_TEMP/unmeasured-count" >"$RUNNER_TEMP/table" || status=$?
           if [ -f "$RUNNER_TEMP/table" ]; then
             { echo '```'; cat "$RUNNER_TEMP/table"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           fi
@@ -119,29 +120,19 @@ jobs:
         run: |
           numbers=""
           [ -f "$RUNNER_TEMP/status-line" ] && numbers="$(cat "$RUNNER_TEMP/status-line")"
-          na_count=0
-          if [ -n "$numbers" ]; then
-            na_count="$(tr ',' '\n' <<<"$numbers" | grep -cE '(^| )n/a$' || true)"
-          fi
-          table_failed=0
-          if [ -f "$RUNNER_TEMP/table" ]; then
-            table_failed="$(grep -c '  *not measured:' "$RUNNER_TEMP/table" || true)"
-          fi
-          failed="$na_count"
-          [ "$table_failed" -gt "$failed" ] && failed="$table_failed"
-          if [ "${REPORT_EXIT:-1}" -eq 0 ] && [ "$MEASURE_RESULT" = "success" ] && [ -n "$numbers" ] && [ "$failed" -eq 0 ]; then
+          unmeasured=0
+          [ -f "$RUNNER_TEMP/unmeasured-count" ] && unmeasured="$(cat "$RUNNER_TEMP/unmeasured-count")"
+          if [ "${REPORT_EXIT:-1}" -eq 0 ] && [ "$MEASURE_RESULT" = "success" ] && [ -n "$numbers" ] && [ "$unmeasured" -eq 0 ]; then
             state="success"
             description="$numbers"
+          elif [ "$unmeasured" -gt 0 ]; then
+            state="failure"
+            noun="areas"
+            [ "$unmeasured" -eq 1 ] && noun="area"
+            description="$(printf '%.140s' "$unmeasured $noun unmeasured${numbers:+ ($numbers)}")"
           else
             state="failure"
-            [ "$failed" -gt 0 ] || failed=1
-            noun="areas"
-            [ "$failed" -eq 1 ] && noun="area"
-            if [ -n "$numbers" ]; then
-              description="$(printf '%.140s' "$failed $noun failed ($numbers)")"
-            else
-              description="$(printf '%.140s' "$failed $noun failed (coverage collection incomplete)")"
-            fi
+            description="$(printf '%.140s' "coverage check failed${numbers:+ ($numbers)}")"
           fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
             -f state="$state" -f context=coverage -f target_url="$RUN_URL" \

@@ -288,8 +288,9 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 	if want := slices.Sorted(slices.Values(append([]string{"changes"}, lanes...))); !slices.Equal(needs, want) {
 		t.Errorf("qualification needs %v, want %v", needs, want)
 	}
-	if ci := readWorkflow(t, ".github/workflows/ci.yml"); workflow.Env["REQUIRE_LANES"] != ci.Env["REQUIRE_LANES"] {
-		t.Error("REQUIRE_LANES differs from ci.yml's")
+	ciRequireLanes := readWorkflow(t, ".github/workflows/ci.yml").Env["REQUIRE_LANES"]
+	if workflow.Env["REQUIRE_LANES"] == "" || ciRequireLanes == "" {
+		t.Fatal("REQUIRE_LANES must be set in both ios-swift.yml and ci.yml")
 	}
 
 	if _, err := exec.LookPath("jq"); err != nil {
@@ -307,10 +308,19 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("bash", "-e", "-c", qualification.Steps[0].Run)
-		cmd.Dir = t.TempDir()
-		cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"])
-		return cmd.Run() == nil
+		eval := func(expr, event string) bool {
+			cmd := exec.Command("bash", "-e", "-c", qualification.Steps[0].Run)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+expr, "GITHUB_EVENT_NAME="+event)
+			return cmd.Run() == nil
+		}
+		got := eval(workflow.Env["REQUIRE_LANES"], "pull_request")
+		for _, event := range []string{"pull_request", "merge_group"} {
+			if eval(workflow.Env["REQUIRE_LANES"], event) != got || eval(ciRequireLanes, event) != got {
+				t.Errorf("REQUIRE_LANES disagrees with ci.yml on %s for %s", event, data)
+			}
+		}
+		return got
 	}
 	for _, c := range []struct {
 		name, changes, skip, kit, archive string
