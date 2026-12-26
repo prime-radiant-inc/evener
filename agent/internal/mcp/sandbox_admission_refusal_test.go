@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -127,5 +128,34 @@ func TestSandboxedAndUnsandboxedStdioServerKeepOnlyAbsolutePathEntries(t *testin
 	ct := tr.(*mcpsdk.CommandTransport)
 	if !errors.Is(ct.Command.Err, exec.ErrNotFound) {
 		t.Fatalf("unsandboxed MCP cmd.Err with relative-only PATH = %v, want exec.ErrNotFound", ct.Command.Err)
+	}
+
+	// A bare command that exists only in an absolute dir on the child's PATH
+	// (not this process's ambient PATH) fails eager exec.Command lookup with
+	// exec.ErrNotFound, and confineCommandUnderSandbox clears that miss while
+	// preserving the bare name for the sandbox launcher.
+	binDir := t.TempDir()
+	const customName = "evener-test-only-stdio-server"
+	if err := os.WriteFile(filepath.Join(binDir, customName), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write custom executable: %v", err)
+	}
+	customCmd := exec.Command(customName) //nolint:noctx // unit check
+	if !errors.Is(customCmd.Err, exec.ErrNotFound) {
+		t.Fatalf("exec.Command(%q).Err = %v, want exec.ErrNotFound", customName, customCmd.Err)
+	}
+	customCfg := mcpconfig.ServerConfig{
+		Name:    "custom",
+		Command: customName,
+		Env:     map[string]string{"PATH": binDir},
+	}
+	if err := confineCommandUnderSandbox(customCmd, customCfg, w, func() []string { return []string{"HOME=" + facts.Home} }); err != nil {
+		t.Fatalf("confine custom: %v", err)
+	}
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), customCmd) })
+	if customCmd.Err != nil {
+		t.Fatalf("confined custom cmd.Err = %v, want nil", customCmd.Err)
+	}
+	if !slices.Contains(customCmd.Args, customName) {
+		t.Fatalf("confined custom cmd.Args = %v, want bare name %q preserved for launcher", customCmd.Args, customName)
 	}
 }

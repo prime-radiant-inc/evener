@@ -350,7 +350,7 @@ func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
 	} else {
 		childEnv = slices.Clone(childEnv)
 	}
-	if len(cmd.Args) > 0 && !strings.Contains(cmd.Args[0], "/") {
+	if len(cmd.Args) > 0 && cmd.Args[0] != "" && !strings.Contains(cmd.Args[0], "/") {
 		keepAbsolutePathEntries(cmd, childEnv)
 	}
 	delta := envDelta(launcherEnv, childEnv)
@@ -439,6 +439,34 @@ func envByName(env []string) map[string]string {
 		}
 	}
 	return out
+}
+
+// LookPathInEnv resolves a bare command name against the absolute PATH entries
+// of env, returning "" when name is empty, contains a path separator, or matches
+// no executable candidate that this process can run. Relative and empty PATH
+// entries are skipped because their target depends on the child's working
+// directory.
+func LookPathInEnv(name string, env []string) string {
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return ""
+	}
+	pathPrefix := envvars.Path.Name + "="
+	pathValue := ""
+	for _, kv := range slices.Backward(env) {
+		if rest, ok := strings.CutPrefix(kv, pathPrefix); ok {
+			pathValue = rest
+			break
+		}
+	}
+	for _, dir := range filepath.SplitList(pathValue) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 // keepAbsolutePathEntries drops empty and relative entries from the PATH of a

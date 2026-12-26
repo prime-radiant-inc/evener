@@ -196,7 +196,7 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 	if config.ExecutablePath != "" {
 		c.cmd.Path = config.ExecutablePath
 		c.cmd.Err = nil
-	} else if config.Wrapper == nil && config.Env != nil && c.argv && len(c.cmd.Args) > 0 && !strings.ContainsAny(c.cmd.Args[0], `/\`) && c.cmd.Err == nil {
+	} else if config.Wrapper == nil && config.Env != nil && c.argv && len(c.cmd.Args) > 0 && c.cmd.Args[0] != "" && !strings.ContainsAny(c.cmd.Args[0], `/\`) && c.cmd.Err == nil {
 		c.cmd.Path = c.cmd.Args[0]
 		c.cmd.Err = &exec.Error{Name: c.cmd.Args[0], Err: exec.ErrNotFound}
 	}
