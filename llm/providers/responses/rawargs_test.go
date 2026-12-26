@@ -726,3 +726,259 @@ func TestRawArgs_Stream_ToolCallEndNormalizesArgumentsAndKeepsSpelling(t *testin
 		t.Fatalf("ToolCallEnd ArgumentsSpelling = %q, want the provider's original %q", got, spelled)
 	}
 }
+
+// TestRawArgs_NonStream covers raw function_call argument capture and
+// fallbacks on the non-streaming Responses decode path.
+func TestRawArgs_NonStream(t *testing.T) {
+	t.Parallel()
+	utf8 := `{"path":"` + "\xff" + `file.txt"}`
+	nonCanonical := `{ "b" : 2 , "a" : 1 }`
+	first := `{ "first" : "` + "\xff" + `" }`
+	second := `{ "second" : "` + "\xfe" + `" }`
+	tests := []struct {
+		name              string
+		body              func(*testing.T) []byte
+		want              [][]byte
+		rejectReplacement bool
+	}{
+		{
+			name:              "invalid UTF-8 survives",
+			body:              func(t *testing.T) []byte { return rawArgsJSON(t, utf8) },
+			want:              [][]byte{[]byte(utf8)},
+			rejectReplacement: true,
+		},
+		{
+			name: "non-canonical JSON survives",
+			body: func(t *testing.T) []byte { return rawArgsJSON(t, nonCanonical) },
+			want: [][]byte{[]byte(nonCanonical)},
+		},
+		{
+			name: "null arguments fall back to empty",
+			body: func(*testing.T) []byte {
+				return []byte(`{"id":"resp_1","status":"completed","model":"gpt-5.5","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"f","arguments":null}]}`)
+			},
+			want: [][]byte{[]byte("")},
+		},
+		{
+			name: "multiple tool calls keep their index",
+			body: func(*testing.T) []byte {
+				return []byte(`{"id":"resp_1","status":"completed","model":"gpt-5.5","output":[` +
+					`{"id":"fc_1","type":"function_call","call_id":"call_1","name":"first","arguments":` + string(jsonStringToken(first)) + `},` +
+					`{"id":"fc_2","type":"function_call","call_id":"call_2","name":"second","arguments":` + string(jsonStringToken(second)) + `}` +
+					`]}`)
+			},
+			want: [][]byte{[]byte(first), []byte(second)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := decodeRawArgsCompleteMany(t, tt.body(t))
+			assertRawArgsByIndex(t, got, tt.want)
+			if tt.rejectReplacement {
+				for _, args := range got {
+					if bytes.Contains(args, []byte{0xEF, 0xBF, 0xBD}) {
+						t.Fatalf("non-stream Arguments contains U+FFFD, want raw 0xff preserved: % x", args)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestRawArgs_Stream covers raw function_call argument capture and fallbacks
+// on the streaming Responses decode path.
+func TestRawArgs_Stream(t *testing.T) {
+	t.Parallel()
+	utf8 := `{"path":"` + "\xff" + `file.txt"}`
+	nonCanonical := `{ "b" : 2 , "a" : 1 }`
+	first := `{ "first" : "` + "\xff" + `" }`
+	second := `{ "second" : "` + "\xfe" + `" }`
+	tests := []struct {
+		name              string
+		body              func(*testing.T) string
+		wantCalls         int
+		want              [][]byte
+		rejectReplacement bool
+	}{
+		{
+			name:              "invalid UTF-8 survives",
+			body:              func(*testing.T) string { return rawArgsResponsesSSE(utf8) },
+			wantCalls:         1,
+			want:              [][]byte{[]byte(utf8)},
+			rejectReplacement: true,
+		},
+		{
+			name:      "non-canonical JSON survives",
+			body:      func(*testing.T) string { return rawArgsResponsesSSE(nonCanonical) },
+			wantCalls: 1,
+			want:      [][]byte{[]byte(nonCanonical)},
+		},
+		{
+			name: "null arguments still complete",
+			body: func(*testing.T) string {
+				return "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"f\"}}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"f\",\"arguments\":null}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-5.5\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"f\",\"arguments\":null}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n"
+			},
+			wantCalls: 1,
+		},
+		{
+			name: "multiple tool calls keep their index",
+			body: func(*testing.T) string {
+				firstToken := string(jsonStringToken(first))
+				secondToken := string(jsonStringToken(second))
+				return "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"first\"}}\n\n" +
+					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":" + firstToken + "}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"first\",\"arguments\":" + firstToken + "}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"second\"}}\n\n" +
+					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_2\",\"delta\":" + secondToken + "}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"second\",\"arguments\":" + secondToken + "}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-5.5\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"first\",\"arguments\":" + firstToken + "},{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"second\",\"arguments\":" + secondToken + "}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n"
+			},
+			wantCalls: 2,
+			want:      [][]byte{[]byte(first), []byte(second)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := decodeRawArgsStreamMany(t, tt.body(t))
+			if len(got) != tt.wantCalls {
+				t.Fatalf("got %d tool calls, want %d", len(got), tt.wantCalls)
+			}
+			if tt.want != nil {
+				assertRawArgsByIndex(t, got, tt.want)
+			}
+			if tt.rejectReplacement {
+				for _, args := range got {
+					if bytes.Contains(args, []byte{0xEF, 0xBF, 0xBD}) {
+						t.Fatalf("stream Arguments contains U+FFFD, want raw 0xff preserved: % x", args)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestRawArgs_EmptyArgumentsDone covers the gateway fallback where only
+// deltas carry the arguments and output_item.done reports an empty arguments
+// string, for both live settlement and recorded replay.
+func TestRawArgs_EmptyArgumentsDone(t *testing.T) {
+	t.Parallel()
+	want := []byte(`{"path":"draft.txt"}`)
+	tests := []struct {
+		name  string
+		check func(*testing.T)
+	}{
+		{
+			name: "live stream keeps accumulated arguments",
+			check: func(t *testing.T) {
+				got := decodeRawArgsStreamMany(t, string(rawEmptyDoneSSE(string(want))))
+				assertRawArgsByIndex(t, got, [][]byte{want})
+			},
+		},
+		{
+			name: "recorded replay keeps accumulated arguments",
+			check: func(t *testing.T) {
+				resp, err := ExtractRecordedResponse(rawEmptyDoneSSE(string(want)), "gpt-5.5")
+				if err != nil {
+					t.Fatalf("ExtractRecordedResponse: %v", err)
+				}
+				calls := resp.ToolCalls()
+				if len(calls) != 1 {
+					t.Fatalf("ToolCalls() = %d, want 1", len(calls))
+				}
+				if !bytes.Equal(calls[0].Arguments, want) {
+					t.Fatalf("recorded Arguments = %q, want the accumulated arguments %q", calls[0].Arguments, want)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.check(t)
+		})
+	}
+}
+
+// TestRawArgs_FocusedBodyDecodes pins the focused raw-args body decode count
+// on each decode path.
+// Not parallel: it swaps the package-level rawArgsBodyDecode seam.
+func TestRawArgs_FocusedBodyDecodes(t *testing.T) {
+	first := `{ "first" : "` + "\xff" + `" }`
+	second := `{ "second" : "` + "\xfe" + `" }`
+	third := `{ "third" : "` + "\xfd" + `" }`
+	threeCalls := responsesManyBody(first, second, third)
+	wantThree := [][]byte{[]byte(first), []byte(second), []byte(third)}
+	streamTerminal := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-5.5\",\"output\":[" +
+		`{"type":"message","content":[{"type":"output_text","text":"hello"}]},` +
+		`{"id":"fc_1","type":"function_call","call_id":"call_1","name":"first","arguments":` + string(jsonStringToken(first)) + `},` +
+		`{"id":"fc_2","type":"function_call","call_id":"call_2","name":"second","arguments":` + string(jsonStringToken(second)) + `},` +
+		`{"id":"fc_3","type":"function_call","call_id":"call_3","name":"third","arguments":` + string(jsonStringToken(third)) + `}` +
+		`],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}` + "\n\n"
+	streamAccumulated := "" +
+		"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"first\",\"arguments\":" + string(jsonStringToken(first)) + "}}\n\n" +
+		"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"second\",\"arguments\":" + string(jsonStringToken(second)) + "}}\n\n" +
+		"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_3\",\"type\":\"function_call\",\"call_id\":\"call_3\",\"name\":\"third\",\"arguments\":" + string(jsonStringToken(third)) + "}}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-5.5\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n"
+	tests := []struct {
+		name        string
+		decode      func(*testing.T) [][]byte
+		want        [][]byte
+		wantDecodes int
+	}{
+		{
+			name:        "non-stream response decodes body once",
+			decode:      func(t *testing.T) [][]byte { return decodeRawArgsCompleteMany(t, threeCalls) },
+			want:        wantThree,
+			wantDecodes: 1,
+		},
+		{
+			name: "non-stream tool-free response decodes nothing",
+			decode: func(t *testing.T) [][]byte {
+				return decodeRawArgsCompleteMany(t, []byte(`{"id":"resp_1","status":"completed","model":"gpt-5.5","output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]}]}`))
+			},
+			want:        nil,
+			wantDecodes: 0,
+		},
+		{
+			name: "recorded JSON decodes body once",
+			decode: func(t *testing.T) [][]byte {
+				resp, err := ExtractRecordedResponse(threeCalls, "gpt-5.5")
+				if err != nil {
+					t.Fatalf("ExtractRecordedResponse: %v", err)
+				}
+				return responseToolCallArguments(resp)
+			},
+			want:        wantThree,
+			wantDecodes: 1,
+		},
+		{
+			name:        "stream terminal payload decodes body once",
+			decode:      func(t *testing.T) [][]byte { return decodeRawArgsStreamMany(t, streamTerminal) },
+			want:        wantThree,
+			wantDecodes: 1,
+		},
+		{
+			name:        "stream accumulated settlement decodes no body",
+			decode:      func(t *testing.T) [][]byte { return decodeRawArgsStreamMany(t, streamAccumulated) },
+			want:        wantThree,
+			wantDecodes: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decodes := countRawArgsBodyDecodes(t)
+			got := tt.decode(t)
+			assertRawArgsByIndex(t, got, tt.want)
+			if *decodes != tt.wantDecodes {
+				t.Fatalf("focused raw-args body decodes = %d, want %d", *decodes, tt.wantDecodes)
+			}
+		})
+	}
+}

@@ -52,3 +52,34 @@ func TestInbandStreamErrorNoErrorObject(t *testing.T) {
 		t.Fatal("inbandStreamError with no error object should return an error")
 	}
 }
+
+// TestInbandStreamErrorPayloadFallbacks covers inbandStreamError payloads
+// that omit the message or the error object.
+func TestInbandStreamErrorPayloadFallbacks(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		payload map[string]any
+	}{
+		{
+			name: "empty message",
+			payload: map[string]any{
+				"error": map[string]any{
+					"type": "invalid_request_error",
+				},
+			},
+		},
+		{
+			name:    "missing error object",
+			payload: map[string]any{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if err := inbandStreamError(tt.payload); err == nil {
+				t.Fatalf("inbandStreamError(%v) should return an error", tt.payload)
+			}
+		})
+	}
+}
