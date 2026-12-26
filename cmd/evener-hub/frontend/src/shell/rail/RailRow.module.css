@@ -54,8 +54,9 @@
  * compact and project rows. Three-line session rows have no slot occupant
  * (their age lives in the metadata line); on touch the menu stays visible at
  * rest in flow, while on a hover-capable desktop rail it is reveal-on-hover
- * and floats at the trailing edge, vertically centered, while the reading
- * target keeps a narrow right gutter for it. Both children occupy the same grid area, so the slot's width is the
+ * and floats at the trailing edge, vertically centered, over the full-width
+ * reading target, whose text fades out under it while it is revealed (the
+ * mask rule near the end of this file). Both children occupy the same grid area, so the slot's width is the
  * WIDER of the two - the menu borrows the timestamp's space instead of
  * claiming a slot beside it, which is what used to narrow every row's title
  * column by the menu's full width at rest as much as on hover (2026-08
@@ -72,8 +73,9 @@
  * and the chevron can never be laid out, or hit-tested, underneath the
  * revealed menu at any rail width - the structural guarantee the issue #196
  * rework established, kept. On desktop three-line rows the slot floats at the
- * trailing edge, vertically centered, with the reading target's right gutter
- * keeping the menu clear of its text and chevron. */
+ * trailing edge, vertically centered, over the reading target: a hover-capable
+ * pointer fades the text under the revealed menu, and a pointer that cannot
+ * hover keeps a right gutter instead. */
 .rightSlot {
   display: grid;
   align-items: center;
@@ -637,8 +639,21 @@
     padding-block: var(--space-1);
   }
 
+  /* The reading target keeps a trailing gutter for the floating menu trigger.
+   * This is the resting rule: a pointer that cannot hover reveals the menu
+   * with no fade and needs the room, while a hover-capable pointer cancels the
+   * gutter and fades the text under the trigger instead (the hover query
+   * below). */
   :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
     padding-right: var(--space-6);
+  }
+
+  /* Where that fade ends and begins, measured from the row's trailing edge:
+   * the text is fully gone just short of the trigger's centered glyph and
+   * fully visible a --space-4 ramp earlier. */
+  :global(:root):not([data-workspace-viewport="mobile"]) .railRow.flatSession {
+    --menu-fade-from: calc(100% - var(--space-7));
+    --menu-fade-to: calc(100% - var(--space-5));
   }
 
   :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .flatMeta {
@@ -671,10 +686,39 @@
 }
 
 /* A coarse pointer's menu trigger grows to the tap floor even at desktop
- * width, so the whole reading target reserves that much trailing room. */
+ * width, so the reading target reserves that much trailing room and the fade
+ * ends clear of the wider trigger. */
 @media (min-width: 900px) and (any-pointer: coarse) {
+  :global(:root):not([data-workspace-viewport="mobile"]) .railRow.flatSession {
+    --menu-fade-from: calc(100% - var(--tap-min) - var(--space-4));
+    --menu-fade-to: calc(100% - var(--space-7));
+  }
+
   :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
     padding-right: var(--tap-min);
+  }
+}
+
+/* A hover-capable desktop gets the true overlay: the reading target takes the
+ * full row width, and while the menu is revealed - on row hover, while its own
+ * trigger has focus, or while its menu is open - the text fades out under the
+ * floating trigger instead of colliding with it. A mask rather than a scrim:
+ * it needs no fill to match the treeitem's own resting, hovered or selected
+ * wash. Only the gradient's alpha matters, so the opaque stop is the text's
+ * own currentColor in place of a color literal. */
+@media (min-width: 900px) and (hover: hover) {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
+    padding-right: 0;
+  }
+
+  :global(:root):not([data-workspace-viewport="mobile"])
+    .railRow.flatSession:is(:hover, :has(.actions:is(:focus-within, [data-open="true"])))
+    .textCol {
+    mask-image: linear-gradient(
+      to right,
+      currentColor var(--menu-fade-from),
+      transparent var(--menu-fade-to)
+    );
   }
 }
 
