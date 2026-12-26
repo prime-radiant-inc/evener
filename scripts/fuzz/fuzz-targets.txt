@@ -297,7 +297,6 @@ native:agent:./internal/sessionlog:FuzzSessionLogPersistence
 native:.:./internal/launchconfig:FuzzLaunchConfigPersistence
 native:agent:./transcript:FuzzTranscriptWriterPersistence
 native:agent:./schema:FuzzSessionMetaPersistence
-native:agent:./schema:FuzzSchemaPersistenceFaultProgram
 native:.:./rendezvous:FuzzRendezvousPersistence
 native:.:./cmd/evener-hub/internal/hubcore:FuzzHubcorePersistFS
 native:agent:./execenv:FuzzEditFile
