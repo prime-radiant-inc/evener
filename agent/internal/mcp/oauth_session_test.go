@@ -86,6 +86,10 @@ type oauthSessionOptions struct {
 	// withoutMetadata skips registering the /prm and authorization-server
 	// metadata handlers when the scenario serves its own metadata routes.
 	withoutMetadata bool
+	// beforeMCPServer runs after the authorization servers are created and
+	// before the MCP echo server is created, so scenarios can register cleanup
+	// callbacks in the order their inline setup used.
+	beforeMCPServer func()
 	// wrap builds the middleware around the MCP echo server. Its handler runs
 	// after the fixture is built, so it may read f.endpoint and other fields
 	// while serving requests.
@@ -103,6 +107,9 @@ func newOAuthSessionFixture(t *testing.T, opts oauthSessionOptions) *oauthSessio
 		case !opts.withoutTokenEndpoint:
 			registerOAuthSessionRefreshRejection(oauth)
 		}
+	}
+	if opts.beforeMCPServer != nil {
+		opts.beforeMCPServer()
 	}
 	f := &oauthSessionFixture{oauth: oauth}
 	f.srv = newManagerTestMCPTLSServer(t, "http", newManagerEchoServer(opts.name, opts.reply, nil), opts.wrap(f))
@@ -141,7 +148,7 @@ func newOAuthSessionFixture(t *testing.T, opts oauthSessionOptions) *oauthSessio
 
 // newManagerWithRegisteredTools starts an auth-backed manager for cfg and
 // registers its tools. The caller owns closing the returned manager.
-func newManagerWithRegisteredTools(t *testing.T, ctx context.Context, cfg mcpconfig.ServerConfig, auth *mcpauth.Authenticator) (*Manager, *tool.Registry) {
+func newManagerWithRegisteredTools(ctx context.Context, t *testing.T, cfg mcpconfig.ServerConfig, auth *mcpauth.Authenticator) (*Manager, *tool.Registry) {
 	t.Helper()
 	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
 	if len(outcomes) != 0 {
@@ -190,7 +197,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 				}
 			},
 		})
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
 		tokenMgr := mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
 		f.auth.Manager = tokenMgr
@@ -266,7 +273,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 				}
 			},
 		})
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
 
 		firstCh := make(chan error, 1)
@@ -344,7 +351,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 				}
 			},
 		})
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
 
 		firstCh := make(chan error, 1)
@@ -440,7 +447,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 				}
 			},
 		})
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
 		tokenMgr := mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
 		f.auth.Manager = tokenMgr
@@ -519,7 +526,7 @@ func TestManager_AnonymousSessionReplacementTeardownDELETENeverColdAttaches(t *t
 			}
 		},
 	})
-	mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+	mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 	defer mgr.Close()
 
 	// Proactive sign-in after anonymous session connected.
@@ -615,7 +622,7 @@ func TestManager_InsufficientScopePreservesStorageFailureInDiagnostics(t *testin
 			},
 		})
 		chPath = filepath.Join(root, "challenges", mcpauth.EndpointKey(f.endpoint)+".json")
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
 		rejectCall.Store(true)
 
@@ -671,7 +678,7 @@ func TestManager_InsufficientScopePreservesStorageFailureInDiagnostics(t *testin
 			HTTPClient:      f.auth.HTTPClient,
 			LockWaitTimeout: 40 * time.Millisecond,
 		})
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, f.cfg, f.auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, f.cfg, f.auth)
 		defer mgr.Close()
 
 		holder, err := f.store.AcquireTokenLock(ctx, f.oauth.srv.URL, f.endpoint)
@@ -1133,6 +1140,10 @@ func TestManager_BackgroundRefusalBeforeRegistration(t *testing.T) {
 			reply:   reply,
 			token:   token1,
 			refresh: "refresh-1",
+			beforeMCPServer: func() {
+				t.Cleanup(releaseFirst)
+				t.Cleanup(closeLater)
+			},
 			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 				return func(next http.Handler) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1186,8 +1197,6 @@ func TestManager_BackgroundRefusalBeforeRegistration(t *testing.T) {
 				}
 			},
 		})
-		t.Cleanup(releaseFirst)
-		t.Cleanup(closeLater)
 		return fixture{
 			oauthSessionFixture: base,
 			acceptToken2:        &acceptToken2,
@@ -1352,6 +1361,10 @@ func TestManager_StandaloneGET403SingleAttempt(t *testing.T) {
 		reply:   "ran",
 		token:   accessToken,
 		refresh: "refresh",
+		beforeMCPServer: func() {
+			t.Cleanup(releaseFirst)
+			t.Cleanup(closeLater)
+		},
 		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 			return func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1406,8 +1419,6 @@ func TestManager_StandaloneGET403SingleAttempt(t *testing.T) {
 			}
 		},
 	})
-	t.Cleanup(releaseFirst)
-	t.Cleanup(closeLater)
 	cfg, auth := f.cfg, f.auth
 	// Production dial (NO MaxRetries override — uses SDK default MaxRetries = 5!).
 	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
@@ -1513,7 +1524,7 @@ func TestManager_FailedReplacementClosesOldSessionAndStopsStream(t *testing.T) {
 			endpoint, cfg := f.endpoint, f.cfg
 			tokenMgr := mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{HTTPClient: f.auth.HTTPClient})
 			f.auth.Manager = tokenMgr
-			mgr, reg := newManagerWithRegisteredTools(t, ctx, cfg, f.auth)
+			mgr, reg := newManagerWithRegisteredTools(ctx, t, cfg, f.auth)
 			defer mgr.Close()
 
 			select {
@@ -1758,7 +1769,7 @@ func TestManager_AttemptReconnectRejectsStandaloneGETAuthRefusal(t *testing.T) {
 		},
 	})
 	oauth, endpoint, store, auth, cfg := f.oauth, f.endpoint, f.store, f.auth, f.cfg
-	mgr, _ := newManagerWithRegisteredTools(t, ctx, cfg, auth)
+	mgr, _ := newManagerWithRegisteredTools(ctx, t, cfg, auth)
 	defer mgr.Close()
 
 	// Trigger auth-driven replacement where POST initialize succeeds with token2
@@ -1950,14 +1961,14 @@ func TestManager_CloseWaitsPastCleanupTimeoutForPendingRefresh(t *testing.T) {
 	releaseToken := make(chan struct{})
 	var startOnce, releaseOnce sync.Once
 	unblockToken := func() { releaseOnce.Do(func() { close(releaseToken) }) }
-	t.Cleanup(unblockToken)
 
 	var expireInitial atomic.Bool
 	f := newOAuthSessionFixture(t, oauthSessionOptions{
-		name:    "drain",
-		reply:   "ok",
-		token:   initialToken,
-		refresh: "close-drain-refresh",
+		name:            "drain",
+		reply:           "ok",
+		token:           initialToken,
+		refresh:         "close-drain-refresh",
+		beforeMCPServer: func() { t.Cleanup(unblockToken) },
 		tokenHandler: func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			startOnce.Do(func() { close(tokenStarted) })
@@ -2234,7 +2245,7 @@ func TestManager_ConcurrentInFlightCallsAcrossAccountSwitch(t *testing.T) {
 		},
 	})
 	oauth, endpoint, store, auth, cfg := f.oauth, f.endpoint, f.store, f.auth, f.cfg
-	mgr, reg := newManagerWithRegisteredTools(t, ctx, cfg, auth)
+	mgr, reg := newManagerWithRegisteredTools(ctx, t, cfg, auth)
 	t.Cleanup(mgr.Close)
 	if _, err := managerDirectToolCall(ctx, t, reg, "acct__echo"); err != nil {
 		t.Fatalf("warm-up call as Account A: %v", err)
@@ -2338,7 +2349,7 @@ func TestManager_CrossIssuerSignInDuringInFlightRecovers(t *testing.T) {
 		},
 	})
 	endpoint, store, auth, cfg := f.endpoint, f.store, f.auth, f.cfg
-	mgr, reg := newManagerWithRegisteredTools(t, ctx, cfg, auth)
+	mgr, reg := newManagerWithRegisteredTools(ctx, t, cfg, auth)
 	t.Cleanup(mgr.Close)
 
 	firstErrCh := make(chan error, 1)
@@ -2541,12 +2552,12 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		firstGetRelease := make(chan struct{})
 		var releaseFirstOnce sync.Once
 		releaseFirstGet := func() { releaseFirstOnce.Do(func() { close(firstGetRelease) }) }
-		t.Cleanup(releaseFirstGet)
 		f := newOAuthSessionFixture(t, oauthSessionOptions{
 			name:            "bgcfg",
 			reply:           "ok",
 			oauth:           oauth,
 			withoutMetadata: true,
+			beforeMCPServer: func() { t.Cleanup(releaseFirstGet) },
 			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 				return func(next http.Handler) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2575,7 +2586,7 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		})
 		auth := f.auth
 		cfg := mcpconfig.ServerConfig{Name: "bgcfg", Type: "http", URL: f.srv.URL}
-		mgr, reg := newManagerWithRegisteredTools(t, ctx, cfg, auth)
+		mgr, reg := newManagerWithRegisteredTools(ctx, t, cfg, auth)
 		defer mgr.Close()
 		releaseFirstGet()
 		select {
