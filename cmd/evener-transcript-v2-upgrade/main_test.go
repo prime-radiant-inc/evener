@@ -481,7 +481,7 @@ func TestDiscoverTranscripts(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.Symlink(filepath.Join(sessionsDir, "missing.jsonl"), filepath.Join(sessionsDir, "link.transcript.jsonl")); err != nil {
-					t.Fatal(err)
+					t.Skipf("symlinks unsupported: %v", err)
 				}
 				return root
 			},
