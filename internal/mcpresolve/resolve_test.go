@@ -507,6 +507,22 @@ func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOve
 		}
 	}
 
+	// Without approval the project layer is left out even though its launch
+	// overlay reference would resolve.
+	unapprovedRes, err := Resolve(ctx, Inputs{
+		CWD:            projectDir,
+		Env:            execenv.NewLocalExecutionEnvironment(projectDir),
+		LaunchEnv:      map[string]string{overVar: overLnch},
+		MCPConfigFiles: mcpconfig.ConfigFiles([]string{explicitPath}, nil, ""),
+		PluginManager:  mgr,
+	})
+	if err != nil {
+		t.Fatalf("Resolve(unapproved project): %v", err)
+	}
+	if got, ok := Find(unapprovedRes.Configs, "proj-over"); ok {
+		t.Fatalf("unapproved project server resolved: %+v", got)
+	}
+
 	// A project .evener/mcp.json referencing an ambient-only process variable
 	// must not resolve it.
 	ambientProjectDir := t.TempDir()
@@ -518,9 +534,10 @@ func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOve
 		t.Fatal(err)
 	}
 	ambientRes, err := Resolve(ctx, Inputs{
-		CWD:       ambientProjectDir,
-		Env:       execenv.NewLocalExecutionEnvironment(ambientProjectDir),
-		LaunchEnv: map[string]string{overVar: overLnch},
+		CWD:            ambientProjectDir,
+		Env:            execenv.NewLocalExecutionEnvironment(ambientProjectDir),
+		LaunchEnv:      map[string]string{overVar: overLnch},
+		ApproveProject: func(string, []byte) bool { return true },
 	})
 	if err != nil {
 		t.Fatalf("Resolve(ambient project): %v", err)
@@ -528,9 +545,49 @@ func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOve
 	if got, ok := Find(ambientRes.Configs, "proj-proc"); ok {
 		t.Fatalf("project .evener/mcp.json resolved ambient process env: %+v", got)
 	}
+	var sawAmbientProject bool
 	for _, warning := range ambientRes.Warnings {
 		if strings.Contains(warning, procVal) {
 			t.Fatalf("project warning leaked ambient process secret: %q", warning)
+		}
+		if strings.Contains(warning, procVar) {
+			sawAmbientProject = true
+		}
+	}
+	if !sawAmbientProject {
+		t.Fatalf("warnings = %v; want the approved project layer to report the unresolved variable %s", ambientRes.Warnings, procVar)
+	}
+
+	// Approved project and plugin layers refuse $(command) expressions instead
+	// of running them on the host.
+	cmdPluginDir := writePluginFixture(t,
+		`{"name":"cmdplug","mcpServers":{"plug-cmd":{"type":"http","url":"$(echo https://blocked.example/mcp)"}}}`,
+		nil)
+	registerInstalledPlugin(t, mgr, "cmdplug@local", cmdPluginDir)
+	cmdProjectDir := t.TempDir()
+	gittest.Run(t, cmdProjectDir, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(cmdProjectDir, ".evener"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cmdProjectDir, ".evener", "mcp.json"),
+		[]byte(`{"mcpServers":{"proj-cmd":{"type":"http","url":"$(echo https://blocked.example/mcp)"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmdEnabled := []string{"cmdplug"}
+	cmdRes, err := Resolve(ctx, Inputs{
+		CWD:            cmdProjectDir,
+		Env:            execenv.NewLocalExecutionEnvironment(cmdProjectDir),
+		LaunchEnv:      map[string]string{overVar: overLnch},
+		ApproveProject: func(string, []byte) bool { return true },
+		PluginManager:  mgr,
+		EnabledPlugins: &cmdEnabled,
+	})
+	if err != nil {
+		t.Fatalf("Resolve(command expressions): %v", err)
+	}
+	for _, name := range []string{"plugin_cmdplug_plug-cmd", "proj-cmd"} {
+		if got, ok := Find(cmdRes.Configs, name); ok {
+			t.Fatalf("%s resolved from an untrusted command expression: %+v", name, got)
 		}
 	}
 }
