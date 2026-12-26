@@ -76,6 +76,88 @@ func TestItemTurnsFromEntriesLargeFixtureParity(t *testing.T) {
 	}
 }
 
+// TestItemTurnsFromFileMatchesEntriesProjection holds the differential cases:
+// the file projection must equal itemTurnsFromEntries over the same transcript's
+// decoded header and entries, including the prelude turn and entry ids.
+func TestItemTurnsFromFileMatchesEntriesProjection(t *testing.T) {
+	tests := []struct {
+		name         string
+		maxLineBytes int
+		fixture      func(t *testing.T) (string, transcript.Header, []transcript.Entry)
+		project      EntryProjector
+		check        func(t *testing.T, fileTurns, entryTurns []appwire.Turn, entries []transcript.Entry)
+	}{
+		{
+			name:         "large fixture",
+			maxLineBytes: 1 << 30,
+			fixture: func(t *testing.T) (string, transcript.Header, []transcript.Entry) {
+				return largeEntryProjectionFixture(t)
+			},
+			project: largeEntryProjector,
+			check: func(t *testing.T, fileTurns, entryTurns []appwire.Turn, entries []transcript.Entry) {
+				if len(entryTurns) != len(entries)+1 {
+					t.Fatalf("got %d turns for %d entries and system prelude", len(entryTurns), len(entries))
+				}
+				if !reflect.DeepEqual(fileTurns, entryTurns) {
+					t.Fatal("file and in-memory projections differ")
+				}
+			},
+		},
+		{
+			name:         "single pass fixture",
+			maxLineBytes: 1 << 20,
+			fixture: func(t *testing.T) (string, transcript.Header, []transcript.Entry) {
+				path := writeSinglePassFixture(t)
+				w, entries, err := transcript.OpenWriterForSession(path, "th_single")
+				if err != nil {
+					t.Fatalf("OpenWriterForSession: %v", err)
+				}
+				header := w.Header()
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return path, header, entries
+			},
+			project: singlePassProjector,
+			check: func(t *testing.T, fileTurns, entryTurns []appwire.Turn, _ []transcript.Entry) {
+				if len(fileTurns) == 0 {
+					t.Fatal("fixture projected to zero turns; differential proof is vacuous")
+				}
+				if !reflect.DeepEqual(fileTurns, entryTurns) {
+					t.Fatalf("turns diverge:\nfile:    %#v\nentries: %#v", fileTurns, entryTurns)
+				}
+				sawPrelude := false
+				for _, turn := range fileTurns {
+					if turn.ID == appwire.SystemPreludeTurnID {
+						sawPrelude = true
+					}
+				}
+				if !sawPrelude {
+					t.Fatalf("single-pass read dropped the prelude turn; turn ids: %v", turnIDs(fileTurns))
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, header, entries := tt.fixture(t)
+			fileProj, err := ItemTurnProjectionFromFile(path, tt.maxLineBytes, tt.project)
+			if err != nil {
+				t.Fatalf("ItemTurnProjectionFromFile: %v", err)
+			}
+			fileTurns := fileProj.Turns
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			entryTurns, err := itemTurnsFromEntries(header, entries, tt.project)
+			if err != nil {
+				t.Fatalf("itemTurnsFromEntries: %v", err)
+			}
+			tt.check(t, fileTurns, entryTurns, entries)
+		})
+	}
+}
+
 // Benchmark the saved-file scan and the already-decoded projection separately;
 // scheduler load can change their timing ratio without changing either contract.
 func BenchmarkItemTurnsLargeFixture(b *testing.B) {

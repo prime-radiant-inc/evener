@@ -46,7 +46,7 @@ func FuzzProjectTurn(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		// Differential over arbitrary bytes: the one-decode communicate readers
 		// must agree with the retired normalize-then-extract composition.
-		if got, want := communicateMessageFromArguments(raw), CommunicateMessageFromArguments(NormalizeCommunicateArguments(raw)); got != want {
+		if got, want := communicateMessageFromArguments(raw), CommunicateMessageFromArguments(retiredNormalizeCommunicateArguments(raw)); got != want {
 			t.Fatalf("one-decode message = %q, want %q\n raw=%q", got, want, raw)
 		}
 		if got, want := CommunicateArgumentsWithoutMessage(raw), normalizedCommunicateArgumentsWithoutMessage(raw); got != want {

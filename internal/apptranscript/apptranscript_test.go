@@ -1204,6 +1204,341 @@ func TestItemTurnsFromFile_StampsUsageFromEntry(t *testing.T) {
 	}
 }
 
+// writeProjectionFixture writes header and turns through the real transcript
+// writer, so ItemTurnProjectionFromFile reads the on-disk shape production
+// sessions have.
+func writeProjectionFixture(t testing.TB, header transcript.Header, turns ...schema.Turn) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
+	w, err := transcript.NewWriter(path, header)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	for _, turn := range turns {
+		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return path
+}
+
+func writeRawProjectionFixture(t testing.TB, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// independentTurnProjector projects each entry with its own ToolCallRegistry,
+// leaving no cross-entry tool-name state.
+func independentTurnProjector(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+	items, _ := ProjectTurnParts(turnID, turnIndex, turn, NewToolCallRegistry(), nil, nil)
+	return items
+}
+
+// TestItemTurnsFromFileProjection holds the file projection's behavior cases:
+// prelude-only and custom projection, reconstructed metadata, grouping and
+// identities, tool-call intent fallback, and rejected inputs.
+func TestItemTurnsFromFileProjection(t *testing.T) {
+	const preludeEntry = `{"kind":"header","format_version":2,"system_prompt":"You are Evener."}
+{"kind":"entry","turn":{}}
+`
+	const usageEntry = `{"kind":"header","format_version":2,"system_prompt":"You are Evener."}
+{"kind":"entry","turn":{"usage":{"input_tokens":100,"output_tokens":50}}}
+`
+	ts := time.Unix(1_700_000_000, 0).UTC()
+	var gotTurn schema.Turn
+	var calls int
+	tests := []struct {
+		name         string
+		maxLineBytes int
+		setup        func(t *testing.T) (string, EntryProjector)
+		wantErr      bool
+		check        func(t *testing.T, turns []appwire.Turn)
+	}{
+		{
+			name:         "nil projector emits prelude only",
+			maxLineBytes: 1 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				return writeRawProjectionFixture(t, "session.jsonl", preludeEntry), nil
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if len(turns) != 1 || turns[0].ID != "turn_system" {
+					t.Errorf("turns = %+v", turns)
+				}
+			},
+		},
+		{
+			name:         "custom projector emits entry turn",
+			maxLineBytes: 1 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				project := func(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+					return []appwire.ThreadItem{{Type: "userMessage", Text: "hello"}}
+				}
+				return writeRawProjectionFixture(t, "session.jsonl", preludeEntry), project
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if len(turns) != 2 {
+					t.Fatalf("expected 2 turns, got %d: %+v", len(turns), turns)
+				}
+				if turns[0].ID != "turn_system" {
+					t.Errorf("first turn = %+v", turns[0])
+				}
+				if turns[1].ID != "turn_1" || len(turns[1].Items) != 1 {
+					t.Errorf("second turn = %+v", turns[1])
+				}
+			},
+		},
+		{
+			name:         "started at from entry timestamp",
+			maxLineBytes: 128 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				path := writeProjectionFixture(t, transcript.Header{SessionID: "th_1"}, schema.Turn{
+					Kind:      schema.TurnUserInput,
+					Message:   llm.User("hello"),
+					Timestamp: ts,
+				})
+				return path, independentTurnProjector
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if len(turns) != 1 {
+					t.Fatalf("turns=%+v, want 1", turns)
+				}
+				turn := turns[0]
+				if turn.StartedAt == nil {
+					t.Fatalf("turn.StartedAt is nil, want %d", ts.UnixMilli())
+				}
+				if *turn.StartedAt != ts.UnixMilli() {
+					t.Fatalf("turn.StartedAt=%d, want %d", *turn.StartedAt, ts.UnixMilli())
+				}
+				if turn.DurationMS != nil {
+					t.Fatalf("turn.DurationMS=%v, want nil (message records cannot span a duration)", *turn.DurationMS)
+				}
+			},
+		},
+		{
+			name:         "usage from entry",
+			maxLineBytes: 1 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				project := func(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+					return []appwire.ThreadItem{{Type: "agentMessage", Text: "hi"}}
+				}
+				return writeRawProjectionFixture(t, "session.jsonl", usageEntry), project
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if len(turns) != 2 {
+					t.Fatalf("expected 2 turns, got %d: %+v", len(turns), turns)
+				}
+				turn := turns[1]
+				if turn.Usage == nil {
+					t.Fatalf("turn.Usage=nil, want stamped usage")
+				}
+				if turn.Usage.InputTokens != 100 || turn.Usage.OutputTokens != 50 {
+					t.Fatalf("turn.Usage=%+v, want InputTokens=100 OutputTokens=50", turn.Usage)
+				}
+			},
+		},
+		{
+			name:         "grouped single pass turn stamps usage and start",
+			maxLineBytes: 1 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				return writeSinglePassFixture(t), singlePassProjector
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				var stamped *appwire.Turn
+				for i := range turns {
+					if turns[i].Usage != nil {
+						stamped = &turns[i]
+					}
+				}
+				if stamped == nil {
+					t.Fatalf("no turn carried usage; ids=%v", turnIDs(turns))
+				}
+				if len(turns) != 2 {
+					t.Fatalf("grouped turns=%d want 2 (prelude + the one logical turn); ids=%v", len(turns), turnIDs(turns))
+				}
+				if stamped.Usage.TotalTokens != 7 {
+					t.Fatalf("usage total tokens=%d, want 7", stamped.Usage.TotalTokens)
+				}
+				if stamped.StartedAt == nil || *stamped.StartedAt <= ts.UnixMilli() {
+					t.Fatalf("usage turn StartedAt=%v, want the group opener's own timestamp", stamped.StartedAt)
+				}
+			},
+		},
+		{
+			name:         "projector receives decoded turn",
+			maxLineBytes: 128 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				path := writeProjectionFixture(t, transcript.Header{SessionID: "th_1"}, schema.Turn{
+					Kind:         schema.TurnSteering,
+					Message:      llm.User("steering decoded once"),
+					Timestamp:    ts,
+					SteeringKind: events.SteeringKindInterrupted,
+				})
+				project := func(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+					calls++
+					gotTurn = turn
+					return independentTurnProjector(turn, turnID, turnIndex)
+				}
+				return path, project
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if calls != 1 {
+					t.Fatalf("projector called %d times, want 1", calls)
+				}
+				if gotTurn.Kind != schema.TurnSteering || !gotTurn.Timestamp.Equal(ts) {
+					t.Fatalf("projector's turn = %+v, want the written entry's own Kind/Timestamp", gotTurn)
+				}
+				if gotTurn.SteeringKind != events.SteeringKindInterrupted {
+					t.Fatalf("projector's SteeringKind = %q, want %q", gotTurn.SteeringKind, events.SteeringKindInterrupted)
+				}
+				if len(gotTurn.Message.Content) == 0 {
+					t.Fatalf("projector's turn carries no message content: %+v", gotTurn)
+				}
+				if len(turns) != 1 || turns[0].StartedAt == nil || *turns[0].StartedAt != ts.UnixMilli() {
+					t.Fatalf("turns=%+v, want 1 turn stamped with the same timestamp the projector saw", turns)
+				}
+				if len(turns[0].Items) != 1 || turns[0].Items[0].SteeringKind != events.SteeringKindInterrupted {
+					t.Fatalf("projected steering items=%+v, want interrupted kind", turns[0].Items)
+				}
+			},
+		},
+		{
+			name:         "falls back to purpose for pre-rename tool calls",
+			maxLineBytes: 128 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				path := writeProjectionFixture(t, transcript.Header{SessionID: "th_1"}, schema.Turn{
+					Kind: schema.TurnAssistant,
+					Message: llm.Message{Content: []llm.ContentPart{{
+						Kind: llm.ContentToolCall,
+						ToolCall: &llm.ToolCallData{
+							ID:        "call_read",
+							Name:      "read_file",
+							Arguments: []byte(`{"path":"README.md","purpose":"inspect docs"}`),
+						},
+					}}},
+				})
+				return path, independentTurnProjector
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if len(turns) != 1 || len(turns[0].Items) != 1 {
+					t.Fatalf("turns=%+v, want 1 turn with 1 item", turns)
+				}
+				if got := turns[0].Items[0].Description; got != "inspect docs" {
+					t.Errorf("Description = %q, want %q (pre-rename purpose value)", got, "inspect docs")
+				}
+			},
+		},
+		{
+			name:         "preserves distinct client mutation identities for same text",
+			maxLineBytes: 128 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				path := writeProjectionFixture(t, transcript.Header{SessionID: "th_1"},
+					schema.Turn{
+						Kind:             schema.TurnUserInput,
+						Message:          llm.User("same text"),
+						ClientMutationID: "user-mutation-a",
+						StableTurnID:     "stable-user-a",
+					},
+					schema.Turn{
+						Kind:             schema.TurnUserInput,
+						Message:          llm.User("same text"),
+						ClientMutationID: "user-mutation-b",
+						StableTurnID:     "stable-user-b",
+					},
+					schema.Turn{
+						Kind:             schema.TurnSteering,
+						Message:          llm.User("same text"),
+						ClientMutationID: "steer-mutation-a",
+						StableTurnID:     "stable-steer-a",
+						SteeringSource:   events.SteeringSourceUser,
+					},
+					schema.Turn{
+						Kind:             schema.TurnSteering,
+						Message:          llm.User("same text"),
+						ClientMutationID: "steer-mutation-b",
+						StableTurnID:     "stable-steer-b",
+						SteeringSource:   events.SteeringSourceUser,
+					},
+				)
+				return path, independentTurnProjector
+			},
+			check: func(t *testing.T, turns []appwire.Turn) {
+				if len(turns) != 2 || len(turns[0].Items) != 1 || len(turns[1].Items) != 3 {
+					t.Fatalf("grouped turns = %#v, want 2 turns with item counts 1 and 3", turns)
+				}
+				if turns[0].ID != "stable-user-a" || turns[1].ID != "stable-user-b" {
+					t.Fatalf("grouped turn IDs = %q/%q, want stable-user-a/stable-user-b", turns[0].ID, turns[1].ID)
+				}
+				for _, item := range append(turns[0].Items, turns[1].Items...) {
+					if item.Text != "same text" {
+						t.Errorf("item text = %q, want same text", item.Text)
+					}
+				}
+				wantTurnIDs := []string{"stable-user-a", "stable-user-b", "stable-user-b", "stable-user-b"}
+				gotTurnIDs := []string{turns[0].Items[0].TurnID, turns[1].Items[0].TurnID, turns[1].Items[1].TurnID, turns[1].Items[2].TurnID}
+				if !reflect.DeepEqual(gotTurnIDs, wantTurnIDs) {
+					t.Fatalf("item turn IDs = %v, want %v", gotTurnIDs, wantTurnIDs)
+				}
+				wantMutations := []string{"user-mutation-a", "user-mutation-b", "steer-mutation-a", "steer-mutation-b"}
+				gotMutations := []string{turns[0].Items[0].ClientMutationID, turns[1].Items[0].ClientMutationID, turns[1].Items[1].ClientMutationID, turns[1].Items[2].ClientMutationID}
+				if !reflect.DeepEqual(gotMutations, wantMutations) {
+					t.Fatalf("item mutation IDs = %v, want %v", gotMutations, wantMutations)
+				}
+			},
+		},
+		{
+			name:         "missing file errors",
+			maxLineBytes: 1 << 20,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				return filepath.Join(t.TempDir(), "missing"), nil
+			},
+			wantErr: true,
+		},
+		{
+			name:         "oversize line errors",
+			maxLineBytes: 32,
+			setup: func(t *testing.T) (string, EntryProjector) {
+				header, err := json.Marshal(transcript.Header{Kind: "header", SessionID: "th_over"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry, err := json.Marshal(schema.NewTurn(schema.TurnUserInput, llm.User("hi")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				big := append([]byte(nil), entry...)
+				for len(big) < 64 {
+					big = append(big, 'x')
+				}
+				return writeRawProjectionFixture(t, "oversize.transcript.jsonl", string(header)+"\n"+string(big)+"\n"), singlePassProjector
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, project := tt.setup(t)
+			proj, err := ItemTurnProjectionFromFile(path, tt.maxLineBytes, project)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("ItemTurnProjectionFromFile succeeded, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ItemTurnProjectionFromFile: %v", err)
+			}
+			tt.check(t, proj.Turns)
+		})
+	}
+}
+
 // TestProjectTurnDedupsCommunicateEcho pins that an assistant turn emitting text
 // AND a communicate tool_call carrying the SAME message renders the message once
 // (mirroring the live projector's matchesLastAssistantMessage dedup), so a
