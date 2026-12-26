@@ -58,6 +58,36 @@ func TestRollupRank(t *testing.T) {
 	}
 }
 
+func TestAttentionRanks(t *testing.T) {
+	cases := []struct {
+		in                      string
+		ask, approval, awaiting bool
+		attention, rollup       int
+	}{
+		{"errored", false, false, false, 5, 5},
+		{"awaiting", true, false, false, 4, 4},
+		{"awaiting", false, false, true, 4, 4},
+		{"active", false, true, false, 4, 4},
+		{"active", false, false, false, 3, 2},
+		{"active", false, false, true, 3, 2},
+		{"warning", false, false, false, 2, 3},
+		// A turn that merely ended on needs_response is finished, not
+		// attention: it rests at idle's rank.
+		{"awaiting", false, false, false, 1, 1},
+		{"idle", false, false, false, 1, 1},
+		{"ended", false, false, false, 0, 0},
+		{"unknown", false, false, false, 0, 0},
+	}
+	for _, c := range cases {
+		if got := AttentionRank(c.in, c.ask, c.approval, c.awaiting); got != c.attention {
+			t.Errorf("AttentionRank(%q, %v, %v, %v) = %d, want %d", c.in, c.ask, c.approval, c.awaiting, got, c.attention)
+		}
+		if got := RollupRank(c.in, c.ask, c.approval, c.awaiting); got != c.rollup {
+			t.Errorf("RollupRank(%q, %v, %v, %v) = %d, want %d", c.in, c.ask, c.approval, c.awaiting, got, c.rollup)
+		}
+	}
+}
+
 func TestAttentionRank_ErroredOutranksAwaiting(t *testing.T) {
 	if AttentionRank("errored", false, false, false) <= AttentionRank("awaiting", true, false, false) {
 		t.Fatal("errored must outrank awaiting")

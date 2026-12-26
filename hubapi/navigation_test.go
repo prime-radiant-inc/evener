@@ -128,6 +128,39 @@ func TestNavigationArraysEncodeNilAsEmptyArrays(t *testing.T) {
 	}
 }
 
+func TestNavigationEmptyCollectionsEncodeAsArrays(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		field string
+	}{
+		{"section", NavigationSectionResource{Sessions: []NavigationSessionSummary{}}, `"sessions":[]`},
+		{"pin catalog", NavigationPinSectionCatalog{PinSections: []NavigationPinSectionDescriptor{}}, `"pin_sections":[]`},
+		{"project catalog", NavigationProjectCatalog{Projects: []NavigationProjectSummary{}}, `"projects":[]`},
+		{"project", NavigationProjectResource{Current: NavigationTier{Sessions: []NavigationSessionSummary{}}, Recent: NavigationTier{Sessions: []NavigationSessionSummary{}}, Archived: NavigationTier{Sessions: []NavigationSessionSummary{}}}, `"sessions":[]`},
+		{"project page", NavigationProjectPage{Sessions: []NavigationSessionSummary{}}, `"sessions":[]`},
+		{"manifest sources", NavigationManifest{}, `"sources":[]`},
+		{"section sessions", NavigationSectionResource{}, `"sessions":[]`},
+		{"pin catalog nil", NavigationPinSectionCatalog{}, `"pin_sections":[]`},
+		{"project catalog nil", NavigationProjectCatalog{}, `"projects":[]`},
+		{"project tiers", NavigationProjectResource{}, `"sessions":[]`},
+		{"project page nil", NavigationProjectPage{}, `"sessions":[]`},
+		{"session children", NavigationSessionSummary{}, `"children":[]`},
+		{"mutation targets", NavigationMutation{}, `"targets":[]`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(got), tc.field) {
+				t.Fatalf("JSON = %s, want array encoded as %s", got, tc.field)
+			}
+		})
+	}
+}
+
 func TestNavigationMutationSharesAppWireTargetShape(t *testing.T) {
 	mutation := NavigationMutation{
 		GenerationID: "generation-a",
