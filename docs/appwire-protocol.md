@@ -1399,6 +1399,9 @@ Underlying Go kind: `string` (no struct fields).
 | `pendingAsk` | \*[appwire.PendingAskState](#pendingaskstate) | yes |  |
 | `latestExecutionTurnId` | string | yes |  |
 | `manager` | bool | yes |  |
+| `sessionSpawning` | bool | yes |  |
+| `disableMemory` | bool | yes |  |
+| `nonInteractive` | bool | yes |  |
 | `resumeRequired` | bool | yes |  |
 | `resumeOnlyFoldable` | bool | yes |  |
 | `ref` | string |  |  |
@@ -3152,6 +3155,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `providerIdleTimeout` | string | yes |  |
 | `sandbox` | string | yes |  |
 | `commitProvenance` | string | yes |  |
+| `sessionSpawning` | \*bool | yes |  |
 | `worktreeDir` | string | yes |  |
 | `sandboxNet` | \*bool | yes |  |
 | `maxRounds` | \*int | yes |  |
@@ -5204,6 +5208,7 @@ Underlying Go kind: `string` (no struct fields).
 | `schedule` | \*[appwire.ScheduleRequest](#schedulerequest) | yes |  |
 | `peers` | \*[appwire.SessionPeersRequest](#sessionpeersrequest) | yes |  |
 | `message` | \*[appwire.SessionMessageRequest](#sessionmessagerequest) | yes |  |
+| `spawn` | \*[appwire.SessionSpawnRequest](#sessionspawnrequest) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5407,6 +5412,14 @@ Underlying Go kind: `string` (no struct fields).
 ### `SessionSourceState`
 
 Underlying Go kind: `string` (no struct fields).
+
+
+### `SessionSpawnRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `task` | string |  |  |
+| `clientMutationId` | string |  |  |
 
 
 ### `SessionStatusArguments`

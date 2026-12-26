@@ -1484,6 +1484,16 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// session itself. It is not a runtime setting: nothing can turn it on or
     /// off after the session starts.
     public var manager: Bool
+    /// SessionSpawning is the session's start-time allowance to start
+    /// independent child sessions, reported by the session itself. It is not a
+    /// runtime setting: nothing can turn it on or off after the session starts.
+    public var sessionSpawning: Bool
+    /// DisableMemory is the session's persisted memory opt-out, reported by the
+    /// session itself. It is a start-time property.
+    public var disableMemory: Bool
+    /// NonInteractive is the session's persisted headless/non-interactive
+    /// setting, reported by the session itself. It is a start-time property.
+    public var nonInteractive: Bool
     /// ResumeRequired means recovery stopped this session and automatic actions
     /// must wait for an explicit thread/resume. Saved transcripts remain readable.
     public var resumeRequired: Bool
@@ -1750,6 +1760,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         pendingAsk: PendingAskState? = nil,
         latestExecutionTurnId: String = "",
         manager: Bool = false,
+        sessionSpawning: Bool = false,
+        disableMemory: Bool = false,
+        nonInteractive: Bool = false,
         resumeRequired: Bool = false,
         resumeOnlyFoldable: Bool = false,
         ref: String = "",
@@ -1816,6 +1829,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.pendingAsk = pendingAsk
         self.latestExecutionTurnId = latestExecutionTurnId
         self.manager = manager
+        self.sessionSpawning = sessionSpawning
+        self.disableMemory = disableMemory
+        self.nonInteractive = nonInteractive
         self.resumeRequired = resumeRequired
         self.resumeOnlyFoldable = resumeOnlyFoldable
         self.ref = ref
@@ -1884,6 +1900,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         case pendingAsk
         case latestExecutionTurnId
         case manager
+        case sessionSpawning
+        case disableMemory
+        case nonInteractive
         case resumeRequired
         case resumeOnlyFoldable
         case ref
@@ -1957,6 +1976,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.pendingAsk = try container.decodeIfPresent(PendingAskState.self, forKey: .pendingAsk)
         self.latestExecutionTurnId = try container.decodeIfPresent(String.self, forKey: .latestExecutionTurnId) ?? ""
         self.manager = try container.decodeIfPresent(Bool.self, forKey: .manager) ?? false
+        self.sessionSpawning = try container.decodeIfPresent(Bool.self, forKey: .sessionSpawning) ?? false
+        self.disableMemory = try container.decodeIfPresent(Bool.self, forKey: .disableMemory) ?? false
+        self.nonInteractive = try container.decodeIfPresent(Bool.self, forKey: .nonInteractive) ?? false
         self.resumeRequired = try container.decodeIfPresent(Bool.self, forKey: .resumeRequired) ?? false
         self.resumeOnlyFoldable = try container.decodeIfPresent(Bool.self, forKey: .resumeOnlyFoldable) ?? false
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
@@ -2031,6 +2053,15 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         }
         if self.manager {
             try container.encode(self.manager, forKey: .manager)
+        }
+        if self.sessionSpawning {
+            try container.encode(self.sessionSpawning, forKey: .sessionSpawning)
+        }
+        if self.disableMemory {
+            try container.encode(self.disableMemory, forKey: .disableMemory)
+        }
+        if self.nonInteractive {
+            try container.encode(self.nonInteractive, forKey: .nonInteractive)
         }
         if self.resumeRequired {
             try container.encode(self.resumeRequired, forKey: .resumeRequired)
