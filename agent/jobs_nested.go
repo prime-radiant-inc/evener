@@ -309,8 +309,6 @@ func liveSubagentSession(mgr *subagentManager, id string) *Session {
 	return sub.sess
 }
 
-var nestedFindJobRecord = findJobRecord
-
 func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.JobRecord, error) {
 	local, err := sessionJobManager(s)
 	if err != nil {
@@ -321,10 +319,10 @@ func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.
 		if forwarded != nil {
 			return local, forwarded, nil
 		}
-		rec, err := nestedFindJobRecord(local, jobID)
+		rec, err := findJobRecord(local, jobID)
 		return local, rec, err
 	}
-	rec, err := nestedFindJobRecord(owner, jobID)
+	rec, err := findJobRecord(owner, jobID)
 	if err != nil {
 		if errors.Is(err, jobstore.ErrStoreClosed) && forwarded != nil {
 			return local, forwarded, nil

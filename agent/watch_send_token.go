@@ -301,11 +301,7 @@ func jobProvenanceForWatch(jm *jobManager, jobID string) *provenance.Causal {
 type watchSendLoader func() (jobstore.WatchSendRecord, error)
 
 func (jm *jobManager) restoreWatchSendPending() error {
-	return jm.restoreWatchSendPendingFrom(jm.store.LoadWatchSends)
-}
-
-func (jm *jobManager) restoreWatchSendPendingFrom(load watchSendLoader) error {
-	rec, err := load()
+	rec, err := jm.store.LoadWatchSends()
 	if err != nil {
 		return err
 	}

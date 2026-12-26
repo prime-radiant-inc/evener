@@ -382,7 +382,7 @@ func (s *Session) enqueueOwnCallerWatchSendTokens() {
 	if s == nil || s.jobManager == nil || s.jobManager.enqueue == nil {
 		return
 	}
-	for _, delivery := range s.jobManager.pendingWatchSendDeliveries(nil) {
+	for _, delivery := range s.jobManager.pendingWatchSendDeliveries() {
 		if delivery.state.Key.ResolvedSendTo != runtimeMessageAliasCaller {
 			continue
 		}
@@ -394,7 +394,7 @@ func (s *Session) retryRestoredPendingWatchSends(_ context.Context) error {
 	if s == nil || s.jobManager == nil {
 		return nil
 	}
-	deliveries := s.jobManager.pendingWatchSendDeliveries(nil)
+	deliveries := s.jobManager.pendingWatchSendDeliveries()
 	for _, delivery := range deliveries {
 		if delivery.state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
 			if s.jobManager != nil && s.jobManager.enqueue != nil {

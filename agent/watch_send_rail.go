@@ -1481,7 +1481,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	if !retrySettled {
 		return result, nil
 	}
-	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
+	for _, delivery := range jm.pendingWatchSendDeliveries() {
 		target := delivery.state.Key.ResolvedSendTo
 		if target == runtimeMessageAliasCaller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
@@ -1509,7 +1509,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	return result, errors.Join(errs...)
 }
 
-func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSendState) bool) []pendingWatchSendDelivery {
+func (jm *jobManager) pendingWatchSendDeliveries() []pendingWatchSendDelivery {
 	jm.mu.Lock()
 
 	var all []pendingWatchSendDelivery
@@ -1536,13 +1536,7 @@ func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSen
 	}
 	jm.mu.Unlock()
 
-	deliveries := all[:0]
-	for _, delivery := range all {
-		if include == nil || include(&delivery.state) {
-			deliveries = append(deliveries, delivery)
-		}
-	}
-	return deliveries
+	return all
 }
 
 func (jm *jobManager) kick() {

@@ -114,14 +114,14 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if watches[watch.WatchID] == nil || watches[watch.WatchID].Active {
 				t.Fatalf("reopened WatchCleared fold = %#v, want inactive record", watches[watch.WatchID])
 			}
-			for _, priorDelivery := range restored.pendingWatchSendDeliveries(nil) {
+			for _, priorDelivery := range restored.pendingWatchSendDeliveries() {
 				if priorDelivery.state.DeliveryID == prior.DeliveryID {
 					if err := restored.settleWatchSendDelivered(priorDelivery.cfg, priorDelivery.state); err != nil {
 						t.Fatalf("settle prior notice after reopen: %v", err)
 					}
 				}
 			}
-			pending := restored.pendingWatchSendDeliveries(nil)
+			pending := restored.pendingWatchSendDeliveries()
 			if len(pending) != 1 || pending[0].state.Key.WatchID != watch.WatchID || pending[0].state.DeliveryID != finalState.DeliveryID {
 				t.Fatalf("reopened terminal pending sends = %#v, want one final send", pending)
 			}
@@ -137,7 +137,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if err := owner.settleWatchSendDelivered(restoredCfg, restoredState); err != nil {
 				t.Fatalf("drain restored terminal send: %v", err)
 			}
-			if pending := restored.pendingWatchSendDeliveries(nil); len(pending) != 0 {
+			if pending := restored.pendingWatchSendDeliveries(); len(pending) != 0 {
 				t.Fatalf("pending sends after restored delivery = %d, want 0", len(pending))
 			}
 			if _, _, _, ok := restoredSession.resolveWatchSendToken(&restoredToken); ok {
