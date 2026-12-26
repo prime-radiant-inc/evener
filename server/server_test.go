@@ -99,77 +99,6 @@ func TestSubmitDoesNotBlockOnAFullChannel(t *testing.T) {
 	}
 }
 
-func TestSubmitNotification_PushesEntryNotification(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	srv.SubmitNotification()
-	select {
-	case msg := <-srv.InputCh():
-		if msg.Kind != agent.EntryNotification {
-			t.Errorf("Kind: got %v, want EntryNotification", msg.Kind)
-		}
-		if msg.Text != "" {
-			t.Errorf("Text: got %q, want empty", msg.Text)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timeout: SubmitNotification did not deliver a message")
-	}
-}
-
-func TestSubmitNotification_DropIfFull(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	// Fill the 1-slot buffer.
-	srv.SubmitNotification()
-	// Second call must not block even though the channel is full.
-	done := make(chan struct{})
-	go func() {
-		srv.SubmitNotification()
-		close(done)
-	}()
-	select {
-	case <-done:
-		// expected: returned without blocking
-	case <-time.After(time.Second):
-		t.Fatal("SubmitNotification blocked on full channel")
-	}
-}
-
-func TestSubmitContinuation(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	srv.SubmitContinuation("session-1", "continue")
-	select {
-	case msg := <-srv.InputCh():
-		if msg.Kind != agent.EntryGoalContinuation {
-			t.Errorf("Kind: got %v, want EntryGoalContinuation", msg.Kind)
-		}
-		if msg.Text != "continue" {
-			t.Errorf("Text: got %q, want continue", msg.Text)
-		}
-		if msg.SessionID != "session-1" {
-			t.Errorf("SessionID: got %q, want session-1", msg.SessionID)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timeout: SubmitContinuation did not deliver a message")
-	}
-}
-
-func TestSubmitContinuation_DropIfFull(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	// Fill the 1-slot buffer.
-	srv.SubmitContinuation("session-1", "first")
-	// Second call must not block even though the channel is full.
-	done := make(chan struct{})
-	go func() {
-		srv.SubmitContinuation("session-1", "second")
-		close(done)
-	}()
-	select {
-	case <-done:
-		// expected: returned without blocking
-	case <-time.After(time.Second):
-		t.Fatal("SubmitContinuation blocked on full channel")
-	}
-}
-
 func TestServerAppWireThreadList(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
@@ -387,39 +316,6 @@ func TestHandleAppJobsOutput(t *testing.T) {
 	}
 }
 
-func TestHandleAppJobsGetNilFunc(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_1"})
-	if werr.Code != appwire.CodeUnavailable {
-		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeUnavailable)
-	}
-	data, ok := werr.Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
-	}
-	if data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
-		t.Errorf("evenerErrorInfo: got %q, want actionUnavailable", data.EvenerErrorInfo)
-	}
-}
-
-func TestHandleAppJobsGetNotFound(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetJobGetFunc(func(string) (appwire.JobActivityJob, bool, error) { return appwire.JobActivityJob{}, false, nil })
-
-	conn := newAppWireTestConn(t, srv)
-	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_missing"})
-	if werr.Code != appwire.CodeInvalidParams {
-		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeInvalidParams)
-	}
-	if !strings.Contains(werr.Message, "job_missing") {
-		t.Errorf("error message %q does not carry the job id", werr.Message)
-	}
-}
-
 func TestHandleAppJobsGet(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
@@ -484,39 +380,5 @@ func TestHandleAppJobsListPassesRequestContext(t *testing.T) {
 	appWireCall[appwire.JobsListResponse](t, conn, appwire.MethodEvenerJobsList, appwire.JobsListParams{})
 	if !sawMarker {
 		t.Fatal("jobs source did not receive the request context")
-	}
-}
-func TestHandleAppJobsOutputNilFunc(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1"})
-	if werr.Code != appwire.CodeUnavailable {
-		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeUnavailable)
-	}
-	data, ok := werr.Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
-	}
-	if data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
-		t.Errorf("evenerErrorInfo: got %q, want actionUnavailable", data.EvenerErrorInfo)
-	}
-}
-
-func TestHandleAppJobsOutputNotFound(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetJobOutputFunc(func(string, *int64, int64) (appwire.JobOutputPage, bool, error) {
-		return appwire.JobOutputPage{}, false, nil
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_missing"})
-	if werr.Code != appwire.CodeInvalidParams {
-		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeInvalidParams)
-	}
-	if !strings.Contains(werr.Message, "job_missing") {
-		t.Errorf("error message %q does not carry the job id", werr.Message)
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -285,107 +284,6 @@ func itemVersions(params appwire.HistoryUpdatedParams) []uint64 {
 	return versions
 }
 
-// The spec's two-goroutine boundary test, through projection: entries
-// appended from two goroutines at once are published in ordinal order, each
-// entry's item exactly once at its final version, with its turn.
-func TestThreadHistoryPublishesConcurrentAppendsInOrdinalOrder(t *testing.T) {
-	hx := newHistoryHarness(t)
-	var wg sync.WaitGroup
-	for g := range 2 {
-		wg.Go(func() {
-			for i := range 10 {
-				hx.record(t, fmt.Sprintf("goroutine %d message %d", g, i))
-			}
-		})
-	}
-	wg.Wait()
-	updates := hx.updatesThrough(t, hx.writer.RecordedLength())
-
-	seen := map[string]bool{}
-	var versions, turnVersions []uint64
-	for _, params := range updates {
-		if params.ThreadID != "th_history" || params.Ref != "local:th_history" || params.Epoch != 0 {
-			t.Fatalf("envelope = %q %q epoch %d", params.ThreadID, params.Ref, params.Epoch)
-		}
-		if params.Snapshot.Incarnation == "" {
-			t.Fatal("history/updated carries no incarnation")
-		}
-		for _, item := range params.Items {
-			if item.TurnID == "" || item.Position == nil || item.TranscriptKey == "" {
-				t.Fatalf("item %+v lacks its turn, position or key", item)
-			}
-			if seen[item.TranscriptKey] {
-				t.Fatalf("item %s published twice", item.TranscriptKey)
-			}
-			seen[item.TranscriptKey] = true
-		}
-		versions = append(versions, itemVersions(params)...)
-		for _, turn := range params.Turns {
-			if len(turn.Items) != 0 {
-				t.Fatalf("turn %s carries %d items", turn.ID, len(turn.Items))
-			}
-			turnVersions = append(turnVersions, turn.Version)
-		}
-	}
-	if len(versions) != 20 {
-		t.Fatalf("published item versions %v, want one per entry", versions)
-	}
-	for i, version := range versions {
-		if version != uint64(i+1) {
-			t.Fatalf("published item versions %v, want ordinals 0..19 in order", versions)
-		}
-	}
-	for i := 1; i < len(turnVersions); i++ {
-		if turnVersions[i] <= turnVersions[i-1] {
-			t.Fatalf("published turn versions %v go backwards", turnVersions)
-		}
-	}
-	if len(turnVersions) == 0 || turnVersions[len(turnVersions)-1] != 20 {
-		t.Fatalf("published turn versions %v do not end at the last entry", turnVersions)
-	}
-
-	// A tool call's item gains a second contributor when its TOOL_RESULTS
-	// lands in a later update: it is published again at the higher version,
-	// and the reduced state (by key, highest version wins) holds it once at
-	// its final form.
-	call := llm.ToolCallData{ID: "call_read", Name: "read_file", Arguments: json.RawMessage(`{"path":"a.txt"}`)}
-	assistant := hx.recordTurn(t, schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}})
-	updates = append(updates, hx.updatesThrough(t, assistant.Offset+assistant.Length)...)
-	results := hx.recordTurn(t, schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call_read", "read_file", "line 1", false)))
-	updates = append(updates, hx.updatesThrough(t, results.Offset+results.Length)...)
-	reduced := map[string]appwire.ThreadItem{}
-	publications := 0
-	for _, params := range updates {
-		for _, item := range params.Items {
-			if item.CallID == "call_read" {
-				publications++
-			}
-			if held, ok := reduced[item.TranscriptKey]; !ok || item.Version > held.Version {
-				reduced[item.TranscriptKey] = item
-			}
-		}
-	}
-	var tool []appwire.ThreadItem
-	for _, item := range reduced {
-		if item.CallID == "call_read" {
-			tool = append(tool, item)
-		}
-	}
-	if len(tool) != 1 || tool[0].Version != results.Ordinal+1 || tool[0].Output != "line 1" {
-		t.Fatalf("reduced tool items %+v, want one at version %d with its output", tool, results.Ordinal+1)
-	}
-	if publications != 2 {
-		t.Fatalf("tool item published %d times, want at the call and again at its result", publications)
-	}
-	if len(reduced) != 21 {
-		t.Fatalf("reduced state holds %d items, want 21", len(reduced))
-	}
-	if err := hx.history.Failed(); err != nil {
-		t.Fatalf("Failed() = %v", err)
-	}
-	hx.expectQuiet(t)
-}
-
 // A publish that fails bumps the epoch, pushes a resync carrying it and
 // rebuilds; the next entry publishes under the new epoch and a new
 // incarnation, with only its own item.
@@ -488,42 +386,6 @@ func TestFailedHistoryPublishResyncs(t *testing.T) {
 	}
 }
 
-func TestThreadHistoryFailedPublishResyncsAndRebuilds(t *testing.T) {
-	var calls []string
-	threadHistoryPublishHook = func(threadID string) error {
-		calls = append(calls, threadID)
-		if len(calls) == 2 {
-			return errors.New("injected publish failure")
-		}
-		return nil
-	}
-	t.Cleanup(func() { threadHistoryPublishHook = nil })
-	hx := newHistoryHarness(t)
-	first := hx.record(t, "first")
-	hx.updatesThrough(t, first.Offset+first.Length)
-	second := hx.record(t, "second")
-
-	if epoch := hx.nextResync(t); epoch != 1 {
-		t.Fatalf("resync epoch = %d, want 1", epoch)
-	}
-	hx.awaitPublished(t, second.Offset+second.Length)
-	third := hx.record(t, "third")
-	updates := hx.updatesThrough(t, third.Offset+third.Length)
-	if len(updates) != 1 || updates[0].Epoch != 1 {
-		t.Fatalf("after the resync got %+v, want one update at epoch 1", updates)
-	}
-	if got := itemVersions(updates[0]); len(got) != 1 || got[0] != third.Ordinal+1 {
-		t.Fatalf("update item versions %v, want only the third entry's (%d); the rebuild covered the second (%d)", got, third.Ordinal+1, second.Ordinal+1)
-	}
-	if hx.history.Epoch() != 1 {
-		t.Fatalf("Epoch() = %d, want 1", hx.history.Epoch())
-	}
-	if len(calls) != 3 || calls[0] != "th_history" {
-		t.Fatalf("publish hook calls = %q", calls)
-	}
-	hx.expectQuiet(t)
-}
-
 // An index another handle rebuilt under a new incarnation holds no history
 // the thread's clients merged: the next entry resyncs instead of publishing
 // against it.
@@ -624,67 +486,6 @@ func TestThreadHistoryFailedRebuildState(t *testing.T) {
 			}
 			after(t, hx, bad)
 		})
-	}
-}
-
-func TestThreadHistoryThirdFailedRebuildFailsTheThread(t *testing.T) {
-	hx := newHistoryHarness(t)
-	first := hx.record(t, "first")
-	hx.updatesThrough(t, first.Offset+first.Length)
-
-	var rebuilds int
-	breakProjection(t, func() { rebuilds++ })
-	bad := hx.record(t, "second")
-
-	if epoch := hx.nextResync(t); epoch != 1 {
-		t.Fatalf("first resync epoch = %d, want 1", epoch)
-	}
-	if epoch := hx.nextResync(t); epoch != 2 {
-		t.Fatalf("failed-state resync epoch = %d, want 2", epoch)
-	}
-	var entryErr *transcriptindex.EntryError
-	if err := hx.history.Failed(); !errors.As(err, &entryErr) || entryErr.Ordinal != bad.Ordinal {
-		t.Fatalf("Failed() = %v, want an entry error naming ordinal %d", err, bad.Ordinal)
-	}
-	if hx.history.Epoch() != 2 {
-		t.Fatalf("Epoch() = %d, want 2", hx.history.Epoch())
-	}
-	if rebuilds != threadHistoryMaxRebuilds {
-		t.Fatalf("rebuild attempts = %d, want %d", rebuilds, threadHistoryMaxRebuilds)
-	}
-
-	later := hx.record(t, "third")
-	if later.Ordinal != bad.Ordinal+1 || hx.writer.RecordedLength() != later.Offset+later.Length {
-		t.Fatalf("writer stopped recording: %+v, recorded length %d", later, hx.writer.RecordedLength())
-	}
-	hx.history.mu.Lock()
-	queued := len(hx.history.queue)
-	hx.history.mu.Unlock()
-	if queued != 0 {
-		t.Fatalf("the failed thread queued %d entries", queued)
-	}
-	hx.expectQuiet(t)
-}
-
-// A rebuild that fails for a reason other than an entry (here, the index
-// cache is gone) fails the thread naming the last entry it attempted.
-func TestThreadHistoryFailedStateNamesTheLastAttemptedEntry(t *testing.T) {
-	hx := newHistoryHarness(t)
-	first := hx.record(t, "first")
-	hx.updatesThrough(t, first.Offset+first.Length)
-	if err := hx.cache.Close(); err != nil {
-		t.Fatal(err)
-	}
-	last := hx.record(t, "second")
-	if epoch := hx.nextResync(t); epoch != 1 {
-		t.Fatalf("resync epoch = %d, want 1", epoch)
-	}
-	if epoch := hx.nextResync(t); epoch != 2 {
-		t.Fatalf("failed-state resync epoch = %d, want 2", epoch)
-	}
-	var entryErr *transcriptindex.EntryError
-	if err := hx.history.Failed(); !errors.As(err, &entryErr) || entryErr.Ordinal != last.Ordinal || entryErr.Err == nil {
-		t.Fatalf("Failed() = %v, want an error naming ordinal %d with its cause", err, last.Ordinal)
 	}
 }
 

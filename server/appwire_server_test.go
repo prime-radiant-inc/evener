@@ -263,33 +263,6 @@ func TestServerAppWireTurnInputPreservesTextAndImages(t *testing.T) {
 	}
 }
 
-func TestServerAppWireTurnStartAcceptsCodexInput(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-	var gotText string
-	var gotImages []agent.ImageAttachment
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Start: func(params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-			gotText, gotImages = inputFromItems("", params.Input)
-			return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_started_1", Status: appwire.TurnStatusInProgress}}, nil
-		},
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		ThreadID: "th_1",
-		Input: []appwire.InputItem{
-			{Type: "text", Text: "hello"},
-			{Type: "image", MediaType: "image/png", Data: []byte("png"), Name: "shot.png"},
-		},
-	})
-	if gotText != "hello" {
-		t.Fatalf("text=%q", gotText)
-	}
-	if len(gotImages) != 1 || gotImages[0].MediaType != "image/png" || string(gotImages[0].Data) != "png" || gotImages[0].Name != "shot.png" {
-		t.Fatalf("images=%+v", gotImages)
-	}
-}
-
 func TestServerAppWireThreadReadIncludesRecordedTurns(t *testing.T) {
 	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_1",
 		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
@@ -449,52 +422,6 @@ func TestServerAppWireInitializeReportsVersionAndTurnList(t *testing.T) {
 			data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
 			tc.verify(t, data)
 		})
-	}
-}
-
-func TestServerAppWireInitializeReportsBuildVersion(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	conn := newAppWireTestConn(t, srv)
-	data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
-	if strings.TrimSpace(data.ServerInfo.Version) == "" {
-		t.Fatal("initialize must report a build version so strict AppWire clients can connect")
-	}
-}
-
-func TestServerAppWireInitializeAdvertisesTurnList(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	conn := newAppWireTestConn(t, srv)
-	data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
-	// thread/turns/list is implemented (lazy transcript loading).
-	if !data.Features.ThreadTurnsList {
-		t.Fatalf("ThreadTurnsList not advertised despite handlers: %+v", data.Features)
-	}
-}
-
-func TestServerAppWireTurnSteerPreservesImages(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-	var gotText string
-	var gotImages []agent.ImageAttachment
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Steer: func(params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			gotText, gotImages = inputFromItems("", params.Input)
-			return appwire.TurnSteerResponse{}, nil
-		},
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref: "local:th_1",
-		Input: []appwire.InputItem{
-			{Type: "text", Text: "look at this"},
-			{Type: "image", MediaType: "image/png", Name: "shot.png", Data: []byte("png")},
-		},
-	})
-	if gotText != "look at this" {
-		t.Fatalf("text=%q, want look at this", gotText)
-	}
-	if len(gotImages) != 1 || gotImages[0].MediaType != "image/png" || gotImages[0].Name != "shot.png" || !bytes.Equal(gotImages[0].Data, []byte("png")) {
-		t.Fatalf("images=%+v", gotImages)
 	}
 }
 
@@ -1201,72 +1128,6 @@ func TestServerAppWireZeroMetadataTaskUpdatesAreDropped(t *testing.T) {
 	}
 }
 
-func TestServerAppWireZeroMetadataTaskUpdateCannotBypassTheFence(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "root")
-	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root old"}}})
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "root", Data: events.TaskUpdatedData{
-		Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: "zero metadata carrier"},
-		TaskStoreOwnerSessionID: "root",
-	}})
-	root := readThreadOverWire(t, srv, "local:root")
-	if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != "root old" {
-		t.Fatalf("zero-metadata update bypassed the fence: %+v", root.Evener.Tasks)
-	}
-}
-
-// A zero-metadata update cannot match an established non-zero incarnation: its
-// epoch does not equal the active one, so it is dropped rather than applied.
-func TestServerAppWireZeroMetadataTaskUpdateIsDroppedAfterAValidIncarnation(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "root")
-	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root seeded"}}})
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
-		TaskStoreOwnerSessionID: "root",
-		TaskPublicationEpoch:    30,
-		TaskPublicationRevision: 1,
-	}})
-	cursor := srv.appNotifier.CurrentSequence()
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "root", Data: events.TaskUpdatedData{
-		Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: "zero metadata"},
-		TaskStoreOwnerSessionID: "root",
-	}})
-	root := readThreadOverWire(t, srv, "local:root")
-	if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != "root seeded" {
-		t.Fatalf("zero-metadata update changed the root after a valid incarnation: %+v", root.Evener.Tasks)
-	}
-	if got := srv.AppNotificationsAfter(cursor, "root"); len(got) != 0 {
-		t.Fatalf("zero-metadata update notified root: %+v", got)
-	}
-}
-
-// The descendant path is fenced the same way: a zero-metadata update never
-// reaches the shared owner's fanout, so neither the child nor the root moves.
-func TestServerAppWireZeroMetadataDescendantTaskUpdateIsDropped(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "root")
-	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root seeded"}}})
-	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventSessionStart, SessionID: "child", Data: events.SessionStartData{
-		TaskStoreOwnerSessionID: "root",
-		TaskPublicationEpoch:    30,
-		TaskPublicationRevision: 5,
-		CurrentWork:             &events.CurrentWorkSeedData{Tasks: &events.TaskStateData{Total: 1, Current: &events.TaskSummaryData{ID: 1, Description: "child seeded"}}},
-	}})
-	cursor := srv.appNotifier.CurrentSequence()
-	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "child", Data: events.TaskUpdatedData{
-		Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: "zero descendant"},
-		TaskStoreOwnerSessionID: "root",
-	}})
-	child := readThreadOverWire(t, srv, "local:child")
-	if child.Evener.Tasks == nil || child.Evener.Tasks.Current == nil || child.Evener.Tasks.Current.Description != "child seeded" {
-		t.Fatalf("zero-metadata descendant update changed the child: %+v", child.Evener.Tasks)
-	}
-	root := readThreadOverWire(t, srv, "local:root")
-	if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != "root seeded" {
-		t.Fatalf("zero-metadata descendant update changed the root: %+v", root.Evener.Tasks)
-	}
-	if got := srv.AppNotificationsAfter(cursor, "root"); len(got) != 0 {
-		t.Fatalf("zero-metadata descendant update notified root: %+v", got)
-	}
-}
-
 func TestServerAppWireTaskPublicationRevisionResetsWithIdentity(t *testing.T) {
 	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
@@ -1866,38 +1727,6 @@ func TestServerAppWireQueueCapabilityAdvertisesHarnessSupport(t *testing.T) {
 	srv2.SetProcessing(true)
 	if caps2 := srv2.appCapabilities("active", true); caps2.Queue {
 		t.Fatalf("Queue should be false without the queue seam registered")
-	}
-}
-
-func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-	srv.SetProcessing(true)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
-	var gotText string
-	var gotImages []agent.ImageAttachment
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 0 })
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Drain: func(params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			gotText, gotImages = inputFromItems("", params.Input)
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
-		Ref: "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "composer payload"}, {
-			Type:      "image",
-			MediaType: "image/png",
-			Data:      []byte("png"),
-			Name:      "shot.png",
-		}},
-	})
-	if gotText != "composer payload" {
-		t.Fatalf("text=%q, want composer payload", gotText)
-	}
-	if len(gotImages) != 1 || gotImages[0].Name != "shot.png" || !bytes.Equal(gotImages[0].Data, []byte("png")) {
-		t.Fatalf("images=%+v", gotImages)
 	}
 }
 

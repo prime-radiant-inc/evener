@@ -454,31 +454,6 @@ func TestServerAppWireThreadClearRefusesUnresolvedWorkAndStaleInstance(t *testin
 
 func ptrTo[T any](v T) *T { return &v }
 
-func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "old")
-	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
-
-	srv.SetProcessing(true)
-	_, err := srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
-		Ref: "local:old", ClientMutationID: "clear-busy", ExpectedInstanceID: "old",
-	})
-	if err == nil {
-		t.Fatal("clear succeeded while a turn was unresolved")
-	}
-	srv.SetProcessing(false)
-
-	_, err = srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
-		Ref: "local:old", ClientMutationID: "clear-stale", ExpectedInstanceID: "not-old",
-	})
-	if err == nil {
-		t.Fatal("clear succeeded with a stale instance")
-	}
-	data := errorDataOf(t, err)
-	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("stale clear error data = %#v, want notAccepted", data)
-	}
-}
-
 func TestServerRejectsOldInstanceTurnMutationsAfterClear(t *testing.T) {
 	tests := []struct {
 		name string

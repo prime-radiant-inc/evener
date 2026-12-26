@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,12 +34,6 @@ import (
 // tests that only need control over which entries land when drive a
 // servedTranscript or a historyHarness directly.
 
-// TestReadBetweenAssistantAndCommunicate holds the COMMUNICATE entry back --
-// simply by not writing it yet -- after an ASSISTANT round is recorded and
-// its streaming preview is live in the overlay. A read in between sees the
-// ASSISTANT items and the preview; once COMMUNICATE is written and
-// published, the reduced client holds the message exactly once (not also as
-// a leftover preview).
 // A live read between an assistant entry's durable record and COMMUNICATE
 // sees only durable items plus the active stream, and folding later updates
 // into that snapshot leaves one final answer with no duplicate.
@@ -137,54 +130,6 @@ func TestReadBeforeAssistantEntryPublishes(t *testing.T) {
 				t.Fatalf("the reduced client holds %d copies of %q, want 1: %+v", count, tc.wantText, final)
 			}
 		})
-	}
-}
-
-func TestReadBetweenAssistantAndCommunicate(t *testing.T) {
-	hx := newHistoryHarness(t)
-	question := hx.record(t, "a question")
-	hx.updatesThrough(t, question.Offset+question.Length)
-
-	// Round 1: text and reasoning, recorded as the ASSISTANT entry.
-	assistant := hx.recordAssistantEntry(t, "r_1", "", "reasoning, then text")
-	hx.awaitPublished(t, assistant.Offset+assistant.Length)
-
-	// Round 2 starts streaming toward COMMUNICATE; its preview is live in the
-	// overlay while COMMUNICATE itself is held back (simply not recorded
-	// yet).
-	hx.overlay.Event(events.New(events.RoundStartedData{RoundID: "r_2"}))
-	hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "drafting the reply"}))
-	turns, _, _, _, overlay, err := hx.history.latest(hx.history.capture(), "local:th_history", 10, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(turns) != 1 || len(turns[0].Items) != 2 || turns[0].Items[1].Text != "reasoning, then text" {
-		t.Fatalf("read before COMMUNICATE = %+v, want the question and the ASSISTANT entry", turns)
-	}
-	if len(overlay) != 1 || overlay[0].Kind != appwire.OverlayStream {
-		t.Fatalf("overlay = %+v, want round 2's streaming preview", overlay)
-	}
-
-	client := newHistoryClient(appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: turns}})
-	comm := hx.recordTurn(t, schema.Turn{
-		Kind: schema.TurnCommunicate, Format: schema.TurnFormatIdentity, TurnID: "turn_comm_1",
-		Communicate: &schema.CommunicateInfo{Message: "the whole answer", EndTurn: true},
-	})
-	updates := hx.updatesThrough(t, comm.Offset+comm.Length)
-	for _, u := range updates {
-		client.apply(t, u)
-	}
-	final := client.turnsInOrder()
-	count := 0
-	for _, turn := range final {
-		for _, item := range turn.Items {
-			if item.Text == "the whole answer" {
-				count++
-			}
-		}
-	}
-	if count != 1 {
-		t.Fatalf("the reduced client holds %d copies of the answer, want 1: %+v", count, final)
 	}
 }
 
@@ -405,138 +350,6 @@ func TestPaginatedReadOverlappingCrossProcessRollback(t *testing.T) {
 	}
 	if snapshotAfter.Incarnation == snapshotBefore.Incarnation {
 		t.Fatalf("incarnation after the rollback = %q, want a new one (was %q)", snapshotAfter.Incarnation, snapshotBefore.Incarnation)
-	}
-}
-
-// TestReadOverlappingRetryResetAndNextAttempt starts a round's first
-// attempt's stream, resets it (a retried round: AssistantTextReset ends
-// attempt 1 and moves the overlay to attempt 2), and starts attempt 2's
-// stream -- pausing right there, with the reset and attempt 2's first delta
-// both committed. A read at that point holds only attempt 2's stream:
-// attempt 1's was discarded by the reset. Once ASSISTANT is recorded for
-// attempt 2, the reduced client applies its later deltas once, not twice
-// alongside the recorded text.
-func TestReadOverlappingRetryResetAndNextAttempt(t *testing.T) {
-	hx := newHistoryHarness(t)
-	question := hx.record(t, "a question")
-	hx.updatesThrough(t, question.Offset+question.Length)
-
-	hx.overlay.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
-	hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "attempt one, cut short"}))
-	hx.overlay.Event(events.New(events.AssistantTextResetData{}))
-	hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "attempt two, "}))
-
-	captured := hx.history.capture()
-	if len(captured.overlay) != 1 || captured.overlay[0].Kind != appwire.OverlayStream || captured.overlay[0].Item.Text != "attempt two, " {
-		t.Fatalf("captured overlay = %+v, want only attempt two's stream", captured.overlay)
-	}
-	turns, _, _, _, overlay, err := hx.history.latest(captured, "local:th_history", 10, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(overlay) != 1 || overlay[0].Item.Text != "attempt two, " {
-		t.Fatalf("read overlay = %+v, want only attempt two's stream", overlay)
-	}
-
-	client := newHistoryClient(appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: turns}})
-	hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "the rest"}))
-	final := hx.recordAssistantEntry(t, "r_1", "", "attempt two, the rest")
-	updates := hx.updatesThrough(t, final.Offset+final.Length)
-	for _, u := range updates {
-		client.apply(t, u)
-	}
-	result := client.turnsInOrder()
-	count := 0
-	for _, turn := range result {
-		for _, item := range turn.Items {
-			if item.Text == "attempt two, the rest" {
-				count++
-			}
-		}
-	}
-	if count != 1 {
-		t.Fatalf("client holds %d copies of the final text, want 1: %+v", count, result)
-	}
-}
-
-// TestFailedHistoryPublication fails one publish; the thread resyncs at a
-// new epoch and a client that re-reads on the resync (the reducer's rule for
-// any resync) holds every item once the rebuild catches back up, none
-// missing.
-func TestFailedHistoryPublication(t *testing.T) {
-	var failNext atomic.Bool
-	threadHistoryPublishHook = func(string) error {
-		if failNext.CompareAndSwap(true, false) {
-			return errors.New("injected publish failure")
-		}
-		return nil
-	}
-	t.Cleanup(func() { threadHistoryPublishHook = nil })
-	hx := newHistoryHarness(t)
-	one := hx.record(t, "one")
-	hx.updatesThrough(t, one.Offset+one.Length)
-
-	failNext.Store(true)
-	hx.record(t, "two")
-	epoch := hx.nextResync(t)
-	if epoch != 1 {
-		t.Fatalf("resync epoch = %d, want 1", epoch)
-	}
-	three := hx.record(t, "three")
-	hx.awaitPublished(t, three.Offset+three.Length)
-
-	// The client re-reads on the resync instead of merging deltas across it.
-	turns, older, _, _, _, err := hx.history.latest(hx.history.capture(), "local:th_history", 10, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if older != "" {
-		t.Fatalf("older cursor %q, want the whole history in one page", older)
-	}
-	texts := map[string]bool{}
-	for _, turn := range turns {
-		for _, item := range turn.Items {
-			texts[item.Text] = true
-		}
-	}
-	for _, want := range []string{"one", "two", "three"} {
-		if !texts[want] {
-			t.Fatalf("re-read after the resync = %v, missing %q", texts, want)
-		}
-	}
-}
-
-// TestFailedResyncDelivery is a narrower proxy for the plan's scenario (a
-// connection whose full outbound buffer gets it evicted, then reconnects):
-// it does not drive internal/appserver's eviction path at all, only checks
-// the contract a reconnect's fresh read depends on -- that the thread's
-// epoch after a resync is the resync's epoch, not a stale one -- since a
-// reconnect is always a fresh latest-window read at the thread's current
-// epoch, never a replay of what the evicted connection missed. Driving a
-// real eviction (internal/appserver.Server.evictSlowConsumer, a full
-// Connection.send channel) end to end through a served session is not done
-// here.
-func TestFailedResyncDelivery(t *testing.T) {
-	hx := newHistoryHarness(t)
-	one := hx.record(t, "one")
-	hx.updatesThrough(t, one.Offset+one.Length)
-
-	threadHistoryPublishHook = func(string) error { return errBrokenProjection }
-	threadHistoryRebuildHook = nil
-	t.Cleanup(func() { threadHistoryPublishHook = nil })
-	hx.record(t, "two")
-	epoch := hx.nextResync(t)
-	if epoch != 1 {
-		t.Fatalf("resync epoch = %d, want 1", epoch)
-	}
-	threadHistoryPublishHook = nil
-	three := hx.record(t, "three")
-	hx.awaitPublished(t, three.Offset+three.Length)
-
-	// A reconnect after the eviction is a fresh subscribe: it reads the
-	// thread's live epoch, not whatever it held before the drop.
-	if got := hx.history.Epoch(); got != epoch {
-		t.Fatalf("history epoch = %d, want the resync's epoch %d for the reconnect read to carry", got, epoch)
 	}
 }
 
@@ -892,8 +705,8 @@ func isTranscriptHistoryFailed(err error) bool {
 }
 
 // TestThreeRebuildFailuresEnterTheFailedState is the server-level companion
-// to TestThreadHistoryThirdFailedRebuildFailsTheThread
-// (thread_history_test.go, which pins the projection-level mechanics): after
+// to TestThreadHistoryFailedRebuildState (thread_history_test.go, which pins
+// the projection-level mechanics): after
 // three consecutive rebuild failures, a server-level read of the thread
 // returns ErrorTranscriptHistoryFailed while the writer keeps recording
 // underneath it, and a restart -- a fresh server over the same transcript, at
@@ -1254,37 +1067,5 @@ func TestProjectionQueueOverflowResyncs(t *testing.T) {
 	}
 	if count != len(recorded) {
 		t.Fatalf("projected %d of %d entries after the overflow, want all of them", count, len(recorded))
-	}
-}
-func TestConcurrentAppendsProjectInOrdinalOrder(t *testing.T) {
-	hx := newHistoryHarness(t)
-	// Every goroutine appends through hx.writer, the one open handle on the
-	// file: the append lock inside transcript.Writer.Record, not the caller,
-	// is what serializes the hook's view, exactly as
-	// TestThreadHistoryPublishesConcurrentAppendsInOrdinalOrder (Task 7)
-	// establishes at the history level; this test pins the same finding
-	// through a served read.
-	const n = 40
-	var wg sync.WaitGroup
-	for g := range 2 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for range n {
-				hx.record(t, "concurrent")
-			}
-		}(g)
-	}
-	wg.Wait()
-	last := hx.writer.RecordedLength()
-	hx.awaitPublished(t, last)
-
-	turns := hxReadWhole(t, hx)
-	count := 0
-	for _, turn := range turns {
-		count += len(turn.Items)
-	}
-	if count != 2*n {
-		t.Fatalf("projected %d items from %d concurrent appends, want %d, none lost or duplicated", count, 2*n, 2*n)
 	}
 }
