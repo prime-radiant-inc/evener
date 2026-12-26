@@ -1733,7 +1733,7 @@ describe("remote search results", () => {
     });
     scriptSearch({
       live: [],
-      past: [result("local:p1", "Planner one", hits)],
+      past: [result("local:p1", "Planner one")],
       inSessions: [
         result("local:m2", "Quiet helper"),
         result("local:p1", "Planner one", hits),
