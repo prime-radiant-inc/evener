@@ -590,3 +590,48 @@ func TestCatalogToolsLeavesNoScratchTree(t *testing.T) {
 		t.Errorf("catalogTools left scratch trees %v", left)
 	}
 }
+
+// stubRunnerSeams saves and restores the runner seams around a test and
+// installs a working client, API logger, and sandbox host.
+func stubRunnerSeams(t *testing.T, client *llm.Client, host sandbox.HostFacts) {
+	t.Helper()
+	oldLoad := runnerLoadClient
+	oldAttach := runnerAttachAPILogger
+	oldNew := runnerNewSession
+	oldHost := runnerProbeSandboxHost
+	t.Cleanup(func() {
+		runnerLoadClient = oldLoad
+		runnerAttachAPILogger = oldAttach
+		runnerNewSession = oldNew
+		runnerProbeSandboxHost = oldHost
+	})
+	runnerLoadClient = func(string) (*llm.Client, error) { return client, nil }
+	runnerAttachAPILogger = func(*llm.Client, string, io.Writer, ...string) (func() error, error) {
+		return func() error { return nil }, nil
+	}
+	runnerProbeSandboxHost = func() sandbox.HostFacts { return host }
+}
+
+// realSandboxFixtureHost returns the live host facts and a fixture base under
+// /var/tmp, skipping when bwrap cannot create namespaces or the base cannot be
+// created.
+func realSandboxFixtureHost(t *testing.T, prefix string) (sandbox.HostFacts, string) {
+	t.Helper()
+	host := sandbox.RealProber{}.Probe()
+	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
+		t.Skip("bwrap cannot create namespaces on this host")
+	}
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+
+	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
+	base, err := os.MkdirTemp("/var/tmp", prefix)
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	host.Home = filepath.Join(base, "home")
+	if err := os.MkdirAll(host.Home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return host, base
+}
