@@ -1,6 +1,7 @@
 // The web client host: the real page bundle evaluated once per page load inside a virtual browser.
 //   node host.mjs [--dist <dir>]
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,8 +22,12 @@ export function createWebWorld(dist = process.env.DST_WEB_DIST ?? path.join(here
   const isPort = (classes) => classes.split(" ").some((c) => ports.has(c));
   // The page's global names are parameters, so one compiled function gives every page load its own module state.
   const page = vm.compileFunction(`"use strict";\n${code}`, meta.free, { filename: "app.js" });
+  const own = [here, path.join(here, "../lib")].flatMap((dir) => fs.readdirSync(dir).filter((f) => f.endsWith(".mjs")).sort().map((f) => path.join(dir, f)));
+  const sum = createHash("sha256").update(JSON.stringify([code, meta.html, meta.free, meta.ports]));
+  for (const file of own) sum.update(`\n${path.basename(file)}\n`).update(fs.readFileSync(file));
   const kind = {
     name: "web",
+    code: sum.digest("hex"),
     capabilities: ["act", "view", "survey", "crash-after-tasks", "storage-slow", "shared-profile"],
     pages: PAGES,
     start(realm, { url, token, options = {} }) {

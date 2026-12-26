@@ -6,6 +6,8 @@ package tally
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +30,8 @@ type Tally struct {
 // Kind is what has to be the same for two seeds to mean the same.
 type Kind struct {
 	Commit   string `json:"commit"`             // of the program
-	Patch    string `json:"patch,omitempty"`    // that was taken out of it, by its hash
+	Variant  string `json:"variant,omitempty"`  // what else its build was told: a patch that was taken out, by its hash, marks or tags
+	Code     string `json:"client_code"`        // that the clients ran, by its hash: it is read from the checkout when they start
 	Clients  string `json:"clients"`            // as the plans were drawn for them
 	Features string `json:"features,omitempty"` // exactly these, if any are named
 	With     string `json:"with,omitempty"`     // these besides those that the seed chose
@@ -39,10 +42,15 @@ type Kind struct {
 
 func (k Kind) String() string {
 	s := k.Commit
-	if k.Patch != "" {
-		s += " without " + cut(k.Patch, 12)
+	if k.Variant != "" {
+		s += " (built with -undo, -marks or -tags: " + cut(k.Variant, 12) + ")"
 	}
-	return s + ", clients " + k.Clients
+	s += ", clients " + k.Clients
+	if k.Code != "" {
+		sum := sha256.Sum256([]byte(k.Code))
+		s += " (code " + hex.EncodeToString(sum[:4]) + ")"
+	}
+	return s
 }
 
 // Part adds up runs of one kind.
@@ -151,13 +159,9 @@ func (p *Part) Add(r Run) {
 	for x, n := range r.Steps {
 		p.Steps[x] += int64(n)
 	}
-	// The first problem of each kind: more of one kind are mostly the same
-	// problem in several places, but a rare kind must not hide behind another.
-	seen := map[string]bool{}
 	for _, x := range r.Problems {
-		if !seen[x.Kind] {
-			seen[x.Kind] = true
-			f := &Failure{Kind: x.Kind, What: Gist(x.Detail), Example: cut(x.Detail, 400)}
+		f := &Failure{Kind: x.Kind, What: Gist(x.Detail), Example: cut(x.Detail, 400)}
+		if seen := slices.ContainsFunc(p.Failures, func(o *Failure) bool { return o.Kind == f.Kind && o.What == f.What && o.Seeds.Has(r.Seed) }); !seen {
 			f.Seeds.Add(r.Seed)
 			p.fail(f)
 		}
@@ -269,12 +273,16 @@ func Read(file string) (*Tally, error) {
 	if err := json.Unmarshal(b, t); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
+	whole := &Tally{} // Merge refuses two parts with the same seeds, and gives each part its maps
 	for _, p := range t.Parts {
-		if p.Runs != p.Done.Len() {
-			return nil, fmt.Errorf("%s: %d runs, but %d seeds", file, p.Runs, p.Done.Len())
+		if p == nil || p.Runs != p.Done.Len() || slices.ContainsFunc(p.Failures, func(f *Failure) bool { return f == nil || f.Seeds.Len() == 0 }) {
+			return nil, fmt.Errorf("%s: the counts do not fit the seeds", file)
+		}
+		if err := whole.Merge(&Tally{Parts: []*Part{p}}); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 	}
-	return t, nil
+	return whole, nil
 }
 
 // Write replaces the file at once, so that it always holds a whole tally.
@@ -289,6 +297,22 @@ func (t *Tally) Write(file string) error {
 		return err
 	}
 	return fsatomic.WriteWithoutSync(file, append(b, '\n'), 0o644)
+}
+
+// kinds counts the runs that had each kind of problem. A run that failed in two
+// ways of one kind is one run.
+func (p *Part) kinds() map[string]uint64 {
+	seeds, n := map[string]*Ranges{}, map[string]uint64{}
+	for _, f := range p.Failures {
+		if seeds[f.Kind] == nil {
+			seeds[f.Kind] = &Ranges{}
+		}
+		for _, x := range f.Seeds.r {
+			seeds[f.Kind].add(x)
+		}
+		n[f.Kind] = seeds[f.Kind].Len()
+	}
+	return n
 }
 
 // Print writes the tally for people.
@@ -313,10 +337,7 @@ func (t *Tally) Print(w io.Writer) {
 			m := p.Mixes[name]
 			_, _ = fmt.Fprintf(w, "  with %s: %d runs, %d failed, %.1f processor hours\n", name, m.Runs, m.Failed, m.CPU/3600)
 		}
-		kinds := map[string]uint64{} // a run counts once for each kind of problem that it had
-		for _, f := range p.Failures {
-			kinds[f.Kind] += f.Seeds.Len()
-		}
+		kinds := p.kinds()
 		for _, k := range slices.SortedFunc(maps.Keys(kinds), func(a, b string) int { return cmp.Or(cmp.Compare(kinds[b], kinds[a]), cmp.Compare(a, b)) }) {
 			_, _ = fmt.Fprintf(w, "  %s in %d runs\n", k, kinds[k])
 		}

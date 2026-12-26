@@ -28,6 +28,7 @@ import (
 type Host struct {
 	Kind string
 	pid  int
+	code string // that it runs, by its hash
 	in   int
 	fd   fdReader
 	out  *bufio.Reader
@@ -80,7 +81,11 @@ func StartHost(kind string, argv []string) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = r
+	var hello struct{ Code string }
+	if err := json.Unmarshal(r.Result, &hello); err != nil || hello.Code == "" {
+		return nil, fmt.Errorf("the %s client host does not say which code it runs: build it again", kind)
+	}
+	h.code = hello.Code
 	return h, nil
 }
 

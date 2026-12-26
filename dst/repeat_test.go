@@ -177,3 +177,36 @@ func TestSweepGoesOn(t *testing.T) {
 		})
 	}
 }
+
+// A tally goes on only with the client code that it began with: the hosts read
+// it from the checkout when they start, whatever the simulator was built from.
+func TestSumStopsWhenTheClientCodeChanges(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	dir := t.TempDir()
+	sum := func(seeds, change string) int {
+		host := fmt.Sprintf("sh dst/clients/web/run.sh | sed -u 's/\"code\":\"/&%s/'\n", change)
+		if err := os.MkdirAll(filepath.Join(dir, "web"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "web/run.sh"), []byte(host), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, "-clients", "web", "-hosts", dir, "-root", dir, "-seeds", seeds, "-sum", filepath.Join(dir, "sum.json"))
+		cmd.Dir = ".."
+		out, err := cmd.CombinedOutput()
+		t.Logf("%v\n%s", err, out)
+		return cmd.ProcessState.ExitCode()
+	}
+	if sum("5", "") == 2 {
+		t.Skip("-sum takes only a simulator that was built from a clean checkout")
+	}
+	if code := sum("5-6", ""); code == 2 {
+		t.Error("the same client code was refused")
+	}
+	if code := sum("5-8", "x"); code != 2 {
+		t.Errorf("other client code went on, with exit status %d", code)
+	}
+}

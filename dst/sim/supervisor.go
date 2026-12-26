@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"simrt"
 	"slices"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -31,6 +32,7 @@ type supervisor struct {
 	shift   int
 	twice   bool // every second run has other memory addresses than the one before
 	workers []*worker
+	codes   map[string]string // the client code that the hosts of each kind run
 }
 
 type worker struct {
@@ -63,6 +65,13 @@ func (s *supervisor) start(w *worker) error {
 			return err
 		}
 		w.hosts[k] = h
+		if s.codes == nil {
+			s.codes = map[string]string{}
+		}
+		if was := s.codes[k]; was != "" && was != h.code { // a host reads the sources as they are when it starts
+			return fmt.Errorf("the %s client has changed since these runs began: start again", k)
+		}
+		s.codes[k] = h.code
 		files = append(files, uintptr(h.in), uintptr(h.fd))
 	}
 	var jobs, ended [2]int
@@ -79,6 +88,29 @@ func (s *supervisor) start(w *worker) error {
 	syscall.Close(ended[1])
 	w.pid, w.jobs, w.ended = pid, os.NewFile(uintptr(jobs[1]), "jobs"), ended[0]
 	return nil
+}
+
+// clientCode says which client code the hosts run, by its hash.
+func (s *supervisor) clientCode() (string, error) {
+	for _, k := range slices.Compact(slices.Sorted(slices.Values(s.kinds))) {
+		if s.codes[k] != "" {
+			continue
+		}
+		h, err := StartHost(k, hostCommand(s.hostDir, k))
+		if err != nil {
+			return "", err
+		}
+		h.Close()
+		if s.codes == nil {
+			s.codes = map[string]string{}
+		}
+		s.codes[k] = h.code
+	}
+	var all []string
+	for _, k := range slices.Sorted(maps.Keys(s.codes)) {
+		all = append(all, k+" "+s.codes[k])
+	}
+	return strings.Join(all, ", "), nil
 }
 
 func (s *supervisor) stop(w *worker) {

@@ -8,7 +8,7 @@ import { freePort } from "./net.mjs";
 
 export const TOKEN = "simulated-hub-token-simulated-hub-token-0001";
 const FILE_CALLS = "openat,write,pwrite64,writev,fsync,fdatasync,ftruncate,rename,renameat,renameat2,unlink,unlinkat,mkdir,mkdirat,linkat,symlinkat";
-const hasStrace = spawnSync("strace", ["-V"]).status === 0;
+export const hasStrace = spawnSync("strace", ["-V"]).status === 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const read = (file) => {
   try {
@@ -27,7 +27,7 @@ const signal = (pid, name) => {
 
 export class Machine {
   constructor({ root, bin, note }) {
-    Object.assign(this, { root, bin, note, hub: null, tracers: new Set(), hubWanted: false });
+    Object.assign(this, { root, bin, note, hub: null, tracers: new Set(), joiners: new Set() });
     this.state = path.join(root, "home/.local/state/evener");
   }
   path(name) {
@@ -62,7 +62,7 @@ export class Machine {
     const child = spawn(this.path("bin/evener"), ["hub"], { env: this.env(), cwd: this.path("home"), stdio: ["ignore", log, log], detached: true });
     closeSync(log);
     this.hub = child;
-    if (this.slow) this.slow.push(this.slowed(child.pid));
+    await Promise.all([...this.joiners].map((join) => join(child.pid)));
     child.once("exit", (code, by) => {
       this.note("hub", "exit", `${by ?? code}`);
       if (this.hub === child) this.hub = null;
@@ -76,8 +76,9 @@ export class Machine {
   // The product's own restart: the hub replaces itself under the same pid.
   restartHub() {
     const log = openSync(this.path("log/restart.log"), "a");
-    spawn(this.path("bin/evener"), ["hub", "restart"], { env: this.env(), cwd: this.path("home"), stdio: ["ignore", log, log] }).once("exit", (code) => this.note("hub", "restart", `exit ${code}`));
+    const child = spawn(this.path("bin/evener"), ["hub", "restart"], { env: this.env(), cwd: this.path("home"), stdio: ["ignore", log, log] });
     closeSync(log);
+    return new Promise((ended) => child.once("exit", (code) => (this.note("hub", "restart", `exit ${code}`), ended(code))));
   }
   // The daemon of a session, as it announces itself to the hub.
   daemonOf(session) {
@@ -102,57 +103,64 @@ export class Machine {
   }
   kill(pid, name = "SIGKILL") {
     this.note("machine", name, `pid ${pid} (${read(`/proc/${pid}/comm`).trim()})`);
-    signal(pid, name);
+    return signal(pid, name);
   }
 
   // ---- crashes at a write ----
 
-  // Kills `pid` at a write of its own choosing: at the `n`-th from now, or as soon as a file that matches `glob`
-  // contains `text`. strace holds every thread for a few ms after each file operation, so nothing that the same
-  // thread does next can slip through before the kill.
-  crash(pid, { n = 0, mode = "before", when }) {
+  // Kills `pid` right after its `n`-th write from now, or as soon as a file that matches the glob of `when` contains
+  // its text. strace holds every thread for a few ms after each file operation, so that nothing the same thread does
+  // next slips through before the kill. `missed` says why the crash has not happened as asked, as long as it has not.
+  async crash(pid, { n, when }) {
     const [glob, text] = when ? [when.slice(0, when.indexOf(":")), when.slice(when.indexOf(":") + 1)] : [];
-    const kill = (why) => {
-      t.done = true;
-      signal(pid, "SIGKILL");
-      this.note("machine", "crash", `pid ${pid} ${why}`);
-    };
-    const holds = (file) => file !== undefined && read(file).includes(text);
-    const matches = when && new RegExp(`(^|/)${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\u0001").replace(/\*/g, "[^/]*").replace(/\u0001/g, "(.*/)?")}$`);
-    const t = { done: false, stop: () => {} };
+    const t = { missed: when ? `no file held ${when}` : `the program did not write ${n} times`, done: false, stop: () => {} };
     this.tracers.add(t);
-    const found = (file) => file !== undefined && !t.done && kill(`once ${path.relative(this.root, file)} held ${text}`);
-    if (when) {
-      // The text may be there already, or come from a process that strace does not follow.
-      const scan = () => (t.done ? clearInterval(timer) : found(this.files().find((f) => matches.test(f) && holds(f))));
-      const timer = setInterval(scan, hasStrace ? 100 : 2);
-      t.stop = () => clearInterval(timer);
-      scan();
-    }
-    if (!hasStrace && !when) throw new Error("counting writes needs strace");
-    if (!when && mode === "before" && --n === 0) kill("before its next write");
-    if (t.done || !hasStrace) return;
-    const tracer = this.trace(pid, "delay_exit=5000", (line, files, tid) => {
-      if (when) found(files.find((f) => matches.test(f) && holds(f)));
-      else if (!t.done && existsSync(`/proc/${pid}/task/${tid}`) && --n <= 0) kill(`right after ${line.replaceAll(`${this.root}/`, "")}`);
+    let by; // the thread whose write it was
+    const kill = (why, tid) => {
+      if (t.done || !this.alive(pid) || !signal(pid, "SIGKILL")) return;
+      Object.assign(t, { done: true, missed: "" });
+      by = tid;
+      this.note("machine", "crash", `pid ${pid} ${why}`);
+      setTimeout(() => t.stop(), 1000).unref(); // it would follow what the program had started for ever
+    };
+    const holds = (file) => read(file).includes(text);
+    const matches = when && new RegExp(`(^|/)${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\u0001").replace(/\*/g, "[^/]*").replace(/\u0001/g, "(.*/)?")}$`);
+    const found = (file, tid) => file !== undefined && kill(`once ${path.relative(this.root, file)} held ${text}`, tid);
+    const tracer = await this.trace(pid, "delay_exit=5000", (line, files, tid) => {
+      if (t.done) {
+        if (tid === by) t.missed ||= `the program went on to ${line} before it was killed`;
+      } else if (when) found(files.find((f) => matches.test(f) && holds(f)), tid);
+      else if (--n <= 0) kill(`right after ${line.replaceAll(`${this.root}/`, "")}`, tid);
     });
-    const { stop } = t;
-    t.stop = () => (stop(), tracer.kill("SIGINT"));
+    t.stop = () => tracer.kill("SIGINT");
+    if (!when) return;
+    // The text may be there already, or come from a process that strace does not follow.
+    const scan = () => found(this.files().find((f) => matches.test(f) && holds(f)));
+    const timer = setInterval(() => (t.done ? clearInterval(timer) : scan()), 100);
+    t.stop = () => (clearInterval(timer), tracer.kill("SIGINT"));
+    scan();
   }
   // Holds every fsync of the installation for `ms`.
   slowDisk(ms) {
-    this.slowed = (pid) => this.trace(pid, `delay_enter=${ms * 1000}`, () => {}, "fsync,fdatasync");
-    const all = this.processes().filter((p) => p.name === "evener").map((p) => this.slowed(p.pid));
-    this.slow = all; // a hub that starts meanwhile joins them
+    return this.watchAll((pid) => this.trace(pid, `delay_enter=${ms * 1000}`, () => {}, "fsync,fdatasync"));
+  }
+  // Traces every evener that runs, and a hub that starts meanwhile, until the function that it returns is called.
+  async watchAll(trace) {
+    const all = await Promise.all(this.processes().filter((p) => p.name === "evener").map((p) => trace(p.pid)));
+    const join = async (pid) => all.push(await trace(pid));
+    this.joiners.add(join);
     return () => {
-      if (this.slow === all) this.slow = null;
+      this.joiners.delete(join);
       for (const s of all) s.kill("SIGINT");
     };
   }
-  trace(pid, inject, onCall, calls = FILE_CALLS) {
-    const child = spawn("strace", ["-f", "-y", "-qq", "-s", "0", "-e", `trace=${calls}`, "-e", `inject=${calls}:${inject}`, "-p", String(pid)], { stdio: ["ignore", "ignore", "pipe"] });
+  // Attaches strace to a process and everything that it starts. A process has one tracer at most.
+  async trace(pid, inject, onCall, calls = FILE_CALLS, more = []) {
+    const child = spawn("strace", ["-f", "-y", "-qq", "-s", "0", "-e", `trace=${calls}`, ...(inject ? ["-e", `inject=${calls}:${inject}`] : []), ...more, "-p", String(pid)], { stdio: ["ignore", "ignore", "pipe"] });
     const begun = new Map(); // calls that another thread's line interrupted
     let rest = "";
+    let said = "";
+    child.stderr.on("data", (b) => (said = (said + b).slice(-300)));
     child.stderr.setEncoding("utf8").on("data", (s) => {
       const lines = (rest + s).split("\n");
       rest = lines.pop();
@@ -166,22 +174,29 @@ export class Machine {
         }
         if (line.startsWith("<...")) line = (begun.get(tid) ?? "") + line.replace(/^<\.\.\. \w+ resumed>/, "");
         const files = [...line.matchAll(/[<"](\/[^">]*)[">]/g)].map((x) => x[1]).filter((f) => f.startsWith(`${this.root}/`));
-        if (files.length === 0 || / = -1 /.test(line) || (line.startsWith("openat") && !/O_CREAT|O_TRUNC/.test(line))) continue;
+        if (files.length === 0 || / = \?/.test(line) || (inject && / = -1 /.test(line)) || (line.startsWith("openat") && !/O_CREAT|O_TRUNC/.test(line))) continue;
         onCall(line, files, tid);
       }
     });
+    const held = () => read(`/proc/${pid}/status`).includes(`TracerPid:\t${child.pid}\n`);
+    for (let i = 0; i < 500 && !held(); i++) {
+      if (child.exitCode !== null) break;
+      await sleep(10);
+    }
+    if (!held() && this.alive(pid)) throw new Error(`strace does not follow pid ${pid}: ${said}`);
     return child;
   }
 
   // ---- disk ----
 
-  // Leaves room for `spare` more bytes.
-  fill(spare) {
+  // Leaves room for `spare` more bytes. `short` is called when a program did not get the room that it wanted.
+  async fill(spare, short) {
     const file = path.join(this.state, ".ballast");
     spawnSync("dd", ["if=/dev/zero", `of=${file}`, "bs=64k"], { stdio: "ignore" });
     spawnSync("dd", ["if=/dev/zero", `of=${file}`, "bs=4k", "oflag=append", "conv=notrunc"], { stdio: "ignore" });
     if (spare >= 4096) execFileSync("truncate", ["-s", `-${spare - (spare % 4096)}`, file]);
-    return () => rmSync(file, { force: true });
+    const stop = await this.watchAll((pid) => this.trace(pid, "", (line) => / = -1 ENOSPC/.test(line) && short(), `${FILE_CALLS},fallocate`, ["-e", "status=failed"]));
+    return () => (stop(), rmSync(file, { force: true }));
   }
   files() {
     try {

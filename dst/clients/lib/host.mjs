@@ -179,7 +179,7 @@ export class World {
 
 const OPS = {
   hello() {
-    return { result: { kind: this.kind.name, version: 1, capabilities: this.kind.capabilities, pages: this.kind.pages } };
+    return { result: { kind: this.kind.name, version: 1, code: this.kind.code, capabilities: this.kind.capabilities, pages: this.kind.pages } };
   },
   reset(request) {
     if (typeof request.seed !== "string") throw new Error("the seed is a string, because a JSON number holds only 53 bits of it");

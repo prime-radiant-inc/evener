@@ -6,6 +6,8 @@ import { answerMark, markersIn } from "./provider.mjs";
 const ANSWER = /<([md][0-9]+)\.([0-9]+)#([0-9]+)>/g;
 const answersIn = (text) => text.match(ANSWER) ?? [];
 const q = JSON.stringify;
+// The kinds of problems that a run can find here.
+export const KINDS = ["lost", "repeated", "order", "misplaced", "rewritten", "stuck", "unanswered", "disagree", "broken", "open", "busy", "missed"];
 
 // A conversation as saved on disk.
 export function readRecord(file) {

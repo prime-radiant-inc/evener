@@ -49,7 +49,8 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 	if err != nil {
 		return err
 	}
-	undone := "" // for dst/sim: which patch it is, and where the client sources without the change are
+	// For dst/sim: what else than the checkout this program was made of, and where the client sources without the change are.
+	variant, undone := "", ""
 	if patch != "" {
 		var m *marks
 		if mark {
@@ -59,15 +60,22 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 		if err != nil {
 			return err
 		}
-		undone = " -X primeradiant.com/evener/dst/sim.patch=" + id
+		variant = id
 		if clients {
-			undone += " -X 'primeradiant.com/evener/dst/sim.undone=" + work + "|" + id + "'"
+			undone = " -X 'primeradiant.com/evener/dst/sim.undone=" + work + "|" + id + "'"
 		}
 		if mark {
+			variant += "+marks"
 			if err := m.write(work); err != nil {
 				return err
 			}
 		}
+	}
+	if tags != "" {
+		variant += "+" + tags
+	}
+	if variant != "" {
+		undone += " -X 'primeradiant.com/evener/dst/sim.variant=" + variant + "'"
 	}
 	if err := addMain(overlay, work); err != nil {
 		return err

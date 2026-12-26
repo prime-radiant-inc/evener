@@ -10,8 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { Client } from "./browser.mjs";
-import { check } from "./check.mjs";
-import { Machine, TOKEN } from "./machine.mjs";
+import { check, KINDS } from "./check.mjs";
+import { hasStrace, Machine, TOKEN } from "./machine.mjs";
 import { Link, Proxy } from "./net.mjs";
 import { markersIn, Provider, unknownVerb } from "./provider.mjs";
 
@@ -33,9 +33,17 @@ Beyond the simulator's steps, {"do":"look","text":"name"} records what every cli
 {"do":"press","on":"web-1","text":"css selector"} clicks a control, and {"do":"settle"} waits until the installation
 is quiet, answering no questions.
 EVENER_CHROMIUM_PATH names a Chromium or Chrome to use in place of Playwright's own.
-Exit code: 0 clean, 1 problems, 2 the harness failed: also when a page is not the web app, cannot be read, or the
-plan's first Start began no conversation although nothing disturbed it.`;
+A problem of the kind "missed" says that a step was not carried out, or that the moment it waits for did not come. The
+checks here are fewer than the simulator's; the first line of a run names the kinds they can find.
+Exit code: 0 clean, 1 problems, 2 the harness failed: also when the plan cannot be played as it is written, when a page
+is not the web app or cannot be read, or when the plan's first Start began no conversation although nothing disturbed it.`;
 
+// Whatever fails before main has begun, or outside of it, is a failure of the harness too.
+process.on("uncaughtException", (e) => {
+  console.error(`harness: ${e.stack}`);
+  machine?.close(opt?.keep).finally(() => process.exit(2)) ?? process.exit(2);
+});
+let machine;
 const { values: opt } = parseArgs({
   options: { bin: { type: "string" }, plan: { type: "string" }, out: { type: "string", default: "real-out" }, "crash-when": { type: "string" }, gap: { type: "string" }, calm: { type: "string", default: "20000" }, headed: { type: "boolean" }, keep: { type: "boolean" }, help: { type: "boolean" } },
 });
@@ -44,7 +52,7 @@ if (opt.help || !opt.bin || !opt.plan) {
   process.exit(opt.help ? 0 : 2);
 }
 
-const plan = JSON.parse(readFileSync(opt.plan, "utf8"));
+const plan = JSON.parse(readFileSync(opt.plan, "utf8"), (key, v, { source }) => (key === "seed" && typeof v === "number" ? JSON.rawJSON(source) : v)); // a seed has 64 bits
 const out = path.resolve(opt.out);
 const calm = Number(opt.calm);
 for (const name of ["calm", "gap"]) {
@@ -63,8 +71,8 @@ const note = (who, what, detail = "") => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-const machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin: opt.bin, note });
-const provider = new Provider({ seed: plan.seed, think: plan.think, workDir: machine.path("work"), now });
+machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin: opt.bin, note });
+const provider = new Provider({ seed: plan.seed?.rawJSON, think: plan.think, workDir: machine.path("work"), now });
 const clients = new Map();
 const profiles = new Map();
 const chats = new Map(); // slot -> {slot, first, id, file, daemon}
@@ -72,6 +80,7 @@ const sent = [];
 const ends = [];
 const looks = {}; // name -> client -> {view, words}
 const undo = []; // faults that have yet to end
+const awaited = new Map(); // step -> what it still waits for
 const problems = [];
 let browser;
 
@@ -114,6 +123,7 @@ async function submit(c, step, action) {
   const r = await act(c, { ...action, holds });
   Object.assign(s, { taken: r.taken, ...(r.why ? { why: r.why } : {}) });
   if (r.covered) problems.push({ kind: "stuck", detail: `${step.on} cannot send ${s.marker}: ${r.why}` });
+  return r;
 }
 
 // Records what every client shows: the view the checks use, the words on the screen (twice, to see what moves by
@@ -178,20 +188,24 @@ function later(name, ms, f) {
   undo.push(x);
   setTimeout(() => x.f().catch(harness), ms ?? 0).unref();
 }
-// A fault that found nobody leaves nothing known about what the plan is kept for.
-const missed = (step) => problems.push({ kind: "missed", detail: `a step of this plan was not carried out: ${step.do} ${step.on}` });
+// A step that found nobody, or was refused, leaves nothing known about what the plan is kept for.
+const missed = (step, why) => problems.push({ kind: "missed", detail: `a step of this plan was not carried out: ${step.do} ${step.on ?? ""}: ${why}` });
 async function stopHub(step, stop) {
-  if (machine.hub === null) return missed(step);
-  const gone = new Promise((r) => machine.hub.once("exit", r));
-  stop(machine.hub.pid);
-  gone.then(() => later("start hub", step.for, () => machine.hub === null && machine.startHub()));
+  const { hub } = machine;
+  if (hub === null) return missed(step, "no hub runs");
+  if (step.do !== "crash") awaited.set(step, "the hub did not end"); // a crash is watched by its tracer
+  hub.once("exit", () => {
+    awaited.delete(step);
+    later("start hub", step.for, () => machine.hub === null && machine.startHub());
+  });
+  await stop(hub.pid);
 }
-const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), mode: step.mode, when: step.once ?? opt["crash-when"] });
+const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), when: step.once ?? opt["crash-when"] });
 
 // Says why a plan cannot be replayed as it is written, or "" if it can. A plan that aims a step at one write of the
 // simulated machine is a different plan without the aim: a clean result would prove nothing. So every step, mode and
 // field is either done here as in ../sim/run.go or refused. Only "seed" and "yield" mean less: the machine orders the
-// goroutines itself. "guards" does not hide other problems here.
+// goroutines itself. "guards" does not hide other problems here. A step that was tried and did not happen is a problem.
 function unsupported() {
   if (plan.clients?.length > 0 !== true || plan.steps?.length > 0 !== true) return "a plan needs clients and steps";
   const other = plan.clients.find((c) => c.kind !== "web");
@@ -203,8 +217,8 @@ function unsupported() {
   const odd = Object.keys(plan).find((k) => !PLAN.includes(k));
   if (odd) return `the plan has "${odd}", which nothing here follows`;
   if (plan.wake) return 'the plan has somebody go on in every conversation at the end ("wake"), which nobody does here';
-  const lacks = plan.uses?.find((name) => SETUPS.includes(name));
-  if (lacks) return `the plan needs "${lacks}", which cannot be set up here`;
+  const lacks = plan.uses?.find((name) => !ONLY_STEPS.includes(name));
+  if (lacks) return `the plan needs "${lacks}", which cannot be set up or checked here`;
   const begun = new Set();
   for (const [i, s] of plan.steps.entries()) {
     const strange = Object.keys(s).find((k) => !STEP.includes(k));
@@ -214,6 +228,9 @@ function unsupported() {
     if (aim && !(aim === "text" && opt["crash-when"])) return `step ${i + 1} (${s.do}) waits for a write ("${aim}"), which cannot be aimed at here${hint}`;
     if (DO[s.do] === undefined) return `step ${i + 1} is "${s.do}", which cannot be done here`;
     const aimed = s.do === "crash" && (s.once || opt["crash-when"]);
+    if (s.do === "crash" && !aimed && s.mode !== "after") return `step ${i + 1} is a crash "${s.mode || "before"}" a write that has a number, and nobody can tell beforehand which write that will be: use "after", or "once"`;
+    if (aimed && !/^[^:]+:./.test(s.once ?? opt["crash-when"])) return `step ${i + 1} waits for ${JSON.stringify(s.once ?? opt["crash-when"])}, which is not 'GLOB:TEXT'`;
+    if (["crash", "full", "slowdisk"].includes(s.do) && !hasStrace) return `step ${i + 1} (${s.do}) needs strace`;
     if (aimed ? s.once && (s.mode || s.n || s.text) : s.mode ? !MODES[s.do]?.includes(s.mode) : s.do === "hide") return `step ${i + 1} (${s.do}) has the mode "${s.mode ?? ""}"${aimed ? ', "n" or "text" beside "once"' : ""}, which cannot be done here`;
     if (s.do === "full" && (s.n ?? 0) % 4096 !== 0) return `step ${i + 1} leaves ${s.n} bytes of the disk, and a real one is filled by blocks of 4096`;
     if (s.do === "slowdisk" && !(s.n > 0)) return `step ${i + 1} does not say in "n" how slow the disk is`;
@@ -231,8 +248,10 @@ function unsupported() {
 const NAME = /^[\w-]+$/;
 const PLAN = ["name", "seed", "yield", "slow", "think", "clients", "steps", "uses", "settings", "guards", "undo"];
 const STEP = ["at", "do", "on", "chat", "host", "text", "mode", "n", "for", "when", "once"];
-const MODES = { send: ["queue", "steer"], crash: ["before", "after"], cut: ["reset", "silent"], reload: ["close", "crash"], hide: ["hidden", "frozen", "offline"] };
-const SETUPS = ["accounts", "choices", "consent", "machine", "manage", "mixed", "notes", "past", "pids", "power", "tree"]; // those that change the installation
+const MODES = { send: ["queue", "steer"], crash: ["after"], cut: ["reset", "silent"], reload: ["close", "crash"], hide: ["hidden", "offline"] }; // Chromium does not freeze a page on demand
+// The features that bring nothing but steps and brackets, each of which is looked at by itself. The others change the
+// installation or bring a check.
+const ONLY_STEPS = ["compact", "crowd", "disk", "failures", "long", "moment", "observe", "pages", "pause", "pocket", "program", "quiet", "shutdown", "storage", "turns"];
 // Whom a step can hit beside the clients.
 const processes = ["hub", "daemon"];
 const ON = { kill: processes, crash: processes, term: ["hub"], restart: ["hub"], full: [undefined], slowdisk: [undefined], look: [undefined], settle: [undefined] };
@@ -240,35 +259,39 @@ const ON = { kill: processes, crash: processes, term: ["hub"], restart: ["hub"],
 const DO = {
   async start(c, s) {
     chats.set(s.chat, { slot: s.chat, first: s.text.split(" ")[0], id: "", file: "", daemon: 0 });
-    await submit(c, s, { do: "start", text: s.text, cwd: machine.path("work") });
+    did(s, await submit(c, s, { do: "start", text: s.text, cwd: machine.path("work") }));
   },
-  send: (c, s) => submit(c, s, { do: "send", text: s.text, mode: s.mode }),
+  send: async (c, s) => did(s, await submit(c, s, { do: "send", text: s.text, mode: s.mode })),
   // Nobody opens a conversation that is not there yet, so one that is being started is waited for.
-  open: async (c, s, chat) => chat && (await until(30000, () => (identify(), chat.id))) && act(c, { do: "open", session: refOf(chat) }),
-  leave: (c) => act(c, { do: "leave" }),
-  async stop(c, _, chat) {
-    if ((await act(c, { do: "stop" })).taken && chat) ends.push({ session: chat.id, at: now(), why: "stopped" });
+  open: async (c, s, chat) => did(s, (await until(30000, () => (identify(), chat.id))) ? await act(c, { do: "open", session: refOf(chat) }) : UNBORN),
+  leave: async (c, s) => did(s, await act(c, { do: "leave" })),
+  async stop(c, s, chat) {
+    const r = await act(c, { do: "stop" });
+    if (r.taken && chat) ends.push({ session: chat.id, at: now(), why: "stopped" });
+    did(s, r);
   },
-  rename: (c, s, chat) => chat?.id && act(c, { do: "rename", session: refOf(chat), title: s.text }),
-  archive: (c, _, chat) => chat?.id && act(c, { do: "archive", session: refOf(chat) }),
-  press: (c, s) => act(c, { do: "press", selector: s.text }),
-  answer: (c, s) => answer(c, s.n ?? 0),
+  rename: async (c, s, chat) => did(s, chat.id ? await act(c, { do: "rename", session: refOf(chat), title: s.text }) : UNBORN),
+  archive: async (c, s, chat) => did(s, chat.id ? await act(c, { do: "archive", session: refOf(chat) }) : UNBORN),
+  press: async (c, s) => did(s, await act(c, { do: "press", selector: s.text })),
+  answer: async (c, s) => (await until(1000, () => answer(c, s.n ?? 0), 50)) || missed(s, "no question was there to be answered"),
   remove: (c, s) => pending(c, s),
   edit: (c, s) => pending(c, s),
   async kill(_, s, chat) {
     if (s.on === "hub") return stopHub(s, (pid) => machine.kill(pid));
     const pid = await daemonOf(chat);
-    if (pid) machine.kill(pid);
-    else missed(s);
+    if (!pid || !machine.kill(pid)) missed(s, "no daemon runs");
   },
   term: (_, s) => stopHub(s, (pid) => machine.kill(pid, "SIGTERM")),
   async crash(_, s, chat) {
     if (s.on === "hub") return stopHub(s, (pid) => machine.crash(pid, crashAt(s)));
     const pid = await daemonOf(chat);
-    if (pid) machine.crash(pid, crashAt(s));
-    else missed(s);
+    if (pid) return machine.crash(pid, crashAt(s));
+    missed(s, "no daemon runs");
   },
-  restart: () => machine.restartHub(),
+  restart(_, s) {
+    awaited.set(s, "the command did not end");
+    machine.restartHub().then((code) => (code === 0 ? awaited.delete(s) : awaited.set(s, `the command ended with ${code}`)));
+  },
   cut(c, s) {
     c.link.refuse = true;
     c.link.reset(s.mode === "silent");
@@ -279,12 +302,12 @@ const DO = {
     later(`stall ${s.on}`, s.for, () => c.link.heal());
   },
   async reload(c, s) {
-    if (!c.running) return;
+    if (!c.running) return missed(s, "the page was closed");
     await c.stop(s.mode === "crash");
     later(`reload ${s.on}`, s.for, () => c.start());
   },
   async hide(c, s) {
-    if (!c.running) return;
+    if (!c.running) return missed(s, "the page was closed");
     await c.show(s.mode);
     if (s.mode === "offline") {
       c.link.refuse = true;
@@ -292,14 +315,20 @@ const DO = {
     }
     later(`hide ${s.on}`, s.for, async () => {
       c.link.refuse = false;
-      if (c.running) await c.show({ hidden: "visible", frozen: "active", offline: "online" }[s.mode]);
+      if (c.running) await c.show({ hidden: "visible", offline: "online" }[s.mode]);
     });
   },
-  full: (_, s) => later("full disk", s.for, machine.fill(s.n ?? 0)),
-  slowdisk: (_, s) => later("slow disk", s.for, machine.slowDisk(s.n)),
+  async full(_, s) {
+    awaited.set(s, "nobody missed the room");
+    later("full disk", s.for, await machine.fill(s.n ?? 0, () => awaited.delete(s)));
+  },
+  slowdisk: async (_, s) => later("slow disk", s.for, await machine.slowDisk(s.n)),
   look: (_, s) => look(s.text),
-  settle: () => quiet(calm, false),
+  settle: async (_, s) => (await quiet(calm, false)) || missed(s, "the installation did not come to rest"),
 };
+const UNBORN = { taken: false, why: "the conversation is not there yet" };
+// A message that is sent with what already stands in the box was not refused.
+const did = (s, r) => r.taken || r.again || missed(s, r.why);
 
 // The plan's first Start, unless something stood in its way before it or in the seconds in which its session is made.
 // Only then may it leave no conversation; otherwise a run without one has shown nothing.
@@ -318,21 +347,18 @@ async function answer(c, pick) {
 }
 async function pending(c, s) {
   const row = (await c?.view())?.open?.pending.at(-1);
-  if (!row) return;
+  if (!row) return missed(s, "no message waits");
   const withdraw = (how) => sent.filter((x) => markersIn(row.text).includes(x.marker)).forEach((x) => (x.withdrawn = how));
-  if (s.do === "remove") {
-    if ((await act(c, { do: "remove-pending", key: row.key })).taken) withdraw("removed");
-  } else if ((await act(c, { do: "edit-pending", key: row.key })).taken) {
-    withdraw("edited");
-    await submit(c, s, { do: "send", text: s.text });
-  }
+  const r = await act(c, { do: `${s.do}-pending`, key: row.key });
+  if (r.taken) withdraw(s.do === "remove" ? "removed" : "edited");
+  did(s, r.taken && s.do === "edit" ? await submit(c, s, { do: "send", text: s.text }) : r);
 }
 
 async function play() {
   let base = now();
   let last = 0;
   if (opt["crash-when"] && !plan.steps.some((s) => s.do === "crash")) {
-    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => (up ? machine.crash(chats.get(1).daemon, crashAt({})) : missed({ do: "crash", on: "daemon" })));
+    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => (up ? machine.crash(chats.get(1).daemon, crashAt({})) : missed({ do: "crash", on: "daemon" }, "chat 1 had none")));
   }
   for (const s of plan.steps) {
     const at = s.at ?? last;
@@ -379,9 +405,10 @@ async function settle() {
   note("plan", "settle");
   for (const x of [...undo]) await x.f();
   for (const t of machine.tracers) {
-    if (!t.done) problems.push({ kind: "missed", detail: "a crash waited for a write that never came" });
+    if (t.missed) problems.push({ kind: "missed", detail: `a crash of this plan did not happen: ${t.missed}` });
     t.stop();
   }
+  for (const [s, why] of awaited) missed(s, why);
   if (machine.hub === null) await machine.startHub();
   for (const c of clients.values()) if (!c.running) await c.start();
   await sleep(5000);
@@ -409,6 +436,7 @@ async function main() {
     process.exit(2);
   }
   await machine.layOut({ smallDisk: plan.steps.some((s) => s.do === "full"), settings: plan.settings });
+  note("plan", "checks", KINDS.join(" "));
   note("machine", "root", machine.root);
   await provider.listen(machine.providerPort);
   await machine.startHub();

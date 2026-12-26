@@ -1,7 +1,7 @@
 {"seed":87,"yield":20,"slow":150,"clients":[{"id":"web-1","kind":"web"}],"steps":[
  {"at":118,"do":"start","on":"web-1","chat":1,"text":"m1 [job 1193]"},
  {"at":5074,"do":"send","on":"web-1","chat":1,"text":"m3 [say]"},
- {"at":5155,"do":"crash","on":"daemon","chat":1,"mode":"before","n":11},
+ {"at":5155,"do":"crash","on":"daemon","chat":1,"mode":"after","n":10},
  {"at":6000,"do":"settle"},
  {"at":6100,"do":"look","text":"dead"},
  {"at":6200,"do":"send","on":"web-1","chat":1,"text":"m3 [say]"},

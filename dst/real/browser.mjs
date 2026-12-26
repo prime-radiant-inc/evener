@@ -92,21 +92,22 @@ export class Client {
     if (this.profile.signedIn && at.origin === this.profile.origin) this.address = at.pathname + at.search + at.hash;
     this.page = null;
     if (crash) {
-      const gone = page.waitForEvent("crash", { timeout: 3000 }).catch(() => {});
+      const gone = page.waitForEvent("crash", { timeout: 15000 });
       cdp.send("Page.crash").catch(() => {});
-      await gone;
+      await gone; // or the page would close in order
     }
     await page.close().catch(() => {});
   }
 
   async show(state) {
     const { page, cdp } = this;
-    if (state === "frozen" || state === "active") return cdp.send("Page.setWebLifecycleState", { state });
     if (state === "offline" || state === "online") return cdp.send("Network.enable").then(() => cdp.send("Network.emulateNetworkConditions", { offline: state === "offline", latency: 0, downloadThroughput: -1, uploadThroughput: -1 }));
     await page.evaluate((state) => {
       Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
       Object.defineProperty(document, "hidden", { configurable: true, get: () => state === "hidden" });
-      document.dispatchEvent(new Event("visibilitychange"));
+      if (state === "hidden") window.dispatchEvent(new Event("blur"));
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      if (state !== "hidden") window.dispatchEvent(new Event("focus"));
     }, state);
   }
 
@@ -198,14 +199,15 @@ export class Client {
   async do_leave() {
     if (this.ref() === null) return refused("no session is open");
     await this.page.evaluate(() => history.back());
-    return taken;
+    for (let i = 0; i < 40 && this.ref() !== null; i++) await this.page.waitForTimeout(50);
+    return this.ref() === null ? taken : refused("the session is still open");
   }
   // Presses again what a person already sent and finds back in the box, rather than typing over it.
   async held(editor, holds, submit) {
     const message = holds(await editor.innerText());
     if (message === undefined) return undefined;
-    await this.press(submit, "the same control again");
-    return refused(`the box still holds ${message}`);
+    const { taken: again } = await this.press(submit, "the same control again");
+    return { ...refused(`the box still holds ${message}`), again };
   }
   async do_send({ text, mode, holds }) {
     // A conversation that is still being started has no address, and no composer of its own.

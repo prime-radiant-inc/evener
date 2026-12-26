@@ -115,7 +115,7 @@ func run(seed uint64) Run {
 		Steps: map[string]int{"kill hub": 2}, Known: []string{"C01", "C01"}}
 	switch seed % 10 {
 	case 3:
-		r.Problems = []Problem{{"stuck", "message m3 waits"}, {"stuck", "message m4 waits"}, {"lost", "message m9 is nowhere"}}
+		r.Problems = []Problem{{"stuck", "message m3 waits"}, {"stuck", "message m4 waits"}, {"stuck", "web-1 is not connected"}, {"lost", "message m9 is nowhere"}}
 	case 4:
 		r.Problems = []Problem{{"stuck", "message m17 waits"}}
 		r.Full = true
@@ -160,8 +160,11 @@ func TestShardsMergeIntoTheWhole(t *testing.T) {
 		t.Fatalf("one machine: %s\nfour: %s", a, b)
 	}
 	p := whole.Part(kind)
-	if p.Runs != 100 || p.Failed != 20 || p.Full != 10 || p.Steps["kill hub"] != 200 || p.Known["C01"] != 100 || p.Devices["web"] != 200 || len(p.Failures) != 2 {
+	if p.Runs != 100 || p.Failed != 20 || p.Full != 10 || p.Steps["kill hub"] != 200 || p.Known["C01"] != 100 || p.Devices["web"] != 200 || len(p.Failures) != 3 {
 		t.Errorf("wrong counts: %+v", p)
+	}
+	if n := p.kinds(); n["stuck"] != 20 || n["lost"] != 10 {
+		t.Errorf("a run counts once for each kind of problem: %v", n)
 	}
 	if n := p.Failures[0].Seeds.Len(); p.Failures[0].Kind != "stuck" || n != 20 {
 		t.Errorf("%d seeds fail with %s", n, p.Failures[0].Kind)
@@ -186,14 +189,14 @@ func TestSeedsAreNotCountedTwice(t *testing.T) {
 // The same seed is another run with another program or other clients.
 func TestDifferentKindsStayApart(t *testing.T) {
 	sum := &Tally{}
-	for _, kind := range []Kind{{Commit: "c", Clients: "web"}, {Commit: "d", Clients: "web"}, {Commit: "c", Clients: "ios"}, {Commit: "c", Patch: "p", Clients: "web"}} {
+	for _, kind := range []Kind{{Commit: "c", Clients: "web"}, {Commit: "d", Clients: "web"}, {Commit: "c", Clients: "ios"}, {Commit: "c", Variant: "p", Clients: "web"}, {Commit: "c", Code: "x", Clients: "web"}} {
 		x := &Tally{}
 		x.Part(kind).Add(run(1))
 		if err := sum.Merge(x); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(sum.Parts) != 4 {
+	if len(sum.Parts) != 5 {
 		t.Errorf("%d parts", len(sum.Parts))
 	}
 }

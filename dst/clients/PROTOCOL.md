@@ -16,7 +16,7 @@ runs backwards for a client. Fields marked * are optional.
 
 | op | fields | meaning |
 |---|---|---|
-| `hello` | | returns `{kind, version, capabilities, pages}`; `pages` are the names the action `visit` knows |
+| `hello` | | returns `{kind, version, code, capabilities, pages}`; `code` stands for the client code that this host runs, and for its own; `pages` are the names the action `visit` knows |
 | `reset` | `seed`, as a string: a JSON number holds only 53 bits | forget every client and every storage profile; reseed randomness |
 | `boot` | `client`, `profile`, `now`, `url`, `token`*, `options`* | start a fresh client instance (new page load / new app launch). `profile` names durable storage (IndexedDB, localStorage, SQLite, files, keychain) that survives kills. Several clients may share one profile (browser tabs); a phone profile runs one app at a time. |
 | `kill` | `client`, `mode` | `crash`: the instance vanishes; only committed storage survives, an open transaction does not. `close`: orderly page close / app termination (pagehide etc. fire first). Its sockets get no `ws.close` effect: the simulator drops them. |

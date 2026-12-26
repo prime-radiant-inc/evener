@@ -103,6 +103,7 @@ final class Host {
         case "hello":
             return [
                 "kind": "ios", "version": 1,
+                "code": .string(ProcessInfo.processInfo.environment["DST_CLIENT_CODE"] ?? ""),
                 "capabilities": [
                     "start", "open", "leave", "send", "steer", "draft", "stop", "answer", "edit-pending",
                     "remove-pending", "retry-pending", "steer-pending", "steer-queue", "approve", "deny", "clear",

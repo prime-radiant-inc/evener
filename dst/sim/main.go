@@ -216,10 +216,14 @@ func Main(evener func()) {
 		}
 		return
 	}
+	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	var sum *summary
 	if *sumFile != "" {
-		var err error
-		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Patch: patch, Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice, Memory: o.Memory}); err != nil {
+		code, err := s.clientCode()
+		if err != nil {
+			fatal(err)
+		}
+		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Variant: variant, Code: code, Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice, Memory: o.Memory}); err != nil {
 			fatal(err)
 		}
 	}
@@ -246,7 +250,6 @@ func Main(evener func()) {
 			}
 		}
 	}
-	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	if *sweep {
 		*jobs = 1 // each run decides whether there is another one of its plan
 	}

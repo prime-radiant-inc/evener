@@ -97,6 +97,11 @@ func (s *Ranges) Without(o Ranges) (rest Ranges) {
 	return rest
 }
 
+// Has reports whether a seed is in the set.
+func (s *Ranges) Has(seed uint64) bool {
+	return slices.ContainsFunc(s.r, func(x span) bool { return x.from <= seed && seed <= x.to })
+}
+
 // First returns the lowest seeds of the set, n at most.
 func (s *Ranges) First(n int) (seeds []uint64) {
 	for _, x := range s.r {

@@ -25,8 +25,9 @@ type summary struct {
 // between is how much work an interruption can cost.
 const between = 20 * time.Second
 
-// patch says, in a program built with dstbuild -undo, which patch that was.
-var patch string
+// variant says what dstbuild was told to change: the hash of the patch that
+// -undo took out, -marks and -tags.
+var variant string
 
 func openSummary(file string, kind tally.Kind) (*summary, error) {
 	if kind.Commit == "" {
@@ -38,6 +39,13 @@ func openSummary(file string, kind tally.Kind) (*summary, error) {
 	t, err := tally.Read(file)
 	if err != nil {
 		return nil, err
+	}
+	for _, p := range t.Parts {
+		if other := p.Kind; other.Code != kind.Code {
+			if other.Code = kind.Code; other == kind {
+				return nil, fmt.Errorf("%s has runs of this program with other client code: its sources have changed since. Use another file, or go back to those sources", file)
+			}
+		}
 	}
 	return &summary{file: file, t: t, part: t.Part(kind), saved: simrt.RealNow()}, nil
 }

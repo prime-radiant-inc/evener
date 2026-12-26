@@ -13,5 +13,8 @@ if [ "$(cat "$build/built" 2>/dev/null)" != "$now" ] && { [ -z "${EVENER_IOS_HOS
   exit 1
 fi
 export LD_LIBRARY_PATH="${SWIFT_ROOT:-/opt/swift-root}/usr/lib/swift/linux"
+# What the host says about itself: the sources that this build was made of.
+DST_CLIENT_CODE="$(cat "$build/built" 2>/dev/null || true)"
+export DST_CLIENT_CODE
 export SWIFT_DETERMINISTIC_HASHING=1 TZ=UTC LANG=C LC_ALL=C
 exec "$build/package/.build/${CONFIGURATION:-release}/EvenerIOSHost"
