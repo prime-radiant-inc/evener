@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/llm"
@@ -66,9 +65,9 @@ func TestInlineDelegate_StopKeepsTheWorktreeLaneWhenTheCleanupBudgetRunsOut(t *t
 	spawned := spawnWorktreeChild(t, r, "outer-short-budget-stop", "cell-short-budget-stop", started)
 	lanePath := worktreeChildLane(t, r, spawned)
 
-	// The cleanup budget is too short for any disposal, while the stop's own
-	// deadline has plenty of time.
-	shortenCloseCascadeBudget(t, time.Millisecond)
+	// The cleanup budget has already run out, while the stop's own deadline has
+	// plenty of time.
+	shortenCloseCascadeBudget(t, 0)
 
 	stopOut, err := r.s.codeAgents.Stop(context.Background(), spawned.ID)
 	if err != nil {
@@ -95,9 +94,9 @@ func TestInlineDelegate_TeardownCellKeepsWorktreeLanesWhenTheCleanupBudgetRunsOu
 	second := spawnWorktreeChild(t, r, "outer-short-budget-teardown-2", cellID, secondStarted)
 	lanes := []string{worktreeChildLane(t, r, first), worktreeChildLane(t, r, second)}
 
-	// The cleanup budget is too short for any disposal, while the teardown's
-	// own deadline has plenty of time.
-	shortenCloseCascadeBudget(t, time.Millisecond)
+	// The cleanup budget has already run out, while the teardown's own deadline
+	// has plenty of time.
+	shortenCloseCascadeBudget(t, 0)
 
 	r.s.codeAgents.TeardownCell(context.Background(), cellID)
 	for _, lanePath := range lanes {
