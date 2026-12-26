@@ -296,6 +296,40 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
   });
 });
 
+test("session spawning Default omits the override and explicit Off sends false on thread/start", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/session-spawning");
+  const sessionSpawningOption: LaunchOption = {
+    field: "session_spawning",
+    wireField: "sessionSpawning",
+    label: "Session spawning",
+    group: "Agent",
+    kind: "boolean",
+    perLaunch: true,
+    defaultableLayers: ["global"],
+    driverSupport: { evener: true },
+    builtinDefaultBool: false,
+  };
+  const fake = readyClient((f) => f.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] })));
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  const select = screen.getByLabelText("Session spawning") as HTMLSelectElement;
+  await user.selectOptions(select, "false");
+  expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({
+    sessionSpawning: false,
+  });
+  await user.selectOptions(select, "(default)");
+  expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({});
+  await user.selectOptions(select, "false");
+  await fillPrompt(user, "spawn with an explicit session-spawning off choice");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: { sessionSpawning: false },
+  });
+});
+
 // The word beside the paper plane collapses by PANE width, not viewport
 // width: a docked pane squeezed narrow on a desktop display needs the same
 // icon-only button the phone gets, and a viewport media query cannot see that.
