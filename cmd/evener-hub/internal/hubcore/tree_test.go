@@ -2403,3 +2403,194 @@ func TestTreeTiers_CarryAskPendingFromLiveEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildTree_Titles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		meta schema.SessionMeta
+		want string
+	}{
+		{
+			name: "generated name",
+			meta: schema.SessionMeta{ID: "01NAMED", Name: "Launch Config Cheap Model", OriginalPrompt: "unrelated original prompt"},
+			want: "Launch Config Cheap Model",
+		},
+		{
+			name: "long original prompt truncated rune-safe",
+			meta: schema.SessionMeta{ID: "01LONG", OriginalPrompt: strings.Repeat("é", 5000)},
+			want: strings.Repeat("é", 199) + "…",
+		},
+		{
+			name: "long fork base keeps label",
+			meta: schema.SessionMeta{ID: "01LONGFORK", OriginalPrompt: strings.Repeat("x", 300), ForkLabel: "before TDD"},
+			want: strings.Repeat("x", 199) + "… · before TDD",
+		},
+		{
+			name: "short title untouched",
+			meta: schema.SessionMeta{ID: "01SHORT", OriginalPrompt: strings.Repeat("a", 200)},
+			want: strings.Repeat("a", 200),
+		},
+		{
+			name: "generated fork base",
+			meta: schema.SessionMeta{ID: "01FORK", Name: "Generated Base", OriginalPrompt: "original base", ForkLabel: "before TDD"},
+			want: "Generated Base · before TDD",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.meta.UpdatedAt = time.Now()
+			tree := buildTree([]schema.SessionMeta{tc.meta}, nil)
+			if len(tree.Projects) != 1 || len(allSessions(tree.Projects[0])) != 1 {
+				t.Fatalf("unexpected tree shape: %#v", tree)
+			}
+			if got := allSessions(tree.Projects[0])[0].Title; got != tc.want {
+				t.Fatalf("title = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildTree_ClearReplacementRows(t *testing.T) {
+	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{
+		ID:             "old-instance",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		OriginalPrompt: "old prompt",
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/workspace"},
+	}}
+	projects := map[string]identifier.Project{
+		"/workspace": {ID: "project", CanonicalPath: "/workspace"},
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "live and project rows keep the workspace ref",
+			run: func(t *testing.T) {
+				live := []LiveEntry{{
+					Entry: rendezvous.Entry{
+						SourceID:     "local",
+						SessionID:    "new-instance",
+						WorkspaceRef: "local:old-instance",
+						WorkingDir:   "/workspace",
+					},
+					SessionID: "new-instance",
+					Status:    appwire.ThreadStatusIdle,
+				}}
+				tree := BuildTreeAt(metas, live, nil, now, projects)
+				if len(tree.Live) != 1 || tree.Live[0].ID != "new-instance" || tree.Live[0].Ref != "local:old-instance" {
+					t.Fatalf("live replacement = %#v, want new instance with stable ref", tree.Live)
+				}
+				if len(tree.Projects) != 1 {
+					t.Fatalf("projects = %#v, want one project", tree.Projects)
+				}
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "new-instance" || sessions[0].Ref != "local:old-instance" {
+					t.Fatalf("project replacement = %#v, want only new instance with stable ref", sessions)
+				}
+				if sessions[0].Title == "old prompt" {
+					t.Fatalf("project replacement inherited retired title: %#v", sessions[0])
+				}
+				live[0].probedName = "replacement-name"
+				tree = BuildTreeAt(metas, live, nil, now, nil)
+				if len(tree.Projects) != 1 {
+					t.Fatalf("unresolved replacement projects = %#v, want the live replacement to retain its project row", tree.Projects)
+				}
+				sessions = allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "new-instance" {
+					t.Fatalf("unresolved project replacement = %#v, want only new instance", sessions)
+				}
+				if sessions[0].Title != live[0].probedName || tree.Live[0].Title != live[0].probedName {
+					t.Fatalf("unindexed replacement titles: project=%q live=%q", sessions[0].Title, tree.Live[0].Title)
+				}
+			},
+		},
+		{
+			name: "needs you row keeps the workspace ref",
+			run: func(t *testing.T) {
+				live := []LiveEntry{{
+					Entry: rendezvous.Entry{
+						SourceID:     "local",
+						SessionID:    "new-instance",
+						WorkspaceRef: "local:old-instance",
+						WorkingDir:   "/workspace",
+					},
+					SessionID:  "new-instance",
+					Status:     appwire.ThreadStatusAwaiting,
+					PendingAsk: true,
+				}}
+				tree := BuildTreeAt(metas, live, nil, now, projects)
+				if len(tree.NeedsYou) != 1 || tree.NeedsYou[0].ID != "new-instance" || tree.NeedsYou[0].Ref != "local:old-instance" {
+					t.Fatalf("needs-you replacement = %#v, want new instance with stable ref", tree.NeedsYou)
+				}
+				if len(tree.Live) != 1 || tree.Live[0].Ref != "local:old-instance" {
+					t.Fatalf("live replacement ref = %#v, want local:old-instance", tree.Live)
+				}
+			},
+		},
+		{
+			name: "cross-source workspace ref is ignored",
+			run: func(t *testing.T) {
+				live := []LiveEntry{{
+					Entry: rendezvous.Entry{
+						SourceID:     "local",
+						SessionID:    "new-instance",
+						WorkspaceRef: "other:old-instance",
+						WorkingDir:   "/workspace",
+					},
+					SessionID: "new-instance",
+					Status:    appwire.ThreadStatusIdle,
+				}}
+				tree := BuildTreeAt(metas, live, nil, now, projects)
+				if len(tree.Live) != 1 || tree.Live[0].Ref != "" {
+					t.Fatalf("cross-source live ref = %#v, want the instance ID fallback", tree.Live)
+				}
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 2 {
+					t.Fatalf("cross-source metadata = %#v, want both independent sessions", sessions)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func TestBuildTree_ProjectOrder(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	mk := func(id, proj string, createdAgo, updatedAgo time.Duration) schema.SessionMeta {
+		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-createdAgo), UpdatedAt: now.Add(-updatedAgo),
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/" + proj}}
+	}
+	for _, tc := range []struct {
+		name  string
+		metas []schema.SessionMeta
+		want  []string
+	}{
+		{
+			name: "name order",
+			metas: []schema.SessionMeta{
+				mk("01R1", "zulu", 10*time.Minute, 10*time.Minute),
+				mk("01R2", "alpha", 3*time.Hour, 3*time.Hour),
+				mk("01R3", "mike", 2*time.Hour, 2*time.Hour),
+			},
+			want: []string{"alpha", "mike", "zulu"},
+		},
+		{
+			name: "name order ignores last activity",
+			metas: []schema.SessionMeta{
+				mk("01OLD", "zulu", 30*24*time.Hour, 1*time.Minute),
+				mk("02wMz5Txv1C3Hut0M8GCeB", "alpha", 10*time.Minute, 10*time.Minute),
+			},
+			want: []string{"alpha", "zulu"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := buildTreeAtResolved(tc.metas, nil, map[ArchiveKey]bool{}, now)
+			if got := projectNames(tree.Projects); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("project order = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
