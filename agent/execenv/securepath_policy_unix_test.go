@@ -110,3 +110,25 @@ func TestGrantedWriteKeepsMaskedAndProtectedPathsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A glob pattern can name a parent folder. It finds nothing outside the workspace.
+func TestGlobFindsNothingOutsideTheWorkspace(t *testing.T) {
+	t.Parallel()
+	s, home, worktree := newSB(t, sandbox.ModeRestricted)
+	for _, dir := range []string{filepath.Join(home, "outside"), filepath.Join(worktree, "sub")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _, err := s.glob(t.Context(), "glob", worktree, "*/file", true, newGlobBudget("glob")); err != nil || len(got) != 1 {
+		t.Fatalf("glob inside the workspace = %v, %v, want one file", got, err)
+	}
+	for _, pattern := range []string{"../outside/file", "../outside/*", "../*/file", "sub/../../outside/*", "{../outside,sub/../../outside}/*"} {
+		if got, _, _ := s.glob(t.Context(), "glob", worktree, pattern, true, newGlobBudget("glob")); len(got) != 0 {
+			t.Errorf("glob of %s = %v, want nothing", pattern, got)
+		}
+	}
+}
