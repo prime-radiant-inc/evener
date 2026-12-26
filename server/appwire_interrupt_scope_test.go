@@ -89,8 +89,10 @@ func TestServerAppWireControlNeedsNoTurnID(t *testing.T) {
 	// TestValidateMutationParams in appwire/mutation_params_test.go covers that
 	// half.
 	t.Run("handlers refuse the preconditions that still name a real object", func(t *testing.T) {
-		appWireCallError(t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
+		if _, err := srv.handleAppTurnPromoteQueuedAsSteer(context.Background(), appwire.TurnPromoteQueuedAsSteerParams{
 			ClientMutationID: "cm-promote-direct", ExpectedInstanceID: "th_1", Ref: "local:th_1",
-		})
+		}); err == nil {
+			t.Fatal("promoteQueuedAsSteer with no expectedEntryId was accepted; the entry is what it promotes")
+		}
 	})
 }
