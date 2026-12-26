@@ -1,0 +1,521 @@
+[
+ {
+  "id": "web-transcript-pane-1-1",
+  "title": "useTranscriptScroll.test.ts is 6,556 lines, about a fifth of it mount boilerplate",
+  "category": "organization",
+  "severity": "high",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3751",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:5867"
+  ],
+  "evidence": "213 tests in 23 describes, against a 2,500-line guide. A script counted 117 renderHook( blocks totalling 1,257 lines; 101 pass only the standard options. makeListHandle() appears 117 times, makeMeasure( 115, loadOlder: vi.fn 98.",
+  "fix_plan": "Split whole describes by topic first (pill and jump, reader gestures, late growth, error anchor, paging, opening and ref change, view registration), proven with scripts/ops/test-inventory.sh. Then add flow/transcriptScrollTestHarness.ts holding the existing item/turn/model/list/measure/port helpers plus one mountScroll({metrics, model, ...options}). No test is removed.",
+  "net_loc": -800,
+  "impact": "The largest test file in the slice becomes navigable, and new cases stop costing 14 lines of setup.",
+  "risk": "Low if the move and the helper adoption are separate commits.",
+  "cross_cutting": false,
+  "original_severity": "high",
+  "verdict": "confirmed",
+  "note": "Recounted: 213 tests, 23 describes, 117 renderHook blocks over 1,257 lines (19%), makeListHandle() 117, makeMeasure( 115, loadOlder: vi.fn 98. My parser finds 88, not 101, blocks passing only the five standard options. Saving overlaps findings 2, 5 and 6; do not add them up.",
+  "revised_net_loc": -650
+ },
+ {
+  "id": "web-transcript-pane-1-2",
+  "title": "Reader-gesture tests are one matrix written long-hand",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:1609",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:1847",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:1924",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:2255"
+  ],
+  "evidence": "Tests at 1609, 1641, 1681, 1710, 1742, 1771, 1807 and 1847 repeat the mount and the raw 16374/17076/702 to 16432/17221 correction although mountAtBottom (about 1893) and landCorrection exist just below. 1924-2050, 2067, 2099-2160 and 2255-2390 are all input, landCorrection, expect re-pinned or left alone. The visibilityState stub is copied at 2143, 2175 and 2194.",
+  "fix_plan": "One table {name, prepare, input, marks} over mountAtBottom and landCorrection. Keep every row, since each pins its own predicate branch. One helper for the visibility stub.",
+  "behavior_at_risk": "Which inputs count as a reader gesture. Mutation: flip each predicate branch in useReaderGestures.ts and confirm its named row fails.",
+  "net_loc": -350,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The eight long-hand tests are real and use the same deltas (+58 offset, +145 height) as mountAtBottom/landCorrection, so they convert cleanly. The rest do not fit one table: the standing-veto, stalled-frame, visibility and touch-end cases (2099-2260, 2340 on) use separate act() phases, frame stubs or mid-test assertions (cancelled handles, scheduled counts).",
+  "revised_net_loc": -200,
+  "revised_fix_plan": "Move the eight raw tests onto mountAtBottom and landCorrection. Fold only the single-act 'input, landCorrection, marks or not' cases into one test.each, keeping every row. Leave the phased veto, frame and visibility tests as separate tests, sharing one hidden-document helper for the three copied stubs (2143, 2175, 2194). Prove with per-branch mutations in useReaderGestures.ts."
+ },
+ {
+  "id": "web-transcript-pane-1-3",
+  "title": "useTranscriptScroll.edge.test.ts is a coverage-line file whose two tests exist elsewhere",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.edge.test.ts:108",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:5867",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3749",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/scrollPredicates.test.ts:35"
+  ],
+  "evidence": "141 lines, about 100 of them copied harness, with comments naming 'Line 182' and 'Line 183'. The undefined-model test asserts the same pillNeedsYou false as useTranscriptScroll.test.ts:5867. The warning-status test is the 'warning' row at 3749 and is also in scrollPredicates.test.ts 'warnings and restart needs remain attention-worthy'.",
+  "fix_plan": "Delete the file. Survivors: 'model undefined (thread still loading)' for the undefined guard; the warning row of the needs-you test.each and the scrollPredicates warning test for the status.",
+  "behavior_at_risk": "isAttentionWorthy on an undefined model and on warning. Mutations: drop the undefined guard; drop 'warning'.",
+  "net_loc": -141,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The warning test is fully covered by the 'warning' row at 3749 and by scrollPredicates.test.ts. The named survivor for the undefined guard does not work: 5867 mounts AT_BOTTOM, and pillNeedsYou is `pillVisible && (isAttentionWorthy(model) || ...)`, so it short-circuits and stays green if the guard is dropped. The edge test itself appears equally blind: awayFromBottom starts false and no scroll event fires. scrollPredicates.test.ts has no undefined case.",
+  "revised_net_loc": -138,
+  "revised_fix_plan": "Add expect(isAttentionWorthy(undefined)).toBe(false) to scrollPredicates.test.ts, then delete useTranscriptScroll.edge.test.ts. Mutations: drop the `!model` guard (the new assertion fails); drop warning from the attention classification (3749 and scrollPredicates fail)."
+ },
+ {
+  "id": "web-transcript-pane-1-4",
+  "title": "Full ThreadModel literals and the scroll harness are copied across files",
+  "category": "missing-kit",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.collapse.test.ts:20",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useSeenDivider.test.ts:60",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.edge.test.ts:60"
+  ],
+  "evidence": "grep -rl 'compactionThreshold: 0' in frontend/src finds 26 files, 25 besides transcriptDisplay/previewFixture.ts. collapse.test.ts copies about 110 lines of harness for 3 tests. threadTestUtils.ts offers testThread, which builds a wire Thread and not a ThreadModel. The report lists all files.",
+  "fix_plan": "Add testThreadModel(ref, overrides) to threadTestUtils.ts and adopt it at each literal. Move the 3 collapse tests onto the harness from finding 1.",
+  "net_loc": -600,
+  "impact": "Adding a ThreadModel field stops touching about 25 test files. About -110 of the lines are in this slice.",
+  "risk": "Some tests may rely on particular defaults; pass those as overrides.",
+  "cross_cutting": true,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "26 files match, 25 besides previewFixture.ts, one literal each. The seven I opened outside the slice carry the same 33-38 line literal, and two also inline an all-false capabilities block. src/threadTestUtils.ts is importable from all of them. Put a NO_CAPABILITIES constant beside ALL_CAPABILITIES in the same change. DocPane derives its fields from a wire thread, so pass overrides there.",
+  "revised_net_loc": -600
+ },
+ {
+  "id": "web-transcript-pane-1-5",
+  "title": "Error-anchor direction and failure-shape cases are two tables",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3084",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3193",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3595",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3720"
+  ],
+  "evidence": "3595, 3622, 3693 and 3720 vary only the visible range and expected arrow. 3084, 3111, 3173 (scrolled away) and 3193, 3214 (at bottom) vary only the failure shape and position.",
+  "fix_plan": "One table visible range to arrow, one table failure shape by position. Keep 3137 separate because it pins a later settle.",
+  "behavior_at_risk": "Arrow direction and which failures raise the anchor. Mutations: invert the above/below comparison; drop each failure shape.",
+  "net_loc": -150,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The failure-shape group is one table (with a pillCount column, since 3111 and 3193 also assert 0). The arrow group is not range-only: 3595 has no failed turn and pins the no-anchor default, and 3693 is the in-view case where the anchor also clears. 3622 and 3720 repeat the unmounted-row and below-viewport cases of the 6184 block, which finding 6 also claims.",
+  "revised_net_loc": -65,
+  "revised_fix_plan": "Table 3084, 3111, 3173, 3193 and 3214 as {failure shape, position, pillError, pillCount}; keep 3137 separate. Handle the arrow cases once, under finding 6, and keep 3595 as its own no-anchor case."
+ },
+ {
+  "id": "web-transcript-pane-1-6",
+  "title": "Most error-anchor tests exercise the fake-list fallback instead of the real geometry path",
+  "category": "weak-oracle",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3477",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3540",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:6184",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:6282",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.ts"
+  ],
+  "evidence": "errorAnchorPlacement falls back to getVisibleRange when no [data-index] row exists; its comment names 'unit tests' bare fake list, or a virtualizer that has not rendered yet'. The tests at 3477-3745 use only that fallback. Only 6184-6340 mounts rows with rects, so a rect-path regression passes all the earlier cases.",
+  "fix_plan": "Move the placement cases onto the mountViewport/mountErrorRow/anchored helpers of the 6184 block, merge pairs 6242 with 3540 and 6282 with 3622, and keep one fallback case for the not-yet-rendered virtualizer. Leave the production fallback in place.",
+  "behavior_at_risk": "In-view resolution and arrow direction. Mutation: invert the rect comparison; today only the 6184 block should fail.",
+  "net_loc": -60,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The 3477-3745 tests do use only the getVisibleRange fallback, but the rect path is not unguarded: the 6184 block pins below, inside, above, unmounted and later-mounted rows, so inverting the rect comparison fails today. This is duplication, not a hidden bug.",
+  "revised_net_loc": -60,
+  "revised_fix_plan": "Drop 3540, 3622 and 3720 in favour of 6242, 6282 and 6212, and keep one fallback table (below, in view, above) for a virtualizer that has not rendered yet, including 3570's still-set case. Leave 3477, 3514 and 3650 on their current setup. Mutations: invert the rect comparison (6184 block fails); invert the range comparison in the fallback (the table fails)."
+ },
+ {
+  "id": "web-transcript-pane-1-7",
+  "title": "Pure viewAnchor tests live in the scroll hook's file",
+  "category": "organization",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:4893",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/viewAnchor.test.ts:1"
+  ],
+  "evidence": "Lines 4893-5050 hold about 9 restoreTopAnchor(captureTopAnchor(...)) cases that never mount the hook, while flow/viewAnchor.test.ts (198 lines) exists for that module.",
+  "fix_plan": "Move them to viewAnchor.test.ts as one table, one row per case.",
+  "net_loc": -60,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "Nine pure restoreTopAnchor/captureTopAnchor tests, with one hook-mounting test between them that must stay. viewAnchor.test.ts has no equivalent cases. The position arrays differ per case, so the table saves less than claimed.",
+  "revised_net_loc": -40
+ },
+ {
+  "id": "web-transcript-pane-1-8",
+  "title": "TranscriptBody.test.tsx clones its focus-transition harness six times",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:463",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:515",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:562",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:607",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:665",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:720"
+  ],
+  "evidence": "Each of the six tests defines its own Harness component, throw-if-unmounted setter, geometry install/restore and focus preamble, 313 lines in all. The file is 4,238 lines with 15 describes.",
+  "fix_plan": "One mountConfigSwitch({model, from, geometry}) helper. Split the file by describe: focus and registration, intent grouping, quiet yield, retained placement, prepend and stream settlement, outline prefetch. Do the split as a moves-only commit first.",
+  "net_loc": -150,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "Six tests at 463-775 each define a Harness, a throwing setter and geometry install/restore; the file is 4,238 lines with 15 top-level describes. The assertions differ (proxy, keyed anchor, region fallback, pending restore), so share only the mount and keep the six bodies.",
+  "revised_net_loc": -130
+ },
+ {
+  "id": "web-transcript-pane-1-9",
+  "title": "Outline prefetch setup is copied three times",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:3833",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:3931",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:4004"
+  ],
+  "evidence": "All three repeat the 20-line scriptHandshake features block, the thread/read and turns/list handlers, hydrate and the port lookup.",
+  "fix_plan": "One mountOutline() helper local to that describe.",
+  "net_loc": -90,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "All three tests repeat the same 20-line feature block, read handlers, hydrate and port lookup. The first needs a deferred turns/list reply, so the helper takes the handler as an option.",
+  "revised_net_loc": -75
+ },
+ {
+  "id": "web-transcript-pane-1-10",
+  "title": "The 'contiguous intentGroup' test never checks contiguity",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:2672",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/transcriptRows.test.ts:541"
+  ],
+  "evidence": "'keeps cross-turn intentGroup contiguous across an empty hidden-steering turn' ends with only expect(rows.some((row) => row.kind === \"intentGroup\")).toBe(true). Two split groups would pass.",
+  "fix_plan": "Assert the exact row kinds, as transcriptRows.test.ts:541 does, and that the one group covers turn_1 and turn_2.",
+  "behavior_at_risk": "A hidden turn splitting an action run. Mutation: make an empty turn close the open intent run; the current test should survive it and the new one should fail.",
+  "net_loc": 2,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "The only assertion is rows.some(kind === intentGroup); two split groups pass. No transcriptRows test covers a hidden-steering turn between action turns at chat (the nearest, 565, uses suppressed calls and empty thoughts at intent). It never renders, so it belongs in transcriptRows.test.ts.",
+  "revised_net_loc": 2
+ },
+ {
+  "id": "web-transcript-pane-1-11",
+  "title": "Row-planner rules are tested by rendering at 4-5 presets",
+  "category": "over-testing",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:2614",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:2726",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:2776"
+  ],
+  "evidence": "The three parameterised tests (5, 4 and 4 presets) mostly assert transcriptRowsForProjection output. transcriptRows.test.ts in slice 2 owns that function and already has quiet-yield cases at 232-262, 548 and 603-623.",
+  "fix_plan": "Compare preset by preset, move the assertions transcriptRows.test.ts lacks, and keep one render test for open/close. Coordinate with the slice 2 owner.",
+  "behavior_at_risk": "Quiet-yield grouping per preset. Mutation: disable grouping at one preset and confirm a transcriptRows row fails.",
+  "net_loc": -150,
+  "cross_cutting": true,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "2726 never renders; it only calls transcriptRowsForProjection. 2614 and 2776 render once per preset. transcriptRows.test.ts does not already own these rules: 232-262 is anchor reuse, and 548/623 cover neither notification wakes, failed notifications nor failed/live reasoning. This is a move, with little deletion.",
+  "revised_net_loc": -30,
+  "revised_fix_plan": "Move 2726 and the row assertions of 2614 and 2776 into transcriptRows.test.ts with every preset kept as a row. Keep one render test at one non-chat preset for open/close, data-count and the notification cards in the body. Mutation: disable quiet grouping at one preset and confirm its row fails."
+ },
+ {
+  "id": "web-transcript-pane-1-12",
+  "title": "TranscriptBody tests spy on internal modules",
+  "category": "over-testing",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:1662",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:1698",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:1721",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx:1753"
+  ],
+  "evidence": "1662 mocks useTranscriptViewRegistration to read a row count; the other three spy on projectThread and transcriptRowsForProjection. web-testing.md rules out testing mocked internals.",
+  "fix_plan": "Keep one spy test for the do-not-re-derive performance contract and assert the row count through the view registry.",
+  "behavior_at_risk": "Projection memoization. Mutation: drop the memo dependency and confirm the kept test fails.",
+  "net_loc": -60,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "The spies are there, but the registry cannot report the row count: renderedRowCount is only read in useTranscriptViewRegistration, where a following-bottom restore calls scrollToIndex(count - 1). 1721 is a superset of 1698 for the no-projection claim, except the no-divider match. 1753 only shows that an unprepared body derives its view, which every other render test needs.",
+  "revised_net_loc": -35,
+  "revised_fix_plan": "Keep 1721 as the do-not-re-derive test, with a no-divider row so 1698 can go. Delete 1753. Replace 1662 only if a following-bottom restore can assert scrollToIndex on the last synthetic row; otherwise leave it."
+ },
+ {
+  "id": "web-transcript-pane-1-13",
+  "title": "Six ToolCallItem tests vary an input production never reads",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1298",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1325",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1340",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1364",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1387",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:2435",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.tsx:248"
+  ],
+  "evidence": "These seed prevalOnly and sibling calls into threadsStore, then assert the failed row stays closed. prevalOnly appears in frontend/src only in two test files, and production computes failed = toolCallFailed(item) from the item alone, so the cases cannot differ.",
+  "fix_plan": "Remove 1298, 1325, 1340, 1364 and 2435. Survivors: 965 (closed at tools, opens on click, data-failed), 1164 (late failure), 2378 (chat and intent), 1414 (reader's open wins), and 1387 as the one sibling-call guard.",
+  "behavior_at_risk": "A failure never auto-opens the row. Mutation: default a failed row to open; 965 and 2378 must fail.",
+  "net_loc": -130,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "failed = toolCallFailed(item) at ToolCallItem.tsx:248; the thread only feeds descriptor hooks these renderers do not define; prevalOnly appears in two test files. 965 (closed at tools, opens on click), 975 (glyph) and 2378 (chat and intent) are discriminating survivors. 1164 is weaker because its descriptor sets foldByDefault, so do not rely on it alone. 1414 still needs threadWith unless folded into 965.",
+  "revised_net_loc": -115
+ },
+ {
+  "id": "web-transcript-pane-1-14",
+  "title": "ToolCallItem failure and exit marks are one table",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:975",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:992",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1212",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1279"
+  ],
+  "evidence": "975, 982, 992, 1212, 1223, 1236, 1249, 1255, 1262, 1273 and 1279 each render one item and check the failed mark or the exit mark.",
+  "fix_plan": "Fold to a table {item, failed, exitMark}, one row per case. Compare 831/852 with toolRowGrammar.test.tsx 461/481 before touching those.",
+  "behavior_at_risk": "Failure versus non-zero-exit classification. Mutation: break each arm of toolCallFailed and isExitOnly.",
+  "net_loc": -90,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The cases share a shape but not only two outcomes: 992 needs a descriptor failed() hook, 1212/1249/1279 also assert the row stays closed at tools level, 1223 asserts the error text is shown, 1255 asserts the mark's attention tone. 1249 and 1279 both reach the blank-error branch but pin trim and empty separately.",
+  "revised_net_loc": -45,
+  "revised_fix_plan": "Table the item-only cases as {item, failed, exitMark}, rendered at tools level. Keep 992 separate, keep 1223's error-text assertion and 1255's tone assertion, and keep whitespace and empty error as two rows."
+ },
+ {
+  "id": "web-transcript-pane-1-15",
+  "title": "ToolCallItem open-beside cases are two tables",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1522",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1549",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1678",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1826",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:2551"
+  ],
+  "evidence": "1549 and 1678 render the same /etc/passwd row, one checking for no button and the other for no wrapper. Refusals are 1549/1678, 1566, 1652, 1695, 1757 and 1780; openings are 1522, 1582, 1609, 1718 and 1826. Path binding is pinned in fileOpenBeside.test.tsx 14, 23, 32 and 117. Delegate rows 2551, 2573 and 2596 differ only by preset.",
+  "fix_plan": "A refusal table and an opening table with one row per reason, a preset table for the delegate rows, and no per-test resetThreadsStoreForTests() since afterEach already calls it.",
+  "behavior_at_risk": "Each refusal reason. Mutation: remove each guard and confirm its row fails.",
+  "net_loc": -200,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The refusal and opening groups are real and the per-test reset duplicates afterEach (line 65). But 2551, 2573 and 2596 do not differ only by preset: 2551 has a stated intent, 2573 derives it from the prompt, and 2596 clicks the control and checks the card mounts and unmounts. 1695 and 1757 need their own context (no session ref, no source pane), and 1718, 1609 and 1826 each carry a distinct expected document.",
+  "revised_net_loc": -120,
+  "revised_fix_plan": "Merge 1678 into 1549 by asserting no button and no wrapper. Table the renderAtLevel refusals (1549, 1566, 1652, 1780) and the openings (1522, 1582, 1609, 1718, 1826), and give 1695 and 1757 one shared mount. Fold the intent-source case (2551 with 2573) and leave 2596 alone. Remove the redundant resets."
+ },
+ {
+  "id": "web-transcript-pane-1-16",
+  "title": "ThinkBlock keeps tests and comments for removed designs",
+  "category": "over-testing",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:402",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:567",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:584",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:616",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:720",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:1073"
+  ],
+  "evidence": "66 tests for a 528-line component. 402, 567, 584 and 1007 assert the absence of old structure; ThinkBlock.tsx has no 'clipped' at all. Six tests (616, 634, 868, 883, 898, 915) vary only the duration. 720, 728, 744 and 774 re-prove the Markdown widget. The comments at about 411-416, 433-438 and 1073-1085 have no test under them.",
+  "fix_plan": "Delete the absence checks and orphan comments, make one duration table, and keep 784, 797 and 805 for markdown. Check each live/settled markdown pair for a separate branch before cutting.",
+  "behavior_at_risk": "Duration formatting and markdown rendering in live and settled states. Mutations: render plain text instead of Markdown in each state; drop each duration branch.",
+  "net_loc": -200,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "Confirmed: 584 is vacuous (no 'clipped' in ThinkBlock.tsx), the orphan comments are there, and 720/728/774 are covered by 805 for live and settled. Wrong: 1007 is a positive check of the shared wrapper test id, not an absence check; 567 also asserts the live body holds the text; 616 opens the disclosure and checks the preview drops while the duration stays. 744 pins ThinkBlock's blank-line join; its survivor is 1045, not 784/797/805.",
+  "revised_net_loc": -120,
+  "revised_fix_plan": "Delete 402, 584 and the orphan comments, and drop 567's absence line. Table durations 634, 868, 883, 898 and 915, keeping wire-over-observed precedence and the 1ms floor as rows; keep 616. Delete 720, 728 and 774 (survivor 805) and 744 (survivor 1045). Mutations: join with a single newline (1045 fails); render raw text live and settled (805 fails)."
+ },
+ {
+  "id": "web-transcript-pane-1-17",
+  "title": "Assertions on CSS class names",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:1246",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:230",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:579",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.test.tsx:231"
+  ],
+  "evidence": "web-testing.md lists CSS class names under what never to test. ToolCallItem 1246 is an absence check on a class, so renaming the class also passes it. More sites found by grep, not opened: SystemNoticeItem 635-655, EntityRef 771, ImageGallery 84-87, AgentMessageItem 300-355, TranscriptDetailControl 98-277, StreamingText 112-128. The full list is in the report.",
+  "fix_plan": "Delete styling-only checks. Where a class stands for a state, assert a data attribute instead. Keep the HeldSteerAnnouncements visually-hidden check, which pins an accessibility contract.",
+  "behavior_at_risk": "Real states expressed only as a class. Read each site before deleting it.",
+  "net_loc": -80,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "I opened the sites. They are class assertions, but several are the only signal of real state: StreamingText live (112-128), AgentMessageItem terminal and continuation, SystemNoticeItem quiet-yield versus lifecycle line. Replacing those means adding data attributes in production. The pure styling ones are ThinkBlock 230-233, 315, 336, 579 and 764, NotificationCard 231-246, ImageGallery 84-87, and the TranscriptDetailControl button variants.",
+  "revised_net_loc": -50,
+  "revised_fix_plan": "Delete the pure styling checks. For StreamingText, AgentMessageItem and SystemNoticeItem, add one state attribute each and assert it, or leave them. Point ToolCallItem 1242 at a stable error-block test id with a positive case beside it. Keep HeldSteerAnnouncements 398."
+ },
+ {
+  "id": "web-transcript-pane-1-18",
+  "title": "LoadOlderRow repeats its JSX, and callback-capturing ResizeObserver stubs are redefined per file",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LoadOlderRow.test.tsx:31",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LoadOlderRow.test.tsx:228",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.test.tsx:133",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:2661",
+   "cmd/evener-hub/frontend/src/resizeObserverTestUtils.ts:9"
+  ],
+  "evidence": "An 8-line element is repeated for each render and rerender at 228-430 and 723-864. Eight test files define 27 ResizeObserver classes, 18 of them in widgets/menu/menu.test.tsx. The shared StubResizeObserver is a deliberate no-op; LoadOlderRow's class of the same name records elements and fires on demand.",
+  "fix_plan": "Add mountRow(port, props) returning update(props). Move the recording stub to resizeObserverTestUtils.ts under a distinct name and adopt it where tests capture a callback. I did not read the menu.test.tsx classes, so check them first.",
+  "net_loc": -250,
+  "cross_cutting": true,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "27 test-local ResizeObserver classes in 8 files, 18 in menu.test.tsx; LoadOlderRow.test.tsx has 33 multi-line JSX blocks. Of the menu classes I read two: one is a static-callback firing stub that fits a shared helper, the other (3530) is keyed per element on purpose and must stay local.",
+  "revised_net_loc": -220
+ },
+ {
+  "id": "web-transcript-pane-1-19",
+  "title": "LivenessLine asserts whole sentences, and two checks pass when nothing renders",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LivenessLine.test.tsx:116",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LivenessLine.test.tsx:163",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LivenessLine.test.tsx:498",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LivenessLine.test.tsx:538",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/liveness.test.ts:349",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/LivenessLine.tsx:187"
+  ],
+  "evidence": "116-146 and 163-320 match copy such as 'Quiet ~1m' and full retry sentences across 8 near-identical renders, although the element exposes data-level, data-remaining-ms, data-elapsed-ms, data-model and data-retry-in-progress. The tests at 498 and 538 read data-level with a 'none' fallback and assert not.toBe('quota'), which passes if the line is absent. liveness.test.ts 349 and 362 pin the chip character for character.",
+  "fix_plan": "One component table over data attributes; assert the expected level at 498 and 538. In liveness.test.ts, fold threshold and format cases into tables and compare text through the format helpers. The two exact-string tests cite a design decision by Jesse that conflicts with the AGENTS.md copy rule, so ask him before removing them.",
+  "behavior_at_risk": "Level choice, countdown and elapsed values, attempt denominator. Mutations: shift each threshold by one; return null for a stale retry.",
+  "net_loc": -180,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The vacuous fallbacks at 498 and 538 are confirmed. The data-attribute table is not possible as written: data-remaining-ms, data-elapsed-ms and data-model are emitted only when level is quota. Retry lines expose only data-level and data-retry-in-progress, so attempt denominator, delay, model tag and call elapsed have no attribute.",
+  "revised_net_loc": -110,
+  "revised_fix_plan": "Fix 498 and 538 by asserting the actual level (or that no line renders). Table the two historical/launching cases and the retry level and in-progress cases over data-level and data-retry-in-progress. For denominator, model narrowing and elapsed, either add attributes for the retry level or assert at the formatRetryWait layer. Fold the liveness.test.ts threshold and bucket cases. Ask Jesse before touching the two exact-string tests, since the comments cite his ruling."
+ },
+ {
+  "id": "web-transcript-pane-1-20",
+  "title": "NotificationCard props and entity fixtures are rebuilt by hand",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.test.tsx:93",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.test.tsx:251",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.test.tsx:291",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/EntityRef.test.tsx:41",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/entityView.testFixture.ts:1"
+  ],
+  "evidence": "About 11 delegate-report tests at 291-545 repeat 6-8 props. Ten 'const _...' leftovers are unused. 93-165 rebuilds the delegate literal that entityView.testFixture.ts says lives in exactly one place, and job/tree literals recur in EntityRef 41-88 and SystemNoticeItem's quietEntities.",
+  "fix_plan": "A local delegateNotif(overrides), and jobEntity(overrides) and watchEntity(overrides) in the existing entityView.testFixture.ts. Delete the unused consts.",
+  "net_loc": -200,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "Ten unused `const _user` lines are confirmed, as are the repeated delegate props and four copies of the completed-job/tree literal. The size is overstated: the delegate tests repeat about five short props each, and their payloads differ. delegateView returns an EntityView, so it cannot supply NotificationCard's EvenerDelegateInfo without exporting the raw delegate. Watch literals also appear in useEntityView, agentEntityLinks and jobWatch tests, which I did not compare.",
+  "revised_net_loc": -110,
+  "revised_fix_plan": "Add delegateNotif(overrides) locally. In entityView.testFixture.ts add a completed-shell-job and session-tree builder and use it in summaryEntityView, NotificationCard, EntityRef and SystemNoticeItem; export the raw delegate builder that delegateView wraps. Add a watch builder only if at least three of those files can use it. Delete the unused consts."
+ },
+ {
+  "id": "web-transcript-pane-1-21",
+  "title": "Hydration and delegate-authority tests repeat their client setup",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.hydration.test.tsx:112",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.hydration.test.tsx:273",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.hydration.test.tsx:316",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.hydration.test.tsx:359",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptDelegateAuthority.test.tsx:280",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptDelegateAuthority.test.tsx:412"
+  ],
+  "evidence": "The 9 hydration tests build 9 BodyHydrators, 9 near-identical TranscriptBody elements and 7 items/fetch handlers; the thought, scaffold and memory cases differ only in item, trigger and expected text. In TranscriptDelegateAuthority, 8 of 10 tests script the same activity/read, jobs/list and delegates/list trio.",
+  "fix_plan": "mountHydrating(item, {config, surface, reply}) with one table for the three open-and-hydrate cases. pagedActivityClient({ref, pages}) beside activityClient in stores/sessionActivityTestUtils.ts, adopted only where the handlers are standard (516, 615 and 781 have custom ones, seen by grep).",
+  "net_loc": -260,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "Counts hold: 9 hydrators, 9 bodies, 7 fetch handlers, 8 tests scripting the trio. But only four trios are the standard paged form (275, 406, 951, 1040); 230 is the generation table, and 516, 615 and 781 are custom. activityClient already answers activity/read and jobs/list, so only the retained context and delegate paging need a helper.",
+  "revised_net_loc": -150,
+  "revised_fix_plan": "Hydration: add mountHydrating and table the thought, scaffold and memory cases with item, trigger, reply and expected texts as columns. Authority: a pagedDelegates helper local to that file for the four standard tests, since no other file needs it. Leave the custom ones."
+ },
+ {
+  "id": "web-transcript-pane-1-22",
+  "title": "Registration, memo and disclosure checks are repeated per component",
+  "category": "over-testing",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:177",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.test.tsx:792",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:80",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/ThinkBlock.test.tsx:825"
+  ],
+  "evidence": "The react.memo $$typeof check is in 7 files and the self-registers check in 7. Remount and per-session disclosure tests recur in ToolCallItem, ThinkBlock, SteeringItem, SystemNoticeItem, NotificationCard and MemoryContextItem. Sites outside ToolCallItem and ThinkBlock come from grep; the report lists them.",
+  "fix_plan": "One table by the renderer registry for registration and memo, and one table over components for disclosure persistence. Keep ThinkBlock's comparator cases.",
+  "behavior_at_risk": "Each component passing the right scoped id to the disclosure store. Mutation: drop the session scope from one component's id and confirm its row fails.",
+  "net_loc": -130,
+  "cross_cutting": true,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "Missed survivor: messages/index.test.ts already checks that all six message types are registered and distinct, though not that each maps to the right component. The disclosure table is a poor trade: the components need different items, providers and open triggers, so it would be a policy-bag table across unrelated files.",
+  "revised_net_loc": -20,
+  "revised_fix_plan": "Make index.test.ts assert the exact component per wire type and delete the six per-file self-registers tests; keep ToolCallItem's, which is outside that barrel. Leave the memo and disclosure tests in their component files. Mutation: swap two registrations and confirm index.test.ts fails."
+ },
+ {
+  "id": "web-transcript-pane-1-23",
+  "title": "Small pure-function files use one test per value",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/scrollMetrics.test.ts:19",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/scrollMetrics.test.ts:85",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/liveness.test.ts:27",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useSeenDivider.test.ts:240",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/messages/PendingRowStack.test.tsx:61"
+  ],
+  "evidence": "scrollMetrics has 36 tests, where isAtBottom, contentGrewBelowViewport and lookahead are three value tables. useSeenDivider has ten unseenOpeningTurnId tests over one signature. PendingRowStack 61-128 has seven heldCaptionParts tests. scrollMetrics:85 and liveness:27 only restate a constant's literal value.",
+  "fix_plan": "Fold each group into test.each, keeping every value as a row. Delete the two constant tests; the 4px/5px and 19,999/20,000 boundary tests survive them.",
+  "behavior_at_risk": "The 4px and 20s thresholds. Mutation: change each constant by one and confirm the boundary rows fail.",
+  "net_loc": -170,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "The groups are value tables, and the two constant tests are covered by the 4px/5px and 19,999/20,000 boundary cases. PendingRowStack rows need three-field expectations, so that group saves little.",
+  "revised_net_loc": -90
+ },
+ {
+  "id": "web-transcript-pane-1-24",
+  "title": "A coverage-labelled SelectionQuote file and review history in test names",
+  "category": "docs",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/SelectionQuote.edge.test.tsx:1",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:1771",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:1807",
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:5900"
+  ],
+  "evidence": "SelectionQuote.edge.test.tsx opens with 'close the remaining uncovered lines' and names line numbers. A grep for roborev, kata, PR numbers and review rounds finds 50 lines in the slice, including test names '(roborev low 1)', '(roborev low 2)' and '(roborev PR #854)'. AGENTS.md puts history in commit messages.",
+  "fix_plan": "Move both SelectionQuote.edge tests into SelectionQuote.test.tsx with its existing selection fake and delete the file; both are real behavior, and the main file has no whitespace-selection test. Drop the labels while folding other findings, keeping any invariant the comment states.",
+  "net_loc": -70,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "Both edge tests are distinct behavior missing from SelectionQuote.test.tsx, which already has the same installFakeSelection. My label grep over a slightly wider set of files finds 62 hits against the claimed 50; the four named test titles are there.",
+  "revised_net_loc": -45
+ },
+ {
+  "id": "web-transcript-pane-1-25",
+  "title": "A rejected loadOlder has no discriminating test",
+  "category": "coverage-gap",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.test.ts:3841"
+  ],
+  "evidence": "A 14-line comment explains that the hook's .catch(() => {}) on loadOlder is untested because process-level unhandledRejection could not be observed under vitest. It sits above an unrelated test and refers to 'this task's own report'.",
+  "fix_plan": "Try a loadOlder that returns a promise with a spied catch and assert a handler was attached. That checks mechanism, so if it reads poorly, trim the comment to one line instead.",
+  "behavior_at_risk": "An unhandled rejection from near-top paging. Mutation: remove the .catch.",
+  "net_loc": 0,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "The gap is real: no test makes loadOlder reject. The spied-catch idea tests mechanism, and a better option exists: the comment itself records that an uncaught rejection makes the vitest run exit 1, and vite.config.ts does not disable that.",
+  "revised_net_loc": 10,
+  "revised_fix_plan": "Add a near-top case whose loadOlder rejects and assert the hook keeps working (a later near-top scroll asks again). Removing the .catch then fails the run through vitest's unhandled-error reporting. Replace the 14-line comment with one line saying so, and confirm it with the seeded mutation in the PR."
+ }
+]
