@@ -23,52 +23,157 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-// bootDelegationRoot boots the fixture's serve process, starts the held parent
-// turn, launches the MCP helper bound to that turn and initializes it. The
-// returned close tears those down in the same order a test that spelled the
-// steps out deferred them, so the caller uses it as `defer closeRoot()`. A
-// mutation id may name the held turn; the default matches startHeldTurn.
-// Each step's teardown is deferred until the whole sequence succeeds, so a
-// fatal anywhere in it unwinds exactly the steps that already ran, in the
-// reverse order the tests used to defer them. A defer is required rather than
-// t.Cleanup because Go cancels t.Context() before running cleanups, and the
-// turn interrupt needs the live context. The returned close owns teardown on
-// the success path, so the failure-only defers never run there.
-func bootDelegationRoot(t *testing.T, f *acpMCPFixture, mutationIDs ...string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+// delegationTeardown names the close order for a booted delegation root.
+type delegationTeardown int
+
+const (
+	// delegationCloseHelperFirst closes the MCP helper, interrupts the held
+	// turn, then closes the owner.
+	delegationCloseHelperFirst delegationTeardown = iota
+	// delegationCloseHeldTurnFirst interrupts the held turn, closes the MCP
+	// helper, then closes the owner.
+	delegationCloseHeldTurnFirst
+	// delegationCloseWithoutInterrupt closes the MCP helper and owner with the
+	// held turn still in flight, as when the owner crashes mid-run.
+	delegationCloseWithoutInterrupt
+)
+
+// bootDelegation boots the fixture's serve process with extra serve arguments,
+// starts the held parent turn under mutationID, launches the MCP helper bound
+// to that turn from the peer's recordedFile and initializes it. The returned
+// close tears the helper down, then interrupts the held turn, then closes the
+// owner. Each step's teardown is deferred until the whole sequence succeeds,
+// so a fatal anywhere in it unwinds exactly the steps that already ran; a
+// defer is required rather than t.Cleanup because Go cancels t.Context()
+// before running cleanups, and the turn interrupt needs the live context.
+func bootDelegation(t *testing.T, f *acpMCPFixture, extra []string, mutationID, recordedFile string) (*appwire.Client, rendezvous.Entry, appwire.TurnStartResponse, *mcpSession, func()) {
 	t.Helper()
-	mutationID := "mcp-hold"
-	if len(mutationIDs) > 0 {
-		mutationID = mutationIDs[0]
-	}
+	return bootDelegationWithTeardown(t, f, extra, mutationID, recordedFile, delegationCloseHelperFirst)
+}
+
+func bootDelegationWithTeardown(t *testing.T, f *acpMCPFixture, extra []string, mutationID, recordedFile string, teardown delegationTeardown) (*appwire.Client, rendezvous.Entry, appwire.TurnStartResponse, *mcpSession, func()) {
+	t.Helper()
 	var ok bool
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	client, entry, closeOwner := f.boot(extra...)
 	defer func() {
 		if !ok {
 			closeOwner()
 		}
 	}()
-
 	held := f.startHeldTurnAs(client, entry, mutationID)
 	defer func() {
 		if !ok {
 			f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
 		}
 	}()
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	stdio := requireEvenerStdio(t, f.recordedServers(recordedFile))
 	session := launchMCPHelperAfterBinding(t, stdio)
 	defer func() {
 		if !ok {
 			session.close()
 		}
 	}()
+	initializeMCPHelper(t, session)
+	ok = true
+	return client, entry, held, session, func() {
+		switch teardown {
+		case delegationCloseHeldTurnFirst:
+			f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
+			session.close()
+			closeOwner()
+		case delegationCloseWithoutInterrupt:
+			session.close()
+			closeOwner()
+		default:
+			session.close()
+			f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
+			closeOwner()
+		}
+	}
+}
 
+// bootDelegationRoot boots the fixture's default harness root beside its held
+// parent turn.
+func bootDelegationRoot(t *testing.T, f *acpMCPFixture) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	client, entry, _, session, closeRoot := bootDelegationRootHeld(t, f)
+	return client, entry, session, closeRoot
+}
+
+// bootDelegationRootHeld is bootDelegationRoot beside the held parent turn, for
+// a test that checks the turn id the journal recorded.
+func bootDelegationRootHeld(t *testing.T, f *acpMCPFixture) (*appwire.Client, rendezvous.Entry, appwire.TurnStartResponse, *mcpSession, func()) {
+	t.Helper()
+	return bootDelegationHarnessRootHeld(t, f, "fixture")
+}
+
+// bootDelegationHarnessRoot boots the named harness root beside its held turn.
+func bootDelegationHarnessRoot(t *testing.T, f *acpMCPFixture, harness string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	client, entry, _, session, closeRoot := bootDelegationHarnessRootHeld(t, f, harness)
+	return client, entry, session, closeRoot
+}
+
+// bootDelegationHarnessRootHeld is bootDelegationHarnessRoot beside the held
+// parent turn.
+func bootDelegationHarnessRootHeld(t *testing.T, f *acpMCPFixture, harness string) (*appwire.Client, rendezvous.Entry, appwire.TurnStartResponse, *mcpSession, func()) {
+	t.Helper()
+	return bootDelegation(t, f, []string{"--acp-harness", harness}, "mcp-hold", "session-new-mcp.json")
+}
+
+// bootDelegationRootCancelFirst boots the default harness root beside its held
+// turn and returns a close that interrupts the held turn, closes the MCP
+// helper and then closes the owner.
+func bootDelegationRootCancelFirst(t *testing.T, f *acpMCPFixture) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	client, entry, _, session, closeRoot := bootDelegationWithTeardown(t, f, []string{"--acp-harness", "fixture"}, "mcp-hold", "session-new-mcp.json", delegationCloseHeldTurnFirst)
+	return client, entry, session, closeRoot
+}
+
+// bootDelegationRootWithoutCancel boots the default harness root beside its
+// held turn and returns a close that closes the MCP helper and owner while
+// leaving the held turn in flight.
+func bootDelegationRootWithoutCancel(t *testing.T, f *acpMCPFixture) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	client, entry, _, session, closeRoot := bootDelegationWithTeardown(t, f, []string{"--acp-harness", "fixture"}, "mcp-hold", "session-new-mcp.json", delegationCloseWithoutInterrupt)
+	return client, entry, session, closeRoot
+}
+
+// bootDelegationResumedRoot resumes the fixture's serve process, starts a held
+// turn under mutationID and launches the MCP helper bound to that turn.
+func bootDelegationResumedRoot(t *testing.T, f *acpMCPFixture, sessionID, mutationID string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	client, entry, _, session, closeRoot := bootDelegation(t, f, []string{"--resume", sessionID}, mutationID, "session-resume-mcp.json")
+	return client, entry, session, closeRoot
+}
+
+// resumeDelegationServe dials a serve process resumed under --resume, waits
+// for the previous held turn to settle, starts the next held turn under
+// mutationID and initializes the bound MCP helper.
+func resumeDelegationServe(t *testing.T, f *acpMCPFixture, sessionID string, previous appwire.Turn, mutationID string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	proc := startDelegationServe(t, f, "--resume", sessionID)
+	client, entry := dialDelegationServe(f.ctx, t, proc)
+	var ok bool
+	defer func() {
+		if !ok {
+			client.Close()
+		}
+	}()
+	f.waitTurnSettled(client, entry, previous)
+	_ = f.startHeldTurnAs(client, entry, mutationID)
+	stdio := requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer func() {
+		if !ok {
+			session.close()
+		}
+	}()
 	initializeMCPHelper(t, session)
 	ok = true
 	return client, entry, session, func() {
-		defer closeOwner()
-		defer f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
 		session.close()
+		client.Close()
 	}
 }
 
@@ -776,17 +881,10 @@ func TestServeACPDelegationStartAndReadReport(t *testing.T) {
 		f.delegationChildHarness("child-alpha", alphaDir, "reset-text") +
 		f.delegationChildHarness("child-beta", betaDir, "big-text") +
 		"\n[mcp.fixture]\nchildren = [\"child-alpha\", \"child-beta\"]\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
 	// Every ward of the worker's state dir is this fixture's own: the child
 	// peers read the parent journal from it.
-	held := f.startHeldTurn(client, entry)
-	defer f.cancelHeldTurn(client, entry, held.Turn)
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+	_, entry, held, session, closeRoot := bootDelegationRootHeld(t, f)
+	defer closeRoot()
 
 	alpha := startDelegation(t, session, 10, map[string]any{
 		"harness": "child-alpha", "name": "alpha", "brief": "summarize the fixture", "request_id": "req-alpha-1",
@@ -1161,17 +1259,8 @@ func bootDelegationInputRoot(t *testing.T) (*acpMCPFixture, rendezvous.Entry, *m
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 		f.delegationChildHarness("child-input", t.TempDir(), "end-turn") +
 		"\n[mcp.fixture]\nchildren = [\"child-input\"]\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	held := f.startHeldTurn(client, entry)
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	initializeMCPHelper(t, session)
-	return f, entry, session, func() {
-		f.cancelHeldTurn(client, entry, held.Turn)
-		session.close()
-		closeOwner()
-	}
+	_, entry, session, closeRoot := bootDelegationRootCancelFirst(t, f)
+	return f, entry, session, closeRoot
 }
 
 // TestServeACPDelegationStartAdvertisesRequiredInputs pins the advertised

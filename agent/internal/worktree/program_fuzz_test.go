@@ -170,7 +170,7 @@ func FuzzWorktreePredicatesProgram(f *testing.F) {
 			t.Fatal("checkMerged cherry fault did not propagate")
 		}
 
-		assertWorktreeMergedPrograms(t, target, tip, base)
+		assertWorktreeMergedTablePrograms(t, target, tip, base)
 		assertWorktreeDecisionAndVersionPrograms(t, target)
 		if !Adopted("moved", base, "removed") || Adopted(base, base, "removed") || Adopted("removed", base, "removed") {
 			t.Fatal("Adopted two-SHA rule violated")
@@ -195,128 +195,124 @@ func reflectStringSlicesEqual(got, want []string) bool {
 	return true
 }
 
-func assertWorktreeMergedPrograms(t *testing.T, target, tip, base string) {
+func scriptedGit(responses map[string]func(args []string) (string, error)) GitRunner {
+	return func(args ...string) (string, error) {
+		if response, ok := responses[args[0]]; ok {
+			return response(args)
+		}
+		return "", errors.New("unexpected command")
+	}
+}
+
+func reply(output string, err error) func(args []string) (string, error) {
+	return func([]string) (string, error) { return output, err }
+}
+
+func assertWorktreeMergedTablePrograms(t *testing.T, target, tip, base string) {
 	t.Helper()
-	unknown, err := Merged(func(args ...string) (string, error) {
-		return "", errors.New("missing")
-	}, tip, "", base)
-	if err != nil || !unknown.TargetUnknown || unknown.Merged {
-		t.Fatalf("Merged empty target = %#v, %v", unknown, err)
+	tests := []struct {
+		name        string
+		run         GitRunner
+		emptyTarget bool
+		want        MergedResult
+		wantErr     bool
+	}{
+		{
+			name:        "empty target",
+			run:         scriptedGit(nil),
+			emptyTarget: true,
+			want:        MergedResult{TargetUnknown: true},
+		},
+		{
+			name: "ancestry",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("target-tip\n", nil),
+				"for-each-ref": reply("", nil),
+				"merge-base":   reply("", nil),
+			}),
+			want: MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/heads/" + target},
+		},
+		{
+			name: "remote-only",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("", errors.New("missing local")),
+				"for-each-ref": reply("refs/remotes/origin/"+target+" remote-tip\n", nil),
+				"merge-base":   reply("", nil),
+			}),
+			want: MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/remotes/origin/" + target},
+		},
+		{
+			name: "remote-ahead",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("local-tip\n", nil),
+				"for-each-ref": reply("refs/remotes/origin/"+target+" remote-tip\n", nil),
+				"merge-base": func(args []string) (string, error) {
+					if args[2] == "local-tip" {
+						return "", nil
+					}
+					if args[3] == "local-tip" {
+						return "", worktreeProgramExitError(1)
+					}
+					return "", nil
+				},
+				"cherry": reply("+ unique\n", nil),
+			}),
+			want: MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/remotes/origin/" + target},
+		},
+		{
+			name: "remote comparison fault",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("local-tip\n", nil),
+				"for-each-ref": reply("refs/remotes/origin/"+target+" remote-tip\n", nil),
+			}),
+			wantErr: true,
+		},
+		{
+			name: "candidate check fault",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("local-tip\n", nil),
+				"for-each-ref": reply("", nil),
+			}),
+			wantErr: true,
+		},
+		{
+			name: "no refs",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"for-each-ref": reply("", nil),
+			}),
+			want: MergedResult{TargetUnknown: true},
+		},
+		{
+			name: "remote lookup fault",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("target-tip\n", nil),
+				"for-each-ref": reply("", errors.New("remote lookup fault")),
+			}),
+			wantErr: true,
+		},
+		{
+			name: "unmerged local candidate",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("target-tip\n", nil),
+				"for-each-ref": reply("", nil),
+				"merge-base":   reply("", worktreeProgramExitError(1)),
+				"cherry":       reply("+ unique\n", nil),
+			}),
+			want: MergedResult{TargetRef: "refs/heads/" + target},
+		},
 	}
-
-	ancestry, err := Merged(func(args ...string) (string, error) {
-		switch args[0] {
-		case "rev-parse":
-			return "target-tip\n", nil
-		case "for-each-ref":
-			return "", nil
-		case "merge-base":
-			return "", nil
-		default:
-			return "", errors.New("unexpected command")
+	for _, tc := range tests {
+		mergeTarget := target
+		if tc.emptyTarget {
+			mergeTarget = ""
 		}
-	}, tip, target, base)
-	if err != nil || !ancestry.Merged || ancestry.Arm != "ancestry" || ancestry.TargetRef != "refs/heads/"+target {
-		t.Fatalf("Merged ancestry = %#v, %v", ancestry, err)
-	}
-
-	remoteOnly, err := Merged(func(args ...string) (string, error) {
-		switch args[0] {
-		case "rev-parse":
-			return "", errors.New("missing local")
-		case "for-each-ref":
-			return "refs/remotes/origin/" + target + " remote-tip\n", nil
-		case "merge-base":
-			return "", nil
-		default:
-			return "", errors.New("unexpected command")
+		got, err := Merged(tc.run, tip, mergeTarget, base)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("Merged %s = %#v, %v; wantErr %v", tc.name, got, err, tc.wantErr)
 		}
-	}, tip, target, base)
-	if err != nil || !remoteOnly.Merged || remoteOnly.TargetRef != "refs/remotes/origin/"+target {
-		t.Fatalf("Merged remote-only = %#v, %v", remoteOnly, err)
-	}
-
-	remoteAhead, err := Merged(func(args ...string) (string, error) {
-		switch args[0] {
-		case "rev-parse":
-			return "local-tip\n", nil
-		case "for-each-ref":
-			return "refs/remotes/origin/" + target + " remote-tip\n", nil
-		case "merge-base":
-			if args[2] == "local-tip" {
-				return "", nil // local target is behind the remote tracking tip
-			}
-			if args[3] == "local-tip" {
-				return "", worktreeProgramExitError(1)
-			}
-			return "", nil // remote candidate contains the worktree tip
-		case "cherry":
-			return "+ unique\n", nil
-		default:
-			return "", errors.New("unexpected command")
+		if err == nil && got != tc.want {
+			t.Fatalf("Merged %s = %#v, want %#v", tc.name, got, tc.want)
 		}
-	}, tip, target, base)
-	if err != nil || !remoteAhead.Merged || remoteAhead.TargetRef != "refs/remotes/origin/"+target {
-		t.Fatalf("Merged remote-ahead = %#v, %v", remoteAhead, err)
-	}
-	if _, err := Merged(func(args ...string) (string, error) {
-		switch args[0] {
-		case "rev-parse":
-			return "local-tip\n", nil
-		case "for-each-ref":
-			return "refs/remotes/origin/" + target + " remote-tip\n", nil
-		default:
-			return "", errors.New("comparison fault")
-		}
-	}, tip, target, base); err == nil {
-		t.Fatal("Merged remote comparison fault did not propagate")
-	}
-	if _, err := Merged(func(args ...string) (string, error) {
-		switch args[0] {
-		case "rev-parse":
-			return "local-tip\n", nil
-		case "for-each-ref":
-			return "", nil
-		default:
-			return "", errors.New("merge check fault")
-		}
-	}, tip, target, base); err == nil {
-		t.Fatal("Merged candidate check fault did not propagate")
-	}
-
-	noRefs, err := Merged(func(args ...string) (string, error) {
-		if args[0] == "for-each-ref" {
-			return "", nil
-		}
-		return "", errors.New("missing")
-	}, tip, target, base)
-	if err != nil || !noRefs.TargetUnknown || noRefs.Merged {
-		t.Fatalf("Merged no refs = %#v, %v", noRefs, err)
-	}
-	if _, err := Merged(func(args ...string) (string, error) {
-		if args[0] == "for-each-ref" {
-			return "", errors.New("remote lookup fault")
-		}
-		return "target-tip\n", nil
-	}, tip, target, base); err == nil {
-		t.Fatal("Merged remote lookup fault did not propagate")
-	}
-	notMerged, err := Merged(func(args ...string) (string, error) {
-		switch args[0] {
-		case "rev-parse":
-			return "target-tip\n", nil
-		case "for-each-ref":
-			return "", nil
-		case "merge-base":
-			return "", worktreeProgramExitError(1)
-		case "cherry":
-			return "+ unique\n", nil
-		default:
-			return "", errors.New("unexpected command")
-		}
-	}, tip, target, base)
-	if err != nil || notMerged.Merged || notMerged.TargetRef != "refs/heads/"+target {
-		t.Fatalf("Merged unmerged local candidate = %#v, %v", notMerged, err)
 	}
 }
 

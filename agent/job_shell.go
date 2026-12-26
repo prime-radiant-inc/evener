@@ -727,7 +727,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 		err = errors.Join(errDelayedShellStartForwardFailed, err)
 		leavingRunning := false
 		if jm.running[run.rec.JobID] == run {
-			delete(jm.running, run.rec.JobID)
+			jm.leaveRunningLocked(run)
 			leavingRunning = true
 		}
 		owner := jm.stableOwner
@@ -755,7 +755,7 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 	jm.mu.Lock()
 	leavingRunning := false
 	if jm.running[run.rec.JobID] == run {
-		delete(jm.running, run.rec.JobID)
+		jm.leaveRunningLocked(run)
 		leavingRunning = true
 	}
 	owner := jm.stableOwner
