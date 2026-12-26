@@ -162,6 +162,41 @@ func TestJobs_MissingJobsFileIsCleanAnswer(t *testing.T) {
 	}
 }
 
+func TestRenderJobs_MissingJobsFileShowsSessionIdentity(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	writeSession(t, bucket, sidA)
+	if err := os.Remove(filepath.Join(bucket, "sessions", sidA, "jobs.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := Jobs(t.Context(), base, sidA, JobOpts{})
+	if err != nil {
+		t.Fatalf("Jobs on a session that never ran jobs: %v", err)
+	}
+	if len(r.Jobs) != 0 {
+		t.Errorf("Jobs = %d, want 0", len(r.Jobs))
+	}
+	out := RenderJobs(r)
+	if !strings.Contains(out, "no jobs recorded") {
+		t.Errorf("render should say no jobs were recorded; got:\n%s", out)
+	}
+	if !strings.Contains(out, r.JobsPath) {
+		t.Errorf("render should name the jobs path; got:\n%s", out)
+	}
+	display := r
+	display.JobsPath = "/tmp/jobs.jsonl"
+	if got := RenderJobs(display); !strings.Contains(got, sidA) {
+		t.Errorf("render should name the session independently of the jobs path; got:\n%s", got)
+	}
+	filtered := r
+	filtered.Filtered = "job:" + absentJobID
+	if out == RenderJobs(filtered) {
+		t.Errorf("a missing jobs file must not render like an unmatched job filter:\n%s", out)
+	}
+}
+
 func TestJobs_EmptyJobsFileIsCleanAnswer(t *testing.T) {
 	base := t.TempDir()
 	writeSession(t, stateHomeBucket(base, hash1), sidA)
@@ -263,6 +298,43 @@ func TestJobs_UnknownJobIDMessageIsUnambiguous(t *testing.T) {
 	}
 	if !strings.Contains(out, "job "+absentJobID+" not found in this session") {
 		t.Errorf("expected the not-found message:\n%s", out)
+	}
+}
+
+func TestRenderJobs_EmptyReportReflectsJobFilter(t *testing.T) {
+	t.Parallel()
+	for filtered, want := range map[string]string{
+		"":                   "no jobs recorded",
+		"job:" + absentJobID: "job " + absentJobID + " not found in this session",
+	} {
+		if got := emptyJobsMessage(filtered); got != want {
+			t.Errorf("emptyJobsMessage(%q) = %q, want %q", filtered, got, want)
+		}
+	}
+	base, sid := jobsFixture(t)
+	r, err := Jobs(t.Context(), base, sid, JobOpts{JobID: absentJobID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Jobs) != 0 {
+		t.Fatalf("Jobs = %d, want 0 for an unmatched job filter", len(r.Jobs))
+	}
+	if r.Filtered != "job:"+absentJobID {
+		t.Errorf("Filtered = %q, want job:%s", r.Filtered, absentJobID)
+	}
+	out := RenderJobs(r)
+	if strings.Contains(out, "no jobs recorded") {
+		t.Errorf("an unmatched --job filter should not say 'no jobs recorded':\n%s", out)
+	}
+	if !strings.Contains(out, "job "+absentJobID+" not found in this session") {
+		t.Errorf("expected the not-found message:\n%s", out)
+	}
+	if !strings.Contains(out, absentJobID) || !strings.Contains(out, sid) {
+		t.Errorf("filtered empty render should name the session and the missing job id; got:\n%s", out)
+	}
+	unfiltered := JobReport{SessionID: r.SessionID, JobsPath: r.JobsPath}
+	if out == RenderJobs(unfiltered) {
+		t.Errorf("an unmatched --job filter must not render like a session with no jobs:\n%s", out)
 	}
 }
 

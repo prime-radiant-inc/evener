@@ -244,6 +244,74 @@ func TestWatches_RenderMentionsCoalescingAndBreaker(t *testing.T) {
 	}
 }
 
+func TestRenderWatches_SurfacesCoalescingAndBreakerTelemetry(t *testing.T) {
+	t.Parallel()
+	base, sid := watchesFixture(t)
+	r, err := Watches(t.Context(), base, sid, WatchOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := RenderWatches(r)
+	for _, want := range []string{"coalescing collapsed", "breaker:", "runaway", "3 distinct"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing %q; got:\n%s", want, out)
+		}
+	}
+	w1 := watchViewByID(t, r, "w1")
+	w2 := watchViewByID(t, r, "w2")
+	if !w1.Coalesced {
+		t.Fatalf("fixture w1 Coalesced = false, want true")
+	}
+	if w1.DistinctDeliveries == 0 {
+		t.Fatalf("fixture w1 DistinctDeliveries = 0, want a delivery count to render")
+	}
+	if w2.RunawayDrops == 0 {
+		t.Fatalf("fixture w2 RunawayDrops = 0, want the fired fuse")
+	}
+	moreDeliveries := r
+	moreDeliveries.Watches = append([]WatchView(nil), r.Watches...)
+	for i := range moreDeliveries.Watches {
+		if moreDeliveries.Watches[i].WatchID == "w1" {
+			moreDeliveries.Watches[i].DistinctDeliveries++
+		}
+	}
+	if RenderWatches(moreDeliveries) == out {
+		t.Errorf("render ignores distinct delivery count:\n%s", out)
+	}
+	withoutCoalescing := r
+	withoutCoalescing.Watches = append([]WatchView(nil), r.Watches...)
+	for i := range withoutCoalescing.Watches {
+		if withoutCoalescing.Watches[i].WatchID == "w1" {
+			withoutCoalescing.Watches[i].Coalesced = false
+		}
+	}
+	if RenderWatches(withoutCoalescing) == out {
+		t.Errorf("render did not change when w1 coalescing flag cleared:\n%s", out)
+	}
+	withoutBreaker := r
+	withoutBreaker.Watches = append([]WatchView(nil), r.Watches...)
+	for i := range withoutBreaker.Watches {
+		if withoutBreaker.Watches[i].WatchID == "w2" {
+			withoutBreaker.Watches[i].RunawayDrops = 0
+			withoutBreaker.Watches[i].MaxSelfInfluenceDepth = 0
+		}
+	}
+	if RenderWatches(withoutBreaker) == out {
+		t.Errorf("render did not change when w2 runaway breaker cleared:\n%s", out)
+	}
+}
+
+func watchViewByID(t *testing.T, r WatchReport, id string) WatchView {
+	t.Helper()
+	for _, w := range r.Watches {
+		if w.WatchID == id {
+			return w
+		}
+	}
+	t.Fatalf("watch %q not found in report (%d watches)", id, len(r.Watches))
+	return WatchView{}
+}
+
 func TestEmptyWatchesMessage(t *testing.T) {
 	cases := map[string]string{
 		"":                    "no watches recorded",
@@ -255,6 +323,53 @@ func TestEmptyWatchesMessage(t *testing.T) {
 		if got := emptyWatchesMessage(filtered); got != want {
 			t.Errorf("emptyWatchesMessage(%q) = %q, want %q", filtered, got, want)
 		}
+	}
+}
+
+func TestRenderWatches_EmptyReportReflectsFilter(t *testing.T) {
+	t.Parallel()
+	const selfLoopsMessage = "no watches where the runaway fuse fired (self-influence is bounded)"
+	for filtered, want := range map[string]string{
+		"":                    "no watches recorded",
+		"self-loops":          selfLoopsMessage,
+		"watch:w9":            "watch w9 not found in this session",
+		"self-loops,watch:w9": selfLoopsMessage,
+	} {
+		if got := emptyWatchesMessage(filtered); got != want {
+			t.Errorf("emptyWatchesMessage(%q) = %q, want %q", filtered, got, want)
+		}
+	}
+	base := WatchReport{SessionID: sidA, JobsPath: "/tmp/jobs.jsonl"}
+	unfiltered := RenderWatches(base)
+	if !strings.Contains(unfiltered, "no watches recorded") {
+		t.Errorf("unfiltered empty render should say no watches were recorded; got:\n%s", unfiltered)
+	}
+	selfLoops := base
+	selfLoops.Filtered = "self-loops"
+	selfLoopsOut := RenderWatches(selfLoops)
+	if selfLoopsOut == unfiltered {
+		t.Errorf("a self-loops empty result must not render like a session with no watches:\n%s", unfiltered)
+	}
+	if !strings.Contains(selfLoopsOut, selfLoopsMessage) {
+		t.Errorf("self-loops empty render missing its message; got:\n%s", selfLoopsOut)
+	}
+	missing := base
+	missing.Filtered = "watch:w9"
+	missingOut := RenderWatches(missing)
+	if missingOut == unfiltered {
+		t.Errorf("a watch-filter empty result must not render like a session with no watches:\n%s", unfiltered)
+	}
+	if !strings.Contains(missingOut, "w9") || !strings.Contains(missingOut, "watch w9 not found in this session") {
+		t.Errorf("watch-filter empty render should name the filtered watch id; got:\n%s", missingOut)
+	}
+	combined := base
+	combined.Filtered = "self-loops,watch:w9"
+	combinedOut := RenderWatches(combined)
+	if combinedOut == unfiltered {
+		t.Errorf("a combined filter empty result must not render like a session with no watches:\n%s", unfiltered)
+	}
+	if !strings.Contains(combinedOut, selfLoopsMessage) {
+		t.Errorf("combined filter render must show the self-loops message; got:\n%s", combinedOut)
 	}
 }
 

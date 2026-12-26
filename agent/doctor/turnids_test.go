@@ -250,6 +250,84 @@ func TestRenderTurnIDScan_SaysSoWhenNothingIsAffected(t *testing.T) {
 	}
 }
 
+func TestRenderTurnIDScan_ShowsAffectedAndUnreadableSessions(t *testing.T) {
+	t.Parallel()
+	scan := TurnIDScan{
+		StateBase:       "/state",
+		SessionsScanned: 3,
+		Sessions: []TurnIDSession{{
+			SessionID:      sidA,
+			TranscriptRef:  "proj:" + hash1 + ":" + sidA,
+			TranscriptPath: "/state/sessions/" + sidA + ".transcript.jsonl",
+			ReservedTurns:  []ReservedTurn{{TurnID: "turn_11", EntryIndex: 3, Kind: "USER_INPUT"}},
+		}},
+		Unreadable: []UnreadableTranscript{{
+			SessionID:     sidB,
+			TranscriptRef: "local:" + sidB,
+			Error:         "decode transcript entry: unknown field",
+		}},
+	}
+	got := RenderTurnIDScan(scan)
+	for _, want := range []string{
+		"scanned 3 sessions",
+		"/state",
+		"1 session",
+		"proj:" + hash1 + ":" + sidA,
+		"turn_11",
+		"entry 3",
+		"USER_INPUT",
+		"local:" + sidB,
+		"decode transcript entry: unknown field",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered sweep missing %q:\n%s", want, got)
+		}
+	}
+	differentCount := scan
+	differentCount.SessionsScanned++
+	if RenderTurnIDScan(differentCount) == got {
+		t.Errorf("rendered sweep ignores SessionsScanned:\n%s", got)
+	}
+	withoutUnreadable := scan
+	withoutUnreadable.Unreadable = nil
+	if RenderTurnIDScan(withoutUnreadable) == got {
+		t.Errorf("rendered sweep ignores unreadable transcripts:\n%s", got)
+	}
+}
+
+func TestRenderTurnIDScan_CleanSweepShowsScannedCountAndStatus(t *testing.T) {
+	t.Parallel()
+	scan := TurnIDScan{StateBase: "/state", SessionsScanned: 4}
+	got := RenderTurnIDScan(scan)
+	if !strings.Contains(got, scan.StateBase) {
+		t.Errorf("rendered sweep missing state base %q:\n%s", scan.StateBase, got)
+	}
+	if !strings.Contains(got, "scanned 4 sessions") {
+		t.Errorf("rendered sweep missing the scanned count:\n%s", got)
+	}
+	if !strings.Contains(got, "no session") {
+		t.Errorf("rendered clean sweep must say no session is affected:\n%s", got)
+	}
+	differentCount := scan
+	differentCount.SessionsScanned++
+	if RenderTurnIDScan(differentCount) == got {
+		t.Errorf("rendered sweep ignores SessionsScanned:\n%s", got)
+	}
+	if lines := strings.Split(strings.TrimSpace(got), "\n"); len(lines) < 2 {
+		t.Errorf("clean sweep must state a status beyond the header; got:\n%s", got)
+	}
+	affected := scan
+	affected.Sessions = []TurnIDSession{{
+		SessionID:      sidA,
+		TranscriptRef:  "proj:" + hash1 + ":" + sidA,
+		TranscriptPath: "/state/sessions/" + sidA + ".transcript.jsonl",
+		ReservedTurns:  []ReservedTurn{{TurnID: "turn_11", EntryIndex: 3, Kind: "USER_INPUT"}},
+	}}
+	if RenderTurnIDScan(affected) == got {
+		t.Errorf("clean sweep renders like one with an affected session:\n%s", got)
+	}
+}
+
 // TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot is the RED case for
 // FU1: a legacy-named bucket (a directory name identifier.ValidateProjectID
 // rejects — "0123456789abcdef" has no readable-portion/suffix split) holds a

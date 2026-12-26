@@ -2345,6 +2345,506 @@ func TestRunAudit_SessionLocationsShareNonReproBudget(t *testing.T) {
 	}
 }
 
+// doctorCommandSessionRefs extracts the --sessions selectors from a
+// DoctorCommand reproduction line.
+func doctorCommandSessionRefs(t *testing.T, dc string) []string {
+	t.Helper()
+	const prefix = "evener doctor audit --runbook fixture-runbook --sessions "
+	value, ok := strings.CutPrefix(dc, prefix)
+	if !ok {
+		t.Fatalf("DoctorCommand %q missing prefix %q", dc, prefix)
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		t.Fatalf("DoctorCommand %q has an empty --sessions value", dc)
+	}
+	return strings.Split(value, ",")
+}
+
+// TestRunAudit_EvidenceRefBudget checks how the shared evidenceSessionRefCap
+// budget is split between reproducible refs, the reproduction command, and
+// non-reproducible session locations across the four budget shapes.
+func TestRunAudit_EvidenceRefBudget(t *testing.T) {
+	t.Parallel()
+	const (
+		unsafeA = "has space-a"
+		unsafeB = "has space-b"
+	)
+	cases := []struct {
+		name             string
+		seed             func(t *testing.T, base string) int
+		wantRefs         int
+		wantLocations    int
+		wantCommand      int
+		wantDescContains []string
+		wantDescAbsent   []string
+		assertSharedDesc bool
+	}{
+		{
+			name: "reproducible refs over cap",
+			seed: func(t *testing.T, base string) int {
+				total := evidenceSessionRefCap + 1
+				seedRunTimeoutSessions(t, stateHomeBucket(base, hash1), total)
+				return total
+			},
+			wantRefs:      evidenceSessionRefCap,
+			wantLocations: 0,
+			wantCommand:   evidenceSessionRefCap,
+			wantDescContains: []string{
+				fmt.Sprintf("…and %d more", 1),
+				"more",
+			},
+			wantDescAbsent: []string{"omitted from command"},
+		},
+		{
+			name: "shared ids across non-canonical buckets",
+			seed: func(t *testing.T, base string) int {
+				const pairs = 101
+				bucketA := stateHomeBucket(base, "safe_a")
+				bucketB := stateHomeBucket(base, "safe_b")
+				for range pairs {
+					s := newSessionsTestSID(t)
+					writeAuditSession(t, bucketA, s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
+					writeAuditSession(t, bucketB, s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
+				}
+				return pairs * 2
+			},
+			wantRefs:      101,
+			wantLocations: 0,
+			wantCommand:   evidenceSessionRefCap,
+			wantDescContains: []string{
+				fmt.Sprintf("…and %d more", 202-evidenceSessionRefCap),
+			},
+			wantDescAbsent: []string{"omitted from command"},
+		},
+		{
+			name: "zero budget for non-reproducible sessions",
+			seed: func(t *testing.T, base string) int {
+				seedRunTimeoutSessions(t, stateHomeBucket(base, hash1), evidenceSessionRefCap)
+				s := newSessionsTestSID(t)
+				writeAuditSession(t, stateHomeBucket(base, unsafeA), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
+				writeAuditSession(t, stateHomeBucket(base, unsafeB), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
+				return evidenceSessionRefCap + 2
+			},
+			wantRefs:      evidenceSessionRefCap,
+			wantLocations: 0,
+			wantCommand:   evidenceSessionRefCap,
+			wantDescContains: []string{
+				fmt.Sprintf("; %d non-reproducible sessions omitted (cap %d)", 2, evidenceSessionRefCap),
+				"non-reproducible sessions omitted",
+			},
+			wantDescAbsent: []string{
+				"more non-reproducible sessions omitted",
+				"not reproducible:",
+			},
+		},
+		{
+			name: "shared budget across reproducible and non-reproducible sessions",
+			seed: func(t *testing.T, base string) int {
+				const (
+					reproCount    = 150
+					nonReproPairs = 50
+				)
+				seedRunTimeoutSessions(t, stateHomeBucket(base, hash1), reproCount)
+				for range nonReproPairs {
+					s := newSessionsTestSID(t)
+					writeAuditSession(t, stateHomeBucket(base, unsafeA), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
+					writeAuditSession(t, stateHomeBucket(base, unsafeB), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
+				}
+				return reproCount + nonReproPairs*2
+			},
+			wantRefs:      150,
+			wantLocations: evidenceSessionRefCap - 150,
+			wantCommand:   150,
+			wantDescContains: []string{
+				fmt.Sprintf("; %d more non-reproducible sessions omitted (cap %d)", 100-(evidenceSessionRefCap-150), evidenceSessionRefCap),
+				"not reproducible: ",
+			},
+			assertSharedDesc: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			total := tc.seed(t, base)
+			res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
+			if res.SessionsChecked != total {
+				t.Fatalf("SessionsChecked = %d, want %d", res.SessionsChecked, total)
+			}
+			runTimeout := runTimeoutFinding(t, res)
+			if got := len(runTimeout.Evidence.SessionRefs); got != tc.wantRefs {
+				t.Errorf("len(SessionRefs) = %d, want %d", got, tc.wantRefs)
+			}
+			if got := runTimeout.Evidence.TotalSessionRefs; got != total {
+				t.Errorf("TotalSessionRefs = %d, want %d", got, total)
+			}
+			if got := len(runTimeout.Evidence.SessionLocations); got != tc.wantLocations {
+				t.Errorf("len(SessionLocations) = %d, want %d", got, tc.wantLocations)
+			}
+			refs := doctorCommandSessionRefs(t, runTimeout.Evidence.DoctorCommand)
+			if len(refs) != tc.wantCommand {
+				t.Errorf("DoctorCommand has %d session refs, want %d", len(refs), tc.wantCommand)
+			}
+			desc := runTimeout.Description
+			for _, want := range tc.wantDescContains {
+				if !strings.Contains(desc, want) {
+					t.Errorf("Description %q missing %q", desc, want)
+				}
+			}
+			for _, absent := range tc.wantDescAbsent {
+				if strings.Contains(desc, absent) {
+					t.Errorf("Description %q must not contain %q", desc, absent)
+				}
+			}
+			if tc.assertSharedDesc {
+				reproPart := desc
+				nonReproEntries := 0
+				if idx := strings.Index(desc, "not reproducible"); idx >= 0 {
+					reproPart = desc[:idx]
+					nonReproEntries = strings.Count(desc[idx:], " in bucket \"")
+				}
+				reproEntries := strings.Count(reproPart, ", ") + 1
+				if reproPart == "" {
+					reproEntries = 0
+				}
+				if totalEntries := reproEntries + nonReproEntries; totalEntries > evidenceSessionRefCap {
+					t.Errorf("Description has %d total session entries (%d repro + %d non-repro), want <= %d", totalEntries, reproEntries, nonReproEntries, evidenceSessionRefCap)
+				}
+				if nonReproEntries != len(runTimeout.Evidence.SessionLocations) {
+					t.Errorf("SessionLocations has %d entries but Description names %d non-reproducible sessions", len(runTimeout.Evidence.SessionLocations), nonReproEntries)
+				}
+			}
+		})
+	}
+}
+
+func TestJoinSessionRefs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		refs   []string
+		budget int
+		want   string
+	}{
+		{name: "empty", budget: 5, want: ""},
+		{name: "within budget", refs: []string{"r1", "r2"}, budget: 2, want: "r1, r2"},
+		{name: "over budget", refs: []string{"r1", "r2", "r3", "r4"}, budget: 2, want: "r1, r2 …and 2 more"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := joinSessionRefs(tc.refs, tc.budget); got != tc.want {
+				t.Errorf("joinSessionRefs(%v, %d) = %q, want %q", tc.refs, tc.budget, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatNonReproSessions(t *testing.T) {
+	t.Parallel()
+	sessions := map[string]nonReproSession{
+		"bucket-a\x00sid1": {bucket: "bucket-a", sid: "sid1"},
+		"bucket-b\x00sid2": {bucket: "bucket-b", sid: "sid2"},
+		"bucket-b\x00sid3": {bucket: "bucket-b", sid: "sid3"},
+	}
+	cases := []struct {
+		name        string
+		budget      int
+		wantDesc    string
+		wantListed  []nonReproSession
+		wantOmitted int
+	}{
+		{
+			name:        "zero budget lists nothing",
+			budget:      0,
+			wantDesc:    "",
+			wantOmitted: 3,
+		},
+		{
+			name:     "partial budget lists first sessions in order",
+			budget:   2,
+			wantDesc: `sid1 in bucket "bucket-a", sid2 in bucket "bucket-b" (bucket name shell-unsafe, bare id ambiguous across buckets)`,
+			wantListed: []nonReproSession{
+				{bucket: "bucket-a", sid: "sid1"},
+				{bucket: "bucket-b", sid: "sid2"},
+			},
+			wantOmitted: 1,
+		},
+		{
+			name:     "full budget lists all sessions",
+			budget:   3,
+			wantDesc: `sid1 in bucket "bucket-a", sid2 in bucket "bucket-b", sid3 in bucket "bucket-b" (bucket name shell-unsafe, bare id ambiguous across buckets)`,
+			wantListed: []nonReproSession{
+				{bucket: "bucket-a", sid: "sid1"},
+				{bucket: "bucket-b", sid: "sid2"},
+				{bucket: "bucket-b", sid: "sid3"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			desc, listed, omitted := formatNonReproSessions(sessions, tc.budget)
+			if desc != tc.wantDesc {
+				t.Errorf("desc = %q, want %q", desc, tc.wantDesc)
+			}
+			if omitted != tc.wantOmitted {
+				t.Errorf("omitted = %d, want %d", omitted, tc.wantOmitted)
+			}
+			if len(listed) != len(tc.wantListed) {
+				t.Fatalf("listed = %+v, want %+v", listed, tc.wantListed)
+			}
+			for i := range listed {
+				if listed[i] != tc.wantListed[i] {
+					t.Errorf("listed[%d] = %+v, want %+v", i, listed[i], tc.wantListed[i])
+				}
+			}
+		})
+	}
+}
+
+func TestRunAudit_ExplicitAmbiguousUnsafeBucketEvidence(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	writeDuplicateSIDAuditSessions(t, base, "has space-a", "has space-b", sidA)
+
+	res := runFixtureAudit(t, base, AuditOpts{Sessions: []string{"proj:has space-a:" + sidA}})
+	if res.SessionsChecked != 1 {
+		t.Fatalf("SessionsChecked = %d, want 1", res.SessionsChecked)
+	}
+	if len(res.Unreadable) != 0 {
+		t.Fatalf("Unreadable = %+v, want none", res.Unreadable)
+	}
+	runTimeout := runTimeoutFinding(t, res)
+	if desc := runTimeout.Description; !strings.Contains(desc, "not reproducible") {
+		t.Errorf("Description %q must disclose the non-reproducible session", desc)
+	}
+	if dc := runTimeout.Evidence.DoctorCommand; dc != "" {
+		t.Errorf("DoctorCommand = %q, want empty when every affected session is non-reproducible", dc)
+	}
+	if got := runTimeout.Evidence.SessionRefs; len(got) != 0 {
+		t.Errorf("SessionRefs = %v, want empty when the bare id is ambiguous across buckets", got)
+	}
+	if got := runTimeout.Evidence.TotalSessionRefs; got != 1 {
+		t.Errorf("TotalSessionRefs = %d, want 1", got)
+	}
+	wantLoc := SessionLocation{Bucket: "has space-a", SessionID: sidA}
+	if got := runTimeout.Evidence.SessionLocations; len(got) != 1 || got[0] != wantLoc {
+		t.Errorf("SessionLocations = %+v, want [%+v]", got, wantLoc)
+	}
+	b, err := json.Marshal(runTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	evidence, _ := m["evidence"].(map[string]any)
+	if _, ok := evidence["doctorCommand"]; !ok {
+		t.Errorf("Finding JSON %s omits doctorCommand", b)
+	}
+	if _, ok := evidence["sessionLocations"]; !ok {
+		t.Errorf("Finding JSON %s omits sessionLocations", b)
+	}
+}
+
+func TestRunAudit_CollidingBareSidOmittedFromSessionRefs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		opts        func(sid string) AuditOpts
+		wantChecked int
+	}{
+		{
+			name:        "since sweep",
+			opts:        func(string) AuditOpts { return AuditOpts{Since: 24 * time.Hour} },
+			wantChecked: 2,
+		},
+		{
+			name:        "explicit selector",
+			opts:        func(sid string) AuditOpts { return AuditOpts{Sessions: []string{"proj:0123456789abcdef:" + sid}} },
+			wantChecked: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			hexBucket := stateHomeBucket(base, "0123456789abcdef")
+			canonicalBucket := stateHomeBucket(base, hash1)
+			sid := newSessionsTestSID(t)
+			writeAuditSession(t, hexBucket, sid, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sid))
+			writeAuditSession(t, canonicalBucket, sid, oneCleanReadFileTurns(), nil)
+
+			res := runFixtureAudit(t, base, tc.opts(sid))
+			if res.SessionsChecked != tc.wantChecked {
+				t.Fatalf("SessionsChecked = %d, want %d", res.SessionsChecked, tc.wantChecked)
+			}
+			runTimeout := runTimeoutFinding(t, res)
+			for _, ref := range runTimeout.Evidence.SessionRefs {
+				if ref == sid {
+					t.Errorf("SessionRefs contains bare sid %q that also exists in a canonical bucket", ref)
+				}
+			}
+			if got := runTimeout.Evidence.SessionRefs; len(got) != 0 {
+				t.Errorf("SessionRefs = %v, want empty", got)
+			}
+			if got := runTimeout.Evidence.TotalSessionRefs; got != 1 {
+				t.Errorf("TotalSessionRefs = %d, want 1", got)
+			}
+			wantRef := "proj:0123456789abcdef:" + sid
+			refs := doctorCommandSessionRefs(t, runTimeout.Evidence.DoctorCommand)
+			if len(refs) != 1 || refs[0] != wantRef {
+				t.Errorf("DoctorCommand refs = %v, want [%q]", refs, wantRef)
+			}
+			desc := runTimeout.Description
+			if !strings.Contains(desc, sid) {
+				t.Errorf("Description %q must name the session sid %q", desc, sid)
+			}
+			if !strings.Contains(desc, "0123456789abcdef") {
+				t.Errorf("Description %q must name the hex bucket for the colliding session", desc)
+			}
+		})
+	}
+}
+
+func TestRunAudit_DoctorCommandOmitsUnsafeBucketNames(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		bucket string
+	}{
+		{name: "comma", bucket: "a,b"},
+		{name: "space", bucket: "has space"},
+		{name: "dollar", bucket: "dollar$bucket"},
+		{name: "star", bucket: "a*b"},
+		{name: "percent in name", bucket: "a%PATH%b"},
+		{name: "caret", bucket: "a^b"},
+		{name: "vertical tab", bucket: "a\x0bb"},
+		{name: "form feed", bucket: "a\x0cb"},
+		{name: "cmd variable", bucket: "%PATH%"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, tc.bucket)
+			writeAuditSession(t, bucket, sidA, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sidA))
+
+			res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
+			if res.SessionsChecked != 1 {
+				t.Fatalf("SessionsChecked = %d, want 1", res.SessionsChecked)
+			}
+			runTimeout := runTimeoutFinding(t, res)
+			dc := runTimeout.Evidence.DoctorCommand
+			if strings.Contains(dc, tc.bucket) {
+				t.Errorf("DoctorCommand %q contains unsafe bucket name %q", dc, tc.bucket)
+			}
+			refs := doctorCommandSessionRefs(t, dc)
+			for _, ref := range refs {
+				if _, err := Locate(base, ref); err != nil {
+					t.Errorf("DoctorCommand ref %q does not resolve via Locate: %v", ref, err)
+				}
+				if strings.ContainsAny(ref, ", \t\x0b\x0c$\x00*?[]%^") {
+					t.Errorf("DoctorCommand ref %q contains a character unsafe for the CLI --sessions grammar", ref)
+				}
+			}
+		})
+	}
+}
+
+func TestRunAudit_MixedSafeAndUnsafeBucketsDiscloseUnsafeLocation(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	safeBucket := stateHomeBucket(base, hash1)
+	unsafeBucket := stateHomeBucket(base, "has space")
+	writeAuditSession(t, safeBucket, sidA, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sidA))
+	writeAuditSession(t, unsafeBucket, sidA, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sidA))
+
+	res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
+	if res.SessionsChecked != 2 {
+		t.Fatalf("SessionsChecked = %d, want 2", res.SessionsChecked)
+	}
+	runTimeout := runTimeoutFinding(t, res)
+	if desc := runTimeout.Description; !strings.Contains(desc, "not reproducible") {
+		t.Errorf("Description %q must disclose the unsafe session", desc)
+	}
+	dc := runTimeout.Evidence.DoctorCommand
+	if strings.Contains(dc, "#") {
+		t.Errorf("DoctorCommand %q contains '#', which cmd.exe does not treat as a comment", dc)
+	}
+	wantRef := "proj:" + hash1 + ":" + sidA
+	if got := runTimeout.Evidence.SessionRefs; len(got) != 1 || got[0] != wantRef {
+		t.Errorf("SessionRefs = %v, want [%q]", got, wantRef)
+	}
+	if got := runTimeout.Evidence.TotalSessionRefs; got != 2 {
+		t.Errorf("TotalSessionRefs = %d, want 2", got)
+	}
+	wantLoc := SessionLocation{Bucket: "has space", SessionID: sidA}
+	if got := runTimeout.Evidence.SessionLocations; len(got) != 1 || got[0] != wantLoc {
+		t.Errorf("SessionLocations = %+v, want [%+v]", got, wantLoc)
+	}
+	refs := doctorCommandSessionRefs(t, dc)
+	if len(refs) != 1 || refs[0] != wantRef {
+		t.Errorf("DoctorCommand refs = %v, want [%q]", refs, wantRef)
+	}
+}
+
+func TestRunAudit_AllNonReproducibleSessionsDisclosedAsLocations(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucketA := stateHomeBucket(base, "has space-a")
+	bucketB := stateHomeBucket(base, "has space-b")
+	const pairs = 3
+	for range pairs {
+		sid := newSessionsTestSID(t)
+		writeAuditSession(t, bucketA, sid, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sid))
+		writeAuditSession(t, bucketB, sid, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sid))
+	}
+
+	res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
+	const total = pairs * 2
+	if res.SessionsChecked != total {
+		t.Fatalf("SessionsChecked = %d, want %d", res.SessionsChecked, total)
+	}
+	runTimeout := runTimeoutFinding(t, res)
+	desc := runTimeout.Description
+	if !strings.Contains(desc, "not reproducible") {
+		t.Errorf("Description %q must disclose every non-reproducible session", desc)
+	}
+	if strings.Contains(desc, "…and") {
+		t.Errorf("Description %q contains a spurious ref-portion cap marker", desc)
+	}
+	if dc := runTimeout.Evidence.DoctorCommand; dc != "" {
+		t.Errorf("DoctorCommand = %q, want empty when every affected session is non-reproducible", dc)
+	}
+	if got := runTimeout.Evidence.SessionRefs; len(got) != 0 {
+		t.Errorf("SessionRefs = %v, want empty", got)
+	}
+	if got := runTimeout.Evidence.TotalSessionRefs; got != total {
+		t.Errorf("TotalSessionRefs = %d, want %d", got, total)
+	}
+	locs := runTimeout.Evidence.SessionLocations
+	if len(locs) != total {
+		t.Fatalf("SessionLocations = %+v, want %d entries", locs, total)
+	}
+	seen := map[SessionLocation]bool{}
+	counts := map[string]int{}
+	for i, loc := range locs {
+		if i > 0 {
+			prev := locs[i-1]
+			if prev.Bucket > loc.Bucket || (prev.Bucket == loc.Bucket && prev.SessionID > loc.SessionID) {
+				t.Errorf("SessionLocations not sorted at %d: %+v then %+v", i, prev, loc)
+			}
+		}
+		if seen[loc] {
+			t.Errorf("duplicate SessionLocation %+v", loc)
+		}
+		seen[loc] = true
+		counts[loc.Bucket]++
+	}
+	if counts["has space-a"] != pairs || counts["has space-b"] != pairs {
+		t.Errorf("SessionLocations bucket counts = %v, want %d in each bucket", counts, pairs)
+	}
+}
+
 // An explicit-session audit honors cancellation too: cancelled before the
 // first session, between sessions, and after the last one all return the
 // cancellation error with no partial result.

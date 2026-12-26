@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -867,6 +868,81 @@ func TestRenderAPILogValidation_PartialTailNotedSeparately(t *testing.T) {
 	out := RenderAPILogValidation(res)
 	if !strings.Contains(out, "88") || !strings.Contains(out, "partial") {
 		t.Fatalf("render missing partial tail note:\n%s", out)
+	}
+}
+
+func TestRenderAPILogValidation_CleanReportShowsCounts(t *testing.T) {
+	t.Parallel()
+	res := APILogValidationResult{
+		SessionID:  sidA,
+		APILogPath: "/tmp/x.api.jsonl",
+		FileSize:   120,
+		RecordsOK:  4,
+		Clean:      true,
+	}
+	out := RenderAPILogValidation(res)
+	for _, want := range []string{
+		res.SessionID,
+		res.APILogPath,
+		"records_ok=4",
+		"no structural problems",
+		"clean: every complete record decoded through EOF",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("clean render missing %q:\n%s", want, out)
+		}
+	}
+	moreRecords := res
+	moreRecords.RecordsOK++
+	if RenderAPILogValidation(moreRecords) == out {
+		t.Errorf("clean render ignores RecordsOK:\n%s", out)
+	}
+	moreSize := res
+	moreSize.FileSize++
+	if RenderAPILogValidation(moreSize) == out {
+		t.Errorf("clean render ignores FileSize:\n%s", out)
+	}
+	moreProblems := res
+	moreProblems.ProblemCount++
+	if RenderAPILogValidation(moreProblems) == out {
+		t.Errorf("clean render ignores ProblemCount:\n%s", out)
+	}
+	unclean := res
+	unclean.Clean = false
+	if RenderAPILogValidation(unclean) == out {
+		t.Errorf("clean render ignores Clean:\n%s", out)
+	}
+	withProblem := res
+	withProblem.Problems = []APILogValidationIssue{{Offset: 42, Line: 3, Message: "decode error"}}
+	withProblem.ProblemCount = 1
+	withProblem.Clean = false
+	if RenderAPILogValidation(withProblem) == out {
+		t.Errorf("clean render ignores problems:\n%s", out)
+	}
+}
+
+func TestRenderAPILogValidation_PartialTailRendersOffsetAndLine(t *testing.T) {
+	t.Parallel()
+	res := APILogValidationResult{
+		SessionID:   sidA,
+		Clean:       true,
+		PartialTail: &APILogPartialTail{Offset: 88, Line: 5},
+	}
+	out := RenderAPILogValidation(res)
+	for _, want := range []string{
+		"88",
+		"partial",
+		strconv.FormatInt(res.PartialTail.Offset, 10),
+		strconv.Itoa(res.PartialTail.Line),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing partial tail datum %q:\n%s", want, out)
+		}
+	}
+	withoutTail := res
+	withoutTail.PartialTail = nil
+	if RenderAPILogValidation(withoutTail) == out {
+		t.Errorf("render ignores PartialTail:\n%s", out)
 	}
 }
 
