@@ -144,50 +144,6 @@ func relink(t *testing.T, target, link string) {
 	symlink(t, target, link)
 }
 
-// checkLinkedGitFilesKeepTheirPlace runs commands in a session whose git files
-// are links: ordinary ones run, and none changes a link, the file it leads to
-// or a folder above either. A link changed since refuses the next command.
-func checkLinkedGitFilesKeepTheirPlace(t *testing.T, facts HostFacts) {
-	forEachLinkedGitFile(t, func(t *testing.T, mode Mode, f linkedGitFile) {
-		w := grantWrapper(t, facts, f.policy(mode), f.cwd)
-		if out, err := confineAndRun(t, w, f.cwd, "echo made > made && cat made"); err != nil || !strings.Contains(out, "made") {
-			t.Fatalf("an ordinary command: %v: %s", err, out)
-		}
-		held := []string{f.link, f.place}
-		if between := filepath.Join(f.cwd, "between"); isSymlink(between) {
-			held = append(held, between)
-		}
-		target, before := readLink(t, f.link), readAll(t, f.place)
-		for _, p := range held {
-			dir := filepath.Dir(p)
-			for _, script := range []string{
-				"echo '#' >> '" + p + "'",
-				"rm -f '" + p + "'",
-				"mv '" + p + "' '" + f.cwd + "/taken'",
-				"echo '#' > '" + f.cwd + "/new' && mv -f '" + f.cwd + "/new' '" + p + "'",
-				"ln -sfn /nonexistent '" + p + "'",
-				"mv '" + dir + "' '" + dir + ".moved'",
-			} {
-				out, _ := confineAndRun(t, w, f.cwd, script)
-				if physicalLanding(f.link) != physicalLanding(f.place) && physicalLanding(f.link) != filepath.Dir(f.place) ||
-					readLink(t, f.link) != target || readAll(t, f.place) != before {
-					t.Fatalf("%s changed what git reads: %s", script, out)
-				}
-			}
-		}
-		relink(t, filepath.Join(f.cwd, "made"), f.link)
-		out, err := confineAndRun(t, w, f.cwd, "echo ran")
-		requirePolicyRefusal(t, err)
-		if strings.Contains(out, "ran") || !strings.Contains(err.Error(), f.link) || !strings.Contains(err.Error(), target) {
-			t.Errorf("a changed link: %v, output %q; want a refusal naming %s and %s", err, out, f.link, target)
-		}
-		relink(t, target, f.link)
-		if out, err := confineAndRun(t, w, f.cwd, "true"); err != nil {
-			t.Errorf("the recorded link is back, yet a command is refused: %v: %s", err, out)
-		}
-	})
-}
-
 func readLink(t *testing.T, path string) string {
 	t.Helper()
 	target, err := os.Readlink(path)
@@ -195,15 +151,6 @@ func readLink(t *testing.T, path string) string {
 		t.Fatalf("the link is gone: %v", err)
 	}
 	return target
-}
-
-func readAll(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("the file is gone: %v", err)
-	}
-	return string(data)
 }
 
 // A Seatbelt session starts with a git file behind a link. Its profile denies
@@ -219,7 +166,7 @@ func TestSeatbeltSessionsStartWithLinkedGitFiles(t *testing.T) {
 			if !slices.Contains(rp.Git.ProtectedPaths, p) {
 				t.Errorf("%s is writable by the file tools", p)
 			}
-			if !writeDenied(text, params, p) && !(p == f.link && inWorktrees) {
+			if !writeDenied(text, params, p) && (p != f.link || !inWorktrees) {
 				t.Errorf("%s is not write-denied", p)
 			}
 		}

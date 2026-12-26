@@ -714,7 +714,7 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	// Every link on the way decides which file git reads, so each place counts.
 	var out []string
 	places := physicalPlaces(configFile)
-	if spelled := append(places, filepath.Clean(configFile)); slices.ContainsFunc(spelled, func(p string) bool { return isUnderAnyRoot(p, writable) }) {
+	if spelled := slices.Concat(places, []string{filepath.Clean(configFile)}); slices.ContainsFunc(spelled, func(p string) bool { return isUnderAnyRoot(p, writable) }) {
 		out = spelled
 	}
 	// Relative includes start from the folder that holds the config, or the link
