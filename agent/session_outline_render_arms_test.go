@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -26,9 +27,20 @@ func TestRenderOutlineLifecycleCallWithoutAJobResultRendersAsOrdinaryCall(t *tes
 // ref. It still gets a bracket, with an explicit placeholder in place of the ref.
 func TestRenderOutlineLifecycleBracketMarksAMissingChildRef(t *testing.T) {
 	t.Parallel()
+	steered := delegateSendToolResult(t, "d1", sendMessageResult{
+		Target:              "dlg_1",
+		DelegateID:          "dlg_1",
+		Type:                delegateResourceType,
+		Status:              jobstore.StatusRunning,
+		RunningInBackground: true,
+		Action:              "steered",
+	}, 4000)
 	entries := s3cov_entries(
 		s3cov_assistantCall("steering", &llm.ToolCallData{ID: "d1", Name: "delegate_send"}),
-		schema.NewTurn(schema.TurnToolResults, llm.ToolResult("d1", `{"delegate_id":"d-1","status":"running","running_in_background":true,"action":"steered"}`, false)),
+		schema.NewTurn(schema.TurnToolResults, llm.Message{
+			Role:    llm.RoleTool,
+			Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: steered}},
+		}),
 	)
 	content, _, _ := renderOutline(entries, 0, len(entries)-1)
 	if !strings.Contains(content, "delegate_send[status=running child=(none)]") {
