@@ -248,11 +248,7 @@ func TestHubForkCapabilityProjectionFencesRecoveryAndSubagents(t *testing.T) {
 		})
 	}
 	locks := hubcore.NewResumeLocks()
-	finish := locks.BeginForceStop([]string{"root"})
-	if _, err := locks.PersistForceStop([]string{"root"}, "root", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(false)
+	beginForceStopRecoveryForTest(t, locks, []string{"root"}, "root").Finish(false)
 	thread := appwire.Thread{Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}, Evener: appwire.EvenerThread{Ref: "local:root"}}
 	if got := applyHubForkCapability(hubcore.WebConfig{StateDir: t.TempDir(), ResumeLocks: locks}, thread); got.Evener.Capabilities.ForkFromTurn {
 		t.Fatal("current ResumeLocks recovery state re-advertised fork")
@@ -435,10 +431,7 @@ func TestHubExplicitResumeResponseAdvertisesClearedForkFence(t *testing.T) {
 	})
 	sessionID = id
 	locks := hubcore.NewResumeLocks()
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
 	if err := locks.ConfirmForceStop(sessionID); err != nil {
 		t.Fatal(err)
 	}
@@ -557,11 +550,7 @@ func TestHubForkAdmissionRefusesEveryProjectedRecoveryFence(t *testing.T) {
 		{
 			name: "explicit resume required",
 			fence: func(t *testing.T, cfg *hubcore.WebConfig, _, sessionID string) {
-				finish := cfg.ResumeLocks.BeginForceStop([]string{sessionID})
-				if _, err := cfg.ResumeLocks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-					t.Fatal(err)
-				}
-				finish.Finish(true)
+				beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{sessionID}, sessionID).Finish(true)
 			},
 			wantRefusal: isSessionRecoveryAdmissionError,
 		},
@@ -1114,11 +1103,7 @@ func TestHubForkValidatesParamsBeforeFencingOrDiscovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			locks := hubcore.NewResumeLocks()
-			finish := locks.BeginForceStop([]string{sessionID})
-			if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
+			beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID).Finish(true)
 			runDir := t.TempDir()
 			cfg := hubcore.WebConfig{
 				StateDir: stateDir, RunDir: runDir, ResumeLocks: locks,
@@ -1233,11 +1218,7 @@ func TestHubForkFencesBothTheRequestedAliasAndTheResolvedSession(t *testing.T) {
 		{
 			name: "resolved session needs an explicit resume",
 			fence: func(t *testing.T, cfg *hubcore.WebConfig, fencedID string) {
-				finish := cfg.ResumeLocks.BeginForceStop([]string{fencedID})
-				if _, err := cfg.ResumeLocks.PersistForceStop([]string{fencedID}, fencedID, daemonprocess.Target{}); err != nil {
-					t.Fatal(err)
-				}
-				finish.Finish(true)
+				beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{fencedID}, fencedID).Finish(true)
 			},
 		},
 		{
@@ -1369,11 +1350,7 @@ func TestHubForkReportsDeletionBeforeRecoveryWhicheverIdentitySortsFirst(t *test
 				t.Fatal(err)
 			}
 			locks := hubcore.NewResumeLocks()
-			finish := locks.BeginForceStop([]string{tc.liveID})
-			if _, err := locks.PersistForceStop([]string{tc.liveID}, tc.liveID, daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
+			beginForceStopRecoveryForTest(t, locks, []string{tc.liveID}, tc.liveID).Finish(true)
 			cfg := hubcore.WebConfig{
 				StateDir: stateDir, RunDir: runDir, Roster: roster,
 				ResumeLocks: locks, DeletionStore: store,
@@ -1756,11 +1733,7 @@ func TestHubForkFollowsTheRecoveryRedirectForAStoppedAlias(t *testing.T) {
 	// completed. No daemon remains — no roster entry and no rendezvous marker.
 	locks := hubcore.NewResumeLocks()
 	group := []string{aliasID, currentID}
-	finish := locks.BeginForceStop(group)
-	if _, err := locks.PersistForceStop(group, currentID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, locks, group, currentID).Finish(true)
 	epoch := locks.RecoveryState(aliasID).Epoch
 	if err := locks.ExplicitResumeCompleted(aliasID, epoch); err != nil {
 		t.Fatal(err)
@@ -2000,11 +1973,7 @@ func TestHubForkCapabilityFencesTheSessionAStableRefResolvesTo(t *testing.T) {
 		{
 			name: "resolved session needs an explicit resume",
 			fence: func(t *testing.T, locks *hubcore.ResumeLocks, sessionID string) {
-				finish := locks.BeginForceStop([]string{sessionID})
-				if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-					t.Fatal(err)
-				}
-				finish.Finish(true)
+				beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID).Finish(true)
 			},
 		},
 		{
@@ -2477,11 +2446,7 @@ func resumeThreeSessionIDs(t *testing.T) (string, string, string) {
 func recordResumeRedirect(t *testing.T, locks *hubcore.ResumeLocks, from, to string) {
 	t.Helper()
 	group := []string{from, to}
-	finish := locks.BeginForceStop(group)
-	if _, err := locks.PersistForceStop(group, to, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, locks, group, to).Finish(true)
 	epoch := locks.RecoveryState(from).Epoch
 	if err := locks.ExplicitResumeCompleted(from, epoch); err != nil {
 		t.Fatal(err)

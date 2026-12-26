@@ -56,6 +56,19 @@ type forceStopProberFunc func(rendezvous.Entry) hubcore.ProbeResult
 
 func (f forceStopProberFunc) Probe(entry rendezvous.Entry) hubcore.ProbeResult { return f(entry) }
 
+// beginForceStopRecoveryForTest starts a force-stop fence over aliases and
+// persists sessionID as the recovery target, leaving the fence held for the
+// caller to confirm exit and finish. Callers keep their own order around the
+// persisted recovery obligation.
+func beginForceStopRecoveryForTest(t *testing.T, locks *hubcore.ResumeLocks, aliases []string, sessionID string) *hubcore.ForceStopFence {
+	t.Helper()
+	finish := locks.BeginForceStop(aliases)
+	if _, err := locks.PersistForceStop(aliases, sessionID, daemonprocess.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	return finish
+}
+
 type fixtureExitProcess struct {
 	input   io.Closer
 	command *exec.Cmd

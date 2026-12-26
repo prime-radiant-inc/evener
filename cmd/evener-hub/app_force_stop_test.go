@@ -201,36 +201,51 @@ func TestForceStopRejectsAmbiguousAndForeignTargets(t *testing.T) {
 	}
 }
 
-func TestForceStopRevalidationComparesTimestampInstants(t *testing.T) {
-	runDir := t.TempDir()
-	entry := rendezvous.Entry{PID: 4242, SessionID: "current", WorkspaceRef: "local:stable", StartedAt: time.Date(2026, 9, 7, 12, 0, 0, 0, time.FixedZone("offset", 1200))}
-	writeRendezvous(t, runDir, entry)
-	previous, err := forceStopEntry(runDir, "stable", nil, nil, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := forceStopOwnershipUnchanged(runDir, "stable", previous, nil, ""); err != nil {
-		t.Fatalf("identical persisted timestamp rejected: %v", err)
-	}
-	entry.StartedAt = entry.StartedAt.Add(time.Second)
-	writeRendezvous(t, runDir, entry)
-	if err := forceStopOwnershipUnchanged(runDir, "stable", previous, nil, ""); err == nil {
-		t.Fatal("changed start instant accepted")
-	}
+type forceStopOwnershipRevalidationCase struct {
+	name    string
+	mutate  func(*rendezvous.Entry)
+	wantErr bool
 }
 
-func TestForceStopRejectsDiscoveryChangeDuringLockedRevalidation(t *testing.T) {
-	runDir := t.TempDir()
-	entry := rendezvous.Entry{PID: 4242, SessionID: "current", WorkspaceRef: "local:stable"}
-	writeRendezvous(t, runDir, entry)
-	previous, err := forceStopEntry(runDir, "stable", nil, nil, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry.InstanceID = "replacement"
-	writeRendezvous(t, runDir, entry)
-	if err := forceStopOwnershipUnchanged(runDir, "stable", previous, nil, ""); err == nil {
-		t.Fatal("changed discovery accepted")
+func TestForceStopOwnershipRevalidation(t *testing.T) {
+	for _, tc := range []forceStopOwnershipRevalidationCase{
+		{
+			name: "unchanged instant across zones",
+			// The same instant, but formatted with a non-UTC offset.
+			mutate: func(*rendezvous.Entry) {},
+		},
+		{
+			name:    "changed start instant",
+			mutate:  func(entry *rendezvous.Entry) { entry.StartedAt = entry.StartedAt.Add(time.Second) },
+			wantErr: true,
+		},
+		{
+			name:    "changed discovery instance",
+			mutate:  func(entry *rendezvous.Entry) { entry.InstanceID = "replacement" },
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runDir := t.TempDir()
+			entry := rendezvous.Entry{
+				PID: 4242, SessionID: "current", WorkspaceRef: "local:stable",
+				StartedAt: time.Date(2026, 9, 7, 12, 0, 0, 0, time.FixedZone("offset", 1200)),
+			}
+			writeRendezvous(t, runDir, entry)
+			previous, err := forceStopEntry(runDir, "stable", nil, nil, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(&entry)
+			writeRendezvous(t, runDir, entry)
+			err = forceStopOwnershipUnchanged(runDir, "stable", previous, nil, "")
+			if tc.wantErr && err == nil {
+				t.Fatal("changed identity accepted")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("identical persisted timestamp rejected: %v", err)
+			}
+		})
 	}
 }
 
@@ -287,10 +302,7 @@ func TestForceStopPreservesSuccessAfterRosterRefreshFailure(t *testing.T) {
 // roster, inputs, and attention are left stale.
 func TestConfirmedStoppedShortcutRefreshesAfterStop(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
-	finish := locks.BeginForceStop([]string{webTestSessionID})
-	if _, err := locks.PersistForceStop([]string{webTestSessionID}, webTestSessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, locks, []string{webTestSessionID}, webTestSessionID)
 	if err := locks.ConfirmForceStop(webTestSessionID); err != nil {
 		t.Fatal(err)
 	}
@@ -950,11 +962,7 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 func TestSessionRecoveryRejectsOldActionsAfterExplicitResume(t *testing.T) {
 	cfg := hubcore.WebConfig{ResumeLocks: hubcore.NewResumeLocks()}
 	oldEpoch := sessionRecoveryState(cfg, "local:stable", "").Epoch
-	finish := cfg.ResumeLocks.BeginForceStop([]string{"stable", "current"})
-	if _, err := cfg.ResumeLocks.PersistForceStop([]string{"stable", "current"}, "current", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{"stable", "current"}, "current").Finish(true)
 	epoch := sessionRecoveryState(cfg, "local:current", "").Epoch
 	if err := cfg.ResumeLocks.ExplicitResumeCompleted("current", epoch); err != nil {
 		t.Fatal(err)
@@ -968,7 +976,7 @@ func TestSessionRecoveryRejectsOldActionsAfterExplicitResume(t *testing.T) {
 	if err := sessionActionRecoveryError(t.Context(), cfg, "local:current", "", epoch); err != nil {
 		t.Fatalf("fresh action refused: %v", err)
 	}
-	finish = cfg.ResumeLocks.BeginForceStop([]string{"stable", "current"})
+	finish := cfg.ResumeLocks.BeginForceStop([]string{"stable", "current"})
 	finish.Finish(false)
 	if state := sessionRecoveryState(cfg, "local:stable", ""); state.ResumeRequired || state.Stopping != 0 {
 		t.Fatalf("failed stop declared session stopped: %+v", state)
@@ -979,11 +987,7 @@ func TestTurnStartDoesNotRetryRecoveryRejectionAfterExplicitResume(t *testing.T)
 	cfg := hubcore.WebConfig{ResumeLocks: hubcore.NewResumeLocks()}
 	const ref = "local:recovery-waiter"
 	oldEpoch := sessionRecoveryState(cfg, ref, "").Epoch
-	finish := cfg.ResumeLocks.BeginForceStop([]string{"recovery-waiter"})
-	if _, err := cfg.ResumeLocks.PersistForceStop([]string{"recovery-waiter"}, "recovery-waiter", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{"recovery-waiter"}, "recovery-waiter").Finish(true)
 	if err := cfg.ResumeLocks.ExplicitResumeCompleted("recovery-waiter", cfg.ResumeLocks.RecoveryState("recovery-waiter").Epoch); err != nil {
 		t.Fatal(err)
 	}
@@ -1161,19 +1165,11 @@ func TestRecoveryAdmissionUsesNativeTargetAndPreservesRetryEpoch(t *testing.T) {
 			if !ok || admission.sessionID != tc.target {
 				t.Fatalf("admission=%+v present=%v", admission, ok)
 			}
-			other := cfg.ResumeLocks.BeginForceStop([]string{"unrelated"})
-			if _, err := cfg.ResumeLocks.PersistForceStop([]string{"unrelated"}, "unrelated", daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			other.Finish(true)
+			beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{"unrelated"}, "unrelated").Finish(true)
 			if err := sessionActionRecoveryError(t.Context(), cfg, "", tc.target, sessionRequestRecoveryEpoch(ctx, cfg, "", tc.target)); err != nil {
 				t.Fatalf("another session invalidated this admission: %v", err)
 			}
-			finish := cfg.ResumeLocks.BeginForceStop([]string{tc.target})
-			if _, err := cfg.ResumeLocks.PersistForceStop([]string{tc.target}, tc.target, daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
+			beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{tc.target}, tc.target).Finish(true)
 			if err := cfg.ResumeLocks.ExplicitResumeCompleted(tc.target, cfg.ResumeLocks.RecoveryState(tc.target).Epoch); err != nil {
 				t.Fatal(err)
 			}
@@ -1241,11 +1237,7 @@ func TestSandboxApprovalCannotCrossSessionRecovery(t *testing.T) {
 				} else {
 					ctx = admitSessionRecovery(ctx, cfg, message)
 				}
-				finish := cfg.ResumeLocks.BeginForceStop([]string{"owner"})
-				if _, err := cfg.ResumeLocks.PersistForceStop([]string{"owner"}, "owner", daemonprocess.Target{}); err != nil {
-					t.Fatal(err)
-				}
-				finish.Finish(true)
+				beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{"owner"}, "owner").Finish(true)
 				if err := cfg.ResumeLocks.ExplicitResumeCompleted("owner", cfg.ResumeLocks.RecoveryState("owner").Epoch); err != nil {
 					t.Fatal(err)
 				}
@@ -1307,11 +1299,7 @@ func TestCapturedSessionActionsRejectAdmissionBeforeRecovery(t *testing.T) {
 				"reasoningEffort": "high", "model": "test", "modelProvider": "test",
 			}
 			ctx := admitSessionRecovery(t.Context(), cfg, appwire.RequestMessage(appwire.NewIntID(1), method, params))
-			finish := cfg.ResumeLocks.BeginForceStop([]string{"admitted-session"})
-			if _, err := cfg.ResumeLocks.PersistForceStop([]string{"admitted-session"}, "admitted-session", daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
+			beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{"admitted-session"}, "admitted-session").Finish(true)
 			if err := cfg.ResumeLocks.ExplicitResumeCompleted("admitted-session", cfg.ResumeLocks.RecoveryState("admitted-session").Epoch); err != nil {
 				t.Fatal(err)
 			}
@@ -1419,11 +1407,7 @@ func TestConnectionRecoveryFenceIncludesUnreadActionsAndConnectionsBornDuringSto
 	if sessionConnectionRecoveryError(fresh, cfg, "", "current") != nil {
 		t.Fatal("fresh connection remained stale")
 	}
-	finish = cfg.ResumeLocks.BeginForceStop([]string{"current"})
-	if _, err := cfg.ResumeLocks.PersistForceStop([]string{"current"}, "current", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{"current"}, "current").Finish(true)
 	fresh = admitSessionConnection(t.Context(), cfg)
 	if _, err := hubThreadAutoResume(fresh, cfg, appsource.NewRegistry(), appwire.ThreadResumeParams{Session: "current"}); err == nil {
 		t.Fatal("fresh connection automatically cleared explicit resume requirement")
@@ -1606,22 +1590,14 @@ func TestForceStopRejectsExitedConflictingTargetsWithoutAuthority(t *testing.T) 
 
 func TestForceStopRejectsRecoveryAuthorityChangedAfterDiscovery(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
-	finish := locks.BeginForceStop([]string{"A", "B"})
-	if _, err := locks.PersistForceStop([]string{"A", "B"}, "B", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, locks, []string{"A", "B"}, "B").Finish(true)
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, rendezvous.Entry{PID: 101, SessionID: "B", ThreadID: "B", WorkspaceRef: "local:A"})
 	var events []string
 	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
 		// A competing stop commits new authority after discovery, before this
 		// request acquires its alias reservations.
-		finish := locks.BeginForceStop([]string{"B", "C"})
-		if _, err := locks.PersistForceStop([]string{"B", "C"}, "C", daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
+		beginForceStopRecoveryForTest(t, locks, []string{"B", "C"}, "C").Finish(true)
 		return &forceStopProcess{events: &events}, nil
 	})}
 	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:B"}, nil); err == nil {
@@ -1637,11 +1613,7 @@ func TestForceStopRejectsRecoveryAuthorityChangedAfterDiscovery(t *testing.T) {
 
 func TestForceStopRejectsSoleExitedMarkerForSupersededTarget(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
-	finish := locks.BeginForceStop([]string{"B", "C"})
-	if _, err := locks.PersistForceStop([]string{"B", "C"}, "C", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	beginForceStopRecoveryForTest(t, locks, []string{"B", "C"}, "C").Finish(true)
 	cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) { return nil, daemonprocess.ErrExited })}
 	writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: 101, SessionID: "B", ThreadID: "B", WorkspaceRef: "local:A"})
 	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:B"}, nil); err == nil {
@@ -1649,6 +1621,828 @@ func TestForceStopRejectsSoleExitedMarkerForSupersededTarget(t *testing.T) {
 	}
 	if got := locks.RecoveryState("B").ResumeSessionID; got != "C" {
 		t.Fatalf("durable current target overwritten: %q", got)
+	}
+}
+
+// TestForceStopExpectedDaemonRevalidationUnderLocks swaps ownership while the
+// stop waits for an alias lock. The refusal is the composite fence: the
+// existing ownership revalidation compares full rendezvous entries (strictly
+// stronger than the identity fingerprint), so any swap the expected-identity
+// recheck would catch is caught there first; what this pins is that no signal
+// is ever delivered across a mid-wait replacement.
+func TestForceStopExpectedDaemonRevalidationUnderLocks(t *testing.T) {
+	runDir := t.TempDir()
+	entry := rendezvous.Entry{PID: 4304, SessionID: "current", ThreadID: "current", WorkspaceRef: "local:stable", StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now()}
+	writeRendezvous(t, runDir, entry)
+	expected := daemonIdentity(entry)
+	locks := hubcore.NewResumeLocks()
+	locks.For("stable").Lock()
+	var events []string
+	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+		events = append(events, "open")
+		return &forceStopProcess{events: &events}, nil
+	})}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:current", ExpectedDaemon: &expected}, nil)
+	}()
+	// Wait until the attempt holds the recovery fence (BeginForceStop runs
+	// before the alias locks), so the swap lands while it waits.
+	deadline := time.Now().Add(10 * time.Second)
+	for locks.RecoveryState("current").Stopping == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("force stop did not reach the recovery fence")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	replacement := entry
+	replacement.StartedAt = entry.StartedAt.Add(time.Second)
+	if err := rendezvous.Remove(runDir, entry.PID); err != nil {
+		t.Fatal(err)
+	}
+	writeRendezvous(t, runDir, replacement)
+	locks.For("stable").Unlock()
+	if err := <-errCh; err == nil {
+		t.Fatal("force stop signaled across a mid-wait ownership change")
+	}
+	if slices.Contains(events, "kill") {
+		t.Fatalf("replacement was signaled: %v", events)
+	}
+	if state := locks.RecoveryState("current"); state.Stopping != 0 || state.ResumeRequired {
+		t.Fatalf("refused stop left a recovery fence: %+v", state)
+	}
+}
+
+// TestForceStopResolvesExactIdentityAmongSameRefResidents is the M5 regression:
+// two live residents share the requested ref but are different daemons, so the
+// ref alone cannot choose between them. A request carrying the addressed
+// daemon's full rendered identity must resolve and stop exactly that daemon
+// instead of failing the ref-ambiguity check before the identity is consulted.
+func TestForceStopResolvesExactIdentityAmongSameRefResidents(t *testing.T) {
+	runDir := t.TempDir()
+	const shared = "shared-ref"
+	addressed := rendezvous.Entry{PID: 4311, SessionID: shared, ThreadID: shared, WorkspaceRef: "local:" + shared, StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now()}
+	other := addressed
+	other.PID = 4312
+	other.StartedAt = addressed.StartedAt.Add(time.Second)
+	other.StateDir = t.TempDir()
+	writeRendezvous(t, runDir, addressed)
+	writeRendezvous(t, runDir, other)
+
+	var opened []int
+	var events []string
+	controller := forceStopControllerFunc(func(target daemonprocess.Target) (daemonprocess.Process, error) {
+		opened = append(opened, target.PID)
+		if target.PID != addressed.PID {
+			t.Errorf("force stop opened PID %d, want the addressed %d", target.PID, addressed.PID)
+		}
+		return &forceStopProcess{events: &events}, nil
+	})
+	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: hubcore.NewResumeLocks(), DaemonProcesses: controller}
+	expected := daemonIdentity(addressed)
+	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + shared, ExpectedDaemon: &expected}, nil); err != nil {
+		t.Fatalf("addressed daemon was not resolved: %v", err)
+	}
+	if !reflect.DeepEqual(opened, []int{addressed.PID}) {
+		t.Fatalf("opened daemons = %v, want only the addressed %d", opened, addressed.PID)
+	}
+	if !reflect.DeepEqual(events, []string{"kill", "wait", "close"}) {
+		t.Fatalf("stop events = %v", events)
+	}
+}
+
+// TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp pins the
+// interleaving RoboRev found: ordinary shutdown's confirmed-stopped no-op holds
+// the session's alias reservation across its final HasActiveResume check and
+// its success return, but a new explicit Resume could still register inside
+// that window (RegisterResume only took the registry mutex), wait on the held
+// alias lock, and launch after shutdown had already reported success. The no-op
+// is blocked on the reservation here, so a registration admitted while that
+// reservation is held is exactly a registration landing in that window.
+func TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks := hubcore.NewResumeLocks()
+		sessionID := hubtest.SessionID(t)
+		finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
+		if err := locks.ConfirmForceStop(sessionID); err != nil {
+			t.Fatal(err)
+		}
+		finish.Finish(true)
+		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
+		held := locks.For(sessionID)
+		held.Lock()
+		noopDone := make(chan struct{})
+		go func() {
+			if _, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, false, nil); err != nil {
+				t.Errorf("confirmed-stopped no-op: %v", err)
+			}
+			close(noopDone)
+		}()
+		synctest.Wait() // the no-op is now blocked acquiring the alias reservation
+		registered := make(chan error, 1)
+		go func() {
+			_, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
+			registered <- err
+		}()
+		synctest.Wait() // a committed registration would now be admitted
+		select {
+		case err := <-registered:
+			held.Unlock()
+			<-noopDone
+			t.Fatalf("RegisterResume was admitted while the confirmed-stopped no-op held the alias reservation: %v", err)
+		default:
+		}
+		held.Unlock()
+		<-noopDone
+		// The no-op published its stopped decision while it held the
+		// reservation, so the registration that was waiting on the alias must
+		// re-admit on a snapshot taken after the decision instead of launching
+		// on one taken before shutdown reported success.
+		if err := <-registered; !errors.Is(err, hubcore.ErrResumeInvalidated) {
+			t.Fatalf("waiting registration after the no-op = %v, want ErrResumeInvalidated", err)
+		}
+		fresh, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh.Complete(nil)
+	})
+}
+
+// TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration pins the admission
+// race RoboRev found: ordinary shutdown's confirmed-stopped no-op only
+// serialized with RegisterResume, so a Resume registration already waiting for
+// the alias when the no-op decided could register with its pre-decision
+// snapshot the moment the no-op released — launching after shutdown had
+// already reported success. The no-op must invalidate that snapshot as it
+// publishes the decision; the waiter then re-admits afterwards.
+func TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks := hubcore.NewResumeLocks()
+		sessionID := hubtest.SessionID(t)
+		finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
+		if err := locks.ConfirmForceStop(sessionID); err != nil {
+			t.Fatal(err)
+		}
+		finish.Finish(true)
+		store, err := hubcore.NewDeletionStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Block the no-op on its first under-reservation deletion check, so it
+		// holds the alias reservation while the registration waits for it.
+		entered, release := make(chan struct{}), make(chan struct{})
+		blocked := false
+		original := deletionTargetState
+		deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
+			if !blocked {
+				blocked = true
+				close(entered)
+				<-release
+			}
+			return "", false
+		}
+		defer func() { deletionTargetState = original }()
+		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, DeletionStore: store}
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- shutdownThreadTolerateExited(t.Context(), cfg, appsource.NewRegistry(), appwire.ThreadShutdownParams{Ref: "local:" + sessionID})
+		}()
+		<-entered // the no-op holds the alias reservation
+		epochs := map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch}
+		registered := make(chan error, 1)
+		go func() {
+			_, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, epochs)
+			registered <- err
+		}()
+		synctest.Wait() // the registration is now waiting for the held alias
+		close(release)
+		if err := <-stopped; err != nil {
+			t.Fatalf("confirmed-stopped shutdown no-op: %v", err)
+		}
+		if err := <-registered; !errors.Is(err, hubcore.ErrResumeInvalidated) {
+			t.Fatalf("registration waiting across the no-op = %v, want ErrResumeInvalidated", err)
+		}
+		// The decision is published: a fresh admission snapshot registers.
+		active, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		active.Complete(nil)
+	})
+}
+
+// TestShutdownConfirmedStoppedRefreshesRoster pins the confirmed-stopped
+// shutdown fast path's parity with the force-stop shortcut: returning success
+// while cfg.Roster still advertises the session leaves the frontend's
+// live/stopped projection stale until the next watcher pass, so the fast path
+// must run the same refresh before returning.
+func TestShutdownConfirmedStoppedRefreshesRoster(t *testing.T) {
+	locks := hubcore.NewResumeLocks()
+	sessionID := hubtest.SessionID(t)
+	finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
+	if err := locks.ConfirmForceStop(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	finish.Finish(true)
+	refreshed := false
+	original := hubRosterRefresh
+	hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
+		refreshed = true
+		return nil
+	}
+	defer func() { hubRosterRefresh = original }()
+	cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, Roster: hubcore.NewRoster(t.TempDir(), nil)}
+	if err := shutdownThreadTolerateExited(t.Context(), cfg, appsource.NewRegistry(), appwire.ThreadShutdownParams{Ref: "local:" + sessionID}); err != nil {
+		t.Fatalf("confirmed-stopped shutdown no-op: %v", err)
+	}
+	if !refreshed {
+		t.Fatal("confirmed-stopped shutdown fast path returned success without refreshing the roster")
+	}
+}
+
+// TestForceStopResumeCleanupFailureIsUnavailable pins the force-stop boundary
+// classification: a retained child-cleanup failure from stop.Wait is a
+// retryable "cleanup remains unconfirmed" state and must reach the RPC layer as
+// Unavailable, not as a raw resumeCleanupError that maps to Internal.
+func TestForceStopResumeCleanupFailureIsUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks := hubcore.NewResumeLocks()
+		sessionID := hubtest.SessionID(t)
+		active, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanupErr := &resumeCleanupError{cause: errors.New("fixture child cleanup denied")}
+		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
+		}()
+		synctest.Wait() // force stop canceled the registered Resume and is waiting on cleanup
+		active.Complete(cleanupErr)
+		err = <-stopped
+		if err == nil {
+			t.Fatal("unconfirmed cleanup reported success")
+		}
+		if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
+			t.Fatalf("force stop cleanup failure wire code = %d, want %d (Unavailable): %v", code, appwire.CodeUnavailable, err)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("cleanup classification replaced a context error: %v", err)
+		}
+	})
+}
+
+// TestForceStopConfirmedStoppedCleanupFailureIsUnavailable pins the second
+// stop/cleanup boundary. confirmedStoppedWithoutClaim cancels and drains the
+// recovery group's in-flight Resume; when that retained child cleanup cannot be
+// confirmed, the error must reach the RPC layer as retryable Unavailable, not
+// raw. The Resume is registered on a sibling alias so the top-of-function stop
+// cannot see it and this path owns the failure.
+func TestForceStopConfirmedStoppedCleanupFailureIsUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks := hubcore.NewResumeLocks()
+		sessionID := hubtest.SessionID(t)
+		sibling := hubtest.SessionID(t)
+		finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID, sibling}, sessionID)
+		if err := locks.ConfirmForceStop(sessionID); err != nil {
+			t.Fatal(err)
+		}
+		finish.Finish(true)
+		active, err := locks.RegisterResume(t.Context(), sibling, []string{sibling}, map[string]uint64{sibling: locks.RecoveryState(sibling).Epoch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
+		}()
+		synctest.Wait() // force stop reached the recovery group's cleanup wait
+		active.Complete(&resumeCleanupError{cause: errors.New("fixture child cleanup denied")})
+		err = <-stopped
+		if err == nil {
+			t.Fatal("unconfirmed cleanup reported success")
+		}
+		if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
+			t.Fatalf("confirmed-stopped cleanup failure wire code = %d, want %d (Unavailable): %v", code, appwire.CodeUnavailable, err)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("cleanup classification replaced a context error: %v", err)
+		}
+	})
+}
+
+// TestForceStopPostDiscoveryCleanupFailureIsUnavailable pins the post-discovery
+// cancelActiveResumes boundary. A Resume that registered during process
+// discovery is reached through the verified entry's aliases, not the requested
+// ref alias; its retained child cleanup failure must classify as retryable
+// Unavailable, not raw.
+func TestForceStopPostDiscoveryCleanupFailureIsUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runDir := t.TempDir()
+		stable := hubtest.SessionID(t)
+		current := hubtest.SessionID(t)
+		entry := rendezvous.Entry{
+			PID: 4242, SessionID: current, ThreadID: current,
+			WorkspaceRef: "local:" + stable, StateDir: t.TempDir(),
+			Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+		}
+		writeRendezvous(t, runDir, entry)
+		locks := hubcore.NewResumeLocks()
+		// Registered on the entry's current alias, so the top-of-function stop
+		// on the requested stable alias sees no active Resume.
+		active, err := locks.RegisterResume(t.Context(), current, []string{current}, map[string]uint64{current: locks.RecoveryState(current).Epoch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		cfg := hubcore.WebConfig{
+			RunDir: runDir, ResumeLocks: locks,
+			DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+				return &forceStopProcess{events: &events}, nil
+			}),
+		}
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + stable}, nil)
+		}()
+		synctest.Wait() // force stop reached the post-discovery cleanup wait
+		active.Complete(&resumeCleanupError{cause: errors.New("fixture child cleanup denied")})
+		err = <-stopped
+		if err == nil {
+			t.Fatal("unconfirmed cleanup reported success")
+		}
+		if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
+			t.Fatalf("post-discovery cleanup failure wire code = %d, want %d (Unavailable): %v", code, appwire.CodeUnavailable, err)
+		}
+	})
+}
+
+// TestConfirmedStoppedNoOpToleratesDiscoveryErrorWhenNotStopping pins Low 3:
+// for the ordinary shutdown caller (!stopResumes) a transient strict-discovery
+// failure must fall through to the tolerant source attempt rather than failing
+// thread/shutdown for a session whose recovery state is already
+// ResumeRequired && ExitConfirmed. The destructive stopResumes path must keep
+// blocking on the same failure.
+func TestConfirmedStoppedNoOpToleratesDiscoveryErrorWhenNotStopping(t *testing.T) {
+	locks := hubcore.NewResumeLocks()
+	sessionID := hubtest.SessionID(t)
+	finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
+	if err := locks.ConfirmForceStop(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	finish.Finish(true)
+	runDir := t.TempDir()
+	// A pid-named but undecodable rendezvous file fails the strict read.
+	if err := os.WriteFile(filepath.Join(runDir, "9999.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rendezvous.ListStrict(runDir); err == nil {
+		t.Fatal("fixture discovery did not fail")
+	}
+	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks}
+	stopped, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, false, nil)
+	if err != nil {
+		t.Fatalf("ordinary shutdown no-op failed on a discovery error: %v", err)
+	}
+	if stopped {
+		t.Fatal("a corrupt discovery read must not prove the session stopped")
+	}
+	if _, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, true, nil); err == nil {
+		t.Fatal("force stop must block on a strict discovery failure")
+	} else if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
+		t.Fatalf("force stop discovery failure wire code = %d, want %d (Unavailable)", code, appwire.CodeUnavailable)
+	}
+}
+
+type forceStopFenceCase struct {
+	name                  string
+	inFlight              bool
+	typedErrorOnly        bool
+	checkActiveBeforeWait bool
+	setup                 func(t *testing.T, f *forceStopFenceFixture)
+	verify                func(t *testing.T, f *forceStopFenceFixture)
+}
+
+type forceStopFenceFixture struct {
+	t           *testing.T
+	runDir      string
+	locks       *hubcore.ResumeLocks
+	cfg         hubcore.WebConfig
+	events      []string
+	ref         string
+	sessionID   string
+	expected    appwire.DaemonIdentity
+	active      *hubcore.ActiveResume
+	connection  uint64
+	resumeEpoch uint64
+}
+
+func (f *forceStopFenceFixture) recordOpens() {
+	f.cfg.DaemonProcesses = forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+		f.events = append(f.events, "open")
+		return &forceStopProcess{events: &f.events}, nil
+	})
+}
+
+func TestForceStopFenceRefusals(t *testing.T) {
+	writeEntry := func(t *testing.T, runDir string, entry rendezvous.Entry) {
+		t.Helper()
+		writeRendezvous(t, runDir, entry)
+	}
+	noKill := func(t *testing.T, f *forceStopFenceFixture) {
+		t.Helper()
+		if slices.Contains(f.events, "kill") {
+			t.Fatalf("stale force stop killed a process: %v", f.events)
+		}
+	}
+	tests := []forceStopFenceCase{
+		{
+			name: "stale clear alias",
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				preClear := rendezvous.Entry{
+					PID: 4301, SessionID: "pre-clear", ThreadID: "pre-clear", WorkspaceRef: "local:pre-clear",
+					StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion,
+					Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, preClear)
+				f.expected = daemonIdentity(preClear)
+				postClear := preClear
+				postClear.SessionID = "post-clear"
+				postClear.ThreadID = "post-clear"
+				postClear.WorkspaceRef = "local:post-clear"
+				if err := rendezvous.Remove(f.runDir, preClear.PID); err != nil {
+					t.Fatal(err)
+				}
+				writeEntry(t, f.runDir, postClear)
+				f.ref = "local:post-clear"
+				f.cfg = hubcore.WebConfig{RunDir: f.runDir, ResumeLocks: f.locks}
+				f.recordOpens()
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				if len(f.events) != 0 {
+					t.Fatalf("stale expected daemon reached process controller: %v", f.events)
+				}
+				state := f.locks.RecoveryState("post-clear")
+				if state.Stopping != 0 || state.ResumeRequired {
+					t.Fatalf("stale expected daemon changed recovery state: %+v", state)
+				}
+			},
+		},
+		{
+			name: "PID reuse",
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				entry := rendezvous.Entry{
+					PID: 4302, SessionID: "reused", ThreadID: "reused", WorkspaceRef: "local:reused",
+					StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion,
+					Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, entry)
+				f.expected = daemonIdentity(entry)
+				restarted := entry
+				restarted.StartedAt = entry.StartedAt.Add(time.Second)
+				if err := rendezvous.Remove(f.runDir, entry.PID); err != nil {
+					t.Fatal(err)
+				}
+				writeEntry(t, f.runDir, restarted)
+				f.ref = "local:reused"
+				f.cfg = hubcore.WebConfig{RunDir: f.runDir, ResumeLocks: f.locks}
+				f.recordOpens()
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				if len(f.events) != 0 {
+					t.Fatalf("stale expected daemon reached process controller: %v", f.events)
+				}
+			},
+		},
+		{
+			name: "protocol change",
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				entry := rendezvous.Entry{
+					PID: 4303, SessionID: "proto", ThreadID: "proto", WorkspaceRef: "local:proto",
+					StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion,
+					Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, entry)
+				f.expected = daemonIdentity(entry)
+				restarted := entry
+				restarted.Protocol = "evener-appwire-v3"
+				if err := rendezvous.Remove(f.runDir, entry.PID); err != nil {
+					t.Fatal(err)
+				}
+				writeEntry(t, f.runDir, restarted)
+				f.ref = "local:proto"
+				f.cfg = hubcore.WebConfig{RunDir: f.runDir, ResumeLocks: f.locks}
+				f.recordOpens()
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				if len(f.events) != 0 {
+					t.Fatalf("stale expected daemon reached process controller: %v", f.events)
+				}
+			},
+		},
+		{
+			name: "malicious arbitrary input",
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				entry := rendezvous.Entry{
+					PID: 4305, SessionID: "victim", ThreadID: "victim", WorkspaceRef: "local:victim",
+					StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion,
+					Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, entry)
+				f.expected = appwire.DaemonIdentity{
+					Ref: "local:victim", PID: 1, StartedAt: "1970-01-01T00:00:00Z", Generation: "deadbeef",
+				}
+				f.ref = "local:victim"
+				f.cfg = hubcore.WebConfig{RunDir: f.runDir, ResumeLocks: f.locks}
+				f.recordOpens()
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				if len(f.events) != 0 {
+					t.Fatalf("malicious expected daemon reached process controller: %v", f.events)
+				}
+			},
+		},
+		{
+			name:           "stale identity among same-ref residents",
+			typedErrorOnly: true,
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				rotated := rendezvous.Entry{
+					PID: 4321, SessionID: "shared-ref", ThreadID: "shared-ref", WorkspaceRef: "local:shared-ref",
+					Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				f.expected = daemonIdentity(rotated)
+				current := rotated
+				current.PID = 4322
+				current.StateDir = t.TempDir()
+				current.StartedAt = rotated.StartedAt.Add(time.Second)
+				twin := current
+				twin.PID = 4323
+				twin.StartedAt = current.StartedAt.Add(time.Second)
+				twin.StateDir = t.TempDir()
+				writeEntry(t, f.runDir, current)
+				writeEntry(t, f.runDir, twin)
+				f.ref = "local:shared-ref"
+				f.cfg = hubcore.WebConfig{
+					RunDir: f.runDir, ResumeLocks: f.locks,
+					DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+						return &forceStopProcess{events: &f.events}, nil
+					}),
+				}
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				for _, event := range f.events {
+					if event == "kill" || event == "wait" {
+						t.Fatalf("stale force stop signaled a same-ref resident: %v", f.events)
+					}
+				}
+				state := f.locks.RecoveryState("shared-ref")
+				if state.Stopping != 0 || state.ResumeRequired {
+					t.Fatalf("stale force stop changed recovery state: %+v", state)
+				}
+			},
+		},
+		{
+			name:                  "stale expected daemon does not cancel resume",
+			inFlight:              true,
+			checkActiveBeforeWait: true,
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				sessionID := hubtest.SessionID(t)
+				entry := rendezvous.Entry{
+					PID: 4301, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + sessionID,
+					Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, entry)
+				f.expected = daemonIdentity(entry)
+				f.expected.Generation = "stale-rendered-identity"
+				active, err := f.locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: f.locks.RecoveryState(sessionID).Epoch})
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.active = active
+				f.ref = "local:" + sessionID
+				f.cfg = hubcore.WebConfig{RunDir: f.runDir, ResumeLocks: f.locks}
+			},
+		},
+		{
+			name:     "identity revalidated under fence before canceling resume",
+			inFlight: true,
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				sessionID := hubtest.SessionID(t)
+				entry := rendezvous.Entry{
+					PID: 4301, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + sessionID,
+					Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, entry)
+				f.expected = daemonIdentity(entry)
+				replacement := entry
+				replacement.PID = 4302
+				replacement.StartedAt = entry.StartedAt.Add(time.Second)
+				store, err := hubcore.NewDeletionStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The replacement claim lands after pre-fence validation but
+				// before cancellation, via the first under-reservation check.
+				swapped := false
+				original := deletionTargetState
+				deletionTargetState = func(_ *hubcore.DeletionStore, ref, _ string) (hubcore.DeletionState, bool) {
+					if ref == "" && !swapped {
+						swapped = true
+						if err := rendezvous.Remove(f.runDir, entry.PID); err != nil {
+							t.Error(err)
+						}
+						if _, err := rendezvous.Write(f.runDir, replacement); err != nil {
+							t.Error(err)
+						}
+					}
+					return "", false
+				}
+				t.Cleanup(func() { deletionTargetState = original })
+				f.ref = "local:" + sessionID
+				f.sessionID = sessionID
+				f.cfg = hubcore.WebConfig{
+					RunDir: f.runDir, ResumeLocks: f.locks, DeletionStore: store,
+					DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+						f.events = append(f.events, "open")
+						registered, err := f.locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: f.locks.RecoveryState(sessionID).Epoch})
+						if err != nil {
+							return nil, err
+						}
+						f.active = registered
+						return &forceStopProcess{events: &f.events}, nil
+					}),
+				}
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				noKill(t, f)
+			},
+		},
+		{
+			name:     "fence refusal leaves admission epochs unchanged",
+			inFlight: true,
+			setup: func(t *testing.T, f *forceStopFenceFixture) {
+				f.runDir = t.TempDir()
+				sessionID := hubtest.SessionID(t)
+				entry := rendezvous.Entry{
+					PID: 4301, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + sessionID,
+					Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+				}
+				writeEntry(t, f.runDir, entry)
+				f.expected = daemonIdentity(entry)
+				replacement := entry
+				replacement.PID = 4302
+				replacement.StartedAt = entry.StartedAt.Add(time.Second)
+				store, err := hubcore.NewDeletionStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				swapped := false
+				original := deletionTargetState
+				deletionTargetState = func(_ *hubcore.DeletionStore, ref, _ string) (hubcore.DeletionState, bool) {
+					if ref == "" && !swapped {
+						swapped = true
+						if err := rendezvous.Remove(f.runDir, entry.PID); err != nil {
+							t.Error(err)
+						}
+						if _, err := rendezvous.Write(f.runDir, replacement); err != nil {
+							t.Error(err)
+						}
+					}
+					return "", false
+				}
+				t.Cleanup(func() { deletionTargetState = original })
+				f.ref = "local:" + sessionID
+				f.sessionID = sessionID
+				f.cfg = hubcore.WebConfig{
+					RunDir: f.runDir, ResumeLocks: f.locks, DeletionStore: store,
+					DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+						f.events = append(f.events, "open")
+						registered, err := f.locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: f.locks.RecoveryState(sessionID).Epoch})
+						if err != nil {
+							return nil, err
+						}
+						f.active = registered
+						f.resumeEpoch = f.locks.RecoveryState(sessionID).Epoch
+						return &forceStopProcess{events: &f.events}, nil
+					}),
+				}
+				// A connection established before the fence captured this
+				// sequence; a refusal that canceled nothing must not leave it stale.
+				f.connection = f.locks.RecoverySequence()
+			},
+			verify: func(t *testing.T, f *forceStopFenceFixture) {
+				if got := f.locks.RecoveryState(f.sessionID).Epoch; got != f.resumeEpoch {
+					t.Fatalf("refused force stop left the recovery admission epoch advanced: got %d, want %d", got, f.resumeEpoch)
+				}
+				if got := f.locks.RecoveryState(f.sessionID).LastRecoverySequence; got > f.connection {
+					t.Fatalf("refused force stop left the connection-level sequence advanced: got %d, connection captured %d", got, f.connection)
+				}
+				noKill(t, f)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(t *testing.T) {
+				f := &forceStopFenceFixture{t: t, locks: hubcore.NewResumeLocks()}
+				tc.setup(t, f)
+				if !tc.inFlight {
+					err := forceStopThread(t.Context(), f.cfg, appwire.ThreadForceStopParams{Ref: f.ref, ExpectedDaemon: &f.expected}, nil)
+					if tc.typedErrorOnly {
+						if err == nil {
+							t.Fatal("stale identity was accepted")
+						}
+						if _, ok := errors.AsType[appwire.WireError](err); !ok {
+							t.Fatalf("stale refusal is not a typed wire error: %v", err)
+						}
+					} else {
+						requireWireError(t, err, appwire.CodeConflict)
+					}
+					if tc.verify != nil {
+						tc.verify(t, f)
+					}
+					return
+				}
+				completed := make(chan error, 1)
+				go func() {
+					completed <- forceStopThread(t.Context(), f.cfg, appwire.ThreadForceStopParams{Ref: f.ref, ExpectedDaemon: &f.expected}, nil)
+				}()
+				synctest.Wait()
+				if tc.checkActiveBeforeWait {
+					if err := f.active.Context().Err(); err != nil {
+						t.Errorf("stale force stop canceled the in-flight Resume: %v", err)
+					}
+				}
+				select {
+				case err := <-completed:
+					requireWireError(t, err, appwire.CodeConflict)
+				default:
+					if f.active != nil {
+						f.active.Complete(nil)
+					}
+					<-completed
+					t.Fatal("stale force stop canceled the replacement Resume before refusing the identity conflict")
+				}
+				if f.active == nil {
+					t.Fatal("replacement Resume was not registered during process verification")
+				}
+				if f.active.Context().Err() != nil {
+					t.Fatal("stale force stop canceled the replacement Resume before refusing the identity conflict")
+				}
+				f.active.Complete(nil)
+				if tc.verify != nil {
+					tc.verify(t, f)
+				}
+			}
+			if tc.inFlight {
+				synctest.Test(t, run)
+			} else {
+				run(t)
+			}
+		})
+	}
+}
+
+func TestForceStopRevalidationComparesTimestampInstants(t *testing.T) {
+	runDir := t.TempDir()
+	entry := rendezvous.Entry{PID: 4242, SessionID: "current", WorkspaceRef: "local:stable", StartedAt: time.Date(2026, 9, 7, 12, 0, 0, 0, time.FixedZone("offset", 1200))}
+	writeRendezvous(t, runDir, entry)
+	previous, err := forceStopEntry(runDir, "stable", nil, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := forceStopOwnershipUnchanged(runDir, "stable", previous, nil, ""); err != nil {
+		t.Fatalf("identical persisted timestamp rejected: %v", err)
+	}
+	entry.StartedAt = entry.StartedAt.Add(time.Second)
+	writeRendezvous(t, runDir, entry)
+	if err := forceStopOwnershipUnchanged(runDir, "stable", previous, nil, ""); err == nil {
+		t.Fatal("changed start instant accepted")
+	}
+}
+
+func TestForceStopRejectsDiscoveryChangeDuringLockedRevalidation(t *testing.T) {
+	runDir := t.TempDir()
+	entry := rendezvous.Entry{PID: 4242, SessionID: "current", WorkspaceRef: "local:stable"}
+	writeRendezvous(t, runDir, entry)
+	previous, err := forceStopEntry(runDir, "stable", nil, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.InstanceID = "replacement"
+	writeRendezvous(t, runDir, entry)
+	if err := forceStopOwnershipUnchanged(runDir, "stable", previous, nil, ""); err == nil {
+		t.Fatal("changed discovery accepted")
 	}
 }
 
@@ -1737,55 +2531,6 @@ func TestForceStopExpectedDaemonRejectsProtocolChange(t *testing.T) {
 	}
 }
 
-// TestForceStopExpectedDaemonRevalidationUnderLocks swaps ownership while the
-// stop waits for an alias lock. The refusal is the composite fence: the
-// existing ownership revalidation compares full rendezvous entries (strictly
-// stronger than the identity fingerprint), so any swap the expected-identity
-// recheck would catch is caught there first; what this pins is that no signal
-// is ever delivered across a mid-wait replacement.
-func TestForceStopExpectedDaemonRevalidationUnderLocks(t *testing.T) {
-	runDir := t.TempDir()
-	entry := rendezvous.Entry{PID: 4304, SessionID: "current", ThreadID: "current", WorkspaceRef: "local:stable", StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now()}
-	writeRendezvous(t, runDir, entry)
-	expected := daemonIdentity(entry)
-	locks := hubcore.NewResumeLocks()
-	locks.For("stable").Lock()
-	var events []string
-	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-		events = append(events, "open")
-		return &forceStopProcess{events: &events}, nil
-	})}
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:current", ExpectedDaemon: &expected}, nil)
-	}()
-	// Wait until the attempt holds the recovery fence (BeginForceStop runs
-	// before the alias locks), so the swap lands while it waits.
-	deadline := time.Now().Add(10 * time.Second)
-	for locks.RecoveryState("current").Stopping == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("force stop did not reach the recovery fence")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	replacement := entry
-	replacement.StartedAt = entry.StartedAt.Add(time.Second)
-	if err := rendezvous.Remove(runDir, entry.PID); err != nil {
-		t.Fatal(err)
-	}
-	writeRendezvous(t, runDir, replacement)
-	locks.For("stable").Unlock()
-	if err := <-errCh; err == nil {
-		t.Fatal("force stop signaled across a mid-wait ownership change")
-	}
-	if slices.Contains(events, "kill") {
-		t.Fatalf("replacement was signaled: %v", events)
-	}
-	if state := locks.RecoveryState("current"); state.Stopping != 0 || state.ResumeRequired {
-		t.Fatalf("refused stop left a recovery fence: %+v", state)
-	}
-}
-
 // TestForceStopExpectedDaemonMaliciousArbitraryInput: an attacker-supplied
 // identity naming an unrelated PID/generation must never reach the victim's
 // process — the hub compares against verified discovery before opening any
@@ -1805,44 +2550,6 @@ func TestForceStopExpectedDaemonMaliciousArbitraryInput(t *testing.T) {
 	requireWireError(t, err, appwire.CodeConflict)
 	if len(events) != 0 {
 		t.Fatalf("malicious identity opened the victim process: %v", events)
-	}
-}
-
-// TestForceStopResolvesExactIdentityAmongSameRefResidents is the M5 regression:
-// two live residents share the requested ref but are different daemons, so the
-// ref alone cannot choose between them. A request carrying the addressed
-// daemon's full rendered identity must resolve and stop exactly that daemon
-// instead of failing the ref-ambiguity check before the identity is consulted.
-func TestForceStopResolvesExactIdentityAmongSameRefResidents(t *testing.T) {
-	runDir := t.TempDir()
-	const shared = "shared-ref"
-	addressed := rendezvous.Entry{PID: 4311, SessionID: shared, ThreadID: shared, WorkspaceRef: "local:" + shared, StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now()}
-	other := addressed
-	other.PID = 4312
-	other.StartedAt = addressed.StartedAt.Add(time.Second)
-	other.StateDir = t.TempDir()
-	writeRendezvous(t, runDir, addressed)
-	writeRendezvous(t, runDir, other)
-
-	var opened []int
-	var events []string
-	controller := forceStopControllerFunc(func(target daemonprocess.Target) (daemonprocess.Process, error) {
-		opened = append(opened, target.PID)
-		if target.PID != addressed.PID {
-			t.Errorf("force stop opened PID %d, want the addressed %d", target.PID, addressed.PID)
-		}
-		return &forceStopProcess{events: &events}, nil
-	})
-	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: hubcore.NewResumeLocks(), DaemonProcesses: controller}
-	expected := daemonIdentity(addressed)
-	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + shared, ExpectedDaemon: &expected}, nil); err != nil {
-		t.Fatalf("addressed daemon was not resolved: %v", err)
-	}
-	if !reflect.DeepEqual(opened, []int{addressed.PID}) {
-		t.Fatalf("opened daemons = %v, want only the addressed %d", opened, addressed.PID)
-	}
-	if !reflect.DeepEqual(events, []string{"kill", "wait", "close"}) {
-		t.Fatalf("stop events = %v", events)
 	}
 }
 
@@ -1882,327 +2589,6 @@ func TestForceStopRefusesStaleIdentityAmongSameRefResidents(t *testing.T) {
 	}
 	if state := locks.RecoveryState(shared); state.Stopping != 0 || state.ResumeRequired {
 		t.Fatalf("stale identity fenced recovery: %+v", state)
-	}
-}
-
-// TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp pins the
-// interleaving RoboRev found: ordinary shutdown's confirmed-stopped no-op holds
-// the session's alias reservation across its final HasActiveResume check and
-// its success return, but a new explicit Resume could still register inside
-// that window (RegisterResume only took the registry mutex), wait on the held
-// alias lock, and launch after shutdown had already reported success. The no-op
-// is blocked on the reservation here, so a registration admitted while that
-// reservation is held is exactly a registration landing in that window.
-func TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		locks := hubcore.NewResumeLocks()
-		sessionID := hubtest.SessionID(t)
-		finish := locks.BeginForceStop([]string{sessionID})
-		if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := locks.ConfirmForceStop(sessionID); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
-		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
-		held := locks.For(sessionID)
-		held.Lock()
-		noopDone := make(chan struct{})
-		go func() {
-			if _, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, false, nil); err != nil {
-				t.Errorf("confirmed-stopped no-op: %v", err)
-			}
-			close(noopDone)
-		}()
-		synctest.Wait() // the no-op is now blocked acquiring the alias reservation
-		registered := make(chan error, 1)
-		go func() {
-			_, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
-			registered <- err
-		}()
-		synctest.Wait() // a committed registration would now be admitted
-		select {
-		case err := <-registered:
-			held.Unlock()
-			<-noopDone
-			t.Fatalf("RegisterResume was admitted while the confirmed-stopped no-op held the alias reservation: %v", err)
-		default:
-		}
-		held.Unlock()
-		<-noopDone
-		// The no-op published its stopped decision while it held the
-		// reservation, so the registration that was waiting on the alias must
-		// re-admit on a snapshot taken after the decision instead of launching
-		// on one taken before shutdown reported success.
-		if err := <-registered; !errors.Is(err, hubcore.ErrResumeInvalidated) {
-			t.Fatalf("waiting registration after the no-op = %v, want ErrResumeInvalidated", err)
-		}
-		fresh, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fresh.Complete(nil)
-	})
-}
-
-// TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration pins the admission
-// race RoboRev found: ordinary shutdown's confirmed-stopped no-op only
-// serialized with RegisterResume, so a Resume registration already waiting for
-// the alias when the no-op decided could register with its pre-decision
-// snapshot the moment the no-op released — launching after shutdown had
-// already reported success. The no-op must invalidate that snapshot as it
-// publishes the decision; the waiter then re-admits afterwards.
-func TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		locks := hubcore.NewResumeLocks()
-		sessionID := hubtest.SessionID(t)
-		finish := locks.BeginForceStop([]string{sessionID})
-		if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := locks.ConfirmForceStop(sessionID); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
-		store, err := hubcore.NewDeletionStore(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Block the no-op on its first under-reservation deletion check, so it
-		// holds the alias reservation while the registration waits for it.
-		entered, release := make(chan struct{}), make(chan struct{})
-		blocked := false
-		original := deletionTargetState
-		deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
-			if !blocked {
-				blocked = true
-				close(entered)
-				<-release
-			}
-			return "", false
-		}
-		defer func() { deletionTargetState = original }()
-		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, DeletionStore: store}
-		stopped := make(chan error, 1)
-		go func() {
-			stopped <- shutdownThreadTolerateExited(t.Context(), cfg, appsource.NewRegistry(), appwire.ThreadShutdownParams{Ref: "local:" + sessionID})
-		}()
-		<-entered // the no-op holds the alias reservation
-		epochs := map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch}
-		registered := make(chan error, 1)
-		go func() {
-			_, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, epochs)
-			registered <- err
-		}()
-		synctest.Wait() // the registration is now waiting for the held alias
-		close(release)
-		if err := <-stopped; err != nil {
-			t.Fatalf("confirmed-stopped shutdown no-op: %v", err)
-		}
-		if err := <-registered; !errors.Is(err, hubcore.ErrResumeInvalidated) {
-			t.Fatalf("registration waiting across the no-op = %v, want ErrResumeInvalidated", err)
-		}
-		// The decision is published: a fresh admission snapshot registers.
-		active, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
-		if err != nil {
-			t.Fatal(err)
-		}
-		active.Complete(nil)
-	})
-}
-
-// TestShutdownConfirmedStoppedRefreshesRoster pins the confirmed-stopped
-// shutdown fast path's parity with the force-stop shortcut: returning success
-// while cfg.Roster still advertises the session leaves the frontend's
-// live/stopped projection stale until the next watcher pass, so the fast path
-// must run the same refresh before returning.
-func TestShutdownConfirmedStoppedRefreshesRoster(t *testing.T) {
-	locks := hubcore.NewResumeLocks()
-	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := locks.ConfirmForceStop(sessionID); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
-	refreshed := false
-	original := hubRosterRefresh
-	hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
-		refreshed = true
-		return nil
-	}
-	defer func() { hubRosterRefresh = original }()
-	cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, Roster: hubcore.NewRoster(t.TempDir(), nil)}
-	if err := shutdownThreadTolerateExited(t.Context(), cfg, appsource.NewRegistry(), appwire.ThreadShutdownParams{Ref: "local:" + sessionID}); err != nil {
-		t.Fatalf("confirmed-stopped shutdown no-op: %v", err)
-	}
-	if !refreshed {
-		t.Fatal("confirmed-stopped shutdown fast path returned success without refreshing the roster")
-	}
-}
-
-// TestForceStopResumeCleanupFailureIsUnavailable pins the force-stop boundary
-// classification: a retained child-cleanup failure from stop.Wait is a
-// retryable "cleanup remains unconfirmed" state and must reach the RPC layer as
-// Unavailable, not as a raw resumeCleanupError that maps to Internal.
-func TestForceStopResumeCleanupFailureIsUnavailable(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		locks := hubcore.NewResumeLocks()
-		sessionID := hubtest.SessionID(t)
-		active, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cleanupErr := &resumeCleanupError{cause: errors.New("fixture child cleanup denied")}
-		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
-		stopped := make(chan error, 1)
-		go func() {
-			stopped <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
-		}()
-		synctest.Wait() // force stop canceled the registered Resume and is waiting on cleanup
-		active.Complete(cleanupErr)
-		err = <-stopped
-		if err == nil {
-			t.Fatal("unconfirmed cleanup reported success")
-		}
-		if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
-			t.Fatalf("force stop cleanup failure wire code = %d, want %d (Unavailable): %v", code, appwire.CodeUnavailable, err)
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("cleanup classification replaced a context error: %v", err)
-		}
-	})
-}
-
-// TestForceStopConfirmedStoppedCleanupFailureIsUnavailable pins the second
-// stop/cleanup boundary. confirmedStoppedWithoutClaim cancels and drains the
-// recovery group's in-flight Resume; when that retained child cleanup cannot be
-// confirmed, the error must reach the RPC layer as retryable Unavailable, not
-// raw. The Resume is registered on a sibling alias so the top-of-function stop
-// cannot see it and this path owns the failure.
-func TestForceStopConfirmedStoppedCleanupFailureIsUnavailable(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		locks := hubcore.NewResumeLocks()
-		sessionID := hubtest.SessionID(t)
-		sibling := hubtest.SessionID(t)
-		finish := locks.BeginForceStop([]string{sessionID, sibling})
-		if _, err := locks.PersistForceStop([]string{sessionID, sibling}, sessionID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := locks.ConfirmForceStop(sessionID); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
-		active, err := locks.RegisterResume(t.Context(), sibling, []string{sibling}, map[string]uint64{sibling: locks.RecoveryState(sibling).Epoch})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
-		stopped := make(chan error, 1)
-		go func() {
-			stopped <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
-		}()
-		synctest.Wait() // force stop reached the recovery group's cleanup wait
-		active.Complete(&resumeCleanupError{cause: errors.New("fixture child cleanup denied")})
-		err = <-stopped
-		if err == nil {
-			t.Fatal("unconfirmed cleanup reported success")
-		}
-		if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
-			t.Fatalf("confirmed-stopped cleanup failure wire code = %d, want %d (Unavailable): %v", code, appwire.CodeUnavailable, err)
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("cleanup classification replaced a context error: %v", err)
-		}
-	})
-}
-
-// TestForceStopPostDiscoveryCleanupFailureIsUnavailable pins the post-discovery
-// cancelActiveResumes boundary. A Resume that registered during process
-// discovery is reached through the verified entry's aliases, not the requested
-// ref alias; its retained child cleanup failure must classify as retryable
-// Unavailable, not raw.
-func TestForceStopPostDiscoveryCleanupFailureIsUnavailable(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		runDir := t.TempDir()
-		stable := hubtest.SessionID(t)
-		current := hubtest.SessionID(t)
-		entry := rendezvous.Entry{
-			PID: 4242, SessionID: current, ThreadID: current,
-			WorkspaceRef: "local:" + stable, StateDir: t.TempDir(),
-			Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
-		}
-		writeRendezvous(t, runDir, entry)
-		locks := hubcore.NewResumeLocks()
-		// Registered on the entry's current alias, so the top-of-function stop
-		// on the requested stable alias sees no active Resume.
-		active, err := locks.RegisterResume(t.Context(), current, []string{current}, map[string]uint64{current: locks.RecoveryState(current).Epoch})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var events []string
-		cfg := hubcore.WebConfig{
-			RunDir: runDir, ResumeLocks: locks,
-			DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-				return &forceStopProcess{events: &events}, nil
-			}),
-		}
-		stopped := make(chan error, 1)
-		go func() {
-			stopped <- forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + stable}, nil)
-		}()
-		synctest.Wait() // force stop reached the post-discovery cleanup wait
-		active.Complete(&resumeCleanupError{cause: errors.New("fixture child cleanup denied")})
-		err = <-stopped
-		if err == nil {
-			t.Fatal("unconfirmed cleanup reported success")
-		}
-		if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
-			t.Fatalf("post-discovery cleanup failure wire code = %d, want %d (Unavailable): %v", code, appwire.CodeUnavailable, err)
-		}
-	})
-}
-
-// TestConfirmedStoppedNoOpToleratesDiscoveryErrorWhenNotStopping pins Low 3:
-// for the ordinary shutdown caller (!stopResumes) a transient strict-discovery
-// failure must fall through to the tolerant source attempt rather than failing
-// thread/shutdown for a session whose recovery state is already
-// ResumeRequired && ExitConfirmed. The destructive stopResumes path must keep
-// blocking on the same failure.
-func TestConfirmedStoppedNoOpToleratesDiscoveryErrorWhenNotStopping(t *testing.T) {
-	locks := hubcore.NewResumeLocks()
-	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := locks.ConfirmForceStop(sessionID); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
-	runDir := t.TempDir()
-	// A pid-named but undecodable rendezvous file fails the strict read.
-	if err := os.WriteFile(filepath.Join(runDir, "9999.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rendezvous.ListStrict(runDir); err == nil {
-		t.Fatal("fixture discovery did not fail")
-	}
-	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks}
-	stopped, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, false, nil)
-	if err != nil {
-		t.Fatalf("ordinary shutdown no-op failed on a discovery error: %v", err)
-	}
-	if stopped {
-		t.Fatal("a corrupt discovery read must not prove the session stopped")
-	}
-	if _, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, true, nil); err == nil {
-		t.Fatal("force stop must block on a strict discovery failure")
-	} else if code := appserver.WireError(err).Code; code != appwire.CodeUnavailable {
-		t.Fatalf("force stop discovery failure wire code = %d, want %d (Unavailable)", code, appwire.CodeUnavailable)
 	}
 }
 
