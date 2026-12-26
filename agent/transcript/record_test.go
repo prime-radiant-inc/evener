@@ -88,28 +88,6 @@ func TestRecordOrdinalAfterResumeCountsEntryLines(t *testing.T) {
 	}
 }
 
-func TestRecordOnMissingOrClosedWriterIsNotRecorded(t *testing.T) {
-	var missing *Writer
-	if rec, err := missing.Record(steeringTurn("x"), RecordOptions{Door: DoorDurable}); err != nil || rec.Recorded {
-		t.Fatalf("nil writer: %+v, %v", rec, err)
-	}
-	if missing.RecordedLength() != 0 {
-		t.Fatal("a nil writer reports a recorded length")
-	}
-	w, _ := newRecordWriter(t)
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for _, door := range []Door{DoorBuffered, DoorDurable} {
-		if rec, err := w.Record(steeringTurn("x"), RecordOptions{Door: door}); err != nil || rec.Recorded {
-			t.Fatalf("closed writer, door %d: %+v, %v", door, rec, err)
-		}
-	}
-	if rec, err := w.Record(steeringTurn("x"), RecordOptions{Door: DoorSynced}); !errors.Is(err, ErrWriterClosed) || rec.Recorded {
-		t.Fatalf("closed writer, synced: %+v, %v", rec, err)
-	}
-}
-
 // TestRecordOnNilAndClosedWriter covers every door on both a nil and a closed
 // receiver: ordinary doors are silent no-ops that leave the file unchanged, and
 // only the synced owner fails closed so it never reads a dropped write as
