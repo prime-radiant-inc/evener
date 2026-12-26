@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func writeTranscriptEntries(t *testing.T, entries ...schema.Turn) string {
 // transcript read does.
 func projectQuietFixture(t *testing.T, entries []schema.Turn) []appwire.ThreadItem {
 	t.Helper()
-	path := writeTranscriptEntries(t, entries...)
+	path := writeProjectionFixture(t, transcript.Header{}, entries...)
 	reg := NewToolCallRegistry()
 	proj, err := ItemTurnProjectionFromFile(path, transcript.DefaultMaxLineBytes, func(turn schema.Turn, id string, idx int) []appwire.ThreadItem {
 		items, _ := ProjectEntryParts(id, idx, turn, reg, nil, nil)
@@ -720,4 +721,561 @@ func TestAssistantEchoIgnoresTrailingWhitespace(t *testing.T) {
 			}
 		})
 	}
+}
+
+var quietTestTS = time.Unix(1_790_000_000, 0).UTC()
+
+type quietFormatCase struct {
+	name   string
+	format int
+}
+
+func quietFormats() []quietFormatCase {
+	return []quietFormatCase{{name: "legacy"}, {name: "identity", format: schema.TurnFormatIdentity}}
+}
+
+func quietAuthor() *schema.TranscriptAuthorship {
+	return &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+}
+
+func quietInheritedAuthor() *schema.TranscriptAuthorship {
+	return &schema.TranscriptAuthorship{Inherited: true, Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+}
+
+func quietArgs(format int) json.RawMessage {
+	if format == schema.TurnFormatIdentity {
+		return quietYieldArgs
+	}
+	return json.RawMessage(`{}`)
+}
+
+func quietUser(format int, turnID string, ts time.Time, text string, span bool) schema.Turn {
+	turn := schema.Turn{Format: format, TurnID: turnID, Kind: schema.TurnUserInput, Message: llm.User(text), Timestamp: ts}
+	if span {
+		turn.TurnKind = schema.TurnSpanExecution
+	}
+	return turn
+}
+
+func quietAssistant(format int, turnID, round string, authorship *schema.TranscriptAuthorship, ts time.Time, parts ...llm.ContentPart) schema.Turn {
+	return schema.Turn{
+		Format: format, TurnID: turnID, RoundID: round, Authorship: authorship,
+		Kind: schema.TurnAssistant, Timestamp: ts,
+		Message: llm.Message{Role: llm.RoleAssistant, Content: parts},
+	}
+}
+
+func quietCompanion(format int, turnID, round string, authorship *schema.TranscriptAuthorship, ts time.Time, parts ...llm.ContentPart) schema.Turn {
+	turn := quietAssistant(format, turnID, round, authorship, ts, parts...)
+	turn.QuietCompanion = true
+	return turn
+}
+
+func quietYieldAssistant(format int, turnID, round string, authorship *schema.TranscriptAuthorship, ts time.Time, parts ...llm.ContentPart) schema.Turn {
+	turn := quietAssistant(format, turnID, round, authorship, ts, parts...)
+	turn.QuietYield = true
+	return turn
+}
+
+func quietResults(format int, turnID, round string, authorship *schema.TranscriptAuthorship, ts time.Time, results ...*llm.ToolResultData) schema.Turn {
+	content := make([]llm.ContentPart, 0, len(results))
+	for _, result := range results {
+		content = append(content, llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: result})
+	}
+	return schema.Turn{
+		Format: format, TurnID: turnID, RoundID: round, Authorship: authorship,
+		Kind: schema.TurnToolResults, Timestamp: ts,
+		Message: llm.Message{Role: llm.RoleTool, Content: content},
+	}
+}
+
+func quietCommunicate(turnID string, ts time.Time, callID string, endTurn bool, message string) schema.Turn {
+	return schema.Turn{
+		Format: schema.TurnFormatIdentity, TurnID: turnID, Kind: schema.TurnCommunicate, Timestamp: ts,
+		Communicate: &schema.CommunicateInfo{CallID: callID, EndTurn: endTurn, Message: message},
+	}
+}
+
+func quietCompleted(turnID string, authorship *schema.TranscriptAuthorship) schema.Turn {
+	return schema.Turn{
+		Format: schema.TurnFormatIdentity, TurnID: turnID, Authorship: authorship,
+		Kind:       schema.TurnCompletion,
+		Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted},
+	}
+}
+
+func quietText(text string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentText, Text: text}
+}
+
+func quietThink(text string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: text}}
+}
+
+func quietCall(id, name string, args json.RawMessage) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: id, Name: name, Arguments: args}}
+}
+
+func quietResponse(callID, name, content string, isError, prevalOnly bool, state json.RawMessage) *llm.ToolResultData {
+	return &llm.ToolResultData{
+		ToolCallID: callID, Name: name, Content: content,
+		IsError: isError, PrevalOnly: prevalOnly, ToolState: state,
+	}
+}
+
+func quietYieldResponse(t *testing.T, callID, content, note, commentary string) *llm.ToolResultData {
+	t.Helper()
+	return quietResponse(callID, "communicate", content, false, false, quietToolState(t, note, commentary))
+}
+
+func itemsOfType(items []appwire.ThreadItem, itemType string) []appwire.ThreadItem {
+	var out []appwire.ThreadItem
+	for _, it := range items {
+		if it.Type == itemType {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func textsOf(items []appwire.ThreadItem) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.Text
+	}
+	return out
+}
+
+func quietItems(items []appwire.ThreadItem) []appwire.ThreadItem {
+	var out []appwire.ThreadItem
+	for _, it := range items {
+		if it.EventKind == appwire.ThreadItemEventKindQuietYield {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func requireItemCount(t *testing.T, items []appwire.ThreadItem, want int, what string) {
+	t.Helper()
+	if len(items) != want {
+		t.Fatalf("%s count=%d, want %d: %+v", what, len(items), want, items)
+	}
+}
+
+type quietRow struct {
+	name    string
+	entries func(*testing.T) []schema.Turn
+	check   func(*testing.T, []appwire.ThreadItem)
+}
+
+func TestQuietYieldProjection(t *testing.T) {
+	t.Parallel()
+	for _, row := range quietRows() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.check(t, projectQuietFixture(t, row.entries(t)))
+		})
+	}
+}
+
+func quietRows() []quietRow {
+	var rows []quietRow
+	for _, f := range quietFormats() {
+		format := f.format
+		prefix := f.name + "/"
+		rows = append(rows,
+			quietRow{
+				name: prefix + "clean_yield",
+				entries: func(t *testing.T) []schema.Turn {
+					const turnID = "turn_1"
+					entries := []schema.Turn{
+						quietUser(format, turnID, quietTestTS, "wait", true),
+						quietAssistant(format, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
+							quietCall("call_q1", "communicate", quietArgs(format))),
+						quietResults(format, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
+							quietYieldResponse(t, "call_q1", "", "", "")),
+					}
+					if format == schema.TurnFormatIdentity {
+						entries = append(entries, quietCompleted(turnID, nil))
+					}
+					return entries
+				},
+				check: func(t *testing.T, items []appwire.ThreadItem) {
+					requireItemCount(t, items, 2, "items")
+					q := items[1]
+					if q.Type != "systemMessage" || q.EventKind != appwire.ThreadItemEventKindQuietYield || q.Status != appwire.TurnStatusCompleted {
+						t.Fatalf("quiet item=%+v, want completed systemMessage with EventKind=%q", q, appwire.ThreadItemEventKindQuietYield)
+					}
+					if q.CallID != "call_q1" || q.RoundID != "r1" || q.Text == "" || q.StartedAt != nil {
+						t.Fatalf("quiet item fields=%+v, want CallID=call_q1 RoundID=r1 non-empty Text nil StartedAt", q)
+					}
+					if q.CompletedAt == nil || *q.CompletedAt != quietTestTS.Add(2*time.Second).UnixMilli() {
+						t.Fatalf("CompletedAt=%v, want %d", q.CompletedAt, quietTestTS.Add(2*time.Second).UnixMilli())
+					}
+					if len(q.Raw) != 0 {
+						t.Fatalf("clean quiet yield Raw=%s, want empty", q.Raw)
+					}
+					if q.Authorship == nil || q.Authorship.Author.SessionRef != "local:root-session" {
+						t.Fatalf("Authorship=%+v, want local:root-session", q.Authorship)
+					}
+				},
+			},
+			quietRow{
+				name: prefix + "companion_prose_demoted_keeps_earlier_round_and_siblings",
+				entries: func(t *testing.T) []schema.Turn {
+					const turnID = "turn_1"
+					const companion = "companion-prose-1\n\ncompanion-prose-2"
+					entries := []schema.Turn{
+						quietUser(format, turnID, quietTestTS, "watch", true),
+						quietAssistant(format, turnID, "r_early", nil, quietTestTS.Add(time.Second),
+							quietText("earlier-round-sentinel"),
+							quietCall("call_watch", "job_watch", json.RawMessage(`{}`))),
+						quietResults(format, turnID, "r_early", nil, quietTestTS.Add(2*time.Second),
+							quietResponse("call_watch", "job_watch", "armed", false, false, nil)),
+						quietCompanion(format, turnID, "r_quiet", quietAuthor(), quietTestTS.Add(3*time.Second),
+							quietThink("quiet-thought-sentinel"),
+							quietText("  companion-prose-1  "),
+							quietCall("call_sibling", "job_list", json.RawMessage(`{}`)),
+							quietText("companion-prose-2"),
+							quietCall("call_q2", "communicate", quietArgs(format))),
+						quietResults(format, turnID, "r_quiet", nil, quietTestTS.Add(4*time.Second),
+							quietResponse("call_sibling", "job_list", "none", false, false, nil),
+							quietYieldResponse(t, "call_q2", "", "waiting on CI", companion)),
+					}
+					if format == schema.TurnFormatIdentity {
+						entries = append(entries, quietCompleted(turnID, nil))
+					}
+					return entries
+				},
+				check: func(t *testing.T, items []appwire.ThreadItem) {
+					if agents := textsOf(itemsOfType(items, "agentMessage")); !slices.Equal(agents, []string{"earlier-round-sentinel"}) {
+						t.Fatalf("agentMessages=%q, want only earlier-round-sentinel (companion prose suppressed)", agents)
+					}
+					if reasonings := textsOf(itemsOfType(items, "reasoning")); !slices.Equal(reasonings, []string{"quiet-thought-sentinel"}) {
+						t.Fatalf("reasonings=%q, want quiet-thought-sentinel preserved", reasonings)
+					}
+					if tools := itemsOfType(items, "commandExecution"); len(tools) != 2 {
+						t.Fatalf("tools=%+v, want 2 sibling tools preserved", tools)
+					}
+					quiets := quietItems(items)
+					requireItemCount(t, quiets, 1, "quiet_yield")
+					if got := quietYieldCommentary(t, quiets[0].Raw); got != "companion-prose-1\n\ncompanion-prose-2" {
+						t.Fatalf("commentary=%q, want stamped companion prose", got)
+					}
+				},
+			},
+		)
+
+		for _, note := range []struct {
+			name     string
+			noteJSON string
+			wantText string
+		}{
+			{name: "note_round_trips", noteJSON: `,"communicate_quiet_note":"Waiting on CI job_123"`, wantText: "Waiting on CI job_123"},
+			{name: "empty_note_keeps_fallback", noteJSON: ``},
+		} {
+			note := note
+			rows = append(rows, quietRow{
+				name: prefix + note.name,
+				entries: func(t *testing.T) []schema.Turn {
+					const turnID = "turn_note"
+					state := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_commentary":"companion-prose"` + note.noteJSON + `}`)
+					entries := []schema.Turn{
+						quietUser(format, turnID, quietTestTS, "wait", false),
+						quietCompanion(format, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
+							quietText("companion-prose"),
+							quietCall("call_q", "communicate", quietArgs(format))),
+						quietResults(format, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
+							quietResponse("call_q", "communicate", "", false, false, state)),
+					}
+					if format == schema.TurnFormatIdentity {
+						entries = append(entries, quietCompleted(turnID, nil))
+					}
+					return entries
+				},
+				check: func(t *testing.T, items []appwire.ThreadItem) {
+					if msgs := itemsOfType(items, "agentMessage"); len(msgs) != 0 {
+						t.Fatalf("unexpected agentMessage alongside quiet yield: %+v", msgs[0])
+					}
+					quiets := quietItems(items)
+					requireItemCount(t, quiets, 1, "quiet_yield")
+					if note.wantText == "" {
+						if strings.TrimSpace(quiets[0].Text) == "" {
+							t.Fatalf("empty note yielded blank Text: %+v", quiets[0])
+						}
+					} else if quiets[0].Text != note.wantText {
+						t.Fatalf("Text=%q, want %q", quiets[0].Text, note.wantText)
+					}
+					if got := quietYieldCommentary(t, quiets[0].Raw); got != "companion-prose" {
+						t.Fatalf("commentary=%q, want companion-prose", got)
+					}
+				},
+			})
+		}
+
+		rows = append(rows,
+			quietRow{
+				name: prefix + "bare_text_quiet_yield_assistant_entry",
+				entries: func(t *testing.T) []schema.Turn {
+					const turnID = "turn_bare_quiet"
+					longMultiline := "Waiting on subagent\n" + strings.Repeat("x", 260)
+					longSingleLine := "Waiting on subagent " + strings.Repeat("y", 260)
+					entries := []schema.Turn{
+						quietUser(format, turnID, quietTestTS, "go", false),
+						quietYieldAssistant(format, turnID, "r_single", quietAuthor(), quietTestTS.Add(time.Second),
+							quietThink("quiet-thought"), quietText("Waiting on build")),
+						quietYieldAssistant(format, turnID, "r_multi", quietAuthor(), quietTestTS.Add(2*time.Second),
+							quietText(longMultiline)),
+						quietYieldAssistant(format, turnID, "r_long_single", quietAuthor(), quietTestTS.Add(3*time.Second),
+							quietText(longSingleLine)),
+					}
+					if format == schema.TurnFormatIdentity {
+						entries = append(entries, quietCompleted(turnID, nil))
+					}
+					return entries
+				},
+				check: func(t *testing.T, items []appwire.ThreadItem) {
+					longMultiline := "Waiting on subagent\n" + strings.Repeat("x", 260)
+					wantMultilineNote := "Waiting on subagent " + strings.Repeat("x", 260)
+					longSingleLine := "Waiting on subagent " + strings.Repeat("y", 260)
+					if msgs := itemsOfType(items, "agentMessage"); len(msgs) != 0 {
+						t.Fatalf("QuietYield TurnAssistant emitted agentMessage: %+v", msgs[0])
+					}
+					if reasonings := textsOf(itemsOfType(items, "reasoning")); !slices.Equal(reasonings, []string{"quiet-thought"}) {
+						t.Fatalf("reasonings=%q, want quiet-thought", reasonings)
+					}
+					quiets := quietItems(items)
+					requireItemCount(t, quiets, 3, "quiet_yield")
+					if quiets[0].Text != "Waiting on build" || len(quiets[0].Raw) != 0 || quiets[0].RoundID != "r_single" {
+						t.Fatalf("single-line quiet=%+v, want Text=\"Waiting on build\" empty Raw RoundID=r_single", quiets[0])
+					}
+					if quiets[0].Authorship == nil || quiets[0].Authorship.Author.SessionRef != "local:root-session" {
+						t.Fatalf("Authorship=%+v, want local:root-session", quiets[0].Authorship)
+					}
+					if quiets[1].Text != wantMultilineNote || quiets[1].RoundID != "r_multi" {
+						t.Fatalf("long multiline quiet=%+v, want full untruncated Text=%q RoundID=r_multi", quiets[1], wantMultilineNote)
+					}
+					if got := quietYieldCommentary(t, quiets[1].Raw); got != longMultiline {
+						t.Fatalf("long multiline commentary=%q, want full original text", got)
+					}
+					if quiets[2].Text != longSingleLine || len(quiets[2].Raw) != 0 || quiets[2].RoundID != "r_long_single" {
+						t.Fatalf("long single-line quiet=%+v, want full untruncated Text=%q empty Raw RoundID=r_long_single", quiets[2], longSingleLine)
+					}
+				},
+			},
+			quietRow{
+				name: prefix + "empty_call_arguments_keep_authorship",
+				entries: func(t *testing.T) []schema.Turn {
+					const turnID = "turn_q"
+					entries := []schema.Turn{
+						quietUser(format, turnID, quietTestTS, "wait", false),
+						quietAssistant(format, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
+							quietCall("call_q", "communicate", json.RawMessage(`{}`))),
+						quietResults(format, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
+							quietYieldResponse(t, "call_q", "", "waiting", "")),
+					}
+					if format == schema.TurnFormatIdentity {
+						entries = append(entries, quietCompleted(turnID, nil))
+					}
+					return entries
+				},
+				check: func(t *testing.T, items []appwire.ThreadItem) {
+					quiets := quietItems(items)
+					requireItemCount(t, quiets, 1, "quiet_yield")
+					if quiets[0].Authorship == nil || quiets[0].Authorship.Author.SessionRef != "local:root-session" {
+						t.Fatalf("quiet yield Authorship=%+v, want local:root-session", quiets[0].Authorship)
+					}
+				},
+			},
+		)
+	}
+
+	rows = append(rows,
+		quietRow{
+			name: "explicit_communicate_update_survives_alongside_quiet_companion",
+			entries: func(t *testing.T) []schema.Turn {
+				const turnID = "turn_update_and_quiet"
+				updateState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":false}`)
+				return []schema.Turn{
+					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "start", true),
+					quietCompanion(schema.TurnFormatIdentity, turnID, "r1", nil, quietTestTS.Add(time.Second),
+						quietText("Working on X"),
+						quietCall("call_msg", "communicate", json.RawMessage(`{"message":"Working on X","next":"send_and_continue"}`)),
+						quietCall("call_quiet", "communicate", quietYieldArgs)),
+					quietCommunicate(turnID, quietTestTS.Add(2*time.Second), "call_msg", false, "Working on X"),
+					quietResults(schema.TurnFormatIdentity, turnID, "r1", nil, quietTestTS.Add(3*time.Second),
+						quietResponse("call_msg", "communicate", `{"accepted":true,"end_turn":false}`, false, false, updateState),
+						quietYieldResponse(t, "call_quiet", `{"accepted":true,"end_turn":true}`, "waiting on CI", "Working on X")),
+					quietCompleted(turnID, nil),
+				}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				msgs := itemsOfType(items, "agentMessage")
+				if len(msgs) != 1 || msgs[0].Text != "Working on X" || msgs[0].CallID != "call_msg" || msgs[0].Observation == nil || msgs[0].Observation.EndTurn {
+					t.Fatalf("agentMessages=%+v, want single communicate update Working on X with CallID=call_msg EndTurn=false", msgs)
+				}
+				quiets := quietItems(items)
+				if len(quiets) != 1 || quiets[0].CallID != "call_quiet" || quietYieldCommentary(t, quiets[0].Raw) != "Working on X" {
+					t.Fatalf("quiets=%+v, want quiet_yield with commentary Working on X", quiets)
+				}
+			},
+		},
+	)
+
+	for _, tc := range []struct {
+		name       string
+		format     int
+		authorship *schema.TranscriptAuthorship
+	}{
+		{name: "legacy"},
+		{name: "inherited", format: schema.TurnFormatIdentity, authorship: &schema.TranscriptAuthorship{Inherited: true, Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root"}}},
+	} {
+		tc := tc
+		rows = append(rows, quietRow{
+			name: "healed_communicate_update_survives_alongside_quiet_companion/" + tc.name,
+			entries: func(t *testing.T) []schema.Turn {
+				const turnID = "turn_healed_and_quiet"
+				updateState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":false}`)
+				entries := []schema.Turn{
+					{Format: tc.format, TurnID: turnID, TurnKind: schema.TurnSpanExecution, Authorship: tc.authorship, Kind: schema.TurnUserInput, Message: llm.User("start"), Timestamp: quietTestTS},
+					quietCompanion(tc.format, turnID, "r1", tc.authorship, quietTestTS.Add(time.Second),
+						quietText("Working on X"),
+						llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_healed", Name: "communicate", Arguments: json.RawMessage(`{}`), RawArguments: `{"message":"Working on X","next":"send_and_continue"}`}},
+						quietCall("call_quiet", "communicate", quietArgs(tc.format))),
+					quietResults(tc.format, turnID, "r1", tc.authorship, quietTestTS.Add(2*time.Second),
+						quietResponse("call_healed", "communicate", `{"accepted":true,"end_turn":false}`, false, false, updateState),
+						quietYieldResponse(t, "call_quiet", `{"accepted":true,"end_turn":true}`, "waiting on CI", "Working on X")),
+				}
+				if tc.format == schema.TurnFormatIdentity {
+					entries = append(entries, quietCompleted(turnID, tc.authorship))
+				}
+				return entries
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				msgs := itemsOfType(items, "agentMessage")
+				if len(msgs) != 1 || msgs[0].Text != "Working on X" || msgs[0].CallID != "call_healed" {
+					t.Fatalf("agentMessages=%+v, want single healed communicate Working on X", msgs)
+				}
+			},
+		})
+	}
+
+	rows = append(rows,
+		quietRow{
+			name: "companion_prose_stays_suppressed_when_quiet_call_never_settles/preval_rejection",
+			entries: func(t *testing.T) []schema.Turn {
+				const turnID = "turn_preval_quiet"
+				return []schema.Turn{
+					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "start", true),
+					quietCompanion(schema.TurnFormatIdentity, turnID, "r1", quietInheritedAuthor(), quietTestTS.Add(time.Second),
+						quietText("Companion before preval rejection"),
+						quietCall("call_q_preval", "communicate", json.RawMessage(`{"message":"Waiting","next":"log_quietly_and_end_turn","output":{"data":{"answer":1}}}`))),
+					quietResults(schema.TurnFormatIdentity, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
+						quietResponse("call_q_preval", "communicate", "cannot end turn", true, true, nil)),
+					quietCompleted(turnID, nil),
+				}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				if msgs := itemsOfType(items, "agentMessage"); len(msgs) != 0 {
+					t.Fatalf("agentMessages=%+v, want companion prose suppressed after the pre-validation rejection", msgs)
+				}
+				var errs []appwire.ThreadItem
+				for _, it := range itemsOfType(items, "commandExecution") {
+					if it.PrevalOnly {
+						errs = append(errs, it)
+					}
+				}
+				if len(errs) != 1 || errs[0].CallID != "call_q_preval" || errs[0].Status != appwire.TurnStatusFailed {
+					t.Fatalf("errs=%+v, want one failed pre-validation item for call_q_preval", errs)
+				}
+			},
+		},
+		quietRow{
+			name: "companion_prose_stays_suppressed_when_quiet_call_never_settles/runtime_rejection",
+			entries: func(t *testing.T) []schema.Turn {
+				const turnID = "turn_runtime_quiet"
+				return []schema.Turn{
+					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "start", true),
+					quietCompanion(schema.TurnFormatIdentity, turnID, "r1", quietInheritedAuthor(), quietTestTS.Add(time.Second),
+						quietText("Companion before runtime rejection"),
+						quietCall("call_q_runtime", "communicate", quietYieldArgs)),
+					quietResults(schema.TurnFormatIdentity, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
+						quietResponse("call_q_runtime", "communicate", "no wake source", true, false, nil)),
+					quietAssistant(schema.TurnFormatIdentity, turnID, "r2", quietInheritedAuthor(), quietTestTS.Add(3*time.Second),
+						quietCall("call_final", "communicate", json.RawMessage(`{"message":"Final answer","next":"send_and_end_turn"}`))),
+					quietCommunicate(turnID, quietTestTS.Add(4*time.Second), "call_final", true, "Final answer"),
+					quietCompleted(turnID, nil),
+				}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				msgs := itemsOfType(items, "agentMessage")
+				if len(msgs) != 1 || msgs[0].Text != "Final answer" || msgs[0].CallID != "call_final" {
+					t.Fatalf("agentMessages=%+v, want only the round 2 reply", msgs)
+				}
+				if tools := itemsOfType(items, "commandExecution"); len(tools) != 0 {
+					t.Fatalf("tool items=%+v, want the runtime rejection kept out of history", tools)
+				}
+			},
+		},
+		quietRow{
+			name: "companion_prose_stays_suppressed_when_quiet_call_never_settles/interrupted_completion_without_result",
+			entries: func(t *testing.T) []schema.Turn {
+				const turnID = "turn_interrupted_quiet"
+				return []schema.Turn{
+					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "start", false),
+					quietCompanion(schema.TurnFormatIdentity, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
+						quietText("Companion before crash"),
+						quietCall("call_q_crash", "communicate", quietYieldArgs)),
+					{Format: schema.TurnFormatIdentity, TurnID: turnID, Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnInterrupted}},
+				}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				if msgs := itemsOfType(items, "agentMessage"); len(msgs) != 0 {
+					t.Fatalf("agentMessage=%+v, want companion prose suppressed on an interrupted quiet turn", msgs[0])
+				}
+			},
+		},
+	)
+
+	for _, tc := range []struct {
+		name      string
+		prose     string
+		hookReply string
+		wantTexts []string
+	}{
+		{name: "distinct", prose: "Distinct companion prose", hookReply: "Hook supplied reply", wantTexts: []string{"Distinct companion prose", "Hook supplied reply"}},
+		{name: "matching", prose: "Same hook reply", hookReply: "Same hook reply", wantTexts: []string{"Same hook reply"}},
+	} {
+		tc := tc
+		rows = append(rows, quietRow{
+			name: "hook_supplied_message_and_companion_prose_stay_visible/" + tc.name,
+			entries: func(t *testing.T) []schema.Turn {
+				const turnID = "turn_hook_supplied"
+				deliveredState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true}`)
+				return []schema.Turn{
+					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "go", true),
+					quietAssistant(schema.TurnFormatIdentity, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
+						quietText(tc.prose),
+						quietCall("call_q", "communicate", json.RawMessage(`{"message":"original","next":"send_and_end_turn"}`))),
+					quietCommunicate(turnID, quietTestTS.Add(1500*time.Millisecond), "call_q", true, tc.hookReply),
+					quietResults(schema.TurnFormatIdentity, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
+						quietResponse("call_q", "communicate", `{"accepted":true,"end_turn":true}`, false, false, deliveredState)),
+					quietCompleted(turnID, nil),
+				}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				got := textsOf(itemsOfType(items, "agentMessage"))
+				if len(got) != len(tc.wantTexts) {
+					t.Fatalf("agentMessages=%q, want %q", got, tc.wantTexts)
+				}
+				for i := range got {
+					if got[i] != tc.wantTexts[i] {
+						t.Fatalf("agentMessages[%d]=%q, want %q (all=%q)", i, got[i], tc.wantTexts[i], got)
+					}
+				}
+			},
+		})
+	}
+	return rows
 }

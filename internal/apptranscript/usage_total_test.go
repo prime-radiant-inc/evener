@@ -218,3 +218,67 @@ func TestUsageTotalFromFileReportsMissingTranscript(t *testing.T) {
 		t.Fatalf("UsageTotalFromFile = (%+v, %v), want (nil, error) for a missing transcript", got, err)
 	}
 }
+
+type usageTotalRow struct {
+	name             string
+	usages           []*llm.Usage
+	fromEntryOrdinal int
+	want             *appwire.EvenerUsage
+}
+
+func TestUsageTotalFromFile(t *testing.T) {
+	for _, tc := range []usageTotalRow{
+		{
+			name: "sums_every_entry_in_the_transcript",
+			usages: []*llm.Usage{
+				usage(100, 10, 110, 40),
+				nil,
+				usage(200, 20, 220, 80),
+				nil,
+				usage(300, 30, 330, 0),
+			},
+			want: &appwire.EvenerUsage{InputTokens: 600, OutputTokens: 60, TotalTokens: 660, CacheReadTokens: 120},
+		},
+		{
+			name: "skips_the_inherited_fork_prefix",
+			usages: []*llm.Usage{
+				usage(100, 10, 110, 40), // parent's, entry 1
+				usage(200, 20, 220, 80), // parent's, entry 2
+				nil,                     // the child's own diverging input, entry 3
+				usage(300, 30, 330, 16), // the child's own, entry 4
+			},
+			fromEntryOrdinal: 3,
+			want:             &appwire.EvenerUsage{InputTokens: 300, OutputTokens: 30, TotalTokens: 330, CacheReadTokens: 16},
+		},
+		{
+			name: "reports_absent_for_an_empty_own_span",
+			usages: []*llm.Usage{
+				usage(100, 10, 110, 40),
+				usage(200, 20, 220, 80),
+			},
+			fromEntryOrdinal: 3,
+		},
+		{
+			// A transcript whose entries carry no usage at all (every provider
+			// field unset) reports absent rather than an all-zero EvenerUsage,
+			// matching appwire.EvenerUsageFromLLM's own absent-vs-zero rule.
+			name:   "reports_absent_when_no_entry_carries_usage",
+			usages: []*llm.Usage{nil, nil, nil},
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeUsageTranscript(t, tc.usages)
+			got := requireUsageTotalFromFile(t, NewTurnCache(), path, testMaxLineBytes, tc.fromEntryOrdinal)
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("usage total = %+v, want nil", got)
+				}
+				return
+			}
+			if got == nil || *got != *tc.want {
+				t.Fatalf("usage total = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

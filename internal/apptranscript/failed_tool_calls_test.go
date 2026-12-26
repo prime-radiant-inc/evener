@@ -396,3 +396,112 @@ func splitLines(data []byte) [][]byte {
 	}
 	return lines
 }
+
+type failedToolCallsRow struct {
+	name             string
+	rounds           [][]toolCall
+	fromEntryOrdinal int
+	stripResultNames bool
+	want             int
+}
+
+func TestFailedToolCallsFromFile(t *testing.T) {
+	exitZero := int64(0)
+	exitOne := int64(1)
+	exit127 := int64(127)
+	exit254 := int64(254)
+	for _, tc := range []failedToolCallsRow{
+		{
+			name: "counts_every_failure_in_the_transcript",
+			rounds: [][]toolCall{
+				{{tool: "shell", exitCode: &exitZero}},
+				{{tool: "read_file", isError: true}},
+				// A nonzero exit alone is NOT a failure (Jesse, 2026-10-16).
+				{{tool: "shell", exitCode: &exitOne}, {tool: "grep", isError: true}},
+				{{tool: "grep"}},
+				{{tool: "shell", exitCode: &exit127}},
+			},
+			want: 2,
+		},
+		{
+			// A clean session is a real measurement, not an absence: the
+			// transcript records every tool result and none of them failed.
+			name: "reports_zero_for_a_clean_session",
+			rounds: [][]toolCall{
+				{{tool: "shell", exitCode: &exitZero}},
+				{{tool: "read_file"}},
+			},
+			want: 0,
+		},
+		{
+			name:   "ignores_a_nonzero_shell_exit_even_though_the_tool_result_is_clean",
+			rounds: [][]toolCall{{{tool: "shell", exitCode: &exit254}}},
+			want:   0,
+		},
+		{
+			name:   "counts_an_errored_shell_result",
+			rounds: [][]toolCall{{{tool: "shell", isError: true, exitCode: &exitOne}}},
+			want:   1,
+		},
+		{
+			name:   "ignores_an_exit_code_on_a_non_shell_tool",
+			rounds: [][]toolCall{{{tool: "read_file", exitCode: &exitOne}}},
+			want:   0,
+		},
+		{
+			name:   "ignores_a_shell_call_with_no_exit_code_recorded",
+			rounds: [][]toolCall{{{tool: "shell"}}},
+			want:   0,
+		},
+		{
+			name: "counts_an_errored_result_on_every_shell_alias",
+			rounds: [][]toolCall{{
+				{tool: "shell", isError: true},
+				{tool: "exec_command", isError: true},
+				{tool: "run_shell_command", isError: true},
+			}},
+			want: 3,
+		},
+		{
+			name:   "ignores_a_communicate_result",
+			rounds: [][]toolCall{{{tool: "communicate", isError: true}}},
+			want:   0,
+		},
+		{
+			name: "resolves_an_unnamed_result_from_the_call_that_announced_it",
+			rounds: [][]toolCall{{
+				{tool: "read_file", isError: true},
+				{tool: "communicate", isError: true},
+			}},
+			stripResultNames: true,
+			want:             1,
+		},
+		{
+			name: "skips_the_inherited_fork_prefix",
+			rounds: [][]toolCall{
+				{{tool: "read_file", isError: true}}, // entries 1-2: the parent's
+				{{tool: "read_file", isError: true}}, // entries 3-4: the parent's
+				{{tool: "read_file", isError: true}}, // entries 5-6: the child's own
+			},
+			fromEntryOrdinal: 5,
+			want:             1,
+		},
+		{
+			name:             "reports_zero_for_an_empty_own_span",
+			rounds:           [][]toolCall{{{tool: "read_file", isError: true}}},
+			fromEntryOrdinal: 99,
+			want:             0,
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeToolCallTranscript(t, tc.rounds)
+			if tc.stripResultNames {
+				stripResultNames(t, path)
+			}
+			if got := requireFailedToolCalls(t, NewTurnCache(), path, tc.fromEntryOrdinal); got != tc.want {
+				t.Fatalf("failed tool calls = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
