@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/envvars"
@@ -41,44 +42,46 @@ func TestMatrixConfigsExpandsVersionsByModels(t *testing.T) {
 	}
 }
 
-// TestRunMatrixBoundsConcurrencyAndJoinsErrors: at most maxConcurrent runs
+// TestRunMatrixBoundsConcurrencyAndJoinsErrors: exactly maxConcurrent runs
 // happen at once, every configuration runs, and one failure does not stop
-// the rest. Not parallel: it replaces the package's suite runner.
+// the rest. The synctest bubble advances the stub's sleep only once every
+// worker is blocked, so the two workers overlap deterministically. Not
+// parallel: it replaces the package's suite runner.
 func TestRunMatrixBoundsConcurrencyAndJoinsErrors(t *testing.T) {
-	var running, peak, ran atomic.Int32
-	var mu sync.Mutex
-	orig := runMatrixSuite
-	t.Cleanup(func() { runMatrixSuite = orig })
-	runMatrixSuite = func(cfg runConfig) error {
-		n := running.Add(1)
-		mu.Lock()
-		if n > peak.Load() {
-			peak.Store(n)
+	synctest.Test(t, func(t *testing.T) {
+		var running, peak, ran atomic.Int32
+		var mu sync.Mutex
+		stubMatrixSuite(t, func(cfg runConfig) error {
+			n := running.Add(1)
+			mu.Lock()
+			if n > peak.Load() {
+				peak.Store(n)
+			}
+			mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			running.Add(-1)
+			ran.Add(1)
+			if cfg.model == "bad" {
+				return errors.New("boom")
+			}
+			return nil
+		})
+		cfgs := make([]runConfig, 5)
+		for i := range cfgs {
+			cfgs[i] = runConfig{model: "good", outDir: filepath.Join("out", string(rune('a'+i)))}
 		}
-		mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		running.Add(-1)
-		ran.Add(1)
-		if cfg.model == "bad" {
-			return errors.New("boom")
+		cfgs[2].model = "bad"
+		err := runMatrix(cfgs, 2)
+		if ran.Load() != 5 {
+			t.Errorf("ran %d configurations, want 5", ran.Load())
 		}
-		return nil
-	}
-	cfgs := make([]runConfig, 5)
-	for i := range cfgs {
-		cfgs[i] = runConfig{model: "good", outDir: filepath.Join("out", string(rune('a'+i)))}
-	}
-	cfgs[2].model = "bad"
-	err := runMatrix(cfgs, 2)
-	if ran.Load() != 5 {
-		t.Errorf("ran %d configurations, want 5", ran.Load())
-	}
-	if peak.Load() > 2 {
-		t.Errorf("peak concurrency %d, want at most 2", peak.Load())
-	}
-	if err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Errorf("err = %v, want the failing configuration's error", err)
-	}
+		if peak.Load() != 2 {
+			t.Errorf("peak concurrency %d, want exactly 2", peak.Load())
+		}
+		if err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Errorf("err = %v, want the failing configuration's error", err)
+		}
+	})
 }
 
 // TestRunMatrixHonorsANamedSandbox: the matrix path records an operator's
@@ -97,13 +100,11 @@ func TestRunMatrixHonorsANamedSandbox(t *testing.T) {
 		{"empty", []string{"--sandbox", ""}, "restricted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			orig := runMatrixSuite
-			t.Cleanup(func() { runMatrixSuite = orig })
 			var modes []string
-			runMatrixSuite = func(cfg runConfig) error {
+			stubMatrixSuite(t, func(cfg runConfig) error {
 				modes = append(modes, probeSandbox(cfg, person))
 				return nil
-			}
+			})
 			args := append([]string{"--out", filepath.Join(t.TempDir(), "out"), "--version", "a=/bin/true",
 				"--models", "openai/gpt-5.4-mini", "--inherit-operator-env"}, tc.sand...)
 			if err := runMatrixCommand(args); err != nil {
@@ -197,86 +198,85 @@ func TestRunSuiteRefusesPersonUnderLiveHarness(t *testing.T) {
 	}
 }
 
-// TestRunMatrixCommandRunsEveryPairOnTheCLIHarness: each version-model pair
-// reaches the suite runner on the CLI harness with the shared run flags. Not
-// parallel: it replaces the package's suite runner.
-func TestRunMatrixCommandRunsEveryPairOnTheCLIHarness(t *testing.T) {
-	var mu sync.Mutex
-	var got []runConfig
+func stubMatrixSuite(t *testing.T, run func(runConfig) error) {
+	t.Helper()
 	orig := runMatrixSuite
 	t.Cleanup(func() { runMatrixSuite = orig })
-	runMatrixSuite = func(cfg runConfig) error {
-		mu.Lock()
-		defer mu.Unlock()
-		got = append(got, cfg)
-		return nil
-	}
-	out := t.TempDir()
-	err := runMatrixCommand([]string{"--version", "v1-A=/bin/a", "--models", "lunarouter/m1, lunarouter/m2",
-		"--out", out, "--repetitions", "3", "--system-prompt-append", "extra.md"})
-	if err != nil {
-		t.Fatalf("matrix: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("ran %d configurations, want 2", len(got))
-	}
-	for _, cfg := range got {
-		if cfg.harness != "cli" || cfg.evenerBin != "/bin/a" || cfg.repetitions != 3 || !slices.Equal(cfg.systemPromptAppend, []string{"extra.md"}) {
-			t.Errorf("config %+v, want the cli harness, /bin/a, 3 repetitions, and extra.md appended", cfg)
-		}
-	}
+	runMatrixSuite = run
 }
 
-// TestRunMatrixCommandInheritOperatorEnvFlowsToEachCell pins that
-// --inherit-operator-env, given once on the matrix invocation, reaches every
-// version/model cell's runConfig (#3227): the flag decides the whole
-// process's hermetic env once, not per cell, but each cell's cliProbeArgs
-// still needs its own copy to decide whether to add --enabled-plugins. Not
-// parallel: it replaces the package's suite runner.
-func TestRunMatrixCommandInheritOperatorEnvFlowsToEachCell(t *testing.T) {
-	// --inherit-operator-env unsets the variable; t.Setenv restores it.
-	t.Setenv(envvars.EVENERNoUserSkills.Name, "1")
-	var mu sync.Mutex
-	var got []runConfig
-	orig := runMatrixSuite
-	t.Cleanup(func() { runMatrixSuite = orig })
-	runMatrixSuite = func(cfg runConfig) error {
-		mu.Lock()
-		defer mu.Unlock()
-		got = append(got, cfg)
-		return nil
-	}
-	out := t.TempDir()
-	err := runMatrixCommand([]string{"--version", "v1-A=/bin/a", "--models", "m1,m2", "--out", out, "--inherit-operator-env"})
-	if err != nil {
-		t.Fatalf("matrix: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("ran %d configurations, want 2", len(got))
-	}
-	for _, cfg := range got {
-		if !cfg.inheritOperatorEnv {
-			t.Errorf("config %+v, want inheritOperatorEnv=true", cfg)
-		}
-	}
-}
-
-// TestRunMatrixCommandConfiguresHermeticEnvOnceBeforeDispatch pins that a
-// matrix invocation decides EVENER_NO_USER_SKILLS from --inherit-operator-env
-// exactly once, before any cell (goroutine) runs, so concurrent cells share
-// one setting instead of racing on a per-cell set/restore (#3227). Not
-// parallel: it replaces the package's suite runner and mutates process
-// environment.
-func TestRunMatrixCommandConfiguresHermeticEnvOnceBeforeDispatch(t *testing.T) {
-	t.Setenv(envvars.EVENERNoUserSkills.Name, "")
-	orig := runMatrixSuite
-	t.Cleanup(func() { runMatrixSuite = orig })
-	runMatrixSuite = func(cfg runConfig) error { return nil }
-	out := t.TempDir()
-	if err := runMatrixCommand([]string{"--version", "v1=/bin/a", "--models", "m", "--out", out}); err != nil {
-		t.Fatalf("matrix: %v", err)
-	}
-	if got := envvars.EVENERNoUserSkills.Getenv(); got != "1" {
-		t.Fatalf("%s = %q after a default (hermetic) matrix run, want 1", envvars.EVENERNoUserSkills.Name, got)
+func TestRunMatrixCommandCells(t *testing.T) {
+	// The hermetic row sets the variable to an empty string with t.Setenv and
+	// expects it to read "1" after the run; t.Setenv restores it afterward.
+	for _, tc := range []struct {
+		name   string
+		setup  func(t *testing.T)
+		args   func(out string) []string
+		verify func(t *testing.T, got []runConfig)
+	}{
+		{
+			name: "runs every pair on the cli harness",
+			args: func(out string) []string {
+				return []string{"--version", "v1-A=/bin/a", "--models", "lunarouter/m1, lunarouter/m2",
+					"--out", out, "--repetitions", "3", "--system-prompt-append", "extra.md"}
+			},
+			verify: func(t *testing.T, got []runConfig) {
+				if len(got) != 2 {
+					t.Fatalf("ran %d configurations, want 2", len(got))
+				}
+				for _, cfg := range got {
+					if cfg.harness != "cli" || cfg.evenerBin != "/bin/a" || cfg.repetitions != 3 || !slices.Equal(cfg.systemPromptAppend, []string{"extra.md"}) {
+						t.Errorf("config %+v, want the cli harness, /bin/a, 3 repetitions, and extra.md appended", cfg)
+					}
+				}
+			},
+		},
+		{
+			name:  "inherit operator env flows to each cell",
+			setup: func(t *testing.T) { t.Setenv(envvars.EVENERNoUserSkills.Name, "1") },
+			args: func(out string) []string {
+				return []string{"--version", "v1-A=/bin/a", "--models", "m1,m2", "--out", out, "--inherit-operator-env"}
+			},
+			verify: func(t *testing.T, got []runConfig) {
+				if len(got) != 2 {
+					t.Fatalf("ran %d configurations, want 2", len(got))
+				}
+				for _, cfg := range got {
+					if !cfg.inheritOperatorEnv {
+						t.Errorf("config %+v, want inheritOperatorEnv=true", cfg)
+					}
+				}
+			},
+		},
+		{
+			name:  "hermetic env is configured once before dispatch",
+			setup: func(t *testing.T) { t.Setenv(envvars.EVENERNoUserSkills.Name, "") },
+			args: func(out string) []string {
+				return []string{"--version", "v1=/bin/a", "--models", "m", "--out", out}
+			},
+			verify: func(t *testing.T, _ []runConfig) {
+				if got := envvars.EVENERNoUserSkills.Getenv(); got != "1" {
+					t.Fatalf("%s = %q after a default (hermetic) matrix run, want 1", envvars.EVENERNoUserSkills.Name, got)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+			var mu sync.Mutex
+			var got []runConfig
+			stubMatrixSuite(t, func(cfg runConfig) error {
+				mu.Lock()
+				defer mu.Unlock()
+				got = append(got, cfg)
+				return nil
+			})
+			if err := runMatrixCommand(tc.args(t.TempDir())); err != nil {
+				t.Fatalf("matrix: %v", err)
+			}
+			tc.verify(t, got)
+		})
 	}
 }
