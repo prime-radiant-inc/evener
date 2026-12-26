@@ -57,51 +57,30 @@ func TestBuildLdflagsStampsControllerBuildinfo(t *testing.T) {
 func TestDeployBuildsPushesAtomicallyAndCleansStaging(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 	var builtOS, builtArch, builtOut string
-	var pushedBytes []byte
-	var pushArgv []string
-
-	fr := &fakeRunner{
-		runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			switch classifyRemote(argv) {
-			case opInstallDirProbe:
-				return nil, nil
-			case opResolveExec:
-				return resolveAnswers(argv, map[string]string{"/opt/evener/bin/evener": "/opt/evener/bin/evener"})
-			case opBinaryInstall:
-				pushArgv = append([]string(nil), argv...)
-				if stdin != nil {
-					pushedBytes, _ = io.ReadAll(stdin)
-				}
-				return nil, nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		},
-	}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, goos, goarch, out string) error {
 			builtOS, builtArch, builtOut = goos, goarch, out
 			return os.WriteFile(out, []byte("binary-bytes"), 0o755)
 		},
 	})
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
 	if builtOS != "linux" || builtArch != "amd64" {
 		t.Fatalf("build target = %s/%s, want linux/amd64", builtOS, builtArch)
 	}
-	if string(pushedBytes) != "binary-bytes" {
-		t.Fatalf("pushed bytes = %q", pushedBytes)
+	if string(f.pushed) != "binary-bytes" {
+		t.Fatalf("pushed bytes = %q", f.pushed)
 	}
 
 	wantRemote := pushBinaryRemote("/opt/evener/bin/evener", int64(len("binary-bytes")))
-	want := rawCommandArgv(m.opts, host, wantRemote)
-	if !equalArgv(pushArgv, want) {
-		t.Fatalf("push argv:\n got %v\nwant %v", pushArgv, want)
+	want := rawCommandArgv(f.m.opts, host, wantRemote)
+	if !equalArgv(f.pushArgv, want) {
+		t.Fatalf("push argv:\n got %v\nwant %v", f.pushArgv, want)
 	}
-	if len(pushArgv) == 0 || pushArgv[0] != "ssh" {
-		t.Fatalf("push argv[0] = %v, want ssh", pushArgv)
+	if len(f.pushArgv) == 0 || f.pushArgv[0] != "ssh" {
+		t.Fatalf("push argv[0] = %v, want ssh", f.pushArgv)
 	}
 	if _, err := os.Stat(builtOut); !os.IsNotExist(err) {
 		t.Fatalf("staging file %q still present after deploy (err=%v)", builtOut, err)
@@ -113,17 +92,14 @@ func TestDeployBuildsPushesAtomicallyAndCleansStaging(t *testing.T) {
 func TestDeployTargetDirectoryMissingFailsClearly(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/nope/bin/evener"}
 	buildCalled := false
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		if classifyRemote(argv) == opInstallDirProbe {
-			return []byte("test: /nope/bin: No such file or directory\n"), errors.New("exit status 1")
-		}
-		return nil, fmt.Errorf("unexpected remote command: %v", argv)
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(context.Context, string, string, string) error { buildCalled = true; return nil },
 	})
+	f.answer(opInstallDirProbe, func([]string) ([]byte, error) {
+		return []byte("test: /nope/bin: No such file or directory\n"), errors.New("exit status 1")
+	})
 
-	_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
+	_, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
 	if !errors.Is(err, ErrDeploy) {
 		t.Fatalf("err = %v, want ErrDeploy", err)
 	}
@@ -245,19 +221,9 @@ func TestDeployTargetAcceptsEvenerRunTargets(t *testing.T) {
 	t.Run("configured evener_path under a non-default directory", func(t *testing.T) {
 		const exe = "/opt/evener/current/evener"
 		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: exe}
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-			switch classifyRemote(argv) {
-			case opInstallDirProbe:
-				return nil, nil
-			case opResolveExec:
-				return []byte(exe + "\n"), nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		}}
-		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		f := newPushDeployHost(t, host, Options{})
 
-		got, err := m.deployTarget(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
+		got, err := f.m.deployTarget(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
 		if err != nil {
 			t.Fatalf("deployTarget: %v", err)
 		}
@@ -269,19 +235,11 @@ func TestDeployTargetAcceptsEvenerRunTargets(t *testing.T) {
 	t.Run("default resolution with no evener_path", func(t *testing.T) {
 		const exe = "/home/dev/.local/bin/evener"
 		host := hostreg.Host{Name: "beta", SSH: "beta.example"}
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-			switch classifyRemote(argv) {
-			case opCommandLookup:
-				return []byte(exe + "\n"), nil
-			case opResolveExec:
-				return []byte(exe + "\n"), nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		}}
-		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		f := newPushDeployHost(t, host, Options{})
+		f.resolved[exe] = exe
+		f.answer(opCommandLookup, func([]string) ([]byte, error) { return []byte(exe + "\n"), nil })
 
-		got, err := m.deployTarget(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
+		got, err := f.m.deployTarget(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
 		if err != nil {
 			t.Fatalf("deployTarget: %v", err)
 		}
@@ -563,35 +521,22 @@ func TestInstallerFallbackRecordsDefaultRunTarget(t *testing.T) {
 // the install path is whatever `evener` resolves to on the remote PATH.
 func TestDeployTargetEmptyResolvesRemotePATH(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	var pushJoined string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opCommandLookup:
-			return []byte("/home/dev/.local/bin/evener\n"), nil
-		case opResolveExec:
-			return []byte("/home/dev/.local/bin/evener\n"), nil
-		case opBinaryInstall:
-			pushJoined = strings.Join(argv, " ")
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			return os.WriteFile(out, []byte("x"), 0o755)
 		},
 	})
+	f.resolved["/home/dev/.local/bin/evener"] = "/home/dev/.local/bin/evener"
+	f.answer(opCommandLookup, func([]string) ([]byte, error) {
+		return []byte("/home/dev/.local/bin/evener\n"), nil
+	})
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
 	want := pushBinaryRemote("/home/dev/.local/bin/evener", 1)
-	if !strings.Contains(pushJoined, want) {
-		t.Fatalf("push command = %q, want it to contain %q", pushJoined, want)
+	if !strings.Contains(f.pushCommand(), want) {
+		t.Fatalf("push command = %q, want it to contain %q", f.pushCommand(), want)
 	}
 }
 
@@ -605,33 +550,18 @@ func TestDeployQuotesRemotePaths(t *testing.T) {
 	// or inject a second remote command if it were left bare.
 	const target = "/opt/my evener/bin;rm/evener"
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: target}
-	var testDirRemote, pushRemote string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			testDirRemote = strings.Join(argv, " ")
-			return nil, nil
-		case opResolveExec:
-			return []byte(target + "\n"), nil
-		case opBinaryInstall:
-			pushRemote = strings.Join(argv, " ")
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			return os.WriteFile(out, []byte("x"), 0o755)
 		},
 	})
+	f.answer(opResolveExec, func([]string) ([]byte, error) { return []byte(target + "\n"), nil })
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
+	testDirRemote := strings.Join(f.dirProbe, " ")
+	pushRemote := f.pushCommand()
 	if dir := path.Dir(target); !strings.Contains(testDirRemote, "test -d "+shellquote.RemoteWord(dir)) {
 		t.Fatalf("test -d does not quote the path with a space: %q", testDirRemote)
 	}
@@ -649,32 +579,17 @@ func TestDeployResolvesSymlinkTarget(t *testing.T) {
 	const link = "/usr/local/bin/evener"
 	const realPath = "/opt/evener/1.2.3/evener"
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: link}
-	var pushRemote string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return []byte(realPath + "\n"), nil
-		case opBinaryInstall:
-			pushRemote = strings.Join(argv, " ")
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			return os.WriteFile(out, []byte("x"), 0o755)
 		},
 	})
+	f.resolved[link] = realPath
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
+	pushRemote := f.pushCommand()
 	if !strings.Contains(pushRemote, pushBinaryRemote(realPath, 1)) {
 		t.Fatalf("push does not install onto the symlink's real file %q: %q", realPath, pushRemote)
 	}
@@ -912,24 +827,9 @@ func TestDeployBuildsFromTheConfiguredSource(t *testing.T) {
 	t.Chdir(t.TempDir()) // run from an unrelated directory
 
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return resolveAnswers(argv, map[string]string{"/opt/evener/bin/evener": "/opt/evener/bin/evener"})
-		case opBinaryInstall:
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{BuildSource: source})
+	f := newPushDeployHost(t, host, Options{BuildSource: source})
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
 	got, err := os.ReadFile(marker)
@@ -1019,25 +919,13 @@ func TestDeployDoesNotBuildFromAnUnconfiguredWorkingDirectory(t *testing.T) {
 	t.Setenv("PATH", shimDir+":"+os.Getenv("PATH"))
 
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return resolveAnswers(argv, map[string]string{"/opt/evener/bin/evener": "/opt/evener/bin/evener"})
-		case opBinaryInstall:
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
 	// No BuildBinary seam and no explicit source: the production builder runs.
-	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	f := newPushDeployHost(t, host, Options{})
 
 	// The push path specifically: with no build source configured it must not
 	// build from the working-directory checkout. (deploy would take the installer
 	// fallback here.)
-	_, err := m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
+	_, err := f.m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
 	if err == nil {
 		t.Fatal("deploy succeeded with no configured build source")
 	}
@@ -1186,23 +1074,14 @@ func TestVerifyBuildRevisionRefusesDirtyController(t *testing.T) {
 // identify one executable, so do not turn the first line into write authority.
 func TestDeployTargetRefusesMultilineCommandV(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	var resolverJoined string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opCommandLookup:
-			return []byte("/usr/local/bin/evener\nnote: wrapper\n"), nil
-		case opResolveExec:
-			resolverJoined = strings.Join(argv, " ")
-			return []byte("/usr/local/bin/evener\n"), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	f := newPushDeployHost(t, host, Options{})
+	f.answer(opCommandLookup, func([]string) ([]byte, error) {
+		return []byte("/usr/local/bin/evener\nnote: wrapper\n"), nil
+	})
 
-	got, err := m.deployTarget(context.Background(), host, Preflight{})
-	if !errors.Is(err, ErrDeploy) || got != "" || resolverJoined != "" {
-		t.Fatalf("ambiguous path reached resolver: target=%q err=%v resolver=%q", got, err, resolverJoined)
+	got, err := f.m.deployTarget(context.Background(), host, Preflight{})
+	if !errors.Is(err, ErrDeploy) || got != "" || f.resolves != 0 {
+		t.Fatalf("ambiguous path reached resolver: target=%q err=%v resolver=%q", got, err, strings.Join(f.resolve, " "))
 	}
 }
 
@@ -1365,37 +1244,21 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 // guards still hold (createTargetCommand only fires when the path does not exist).
 func TestDeployPushCreatesMissingEvenerPathTarget(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	var pushJoined string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			// The file is not installed yet.
-			return nil, exitStatus(t, 1)
-		case opCreateTarget:
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case opBinaryInstall:
-			pushJoined = strings.Join(argv, " ")
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			return os.WriteFile(out, []byte("x"), 0o755)
 		},
 	})
+	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+	f.answer(opCreateTarget, func([]string) ([]byte, error) {
+		return []byte("/opt/evener/bin/evener\n"), nil
+	})
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v (a not-yet-installed evener_path must be creatable)", err)
 	}
-	if !strings.Contains(pushJoined, pushBinaryRemote("/opt/evener/bin/evener", 1)) {
-		t.Fatalf("push = %q, want an install at the creatable target", pushJoined)
+	if !strings.Contains(f.pushCommand(), pushBinaryRemote("/opt/evener/bin/evener", 1)) {
+		t.Fatalf("push = %q, want an install at the creatable target", f.pushCommand())
 	}
 }
 
@@ -1405,35 +1268,22 @@ func TestDeployPushCreatesMissingEvenerPathTarget(t *testing.T) {
 // creates. Without this a fresh host could never be provisioned by the push path.
 func TestDeployPushFallsBackToDefaultTargetOnFreshHost(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	var pushJoined string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opCommandLookup:
-			return []byte(evenerPathMissingMarker + "\n"), nil
-		case opMakeDir:
-			return nil, nil
-		case opResolveExec:
-			return nil, exitStatus(t, 1)
-		case opCreateTarget:
-			return []byte("/home/dev/.local/bin/evener\n"), nil
-		case opBinaryInstall:
-			pushJoined = strings.Join(argv, " ")
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{BuildBinary: writeStageBinary})
+	f := newPushDeployHost(t, host, Options{BuildBinary: writeStageBinary})
+	f.answer(opCommandLookup, func([]string) ([]byte, error) {
+		return []byte(evenerPathMissingMarker + "\n"), nil
+	})
+	f.answer(opMakeDir, func([]string) ([]byte, error) { return nil, nil })
+	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+	f.answer(opCreateTarget, func([]string) ([]byte, error) {
+		return []byte("/home/dev/.local/bin/evener\n"), nil
+	})
 
-	target, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+	target, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
 	if err != nil {
 		t.Fatalf("deploy: %v (a fresh host with no evener must be provisionable)", err)
 	}
-	if !strings.Contains(pushJoined, pushBinaryRemote("/home/dev/.local/bin/evener", int64(len("staged-binary")))) {
-		t.Fatalf("push = %q, want the installer default target", pushJoined)
+	if !strings.Contains(f.pushCommand(), pushBinaryRemote("/home/dev/.local/bin/evener", int64(len("staged-binary")))) {
+		t.Fatalf("push = %q, want the installer default target", f.pushCommand())
 	}
 	if target != "/home/dev/.local/bin/evener" {
 		t.Fatalf("deploy target = %q, want the resolved default target /home/dev/.local/bin/evener", target)
@@ -1449,40 +1299,22 @@ func TestDeployPushFallsBackToDefaultTargetOnFreshHost(t *testing.T) {
 // pushing the artifact.
 func TestDeployPrefersTheOperatorArtifactOverTheBuildSource(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	var pushArgv []string
-	var pushed []byte
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return resolveAnswers(argv, map[string]string{"/opt/evener/bin/evener": "/opt/evener/bin/evener"})
-		case opBinaryInstall:
-			pushArgv = append([]string(nil), argv...)
-			if stdin != nil {
-				pushed, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			return os.WriteFile(out, []byte("artifact-bytes"), 0o755)
 		},
 		BuildSource: t.TempDir(),
 	})
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	if string(pushed) != "artifact-bytes" {
-		t.Fatalf("pushed bytes = %q, want the operator artifact's; the build source was compiled instead", pushed)
+	if string(f.pushed) != "artifact-bytes" {
+		t.Fatalf("pushed bytes = %q, want the operator artifact's; the build source was compiled instead", f.pushed)
 	}
-	want := rawCommandArgv(m.opts, host, pushBinaryRemote("/opt/evener/bin/evener", int64(len("artifact-bytes"))))
-	if !equalArgv(pushArgv, want) {
-		t.Fatalf("push argv:\n got %v\nwant %v", pushArgv, want)
+	want := rawCommandArgv(f.m.opts, host, pushBinaryRemote("/opt/evener/bin/evener", int64(len("artifact-bytes"))))
+	if !equalArgv(f.pushArgv, want) {
+		t.Fatalf("push argv:\n got %v\nwant %v", f.pushArgv, want)
 	}
 }
 
@@ -1534,40 +1366,24 @@ func TestDevControllerPreservesCompatibleBuildButExplicitDeployWorks(t *testing.
 
 	// Having a source does not change ordinary Connect eligibility.
 	builds := 0
-	var pushed []byte
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return resolveAnswers(argv, map[string]string{"/opt/evener/bin/evener": "/opt/evener/bin/evener"})
-		case opBinaryInstall:
-			if stdin != nil {
-				pushed, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		controllerVersionOverride: "dev",
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			builds++
 			return os.WriteFile(out, []byte("dev-build"), 0o755)
 		},
 	})
-	if m.deployRequired(facts) {
+	if f.m.deployRequired(facts) {
 		t.Fatal("a compatible startup contract required deployment")
 	}
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
 	if builds != 1 {
 		t.Fatalf("cross-compiles = %d, want 1 (the explicit deploy must install the requested build)", builds)
 	}
-	if string(pushed) != "dev-build" {
-		t.Fatalf("pushed bytes = %q, want the controller's own unstamped build", pushed)
+	if string(f.pushed) != "dev-build" {
+		t.Fatalf("pushed bytes = %q, want the controller's own unstamped build", f.pushed)
 	}
 }
 

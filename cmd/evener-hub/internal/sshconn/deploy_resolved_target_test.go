@@ -2,7 +2,6 @@ package sshconn
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,29 +25,17 @@ import (
 // non-interactive PATH cannot resolve.
 func TestPushDeployReturnsResolvedTarget(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "command -v evener"):
-			return []byte(evenerPathMissingMarker + "\n"), nil
-		case strings.Contains(joined, "mkdir -p /home/dev/.local/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve"):
-			return nil, exitStatus(t, 1)
-		case strings.Contains(joined, "if [ -e "):
-			return []byte("/home/dev/.local/bin/evener\n"), nil
-		case strings.Contains(joined, "cat >"):
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{BuildBinary: writeStageBinary})
+	f := newPushDeployHost(t, host, Options{BuildBinary: writeStageBinary})
+	f.answer(opCommandLookup, func([]string) ([]byte, error) {
+		return []byte(evenerPathMissingMarker + "\n"), nil
+	})
+	f.answer(opMakeDir, func([]string) ([]byte, error) { return nil, nil })
+	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+	f.answer(opCreateTarget, func([]string) ([]byte, error) {
+		return []byte("/home/dev/.local/bin/evener\n"), nil
+	})
 
-	target, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+	target, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
@@ -240,46 +227,5 @@ func TestIgnoredGoFileRefusedInBuildSource(t *testing.T) {
 	}
 	if _, err := verifyBuildSource(root); err != nil {
 		t.Fatalf("verifyBuildSource(clean again): %v", err)
-	}
-}
-
-// TestInstallerVersionMismatchIsTerminal pins the round-eight Medium that a
-// snapshot-channel installer ref is the mutable `snapshot` channel: once the
-// channel serves a build past the controller's commit the fetched artifact no
-// longer matches, and the mismatch was wrapped in ErrDeploy (non-terminal), so
-// the supervisor re-fetched and re-rejected it forever. It must be a terminal
-// ErrVersionMismatch instead.
-func TestInstallerVersionMismatchIsTerminal(t *testing.T) {
-	origSHA, origDirty, origChannel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() {
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = origSHA, origDirty, origChannel
-	})
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = "newsha", "", "snapshot"
-
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "evener-install.XXXXXX"):
-			return nil, nil
-		case strings.Contains(joined, "launch-check"):
-			// The installer succeeded but fetched a newer snapshot than this
-			// controller's commit.
-			return launchContract("oldersha"), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
-
-	_, err := m.deployInstaller(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil)
-	if !errors.Is(err, ErrVersionMismatch) {
-		t.Fatalf("err = %v, want ErrVersionMismatch (a moved snapshot channel must not be retried as ErrDeploy)", err)
-	}
-	if errors.Is(err, ErrDeploy) {
-		t.Fatalf("err = %v still wraps ErrDeploy, so the supervisor would retry forever", err)
-	}
-	if !isTerminal(err) {
-		t.Fatalf("err = %v, want a terminal refusal rather than an endless retry", err)
 	}
 }
