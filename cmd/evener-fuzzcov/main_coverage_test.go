@@ -537,3 +537,208 @@ func TestReadRegistryMissingFile(t *testing.T) {
 		t.Fatalf("readRegistry on missing file should error")
 	}
 }
+
+// gapFixture describes the temporary repository and registry/ignore files
+// shared by the gap-gate cases.
+type gapFixture struct {
+	files    map[string]string
+	modules  []string
+	registry string
+	ignore   string
+}
+
+func writeGapFixture(t *testing.T, fx gapFixture) (repo, regPath, ignorePath string) {
+	t.Helper()
+	repo = t.TempDir()
+	for rel, content := range fx.files {
+		path := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o600)
+		if strings.HasSuffix(rel, ".go") {
+			mode = 0o644
+		}
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	regDir := t.TempDir()
+	regPath = filepath.Join(regDir, "registry.txt")
+	if err := os.WriteFile(regPath, []byte(fx.registry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ignorePath = filepath.Join(regDir, "ignore.txt")
+	if err := os.WriteFile(ignorePath, []byte(fx.ignore), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return repo, regPath, ignorePath
+}
+
+func TestRunGapOnlyECases(t *testing.T) {
+	tests := []struct {
+		name       string
+		fixture    gapFixture
+		viaCLI     bool
+		wantCode   int
+		wantErr    bool
+		wantStdout []string
+		wantStderr []string
+	}{
+		{
+			name: "registered parse package passes",
+			fixture: gapFixture{
+				files: map[string]string{
+					"go.mod":          "module example.com/repo\n\ngo 1.25.6\n",
+					"parser/parse.go": "package parser\n\nfunc Parse(data []byte) error { return nil }\n",
+				},
+				modules:  []string{"."},
+				registry: "native:.:./parser:FuzzParse\n",
+			},
+			wantCode:   0,
+			wantStdout: []string{"all 1 decode/parse package"},
+		},
+		{
+			name: "unfuzzed parse package breaches",
+			fixture: gapFixture{
+				files: map[string]string{
+					"go.mod":               "module example.com/repo\n\ngo 1.25.6\n",
+					"fuzzed/fuzzed.go":     "package fuzzed\n\nfunc Parse(x []byte) error { return nil }\n",
+					"unfuzzed/unfuzzed.go": "package unfuzzed\n\nfunc Decode(x []byte) error { return nil }\n",
+				},
+				modules:  []string{"."},
+				registry: "native:.:./fuzzed:FuzzParse\n",
+			},
+			wantCode:   1,
+			wantStderr: []string{"GAP BREACH", "example.com/repo/unfuzzed"},
+		},
+		{
+			name: "ignored parse package passes",
+			fixture: gapFixture{
+				files: map[string]string{
+					"go.mod":               "module example.com/repo\n\ngo 1.25.6\n",
+					"unfuzzed/unfuzzed.go": "package unfuzzed\n\nfunc Decode(x []byte) error { return nil }\n",
+				},
+				modules: []string{"."},
+				ignore:  "example.com/repo/unfuzzed  # intentionally ignored\n",
+			},
+			wantCode: 0,
+		},
+		{
+			name: "explicit module dir passes",
+			fixture: gapFixture{
+				files: map[string]string{
+					"mymod/go.mod":          "module example.com/mymod\n\ngo 1.25.6\n",
+					"mymod/parser/parse.go": "package parser\n\nfunc Parse(data []byte) error { return nil }\n",
+				},
+				modules:  []string{"mymod"},
+				registry: "native:mymod:./parser:FuzzParse\n",
+			},
+			wantCode: 0,
+		},
+		{
+			name: "reasonless ignore entry fails through CLI",
+			fixture: gapFixture{
+				files:   map[string]string{"go.mod": "module example.com/repo\n\ngo 1.25.6\n"},
+				modules: []string{"."},
+				ignore:  "example.com/repo/unfuzzed\n",
+			},
+			viaCLI:   true,
+			wantCode: 2,
+			wantErr:  true,
+		},
+		{
+			name: "missing go.mod fails through CLI",
+			fixture: gapFixture{
+				files:    map[string]string{},
+				modules:  []string{"."},
+				registry: "native:.:./parser:FuzzParse\n",
+			},
+			viaCLI:   true,
+			wantCode: 2,
+			wantErr:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, regPath, ignorePath := writeGapFixture(t, tt.fixture)
+			var stdout, stderr strings.Builder
+			var code int
+			var err error
+			if tt.viaCLI {
+				args := []string{
+					"-gap-only", "-registry", regPath, "-repo-root", repo,
+					"-modules", strings.Join(tt.fixture.modules, " "), "-ignore", ignorePath,
+				}
+				code, err = runCLI(args, &stdout, &stderr)
+			} else {
+				code, err = runGapOnlyE(&stdout, &stderr, regPath, repo, tt.fixture.modules, ignorePath)
+			}
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v\nstdout: %s\nstderr: %s", err, tt.wantErr, stdout.String(), stderr.String())
+			}
+			if code != tt.wantCode {
+				t.Fatalf("code = %d, want %d\nstdout: %s\nstderr: %s", code, tt.wantCode, stdout.String(), stderr.String())
+			}
+			for _, want := range tt.wantStdout {
+				if !strings.Contains(stdout.String(), want) {
+					t.Fatalf("stdout missing %q: %s", want, stdout.String())
+				}
+			}
+			for _, want := range tt.wantStderr {
+				if !strings.Contains(stderr.String(), want) {
+					t.Fatalf("stderr missing %q: %s", want, stderr.String())
+				}
+			}
+		})
+	}
+}
+
+func TestCommandLineErrorCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		viaRun      bool
+		wantErrPart string
+		wantStderr  string
+	}{
+		{name: "no flags", args: nil},
+		{name: "unknown flag", args: []string{"-unknown-flag"}},
+		{name: "gap-only without registry", args: []string{"-gap-only", "-modules", "."}, wantErrPart: "requires -registry"},
+		{name: "gap-only bad registry", args: []string{"-gap-only", "-registry", "/nonexistent/path"}},
+		{
+			name:       "unsupported mode via Run",
+			args:       []string{"-modules", "."},
+			viaRun:     true,
+			wantStderr: "evener-fuzzcov: the only mode is -gap-only -registry <file>; the coverage reporter was removed\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			if tt.viaRun {
+				code := Run(tt.args, nil, &stdout, &stderr)
+				if code != 2 {
+					t.Fatalf("Run() code = %d, want 2", code)
+				}
+				if got := stdout.String(); got != "" {
+					t.Fatalf("Run() stdout = %q, want empty", got)
+				}
+				if got := stderr.String(); got != tt.wantStderr {
+					t.Fatalf("Run() stderr = %q, want %q", got, tt.wantStderr)
+				}
+				return
+			}
+			code, err := runCLI(tt.args, &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("runCLI(%q) should error", tt.args)
+			}
+			if tt.wantErrPart != "" && !strings.Contains(err.Error(), tt.wantErrPart) {
+				t.Fatalf("runCLI(%q) error = %v, want substring %q", tt.args, err, tt.wantErrPart)
+			}
+			if code != 2 {
+				t.Fatalf("runCLI(%q) code = %d, want 2", tt.args, code)
+			}
+		})
+	}
+}

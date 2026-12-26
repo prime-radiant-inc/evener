@@ -416,3 +416,112 @@ func TestLLMCallMain_UnknownFlagErrors(t *testing.T) {
 		t.Fatal("expected error for unknown flag")
 	}
 }
+
+func TestLLMCallMainCases(t *testing.T) {
+	clearedEnv := map[string]string{
+		envvars.LLMProvider.Name:    "",
+		envvars.EVENERProvider.Name: "",
+		envvars.LLMModel.Name:       "",
+		envvars.EVENERModel.Name:    "",
+	}
+	providerOnlyEnv := map[string]string{
+		envvars.LLMProvider.Name:    "fake",
+		envvars.EVENERProvider.Name: "",
+		envvars.LLMModel.Name:       "",
+		envvars.EVENERModel.Name:    "",
+	}
+	tests := []struct {
+		name      string
+		args      []string
+		env       map[string]string
+		pipe      bool
+		stdin     string
+		newClient func() (*llm.Client, error)
+		wantErr   error
+		wantAny   bool
+	}{
+		{name: "help flag returns nil", args: []string{"-h"}},
+		{name: "unknown short flag errors", args: []string{"--bad"}, wantAny: true},
+		{name: "unknown long flag errors", args: []string{"--definitely-not-a-flag"}, wantAny: true},
+		{
+			name:    "bad timeout with provider and model errors",
+			args:    []string{"--provider", "fake", "--model", "m", "--timeout", "bad", "p"},
+			wantAny: true,
+		},
+		{
+			name:    "bad timeout sentinel",
+			args:    []string{"--timeout", "notaduration", "hello"},
+			wantErr: errInvalidTimeout,
+		},
+		{name: "missing model without env", args: []string{"p"}, env: clearedEnv, wantErr: errNoModel},
+		{name: "missing model with provider env", args: []string{"p"}, env: providerOnlyEnv, wantErr: errNoModel},
+		{
+			name:    "stdin prompt without model still requires model",
+			env:     providerOnlyEnv,
+			pipe:    true,
+			stdin:   "from stdin\n",
+			wantAny: true,
+		},
+		{name: "empty stdin prompt", env: providerOnlyEnv, pipe: true, wantErr: errNoPrompt},
+		{name: "missing provider and model", args: []string{"hello"}, env: clearedEnv, wantErr: errNoModel},
+		{
+			name:      "no default client provider",
+			args:      []string{"--model", "m", "hello"},
+			env:       clearedEnv,
+			newClient: func() (*llm.Client, error) { return llm.NewClient(), nil },
+			wantErr:   errNoProvider,
+		},
+		{
+			name:      "omitted provider uses client default",
+			args:      []string{"--model", "m", "hello"},
+			env:       clearedEnv,
+			newClient: func() (*llm.Client, error) { return clientWith(llm.Response{}, nil), nil },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+			if tt.newClient != nil {
+				old := newLLMClient
+				t.Cleanup(func() { newLLMClient = old })
+				newLLMClient = tt.newClient
+			}
+			if tt.pipe {
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.stdin != "" {
+					if _, err := w.WriteString(tt.stdin); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				old := os.Stdin
+				os.Stdin = r
+				t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
+			}
+			var stdout, stderr bytes.Buffer
+			err := llmcallMain(tt.args, &stdout, &stderr)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("llmcallMain(%q) error = %v, want %v", tt.args, err, tt.wantErr)
+				}
+				return
+			}
+			if tt.wantAny {
+				if err == nil {
+					t.Fatal("llmcallMain: expected an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("llmcallMain(%q) unexpected error: %v", tt.args, err)
+			}
+		})
+	}
+}
