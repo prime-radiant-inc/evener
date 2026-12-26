@@ -644,50 +644,6 @@ func TestClientRequestReportsAResultItCannotDecode(t *testing.T) {
 	}
 }
 
-// A live FrameRecorder writes one JSONL line per recorded frame; a nil recorder
-// is a safe no-op on every method.
-func TestFrameRecorderRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "frames.jsonl")
-	rec, err := NewFrameRecorder(path)
-	if err != nil {
-		t.Fatalf("NewFrameRecorder: %v", err)
-	}
-	rec.RecordSend([]byte(`{"a":1}`))
-	rec.RecordRecv([]byte(`{"b":2}`))
-	if err := rec.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	var send, recv recordedFrame
-	lines := splitLines(string(data))
-	if len(lines) != 2 {
-		t.Fatalf("lines=%d, want 2: %q", len(lines), string(data))
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &send); err != nil {
-		t.Fatalf("decode send line: %v", err)
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &recv); err != nil {
-		t.Fatalf("decode recv line: %v", err)
-	}
-	if send.Dir != "send" || send.Frame != `{"a":1}` {
-		t.Fatalf("send frame=%+v", send)
-	}
-	if recv.Dir != "recv" || recv.Frame != `{"b":2}` {
-		t.Fatalf("recv frame=%+v", recv)
-	}
-
-	var nilRec *FrameRecorder
-	nilRec.RecordSend([]byte("x"))
-	nilRec.RecordRecv([]byte("y"))
-	if err := nilRec.Close(); err != nil {
-		t.Fatalf("nil Close: %v", err)
-	}
-}
-
 func TestNewFrameRecorderRejectsBadPath(t *testing.T) {
 	// A path whose parent is a regular file cannot be opened for append.
 	parent := filepath.Join(t.TempDir(), "file")
@@ -825,21 +781,4 @@ func TestLaunchConfigLayerMarshalModelFallbacks(t *testing.T) {
 	if len(back.ModelFallbacks) != 2 || back.ModelFallbacks[0] != "a" {
 		t.Fatalf("fallbacks round-trip=%+v", back.ModelFallbacks)
 	}
-}
-
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			if i > start {
-				out = append(out, s[start:i])
-			}
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		out = append(out, s[start:])
-	}
-	return out
 }

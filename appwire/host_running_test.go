@@ -58,55 +58,6 @@ func TestHostRunningResponseAbsentWhenUnknown(t *testing.T) {
 	}
 }
 
-// TestHostBusyErrorsPairDiscriminatorsWithTheConflictCode pins §11's busy
-// class: both refusals are conflict-class errors carrying their discriminators,
-// and the operation form names the record id while the transient form carries
-// no operation reference.
-func TestHostBusyErrorsPairDiscriminatorsWithTheConflictCode(t *testing.T) {
-	operation := HostBusyOperation("00000000000000000042", "host busy: an operation is in progress")
-	if operation.Code != CodeConflict {
-		t.Fatalf("operation busy code = %d, want %d", operation.Code, CodeConflict)
-	}
-	data, ok := operation.Data.(HostBusyOperationErrorData)
-	if !ok {
-		t.Fatalf("operation busy data = %T, want HostBusyOperationErrorData", operation.Data)
-	}
-	if data.EvenerErrorInfo != ErrorHostBusyOperation || data.OperationID != "00000000000000000042" {
-		t.Fatalf("operation busy data = %+v, want the discriminator and the operation id", data)
-	}
-	raw, err := json.Marshal(operation)
-	if err != nil {
-		t.Fatalf("marshal operation busy: %v", err)
-	}
-	for _, want := range []string{`"evenerErrorInfo":"host-busy-operation"`, `"operationId":"00000000000000000042"`} {
-		if !strings.Contains(string(raw), want) {
-			t.Fatalf("operation busy bytes %s carry no %s", raw, want)
-		}
-	}
-
-	transient := HostBusyTransient(`host "m4" busy (plan in progress)`)
-	if transient.Code != CodeConflict {
-		t.Fatalf("transient busy code = %d, want %d", transient.Code, CodeConflict)
-	}
-	transientData, ok := transient.Data.(ErrorData)
-	if !ok {
-		t.Fatalf("transient busy data = %T, want ErrorData", transient.Data)
-	}
-	if transientData.EvenerErrorInfo != ErrorHostBusyTransient {
-		t.Fatalf("transient busy discriminator = %q, want %q", transientData.EvenerErrorInfo, ErrorHostBusyTransient)
-	}
-	raw, err = json.Marshal(transient)
-	if err != nil {
-		t.Fatalf("marshal transient busy: %v", err)
-	}
-	if !strings.Contains(string(raw), `"evenerErrorInfo":"host-busy-transient"`) {
-		t.Fatalf("transient busy bytes %s carry no discriminator", raw)
-	}
-	if strings.Contains(string(raw), "operationId") {
-		t.Fatalf("transient busy bytes %s carry an operation reference", raw)
-	}
-}
-
 // TestHostRefusalsCarryDataValues pairs each §11 discriminator this slice's
 // paths emit with its numeric code and the exact data object, value column
 // included: the operation-held busy refusal names its operation record id and
