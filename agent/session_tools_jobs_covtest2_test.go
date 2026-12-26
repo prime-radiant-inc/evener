@@ -1234,8 +1234,8 @@ func TestCovAppendSteeringTurn(t *testing.T) {
 	}
 }
 
-// TestCovAppendSteeringTurnDurably covers appendSteeringTurnDurably: durable persistence and failure ordering.
-func TestCovAppendSteeringTurnDurably(t *testing.T) {
+// TestCovAppendSteeringTurnDurablyForOwner covers appendSteeringTurnDurablyForOwner: durable persistence, the owning turn, and failure ordering.
+func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 	t.Run("persists before history", func(t *testing.T) {
 		path := t.TempDir() + "/session.transcript.jsonl"
 		writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "session_1"})
@@ -1244,10 +1244,10 @@ func TestCovAppendSteeringTurnDurably(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = writer.Close() })
 		s := &Session{id: "session_1", transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 1)}
-		if err := s.appendSteeringTurnDurably("durable steer", events.SteeringKindNotification); err != nil {
-			t.Fatalf("appendSteeringTurnDurably: %v", err)
+		if err := s.appendSteeringTurnDurablyForOwner("durable steer", events.SteeringKindNotification, "turn_owner"); err != nil {
+			t.Fatalf("appendSteeringTurnDurablyForOwner: %v", err)
 		}
-		if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindNotification || s.history[0].Message.Text() != "durable steer" {
+		if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindNotification || s.history[0].OwningTurnID != "turn_owner" || s.history[0].Message.Text() != "durable steer" {
 			t.Fatalf("durable steering history = %+v", s.history)
 		}
 		loaded, err := readTranscriptFull(context.Background(), path, "")
@@ -1258,7 +1258,7 @@ func TestCovAppendSteeringTurnDurably(t *testing.T) {
 			t.Fatalf("persisted entries = %d, want 1", len(loaded.Entries))
 		}
 		turn := loaded.Entries[0].Turn
-		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNotification || turn.Message.Role != llm.RoleUser || turn.Message.Text() != "durable steer" {
+		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNotification || turn.OwningTurnID != "turn_owner" || turn.Message.Role != llm.RoleUser || turn.Message.Text() != "durable steer" {
 			t.Fatalf("persisted durable turn = %+v", turn)
 		}
 	})
@@ -1273,7 +1273,7 @@ func TestCovAppendSteeringTurnDurably(t *testing.T) {
 		t.Cleanup(func() { _ = writer.Close() })
 		fs.failNextSync()
 		s := &Session{id: "session_fail", transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 1)}
-		err = s.appendSteeringTurnDurably("must not enter history", events.SteeringKindNotification)
+		err = s.appendSteeringTurnDurablyForOwner("must not enter history", events.SteeringKindNotification, "turn_owner")
 		if err == nil || !strings.Contains(err.Error(), "injected attention resolution sync failure") {
 			t.Fatalf("durable append error = %v", err)
 		}

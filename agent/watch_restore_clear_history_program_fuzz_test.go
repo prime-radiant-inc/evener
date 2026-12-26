@@ -617,12 +617,12 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 		t.Fatalf("recent projection diverged: recent=%+v list=%+v", recent, list.RecentWatches)
 	}
 
-	receiverList := jm.watchListToolResultForReceiver("S1", "dlg_owned")
+	receiverList := jm.watchListToolResultForReceiverShapes("S1", "dlg_owned")
 	if receiverList.Count != len(receiverList.Watches) || !wrcHasWatch(receiverList.Watches, "owned") || !wrcHasWatch(receiverList.Watches, "receiver-detached") || wrcHasWatch(receiverList.Watches, "live-a") {
 		t.Fatalf("receiver watch list = %+v", receiverList)
 	}
 	wrcAssertInspectSorted(t, receiverList.Watches)
-	if empty := jm.watchListToolResultForReceiver("", "dlg_owned"); empty.Count != 0 || len(empty.Watches) != 0 {
+	if empty := jm.watchListToolResultForReceiverShapes("", "dlg_owned"); empty.Count != 0 || len(empty.Watches) != 0 {
 		t.Fatalf("empty receiver list = %+v", empty)
 	}
 

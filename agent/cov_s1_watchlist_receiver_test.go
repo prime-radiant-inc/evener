@@ -5,17 +5,17 @@ import (
 	"time"
 )
 
-// watchListToolResultForReceiver enumerates only the live, terminal-flush, and
+// watchListToolResultForReceiverShapes enumerates only the live, terminal-flush, and
 // historical watches that belong to the given receiver, skipping non-matching
 // ones, and orders the live set by source then watch id.
-func TestS1Cov_watchListToolResultForReceiver(t *testing.T) {
+func TestS1Cov_watchListToolResultForReceiverShapes(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
 	const rsID, rdID = "RS", "RD"
 
 	// Empty receiver session id yields an empty result before any scan.
-	if got := jm.watchListToolResultForReceiver("", ""); got.Count != 0 || len(got.Watches) != 0 {
+	if got := jm.watchListToolResultForReceiverShapes("", ""); got.Count != 0 || len(got.Watches) != 0 {
 		t.Fatalf("empty receiver → %+v, want empty", got)
 	}
 
@@ -42,7 +42,7 @@ func TestS1Cov_watchListToolResultForReceiver(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	got := jm.watchListToolResultForReceiver(rsID, rdID)
+	got := jm.watchListToolResultForReceiverShapes(rsID, rdID)
 	// matchA, matchB (live) + flushMatch (detached) = 3 watches, ordered by source.
 	if got.Count != 3 {
 		t.Fatalf("watch count = %d, want 3 (%+v)", got.Count, got.Watches)

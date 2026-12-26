@@ -657,8 +657,8 @@ func buildDelegateSandboxPolicy(sandboxMode string, sandboxNet *bool, parentMode
 	// those two axes — deliberately. SandboxPolicy also has denylist deltas
 	// (DenylistAdd/DenylistRemove) and extra roots (ExtraRead/WritableRoots), but NO
 	// production path originates a non-empty value for them today: they are only ever
-	// round-tripped through snapshots (sandboxSnapshotFromInputs / cloneSandboxSnapshot
-	// / sandboxPolicyFromSnapshot below), and both origination surfaces — the CLI
+	// round-tripped through snapshots (sandboxSnapshotFromInputs below and
+	// sandboxPolicyFromStableSnapshot), and both origination surfaces — the CLI
 	// (sandbox.ResolveNamed) and the launch-config path — are mode+net only. So a
 	// same-mode delegate cannot be looser on those axes than its parent: parity holds
 	// trivially because the parent's values are empty too.

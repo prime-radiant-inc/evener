@@ -91,9 +91,9 @@ func TestWatchInspectSnapshotsCollectUnderTheLock(t *testing.T) {
 }
 
 // TestWatchInspectSnapshotsPreserveRowsAndOrder pins that the collector plus the
-// pure formatter reproduce exactly what watchListToolResult and
-// watchListToolResultForReceiver returned before the split: the same rows in
-// the same (source, id) order, over the same three sources.
+// pure formatter reproduce exactly what watchListToolResult returns: the same
+// rows in the same (source, id) order, over the same three sources. The
+// receiver list returns only the rows keyed to its receiver.
 func TestWatchInspectSnapshotsPreserveRowsAndOrder(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
@@ -116,19 +116,9 @@ func TestWatchInspectSnapshotsPreserveRowsAndOrder(t *testing.T) {
 		t.Fatalf("session list = %+v, want 2 watches (1 live + 1 detached) and 1 recent", wantSession)
 	}
 
-	recvVisible := func(cfg *watchConfig) bool {
-		return watchConfigMatchesReceiver(cfg, "RS", "RD")
-	}
-	recvHistory := func(h watchHistoryEntry) bool {
-		return watchHistoryMatchesReceiver(h, "RS", "RD")
-	}
-	recvPending, recvEntries := jm.watchInspectSnapshots(recvVisible, recvHistory)
-	wantReceiver := formatWatchListInspectResult(recvPending, recvEntries)
-	if got := jm.watchListToolResultForReceiver("RS", "RD"); !reflect.DeepEqual(got, wantReceiver) {
-		t.Fatalf("watchListToolResultForReceiver = %+v, want the pure formatter's %+v", got, wantReceiver)
-	}
-	if wantReceiver.Count != 1 || len(wantReceiver.RecentWatches) != 0 {
-		t.Fatalf("receiver list = %+v, want just the receiver-matching live watch", wantReceiver)
+	got := jm.watchListToolResultForReceiverShapes("RS", "RD")
+	if got.Count != 1 || len(got.Watches) != 1 || got.Watches[0].WatchID != "watch-recv" || len(got.RecentWatches) != 0 {
+		t.Fatalf("receiver list = %+v, want just the receiver-matching live watch", got)
 	}
 }
 

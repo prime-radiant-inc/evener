@@ -727,7 +727,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 
 		// The parent owns the receiver projection. It must show only this child's
 		// route, while the child deliberately owns no local copy of the watch.
-		listed := parentJM.watchListToolResultForReceiver(child.ID(), lease.delegateID)
+		listed := parentJM.watchListToolResultForReceiverShapes(child.ID(), lease.delegateID)
 		if !rwlpHasWatch(listed, state.WatchID) {
 			t.Fatalf("parent receiver list omitted %q: %+v", state.WatchID, listed)
 		}

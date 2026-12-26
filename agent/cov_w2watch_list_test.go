@@ -58,10 +58,10 @@ func TestW2Watch_watchListToolResultVisibleToSession(t *testing.T) {
 	}
 }
 
-// watchListToolResultForReceiver orders its live set by source then watch id;
+// watchListToolResultForReceiverShapes orders its live set by source then watch id;
 // two matching watches that share a source must tie-break on watch id (the
 // remaining uncovered comparator arm).
-func TestW2Watch_watchListToolResultForReceiverWatchIDTieBreak(t *testing.T) {
+func TestW2Watch_watchListToolResultForReceiverShapesWatchIDTieBreak(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	const rsID, rdID = "RS", "RD"
@@ -73,7 +73,7 @@ func TestW2Watch_watchListToolResultForReceiverWatchIDTieBreak(t *testing.T) {
 	jm.watches[watchKey{Target: "job_b", ReceiverSessionID: rsID, ReceiverDelegateID: rdID}] = b
 	jm.mu.Unlock()
 
-	got := jm.watchListToolResultForReceiver(rsID, rdID)
+	got := jm.watchListToolResultForReceiverShapes(rsID, rdID)
 	if got.Count != 2 {
 		t.Fatalf("watch count = %d, want 2 (%+v)", got.Count, got.Watches)
 	}
