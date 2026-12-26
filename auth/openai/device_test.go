@@ -118,55 +118,82 @@ func TestRequestDeviceCodeSuccessParsesInterval(t *testing.T) {
 	}
 }
 
-func TestRequestDeviceCodeAcceptsNumericInterval(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.usercode = func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, map[string]any{
-			"device_auth_id": "dev-num",
-			"user_code":      "NUMC",
-			"interval":       3,
+func TestRequestDeviceCodeReportsIntervalAndErrors(t *testing.T) {
+	tests := []struct {
+		name            string
+		status          int
+		body            map[string]any
+		httpError       string
+		wantInterval    time.Duration
+		wantErr         error
+		wantErrContains string
+	}{
+		{
+			name:   "numeric interval",
+			status: http.StatusOK,
+			body: map[string]any{
+				"device_auth_id": "dev-num",
+				"user_code":      "NUMC",
+				"interval":       3,
+			},
+			wantInterval: 3 * time.Second,
+		},
+		{
+			name:   "missing interval uses default",
+			status: http.StatusOK,
+			body: map[string]any{
+				"device_auth_id": "dev-missing",
+				"user_code":      "MISS",
+			},
+			wantInterval: defaultDeviceInterval,
+		},
+		{
+			name:            "unexpected status",
+			status:          http.StatusBadGateway,
+			httpError:       "boom",
+			wantErrContains: "502",
+		},
+		{
+			name:      "not enabled sentinel",
+			status:    http.StatusNotFound,
+			httpError: "not found",
+			wantErr:   ErrDeviceCodeNotEnabled,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newDeviceMockServer(t)
+			m.usercode = func(w http.ResponseWriter, r *http.Request) {
+				if tt.httpError != "" {
+					http.Error(w, tt.httpError, tt.status)
+					return
+				}
+				writeJSON(t, w, tt.status, tt.body)
+			}
+
+			dc, err := RequestDeviceCode(context.Background(), m.server.Client(), m.cfg())
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("RequestDeviceCode() error = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if tt.wantErrContains != "" {
+				if err == nil {
+					t.Fatal("RequestDeviceCode() error = nil, want error")
+				}
+				if !strings.Contains(err.Error(), tt.wantErrContains) {
+					t.Fatalf("error = %q, want status %s surfaced", err, tt.wantErrContains)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RequestDeviceCode() error = %v", err)
+			}
+			if dc.Interval != tt.wantInterval {
+				t.Fatalf("Interval = %v, want %v", dc.Interval, tt.wantInterval)
+			}
 		})
-	}
-
-	dc, err := RequestDeviceCode(context.Background(), m.server.Client(), m.cfg())
-	if err != nil {
-		t.Fatalf("RequestDeviceCode() error = %v", err)
-	}
-	if dc.Interval != 3*time.Second {
-		t.Fatalf("Interval = %v, want 3s", dc.Interval)
-	}
-}
-
-func TestRequestDeviceCodeDefaultsIntervalWhenMissing(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.usercode = func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, map[string]any{
-			"device_auth_id": "dev-missing",
-			"user_code":      "MISS",
-		})
-	}
-
-	dc, err := RequestDeviceCode(context.Background(), m.server.Client(), m.cfg())
-	if err != nil {
-		t.Fatalf("RequestDeviceCode() error = %v", err)
-	}
-	if dc.Interval != defaultDeviceInterval {
-		t.Fatalf("Interval = %v, want %v", dc.Interval, defaultDeviceInterval)
-	}
-}
-
-func TestRequestDeviceCodeSurfacesUnexpectedStatus(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.usercode = func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "boom", http.StatusBadGateway)
-	}
-
-	_, err := RequestDeviceCode(context.Background(), m.server.Client(), m.cfg())
-	if err == nil {
-		t.Fatal("RequestDeviceCode() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "502") {
-		t.Fatalf("error = %q, want status 502 surfaced", err)
 	}
 }
 
@@ -595,46 +622,65 @@ func TestLoginWithDeviceDetectsConcurrentSuccessWrittenDuringPrompt(t *testing.T
 	}
 }
 
-func TestPollDeviceAuthOncePendingOnForbidden(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.token = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }
-	_, pending, err := PollDeviceAuthOnce(context.Background(), m.server.Client(), m.cfg(), DeviceCode{DeviceAuthID: "d", UserCode: "C"})
-	if err != nil || !pending {
-		t.Fatalf("PollDeviceAuthOnce() pending=%v err=%v, want pending,no-error", pending, err)
+func TestPollDeviceAuthOnceReportsOutcome(t *testing.T) {
+	tests := []struct {
+		name           string
+		status         int
+		body           map[string]any
+		wantPending    bool
+		wantErr        bool
+		wantAuthCode   string
+		wantCodeVerify string
+	}{
+		{
+			name:        "pending on forbidden",
+			status:      http.StatusForbidden,
+			wantPending: true,
+		},
+		{
+			name:   "success",
+			status: http.StatusOK,
+			body: map[string]any{
+				"authorization_code": "auth-1",
+				"code_challenge":     "chal-1",
+				"code_verifier":      "ver-1",
+			},
+			wantAuthCode:   "auth-1",
+			wantCodeVerify: "ver-1",
+		},
+		{
+			name:    "unexpected status",
+			status:  http.StatusInternalServerError,
+			wantErr: true,
+		},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newDeviceMockServer(t)
+			m.token = func(w http.ResponseWriter, r *http.Request) {
+				if tt.body != nil {
+					writeJSON(t, w, tt.status, tt.body)
+					return
+				}
+				w.WriteHeader(tt.status)
+			}
 
-func TestPollDeviceAuthOnceSuccess(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.token = func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, map[string]any{
-			"authorization_code": "auth-1", "code_challenge": "chal-1", "code_verifier": "ver-1",
+			got, pending, err := PollDeviceAuthOnce(context.Background(), m.server.Client(), m.cfg(), DeviceCode{DeviceAuthID: "d", UserCode: "C"})
+			if tt.wantErr {
+				if err == nil || pending {
+					t.Fatalf("pending=%v err=%v, want error,not-pending", pending, err)
+				}
+				return
+			}
+			if err != nil || pending != tt.wantPending {
+				t.Fatalf("pending=%v err=%v, want pending=%t", pending, err, tt.wantPending)
+			}
+			if tt.wantAuthCode != "" {
+				if got.AuthorizationCode != tt.wantAuthCode || got.CodeVerifier != tt.wantCodeVerify {
+					t.Fatalf("DeviceCodeSuccess = %+v", got)
+				}
+			}
 		})
-	}
-	got, pending, err := PollDeviceAuthOnce(context.Background(), m.server.Client(), m.cfg(), DeviceCode{DeviceAuthID: "d", UserCode: "C"})
-	if err != nil || pending {
-		t.Fatalf("pending=%v err=%v, want not-pending,no-error", pending, err)
-	}
-	if got.AuthorizationCode != "auth-1" || got.CodeVerifier != "ver-1" {
-		t.Fatalf("DeviceCodeSuccess = %+v", got)
-	}
-}
-
-func TestPollDeviceAuthOnceSurfacesUnexpectedStatus(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.token = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
-	_, pending, err := PollDeviceAuthOnce(context.Background(), m.server.Client(), m.cfg(), DeviceCode{DeviceAuthID: "d", UserCode: "C"})
-	if err == nil || pending {
-		t.Fatalf("pending=%v err=%v, want error,not-pending", pending, err)
-	}
-}
-
-func TestRequestDeviceCodeNotEnabledIsSentinel(t *testing.T) {
-	m := newDeviceMockServer(t)
-	m.usercode = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) }
-	_, err := RequestDeviceCode(context.Background(), m.server.Client(), m.cfg())
-	if !errors.Is(err, ErrDeviceCodeNotEnabled) {
-		t.Fatalf("RequestDeviceCode() err = %v, want errors.Is ErrDeviceCodeNotEnabled", err)
 	}
 }
 

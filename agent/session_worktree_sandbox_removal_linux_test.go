@@ -15,6 +15,8 @@ import (
 // newCheckoutLanesRepo is a session whose worktrees live inside the checkout,
 // beside a second lane and a hand-made worktree that no removal of another lane
 // may touch. Each bystander holds an untracked file, so nothing collects it.
+// With sandboxed set it builds on newSandboxedWorktreeRepo, so the test using it
+// must be a serial top-level test.
 func newCheckoutLanesRepo(t *testing.T, sandboxed bool) (r *wtRepo, bystanders []string) {
 	t.Helper()
 	if sandboxed {
@@ -65,7 +67,7 @@ func (r *wtRepo) assertOnlyRegistered(t *testing.T, paths []string) {
 // operation that removes a lane has to clear the entry some other way than by
 // running git in the sandbox.
 func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
 	named := func(t *testing.T, r *wtRepo) (string, string) { return "boxed", r.createAndLeave(t, "boxed") }
 	delegate := func(t *testing.T, r *wtRepo) (string, string) {
@@ -162,7 +164,7 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 // REAL bwrap: a removal that is interrupted while the lane is deleted leaves
 // something the same operation, or prune, can finish.
 func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
 	remove := func(r *wtRepo, name string) error {
 		_, err := r.s.worktreeRemove(ctx, name, false, false, true)
@@ -239,7 +241,7 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 // REAL bwrap: without force, a clean lane is kept for an initialized submodule,
 // whose repository may hold the only copy of its commits.
 func TestSandboxedRemovalKeepsAnInitializedSubmodule(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	for _, initialized := range []bool{true, false} {
 		t.Run(fmt.Sprintf("initialized=%v", initialized), func(t *testing.T) {
 			t.Parallel()
@@ -307,7 +309,7 @@ func TestLossCheckReadsNoIgnoredDirectory(t *testing.T) {
 // REAL bwrap for the sandboxed half: a command can swap the lane, or a directory
 // above it, for a link to a worktree nobody asked to remove.
 func TestRemovalFollowsNoLink(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
 	links := map[string]func(t *testing.T, r *wtRepo, lane, bystander string){
 		"lane": func(t *testing.T, _ *wtRepo, lane, bystander string) {

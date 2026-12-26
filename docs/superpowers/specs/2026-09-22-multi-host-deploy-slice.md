@@ -514,8 +514,7 @@ coverage.
 7. **Pinned** — `TestRound8InstallerVersionMismatchIsTerminal` (a moved tag is
    refused terminally, not retried) and
    `TestInstallerMovedTagRefusalNamesThePushPath` (that refusal names the
-   remedy); `TestInstallerRefusalsNameSuppliedDeployHelp` and
-   `TestInstallerRefusalsKeepTheLibraryRemedy` pin the remedy seam;
+   remedy); `TestInstallerRefusalRemedies` pins the remedy seam;
    `TestEnsureInstallerFallbackDeploysPinnedRelease` and
    `TestInstallerFallbackRecordsDefaultRunTarget` pin the release/snapshot
    admission; `TestSnapshotPinGitSHASourcesFromBuildChannel`,

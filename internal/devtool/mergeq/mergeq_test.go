@@ -51,12 +51,10 @@ type fakeClient struct {
 	// the reply names none.
 	enqueueEntry *QueueEntry
 	enqueued     []enqueuedPull
-	// drop/ dropErr answer the removal-event read; drop nil means none.
-	drop    *DropEvent
-	dropErr error
-	// runs and runsErr answer the merge-group run list.
-	runs    []GroupRun
-	runsErr error
+	// drop answers the removal-event read; drop nil means none.
+	drop *DropEvent
+	// runs answers the merge-group run list.
+	runs []GroupRun
 	// runListCalls counts run-list reads, so a test can assert a lookup never
 	// happened.
 	runListCalls int
@@ -101,16 +99,13 @@ func (f *fakeClient) Enqueue(_ context.Context, _ string, prID string, jump bool
 	return f.enqueueEntry, nil
 }
 
-// StatusCalls reports how many status reads have been served.
-func (f *fakeClient) StatusCalls() int { return f.statusCalls }
-
 func (f *fakeClient) QueueDrop(context.Context, string, string) (*DropEvent, error) {
-	return f.drop, f.dropErr
+	return f.drop, nil
 }
 
 func (f *fakeClient) MergeGroupRuns(context.Context, string) ([]GroupRun, error) {
 	f.runListCalls++
-	return f.runs, f.runsErr
+	return f.runs, nil
 }
 
 // opts is the request every test makes unless it says otherwise.
@@ -121,74 +116,6 @@ func opts(wait time.Duration) Options {
 // queueEntry is a queued PR's entry.
 func queueEntry(position int64) *QueueEntry {
 	return &QueueEntry{Position: position, State: "QUEUED"}
-}
-
-// TestDroppedBranchesNameThisPRsMergeGroupRun pins that every drop names the
-// merge-group run the operator should read, resolved by the queue branch
-// prefix because the branch carries the base tip, never the PR head. It is
-// parametrized over the reason so one assertion covers every branch of the
-// drop decision.
-func TestDroppedBranchesNameThisPRsMergeGroupRun(t *testing.T) {
-	t.Parallel()
-	const (
-		queueBranch = "gh-readonly-queue/main/pr-6499-114743f798cd16a42e0522a247157273e1203c28"
-		runURL      = "https://github.com/prime-radiant-inc/evener/actions/runs/123456789"
-	)
-	buildTime := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-
-	cases := []struct {
-		name  string
-		event *DropEvent
-		err   error
-		class DropClass
-	}{
-		{name: "failed_checks", event: &DropEvent{CreatedAt: buildTime.Add(-time.Minute), Reason: "failed_checks"}, class: DropChecksFailed},
-		{name: "checks_timed_out", event: &DropEvent{CreatedAt: buildTime.Add(-time.Minute), Reason: "checks_timed_out"}, class: DropChecksTimedOut},
-		{name: "unavailable reason", event: &DropEvent{CreatedAt: buildTime.Add(-time.Minute)}, class: DropReasonUnavailable},
-		{name: "unknown reason", event: &DropEvent{CreatedAt: buildTime.Add(-time.Minute), Reason: "merge_conflict"}, class: DropReasonOther},
-		{name: "stale event", event: &DropEvent{CreatedAt: buildTime.Add(-time.Hour), Reason: "failed_checks"}, class: DropEventStale},
-		{name: "stale merge", event: &DropEvent{CreatedAt: buildTime.Add(-time.Hour), Reason: "merged"}, class: DropEventStale},
-		{name: "unreadable event", err: errors.New("HTTP 500"), class: DropReasonUnreadable},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			clock := &fakeClock{now: buildTime}
-			c := &fakeClient{
-				statuses: []Status{
-					{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-					{ID: "PR_6499", State: "OPEN", Base: "main"},
-				},
-				drop:    tc.event,
-				dropErr: tc.err,
-				runs:    []GroupRun{{DatabaseID: 123456789, URL: runURL, Conclusion: "failure", HeadBranch: queueBranch}},
-			}
-			out, exitErr := Execute(context.Background(), opts(time.Minute), c, clock.clock())
-			if exitErr != nil {
-				t.Fatalf("Execute: %v", exitErr)
-			}
-			if out.Kind != Dropped {
-				t.Fatalf("Kind = %v, want Dropped", out.Kind)
-			}
-			if out.DropClass != tc.class {
-				t.Fatalf("DropClass = %v, want %v", out.DropClass, tc.class)
-			}
-			// The run, found by prefix, is named. If the run is not resolved the
-			// fallback names the prefix instead, so a resolved run here is the
-			// strong claim.
-			if out.Run.Group == nil {
-				t.Fatalf("drop named no resolved run; fallback was %q", out.Run.String())
-			}
-			if out.Run.Group.DatabaseID != 123456789 || out.Run.Group.URL != runURL {
-				t.Fatalf("drop named run %d (%s), want %d (%s)", out.Run.Group.DatabaseID, out.Run.Group.URL, 123456789, runURL)
-			}
-			// The operator reads Reason, not Run: Reason must name the run so a
-			// drop line does not send them hunting through the Actions API.
-			if !strings.Contains(out.Reason, runURL) {
-				t.Fatalf("drop reason = %q, want it to name the run at %s", out.Reason, runURL)
-			}
-		})
-	}
 }
 
 func TestUnconfirmedMergeRemoval(t *testing.T) {
@@ -211,363 +138,324 @@ func TestUnconfirmedMergeRemoval(t *testing.T) {
 	}
 }
 
-// TestDropResolvesTheBaseTipRunAndNotThePRHead pins that the queue branch
-// carries the base tip the queue tested on top of, not the PR head, so the run
-// is reached by branch prefix alone. A run for another PR must not be picked
-// just for being first in the list, and the lookup is given no commit SHA to
-// match on: the head would be the wrong one, and a push to the queued PR
-// between the drop and its detection would redirect the lookup to a head that
-// never got a merge-group run.
-func TestDropResolvesTheBaseTipRunAndNotThePRHead(t *testing.T) {
-	t.Parallel()
+// TestDropOutcomes covers the drop class and merge-group reference a removal
+// event produces. A drop's class follows the event's own removal reason or
+// event error, and the run reference names the resolved run, the candidate
+// checks page, the queue branch prefix, or the generic run depending on what
+// the lookup found.
+func TestDropOutcomes(t *testing.T) {
 	const (
-		baseTipSHA = "114743f798cd16a42e0522a247157273e1203c28"
-		wantID     = int64(123456789)
-		otherID    = int64(987654321)
+		queueBranch = "gh-readonly-queue/main/pr-6499-114743f798cd16a42e0522a247157273e1203c28"
+		runURL      = "https://github.com/prime-radiant-inc/evener/actions/runs/123456789"
+		prefix      = "gh-readonly-queue/main/pr-6499-"
 	)
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
+	queueRun := GroupRun{DatabaseID: 123456789, URL: runURL, Conclusion: "failure", HeadBranch: queueBranch}
+	cases := []struct {
+		name          string
+		prID          string
+		base          string
+		now           time.Time
+		age           time.Duration
+		reason        string
+		noEvent       bool
+		dropErr       error
+		runs          []GroupRun
+		runsErr       error
+		wantClass     DropClass
+		wantGroupID   int64
+		notGroupID    int64
+		wantGroupURL  string
+		wantPrefix    string
+		wantChecksURL string
+		wantReason    string
+		notReason     string
+		noRunLookup   bool
+	}{
+		{
+			name:         "failed_checks names the run",
+			base:         "main",
+			reason:       "failed_checks",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropChecksFailed,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
 		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runs: []GroupRun{
-			// Newest first, another PR: the prefix must select this PR's row.
-			{DatabaseID: otherID, URL: "https://example.invalid/other", HeadBranch: "gh-readonly-queue/main/pr-6500-" + baseTipSHA},
-			// This PR, the base tip the queue tested on top of. Nothing in the
-			// lookup knows this SHA; it is found by prefix.
-			{DatabaseID: wantID, URL: "https://example.invalid/want", HeadBranch: "gh-readonly-queue/main/pr-6499-" + baseTipSHA},
+		{
+			name:         "checks_timed_out names the run",
+			base:         "main",
+			reason:       "checks_timed_out",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropChecksTimedOut,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "unavailable reason names the run",
+			base:         "main",
+			reason:       "",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropReasonUnavailable,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "unknown reason names the run",
+			base:         "main",
+			reason:       "merge_conflict",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropReasonOther,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "stale failed checks event names the run",
+			base:         "main",
+			age:          time.Hour,
+			reason:       "failed_checks",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropEventStale,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "stale merged event names the run",
+			base:         "main",
+			age:          time.Hour,
+			reason:       "merged",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropEventStale,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "unreadable event names the run",
+			base:         "main",
+			noEvent:      true,
+			dropErr:      errors.New("HTTP 500"),
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropReasonUnreadable,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:      "base tip run is chosen over another PR's run",
+			base:      "main",
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 987654321, URL: "https://example.invalid/other", HeadBranch: "gh-readonly-queue/main/pr-6500-114743f798cd16a42e0522a247157273e1203c28"},
+				{DatabaseID: 123456789, URL: "https://example.invalid/want", HeadBranch: queueBranch},
+			},
+			wantGroupID:  123456789,
+			notGroupID:   987654321,
+			wantGroupURL: "https://example.invalid/want",
+			wantReason:   "https://example.invalid/want",
+		},
+		{
+			name:        "empty base skips the run lookup",
+			base:        "",
+			reason:      "failed_checks",
+			wantClass:   DropChecksFailed,
+			noRunLookup: true,
+		},
+		{
+			name:        "absent base skips the run lookup",
+			base:        "-",
+			reason:      "failed_checks",
+			wantClass:   DropChecksFailed,
+			noRunLookup: true,
+		},
+		{
+			name:       "run list failure names the prefix",
+			base:       "main",
+			reason:     "failed_checks",
+			runsErr:    errors.New("HTTP 500"),
+			wantClass:  DropChecksFailed,
+			wantPrefix: prefix,
+			wantReason: prefix,
+		},
+		{
+			name:   "empty run list names the prefix",
+			base:   "main",
+			reason: "failed_checks",
+			runs: []GroupRun{{
+				DatabaseID: 555,
+				URL:        "https://example.invalid/other",
+				Conclusion: "failure",
+				HeadBranch: "gh-readonly-queue/main/pr-6500-deadbeef",
+			}},
+			wantClass:  DropChecksFailed,
+			wantPrefix: prefix,
+			wantReason: prefix,
+		},
+		{
+			name:   "newest run for this PR is named",
+			base:   "main",
+			reason: "failed_checks",
+			runs: []GroupRun{
+				{DatabaseID: 111222333, URL: "https://example.invalid/new", Conclusion: "failure", HeadBranch: "gh-readonly-queue/main/pr-6499-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				{DatabaseID: 999888777, URL: "https://example.invalid/old", Conclusion: "success", HeadBranch: "gh-readonly-queue/main/pr-6499-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			},
+			wantClass:    DropChecksFailed,
+			wantGroupID:  111222333,
+			notGroupID:   999888777,
+			wantGroupURL: "https://example.invalid/new",
+			wantReason:   "https://example.invalid/new",
+		},
+		{
+			name:      "failed_checks names the failed sibling run",
+			prID:      "PR_8736",
+			base:      "main",
+			now:       time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 48879467349, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/48879467349", Conclusion: "success", HeadBranch: queueBranch, HeadSHA: "cafebabe"},
+				{DatabaseID: 48879467316, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316", Conclusion: "failure", HeadBranch: queueBranch, HeadSHA: "cafebabe"},
+			},
+			wantGroupID:  48879467316,
+			wantGroupURL: "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316",
+			wantReason:   "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316",
+			notReason:    "https://github.com/prime-radiant-inc/evener/actions/runs/48879467349",
+		},
+		{
+			name:      "failed_checks with running siblings names the candidate checks page",
+			prID:      "PR_8843",
+			base:      "main",
+			now:       time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 49155995458, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/49155995458", HeadBranch: prefix + "e72c78bb483bd905a89155dfaecf0ee00ad1d33f", HeadSHA: "e72c78bb483bd905a89155dfaecf0ee00ad1d33f"},
+				{DatabaseID: 49155995328, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/49155995328", HeadBranch: prefix + "e72c78bb483bd905a89155dfaecf0ee00ad1d33f", HeadSHA: "e72c78bb483bd905a89155dfaecf0ee00ad1d33f"},
+			},
+			wantChecksURL: "https://github.com/prime-radiant-inc/evener/commit/e72c78bb483bd905a89155dfaecf0ee00ad1d33f/checks",
+			wantReason:    "https://github.com/prime-radiant-inc/evener/commit/e72c78bb483bd905a89155dfaecf0ee00ad1d33f/checks",
+			notReason:     "https://github.com/prime-radiant-inc/evener/actions/runs/49155995458",
+		},
+		{
+			name:      "failed_checks ignores a stale candidate failure",
+			base:      "main",
+			now:       time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC),
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 2001, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/2001", HeadBranch: prefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				{DatabaseID: 2002, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/2002", HeadBranch: prefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				{DatabaseID: 1001, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/1001", Conclusion: "failure", HeadBranch: prefix + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", HeadSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			},
+			wantChecksURL: "https://github.com/prime-radiant-inc/evener/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/checks",
+			wantReason:    "https://github.com/prime-radiant-inc/evener/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/checks",
+			notReason:     "https://github.com/prime-radiant-inc/evener/actions/runs/1001",
+		},
+		{
+			name:   "run without a conclusion names its identity",
+			base:   "main",
+			reason: "failed_checks",
+			runs: []GroupRun{{
+				DatabaseID: 444555666,
+				URL:        "https://example.invalid/runs/444555666",
+				HeadBranch: "gh-readonly-queue/main/pr-6499-deadbeef",
+			}},
+			wantClass:    DropChecksFailed,
+			wantGroupID:  444555666,
+			wantGroupURL: "https://example.invalid/runs/444555666",
+			wantReason:   "https://example.invalid/runs/444555666",
+		},
+		{
+			name:         "unreadable reason still names the run",
+			base:         "main",
+			noEvent:      true,
+			dropErr:      errors.New("HTTP 500"),
+			runs:         []GroupRun{{DatabaseID: 42, URL: "https://example.invalid/42", HeadBranch: "gh-readonly-queue/main/pr-6499-deadbeef"}},
+			wantClass:    DropReasonUnreadable,
+			wantGroupID:  42,
+			wantGroupURL: "https://example.invalid/42",
+			wantReason:   "https://example.invalid/42",
 		},
 	}
-	// A drop is only reachable across a wait, so the request asks for one.
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Kind != Dropped {
-		t.Fatalf("Kind = %v, want Dropped", out.Kind)
-	}
-	if out.Run.Group == nil || out.Run.Group.DatabaseID != wantID {
-		t.Fatalf("drop named %q, want the base-tip run %d", out.Run.String(), wantID)
-	}
-	if out.Run.Group.DatabaseID == otherID {
-		t.Fatalf("drop named another PR's run, which only happened to be first in the list")
-	}
-}
-
-// TestDropWithoutABaseSkipsTheRunLookup pins the fallbacks: a status read that
-// supplied no base has no prefix to filter by, so no run list is issued and the
-// reason names the run generically.
-func TestDropWithoutABaseSkipsTheRunLookup(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	for _, base := range []string{"", "-"} {
-		t.Run("base="+base, func(t *testing.T) {
-			t.Parallel()
-			c := &fakeClient{
-				statuses: []Status{
-					{ID: "PR_6499", State: "OPEN", Base: base, Entry: queueEntry(1)},
-					{ID: "PR_6499", State: "OPEN", Base: base},
-				},
-				drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
+	start := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.now
+			if now.IsZero() {
+				now = start
 			}
-			out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
+			prID := tc.prID
+			if prID == "" {
+				prID = "PR_6499"
+			}
+			age := tc.age
+			if age == 0 {
+				age = time.Minute
+			}
+			var event *DropEvent
+			if !tc.noEvent {
+				event = &DropEvent{CreatedAt: now.Add(-age), Reason: tc.reason}
+			}
+			c := &scriptedClient{
+				statusScript: []scriptedStatus{
+					{status: Status{ID: prID, State: "OPEN", Base: tc.base, Entry: queueEntry(1)}},
+					{status: Status{ID: prID, State: "OPEN", Base: tc.base}},
+				},
+				drop:    event,
+				dropErr: tc.dropErr,
+				runs:    tc.runs,
+				runsErr: tc.runsErr,
+			}
+			clock := c.clock(&now)
+			out, exitErr := Execute(context.Background(), opts(time.Minute), c, clock)
 			if exitErr != nil {
 				t.Fatalf("Execute: %v", exitErr)
 			}
 			if out.Kind != Dropped {
 				t.Fatalf("Kind = %v, want Dropped", out.Kind)
 			}
-			if c.runListCalls != 0 {
-				t.Fatalf("run list was read %d time(s) with no base to filter by", c.runListCalls)
+			if out.DropClass != tc.wantClass {
+				t.Fatalf("DropClass = %v, want %v", out.DropClass, tc.wantClass)
 			}
-			if out.Run.Prefix != "" {
-				t.Fatalf("drop carries a queue branch prefix with no base: %q", out.Run.Prefix)
+			if tc.wantGroupID == 0 {
+				if out.Run.Group != nil {
+					t.Fatalf("drop resolved run %q, want no resolved run", out.Run.String())
+				}
+			} else {
+				if out.Run.Group == nil {
+					t.Fatalf("drop named no resolved run; fallback was %q", out.Run.String())
+				}
+				if out.Run.Group.DatabaseID != tc.wantGroupID || out.Run.Group.URL != tc.wantGroupURL {
+					t.Fatalf("drop named run %d (%s), want %d (%s)", out.Run.Group.DatabaseID, out.Run.Group.URL, tc.wantGroupID, tc.wantGroupURL)
+				}
+				if tc.notGroupID != 0 && out.Run.Group.DatabaseID == tc.notGroupID {
+					t.Fatalf("drop named the other run %d, want %d", tc.notGroupID, tc.wantGroupID)
+				}
 			}
-			if out.Run.Group != nil {
-				t.Fatalf("drop resolved a run with no base to filter by: %d", out.Run.Group.DatabaseID)
+			if out.Run.Prefix != tc.wantPrefix {
+				t.Fatalf("drop prefix = %q, want %q", out.Run.Prefix, tc.wantPrefix)
+			}
+			if out.Run.ChecksURL != tc.wantChecksURL {
+				t.Fatalf("drop checks page = %q, want %q", out.Run.ChecksURL, tc.wantChecksURL)
+			}
+			if tc.wantReason != "" && !strings.Contains(out.Reason, tc.wantReason) {
+				t.Fatalf("drop reason = %q, want it to name %s", out.Reason, tc.wantReason)
+			}
+			if tc.notReason != "" && strings.Contains(out.Reason, tc.notReason) {
+				t.Fatalf("drop reason = %q, want it to exclude %s", out.Reason, tc.notReason)
+			}
+			wantRunCalls := 1
+			if tc.noRunLookup {
+				wantRunCalls = 0
+			}
+			if got := len(c.callsTo("MergeGroupRuns")); got != wantRunCalls {
+				t.Fatalf("run list was read %d time(s), want %d", got, wantRunCalls)
 			}
 		})
-	}
-}
-
-// TestRunListFailureFallsBackToThePrefix pins the other fallback: a run lookup
-// that fails does not fail the run, and the reason names the prefix so the
-// operator can list the run themselves.
-func TestRunListFailureFallsBackToThePrefix(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	const prefix = "gh-readonly-queue/main/pr-6499-"
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
-		},
-		drop:    &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runsErr: errors.New("HTTP 500"),
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group != nil {
-		t.Fatalf("drop resolved run %d from a lookup that failed", out.Run.Group.DatabaseID)
-	}
-	if out.Run.Prefix != prefix {
-		t.Fatalf("drop prefix = %q, want %q", out.Run.Prefix, prefix)
-	}
-	// The operator-facing reason must carry the prefix too, or the advice sends
-	// them looking for a run it does not name. Asserted against Reason, the
-	// renderer's own input, rather than through outcomeLine: the sentence's
-	// wording is not the contract, the fact that the prefix reaches it is.
-	if !strings.Contains(out.Reason, prefix) {
-		t.Fatalf("drop reason = %q, want it to carry the queue branch prefix %q", out.Reason, prefix)
-	}
-}
-
-// TestEmptyRunListFallsBackToThePrefix pins the same fallback for the other
-// way a lookup can name nothing: it succeeded and returned no run for this
-// base tip yet. The queue can drop a PR before its run is listed, and the
-// operator still needs the prefix to find the run once it appears.
-func TestEmptyRunListFallsBackToThePrefix(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	const prefix = "gh-readonly-queue/main/pr-6499-"
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
-		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		// A run list that answered, with another PR's run in it: this PR's
-		// base tip has none yet.
-		runs: []GroupRun{{
-			DatabaseID: 555,
-			URL:        "https://example.invalid/other",
-			Conclusion: "failure",
-			HeadBranch: "gh-readonly-queue/main/pr-6500-deadbeef",
-		}},
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group != nil {
-		t.Fatalf("drop resolved another PR's run: %d", out.Run.Group.DatabaseID)
-	}
-	if out.Run.Prefix != prefix {
-		t.Fatalf("drop prefix = %q, want %q", out.Run.Prefix, prefix)
-	}
-	if !strings.Contains(out.Reason, prefix) {
-		t.Fatalf("drop reason = %q, want it to carry the queue branch prefix %q", out.Reason, prefix)
-	}
-}
-
-// TestSecondRunForThisPRIsTheOneNamed pins the most-recent rule: one PR can be
-// queued more than once on different base tips, and the entry that dropped is
-// the newer run's.
-func TestSecondRunForThisPRIsTheOneNamed(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
-		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runs: []GroupRun{
-			{DatabaseID: 111222333, URL: "https://example.invalid/new", Conclusion: "failure", HeadBranch: "gh-readonly-queue/main/pr-6499-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			{DatabaseID: 999888777, URL: "https://example.invalid/old", Conclusion: "success", HeadBranch: "gh-readonly-queue/main/pr-6499-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
-		},
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group == nil || out.Run.Group.DatabaseID != 111222333 {
-		t.Fatalf("drop named %q, want the most recent run 111222333", out.Run.String())
-	}
-	if out.Run.Group.DatabaseID == 999888777 {
-		t.Fatalf("drop named the older run 999888777")
-	}
-}
-
-// TestFailedChecksDropNamesTheFailedSiblingRun pins that when several
-// workflows run on one merge-group branch, a failed_checks drop names the
-// failed run rather than whichever workflow happened to answer first.
-func TestFailedChecksDropNamesTheFailedSiblingRun(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	const (
-		queueBranch = "gh-readonly-queue/main/pr-6499-114743f798cd16a42e0522a247157273e1203c28"
-		siblingURL  = "https://github.com/prime-radiant-inc/evener/actions/runs/48879467349"
-		failedURL   = "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316"
-	)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_8736", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_8736", State: "OPEN", Base: "main"},
-		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runs: []GroupRun{
-			{DatabaseID: 48879467349, URL: siblingURL, Conclusion: "success", HeadBranch: queueBranch, HeadSHA: "cafebabe"},
-			{DatabaseID: 48879467316, URL: failedURL, Conclusion: "failure", HeadBranch: queueBranch, HeadSHA: "cafebabe"},
-		},
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group == nil || out.Run.Group.DatabaseID != 48879467316 {
-		t.Fatalf("drop named %q, want the failed sibling run 48879467316", out.Run.String())
-	}
-	if !strings.Contains(out.Reason, failedURL) || strings.Contains(out.Reason, siblingURL) {
-		t.Fatalf("drop reason = %q, want the failed run %s and not the successful sibling %s", out.Reason, failedURL, siblingURL)
-	}
-}
-
-// TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun pins the
-// case where the sibling workflow is still running, so `gh run list` reports
-// no failure conclusion for any of them: the candidate's checks page names
-// the failed check on the merge-group commit instead.
-func TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	const (
-		queueBranch = "gh-readonly-queue/main/pr-6499-e72c78bb483bd905a89155dfaecf0ee00ad1d33f"
-		candidate   = "e72c78bb483bd905a89155dfaecf0ee00ad1d33f"
-		siblingURL  = "https://github.com/prime-radiant-inc/evener/actions/runs/49155995458"
-		checksPage  = "https://github.com/prime-radiant-inc/evener/commit/" + candidate + "/checks"
-	)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_8843", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_8843", State: "OPEN", Base: "main"},
-		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runs: []GroupRun{
-			{DatabaseID: 49155995458, URL: siblingURL, HeadBranch: queueBranch, HeadSHA: candidate},
-			{DatabaseID: 49155995328, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/49155995328", HeadBranch: queueBranch, HeadSHA: candidate},
-		},
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group != nil {
-		t.Fatalf("drop named sibling run %d (%s) while both workflows were running, want the candidate checks page %s", out.Run.Group.DatabaseID, out.Run.Group.URL, checksPage)
-	}
-	if !strings.Contains(out.Reason, checksPage) || strings.Contains(out.Reason, siblingURL) {
-		t.Fatalf("drop reason = %q, want the candidate checks page %s and not the running sibling %s", out.Reason, checksPage, siblingURL)
-	}
-}
-
-// TestFailedChecksDropIgnoresAStaleCandidateFailure pins a re-enqueue over an
-// older merge-group candidate with a completed failure: the failure scan is
-// limited to the newest candidate's full branch and head SHA, so the old
-// candidate's failure cannot redirect the operator away from the new
-// candidate's checks page.
-func TestFailedChecksDropIgnoresAStaleCandidateFailure(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	const (
-		prefix     = "gh-readonly-queue/main/pr-6499-"
-		newSHA     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		oldSHA     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-		oldFailed  = "https://github.com/prime-radiant-inc/evener/actions/runs/1001"
-		runningURL = "https://github.com/prime-radiant-inc/evener/actions/runs/2001"
-		checksPage = "https://github.com/prime-radiant-inc/evener/commit/" + newSHA + "/checks"
-		oldBranch  = prefix + oldSHA
-		newBranch  = prefix + newSHA
-	)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
-		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runs: []GroupRun{
-			{DatabaseID: 2001, URL: runningURL, HeadBranch: newBranch, HeadSHA: newSHA},
-			{DatabaseID: 2002, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/2002", HeadBranch: newBranch, HeadSHA: newSHA},
-			{DatabaseID: 1001, URL: oldFailed, Conclusion: "failure", HeadBranch: oldBranch, HeadSHA: oldSHA},
-		},
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group != nil {
-		t.Fatalf("drop named %q, want the newest candidate's checks page %s rather than a stale failure", out.Run.String(), checksPage)
-	}
-	if !strings.Contains(out.Reason, checksPage) {
-		t.Fatalf("drop reason = %q, want the newest candidate's checks page %s", out.Reason, checksPage)
-	}
-	if strings.Contains(out.Reason, oldFailed) {
-		t.Fatalf("drop reason = %q, want the stale candidate failure %s excluded", out.Reason, oldFailed)
-	}
-}
-
-// TestRunWithoutAConclusionStillNamesItsIdentity pins the shape a run has while
-// it is still going: `gh run list` reports no conclusion yet, so the drop names
-// the run's id and URL with no verdict. A lookup that resolved must never fall
-// back to the prefix just because the conclusion is empty.
-func TestRunWithoutAConclusionStillNamesItsIdentity(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	const (
-		runID  = int64(444555666)
-		runURL = "https://example.invalid/runs/444555666"
-	)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
-		},
-		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
-		runs: []GroupRun{{
-			DatabaseID: runID,
-			URL:        runURL,
-			// Conclusion deliberately empty: the run is still in progress.
-			HeadBranch: "gh-readonly-queue/main/pr-6499-deadbeef",
-		}},
-	}
-	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if exitErr != nil {
-		t.Fatalf("Execute: %v", exitErr)
-	}
-	if out.Run.Group == nil {
-		t.Fatalf("drop named no run for a matched entry; fallback was %q", out.Run.String())
-	}
-	if out.Run.Group.DatabaseID != runID || out.Run.Group.URL != runURL {
-		t.Fatalf("drop named run %d (%s), want %d (%s)", out.Run.Group.DatabaseID, out.Run.Group.URL, runID, runURL)
-	}
-	// The operator-facing reason must carry the same identity, since that is
-	// what they actually read.
-	if !strings.Contains(out.Reason, runURL) {
-		t.Fatalf("drop reason = %q, want it to name %s", out.Reason, runURL)
-	}
-}
-
-// TestDropWithoutAClassifiableReasonStillNamesTheRun pins that an unreadable or
-// absent reason does not lose the run: the operator gets the run either way.
-func TestDropWithoutAClassifiableReasonStillNamesTheRun(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	c := &fakeClient{
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
-			{ID: "PR_6499", State: "OPEN", Base: "main"},
-		},
-		dropErr: errors.New("HTTP 500"),
-		runs:    []GroupRun{{DatabaseID: 42, URL: "https://example.invalid/42", HeadBranch: "gh-readonly-queue/main/pr-6499-deadbeef"}},
-	}
-	out, _ := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
-	if out.Run.Group == nil || out.Run.Group.DatabaseID != 42 {
-		t.Fatalf("drop after an unreadable removal event named %q, want run 42", out.Run.String())
-	}
-	if out.DropClass != DropReasonUnreadable {
-		t.Fatalf("DropClass = %v, want DropReasonUnreadable", out.DropClass)
 	}
 }
 

@@ -219,7 +219,7 @@ gopls ignores `//nolint` comments, so these show in an editor forever;
 each carries a comment at the site saying why it stays. The standing
 set:
 
-- **Nil-context warnings in `auth/openai/cov_tt_auth_test.go`.** Those
+- **Nil-context warnings in `auth/openai/auth_error_paths_test.go`.** Those
   tests are the only coverage of production `if ctx == nil` guard
   branches; passing a real context would make the guards dead code the
   suite never reaches.

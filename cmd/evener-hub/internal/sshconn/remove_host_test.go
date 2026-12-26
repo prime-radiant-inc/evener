@@ -94,27 +94,6 @@ func TestRemoveHostTearsDownChannel(t *testing.T) {
 	}
 }
 
-// RemoveHost of an unknown name is a no-op returning nil: the entry is already
-// gone, and nothing is torn down because nothing is left.
-func TestRemoveHostUnknown(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	reg := testRegistry(t, host)
-	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
-	events := make(chan Event, 64)
-	m := newTestManager(t, reg, fr, Options{
-		OnEvent: func(ev Event) { events <- ev },
-	})
-	if err := m.RemoveHost("nope"); err != nil {
-		t.Fatalf("RemoveHost(unknown) = %v, want nil", err)
-	}
-	if kinds := drainEventKinds(events); len(kinds) != 0 {
-		t.Fatalf("RemoveHost(unknown) emitted %v, want no events", kinds)
-	}
-	if _, ok := reg.Get("alpha"); !ok {
-		t.Fatal("RemoveHost(unknown) disturbed the registry: alpha no longer registered")
-	}
-}
-
 // TestRemoveHostNilRegistry mirrors AddHost and UpdateHost: a nil registry is
 // an error rather than a silent no-op.
 func TestRemoveHostNilRegistry(t *testing.T) {
@@ -125,26 +104,37 @@ func TestRemoveHostNilRegistry(t *testing.T) {
 	}
 }
 
-// RemoveHost of a known but never-attached host removes the entry cleanly with
-// no events emitted.
-func TestRemoveHostUnattached(t *testing.T) {
+// TestRemoveHostWithoutLiveChannel checks removing an unknown or unattached
+// name succeeds without emitting events.
+func TestRemoveHostWithoutLiveChannel(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
-	events := make(chan Event, 64)
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) { events <- ev },
-	})
-	if err := m.RemoveHost("alpha"); err != nil {
-		t.Fatalf("RemoveHost(unattached) = %v, want nil", err)
-	}
-	if kinds := drainEventKinds(events); len(kinds) != 0 {
-		t.Fatalf("RemoveHost(unattached) emitted %v, want no events", kinds)
-	}
-	if _, ok := m.reg.Get("alpha"); ok {
-		t.Fatal("registry entry survived RemoveHost(unattached)")
-	}
-	if m.Attached("alpha") {
-		t.Fatal("Attached after RemoveHost(unattached) = true, want false")
+	for _, tc := range []struct {
+		name      string
+		target    string
+		keepEntry bool
+	}{
+		{"unknown name", "nope", true},
+		{"unattached host", "alpha", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := testRegistry(t, host)
+			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+			events := make(chan Event, 64)
+			m := newTestManager(t, reg, fr, Options{OnEvent: func(ev Event) { events <- ev }})
+			if err := m.RemoveHost(tc.target); err != nil {
+				t.Fatalf("RemoveHost(%s) = %v, want nil", tc.target, err)
+			}
+			if kinds := drainEventKinds(events); len(kinds) != 0 {
+				t.Fatalf("RemoveHost(%s) emitted %v, want no events", tc.target, kinds)
+			}
+			_, ok := reg.Get("alpha")
+			if ok != tc.keepEntry {
+				t.Fatalf("registry alpha present after RemoveHost(%s) = %v, want %v", tc.target, ok, tc.keepEntry)
+			}
+			if m.Attached("alpha") {
+				t.Fatalf("Attached after RemoveHost(%s) = true, want false", tc.target)
+			}
+		})
 	}
 }
 
@@ -190,25 +180,6 @@ func TestRemoveHostReaddEnsure(t *testing.T) {
 		t.Fatal("Attached after re-Ensure = false, want true")
 	}
 	waitForEvent(t, events, EventAttached)
-}
-
-// The per-host caches do not survive a removal: a re-added host starts clean
-// rather than inheriting the previous identity's deploy marker, resolved
-// executable, or pending restart.
-func TestRemoveHostClearsPerHostCaches(t *testing.T) {
-	m, events := attachedHostFixture(t)
-	m.setResolvedTarget("alpha", "/home/dev/.local/bin/evener")
-	m.setPendingStart("alpha", "dev", "", nil)
-	if err := m.RemoveHost("alpha"); err != nil {
-		t.Fatalf("RemoveHost = %v, want nil", err)
-	}
-	waitForEvent(t, events, EventDetached)
-	if m.resolvedTarget("alpha") != "" {
-		t.Fatal("resolvedTarget survived RemoveHost")
-	}
-	if !reflect.DeepEqual(m.pendingRestart("alpha"), pendingRestartState{}) {
-		t.Fatal("pendingRestart survived RemoveHost")
-	}
 }
 
 // teardownHostChannel clears all per-host caches under the host lock while
@@ -290,320 +261,191 @@ func TestRemoveHostRacesEnsureAtGate(t *testing.T) {
 	}
 }
 
-// A remove/re-add that lands between an Ensure's registry capture and its host
-// gate swaps the entry under the name while the old attach is parked. The name
-// still resolves after the re-add, so a name-only recheck would pass and the
-// stale attach would dial the removed entry's address and publish that channel
-// under the re-added name (the round-2 HIGH). The identity recheck refuses the
-// stale attach, and the next Ensure attaches the re-added entry — dialing the
-// new address, never the removed one.
-func TestRemoveReaddRacesEnsureAtGate(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	reg := testRegistry(t, host)
-	gate := newGateHook()
-	gate.arm()
-	defer gate.open()
-	var mu sync.Mutex
-	var dialed []string
-	fr := &fakeRunner{
-		runFn: cannedRun(nil),
-		startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
+// TestEnsureAfterRemoveReaddRefusesCapturedIdentity checks a parked Ensure refuses its captured
+// identity after a remove and re-add, whether the replacement has new content
+// or identical bytes, and a later Ensure dials the fresh entry once.
+func TestEnsureAfterRemoveReaddRefusesCapturedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		host     hostreg.Host
+		readd    hostreg.Host
+		contains []string
+		absent   []string
+	}{
+		{
+			name:     "replacement with different content",
+			host:     hostreg.Host{Name: "alpha", SSH: "alpha.example"},
+			readd:    hostreg.Host{Name: "alpha", SSH: "beta.example", KeyPath: "/keys/fresh"},
+			contains: []string{"beta.example", "/keys/fresh"},
+			absent:   []string{"alpha.example"},
+		},
+		{
+			name:     "byte-identical replacement",
+			host:     hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"},
+			readd:    hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"},
+			contains: []string{"alpha.example", "/keys/alpha"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := testRegistry(t, tc.host)
+			gate := newGateHook()
+			gate.arm()
+			defer gate.open()
+			var mu sync.Mutex
+			var dialed []string
+			fr := &fakeRunner{
+				runFn: cannedRun(nil),
+				startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
+					mu.Lock()
+					dialed = append(dialed, strings.Join(argv, " "))
+					mu.Unlock()
+					return goodStartFn(t)(ctx, argv, stderr)
+				},
+			}
+			events := make(chan Event, 64)
+			m := newTestManager(t, reg, fr, Options{
+				OnEvent:        func(ev Event) { events <- ev },
+				beforeHostGate: func(string) { gate.hook() },
+			})
+			type ensureResult struct {
+				ch  *Channel
+				err error
+			}
+			done := make(chan ensureResult, 1)
+			go func() {
+				ch, err := m.Ensure(context.Background(), "alpha")
+				done <- ensureResult{ch, err}
+			}()
+			gate.wait(t, "the parked Ensure")
+			if err := m.RemoveHost("alpha"); err != nil {
+				t.Fatalf("RemoveHost: %v", err)
+			}
+			if err := m.AddHost(tc.readd); err != nil {
+				t.Fatalf("AddHost: %v", err)
+			}
+			gate.open()
+			r := <-done
+			if r.ch != nil {
+				t.Fatal("the parked Ensure returned a channel for the re-added name")
+			}
+			if !errors.Is(r.err, ErrHostNotFound) {
+				t.Fatalf("parked Ensure = %v, want ErrHostNotFound (the captured identity is gone)", r.err)
+			}
+			if kinds := drainEventKinds(events); len(kinds) != 0 {
+				t.Fatalf("the refused attach emitted %v, want nothing", kinds)
+			}
+			if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
+				t.Fatalf("Ensure after the re-add: %v", err)
+			}
+			if !m.Attached("alpha") {
+				t.Fatal("the re-added host is not attached after a fresh Ensure")
+			}
+			waitForEvent(t, events, EventAttached)
 			mu.Lock()
-			dialed = append(dialed, strings.Join(argv, " "))
-			mu.Unlock()
-			return goodStartFn(t)(ctx, argv, stderr)
-		},
-	}
-	events := make(chan Event, 64)
-	m := newTestManager(t, reg, fr, Options{
-		OnEvent:        func(ev Event) { events <- ev },
-		beforeHostGate: func(string) { gate.hook() },
-	})
-	type ensureResult struct {
-		ch  *Channel
-		err error
-	}
-	done := make(chan ensureResult, 1)
-	go func() {
-		ch, err := m.Ensure(context.Background(), "alpha")
-		done <- ensureResult{ch, err}
-	}()
-	gate.wait(t, "the parked Ensure")
-	// Remove and re-add the name while the old attach is parked before the
-	// gate: the swap completes fully, so the name resolves again — to a
-	// different entry.
-	if err := m.RemoveHost("alpha"); err != nil {
-		t.Fatalf("RemoveHost: %v", err)
-	}
-	if err := m.AddHost(hostreg.Host{Name: "alpha", SSH: "beta.example", KeyPath: "/keys/fresh"}); err != nil {
-		t.Fatalf("AddHost: %v", err)
-	}
-	gate.open()
-	r := <-done
-	if r.ch != nil {
-		t.Fatal("the parked Ensure returned a channel for the re-added name")
-	}
-	if !errors.Is(r.err, ErrHostNotFound) {
-		t.Fatalf("parked Ensure = %v, want ErrHostNotFound (the captured identity is gone)", r.err)
-	}
-	if kinds := drainEventKinds(events); len(kinds) != 0 {
-		t.Fatalf("the refused attach emitted %v, want nothing", kinds)
-	}
-	// The re-added entry is a new identity the next Ensure attaches: the dial
-	// carries the re-added address and key, never the removed entry's.
-	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Ensure after the re-add: %v", err)
-	}
-	if !m.Attached("alpha") {
-		t.Fatal("the re-added host is not attached after a fresh Ensure")
-	}
-	waitForEvent(t, events, EventAttached)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(dialed) != 1 {
-		t.Fatalf("dialed %d times, want exactly the fresh attach's one dial", len(dialed))
-	}
-	if !strings.Contains(dialed[0], "beta.example") || !strings.Contains(dialed[0], "/keys/fresh") {
-		t.Fatalf("fresh dial = %q, want the re-added entry's address and key", dialed[0])
-	}
-	if strings.Contains(dialed[0], "alpha.example") {
-		t.Fatalf("fresh dial = %q, still carrying the removed entry's address", dialed[0])
+			defer mu.Unlock()
+			if len(dialed) != 1 {
+				t.Fatalf("dialed %d times, want exactly the fresh attach's one dial", len(dialed))
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(dialed[0], want) {
+					t.Fatalf("fresh dial = %q, want %q", dialed[0], want)
+				}
+			}
+			for _, bad := range tc.absent {
+				if strings.Contains(dialed[0], bad) {
+					t.Fatalf("fresh dial = %q, still carrying %q", dialed[0], bad)
+				}
+			}
+		})
 	}
 }
 
-// A remove/re-add of a byte-identical entry is still a swap the parked Ensure
-// must refuse: content equality cannot tell the removed entry from its
-// re-added twin — every configured byte matches — so the registry's per-name
-// entry generation is what distinguishes them (the round-3 identity race). The
-// re-add's own caller attaches the fresh identity; the parked attach never
-// dials for it.
-func TestRemoveReaddIdenticalRacesEnsureAtGate(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"}
-	reg := testRegistry(t, host)
-	gate := newGateHook()
-	gate.arm()
-	defer gate.open()
-	var mu sync.Mutex
-	var dialed []string
-	fr := &fakeRunner{
-		runFn: cannedRun(nil),
-		startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
-			mu.Lock()
-			dialed = append(dialed, strings.Join(argv, " "))
-			mu.Unlock()
-			return goodStartFn(t)(ctx, argv, stderr)
+// TestEnsureRefusesPublishAfterSwap checks an in-flight attach does not publish
+// after its registry entry is replaced (with new or identical content) or
+// deregistered, and leaves a replacement entry intact.
+func TestEnsureRefusesPublishAfterSwap(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		host        hostreg.Host
+		swap        func(*hostreg.Registry) error
+		wantPresent bool
+		wantHost    hostreg.Host
+	}{
+		{
+			name: "replacement with different content",
+			host: hostreg.Host{Name: "alpha", SSH: "alpha.example"},
+			swap: func(reg *hostreg.Registry) error {
+				if err := reg.Remove("alpha"); err != nil {
+					return err
+				}
+				return reg.Add(hostreg.Host{Name: "alpha", SSH: "beta.example"})
+			},
+			wantPresent: true,
+			wantHost:    hostreg.Host{Name: "alpha", SSH: "beta.example"},
 		},
-	}
-	events := make(chan Event, 64)
-	m := newTestManager(t, reg, fr, Options{
-		OnEvent:        func(ev Event) { events <- ev },
-		beforeHostGate: func(string) { gate.hook() },
-	})
-	type ensureResult struct {
-		ch  *Channel
-		err error
-	}
-	done := make(chan ensureResult, 1)
-	go func() {
-		ch, err := m.Ensure(context.Background(), "alpha")
-		done <- ensureResult{ch, err}
-	}()
-	gate.wait(t, "the parked Ensure")
-	// Remove and re-add the byte-identical entry while the old attach is parked
-	// before the gate: the swap completes fully and the name resolves again, to
-	// an entry whose content matches the captured one in every field.
-	if err := m.RemoveHost("alpha"); err != nil {
-		t.Fatalf("RemoveHost: %v", err)
-	}
-	if err := m.AddHost(host); err != nil {
-		t.Fatalf("AddHost: %v", err)
-	}
-	gate.open()
-	r := <-done
-	if r.ch != nil {
-		t.Fatal("the parked Ensure returned a channel for the byte-identical re-added name")
-	}
-	if !errors.Is(r.err, ErrHostNotFound) {
-		t.Fatalf("parked Ensure = %v, want ErrHostNotFound (the captured entry is gone even though its content was re-added)", r.err)
-	}
-	if kinds := drainEventKinds(events); len(kinds) != 0 {
-		t.Fatalf("the refused attach emitted %v, want nothing", kinds)
-	}
-	// The re-added identity is a new entry the next Ensure attaches: exactly
-	// one dial, the fresh attach's own.
-	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Ensure after the identical re-add: %v", err)
-	}
-	waitForEvent(t, events, EventAttached)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(dialed) != 1 {
-		t.Fatalf("dialed %d times, want exactly the fresh attach's one dial", len(dialed))
-	}
-}
-
-// A remove/re-add that bypasses the host gate entirely (a caller swapping the
-// registry entry directly, the way the hub's host manager does when no sshconn
-// manager is wired) must not gain the in-flight attach's channel either: the
-// pre-publish recheck compares the full entry, so a same-name swap is refused
-// exactly like the deregistration its removal half was, and the re-added
-// identity is left intact for its own attach.
-func TestEnsureRefusesPublishAfterReplace(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	reg := testRegistry(t, host)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	fr := &fakeRunner{
-		runFn: cannedRun(nil),
-		startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
-			close(started)
-			<-release
-			return goodStartFn(t)(ctx, argv, stderr)
+		{
+			name: "byte-identical replacement",
+			host: hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"},
+			swap: func(reg *hostreg.Registry) error {
+				if err := reg.Remove("alpha"); err != nil {
+					return err
+				}
+				return reg.Add(hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"})
+			},
+			wantPresent: true,
+			wantHost:    hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"},
 		},
-	}
-	m := newTestManager(t, reg, fr, Options{})
-	type ensureResult struct {
-		ch  *Channel
-		err error
-	}
-	done := make(chan ensureResult, 1)
-	go func() {
-		ch, err := m.Ensure(context.Background(), "alpha")
-		done <- ensureResult{ch, err}
-	}()
-	// Park the attach mid-flight: Start blocks until the swap below has
-	// landed, so the pre-publish identity recheck is the only thing standing
-	// between the attach and a channel published for the removed entry.
-	<-started
-	if err := reg.Remove("alpha"); err != nil {
-		t.Fatalf("reg.Remove: %v", err)
-	}
-	if err := reg.Add(hostreg.Host{Name: "alpha", SSH: "beta.example"}); err != nil {
-		t.Fatalf("reg.Add: %v", err)
-	}
-	close(release)
-	r := <-done
-	if r.ch != nil {
-		t.Fatal("Ensure published a channel built from the replaced entry")
-	}
-	if !errors.Is(r.err, ErrHostNotFound) {
-		t.Fatalf("Ensure = %v, want ErrHostNotFound (the captured identity was replaced)", r.err)
-	}
-	if m.Attached("alpha") {
-		t.Fatal("Attached after the replaced attach = true, want false")
-	}
-	// The refusal reaped the stale channel without tearing the re-added
-	// identity down: the registry keeps the replacement, unattached.
-	cur, ok := reg.Get("alpha")
-	if !ok || cur.SSH != "beta.example" {
-		t.Fatalf("registry entry after the refusal = %+v, want the re-added entry intact", cur)
-	}
-}
-
-// The pre-publish recheck must refuse a mid-flight attach whose captured entry
-// was swapped for a byte-identical re-add: content equality passes — the
-// round-3 identity race — so the captured registry-entry generation is what
-// marks the channel as built from the removed entry, and it is reaped instead
-// of published under the re-added name.
-func TestEnsureRefusesPublishAfterIdenticalReplace(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha"}
-	reg := testRegistry(t, host)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	fr := &fakeRunner{
-		runFn: cannedRun(nil),
-		startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
-			close(started)
-			<-release
-			return goodStartFn(t)(ctx, argv, stderr)
+		{
+			name: "deregistration",
+			host: hostreg.Host{Name: "alpha", SSH: "alpha.example"},
+			swap: func(reg *hostreg.Registry) error { return reg.Remove("alpha") },
 		},
-	}
-	m := newTestManager(t, reg, fr, Options{})
-	type ensureResult struct {
-		ch  *Channel
-		err error
-	}
-	done := make(chan ensureResult, 1)
-	go func() {
-		ch, err := m.Ensure(context.Background(), "alpha")
-		done <- ensureResult{ch, err}
-	}()
-	// Park the attach mid-flight: Start blocks until the swap below has
-	// landed, so the pre-publish recheck is the only thing standing between the
-	// attach and a channel published for the removed entry.
-	<-started
-	// Swap the entry for a byte-identical re-add, bypassing the host gate the
-	// way a gate-less caller (the hub's host manager with no sshconn manager
-	// wired) does.
-	if err := reg.Remove("alpha"); err != nil {
-		t.Fatalf("reg.Remove: %v", err)
-	}
-	if err := reg.Add(host); err != nil {
-		t.Fatalf("reg.Add: %v", err)
-	}
-	close(release)
-	r := <-done
-	if r.ch != nil {
-		t.Fatal("Ensure published a channel built from the removed entry behind byte-identical content")
-	}
-	if !errors.Is(r.err, ErrHostNotFound) {
-		t.Fatalf("Ensure = %v, want ErrHostNotFound (the captured entry's generation was replaced)", r.err)
-	}
-	if m.Attached("alpha") {
-		t.Fatal("Attached after the identical-replaced attach = true, want false")
-	}
-	// The refusal reaped the stale channel without tearing the re-added identity
-	// down: the registry keeps the replacement, unattached.
-	cur, ok := reg.Get("alpha")
-	if !ok || cur.SSH != "alpha.example" || cur.KeyPath != "/keys/alpha" {
-		t.Fatalf("registry entry after the refusal = %+v, want the re-added entry intact", cur)
-	}
-}
-
-// A deregistration that bypasses the host gate entirely (a caller dropping the
-// registry entry directly, the way the hub's host manager does when no sshconn
-// manager is wired) must still not gain a channel: Ensure rechecks the registry
-// under the lock before publishing and reaps the replacement instead.
-func TestEnsureRefusesPublishAfterDeregistration(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	reg := testRegistry(t, host)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	fr := &fakeRunner{
-		runFn: cannedRun(nil),
-		startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
-			close(started)
-			<-release
-			return goodStartFn(t)(ctx, argv, stderr)
-		},
-	}
-	m := newTestManager(t, reg, fr, Options{})
-	type ensureResult struct {
-		ch  *Channel
-		err error
-	}
-	done := make(chan ensureResult, 1)
-	go func() {
-		ch, err := m.Ensure(context.Background(), "alpha")
-		done <- ensureResult{ch, err}
-	}()
-	// Park the attach mid-flight: Start blocks until the deregistration below
-	// has landed, so the pre-publish recheck is the only thing standing
-	// between the attach and a published channel for a gone host.
-	<-started
-	if err := reg.Remove("alpha"); err != nil {
-		t.Fatalf("reg.Remove: %v", err)
-	}
-	close(release)
-	r := <-done
-	if r.ch != nil {
-		t.Fatal("Ensure published a channel for the deregistered host")
-	}
-	if !errors.Is(r.err, ErrHostNotFound) {
-		t.Fatalf("Ensure = %v, want ErrHostNotFound", r.err)
-	}
-	if m.Attached("alpha") {
-		t.Fatal("Attached after the deregistered attach = true, want false")
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := testRegistry(t, tc.host)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			fr := &fakeRunner{
+				runFn: cannedRun(nil),
+				startFn: func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
+					close(started)
+					<-release
+					return goodStartFn(t)(ctx, argv, stderr)
+				},
+			}
+			m := newTestManager(t, reg, fr, Options{})
+			type ensureResult struct {
+				ch  *Channel
+				err error
+			}
+			done := make(chan ensureResult, 1)
+			go func() {
+				ch, err := m.Ensure(context.Background(), "alpha")
+				done <- ensureResult{ch, err}
+			}()
+			<-started
+			if err := tc.swap(reg); err != nil {
+				t.Fatalf("swap: %v", err)
+			}
+			close(release)
+			r := <-done
+			if r.ch != nil {
+				t.Fatal("Ensure published a channel built from the replaced entry")
+			}
+			if !errors.Is(r.err, ErrHostNotFound) {
+				t.Fatalf("Ensure = %v, want ErrHostNotFound", r.err)
+			}
+			if m.Attached("alpha") {
+				t.Fatal("Attached after the replaced attach = true, want false")
+			}
+			cur, ok := reg.Get("alpha")
+			if ok != tc.wantPresent {
+				t.Fatalf("registry alpha present after refusal = %v, want %v", ok, tc.wantPresent)
+			}
+			if tc.wantPresent && !cur.Equal(tc.wantHost) {
+				t.Fatalf("registry entry after the refusal = %+v, want the replacement intact", cur)
+			}
+		})
 	}
 }
 

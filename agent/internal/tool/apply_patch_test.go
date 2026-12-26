@@ -1462,6 +1462,17 @@ func TestApplyPatchFileEdits(t *testing.T) {
 			patch:    "*** Begin Patch\n*** Update File: a.go\n@@\n\n+new\n*** End Patch\n",
 			wantFile: "a\n\nnew\nb\n",
 		},
+		{
+			// updateFileOp.apply falls back to searching from pos when the @@ hint
+			// narrows the search past the actual sequence location: "apple" sits
+			// before the "HINT" line, so the hint narrows searchStart to index 2
+			// (past apple), and the fallback re-search from pos=0 finds it.
+			name:     "update_hint_fallback",
+			file:     "f.txt",
+			content:  "apple\nzzz\nHINT\n",
+			patch:    "*** Begin Patch\n*** Update File: f.txt\n@@ HINT\n-apple\n+APPLE\n*** End Patch\n",
+			wantFile: "APPLE\nzzz\nHINT\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1569,6 +1580,8 @@ func TestApplyPatchMismatchReport(t *testing.T) {
 func TestApplyPatchConfinedRejectsPathsOutsideRoot(t *testing.T) {
 	cases := []struct {
 		name    string
+		file    string
+		content string
 		patches []string
 	}{
 		{
@@ -1585,10 +1598,31 @@ func TestApplyPatchConfinedRejectsPathsOutsideRoot(t *testing.T) {
 				"*** Begin Patch\n*** Add File: /etc/shadow\n+nope\n*** End Patch\n",
 			},
 		},
+		{
+			// A confined policy rejects an update outside its root.
+			name: "confined_rejects_update_traversal",
+			patches: []string{
+				"*** Begin Patch\n*** Update File: ../escape.txt\n@@\n-one\n+ONE\n*** End Patch\n",
+			},
+		},
+		{
+			// A confined policy rejects a move destination outside its root.
+			name:    "confined_rejects_move_to_traversal",
+			file:    "src.txt",
+			content: "apple\n",
+			patches: []string{
+				"*** Begin Patch\n*** Update File: src.txt\n*** Move to: ../escape.txt\n@@\n-apple\n+APPLE\n*** End Patch\n",
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, patch := range tc.patches {
 				if _, _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), patch); err == nil {
 					t.Fatalf("expected error for patch:\n%s", patch)

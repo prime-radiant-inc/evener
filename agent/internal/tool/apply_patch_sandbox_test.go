@@ -49,8 +49,8 @@ func applyDenied(t *testing.T, env execenv.FileMutator, patch, whatf string) {
 	}
 }
 
-// TestApplyPatchSandbox_InWorktreeWorks: Add/Update/Move/Delete all succeed within
-// the worktree under workspace-write, going through the race-safe layer.
+// Add, Update and Move succeed within the worktree under workspace-write,
+// going through the race-safe layer.
 func TestApplyPatchSandbox_InWorktreeWorks(t *testing.T) {
 	env, _, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
 	if err := os.WriteFile(filepath.Join(worktree, "a.txt"), []byte("one\ntwo\nthree\n"), 0o644); err != nil {
@@ -75,13 +75,12 @@ func TestApplyPatchSandbox_InWorktreeWorks(t *testing.T) {
 	}
 }
 
-// TestApplyPatchSandbox_SymlinkedAncestor reproduces the macOS failure class on
-// Linux: when the worktree sits under a SYMLINKED ancestor, sandbox.Resolve
+// When the worktree sits under a symlinked ancestor, sandbox.Resolve
 // canonicalizes the writable roots (via ClassifyWorkspace's EvalSymlinks — e.g.
 // macOS /var → /private/var, or here `link` → `realdir`) while the env spells the
-// write target through the symlinked ancestor. An in-worktree write must still
-// SUCCEED (containment tolerates the ancestor-spelling difference), and an
-// out-of-worktree write must still be DENIED (containment is not weakened).
+// write target through the symlinked ancestor. An in-worktree write succeeds
+// (containment tolerates the ancestor-spelling difference) and an
+// out-of-worktree write is denied (containment stays strict).
 func TestApplyPatchSandbox_SymlinkedAncestor(t *testing.T) {
 	base := t.TempDir()
 	realParent := filepath.Join(base, "realdir")
@@ -105,9 +104,8 @@ func TestApplyPatchSandbox_SymlinkedAncestor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	// The resolver's writable root is canonical (under realdir) while the env's root
-	// is the symlinked spelling (under link) — the exact mismatch that denied every
-	// in-worktree write on macOS.
+	// The resolver's writable root is canonical (under realdir) while the env's
+	// root is the symlinked spelling (under link).
 	if !strings.Contains(rp.FileTool.WriteRoots[0], "realdir") {
 		t.Fatalf("expected a canonicalized (realdir) write root, got %v", rp.FileTool.WriteRoots)
 	}
@@ -130,9 +128,9 @@ func TestApplyPatchSandbox_SymlinkedAncestor(t *testing.T) {
 	}
 }
 
-// TestApplyPatchSandbox_EscapesDenied: every op targeting outside the worktree —
-// via ../, an absolute out-of-root path, or a symlinked component — is denied and
-// creates/leaks nothing outside.
+// Every op targeting outside the worktree — via ../, an absolute out-of-root
+// path, or a symlinked component — is denied and creates or leaks nothing
+// outside.
 func TestApplyPatchSandbox_EscapesDenied(t *testing.T) {
 	env, home, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
 
@@ -171,59 +169,62 @@ func TestApplyPatchSandbox_EscapesDenied(t *testing.T) {
 	}
 }
 
-// TestApplyPatchSandbox_DenylistReadDirect: an Update naming a DIRECT (non-symlink)
-// absolute path inside a denylisted directory is refused by the masked-path check
-// — the genuine "denylist read via apply_patch" case (a resolver that unmasked
-// ~/.ssh would fail this, unlike the symlink-refusal case below).
-func TestApplyPatchSandbox_DenylistReadDirect(t *testing.T) {
-	env, home, _ := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
-	ssh := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(ssh, 0o700); err != nil {
-		t.Fatal(err)
+func TestApplyPatchSandboxDenylistRejectsUpdates(t *testing.T) {
+	cases := []struct {
+		name       string
+		viaSymlink bool
+		wantMasked bool
+	}{
+		{
+			// An Update naming a direct (non-symlink) absolute path inside a
+			// denylisted directory is refused by the masked-path check.
+			name:       "direct_absolute_path",
+			wantMasked: true,
+		},
+		{
+			// An Update that reads through a symlink into a denylisted directory is
+			// refused by the symlink-refusal path, distinct from the direct
+			// masked-path check.
+			name:       "via_symlink",
+			viaSymlink: true,
+		},
 	}
-	key := filepath.Join(ssh, "id_rsa")
-	if err := os.WriteFile(key, []byte("KEY\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	patch := "*** Begin Patch\n*** Update File: " + key + "\n@@\n-KEY\n+PWNED\n*** End Patch\n"
-	_, _, err := ApplyPatch(t.Context(), env, patch)
-	var denied *sandbox.DeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("Update of a denylisted path: want *sandbox.DeniedError, got %T: %v", err, err)
-	}
-	if !strings.Contains(denied.Reason, "masked") {
-		t.Errorf("want a MASKED denial (not e.g. symlink), got reason %q", denied.Reason)
-	}
-	if got, _ := os.ReadFile(key); string(got) != "KEY\n" {
-		t.Errorf("denylisted key was modified: %q", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, home, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
+			ssh := filepath.Join(home, ".ssh")
+			if err := os.MkdirAll(ssh, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			key := filepath.Join(ssh, "id_rsa")
+			if err := os.WriteFile(key, []byte("KEY\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			target := key
+			if tc.viaSymlink {
+				if err := os.Symlink(ssh, filepath.Join(worktree, "keys")); err != nil {
+					t.Fatal(err)
+				}
+				target = "keys/id_rsa"
+			}
+			patch := "*** Begin Patch\n*** Update File: " + target + "\n@@\n-KEY\n+PWNED\n*** End Patch\n"
+			_, _, err := ApplyPatch(t.Context(), env, patch)
+			var denied *sandbox.DeniedError
+			if !errors.As(err, &denied) {
+				t.Fatalf("Update of a denylisted path: want *sandbox.DeniedError, got %T: %v", err, err)
+			}
+			if tc.wantMasked && !strings.Contains(denied.Reason, "masked") {
+				t.Errorf("want a MASKED denial (not e.g. symlink), got reason %q", denied.Reason)
+			}
+			if got, _ := os.ReadFile(key); string(got) != "KEY\n" {
+				t.Errorf("denylisted key was modified: %q", got)
+			}
+		})
 	}
 }
 
-// TestApplyPatchSandbox_DenylistViaSymlink: an Update that reads through a symlink
-// into a denylisted directory is refused (the symlink-refusal path, distinct from
-// the direct masked-path check above).
-func TestApplyPatchSandbox_DenylistViaSymlink(t *testing.T) {
-	env, home, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
-	ssh := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(ssh, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ssh, "id_rsa"), []byte("KEY\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(ssh, filepath.Join(worktree, "keys")); err != nil {
-		t.Fatal(err)
-	}
-	applyDenied(t, env, "*** Begin Patch\n*** Update File: keys/id_rsa\n@@\n-KEY\n+PWNED\n*** End Patch\n", "Update through a symlink into ~/.ssh")
-	// The key is unchanged.
-	if got, _ := os.ReadFile(filepath.Join(ssh, "id_rsa")); string(got) != "KEY\n" {
-		t.Errorf("denylisted key was modified: %q", got)
-	}
-}
-
-// TestApplyPatchSandbox_GitHookProtected: apply_patch cannot plant a git hook or
-// rewrite git config — those surfaces are write-protected by the resolved policy
-// (from M1's gitdir classification) even inside the writable worktree.
+// apply_patch cannot plant a git hook or rewrite git config — those surfaces
+// are write-protected by the resolved policy even inside the writable worktree.
 func TestApplyPatchSandbox_GitHookProtected(t *testing.T) {
 	if _, err := os.Stat("/dev/null"); err != nil {
 		t.Skip("needs a unix host")
@@ -260,8 +261,8 @@ func initGitRepo(t *testing.T, dir string) {
 	}
 }
 
-// TestApplyPatchSandbox_ReadOnlyDeniesMutations: read-only mode denies every
-// mutating op (Add/Update/Delete), leaving files untouched.
+// Read-only mode denies every mutating op (Add/Update/Delete), leaving files
+// untouched.
 func TestApplyPatchSandbox_ReadOnlyDeniesMutations(t *testing.T) {
 	env, _, worktree := sandboxedApplyEnv(t, sandbox.ModeReadOnly)
 	if err := os.WriteFile(filepath.Join(worktree, "a.txt"), []byte("one\n"), 0o644); err != nil {
