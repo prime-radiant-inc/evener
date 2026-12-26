@@ -85,6 +85,10 @@ type jobManager struct {
 	transcriptRef    string
 	store            *jobstore.Store
 	running          map[string]*runningJob
+	// finishing holds the done channel of each run that has left running but
+	// may still be closing its output or telling its owner. closeRuntimeState
+	// waits on these as it does on running. Guarded by jm.mu.
+	finishing []chan struct{}
 	// noticesInFlight spans job finalization start or watch retirement through
 	// notification enqueue.
 	// Guarded by jm.mu, like running, which includes runs still finalizing.
@@ -1002,6 +1006,9 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 			output: run.output,
 		})
 	}
+	for _, done := range jm.finishing {
+		running = append(running, jobRuntimeHandle{done: done})
+	}
 	jm.mu.Unlock()
 	jm.watchNotifyMu.Unlock()
 
@@ -1816,6 +1823,24 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 	return rec, nil, nil
 }
 
+// leaveRunningLocked removes a run whose caller still has to close its output,
+// tell its owner and signal done, and records that work for closeRuntimeState.
+// The run leaves first because the owner's activity report counts the running
+// map and whoever wakes on done expects the run to be out of it. Callers must
+// hold jm.mu.
+func (jm *jobManager) leaveRunningLocked(run *runningJob) {
+	delete(jm.running, run.rec.JobID)
+	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	jm.finishing = append(jm.finishing, run.done)
+}
+
 func (jm *jobManager) finalize(jobID string, status jobstore.Status, reason string, exitCode *int) error {
 	return jm.finalizeWithRun(jobID, func(run *runningJob) (jobstore.Status, string, *int, error) {
 		return status, reason, exitCode, nil
@@ -1863,7 +1888,7 @@ func (jm *jobManager) finalizeKeptSync(run *runningJob, status jobstore.Status, 
 	jm.mu.Lock()
 	leavingRunning := false
 	if jm.running[run.rec.JobID] == run && run.terminal == terminal {
-		delete(jm.running, run.rec.JobID)
+		jm.leaveRunningLocked(run)
 		leavingRunning = true
 	}
 	owner := jm.stableOwner
@@ -2215,7 +2240,7 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 
 	jm.mu.Lock()
 	if jm.running[run.rec.JobID] == run {
-		delete(jm.running, run.rec.JobID)
+		jm.leaveRunningLocked(run)
 	} else {
 		jm.mu.Unlock()
 		flushNotices()
