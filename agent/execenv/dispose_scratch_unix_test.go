@@ -4,6 +4,7 @@ package execenv
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -549,5 +551,56 @@ func TestAdoptedTempDirKeepsADetachedCommandsTmp(t *testing.T) {
 	}
 	if _, err := os.Stat(tmp); err != nil {
 		t.Errorf("detached command's TMPDIR %s removed: %v", tmp, err)
+	}
+}
+
+// A temp dir inside a git checkout, for scratch, for temp, or because /tmp is
+// itself in one, leaves the checkout's status as it was. The session still gets
+// both directories there, and outside a checkout nothing is added.
+func TestSessionDirsInACheckoutStayOutOfItsStatus(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	shapes := map[string]func(t *testing.T, home, lane string) *sandbox.ResolvedPolicy{
+		"unsandboxed": sessionShapes[0].policy,
+		"sandboxed": func(t *testing.T, home, lane string) *sandbox.ResolvedPolicy {
+			return resolvedAt(t, home, lane, sandbox.ModeReadOnly)
+		},
+	}
+	for name, policy := range shapes {
+		for _, inCheckout := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/checkout=%v", name, inCheckout), func(t *testing.T) {
+				home, checkout := resolvedTempBase(t), resolvedTempBase(t)
+				if inCheckout {
+					gittest.Run(t, checkout, "init", "-q")
+				}
+				base := filepath.Join(checkout, "tmp")
+				if err := os.Mkdir(base, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(base, 0o777|os.ModeSticky); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("TMPDIR", base)
+				t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
+				env := namedSessionEnv(t, "", checkout, "ROOT", "S1", policy(t, home, checkout))
+				t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+				scratch := env.SessionScratchDir()
+				if scratch != sandbox.SessionScratchDirPath(base, "ROOT", "S1") {
+					t.Fatalf("scratch = %q, want it in %q", scratch, base)
+				}
+				tmp := filepath.Join(sandbox.UserTempDir(base), "tmp", "S1")
+				for _, dir := range []string{scratch, tmp} {
+					if err := os.WriteFile(filepath.Join(dir, "notes"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if inCheckout {
+					if status := gittest.Run(t, checkout, "status", "--porcelain", "--untracked-files=all"); status != "" {
+						t.Errorf("the session changed the checkout's status:\n%s", status)
+					}
+				} else if _, err := os.Lstat(filepath.Join(sandbox.UserTempDir(base), ".gitignore")); err == nil {
+					t.Error("an ignore file was written outside any checkout")
+				}
+			})
+		}
 	}
 }
