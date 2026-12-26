@@ -79,11 +79,13 @@ When starting a native Evener session, select **Start as Manager** under **Advan
 
 The choice is permanent for that session. It survives resume, restart and Clear; forks and new sessions don't get it. The session list marks Managers with a chip.
 
-Then ask in plain words:
+For example, ask a native Evener Manager with delegation enabled:
 
 > Start a worker in /srv/projects/myapp to fix the failing tests. Tell me when it has a question or finishes.
 
-A Manager can answer other sessions' questions and approvals, send them messages, stop their work, and archive or delete sessions. Your tool policy still applies, so say what it must not do. Workers it starts are independent sessions. They can keep running after the Manager's turn ends.
+The worker is an independent session. It can keep running after the Manager's turn ends. A full-mode external harness started as a Manager from the command line can supervise existing sessions but can't start independent workers.
+
+A Manager can answer other sessions' questions and approvals, send them messages, stop their work, and archive or delete sessions. Your tool policy still applies, so say what it must not do.
 
 <a id="manager-questions-and-fenced-answers"></a>
 

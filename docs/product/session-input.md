@@ -253,11 +253,15 @@ With [peer tools](subsystems.md#capabilities-and-configuration), pass the
 recipient's session ref in `delegate_send`'s `to` field. With ACP delegation
 alone, `delegate_send` takes a `child_id` and only follows up with a delegate.
 
-A top-level session, including a Manager, can receive a message without peer
-tools. The hub identifies the sender from its live binding, resumes an exited
-receiver, and delivers over `evener/session/message` once the receiver has a
-live binding. The receiver journals the message once before answering, so a
-retry with the same ID cannot deliver it twice and a restart cannot lose it.
+A native top-level session, including a Manager, can receive a message without
+peer tools. An external ACP session can receive one only if it started in full
+mode or in traditional mode with `tools = true`. Other ACP sessions can appear
+in the peer list but refuse delivery.
+
+The hub identifies the sender from its live binding, resumes an exited receiver,
+and delivers over `evener/session/message` once the receiver has a live binding.
+The receiver journals the message once before answering, so a retry with the
+same ID cannot deliver it twice and a restart cannot lose it.
 
 The message is steering with source `peer` and kind `session-message`. The model
 reads it in a `<agent-peer-message>` frame built by the receiver, which names

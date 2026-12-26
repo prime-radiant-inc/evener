@@ -15,9 +15,14 @@ ACP harness. A one-shot `evener` invocation has no hub connection, so it has
 no Manager mode.
 
 A Manager can observe and control local and remote sessions its hub can reach,
-regardless of who started them. `delegate` with `hub` creates an independent
-top-level worker addressed by session ref. Ordinary `delegate` creates an
-owned delegate addressed by `delegate_id`.
+regardless of who started them. For a native Manager with the `delegate` tool,
+`delegate` with `hub` creates an independent top-level worker addressed by
+session ref. Without `hub`, ordinary delegation creates an owned delegate
+addressed by `delegate_id` when allowed.
+
+A full-mode ACP Manager can supervise existing sessions but has no `delegate`
+tool to start independent workers. With [ACP delegation](../product/acp-harnesses.md#delegate-to-another-harness)
+enabled, `delegate_start` creates an owned ACP child.
 
 The session saves the bit in its metadata. Resume, process restart and Clear
 preserve it. Fresh roots and forks do not inherit it; a new Manager requires an

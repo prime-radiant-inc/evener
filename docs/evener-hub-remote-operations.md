@@ -68,9 +68,11 @@ See [Upgrade the hub](evener-hub.md#upgrade-the-hub). Updating or backing up you
 
 ## Managers on remote machines
 
-A [Manager session](automation.md#manager-sessions) manages the sessions its own hub can reach, wherever you view it from. A Manager on your hub can start and message work on your connected hosts. A Manager running on a host sees what that host's hub sees.
+A [Manager session](automation.md#manager-sessions) manages the sessions its own hub can reach, wherever you view it from. A native Evener Manager on your hub can start independent workers on your connected hosts. A Manager running on a host sees what that host's hub sees.
 
-On either side of a direct connection, sessions with peer tools can see what sessions on the other hub are working on and send them messages. A message can wake a session, but it can't run commands, approve anything or answer a question for you. To turn this off, set `peer_messaging = false` in `hub.toml` on either machine and restart that hub.
+On either side of a direct connection, sessions with peer tools can see what sessions on the other hub are working on and send them messages. An external harness can appear in the list but can receive messages only if it started with [Evener's tools enabled](external-harnesses.md#give-a-harness-eveners-tools-or-child-agents).
+
+A message can wake a session, but it can't run commands, approve anything or answer a question for you. To turn this off, set `peer_messaging = false` in `hub.toml` on either machine and restart that hub.
 
 Connected hubs identify each other, but anyone holding a hub's token has full access to that hub. Connect only machines and people you trust.
 

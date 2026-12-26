@@ -699,7 +699,7 @@ caller's ref and instance and retains only the same target instance and
 generation; replacement or runtime restart ends the watch durably with
 re-registration guidance. Authenticated Manager input and sandbox approval use
 the target's ordinary human owners and retain the caller's actor identity.
-Manager worker creation reaches any host the Manager's hub can reach: the
+Native Managers with `delegate` can start workers on any host their hub can reach: the
 create block's optional `host` is forwarded as the start source, the hub's own
 roster resolves or refuses it, and the receiving hub spawns locally under its
 own validation. The create call takes `prompt`, `hub` and
