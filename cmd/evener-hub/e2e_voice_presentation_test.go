@@ -54,6 +54,13 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 	const reference = "REFERENCE-179"
 	f.admit(t, "PRESENTATION-INPUT-181", false)
 	f.next(t).RespondToolCall("communicate", communicateArgs(canonical))
+	// The idle half of this boundary pins turn-start vs steer selection: the
+	// bridge re-reads ActiveTurnID when submitting and steers whenever it is
+	// non-empty, which would project the reference as a steering item rather
+	// than the userMessage this test counts.
+	f.waitRead(t, "canonical committed and manager idle", func(read appwire.ThreadReadResponse) bool {
+		return read.Thread.Evener.ActiveTurnID == "" && voiceCorrectionItem(read, canonical).ID != ""
+	})
 	peer, delivery := voiceStartSpeech(t, f, canonical)
 	voiceCorrectionAudio(peer, delivery, "reference-response", "reference-item", "AQACAA==")
 	peer.send(fmt.Sprintf(`{"type":"response.output_audio_transcript.done","response_id":"reference-response","item_id":"reference-item","content_index":0,"transcript":%q}`, presented))
