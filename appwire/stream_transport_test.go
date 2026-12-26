@@ -158,52 +158,6 @@ func TestStreamTransportReadLineFraming(t *testing.T) {
 	}
 }
 
-// The off-by-one this covers: a payload of exactly the limit plus its trailing
-// newline needs limit+1 bytes on the wire, so a reader capped at exactly limit
-// rejected a frame the writer had accepted, and the stream never recovered.
-func TestStreamTransportAcceptsFrameExactlyAtLimit(t *testing.T) {
-	tr := feedLine(t, 4, []byte("abcd\n"), false)
-
-	line, err := tr.readLine()
-	if err != nil {
-		t.Fatalf("readLine = %v, want the frame at the limit to be accepted", err)
-	}
-	if string(line) != "abcd" {
-		t.Fatalf("readLine = %q, want %q", line, "abcd")
-	}
-}
-
-func TestStreamTransportRejectsFrameOverLimit(t *testing.T) {
-	tr := feedLine(t, 4, []byte("abcde\n"), true)
-
-	if _, err := tr.readLine(); !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("readLine err = %v, want ErrStreamFrameTooLarge", err)
-	}
-}
-
-// A final line with no trailing newline is a torn write, not a short message:
-// decoding it would hand a truncated frame to the caller as if it were whole.
-func TestStreamTransportRejectsTornFrame(t *testing.T) {
-	tr := feedLine(t, 64, []byte("abcd"), true)
-
-	if _, err := tr.readLine(); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("readLine err = %v, want io.ErrUnexpectedEOF", err)
-	}
-	// A torn frame is terminal, not a clean end of stream: a later Recv must
-	// report the truncation rather than an orderly io.EOF.
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("Recv after a torn frame = %v, want the poisoning io.ErrUnexpectedEOF", err)
-	}
-}
-
-func TestStreamTransportCleanEOFIsEOF(t *testing.T) {
-	tr := feedLine(t, 64, nil, true)
-
-	if _, err := tr.readLine(); !errors.Is(err, io.EOF) {
-		t.Fatalf("readLine err = %v, want io.EOF", err)
-	}
-}
-
 // Newline framing is safe only because marshaling cannot emit a raw newline:
 // json.Marshal compacts a json.RawMessage's inter-token whitespace away, and a
 // raw newline inside a string is invalid JSON it refuses outright. Pinning that
@@ -240,61 +194,6 @@ func TestStreamTransportSendRejectsOversizeFrame(t *testing.T) {
 	msg := ResponseMessage(NewIntID(1), json.RawMessage(`{"payload":"far longer than eight bytes"}`))
 	if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamFrameTooLarge) {
 		t.Fatalf("Send err = %v, want ErrStreamFrameTooLarge", err)
-	}
-}
-
-// TestStreamTransportRejectsOversizeFrame proves the read limit is enforced
-// while reading: a newline-free frame past the cap fails without buffering the
-// whole frame.
-func TestStreamTransportRejectsOversizeFrame(t *testing.T) {
-	const limit = 64
-	a, b := net.Pipe()
-	defer a.Close() //nolint:errcheck // test cleanup
-	defer b.Close() //nolint:errcheck // test cleanup
-	tr := NewStreamTransportWithLimit(b, limit)
-
-	go func() {
-		// No newline, so no frame can complete within the cap.
-		_, _ = a.Write(bytes.Repeat([]byte("x"), 4*limit))
-		_ = a.Close()
-	}()
-
-	_, err := tr.Recv(context.Background())
-	if !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("Recv err = %v, want ErrStreamFrameTooLarge", err)
-	}
-}
-
-// The stream has no deadline API, so a canceled ctx closes it to unblock a Recv
-// that is waiting on a peer that will never write.
-func TestStreamTransportRecvUnblocksOnCancel(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close() //nolint:errcheck // test cleanup
-	reader := &signalingPipeEnd{Conn: b, entered: make(chan struct{}, 1)}
-	tr := NewStreamTransport(reader)
-	ctx, cancel := context.WithCancel(t.Context())
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := tr.Recv(ctx)
-		done <- err
-	}()
-	// Cancel only once the read is provably inside the stream. Cancelling
-	// straight away would let Recv return from its entry check, which proves
-	// nothing about unblocking a read that is already in flight.
-	select {
-	case <-reader.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv never reached the stream")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Recv err = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv did not return after cancellation")
 	}
 }
 

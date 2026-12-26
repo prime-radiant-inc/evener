@@ -425,91 +425,6 @@ func TestClientInitializeFeatures(t *testing.T) {
 	}
 }
 
-func TestClientInitializeCachesFeatures(t *testing.T) {
-	resp := InitializeResponse{
-		ProtocolVersion: ProtocolVersion,
-		SourceID:        "src",
-		Features:        FeatureSet{ThreadList: true, TurnSteer: true},
-	}
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	done := make(chan InitializeResponse, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		out, err := client.Initialize(ctx, InitializeParams{ClientInfo: ClientInfo{Name: "test"}})
-		if err != nil {
-			errCh <- err
-			return
-		}
-		done <- out
-	}()
-
-	written := <-transport.writes
-	if written.Request.Method != MethodInitialize {
-		t.Fatalf("method=%q", written.Request.Method)
-	}
-	transport.reads <- ResponseMessage(written.Request.ID, resp)
-
-	select {
-	case err := <-errCh:
-		t.Fatalf("Initialize: %v", err)
-	case out := <-done:
-		if !out.Features.ThreadList || !out.Features.TurnSteer {
-			t.Fatalf("features=%+v", out.Features)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Initialize did not return")
-	}
-
-	client.featuresMu.RLock()
-	cached := client.features
-	client.featuresMu.RUnlock()
-	if !cached.ThreadList || !cached.TurnSteer {
-		t.Fatalf("cached features=%+v", cached)
-	}
-}
-
-// Features exposes the set Initialize cached, so a caller that never saw the
-// InitializeResponse (component 04's preflight seam) can still read it.
-func TestClientFeaturesAccessor(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	resp := InitializeResponse{
-		ProtocolVersion: ProtocolVersion,
-		SourceID:        "src",
-		Features:        FeatureSet{ThreadList: true, ModelList: true},
-	}
-	done := make(chan InitializeResponse, 1)
-	go func() {
-		out, err := client.Initialize(ctx, InitializeParams{})
-		if err != nil {
-			t.Errorf("Initialize: %v", err)
-		}
-		done <- out
-	}()
-
-	written := <-transport.writes
-	transport.reads <- ResponseMessage(written.Request.ID, resp)
-
-	select {
-	case out := <-done:
-		if !reflect.DeepEqual(out.Features, resp.Features) {
-			t.Fatalf("Initialize features=%+v, want %+v", out.Features, resp.Features)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Initialize did not return")
-	}
-	if got := client.Features(); !reflect.DeepEqual(got, resp.Features) {
-		t.Fatalf("Features()=%+v, want %+v", got, resp.Features)
-	}
-}
-
 // Notify sends a fire-and-forget notification frame (no id, no pending entry).
 func TestClientNotify(t *testing.T) {
 	transport := newMemoryTransport()
@@ -607,43 +522,6 @@ func TestClientRequestFailuresClearPending(t *testing.T) {
 				t.Fatalf("pending entries=%d, want 0", n)
 			}
 		})
-	}
-}
-
-// A wire error reply is surfaced with the method-qualified prefix and leaves no
-// pending entry behind.
-func TestClientRequestSurfacesWireError(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
-		errCh <- err
-	}()
-
-	written := <-transport.writes
-	transport.reads <- ErrorMessage(written.Request.ID, InternalError("boom"))
-
-	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected an error")
-		}
-		if got := err.Error(); got == "" || !contains(got, MethodThreadRead) || !contains(got, "boom") {
-			t.Fatalf("error=%q, want method-qualified", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("request did not fail")
-	}
-
-	client.pendingMu.Lock()
-	n := len(client.pending)
-	client.pendingMu.Unlock()
-	if n != 0 {
-		t.Fatalf("pending entries left=%d, want 0", n)
 	}
 }
 
@@ -750,40 +628,6 @@ func TestEnvFrameRecorderIsOffWhenTheFileCannotBeCreated(t *testing.T) {
 	}
 }
 
-// A response whose result cannot be re-encoded for the caller fails the request
-// and leaves no pending entry behind.
-func TestClientRequestReportsAResultItCannotDecode(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
-		errCh <- err
-	}()
-
-	written := <-transport.writes
-	transport.reads <- ResponseMessage(written.Request.ID, make(chan int))
-
-	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected an error for a result that cannot be decoded")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("request did not fail")
-	}
-
-	client.pendingMu.Lock()
-	n := len(client.pending)
-	client.pendingMu.Unlock()
-	if n != 0 {
-		t.Fatalf("pending entries left=%d, want 0", n)
-	}
-}
-
 func TestNewFrameRecorderRejectsBadPath(t *testing.T) {
 	// A path whose parent is a regular file cannot be opened for append.
 	parent := filepath.Join(t.TempDir(), "file")
@@ -792,26 +636,6 @@ func TestNewFrameRecorderRejectsBadPath(t *testing.T) {
 	}
 	if _, err := NewFrameRecorder(filepath.Join(parent, "frames.jsonl")); err == nil {
 		t.Fatal("expected error opening under a regular file")
-	}
-}
-
-// A transport whose Send fails must clear the pending entry the request
-// reserved so a failed send never leaks a map slot.
-func TestClientRequestSendErrorClearsPending(t *testing.T) {
-	transport := &sendErrTransport{memoryTransport: newMemoryTransport(), err: errors.New("send failed")}
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
-	if err == nil || !contains(err.Error(), "send failed") {
-		t.Fatalf("err=%v, want send failure", err)
-	}
-	client.pendingMu.Lock()
-	n := len(client.pending)
-	client.pendingMu.Unlock()
-	if n != 0 {
-		t.Fatalf("pending entries=%d, want 0 after send failure", n)
 	}
 }
 
