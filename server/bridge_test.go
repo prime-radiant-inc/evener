@@ -14,6 +14,188 @@ func bridgeForTest(srv *Server, eventCh <-chan events.SessionEvent, observer fun
 	}
 }
 
+// TestBridgeAppliesEventsToStatusAndNotifications covers every single-event
+// bridge contract: notification forwarding, session-start status and provided
+// state, turn counting, session end and interrupted session end, and ignoring
+// events for a retired session identity.
+func TestBridgeAppliesEventsToStatusAndNotifications(t *testing.T) {
+	type bridgeCase struct {
+		name   string
+		setup  func(*testing.T, *Server)
+		events []events.SessionEvent
+		assert func(*testing.T, *Server)
+	}
+	for _, tc := range []bridgeCase{
+		{
+			name: "forwards notes update to notifications",
+			events: []events.SessionEvent{{
+				Kind:      events.EventNotesUpdated,
+				SessionID: "s1",
+				Data:      events.NotesUpdatedData{HumanNote: "hello"},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				items := srv.AppNotificationsAfter(0, "s1")
+				if len(items) == 0 {
+					t.Fatal("expected at least one appwire notification")
+				}
+				last := items[len(items)-1]
+				if last.Notification.Method != appwire.NotifyEvenerNotesUpdated {
+					t.Fatalf("notification method: got %q, want %q", last.Notification.Method, appwire.NotifyEvenerNotesUpdated)
+				}
+			},
+		},
+		{
+			name: "session start updates status",
+			events: []events.SessionEvent{{
+				Kind:      events.EventSessionStart,
+				SessionID: "s1",
+				Data: events.SessionStartData{
+					Profile: "openai",
+					Model:   "gpt-5",
+				},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				status := srv.GetStatus()
+				if status.SessionID != "s1" {
+					t.Errorf("session_id: got %q, want s1", status.SessionID)
+				}
+				if status.Model != "gpt-5" {
+					t.Errorf("model: got %q, want gpt-5", status.Model)
+				}
+				if status.State != "idle" {
+					t.Errorf("state: got %q, want idle", status.State)
+				}
+			},
+		},
+		{
+			name: "session start uses provided state",
+			events: []events.SessionEvent{{
+				Kind:      events.EventSessionStart,
+				SessionID: "s1",
+				Data: events.SessionStartData{
+					Profile:  "openai",
+					Model:    "gpt-5",
+					Restored: true,
+					State:    "awaiting",
+				},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				if status := srv.GetStatus(); status.State != "awaiting" {
+					t.Errorf("state: got %q, want awaiting", status.State)
+				}
+			},
+		},
+		{
+			name: "assistant text end increments turns",
+			events: []events.SessionEvent{
+				{
+					Kind:      events.EventAssistantTextEnd,
+					SessionID: "s1",
+					Data:      events.AssistantTextEndData{Text: "hi"},
+				},
+				{
+					Kind:      events.EventAssistantTextEnd,
+					SessionID: "s1",
+					Data:      events.AssistantTextEndData{Text: "bye"},
+				},
+			},
+			assert: func(t *testing.T, srv *Server) {
+				if status := srv.GetStatus(); status.Turns != 2 {
+					t.Errorf("turns: got %d, want 2", status.Turns)
+				}
+			},
+		},
+		{
+			name: "session end closes",
+			events: []events.SessionEvent{{
+				Kind:      events.EventSessionEnd,
+				SessionID: "s1",
+				Data:      events.SessionEndData{Reason: "done"},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				if status := srv.GetStatus(); status.State != "closed" {
+					t.Errorf("state: got %q, want closed", status.State)
+				}
+				srv.mu.RLock()
+				processing := srv.processing
+				srv.mu.RUnlock()
+				if processing {
+					t.Error("processing: got true, want false")
+				}
+			},
+		},
+		{
+			name: "session end uses provided state",
+			events: []events.SessionEvent{{
+				Kind:      events.EventSessionEnd,
+				SessionID: "s1",
+				Data:      events.SessionEndData{Reason: "input_complete", State: "idle"},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				if status := srv.GetStatus(); status.State != "idle" {
+					t.Errorf("state: got %q, want idle", status.State)
+				}
+			},
+		},
+		{
+			// An interrupted end leaves processing set, since the cancelled
+			// turn is still unwinding, but states the session's resting state.
+			name: "interrupted session end keeps processing",
+			setup: func(_ *testing.T, srv *Server) {
+				srv.SetProcessing(true)
+				srv.SetState("active")
+			},
+			events: []events.SessionEvent{{
+				Kind:      events.EventSessionEnd,
+				SessionID: "s1",
+				Data:      events.SessionEndData{Reason: "interrupted", State: "idle", Interrupted: true},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				if status := srv.GetStatus(); status.State != "idle" {
+					t.Errorf("state: got %q, want the end's idle", status.State)
+				}
+				srv.mu.RLock()
+				processing := srv.processing
+				srv.mu.RUnlock()
+				if !processing {
+					t.Error("processing: got false, want true")
+				}
+			},
+		},
+		{
+			name: "stale event after identity change is ignored",
+			setup: func(t *testing.T, srv *Server) {
+				setAppIdentity(t, srv, "local", "new-session")
+				srv.UpdateSessionInfo("new-session", "gpt-5", "openai")
+				srv.SetState("idle")
+			},
+			events: []events.SessionEvent{{
+				Kind:      events.EventSessionEnd,
+				SessionID: "old-session",
+				Data:      events.SessionEndData{Reason: "clear", State: "closed"},
+			}},
+			assert: func(t *testing.T, srv *Server) {
+				status := srv.GetStatus()
+				if status.SessionID != "new-session" || status.State != "idle" {
+					t.Fatalf("status after stale event=%+v, want new-session idle", status)
+				}
+				if items := srv.AppNotificationsAfter(0, "new-session"); len(items) != 0 {
+					t.Fatalf("stale event was projected under new session: %+v", items)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{AppReplaySize: 100})
+			if tc.setup != nil {
+				tc.setup(t, srv)
+			}
+			feedBridge(srv, tc.events...)
+			tc.assert(t, srv)
+		})
+	}
+}
+
 func TestBridge_ForwardsEvents(t *testing.T) {
 	srv := NewServer(ServerConfig{AppReplaySize: 100})
 	evs := make(chan events.SessionEvent, 10)
