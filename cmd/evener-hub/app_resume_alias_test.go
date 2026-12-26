@@ -584,6 +584,257 @@ func TestResumeConflictingRefSessionChecksDeletionIdentities(t *testing.T) {
 	}
 }
 
+func completedRecoveryForTest(t *testing.T, locks *hubcore.ResumeLocks, aliases []string, requestedID, persistedTarget, resolvedTarget string) {
+	t.Helper()
+	finish := beginForceStopRecoveryForTest(t, locks, aliases, persistedTarget)
+	finish.Finish(true)
+	epoch := locks.RecoveryState(requestedID).Epoch
+	if err := locks.ExplicitResumeCompleted(requestedID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	locks.RecordResolvedSession(requestedID, resolvedTarget, epoch)
+}
+
+type resumeDeletionFenceCase struct {
+	name    string
+	entry   rendezvous.Entry
+	deleted string
+	params  appwire.ThreadResumeParams
+}
+
+// A deletion fence naming the requested alias, the resolved target, or a
+// sibling alias in the resolved ownership group must refuse the resume before
+// live-owner reuse or launching. A fence check covering only the requested ref
+// and resolved target lets the resume launch into a deleted group, so once
+// every resolved alias is locked the whole group is validated.
+func TestResumeDeletionFenceRefusals(t *testing.T) {
+	stable, current, sibling := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
+	rows := []resumeDeletionFenceCase{
+		{
+			name:    "requested alias",
+			entry:   rendezvous.Entry{PID: 101, SessionID: current, ThreadID: current, WorkspaceRef: "local:" + stable},
+			deleted: stable,
+			params:  appwire.ThreadResumeParams{Ref: "local:" + stable},
+		},
+		{
+			name:    "resolved target",
+			entry:   rendezvous.Entry{PID: 101, SessionID: current, ThreadID: current, WorkspaceRef: "local:" + stable},
+			deleted: current,
+			params:  appwire.ThreadResumeParams{Ref: "local:" + stable},
+		},
+		{
+			name:    "ownership group sibling alias",
+			entry:   rendezvous.Entry{PID: 101, SessionID: current, ThreadID: sibling, WorkspaceRef: "local:" + stable},
+			deleted: sibling,
+			params:  appwire.ThreadResumeParams{Ref: "local:" + stable},
+		},
+	}
+	for _, distinctTarget := range []bool{false, true} {
+		for _, deletedIdentity := range []string{"ref", "session", "target"} {
+			refID, sessionID := hubtest.SessionID(t), hubtest.SessionID(t)
+			targetID := sessionID
+			if distinctTarget {
+				targetID = hubtest.SessionID(t)
+			}
+			rows = append(rows, resumeDeletionFenceCase{
+				name:    map[bool]string{false: "direct ", true: "redirected "}[distinctTarget] + deletedIdentity,
+				entry:   rendezvous.Entry{PID: 101, ThreadID: sessionID, SessionID: targetID, WorkspaceRef: "local:" + refID},
+				deleted: map[string]string{"ref": refID, "session": sessionID, "target": targetID}[deletedIdentity],
+				params:  appwire.ThreadResumeParams{Ref: "local:" + refID, Session: sessionID},
+			})
+		}
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := hubcore.NewDeletionStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Begin(filepath.Base(hubtest.ProjectDir(t, t.TempDir(), "deleted")), []hubcore.DeletionTarget{{Ref: "local:" + tc.deleted, ThreadID: tc.deleted}}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: hubcore.NewResumeLocks(), DeletionStore: store}
+			writeRendezvous(t, cfg.RunDir, tc.entry)
+			launches := 0
+			cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
+				launches++
+				return rendezvous.Entry{}, errors.New("deleted session reached launcher")
+			}}
+			_, err = hubThreadResume(t.Context(), cfg, nil, tc.params)
+			var wire appwire.WireError
+			if !errors.As(err, &wire) {
+				t.Fatalf("deletion fence error=%v", err)
+			}
+			data, ok := wire.Data.(appwire.ErrorData)
+			if !ok || data.MutationOutcome != appwire.MutationOutcomeTargetDeleted {
+				t.Errorf("deletion outcome=%#v", wire.Data)
+			}
+			if launches != 0 {
+				t.Fatalf("deleted target launch count=%d", launches)
+			}
+		})
+	}
+}
+
+type resumeCompletedStep struct {
+	aliases         []string
+	requested       string
+	persistedTarget string
+	resolvedTarget  string
+}
+
+type resumePendingStep struct {
+	aliases     []string
+	target      string
+	deferFinish bool
+}
+
+type resumeCompletedRecoveryCase struct {
+	name           string
+	persistent     bool
+	completed      []resumeCompletedStep
+	pending        []resumePendingStep
+	entries        []rendezvous.Entry
+	controller     func(daemonprocess.Target) (daemonprocess.Process, error)
+	checkUnchanged []string
+	verify         func(t *testing.T, locks *hubcore.ResumeLocks)
+	ref            string
+}
+
+func TestResumeCompletedRecoveryRefusals(t *testing.T) {
+	for _, tc := range []resumeCompletedRecoveryCase{
+		{
+			name:       "target redirected by newer recovery",
+			persistent: true,
+			pending: []resumePendingStep{
+				{aliases: []string{"A", "B"}, target: "A"},
+				{aliases: []string{"A", "C"}, target: "C"},
+			},
+			ref: "local:B",
+			verify: func(t *testing.T, locks *hubcore.ResumeLocks) {
+				for _, alias := range []string{"A", "B", "C"} {
+					if !locks.RecoveryState(alias).ResumeRequired {
+						t.Fatalf("failed resume cleared %s", alias)
+					}
+				}
+			},
+		},
+		{
+			name: "completed redirect cycle",
+			completed: []resumeCompletedStep{
+				{aliases: []string{"A"}, requested: "A", persistedTarget: "A", resolvedTarget: "B"},
+				{aliases: []string{"B"}, requested: "B", persistedTarget: "B", resolvedTarget: "C"},
+				{aliases: []string{"C"}, requested: "C", persistedTarget: "C", resolvedTarget: "A"},
+			},
+			ref: "local:A",
+		},
+		{
+			name: "completed chain refuses stopped newer recovery",
+			completed: []resumeCompletedStep{
+				{aliases: []string{"A", "B"}, requested: "A", persistedTarget: "B", resolvedTarget: "B"},
+				{aliases: []string{"B", "C"}, requested: "B", persistedTarget: "C", resolvedTarget: "C"},
+			},
+			pending:        []resumePendingStep{{aliases: []string{"C", "D"}, target: "D"}},
+			ref:            "local:A",
+			checkUnchanged: []string{"C"},
+		},
+		{
+			name: "completed chain refuses stopping newer recovery",
+			completed: []resumeCompletedStep{
+				{aliases: []string{"A", "B"}, requested: "A", persistedTarget: "B", resolvedTarget: "B"},
+				{aliases: []string{"B", "C"}, requested: "B", persistedTarget: "C", resolvedTarget: "C"},
+			},
+			pending:        []resumePendingStep{{aliases: []string{"C", "D"}, target: "D", deferFinish: true}},
+			ref:            "local:A",
+			checkUnchanged: []string{"C"},
+		},
+		{
+			name: "completed self target does not override unresolved exited successor",
+			completed: []resumeCompletedStep{
+				{aliases: []string{"A", "B"}, requested: "A", persistedTarget: "B", resolvedTarget: "B"},
+			},
+			entries: []rendezvous.Entry{
+				{PID: 101, SessionID: "B", ThreadID: "B", WorkspaceRef: "local:A"},
+				{PID: 102, SessionID: "C", ThreadID: "C", WorkspaceRef: "local:B"},
+			},
+			controller: func(daemonprocess.Target) (daemonprocess.Process, error) {
+				return nil, daemonprocess.ErrExited
+			},
+			ref: "local:A",
+		},
+		{
+			name: "conflicting retained transcript identities",
+			entries: []rendezvous.Entry{
+				{PID: 101, SessionID: "first-current", ThreadID: "first-current", WorkspaceRef: "local:stable"},
+				{PID: 102, SessionID: "second-current", ThreadID: "second-current", WorkspaceRef: "local:stable"},
+			},
+			ref: "local:stable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			var locks *hubcore.ResumeLocks
+			var err error
+			if tc.persistent {
+				locks, err = hubcore.NewPersistentResumeLocks(root)
+			} else {
+				locks = hubcore.NewResumeLocks()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range tc.completed {
+				completedRecoveryForTest(t, locks, step.aliases, step.requested, step.persistedTarget, step.resolvedTarget)
+			}
+			for _, step := range tc.pending {
+				finish := beginForceStopRecoveryForTest(t, locks, step.aliases, step.target)
+				if step.deferFinish {
+					t.Cleanup(func() { finish.Finish(true) })
+				} else {
+					finish.Finish(true)
+				}
+			}
+			if tc.persistent {
+				locks, err = hubcore.NewPersistentResumeLocks(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
+			if tc.controller != nil {
+				cfg.DaemonProcesses = forceStopControllerFunc(tc.controller)
+			}
+			for _, entry := range tc.entries {
+				writeRendezvous(t, cfg.RunDir, entry)
+			}
+			before := make(map[string]hubcore.SessionRecoveryState, len(tc.checkUnchanged))
+			for _, alias := range tc.checkUnchanged {
+				before[alias] = locks.RecoveryState(alias)
+			}
+			launches := 0
+			cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
+				launches++
+				return rendezvous.Entry{}, errors.New("recovery refusal reached launcher")
+			}}
+			if _, err := hubThreadResume(t.Context(), cfg, nil, appwire.ThreadResumeParams{Ref: tc.ref}); err == nil {
+				t.Fatal("recovery refusal accepted")
+			}
+			if launches != 0 {
+				t.Fatalf("recovery refusal reached launcher %d times", launches)
+			}
+			for _, alias := range tc.checkUnchanged {
+				after := locks.RecoveryState(alias)
+				if !after.ResumeRequired || after.Epoch != before[alias].Epoch || after.Stopping != before[alias].Stopping {
+					t.Fatalf("old chain changed newer recovery for %s: before=%+v after=%+v", alias, before[alias], after)
+				}
+			}
+			if tc.verify != nil {
+				tc.verify(t, locks)
+			}
+		})
+	}
+}
+
 func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 	a, b, c := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
 	endpoints := make(map[string]string)
