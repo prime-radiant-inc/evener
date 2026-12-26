@@ -21,9 +21,21 @@ func backpressureFixture(t *testing.T, queueCapacity int, blockedEnqueue func())
 	*Server, func() string, *Connection, *appwire.WSTransport, <-chan appwire.Message, chan<- struct{},
 ) {
 	t.Helper()
+	return queueFixture(t, queueCapacity, blockedEnqueue, 1, nil)
+}
+
+// queueFixture is backpressureFixture with a configurable first request ID and
+// an optional server configuration hook run before the server starts serving.
+func queueFixture(t *testing.T, queueCapacity int, blockedEnqueue func(), firstID int64, configure func(*Server)) (
+	*Server, func() string, *Connection, *appwire.WSTransport, <-chan appwire.Message, chan<- struct{},
+) {
+	t.Helper()
 	server, logged := captureLogfServer()
 	server.requestQueueCapacity = queueCapacity
 	server.blockedEnqueue = blockedEnqueue
+	if configure != nil {
+		configure(server)
+	}
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	parked := make(chan struct{})
@@ -41,7 +53,7 @@ func backpressureFixture(t *testing.T, queueCapacity int, blockedEnqueue func())
 
 	// Park the serial worker on the first request; from here the queue is
 	// the only thing that fills.
-	sendRaw(t, transport, rawRequest(t, 1, appwire.MethodThreadList, appwire.ThreadListParams{}))
+	sendRaw(t, transport, rawRequest(t, firstID, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	waitFor(t, "the worker to park in its handler", parked)
 	return server, logged, conn, transport, frames, release
 }

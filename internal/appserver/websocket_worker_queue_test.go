@@ -649,16 +649,26 @@ func TestServeWebSocketOrphanedHandlerFencesRefuseAfterTeardown(t *testing.T) {
 }
 
 // gatedSendTransport wraps the real transport with a Send that parks while
-// gated, so a test can hold the send loop mid-write. Recv passes through.
+// gated or after armed is closed, so a test can hold the send loop mid-write.
+// Recv passes through.
 type gatedSendTransport struct {
 	webSocketTransport
 	gated   atomic.Bool
+	armed   chan struct{}
 	blocked chan struct{}
 	release chan struct{}
 }
 
 func (t *gatedSendTransport) Send(ctx context.Context, msg appwire.Message) error {
-	if !t.gated.Load() {
+	parked := t.gated.Load()
+	if !parked && t.armed != nil {
+		select {
+		case <-t.armed:
+			parked = true
+		default:
+		}
+	}
+	if !parked {
 		return t.webSocketTransport.Send(ctx, msg)
 	}
 	select {

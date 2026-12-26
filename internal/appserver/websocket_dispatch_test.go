@@ -223,6 +223,47 @@ func TestServeWebSocketSlowUpgradeDoesNotHoldOrderedRequests(t *testing.T) {
 	requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerUpgrade, appwire.UpgradeParams{Requested: "snapshot"}, appwire.UpgradeResponse{})
 }
 
+// TestServeWebSocketSlowMethodsDoNotHoldOrderedRequests pins the set of
+// slow read methods that dispatch concurrently over a real WebSocket: each
+// one must answer an ordered request issued behind it before it is released.
+func TestServeWebSocketSlowMethodsDoNotHoldOrderedRequests(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"slow activity read", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerActivityRead, appwire.ActivityReadParams{}, appwire.ActivityReadResponse{Sessions: []appwire.SessionActivity{}})
+		}},
+		{"slow jobs list", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerJobsList, appwire.JobsListParams{Ref: "local:th_1"}, appwire.JobsListResponse{})
+		}},
+		{"history read", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:th_1"}, appwire.ThreadHistoryReadResponse{})
+		}},
+		{"history page", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodThreadHistoryTurnsList, appwire.ThreadTurnsListParams{Ref: "local:th_1"}, appwire.ThreadHistoryTurnsListResponse{})
+		}},
+		{"slow upgrade", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerUpgrade, appwire.UpgradeParams{Requested: "snapshot"}, appwire.UpgradeResponse{})
+		}},
+		{"session activity summary", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadActivityRead, appwire.SessionActivityReadParams{Ref: "local:child"}, appwire.SessionActivitySummary{})
+		}},
+		{"session activity delegates", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadDelegatesList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionDelegatesResponse{})
+		}},
+		{"session activity jobs", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadJobsList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionJobsResponse{})
+		}},
+		{"session activity watches", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadWatchesList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionWatchesResponse{})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
+}
+
 // TestServeWebSocketRejectsRequestsBeforeInitialize pins the initialize
 // ordering invariant under concurrent dispatch over a real WebSocket: a
 // request that arrives before initialize completes is rejected ("initialize
