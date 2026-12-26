@@ -3,6 +3,7 @@ package cmdutil
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/envvars"
@@ -211,12 +212,6 @@ func checkCmdutilCredentialsConfigErrors(t *testing.T) {
 	}
 }
 
-func checkCmdutilFuzzedProvidersLoad(t *testing.T, providersTOML []byte) {
-	t.Helper()
-	client, err := loadCmdutilFuzzedProviders(t, providersTOML)
-	assertCmdutilProvidersLoadVerdict(t, client, err)
-}
-
 func loadCmdutilFuzzedProviders(t *testing.T, providersTOML []byte) (*llm.Client, error) {
 	t.Helper()
 	isolateCmdutilFaultEnv(t)
@@ -243,7 +238,7 @@ func assertCmdutilProvidersLoadVerdict(t *testing.T, client *llm.Client, err err
 	}
 	names := client.ProviderNames()
 	defaultProvider := client.DefaultProvider()
-	if defaultProvider != "" && !containsString(names, defaultProvider) {
+	if defaultProvider != "" && !slices.Contains(names, defaultProvider) {
 		t.Fatalf("DefaultProvider() = %q, not in ProviderNames() = %v", defaultProvider, names)
 	}
 }
@@ -266,30 +261,8 @@ func checkCmdutilSeedProvidersConfig(t *testing.T, tc cmdutilSeedConfig) {
 	}
 	got := client.ProviderNames()
 	for _, want := range tc.wantContains {
-		if !containsString(got, want) {
+		if !slices.Contains(got, want) {
 			t.Fatalf("ProviderNames() = %v, want it to contain %q", got, want)
 		}
 	}
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
-}
-
-func exerciseCmdutilPaths(t *testing.T, providersTOML []byte) {
-	t.Helper()
-	checkCmdutilAttachAPILoggerClose(t)
-	checkCmdutilReasoningNone(t)
-	checkCmdutilConfigHomeFileReportsLoadError(t)
-	checkCmdutilAbsentProvidersConfigLoads(t)
-	checkCmdutilInvalidProvidersConfigFailsLoad(t)
-	checkCmdutilSecondProfilerStartFails(t)
-	checkCmdutilResolveSessionMetaBadStateDir(t)
-	checkCmdutilCredentialsConfigErrors(t)
-	checkCmdutilFuzzedProvidersLoad(t, providersTOML)
 }

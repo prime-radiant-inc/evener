@@ -16,3 +16,22 @@ func FuzzCmdutilCoverage(f *testing.F) {
 		exerciseCmdutilPaths(t, providersTOML)
 	})
 }
+
+func checkCmdutilFuzzedProvidersLoad(t *testing.T, providersTOML []byte) {
+	t.Helper()
+	client, err := loadCmdutilFuzzedProviders(t, providersTOML)
+	assertCmdutilProvidersLoadVerdict(t, client, err)
+}
+
+func exerciseCmdutilPaths(t *testing.T, providersTOML []byte) {
+	t.Helper()
+	checkCmdutilAttachAPILoggerClose(t)
+	checkCmdutilReasoningNone(t)
+	checkCmdutilConfigHomeFileReportsLoadError(t)
+	checkCmdutilAbsentProvidersConfigLoads(t)
+	checkCmdutilInvalidProvidersConfigFailsLoad(t)
+	checkCmdutilSecondProfilerStartFails(t)
+	checkCmdutilResolveSessionMetaBadStateDir(t)
+	checkCmdutilCredentialsConfigErrors(t)
+	checkCmdutilFuzzedProvidersLoad(t, providersTOML)
+}
