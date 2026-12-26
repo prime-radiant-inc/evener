@@ -326,7 +326,7 @@ func TestCleanupLetsAPipedProcessStopItself(t *testing.T) {
 	}
 	local := NewLocalExecutionEnvironment(t.TempDir())
 	handle, err := local.SpawnPipeArgv(context.Background(), "/bin/sh",
-		[]string{"-c", "exec 3<&0; trap 'echo STOPPED; exit 7' TERM; cat <&3 & echo READY; wait"},
+		[]string{"-c", "exec 3<&0; trap 'echo STOPPED; exit 7' TERM; cat <&3 & wait"},
 		[]string{"PATH=" + os.Getenv("PATH")})
 	if err != nil {
 		t.Fatal(err)
@@ -342,6 +342,12 @@ func TestCleanupLetsAPipedProcessStopItself(t *testing.T) {
 	giveUp := time.AfterFunc(testwait.Budget(t), handle.Kill)
 	defer giveUp.Stop()
 	stdout := bufio.NewReader(handle.Stdout)
+	// The line comes back from cat, so cat is running and the stop request ends
+	// it too. A shell's child that gets the request before it has become cat
+	// loses it, and then holds the output open.
+	if _, err := io.WriteString(handle.Stdin, "READY\n"); err != nil {
+		t.Fatal(err)
+	}
 	if line, err := stdout.ReadString('\n'); err != nil || line != "READY\n" {
 		t.Fatalf("first output = %q, %v, want the ready line", line, err)
 	}
