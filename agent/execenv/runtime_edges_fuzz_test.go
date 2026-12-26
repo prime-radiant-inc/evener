@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,7 +120,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		splitPathComponents = splitPathOrig
 
 		zeroGrace := time.Duration(0)
-		timeoutCommand := &processRuntimeCommand{plan: processRuntimePlan{waitForTerminate: true}, pid: 70001, terminated: make(chan struct{})}
+		timeoutCommand := &signalledCommand{pid: 70001, terminated: make(chan struct{})}
 		timeoutEnv := NewLocalExecutionEnvironment(t.TempDir())
 		timeoutEnv.commandFactory = oneRuntimeFactory{command: timeoutCommand}
 		timeoutEnv.terminationGrace = &zeroGrace
@@ -127,7 +128,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		if err == nil || !result.TimedOut || timeoutCommand.terminate == 0 {
 			t.Fatalf("scripted timeout result=%+v err=%v terminate=%d", result, err, timeoutCommand.terminate)
 		}
-		streamCommand := &processRuntimeCommand{plan: processRuntimePlan{waitForTerminate: true, ignoreTerminate: true}, pid: 70002, terminated: make(chan struct{})}
+		streamCommand := &signalledCommand{ignoreTerminate: true, pid: 70002, terminated: make(chan struct{})}
 		streamEnv := NewLocalExecutionEnvironment(t.TempDir())
 		streamEnv.commandFactory = oneRuntimeFactory{command: streamCommand}
 		streamEnv.terminationGrace = &zeroGrace
@@ -144,7 +145,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 			t.Fatalf("stream signals terminate=%d kill=%d", streamCommand.terminate, streamCommand.kill)
 		}
 		for _, afterTimer := range []bool{false, true} {
-			cmd := &processRuntimeCommand{plan: processRuntimePlan{waitForTerminate: true, ignoreTerminate: true}, pid: 71000, terminated: make(chan struct{})}
+			cmd := &signalledCommand{ignoreTerminate: true, pid: 71000, terminated: make(chan struct{})}
 			env := NewLocalExecutionEnvironment(t.TempDir())
 			env.commandFactory = oneRuntimeFactory{command: cmd}
 			env.terminationGrace = &zeroGrace
@@ -404,6 +405,39 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		}
 		secureRenameat = renameOrig
 	})
+}
+
+// signalledCommand runs until it is terminated or killed.
+type signalledCommand struct {
+	ignoreTerminate bool
+	pid             int
+	terminate       int
+	kill            int
+	terminated      chan struct{}
+	doneOnce        sync.Once
+}
+
+func (c *signalledCommand) Args() []string                 { return nil }
+func (c *signalledCommand) Configure(commandRuntimeConfig) {}
+func (c *signalledCommand) Start() error                   { return nil }
+func (c *signalledCommand) PID() int                       { return c.pid }
+func (c *signalledCommand) ExitCode(error) (int, bool)     { return 0, false }
+
+func (c *signalledCommand) Wait() error {
+	<-c.terminated
+	return nil
+}
+
+func (c *signalledCommand) Terminate() {
+	c.terminate++
+	if !c.ignoreTerminate {
+		c.doneOnce.Do(func() { close(c.terminated) })
+	}
+}
+
+func (c *signalledCommand) Kill() {
+	c.kill++
+	c.doneOnce.Do(func() { close(c.terminated) })
 }
 
 type oneRuntimeFactory struct{ command commandRuntime }

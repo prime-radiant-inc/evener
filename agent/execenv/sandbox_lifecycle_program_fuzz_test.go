@@ -305,7 +305,8 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	cmd := exec.Command("/fixture/tool", "argument") //nolint:noctx // configured only, never started
 	// ApplyEnvFloor is deliberately layered on the already-secret-scrubbed
 	// ExecCommand environment. Exercise the floor's own ssh-agent/cloud drops
-	// here; FuzzProcessRuntimeProgram proves the preceding secret scrub.
+	// here; TestCommandEnvironment_CallerExtraLayersOverCachedBase covers the
+	// preceding secret scrub.
 	cmd.Env = []string{"PATH=/fixture/bin", "SSH_AUTH_SOCK=/fixture/agent.sock", "AWS_ACCESS_KEY_ID=secret"}
 	cmd.ExtraFiles = []*os.File{fd}
 	if err := wrapCommandForSandbox(cmd, wrapped.Wrapper, worktree); err != nil {
