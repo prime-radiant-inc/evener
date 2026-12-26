@@ -48,8 +48,8 @@ func (w3init_badToolStrategy) AfterAction(context.Context, []schema.Turn, *llm.C
 	return nil
 }
 
-// TestW3Init_NewSession_NilArgGuards covers the nil client/profile/env guards.
-func TestW3Init_NewSession_NilArgGuards(t *testing.T) {
+// TestNewSession_NilArgGuards covers the nil client/profile/env guards.
+func TestNewSession_NilArgGuards(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
@@ -67,10 +67,10 @@ func TestW3Init_NewSession_NilArgGuards(t *testing.T) {
 	}
 }
 
-// TestW3Init_NewSession_InvalidReasoningEffort covers the reasoning_effort
+// TestNewSession_InvalidReasoningEffort covers the reasoning_effort
 // vocabulary guard: an unknown level fails NewSession before any session
 // state is created, naming the bad value and the vocabulary.
-func TestW3Init_NewSession_InvalidReasoningEffort(t *testing.T) {
+func TestNewSession_InvalidReasoningEffort(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
@@ -94,8 +94,8 @@ func TestW3Init_NewSession_InvalidReasoningEffort(t *testing.T) {
 	}
 }
 
-// TestW3Init_NewSession_EnvInitializeError covers the env.Initialize failure arm.
-func TestW3Init_NewSession_EnvInitializeError(t *testing.T) {
+// TestNewSession_EnvInitializeError covers the env.Initialize failure arm.
+func TestNewSession_EnvInitializeError(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
@@ -107,9 +107,9 @@ func TestW3Init_NewSession_EnvInitializeError(t *testing.T) {
 	}
 }
 
-// TestW3Init_NewSession_StrategyToolRegisterError covers the arm where a context
+// TestNewSession_StrategyToolRegisterError covers the arm where a context
 // strategy advertises a tool the registry rejects.
-func TestW3Init_NewSession_StrategyToolRegisterError(t *testing.T) {
+func TestNewSession_StrategyToolRegisterError(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
@@ -123,9 +123,9 @@ func TestW3Init_NewSession_StrategyToolRegisterError(t *testing.T) {
 	}
 }
 
-// TestW3Init_NewSession_SystemPromptFileReadError covers the initSessionState arm
+// TestNewSession_SystemPromptFileReadError covers the initSessionState arm
 // that reads a system prompt override file for a root (depth 0) session.
-func TestW3Init_NewSession_SystemPromptFileReadError(t *testing.T) {
+func TestNewSession_SystemPromptFileReadError(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})

@@ -9,8 +9,8 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 )
 
-// TestW3Init_PendingSessionStart_NilReceiver covers the nil-receiver guard.
-func TestW3Init_PendingSessionStart_NilReceiver(t *testing.T) {
+// TestPendingSessionStart_NilReceiver covers the nil-receiver guard.
+func TestPendingSessionStart_NilReceiver(t *testing.T) {
 	t.Parallel()
 	var s *Session
 	_, _, gotResult, gotKind := s.pendingSessionStartForUserTurn(context.Background())
@@ -19,9 +19,9 @@ func TestW3Init_PendingSessionStart_NilReceiver(t *testing.T) {
 	}
 }
 
-// TestW3Init_PendingSessionStart_NoPendingHook covers the early return: with no
+// TestPendingSessionStart_NoPendingHook covers the early return: with no
 // hook in flight the call reports neither a result nor a kind to run.
-func TestW3Init_PendingSessionStart_NoPendingHook(t *testing.T) {
+func TestPendingSessionStart_NoPendingHook(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	_, _, gotResult, gotKind := s.pendingSessionStartForUserTurn(context.Background())
@@ -30,10 +30,10 @@ func TestW3Init_PendingSessionStart_NoPendingHook(t *testing.T) {
 	}
 }
 
-// TestW3Init_PendingSessionStart_CtxCancelledInLoop covers the in-loop context
+// TestPendingSessionStart_CtxCancelledInLoop covers the in-loop context
 // cancellation arm: an in-flight hook plus an already-cancelled context returns
 // without a result.
-func TestW3Init_PendingSessionStart_CtxCancelledInLoop(t *testing.T) {
+func TestPendingSessionStart_CtxCancelledInLoop(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	kind := plugin.SessionStartKindStartup
@@ -51,11 +51,11 @@ func TestW3Init_PendingSessionStart_CtxCancelledInLoop(t *testing.T) {
 	}
 }
 
-// TestW3Init_PendingSessionStart_AfterFuncBroadcast covers the AfterFunc
+// TestPendingSessionStart_AfterFuncBroadcast covers the AfterFunc
 // registration and its cancel-triggered broadcast: the waiter blocks, the
 // wait-entered seam cancels the context, and the AfterFunc wakes the cond so the
 // loop re-checks the context and returns.
-func TestW3Init_PendingSessionStart_AfterFuncBroadcast(t *testing.T) {
+func TestPendingSessionStart_AfterFuncBroadcast(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	kind := plugin.SessionStartKindStartup

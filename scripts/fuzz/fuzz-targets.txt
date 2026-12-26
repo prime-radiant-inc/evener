@@ -111,6 +111,7 @@ native:agent:./plugin:FuzzDiscoverEvenerwideFrontmatter
 native:.:./internal/credentials:FuzzCredentialsStoreDecode
 native:agent:./plugin:FuzzPluginLoad
 native:agent:./transcript:FuzzTranscriptWriterRoundTrip
+native:agent:./transcript:FuzzTranscriptWriterPersistence
 native:agent:.:FuzzTranscriptRangeSpec:./internal/turnwindow
 native:agent:./doctor:FuzzParseRunbook
 native:agent:./transcript:FuzzToolFailureRule
@@ -212,6 +213,7 @@ native:fuzz:./typegen:FuzzRegistrySemanticRoundTrip
 native:agent:.:FuzzSubagentPolicyProgram
 native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
+native:agent:.:FuzzCommunicateDispatchDeterminism
 native:agent:.:FuzzWatchPendingFrameProgram
 native:agent:.:FuzzResponsesContinuationEligibility
 native:agent:.:FuzzSessionMetadataHelpers
