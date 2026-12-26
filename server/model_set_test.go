@@ -102,17 +102,12 @@ func TestHandleAppThreadModelSet_ThreadReadReflectsNewModelWithNoInterveningTurn
 		return nil
 	})
 
-	if _, err := s.handleAppThreadModelSet(context.Background(), appwire.ThreadModelSetParams{ModelProvider: "anthropic", Model: "claude-opus-4-6"}); err != nil {
-		t.Fatalf("handleAppThreadModelSet: %v", err)
-	}
-
-	thread, err := s.handleAppThreadRead(context.Background(), appwire.ThreadReadParams{})
-	if err != nil {
-		t.Fatalf("handleAppThreadRead: %v", err)
-	}
-	if thread.Thread.ModelProvider != "claude-opus-4-6" || thread.Thread.Evener.Profile != "anthropic" {
+	conn := newAppWireTestConn(t, s)
+	appWireResponse(t, conn, appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{ModelProvider: "anthropic", Model: "claude-opus-4-6"})
+	thread := readThreadOverWire(t, s, "")
+	if thread.ModelProvider != "claude-opus-4-6" || thread.Evener.Profile != "anthropic" {
 		t.Fatalf("thread/read = %q on profile %q, want claude-opus-4-6 on anthropic with no intervening turn",
-			thread.Thread.ModelProvider, thread.Thread.Evener.Profile)
+			thread.ModelProvider, thread.Evener.Profile)
 	}
 }
 
@@ -133,13 +128,10 @@ func TestSessionEventStatus_NextModelChangedRefreshesSessionInfo(t *testing.T) {
 		Data:      events.NextModelChangedData{Provider: "openai", Model: "gpt-queued"},
 	})
 
-	thread, err := s.handleAppThreadRead(context.Background(), appwire.ThreadReadParams{})
-	if err != nil {
-		t.Fatalf("handleAppThreadRead: %v", err)
-	}
-	if thread.Thread.ModelProvider != "gpt-queued" || thread.Thread.Evener.Profile != "openai" {
+	thread := readThreadOverWire(t, s, "")
+	if thread.ModelProvider != "gpt-queued" || thread.Evener.Profile != "openai" {
 		t.Fatalf("thread/read = %q on profile %q, want the accepted pick gpt-queued on openai",
-			thread.Thread.ModelProvider, thread.Thread.Evener.Profile)
+			thread.ModelProvider, thread.Evener.Profile)
 	}
 }
 
@@ -169,17 +161,14 @@ func TestThreadReadPricesUsageAtTheCommittedModelWhileAPickIsAdvertised(t *testi
 		Data:      events.NextModelChangedData{Provider: "openai", Model: "gpt-5.4"},
 	})
 
-	thread, err := s.handleAppThreadRead(context.Background(), appwire.ThreadReadParams{})
-	if err != nil {
-		t.Fatalf("handleAppThreadRead: %v", err)
-	}
-	if thread.Thread.ModelProvider != "gpt-5.4" {
-		t.Fatalf("thread/read model = %q, want the advertised pick gpt-5.4", thread.Thread.ModelProvider)
+	thread := readThreadOverWire(t, s, "")
+	if thread.ModelProvider != "gpt-5.4" {
+		t.Fatalf("thread/read model = %q, want the advertised pick gpt-5.4", thread.ModelProvider)
 	}
 	// 100_000/1e6*1 + 100_000/1e6*1 = $0.20 at the committed gpt-5.2's rates;
 	// the same tokens at the queued gpt-5.4's rates would read ~$2.00.
-	if thread.Thread.Evener.Cost != "~$0.20" {
-		t.Fatalf("usage cost = %q, want ~$0.20: already-used tokens must stay priced at the committed model's rates", thread.Thread.Evener.Cost)
+	if thread.Evener.Cost != "~$0.20" {
+		t.Fatalf("usage cost = %q, want ~$0.20: already-used tokens must stay priced at the committed model's rates", thread.Evener.Cost)
 	}
 
 	// Once the switch commits, both the display pair and the pricing pair move.
@@ -188,12 +177,9 @@ func TestThreadReadPricesUsageAtTheCommittedModelWhileAPickIsAdvertised(t *testi
 		SessionID: "s1",
 		Data:      events.ModelChangedData{NewProvider: "openai", NewModel: "gpt-5.4"},
 	})
-	thread, err = s.handleAppThreadRead(context.Background(), appwire.ThreadReadParams{})
-	if err != nil {
-		t.Fatalf("handleAppThreadRead after commit: %v", err)
-	}
-	if thread.Thread.Evener.Cost != "~$2.00" {
-		t.Fatalf("usage cost after the commit = %q, want ~$2.00 at the applied model's rates", thread.Thread.Evener.Cost)
+	thread = readThreadOverWire(t, s, "")
+	if thread.Evener.Cost != "~$2.00" {
+		t.Fatalf("usage cost after the commit = %q, want ~$2.00 at the applied model's rates", thread.Evener.Cost)
 	}
 }
 
@@ -230,5 +216,163 @@ func TestHandleAppThreadVisionModelSet_HookErrorSurfacesAsWireError(t *testing.T
 
 	if _, err := s.handleAppThreadVisionModelSet(context.Background(), appwire.ThreadVisionModelSetParams{VisionModel: "nope/m"}); err == nil {
 		t.Fatal("hook error must surface")
+	}
+}
+
+func TestServerAppWireThreadModelSet(t *testing.T) {
+	hookErr := errors.New("unknown instance: nope")
+	for _, tc := range []struct {
+		name         string
+		processing   bool
+		provider     string
+		model        string
+		hook         func(gotProvider, gotModel *string, called *bool) error
+		wantErr      bool
+		wantMessage  string
+		checkEmpty   bool
+		wantCalled   bool
+		checkModel   bool
+		wantProvider string
+		wantModel    string
+	}{
+		{
+			name:       "while processing reaches the hook",
+			processing: true,
+			model:      "claude-x",
+			hook: func(_, gotModel *string, called *bool) error {
+				*called = true
+				return nil
+			},
+			wantCalled: true,
+		},
+		{
+			name:        "hook error surfaces as wire error",
+			model:       "claude-x",
+			hook:        func(_, _ *string, _ *bool) error { return hookErr },
+			wantErr:     true,
+			wantMessage: hookErr.Error(),
+		},
+		{
+			name:  "success returns empty response",
+			model: "claude-x",
+			hook: func(gotProvider, gotModel *string, called *bool) error {
+				*called = true
+				*gotProvider, *gotModel = "", "claude-x"
+				return nil
+			},
+			checkEmpty: true,
+			wantCalled: true,
+			checkModel: true,
+			wantModel:  "claude-x",
+		},
+		{
+			name:     "provider and slashed model stay apart",
+			provider: "openrouter",
+			model:    "anthropic/claude-x",
+			hook: func(gotProvider, gotModel *string, _ *bool) error {
+				*gotProvider, *gotModel = "openrouter", "anthropic/claude-x"
+				return nil
+			},
+			checkModel:   true,
+			wantProvider: "openrouter",
+			wantModel:    "anthropic/claude-x",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(ServerConfig{})
+			var gotProvider, gotModel string
+			called := false
+			s.SetModelFunc(func(provider, model string) error {
+				return tc.hook(&gotProvider, &gotModel, &called)
+			})
+			s.SetProcessing(tc.processing)
+			conn := newAppWireTestConn(t, s)
+			params := appwire.ThreadModelSetParams{ModelProvider: tc.provider, Model: tc.model}
+			if tc.wantErr {
+				werr := appWireCallError(t, conn, appwire.MethodThreadModelSet, params)
+				if tc.wantMessage != "" && !strings.Contains(werr.Message, tc.wantMessage) {
+					t.Fatalf("wire error should carry %q, got: %+v", tc.wantMessage, werr)
+				}
+				return
+			}
+			out := appWireCall[appwire.EmptyResponse](t, conn, appwire.MethodThreadModelSet, params)
+			if tc.checkEmpty && out != (appwire.EmptyResponse{}) {
+				t.Fatalf("expected EmptyResponse, got %#v", out)
+			}
+			if tc.wantCalled && !called {
+				t.Fatal("model hook was not called")
+			}
+			if tc.checkModel && (gotProvider != tc.wantProvider || gotModel != tc.wantModel) {
+				t.Fatalf("hook got provider %q model %q, want %q and %q", gotProvider, gotModel, tc.wantProvider, tc.wantModel)
+			}
+		})
+	}
+}
+
+func TestServerAppWireThreadVisionModelSet(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		processing bool
+		setting    string
+		hook       func(got *string, called *bool) error
+		wantErr    bool
+		wantCalled bool
+		wantGot    string
+	}{
+		{
+			name:       "rejects while processing",
+			processing: true,
+			setting:    "off",
+			hook: func(_ *string, called *bool) error {
+				*called = true
+				return nil
+			},
+			wantErr: true,
+		},
+		{
+			name:    "hook receives the setting",
+			setting: "anthropic/claude-x",
+			hook: func(got *string, called *bool) error {
+				*called = true
+				*got = "anthropic/claude-x"
+				return nil
+			},
+			wantCalled: true,
+			wantGot:    "anthropic/claude-x",
+		},
+		{
+			name:    "hook error surfaces as wire error",
+			setting: "nope/m",
+			hook: func(_ *string, _ *bool) error {
+				return errors.New("vision model provider \"nope\" is not configured")
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(ServerConfig{})
+			var got string
+			called := false
+			s.SetVisionModelFunc(func(setting string) error {
+				return tc.hook(&got, &called)
+			})
+			s.SetProcessing(tc.processing)
+			conn := newAppWireTestConn(t, s)
+			params := appwire.ThreadVisionModelSetParams{VisionModel: tc.setting}
+			if tc.wantErr {
+				appWireCallError(t, conn, appwire.MethodThreadVisionModelSet, params)
+				if called {
+					t.Fatal("vision-model hook must not run on a rejected request")
+				}
+				return
+			}
+			appWireResponse(t, conn, appwire.MethodThreadVisionModelSet, params)
+			if tc.wantCalled && !called {
+				t.Fatal("vision-model hook was not called")
+			}
+			if tc.wantCalled && got != tc.wantGot {
+				t.Fatalf("hook got %q, want %q", got, tc.wantGot)
+			}
+		})
 	}
 }

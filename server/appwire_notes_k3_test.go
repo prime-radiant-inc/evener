@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -20,22 +19,19 @@ func TestAppWireNotesPayloadMismatchIsInvalidRequest(t *testing.T) {
 	srv.SetNotesHumanSetFunc(sess.SetHumanNote)
 	srv.SetUrlsRemoveFunc(sess.RemoveSessionURL)
 
-	conn := srv.AppServer().NewConnection("notes-mismatch")
+	conn := newAppWireTestConn(t, srv)
 	params := appwire.NotesHumanSetParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "reused-notes-id",
 		ExpectedInstanceID: sess.ID(),
 		Note:               "first note",
 	}
-	first := notesRPC(conn, 2, appwire.MethodNotesHumanSet, params)
+	first := appWireResponse(t, conn, appwire.MethodNotesHumanSet, params)
 	if first.Kind() != appwire.MessageResponse {
 		t.Fatalf("first response kind = %v, error = %#v", first.Kind(), first.Error)
 	}
 	params.Note = "different note"
-	mismatch := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodNotesHumanSet, params),
-	)
+	mismatch := conn.send(appwire.MethodNotesHumanSet, params)
 	if mismatch.Kind() != appwire.MessageError || mismatch.Error.Error.Code != appwire.CodeInvalidRequest {
 		t.Fatalf("mismatch response = %#v, want InvalidRequest", mismatch)
 	}
@@ -62,22 +58,19 @@ func TestAppWireUrlsPayloadMismatchIsInvalidRequest(t *testing.T) {
 	srv.SetNotesHumanSetFunc(sess.SetHumanNote)
 	srv.SetUrlsRemoveFunc(sess.RemoveSessionURL)
 
-	conn := srv.AppServer().NewConnection("urls-mismatch")
+	conn := newAppWireTestConn(t, srv)
 	params := appwire.UrlsRemoveParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "reused-urls-id",
 		ExpectedInstanceID: sess.ID(),
 		ID:                 a.ID,
 	}
-	first := notesRPC(conn, 2, appwire.MethodUrlsRemove, params)
+	first := appWireResponse(t, conn, appwire.MethodUrlsRemove, params)
 	if first.Kind() != appwire.MessageResponse {
 		t.Fatalf("first response kind = %v, error = %#v", first.Kind(), first.Error)
 	}
 	params.ID = b.ID
-	mismatch := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodUrlsRemove, params),
-	)
+	mismatch := conn.send(appwire.MethodUrlsRemove, params)
 	if mismatch.Kind() != appwire.MessageError || mismatch.Error.Error.Code != appwire.CodeInvalidRequest {
 		t.Fatalf("mismatch response = %#v, want InvalidRequest", mismatch)
 	}
@@ -104,14 +97,14 @@ func TestAppWireNotesPersistenceFailureCarriesMutationMetadata(t *testing.T) {
 	})
 	srv.SetUrlsRemoveFunc(sess.RemoveSessionURL)
 
-	conn := srv.AppServer().NewConnection("notes-persistence")
+	conn := newAppWireTestConn(t, srv)
 	params := appwire.NotesHumanSetParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "recover-notes-after-persistence",
 		ExpectedInstanceID: sess.ID(),
 		Note:               "apply after recovery",
 	}
-	failed := notesRPC(conn, 2, appwire.MethodNotesHumanSet, params)
+	failed := conn.send(appwire.MethodNotesHumanSet, params)
 	if failed.Kind() != appwire.MessageError {
 		t.Fatalf("persistence response kind = %v, want error", failed.Kind())
 	}
@@ -124,14 +117,8 @@ func TestAppWireNotesPersistenceFailureCarriesMutationMetadata(t *testing.T) {
 		data.Cause != "persistenceUnavailable" {
 		t.Fatalf("persistence error = %#v, want blocked-retry metadata with the mutation ID", failed.Error.Error)
 	}
-	recovered := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodNotesHumanSet, params),
-	)
-	if recovered.Kind() != appwire.MessageResponse {
-		t.Fatalf("recovery response kind = %v, error = %#v", recovered.Kind(), recovered.Error)
-	}
-	if out := recovered.Response.Result.(appwire.NotesHumanSetResponse); out.Note != "apply after recovery" {
+	recovered := appWireCall[appwire.NotesHumanSetResponse](t, conn, appwire.MethodNotesHumanSet, params)
+	if out := recovered; out.Note != "apply after recovery" {
 		t.Fatalf("recovery note = %q, want %q", out.Note, "apply after recovery")
 	}
 }

@@ -14,27 +14,11 @@ import (
 )
 
 func TestAppWireMutationResponseLossRetriesOnce(t *testing.T) {
-	stateDir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&blockingServerAdapter{
-		name:    "openai",
-		started: make(chan struct{}),
-		done:    make(chan error, 1),
-	})
-	sess, err := agent.NewSession(
-		client,
-		provider.NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(stateDir),
-		agent.SessionConfig{StateDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newMutationReplaySession(t)
 
 	// Started for its side effect: several cases below need the session to be
 	// processing, and this is what makes it so.
-	_, err = sess.AcceptClientMutationStart(appwire.TurnStartParams{
+	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID:   "start-active-turn",
 		ExpectedInstanceID: sess.ID(),
 		Input:              []appwire.InputItem{{Type: "text", Text: "keep the turn active"}},
@@ -55,26 +39,11 @@ func TestAppWireMutationResponseLossRetriesOnce(t *testing.T) {
 		Queue: sess.AcceptClientMutationQueue,
 	})
 
-	firstConn := srv.AppServer().NewConnection("first")
-	initializeMutationRecoveryConnection(t, firstConn)
-	_ = firstConn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, params),
-	) // The response is lost after the daemon handles the request.
+	firstConn := newAppWireTestConn(t, srv)
+	firstConn.send(appwire.MethodTurnQueue, params) // The response is lost after the daemon handles the request.
 
-	retryConn := srv.AppServer().NewConnection("retry")
-	initializeMutationRecoveryConnection(t, retryConn)
-	retry := retryConn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, params),
-	)
-	if retry.Kind() != appwire.MessageResponse {
-		t.Fatalf("retry response kind = %v, error = %#v", retry.Kind(), retry.Error)
-	}
-	response, ok := retry.Response.Result.(appwire.TurnQueueResponse)
-	if !ok {
-		t.Fatalf("retry response result = %T, want appwire.TurnQueueResponse", retry.Response.Result)
-	}
+	retryConn := newAppWireTestConn(t, srv)
+	response := appWireCall[appwire.TurnQueueResponse](t, retryConn, appwire.MethodTurnQueue, params)
 	if response.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("retry disposition = %q, want %q", response.Receipt.Disposition, appwire.MutationDispositionReplayed)
 	}
@@ -89,27 +58,11 @@ func TestAppWireMutationResponseLossRetriesOnce(t *testing.T) {
 // response and its replay, and the durable queued entry keeps the selection
 // for consumption.
 func TestAppWireMutationSkillInputResponseLossRetriesOnce(t *testing.T) {
-	stateDir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&blockingServerAdapter{
-		name:    "openai",
-		started: make(chan struct{}),
-		done:    make(chan error, 1),
-	})
-	sess, err := agent.NewSession(
-		client,
-		provider.NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(stateDir),
-		agent.SessionConfig{StateDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newMutationReplaySession(t)
 
 	// Started for its side effect: several cases below need the session to be
 	// processing, and this is what makes it so.
-	_, err = sess.AcceptClientMutationStart(appwire.TurnStartParams{
+	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID:   "start-active-turn-skill",
 		ExpectedInstanceID: sess.ID(),
 		Input:              []appwire.InputItem{{Type: "text", Text: "keep the turn active"}},
@@ -134,26 +87,11 @@ func TestAppWireMutationSkillInputResponseLossRetriesOnce(t *testing.T) {
 		Queue: sess.AcceptClientMutationQueue,
 	})
 
-	firstConn := srv.AppServer().NewConnection("first-skill")
-	initializeMutationRecoveryConnection(t, firstConn)
-	_ = firstConn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, params),
-	) // The response is lost after the daemon handles the request.
+	firstConn := newAppWireTestConn(t, srv)
+	firstConn.send(appwire.MethodTurnQueue, params) // The response is lost after the daemon handles the request.
 
-	retryConn := srv.AppServer().NewConnection("retry-skill")
-	initializeMutationRecoveryConnection(t, retryConn)
-	retry := retryConn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, params),
-	)
-	if retry.Kind() != appwire.MessageResponse {
-		t.Fatalf("retry response kind = %v, error = %#v", retry.Kind(), retry.Error)
-	}
-	response, ok := retry.Response.Result.(appwire.TurnQueueResponse)
-	if !ok {
-		t.Fatalf("retry response result = %T, want appwire.TurnQueueResponse", retry.Response.Result)
-	}
+	retryConn := newAppWireTestConn(t, srv)
+	response := appWireCall[appwire.TurnQueueResponse](t, retryConn, appwire.MethodTurnQueue, params)
 	if response.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("retry disposition = %q, want %q", response.Receipt.Disposition, appwire.MutationDispositionReplayed)
 	}
@@ -347,25 +285,11 @@ func TestAppWireMutationReplayTable(t *testing.T) {
 				},
 			})
 
-			first := srv.AppServer().NewConnection("first")
-			initializeMutationRecoveryConnection(t, first)
-			applied := first.HandleMessage(
-				context.Background(),
-				appwire.RequestMessage(appwire.NewIntID(2), tt.method, params),
-			)
-			if applied.Kind() != appwire.MessageResponse {
-				t.Fatalf("first response kind = %v, error = %#v", applied.Kind(), applied.Error)
-			}
+			first := newAppWireTestConn(t, srv)
+			appWireResponse(t, first, tt.method, params)
 
-			retryConnection := srv.AppServer().NewConnection("retry")
-			initializeMutationRecoveryConnection(t, retryConnection)
-			replayed := retryConnection.HandleMessage(
-				context.Background(),
-				appwire.RequestMessage(appwire.NewIntID(2), tt.method, params),
-			)
-			if replayed.Kind() != appwire.MessageResponse {
-				t.Fatalf("retry response kind = %v, error = %#v", replayed.Kind(), replayed.Error)
-			}
+			retryConnection := newAppWireTestConn(t, srv)
+			replayed := appWireResponse(t, retryConnection, tt.method, params)
 			if receipt := mutationReplayReceipt(t, replayed.Response.Result); receipt.Disposition != appwire.MutationDispositionReplayed {
 				t.Fatalf("retry receipt = %+v, want replayed", receipt)
 			}
@@ -382,27 +306,17 @@ func TestAppWireMutationPayloadMismatchIsInvalidRequest(t *testing.T) {
 	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Queue: sess.AcceptClientMutationQueue,
 	})
-	conn := srv.AppServer().NewConnection("mismatch")
-	initializeMutationRecoveryConnection(t, conn)
+	conn := newAppWireTestConn(t, srv)
 	params := appwire.TurnQueueParams{
 		ClientMutationID:   "reused-mutation-id",
 		ExpectedInstanceID: sess.ID(),
 		Ref:                "local:" + sess.ID(),
 		Input:              []appwire.InputItem{{Type: "text", Text: "first payload"}},
 	}
-	first := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, params),
-	)
-	if first.Kind() != appwire.MessageResponse {
-		t.Fatalf("first response kind = %v, error = %#v", first.Kind(), first.Error)
-	}
+	appWireResponse(t, conn, appwire.MethodTurnQueue, params)
 	params.Input[0].Text = "different payload"
-	mismatch := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnQueue, params),
-	)
-	if mismatch.Kind() != appwire.MessageError || mismatch.Error.Error.Code != appwire.CodeInvalidRequest {
+	mismatch := appWireCallError(t, conn, appwire.MethodTurnQueue, params)
+	if mismatch.Code != appwire.CodeInvalidRequest {
 		t.Fatalf("mismatch response = %#v, want InvalidRequest", mismatch)
 	}
 	if texts := queueTexts(sess); len(texts) != 1 || texts[0] != "first payload" {
@@ -444,32 +358,21 @@ func TestAppWireMutationHandlersRejectNonCanonicalInputShapes(t *testing.T) {
 				},
 			})
 			requests := []struct {
-				name string
-				call func() error
+				name   string
+				method string
+				params any
 			}{
-				{"start", func() error {
-					_, err := srv.handleAppTurnStart(context.Background(), appwire.TurnStartParams{ClientMutationID: "start", ExpectedInstanceID: "th_1", Input: input.input})
-					return err
-				}},
-				{"steer", func() error {
-					_, err := srv.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{ClientMutationID: "steer", ExpectedInstanceID: "th_1", Input: input.input})
-					return err
-				}},
-				{"queue", func() error {
-					_, err := srv.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{ClientMutationID: "queue", ExpectedInstanceID: "th_1", Input: input.input})
-					return err
-				}},
-				{"drain", func() error {
-					_, err := srv.handleAppTurnDrainAsSteer(context.Background(), appwire.TurnDrainAsSteerParams{ClientMutationID: "drain", ExpectedInstanceID: "th_1", Input: input.input})
-					return err
-				}},
+				{"start", appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "start", ExpectedInstanceID: "th_1", Input: input.input}},
+				{"steer", appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "steer", ExpectedInstanceID: "th_1", Input: input.input}},
+				{"queue", appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "queue", ExpectedInstanceID: "th_1", Input: input.input}},
+				{"drain", appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "drain", ExpectedInstanceID: "th_1", Input: input.input}},
 			}
 			for _, request := range requests {
 				t.Run(request.name, func(t *testing.T) {
-					err := request.call()
-					var wire appwire.WireError
-					if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
-						t.Fatalf("error = %T %v, want InvalidParams", err, err)
+					conn := newAppWireTestConn(t, srv)
+					wire := appWireCallError(t, conn, request.method, request.params)
+					if wire.Code != appwire.CodeInvalidParams {
+						t.Fatalf("error = %+v, want InvalidParams", wire)
 					}
 				})
 			}
@@ -495,39 +398,26 @@ func TestAppWireMutationPersistenceFailureCanRecoverInProcess(t *testing.T) {
 			return sess.AcceptClientMutationQueue(params)
 		},
 	})
-	conn := srv.AppServer().NewConnection("persistence-recovery")
-	initializeMutationRecoveryConnection(t, conn)
+	conn := newAppWireTestConn(t, srv)
 	params := appwire.TurnQueueParams{
 		ClientMutationID:   "recover-after-persistence",
 		ExpectedInstanceID: sess.ID(),
 		Ref:                "local:" + sess.ID(),
 		Input:              []appwire.InputItem{{Type: "text", Text: "apply after recovery"}},
 	}
-	failed := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, params),
-	)
-	if failed.Kind() != appwire.MessageError {
-		t.Fatalf("persistence response kind = %v, want error", failed.Kind())
-	}
-	data, ok := failed.Error.Error.Data.(appwire.ErrorData)
+	failed := appWireCallError(t, conn, appwire.MethodTurnQueue, params)
+	data, ok := failed.Data.(appwire.ErrorData)
 	if !ok ||
 		data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown ||
 		data.ClientMutationID != params.ClientMutationID ||
 		data.MutationOutcome != appwire.MutationOutcomeUnknown ||
 		data.RetryDisposition != appwire.RetryDispositionBlocked ||
 		data.Cause != "persistenceUnavailable" {
-		t.Fatalf("persistence error = %#v", failed.Error.Error)
+		t.Fatalf("persistence error = %#v", failed)
 	}
 
-	recovered := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnQueue, params),
-	)
-	if recovered.Kind() != appwire.MessageResponse {
-		t.Fatalf("recovery response kind = %v, error = %#v", recovered.Kind(), recovered.Error)
-	}
-	if receipt := recovered.Response.Result.(appwire.TurnQueueResponse).Receipt; receipt.Disposition != appwire.MutationDispositionApplied {
+	recovered := appWireCall[appwire.TurnQueueResponse](t, conn, appwire.MethodTurnQueue, params)
+	if receipt := recovered.Receipt; receipt.Disposition != appwire.MutationDispositionApplied {
 		t.Fatalf("recovery receipt = %+v, want applied", receipt)
 	}
 	if texts := queueTexts(sess); len(texts) != 1 || texts[0] != "apply after recovery" {
@@ -543,8 +433,7 @@ func TestAppWireMutationTerminalRejectionReplays(t *testing.T) {
 	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Cancel: sess.AcceptClientMutationCancelQueued,
 	})
-	conn := srv.AppServer().NewConnection("terminal-rejection")
-	initializeMutationRecoveryConnection(t, conn)
+	conn := newAppWireTestConn(t, srv)
 	// Cancelling past the end of an empty queue is a terminal rejection, and the
 	// index is a precondition that names a real object -- unlike a turn id,
 	// which control mutations no longer carry.
@@ -556,19 +445,16 @@ func TestAppWireMutationTerminalRejectionReplays(t *testing.T) {
 		ExpectedEntryID:    "qe_gone",
 	}
 	for requestID := int64(2); requestID <= 3; requestID++ {
-		rejected := conn.HandleMessage(
-			context.Background(),
-			appwire.RequestMessage(appwire.NewIntID(requestID), appwire.MethodTurnCancelQueued, params),
-		)
-		if rejected.Kind() != appwire.MessageError || rejected.Error.Error.Code != appwire.CodeConflict {
+		rejected := appWireCallError(t, conn, appwire.MethodTurnCancelQueued, params)
+		if rejected.Code != appwire.CodeConflict {
 			t.Fatalf("rejection %d = %#v, want Conflict", requestID, rejected)
 		}
-		data, ok := rejected.Error.Error.Data.(appwire.ErrorData)
+		data, ok := rejected.Data.(appwire.ErrorData)
 		if !ok ||
 			data.ClientMutationID != params.ClientMutationID ||
 			data.MutationOutcome != appwire.MutationOutcomeNotAccepted ||
 			data.RetryDisposition != appwire.RetryDispositionNone {
-			t.Fatalf("rejection %d data = %#v", requestID, rejected.Error.Error.Data)
+			t.Fatalf("rejection %d data = %#v", requestID, rejected.Data)
 		}
 	}
 	if texts := queueTexts(sess); len(texts) != 0 {
@@ -578,11 +464,20 @@ func TestAppWireMutationTerminalRejectionReplays(t *testing.T) {
 
 func newMutationReplaySession(t *testing.T) *agent.Session {
 	t.Helper()
-	return newMutationReplaySessionWithAdapter(t, &blockingServerAdapter{
-		name:    "openai",
-		started: make(chan struct{}),
-		done:    make(chan error, 1),
+	sess, script, _, _ := newScriptedSession(t)
+	release := make(chan struct{})
+	var block func(llm.Request) (llm.Response, error)
+	block = func(llm.Request) (llm.Response, error) {
+		script.script(block)
+		<-release
+		return llm.Response{}, context.Canceled
+	}
+	script.script(block)
+	t.Cleanup(func() {
+		close(release)
+		sess.Close()
 	})
+	return sess
 }
 
 func newMutationReplaySessionWithAdapter(t *testing.T, adapter llm.ProviderAdapter) *agent.Session {
@@ -640,21 +535,7 @@ func mutationReplayReceipt(t *testing.T, result any) appwire.MutationReceipt {
 	}
 }
 
-type mutationRecoveryConnection interface {
-	HandleMessage(context.Context, appwire.Message) appwire.Message
-}
-
-func initializeMutationRecoveryConnection(t *testing.T, conn mutationRecoveryConnection) {
+func initializeMutationRecoveryConnection(t *testing.T, conn appWireMessageConn) {
 	t.Helper()
-	response := conn.HandleMessage(
-		context.Background(),
-		appwire.RequestMessage(
-			appwire.NewIntID(1),
-			appwire.MethodInitialize,
-			appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion},
-		),
-	)
-	if response.Kind() != appwire.MessageResponse {
-		t.Fatalf("initialize response kind = %v, error = %#v", response.Kind(), response.Error)
-	}
+	initializeAppWireConn(t, conn, context.Background())
 }
