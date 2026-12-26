@@ -908,6 +908,27 @@ func TestAPollWhoseStatusQueryExhaustsItsBudgetStillGetsTheFinalObservation(t *t
 	if out.Kind != Merged || out.SHA != sha {
 		t.Fatalf("outcome = %+v, want Merged with sha %s: the final observation had its own allowance and read the merge", out, sha)
 	}
+	merges := 0
+	pollProbe, pollStatus, finalProbe := -1, -1, -1
+	for i, call := range c.requests {
+		switch call.Method {
+		case "MergedCommit":
+			merges++
+			if merges == 2 {
+				pollProbe = i
+			}
+			if merges == 3 {
+				finalProbe = i
+			}
+		case "Status":
+			if merges == 2 {
+				pollStatus = i
+			}
+		}
+	}
+	if pollProbe < 0 || pollStatus < pollProbe || finalProbe < pollStatus {
+		t.Fatalf("requests = %+v, want the poll's merge probe, the status query that spends its allowance, and the final merge probe in that order", c.requests)
+	}
 }
 
 // TestAMergeThatOutlivedItsReadAllowanceIsStillAMerge pins that a decoded
@@ -1451,7 +1472,7 @@ func TestStartingReadBoundedAndInterrupt(t *testing.T) {
 		},
 		{
 			name:         "a signal during the starting lookup is an interrupt",
-			statuses:     []scriptedStatus{{cancel: func() {}, wait: true}},
+			statuses:     []scriptedStatus{{err: errors.New("gh: signal: killed"), wait: true}},
 			injectCancel: true,
 			cancelStep:   0,
 			check: func(t *testing.T, code int, _, stderr string, _ *scriptedClient) {
