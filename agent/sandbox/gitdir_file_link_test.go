@@ -93,27 +93,27 @@ func moveBehindLink(t *testing.T, cwd, file, store string) linkedGitFile {
 }
 
 // forEachLinkedGitFile runs check on each linked file, leading inside and outside
-// the workspace.
+// the workspace, in both modes. check leaves the links as it finds them.
 func forEachLinkedGitFile(t *testing.T, check func(t *testing.T, mode Mode, f linkedGitFile)) {
 	requireGit(t)
 	for name, prepare := range linkedGitFiles {
 		for _, where := range []string{"inside", "outside"} {
-			for _, mode := range []Mode{ModeWorkspaceWrite, ModeRestricted} {
-				t.Run(name+"/"+where+"/"+mode.String(), func(t *testing.T) {
-					base := varTmpDir(t)
-					store := filepath.Join(base, "outside", "store")
-					if err := os.MkdirAll(store, 0o755); err != nil {
-						t.Fatal(err)
-					}
-					f := prepare(t, base, store)
-					if where == "inside" {
-						f = storeInside(t, f, store)
-					} else {
-						f.outside = filepath.Dir(store)
-					}
-					check(t, mode, f)
-				})
-			}
+			t.Run(name+"/"+where, func(t *testing.T) {
+				base := varTmpDir(t)
+				store := filepath.Join(base, "outside", "store")
+				if err := os.MkdirAll(store, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				f := prepare(t, base, store)
+				if where == "inside" {
+					f = storeInside(t, f, store)
+				} else {
+					f.outside = filepath.Dir(store)
+				}
+				for _, mode := range []Mode{ModeWorkspaceWrite, ModeRestricted} {
+					t.Run(mode.String(), func(t *testing.T) { check(t, mode, f) })
+				}
+			})
 		}
 	}
 }
@@ -154,56 +154,64 @@ func readLink(t *testing.T, path string) string {
 	return target
 }
 
-// A Seatbelt session starts with a git file behind a link. Its profile denies
-// writing every link and the file, and a changed link refuses the next command
-// and every policy derived from the session.
-func TestSeatbeltSessionsStartWithLinkedGitFiles(t *testing.T) {
+// A Seatbelt session starts with a git file behind a link, and a bubblewrap one
+// is refused.
+func TestSessionsWithLinkedGitFiles(t *testing.T) {
 	forEachLinkedGitFile(t, func(t *testing.T, mode Mode, f linkedGitFile) {
-		w := grantWrapper(t, hostWithHome(t, "darwin"), f.policy(mode), f.cwd)
-		rp := w.Policy()
-		text, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
-		inWorktrees := filepath.Base(filepath.Dir(filepath.Dir(f.link))) == "worktrees" // the scoped rule holds these
-		for _, p := range []string{f.link, f.place} {
-			if !slices.Contains(rp.Git.ProtectedPaths, p) {
-				t.Errorf("%s is writable by the file tools", p)
-			}
-			if !writeDenied(text, params, p) && (p != f.link || !inWorktrees) {
-				t.Errorf("%s is not write-denied", p)
-			}
-		}
-		if store := filepath.Dir(f.place); writeDenied(text, params, store) {
-			t.Errorf("the whole folder %s is write-denied", store)
-		} else if !unlinkDenied(text, params, store) {
-			t.Errorf("%s is not pinned", store)
-		}
-		derive := func() []error {
-			_, rerooted := rp.ReRoot(f.cwd)
-			_, control := rp.ControlPolicy(f.cwd)
-			return []error{w.checkSpawn(rp.spawnNames()), rerooted, control}
-		}
-		for _, err := range derive() {
-			if err != nil {
-				t.Fatalf("nothing changed: %v", err)
-			}
-		}
-		target := readLink(t, f.link)
-		if err := os.WriteFile(filepath.Join(f.cwd, "other"), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		relink(t, filepath.Join(f.cwd, "other"), f.link)
-		for i, err := range derive() {
-			if filepath.Base(f.link) == ".git" && i > 0 {
-				if err == nil {
-					t.Error("a derived policy accepted a changed .git")
-				}
-				continue
-			}
-			requirePolicyRefusal(t, err)
-			if !strings.Contains(err.Error(), f.link) || !strings.Contains(err.Error(), target) {
-				t.Errorf("%v does not name %s and %s", err, f.link, target)
-			}
-		}
+		checkBubblewrapRefuses(t, mode, f)
+		checkSeatbeltHolds(t, mode, f)
 	})
+}
+
+// checkSeatbeltHolds checks that the profile denies writing every link and the
+// file, and that a changed link refuses the next command and every policy derived
+// from the session.
+func checkSeatbeltHolds(t *testing.T, mode Mode, f linkedGitFile) {
+	w := grantWrapper(t, hostWithHome(t, "darwin"), f.policy(mode), f.cwd)
+	rp := w.Policy()
+	text, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
+	inWorktrees := filepath.Base(filepath.Dir(filepath.Dir(f.link))) == "worktrees" // the scoped rule holds these
+	for _, p := range []string{f.link, f.place} {
+		if !slices.Contains(rp.Git.ProtectedPaths, p) {
+			t.Errorf("%s is writable by the file tools", p)
+		}
+		if !writeDenied(text, params, p) && (p != f.link || !inWorktrees) {
+			t.Errorf("%s is not write-denied", p)
+		}
+	}
+	if store := filepath.Dir(f.place); writeDenied(text, params, store) {
+		t.Errorf("the whole folder %s is write-denied", store)
+	} else if !unlinkDenied(text, params, store) {
+		t.Errorf("%s is not pinned", store)
+	}
+	derive := func() []error {
+		_, rerooted := rp.ReRoot(f.cwd)
+		_, control := rp.ControlPolicy(f.cwd)
+		return []error{w.checkSpawn(rp.spawnNames()), rerooted, control}
+	}
+	for _, err := range derive() {
+		if err != nil {
+			t.Fatalf("nothing changed: %v", err)
+		}
+	}
+	target := readLink(t, f.link)
+	if err := os.WriteFile(filepath.Join(f.cwd, "other"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relink(t, filepath.Join(f.cwd, "other"), f.link)
+	defer relink(t, target, f.link)
+	for i, err := range derive() {
+		if filepath.Base(f.link) == ".git" && i > 0 {
+			if err == nil {
+				t.Error("a derived policy accepted a changed .git")
+			}
+			continue
+		}
+		requirePolicyRefusal(t, err)
+		if !strings.Contains(err.Error(), f.link) || !strings.Contains(err.Error(), target) {
+			t.Errorf("%v does not name %s and %s", err, f.link, target)
+		}
+	}
 }
 
 // A file git reads that became a link since the session started refuses every
@@ -217,25 +225,23 @@ func TestDerivedPoliciesRefuseAConfigThatBecameALink(t *testing.T) {
 	requirePolicyRefusal(t, err)
 }
 
-// Bubblewrap cannot hold a link in place, so a session whose git files are links
-// is refused there, naming the link and where it leads.
-func TestBubblewrapSessionsRefuseLinkedGitFiles(t *testing.T) {
-	forEachLinkedGitFile(t, func(t *testing.T, mode Mode, f linkedGitFile) {
-		facts := hostWithHome(t, "linux")
-		rp, err := Resolve(SandboxPolicy{Mode: mode}, facts, f.cwd)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
-		requirePolicyRefusal(t, err)
-		links := []string{f.link, filepath.Join(f.cwd, "between")}
-		if !slices.ContainsFunc(links, func(l string) bool {
-			target, lerr := os.Readlink(l)
-			return lerr == nil && strings.Contains(err.Error(), l) && strings.Contains(err.Error(), target)
-		}) {
-			t.Errorf("%v names no link and its target", err)
-		}
-	})
+// checkBubblewrapRefuses checks that a session is refused where nothing holds a
+// link in place, naming the link and where it leads.
+func checkBubblewrapRefuses(t *testing.T, mode Mode, f linkedGitFile) {
+	facts := hostWithHome(t, "linux")
+	rp, err := Resolve(SandboxPolicy{Mode: mode}, facts, f.cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
+	requirePolicyRefusal(t, err)
+	links := []string{f.link, filepath.Join(f.cwd, "between")}
+	if !slices.ContainsFunc(links, func(l string) bool {
+		target, lerr := os.Readlink(l)
+		return lerr == nil && strings.Contains(err.Error(), l) && strings.Contains(err.Error(), target)
+	}) {
+		t.Errorf("%v names no link and its target", err)
+	}
 }
 
 // hostWithHome is a host of the given system with a home of its own.
@@ -256,7 +262,7 @@ func TestLinkedWorktreeConfigsCostOneRuleEach(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		for _, where := range []string{"outside", "extra root"} {
 			t.Run(fmt.Sprintf("shared=%v/%s", shared, where), func(t *testing.T) {
-				measure := func(goos string, n int) size {
+				measure := func(n int) (seatbelt, bubblewrap size) {
 					hub, _ := materializeWorktrees(t, n, false)
 					store := varTmpDir(t)
 					policy := SandboxPolicy{Mode: ModeWorkspaceWrite}
@@ -276,10 +282,9 @@ func TestLinkedWorktreeConfigsCostOneRuleEach(t *testing.T) {
 						symlink(t, target, entry)
 						targets = append(targets, target)
 					}
-					rp := mustResolve(t, policy, hostWithHome(t, goos), hub)
-					if goos == "linux" {
-						return size{names: len(rp.spawnNames()), walked: walkedNames(rp), params: len(rp.pinnedSurfaces())}
-					}
+					rp := mustResolve(t, policy, hostWithHome(t, "linux"), hub)
+					bubblewrap = size{names: len(rp.spawnNames()), walked: walkedNames(rp), params: len(rp.pinnedSurfaces())}
+					rp = mustResolve(t, policy, hostWithHome(t, "darwin"), hub)
 					w, err := NewWrapper(rp, rp.HostBinaryPath(), SessionDirs{})
 					if err != nil {
 						t.Fatal(err)
@@ -296,9 +301,10 @@ func TestLinkedWorktreeConfigsCostOneRuleEach(t *testing.T) {
 							t.Errorf("%s is writable by the file tools", target)
 						}
 					}
-					return size{len(rp.spawnNames()), walkedNames(rp), len(params), strings.Count(text, "(deny file-write* ")}
+					return size{len(rp.spawnNames()), walkedNames(rp), len(params), strings.Count(text, "(deny file-write* ")}, bubblewrap
 				}
-				one, many := measure("darwin", 1), measure("darwin", 21)
+				one, oneLinux := measure(1)
+				many, manyLinux := measure(21)
 				t.Logf("seatbelt: 1 worktree %+v, 21 worktrees %+v", one, many)
 				more := 20 * 2 // a path has two spellings
 				if shared {
@@ -307,8 +313,8 @@ func TestLinkedWorktreeConfigsCostOneRuleEach(t *testing.T) {
 				if want := (size{one.names, one.walked, one.params + more, one.rules + more}); many != want {
 					t.Errorf("seatbelt: 21 worktrees cost %+v, want %+v", many, want)
 				}
-				if one, many := measure("linux", 1), measure("linux", 21); one != many {
-					t.Errorf("bubblewrap: 1 worktree costs %+v, 21 cost %+v", one, many)
+				if oneLinux != manyLinux {
+					t.Errorf("bubblewrap: 1 worktree costs %+v, 21 cost %+v", oneLinux, manyLinux)
 				}
 			})
 		}

@@ -48,15 +48,12 @@ func checkRootsKeepTheirPlace(t *testing.T, facts HostFacts, run func(w *Wrapper
 					t.Fatal(err)
 				}
 				place := filepath.Join(base, c.moved)
-				if err := run(w, opened, fmt.Sprintf("cd /; mv %[1]s %[1]s.old; rmdir %[1]s; ln -sfn %[2]s %[1]s; true", place, other)); err != nil {
+				writes := fmt.Sprintf("for d in %s %s %s %s; do echo x > $d/file || exit 1; done", cwd, extra, dirs.Scratch, dirs.Tmp)
+				if err := run(w, opened, fmt.Sprintf("%[3]s; cd /; mv %[1]s %[1]s.old; rmdir %[1]s; ln -sfn %[2]s %[1]s; true", place, other, writes)); err != nil {
 					t.Fatalf("a workspace opened through a link: %v", err)
 				}
 				if !isRealDir(place) {
 					t.Fatalf("a command replaced %s", place)
-				}
-				writes := fmt.Sprintf("for d in %s %s %s %s; do echo x > $d/file || exit 1; done", cwd, extra, dirs.Scratch, dirs.Tmp)
-				if err := run(w, opened, writes); err != nil {
-					t.Fatalf("nothing changed: %v", err)
 				}
 
 				if err := os.Rename(place, place+".old"); err != nil {
