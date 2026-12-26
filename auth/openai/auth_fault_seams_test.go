@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	errAuthFaultRandom  = errors.New("random")
-	errAuthFaultMarshal = errors.New("marshal")
-	errAuthFaultAccept  = errors.New("accept")
-	errAuthFaultMkdir   = errors.New("mkdir")
+	errAuthFaultRandom      = errors.New("random")
+	errAuthFaultMarshal     = errors.New("marshal")
+	errAuthFaultRefreshSave = errors.New("refresh save")
+	errAuthFaultAccept      = errors.New("accept")
+	errAuthFaultMkdir       = errors.New("mkdir")
 )
 
 type faultBadListener struct{ addr net.Addr }
@@ -282,18 +283,15 @@ func runAuthFaultSeamCase(t *testing.T, selector byte) {
 		if err := SaveAuth(state, "openai", rec); err != nil {
 			t.Fatal(err)
 		}
+		old := authMarshal
+		authMarshal = func(any, string, string) ([]byte, error) { return nil, errAuthFaultRefreshSave }
+		t.Cleanup(func() { authMarshal = old })
 		s := newTestService(time.Now())
 		s.refreshToken = func(context.Context, *http.Client, Config, RefreshTokenRequest) (TokenSet, error) {
-			if err := os.RemoveAll(filepath.Dir(AuthFilePath(state, "openai"))); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Dir(AuthFilePath(state, "openai")), []byte("block"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			return TokenSet{AccessToken: "new"}, nil
 		}
-		if _, err := s.ResolveRuntimeCredentials(context.Background(), state, "openai"); err == nil {
-			t.Fatal("ResolveRuntimeCredentials() error = nil, want save failure after refresh")
+		if _, err := s.ResolveRuntimeCredentials(context.Background(), state, "openai"); !errors.Is(err, errAuthFaultRefreshSave) {
+			t.Fatalf("ResolveRuntimeCredentials() error = %v, want %v", err, errAuthFaultRefreshSave)
 		}
 	case 10:
 		old := authMarshal
