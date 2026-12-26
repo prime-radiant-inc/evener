@@ -41,7 +41,7 @@ func TestMatrixConfigsExpandsVersionsByModels(t *testing.T) {
 	}
 }
 
-// TestRunMatrixBoundsConcurrencyAndJoinsErrors: at most maxConcurrent runs
+// TestRunMatrixBoundsConcurrencyAndJoinsErrors: exactly maxConcurrent runs
 // happen at once, every configuration runs, and one failure does not stop
 // the rest. Not parallel: it replaces the package's suite runner.
 func TestRunMatrixBoundsConcurrencyAndJoinsErrors(t *testing.T) {
@@ -71,8 +71,8 @@ func TestRunMatrixBoundsConcurrencyAndJoinsErrors(t *testing.T) {
 	if ran.Load() != 5 {
 		t.Errorf("ran %d configurations, want 5", ran.Load())
 	}
-	if peak.Load() > 2 {
-		t.Errorf("peak concurrency %d, want at most 2", peak.Load())
+	if peak.Load() != 2 {
+		t.Errorf("peak concurrency %d, want exactly 2", peak.Load())
 	}
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v, want the failing configuration's error", err)
