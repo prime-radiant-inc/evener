@@ -19,7 +19,7 @@ creating the readiness file, so the tracked PID becomes `sleep` and the shell's
 TERM trap no longer exists. Cleanup signals the tracked process correctly, but
 the fixture has discarded the observer that was supposed to write the sentinel.
 
-Third, `TestRunProbeOfflineStates` gives a spawned fake Evener CLI a one-second
+Third, `TestRunProbeStatesAndEnvModes` gives a spawned fake Evener CLI a one-second
 deadline even though timeout behavior is not the contract under test. The
 repository gate runs modules concurrently, and under that load the otherwise
 immediate fake process was killed at 1,001 ms and reported `blocked_infra`.
@@ -37,7 +37,7 @@ immediate fake process was killed at 1,001 ms and reported `blocked_infra`.
 - Replacing the final command with `sleep 300 & wait` keeps the tracked command
   as `/bin/bash`; the trap observes the scratch directory and passes ten
   consecutive repetitions.
-- `TestRunProbeOfflineStates` completes in 180–280 ms for ten isolated runs but
+- `TestRunProbeStatesAndEnvModes` completes in 180–280 ms for ten isolated runs but
   hit its exact one-second deadline during the concurrent repository gate.
 - The explicit timeout state is independently covered with an immediate-cancel
   configuration in `coverage_program_fuzz_test.go`.
