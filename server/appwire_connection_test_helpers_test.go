@@ -29,13 +29,13 @@ func newAppWireTestConn(t testing.TB, srv *Server) *appWireTestConn {
 func newAppWireTestConnContext(ctx context.Context, t testing.TB, srv *Server) *appWireTestConn {
 	t.Helper()
 	c := &appWireTestConn{t: t, conn: srv.AppServer().NewConnection("test"), ctx: ctx, nextID: 1}
-	c.initMsg = initializeAppWireConn(t, c.conn, ctx)
+	c.initMsg = initializeAppWireConn(ctx, t, c.conn)
 	return c
 }
 
 // initializeAppWireConn performs the handshake every in-process request needs
 // and returns the raw initialize reply for tests that inspect it.
-func initializeAppWireConn(t testing.TB, conn appWireMessageConn, ctx context.Context) appwire.Message {
+func initializeAppWireConn(ctx context.Context, t testing.TB, conn appWireMessageConn) appwire.Message {
 	t.Helper()
 	msg := conn.HandleMessage(ctx, appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
 	if msg.Kind() != appwire.MessageResponse {

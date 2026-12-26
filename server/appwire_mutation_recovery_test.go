@@ -537,5 +537,5 @@ func mutationReplayReceipt(t *testing.T, result any) appwire.MutationReceipt {
 
 func initializeMutationRecoveryConnection(t *testing.T, conn appWireMessageConn) {
 	t.Helper()
-	initializeAppWireConn(t, conn, context.Background())
+	initializeAppWireConn(context.Background(), t, conn)
 }
