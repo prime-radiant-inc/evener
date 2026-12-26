@@ -1630,23 +1630,21 @@ tested. Two corollaries:
 
 **A fixture whose content nothing reads.** `execenv.detectDocumentFormat` decides
 a document's format on the FILENAME first (`.pdf` wins outright) and only sniffs
-the five-byte `%PDF-` signature when the extension does not claim a PDF. The
-`read_file` tool then parses the document to count its pages
-(`pdfslice.SlicePDF`), so a malformed PDF fails there whatever its name. After
-that, `tool.dispatchedResult` exempts `application/pdf` from raster decoding (a
-PDF is not something `llm.RasterMediaType` can decode), and a valid PDF within the
-unpaged limits comes back byte for byte: `TestReadFileReturnsAValidPDFUnchanged`
-(`session_tools_file_results_test.go`).
+the five-byte `%PDF-` signature when the extension does not claim a PDF. So a
+fixture named `*.pdf` proves nothing about detection by content. The oracle for
+that is one path whose extension does NOT claim a PDF, read twice with different
+bytes (`TestReadFile_RealPDF_DetectedByItsBytes`).
 
-So a test of the environment's own `ReadFile` on a `*.pdf` name cannot be
-byte-sensitive, whatever you put in the file. The only oracle for that detection
-is the same path with an extension that does NOT claim a PDF, run twice against
-different bytes (`TestReadFile_RealPDF_DetectedByItsBytes`). And a passing case
-licenses a small claim: five bytes are checked, so "handles a real PDF" means
-"accepts the signature". A fixture is only honestly a PDF if something proved it
-parses: `validPDFFixture` computes its cross-reference offsets from the bytes as
-they are written and `TestValidPDFFixtureCrossReferencesResolve` resolves them
-back. Grepping for `%PDF`/`xref`/`trailer`/`startxref` markers is not validation.
+Know which layer reads the bytes. The environment's `ReadFile` returns them
+unparsed, so its round-trip test (`TestReadFile_PDF_ReturnsBase64`) passes on a
+file that is not a valid PDF. The `read_file` tool parses the document to count
+its pages (`pdfslice.SlicePDF`) and refuses a malformed one, and
+`tool.dispatchedResult` then exempts `application/pdf` from raster decoding,
+since a PDF is not something `llm.RasterMediaType` can decode. A `read_file` test
+therefore needs a fixture that parses: `validPDFFixture` computes its
+cross-reference offsets from the bytes as they are written and
+`TestValidPDFFixtureCrossReferencesResolve` resolves them back. Grepping for
+`%PDF`/`xref`/`trailer`/`startxref` markers is not validation.
 
 **A `//go:build evenerfuzz` file the untagged gates never compile.** `go
 build ./...`, `go vet ./...` and `go test ./...` do not type-check files

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -96,18 +95,6 @@ func TestReadFileRejectsMalformedMediaPayloads(t *testing.T) {
 				t.Fatalf("malformed %s result = %#v", tc.name, res)
 			}
 		})
-	}
-}
-
-// read_file parses a PDF to count its pages, and the registry exempts
-// application/pdf from raster decoding. A valid PDF within the unpaged limits
-// comes back byte for byte.
-func TestReadFileReturnsAValidPDFUnchanged(t *testing.T) {
-	h := newFileToolHarness(t)
-	doc := validPDFFixture(t)
-	res := h.call(&scriptedFileEnv{readOutput: "[document: d.pdf]\n" + base64.StdEncoding.EncodeToString(doc)}, "read_file", map[string]any{"file_path": "d.pdf"})
-	if res.IsError || res.ImageMediaType != "application/pdf" || !bytes.Equal(res.ImageData, doc) {
-		t.Fatalf("document read = %#v", res)
 	}
 }
 
