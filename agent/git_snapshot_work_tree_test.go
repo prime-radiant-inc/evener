@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -30,6 +33,21 @@ func TestSnapshotGitReportsNoRepositoryWhenGitAnswersNotInsideTheWorkTree(t *tes
 	}
 }
 
+// failedStatusEnv answers git status the way the local executor reports a
+// completed non-zero exit: the captured result together with the exit error.
+type failedStatusEnv struct {
+	truncationGitEnv
+	status  execenv.ExecResult
+	exitErr error
+}
+
+func (e failedStatusEnv) ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (execenv.ExecResult, error) {
+	if slices.Contains(args, "status") {
+		return e.status, e.exitErr
+	}
+	return e.truncationGitEnv.ExecArgv(ctx, name, args, timeoutMS, workingDir, envVars)
+}
+
 // A git status that dies partway has already printed some entries. Its non-zero
 // exit makes the counts unknown; the partial list is not counted.
 func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
@@ -38,12 +56,19 @@ func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
-		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
-		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", ExitCode: 128},
-		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
-	}}
+	exitErr := exec.Command("sh", "-c", "exit 128").Run()
+	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
+		t.Fatalf("fixture: a non-zero exit = %v, want an *exec.ExitError", exitErr)
+	}
+	env := failedStatusEnv{
+		truncationGitEnv: truncationGitEnv{results: map[string]execenv.ExecResult{
+			"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
+			"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
+			"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
+		}},
+		status:  execenv.ExecResult{Stdout: " M a\n?? b\n", ExitCode: 128},
+		exitErr: exitErr,
+	}
 
 	_, _, modified, untracked, _, statusKnown, probeFailed := snapshotGit(context.Background(), env, root)
 	if statusKnown || probeFailed || modified != 0 || untracked != 0 {
