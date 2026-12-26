@@ -136,6 +136,7 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 			steps = append(steps, func(llm.Request) llm.Response { return quietYieldResponse("probe", tc.args) }, func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") })
 			adapter := newFakeAdapter("openai", steps...)
 			s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: tc.oneShot}))
+			useProductionCloseGrace(s)
 			t.Cleanup(env.releaseJob)
 			var stops atomic.Int32
 			installCommunicateStopHook(s, func() string { stops.Add(1); return `{}` })
@@ -476,6 +477,7 @@ func TestCommunicateQuietYieldPreservesInFlightClientSteering(t *testing.T) {
 		return agenttest.FinalResponse("STEER_ACTED_ON")
 	})
 	s = newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+	useProductionCloseGrace(s)
 	t.Cleanup(env.releaseJob)
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
@@ -505,6 +507,7 @@ func TestCommunicateQuietYieldAfterBlockedStopHookDoesNotAcceptBlockedReply(t *t
 			return quietYieldResponse("quiet-wait", `{"content":"waiting on running job","next":"log_quietly_and_end_turn"}`)
 		})
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true}))
+		useProductionCloseGrace(s)
 		t.Cleanup(env.releaseJob)
 
 		var stopCalls atomic.Int32
@@ -967,6 +970,7 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		useProductionCloseGrace(s)
 		t.Cleanup(env.releaseJob)
 		if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 			ClientMutationID: "cm-start-with-job",
@@ -1636,6 +1640,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		useProductionCloseGrace(s)
 		t.Cleanup(env.releaseJob)
 		installCommunicateStopHook(s, func() string { return `{}` })
 		if _, err := s.ProcessInputKind(tripwireCtx(t), "start", nil, EntryUserInput); err != nil {
@@ -1658,6 +1663,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		useProductionCloseGrace(s)
 		t.Cleanup(env.releaseJob)
 		installCommunicateStopHook(s, func() string { return `{}` })
 		if _, err := s.ProcessInputKind(tripwireCtx(t), "start", nil, EntryUserInput); err != nil {
@@ -1802,6 +1808,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 					func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 				)
 				s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+				useProductionCloseGrace(s)
 				t.Cleanup(env.releaseJob)
 				installCommunicateStopHook(s, func() string { return `{}` })
 				if _, err := s.ProcessInputKind(tripwireCtx(t), "start", nil, EntryUserInput); err != nil {
