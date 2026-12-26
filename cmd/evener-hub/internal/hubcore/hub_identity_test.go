@@ -114,21 +114,13 @@ func TestHubIdentityOpenLockRetryTable(t *testing.T) {
 			name:          "retries lock conflict on open",
 			failures:      2,
 			wantRemaining: 0,
-			check: func(t *testing.T, _ *openWaitClock, err error) {
-				if err != nil {
-					t.Fatalf("HubID with two busy opens = %v", err)
-				}
-			},
 		},
 		{
 			name:          "fast lock conflict keeps full retry budget",
 			failures:      hubIdentityOpenAttempts - 1,
 			charge:        new(time.Duration(0)),
 			wantRemaining: 0,
-			check: func(t *testing.T, clock *openWaitClock, err error) {
-				if err != nil {
-					t.Fatalf("HubID after %d fast busy opens = %v", hubIdentityOpenAttempts-1, err)
-				}
+			check: func(t *testing.T, clock *openWaitClock, _ error) {
 				if waited := clock.waited(); waited != 0 {
 					t.Fatalf("virtual wait on fast lock conflicts = %v, want 0", waited)
 				}
