@@ -35,9 +35,7 @@ func voiceStopPlayingExecution(t *testing.T, outputComplete bool) {
 	}
 	voiceStopContinue(request, reply)
 	held := f.next(t)
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "stop-alpha-response", "stop-alpha-item"
 	pcm := base64.StdEncoding.EncodeToString(make([]byte, 960))
 	voiceCorrectionAudio(peer, old, response, item, pcm)
@@ -142,9 +140,7 @@ func TestE2E_VoiceSessionStopClosesUnacknowledgedProvider(t *testing.T) {
 			const freshReply = "STOP-ACK-FRESH-OUTPUT-233"
 			f.admit(t, "STOP-ACK-FRESH-INPUT-233", false)
 			f.next(t).RespondToolCall("communicate", communicateArgs(freshReply))
-			freshStart := voiceJourneyEvent(t, f.device, "speech_start")
-			freshPeer := f.openSpeaker(t)
-			fresh := f.speechRequest(t, freshPeer, freshStart, freshReply)
+			freshPeer, fresh := voiceStartSpeech(t, f, freshReply)
 			voiceCorrectionAudio(freshPeer, fresh, "stop-ack-response", "stop-ack-item", "AQACAA==")
 			voiceCorrectionDone(freshPeer, fresh, "stop-ack-response", "stop-ack-item")
 			f.expectFinishedAudio(t, fresh, "AQACAA==")

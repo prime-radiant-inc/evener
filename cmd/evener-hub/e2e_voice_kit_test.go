@@ -494,6 +494,15 @@ func (f *voiceCorrectionStack) expectFinishedAudio(t *testing.T, d hubcore.Speec
 	}
 }
 
+// voiceStartSpeech waits for the next scheduled speech delivery, connects the
+// speech provider peer and returns the delivery the device was asked to play.
+func voiceStartSpeech(t *testing.T, f *voiceCorrectionStack, canonical string) (realtimePeer, hubcore.SpeechDelivery) {
+	t.Helper()
+	start := voiceJourneyEvent(t, f.device, "speech_start")
+	peer := f.openSpeaker(t)
+	return peer, f.speechRequest(t, peer, start, canonical)
+}
+
 func voicePresentationRetry(t *testing.T, f *voiceCorrectionStack, intent hubcore.VoiceIntent) {
 	t.Helper()
 	// The bridge owns platform evidence. Retry its exact immutable payload at

@@ -27,9 +27,7 @@ func TestE2E_VoiceSpokenCorrectionKeepsManagerWork(t *testing.T) {
 	args["next"] = "send_and_continue"
 	request.RespondToolCall("communicate", args)
 	held := f.next(t)
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, alphaReply)
+	peer, old := voiceStartSpeech(t, f, alphaReply)
 	const oldResponse, oldItem = "barge-alpha-response", "barge-alpha-item"
 	voiceCorrectionAudio(peer, old, oldResponse, oldItem, base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	audio := voiceJourneyEvent(t, f.device, "audio")

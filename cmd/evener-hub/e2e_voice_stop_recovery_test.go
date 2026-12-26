@@ -43,9 +43,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesRelayGapWithSavedHistory(t *testing.T)
 	f.admit(t, "STOP-RENEW-LIVE-INPUT-285", false)
 	voiceStopContinue(f.next(t), reply)
 	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	peer, old := voiceStartSpeech(t, f, reply)
 	voiceCorrectionAudio(peer, old, "renew-saved-response", "renew-saved-item", base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
 
@@ -102,9 +100,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesRetryBudgetExpiry(t *testing.T) {
 	f.admit(t, "STOP-RENEW-BUDGET-INPUT-286", false)
 	voiceStopContinue(f.next(t), reply)
 	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	peer, old := voiceStartSpeech(t, f, reply)
 	voiceCorrectionAudio(peer, old, "renew-budget-response", "renew-budget-item", base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
 
@@ -166,9 +162,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesReceiptBacklog(t *testing.T) {
 	f.admit(t, "STOP-RENEW-BACKLOG-INPUT-287", false)
 	voiceStopContinue(f.next(t), reply)
 	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "renew-backlog-response", "renew-backlog-item"
 	voiceCorrectionAudio(peer, old, response, item, base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
@@ -261,9 +255,7 @@ func TestE2E_VoiceSessionStopRenewQueuedReadStaysSingleFlight(t *testing.T) {
 	f.admit(t, "STOP-RENEW-QUEUE-INPUT-288", false)
 	voiceStopContinue(f.next(t), reply)
 	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "renew-queue-response", "renew-queue-item"
 	voiceCorrectionAudio(peer, old, response, item, base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
