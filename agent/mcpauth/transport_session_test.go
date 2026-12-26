@@ -291,36 +291,36 @@ func TestAuthenticator_InFlight403AfterLogoutOrAccountSwitch(t *testing.T) {
 	}
 }
 
+func doRealLogin(t *testing.T, svc *Service, endpoint, issuer, code string) TokenRecord {
+	t.Helper()
+	login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
+		Name: flowTestName,
+		CWD:  "/workspace",
+	})
+	if err != nil {
+		t.Fatalf("BeginLogin(%s): %v", code, err)
+	}
+	flow := flowTestFlow(t, svc, login.FlowID)
+	complete, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+		Name:        flowTestName,
+		FlowID:      login.FlowID,
+		RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, code, flow.state, issuer),
+	})
+	if err != nil {
+		t.Fatalf("CompleteLogin(%s): %v", code, err)
+	}
+	if complete.Restart {
+		t.Fatalf("CompleteLogin(%s) unexpectedly requested restart: %+v", code, complete)
+	}
+	rec, found, err := svc.Store.LoadToken(issuer, endpoint)
+	if err != nil || !found {
+		t.Fatalf("LoadToken after %s: found=%v err=%v", code, found, err)
+	}
+	return rec
+}
+
 func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 	t.Parallel()
-
-	doRealLogin := func(t *testing.T, svc *Service, endpoint, issuer, code string) TokenRecord {
-		t.Helper()
-		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
-			Name: flowTestName,
-			CWD:  "/workspace",
-		})
-		if err != nil {
-			t.Fatalf("BeginLogin(%s): %v", code, err)
-		}
-		flow := flowTestFlow(t, svc, login.FlowID)
-		complete, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
-			Name:        flowTestName,
-			FlowID:      login.FlowID,
-			RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, code, flow.state, issuer),
-		})
-		if err != nil {
-			t.Fatalf("CompleteLogin(%s): %v", code, err)
-		}
-		if complete.Restart {
-			t.Fatalf("CompleteLogin(%s) unexpectedly requested restart: %+v", code, complete)
-		}
-		rec, found, err := svc.Store.LoadToken(issuer, endpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken after %s: found=%v err=%v", code, found, err)
-		}
-		return rec
-	}
 
 	t.Run("late 401 after same-issuer logout and new login does not replay under account B", func(t *testing.T) {
 		t.Parallel()
@@ -1519,6 +1519,80 @@ func TestAuthenticator_SameSignInRotationAdoptedOnDeleteGetPost(t *testing.T) {
 			lastFP := clientBoundFingerprint(t, client)
 			if lastFP != wantFP {
 				t.Fatalf("bound fingerprint = %q, want rotated %q", lastFP, wantFP)
+			}
+		})
+	}
+}
+
+func TestAuthenticator_SameSignInRotationAdoptedBeforeSend(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range []string{http.MethodDelete, http.MethodGet, http.MethodPost} {
+		t.Run(method+" adopts rotated unexpired same-sign-in token", func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			oauthServer, script := newTransportOAuthServer(t)
+			endpoint := oauthServer.URL + "/mcp"
+			cfg := transportTestConfig()
+			transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
+			script.handle("/mcp",
+				transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportOKResponse(),
+			)
+
+			rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-v1", "refresh-v1")
+			rec.SignInID = "signin-adopt-1"
+			rec.SignInGeneration = 1
+			future := transportTestNow.Add(time.Hour)
+			rec.Expiry = &future
+			saveStoreTestToken(t, store, rec)
+
+			auth := NewAuthenticator(store, oauthServer.Client)
+			auth.Now = func() time.Time { return transportTestNow }
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+
+			rotated := rec
+			rotated.AccessToken = "token-v2"
+			rotated.RefreshToken = "refresh-v2"
+			saveStoreTestToken(t, store, rotated)
+			wantFP, err := store.CredentialFingerprint(endpoint)
+			if err != nil {
+				t.Fatalf("CredentialFingerprint: %v", err)
+			}
+			oauthServer.ResetRequests()
+
+			var body io.Reader
+			if method == http.MethodPost {
+				body = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+			}
+			req, err := http.NewRequestWithContext(context.Background(), method, endpoint, body)
+			if err != nil {
+				t.Fatalf("NewRequest(%s): %v", method, err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("%s after same-sign-in rotation failed: %v", method, err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				closeResponse(resp)
+				t.Fatalf("%s status = %d, want 200", method, resp.StatusCode)
+			}
+			transportReadAllAndClose(t, resp)
+
+			mcpReqs := oauthServer.RequestsAt("/mcp")
+			if len(mcpReqs) != 1 {
+				t.Fatalf("%s /mcp requests = %d, want 1 (adopted rotated token before send)", method, len(mcpReqs))
+			}
+			if got := mcpReqs[0].Header.Get("Authorization"); got != "Bearer token-v2" {
+				t.Fatalf("%s Authorization = %q, want %q", method, got, "Bearer token-v2")
+			}
+			if lastFP := clientBoundFingerprint(t, client); lastFP != wantFP {
+				t.Fatalf("%s bound fingerprint = %q, want rotated %q", method, lastFP, wantFP)
 			}
 		})
 	}

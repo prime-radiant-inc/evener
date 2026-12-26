@@ -123,6 +123,17 @@ func newTransportOAuthServer(t *testing.T) (*oauthTestServer, *oauthScript) {
 	return server, script
 }
 
+// newHeldScriptedOAuthServer starts a scripted OAuth test server that holds
+// one selected request until Release is called. Cleanup releases the request
+// before the TLS server closes.
+func newHeldScriptedOAuthServer(t *testing.T, script *oauthScript, holdPath string, holdAt int) (*oauthTestServer, *oauthRequestHold) {
+	t.Helper()
+	held := newOAuthRequestHold(holdPath, holdAt)
+	server := startTLSOAuthTestServer(t, script, held)
+	t.Cleanup(held.Release)
+	return server, held
+}
+
 func transportScriptMetadata(script *oauthScript, server *oauthTestServer, endpoint, issuer string) {
 	script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read", "files:write"}, issuer))
 	script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(issuer))
@@ -2574,4 +2585,155 @@ func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
 			t.Fatalf("on-disk token = %+v, want t4-access left ok (never marked reauth_required without attempted refresh)", stored)
 		}
 	})
+}
+
+func TestAuthenticator_WarmRoundTripRefreshesExpiredToken(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name                 string
+		method               string
+		payload              []byte
+		seedAccess           string
+		seedRefresh          string
+		seedSignIn           string
+		seedExpiry           time.Duration
+		advanceClock         bool
+		rotateExpired        bool
+		rotateExpiredAccess  string
+		rotateExpiredRefresh string
+		refreshedAccess      string
+		refreshedRefresh     string
+		checkStored          bool
+	}{
+		{
+			name:                 "GET after another process rotates to an expired record refreshes instead of reusing it",
+			method:               http.MethodGet,
+			seedAccess:           "stale-t1-token",
+			seedRefresh:          "old-r1-refresh",
+			rotateExpired:        true,
+			rotateExpiredAccess:  "expired-t2-token",
+			rotateExpiredRefresh: "valid-r2-refresh",
+			refreshedAccess:      "fresh-t3-token",
+			refreshedRefresh:     "fresh-r3-refresh",
+			checkStored:          true,
+		},
+		{
+			name:                 "non-replayable POST after another process rotates to an expired record proactively refreshes it",
+			method:               http.MethodPost,
+			payload:              bytes.Repeat([]byte("z"), maxReplayRequestBodyBytes+32),
+			seedAccess:           "warm-t1-token",
+			seedRefresh:          "warm-r1-refresh",
+			seedSignIn:           "signin-warm-rot-exp",
+			rotateExpired:        true,
+			rotateExpiredAccess:  "rotated-expired-t2",
+			rotateExpiredRefresh: "rotated-r2-refresh",
+			refreshedAccess:      "proactive-t3-token",
+			refreshedRefresh:     "proactive-r3-refresh",
+		},
+		{
+			name:             "non-replayable POST after expiry passes proactively refreshes before dispatch",
+			method:           http.MethodPost,
+			payload:          bytes.Repeat([]byte("a"), maxReplayRequestBodyBytes+32),
+			seedAccess:       "proactive-old-token",
+			seedRefresh:      "proactive-refresh",
+			seedSignIn:       "signin-proactive-1",
+			seedExpiry:       time.Hour,
+			advanceClock:     true,
+			refreshedAccess:  "proactive-fresh-token",
+			refreshedRefresh: "proactive-rotated-refresh",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTransportTestEnv(t)
+			store, server, script, endpoint, cfg := env.store, env.server, env.script, env.endpoint, env.cfg
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportOKResponse(),
+			)
+			script.handleJSON("/token", flowTestTokenSuccess(tc.refreshedAccess, tc.refreshedRefresh, "files:read files:write"))
+			rec := seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+			if tc.seedSignIn != "" {
+				rec.SignInID = tc.seedSignIn
+			}
+			rec.SignInGeneration = 1
+			if tc.seedExpiry != 0 {
+				expiry := transportTestNow.Add(tc.seedExpiry)
+				rec.Expiry = &expiry
+			}
+			saveStoreTestToken(t, store, rec)
+
+			var clockMu sync.Mutex
+			currentNow := transportTestNow
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time {
+				clockMu.Lock()
+				defer clockMu.Unlock()
+				return currentNow
+			}
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+
+			if tc.rotateExpired {
+				expiredAt := transportTestNow.Add(-time.Minute)
+				rotated := rec
+				rotated.AccessToken = tc.rotateExpiredAccess
+				rotated.RefreshToken = tc.rotateExpiredRefresh
+				rotated.Expiry = &expiredAt
+				saveStoreTestToken(t, store, rotated)
+			}
+			if tc.advanceClock {
+				clockMu.Lock()
+				currentNow = transportTestNow.Add(2 * time.Hour)
+				clockMu.Unlock()
+			}
+			server.ResetRequests()
+
+			var req *http.Request
+			if tc.payload != nil {
+				req, err = http.NewRequest(tc.method, endpoint, io.NopCloser(bytes.NewReader(tc.payload)))
+				if err == nil {
+					req.GetBody = nil
+				}
+			} else {
+				req, err = http.NewRequest(tc.method, endpoint, nil)
+			}
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("%s with expired token: %v", tc.method, err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				closeResponse(resp)
+				t.Fatalf("%s status = %d, want 200", tc.method, resp.StatusCode)
+			}
+			transportReadAllAndClose(t, resp)
+
+			mcpReqs := server.RequestsAt("/mcp")
+			if len(mcpReqs) != 1 {
+				t.Fatalf("/mcp requests = %d, want 1", len(mcpReqs))
+			}
+			wantAuth := "Bearer " + tc.refreshedAccess
+			if got := mcpReqs[0].Header.Get("Authorization"); got != wantAuth {
+				t.Fatalf("/mcp Authorization = %q, want %q", got, wantAuth)
+			}
+			if tokenReqs := server.RequestsAt("/token"); len(tokenReqs) != 1 {
+				t.Fatalf("/token requests = %d, want 1", len(tokenReqs))
+			}
+			if tc.checkStored {
+				stored := transportMustLoadToken(t, store, server.URL, endpoint)
+				if stored.State != TokenStateOK || stored.AccessToken != tc.refreshedAccess {
+					t.Fatalf("stored token = %+v, want ok with %s", stored, tc.refreshedAccess)
+				}
+			}
+		})
+	}
 }

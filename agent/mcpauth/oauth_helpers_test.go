@@ -174,12 +174,54 @@ type oauthTestServer struct {
 	mu       sync.Mutex
 	requests []oauthRecordedRequest
 	served   map[string]int
+	hold     *oauthRequestHold
+}
+
+// oauthRequestHold pauses one selected request until Release is called.
+type oauthRequestHold struct {
+	path        string
+	at          int
+	mu          sync.Mutex
+	seen        int
+	held        chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+func newOAuthRequestHold(path string, at int) *oauthRequestHold {
+	return &oauthRequestHold{
+		path:    path,
+		at:      at,
+		held:    make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (h *oauthRequestHold) Release() {
+	h.releaseOnce.Do(func() { close(h.release) })
+}
+
+func (h *oauthRequestHold) Held() <-chan struct{} { return h.held }
+
+func (h *oauthRequestHold) wait(r *http.Request) {
+	if r.URL.Path != h.path {
+		return
+	}
+	h.mu.Lock()
+	h.seen++
+	seen := h.seen
+	h.mu.Unlock()
+	if seen == h.at {
+		close(h.held)
+		<-h.release
+	}
 }
 
 // startTLSOAuthTestServer starts a local TLS server that serves scripted PRM,
 // AS metadata, token, registration, and document responses. Requests are
-// recorded for assertions. The server is closed by t.Cleanup.
-func startTLSOAuthTestServer(t *testing.T, script *oauthScript) *oauthTestServer {
+// recorded for assertions; an optional hold pauses a selected request until
+// Release. The server is closed by t.Cleanup.
+func startTLSOAuthTestServer(t *testing.T, script *oauthScript, holds ...*oauthRequestHold) *oauthTestServer {
 	t.Helper()
 	if script == nil {
 		script = newOAuthScript()
@@ -188,6 +230,9 @@ func startTLSOAuthTestServer(t *testing.T, script *oauthScript) *oauthTestServer
 		script: script,
 		t:      t,
 		served: make(map[string]int),
+	}
+	if len(holds) > 0 {
+		server.hold = holds[0]
 	}
 	httpServer := newQuietTLSServer(t, http.HandlerFunc(server.handle))
 	server.URL = httpServer.URL
@@ -209,6 +254,11 @@ func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		Header:   r.Header.Clone(),
 		Body:     body,
 	})
+	s.mu.Unlock()
+	if s.hold != nil {
+		s.hold.wait(r)
+	}
+	s.mu.Lock()
 	responses := s.script.route(r.URL.Path)
 	var response oauthScriptResponse
 	if len(responses) > 0 {

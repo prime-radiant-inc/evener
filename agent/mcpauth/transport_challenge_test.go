@@ -204,6 +204,171 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 	})
 }
 
+func TestAuthenticator_Warm401AdoptsSameSignInRotation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name            string
+		realLogin       bool
+		seedAccess      string
+		seedRefresh     string
+		seedSignIn      string
+		headerPRMPath   string
+		challengeScope  string
+		wantRetryAuth   string
+		deleteChallenge bool
+	}{
+		{
+			name:            "newer credential adoption after in-flight 401 persists header-only PRM and scope",
+			seedAccess:      "warm-v1",
+			seedRefresh:     "refresh-v1",
+			seedSignIn:      "signin-warm-adopt",
+			headerPRMPath:   "/header-only-prm-adopted",
+			challengeScope:  "audit:adopted",
+			wantRetryAuth:   "Bearer rotated-v2",
+			deleteChallenge: true,
+		},
+		{
+			name:           "cross-process refresh rotation within same sign-in reuses newer token after in-flight 401",
+			realLogin:      true,
+			headerPRMPath:  "/prm",
+			challengeScope: "files:read",
+			wantRetryAuth:  "Bearer account-a-rotated",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			script := newOAuthScript()
+			server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+			endpoint := server.URL + "/mcp"
+			headerPRM := server.URL + tc.headerPRMPath
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
+			if tc.realLogin {
+				script.handle("/token",
+					oauthScriptResponse{JSON: flowTestTokenSuccess("account-a-token", "account-a-refresh", "files:read")},
+					oauthScriptResponse{JSON: flowTestTokenSuccess("account-a-rotated", "account-a-refresh-2", "files:read")},
+				)
+			}
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportChallengeResponse(headerPRM, "invalid_token", tc.challengeScope),
+				transportOKResponse(),
+			)
+
+			var rec TokenRecord
+			if tc.realLogin {
+				resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+					return flowTestResolved(t, name, endpoint, cfg), nil
+				}}
+				svc := NewService(store, server.Client, resolver.Resolve)
+				saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, EndpointFingerprint(endpoint, &cfg), server.URL+"/prm", []string{"files:read"}, nil, time.Now()))
+				rec = doRealLogin(t, svc, endpoint, server.URL, "code-account-a")
+				if rec.SignInID == "" {
+					t.Fatalf("account A record missing SignInID: %+v", rec)
+				}
+			} else {
+				rec = seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+				rec.SignInID = tc.seedSignIn
+				saveStoreTestToken(t, store, rec)
+			}
+
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time { return transportTestNow }
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+			if tc.deleteChallenge {
+				if err := store.DeleteChallenge(endpoint); err != nil {
+					t.Fatalf("DeleteChallenge: %v", err)
+				}
+			}
+
+			type getOutcome struct {
+				status int
+				err    error
+			}
+			done := make(chan getOutcome, 1)
+			go func() {
+				resp, callErr := client.Get(endpoint)
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+					closeResponse(resp)
+				}
+				done <- getOutcome{status: status, err: callErr}
+			}()
+
+			testwait.Receive(t, "the in-flight request to reach /mcp", held.Held())
+
+			tokenRequestsBeforeRecovery := 0
+			if tc.realLogin {
+				otherManager := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client})
+				rotated, err := refreshTestToken(context.Background(), otherManager, rec, "account-a-token", cfg)
+				if err != nil {
+					t.Fatalf("other process Refresh: %v", err)
+				}
+				if rotated.SignInID != rec.SignInID {
+					t.Fatalf("rotated SignInID = %q, want preserved %q", rotated.SignInID, rec.SignInID)
+				}
+				if rotated.AccessToken != "account-a-rotated" {
+					t.Fatalf("rotated AccessToken = %q, want account-a-rotated", rotated.AccessToken)
+				}
+				tokenRequestsBeforeRecovery = len(server.RequestsAt("/token"))
+			} else {
+				rotated := rec
+				rotated.AccessToken = "rotated-v2"
+				rotated.RefreshToken = "refresh-v2"
+				saveStoreTestToken(t, store, rotated)
+			}
+			held.Release()
+
+			out := <-done
+			if out.err != nil || out.status != http.StatusOK {
+				t.Fatalf("in-flight request after same-sign-in rotation = (status=%d, err=%v), want 200 OK", out.status, out.err)
+			}
+			mcpRequests := server.RequestsAt("/mcp")
+			authHeaders := make([]http.Header, len(mcpRequests))
+			for i, request := range mcpRequests {
+				authHeaders[i] = request.Header
+			}
+			if len(authHeaders) != 4 || authHeaders[3].Get("Authorization") != tc.wantRetryAuth {
+				t.Fatalf("seen Authorizations = %v, want 4th request with %q", authHeaders, tc.wantRetryAuth)
+			}
+			if tc.realLogin {
+				if tokenReqs := len(server.RequestsAt("/token")) - tokenRequestsBeforeRecovery; tokenReqs != 0 {
+					t.Fatalf("/token requests = %d, want 0 (reused rotated token)", tokenReqs)
+				}
+			} else {
+				ch, found, err := store.LoadChallenge(endpoint)
+				if err != nil || !found {
+					t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want persisted challenge", ch, found, err)
+				}
+				if ch.ResourceMetadataURL != headerPRM {
+					t.Fatalf("ResourceMetadataURL = %q, want %q", ch.ResourceMetadataURL, headerPRM)
+				}
+				if !slices.Contains(ch.Scopes, tc.challengeScope) {
+					t.Fatalf("Scopes = %v, want %s preserved", ch.Scopes, tc.challengeScope)
+				}
+				currentFP, err := store.CredentialFingerprint(endpoint)
+				if err != nil {
+					t.Fatalf("CredentialFingerprint: %v", err)
+				}
+				gotFP := clientBoundFingerprint(t, client)
+				if gotFP != currentFP {
+					t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+				}
+			}
+		})
+	}
+}
+
 func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 	t.Parallel()
 

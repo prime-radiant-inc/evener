@@ -1167,6 +1167,509 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 	})
 }
 
+func TestResolveClientPriorityAndCacheCases(t *testing.T) {
+	t.Parallel()
+
+	const derivedRedirect = "<derived>"
+	const cimdClientID = "<cimd>"
+	cases := []struct {
+		name                  string
+		cfg                   func(*oauthTestServer, string) Config
+		meta                  func(*oauthTestServer) AuthServerMeta
+		unreachableCIMD       bool
+		scriptCIMD            bool
+		scriptBadCIMDPath     string
+		scriptRegister        bool
+		scriptFreshDCR        bool
+		scriptDerivedRedirect bool
+		seedManual            bool
+		manualSecret          string
+		manualExpired         bool
+		cachedDCR             string
+		cachedDCRFull         bool
+		cachedDCRFuture       bool
+		cachedDCRExpired      bool
+		wantKind              string
+		wantClientID          string
+		wantSecret            string
+		wantRedirect          string
+		wantRequests          []string
+		checkManualStored     bool
+		checkNoStoredClient   bool
+		checkCachedDCRStored  bool
+		checkExpiredGone      bool
+		checkDCRStoredNew     bool
+		checkDCRRedirect      bool
+		secondResolve         bool
+	}{
+		{
+			name: "config pre-registered client wins over manual cache and is not stored",
+			cfg: func(*oauthTestServer, string) Config {
+				return Config{ClientID: "config-client", ClientSecret: "config-secret"}
+			},
+			scriptCIMD:        true,
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "config",
+			wantClientID:      "config-client",
+			wantSecret:        "config-secret",
+			wantRedirect:      DefaultRedirectURI,
+			checkManualStored: true,
+		},
+		{
+			name:                "config public client has no stored record",
+			cfg:                 func(*oauthTestServer, string) Config { return Config{ClientID: "public-config-client"} },
+			wantKind:            "config",
+			wantClientID:        "public-config-client",
+			wantSecret:          "",
+			wantRedirect:        DefaultRedirectURI,
+			checkNoStoredClient: true,
+		},
+		{
+			name: "cached manual registration wins over configured client metadata document",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			seedManual:     true,
+			manualSecret:   "manual-secret",
+			wantKind:       "manual",
+		},
+		{
+			name: "cached manual registration wins when configured CIMD is invalid",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptBadCIMDPath: "/wrong.json",
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "manual",
+		},
+		{
+			name: "cached manual registration wins when configured CIMD is unreachable",
+			cfg:  func(_ *oauthTestServer, cimdURL string) Config { return Config{ClientMetadataURL: cimdURL} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			unreachableCIMD:   true,
+			scriptBadCIMDPath: "/wrong.json",
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "manual",
+		},
+		{
+			name: "cached manual registration wins when configured CIMD is unsupported",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			scriptBadCIMDPath: "/wrong.json",
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "manual",
+		},
+		{
+			name: "cached manual registration requires issuer identification when CIMD is configured",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				meta.AuthorizationResponseISSParameterSupported = false
+				return meta
+			},
+			scriptCIMD: true,
+			seedManual: true,
+			wantKind:   "errConfiguration",
+		},
+		{
+			name: "client metadata document wins over cached DCR",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:           true,
+			scriptRegister:       true,
+			cachedDCR:            "cached-dcr-client",
+			cachedDCRFuture:      true,
+			wantKind:             "config",
+			wantClientID:         cimdClientID,
+			wantRedirect:         DefaultRedirectURI,
+			wantRequests:         []string{"/client.json"},
+			checkCachedDCRStored: true,
+		},
+		{
+			name: "configured CIMD without server advertising fails without DCR fallback",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			wantKind:       "errConfiguration",
+		},
+		{
+			name: "rejected CIMD document fails without DCR fallback",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptBadCIMDPath: "/other.json",
+			scriptRegister:    true,
+			wantKind:          "errConfiguration",
+			wantRequests:      []string{"/client.json"},
+		},
+		{
+			name:           "cached DCR registration is reused",
+			cfg:            func(*oauthTestServer, string) Config { return Config{} },
+			scriptRegister: true,
+			cachedDCR:      "cached-dcr-client",
+			cachedDCRFull:  true,
+			wantKind:       "cachedDCR",
+		},
+		{
+			name:              "expired cached DCR secret is evicted and re-registered",
+			cfg:               func(*oauthTestServer, string) Config { return Config{} },
+			scriptFreshDCR:    true,
+			cachedDCR:         "old-client",
+			cachedDCRExpired:  true,
+			wantKind:          "dcr",
+			wantClientID:      "new-client",
+			wantRedirect:      DefaultRedirectURI,
+			wantRequests:      []string{"/register"},
+			checkDCRStoredNew: true,
+		},
+		{
+			name: "expired cached DCR without registration endpoint requires a client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.RegistrationEndpoint = ""
+				return meta
+			},
+			cachedDCR:        "old-client",
+			cachedDCRExpired: true,
+			wantKind:         "errClientRequired",
+			checkExpiredGone: true,
+		},
+		{
+			name:           "cached manual record is not treated as expiring DCR",
+			cfg:            func(*oauthTestServer, string) Config { return Config{} },
+			scriptRegister: true,
+			seedManual:     true,
+			manualSecret:   "manual-secret",
+			manualExpired:  true,
+			wantKind:       "manual",
+		},
+		{
+			name: "DCR derives issuer-specific redirect and caches by it",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				return meta
+			},
+			scriptDerivedRedirect: true,
+			wantKind:              "dcr",
+			wantClientID:          "dcr-derived-client",
+			wantRedirect:          derivedRedirect,
+			wantRequests:          []string{"/register"},
+			checkDCRRedirect:      true,
+			secondResolve:         true,
+		},
+		{
+			name: "no usable registration path returns client required",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.RegistrationEndpoint = ""
+				return meta
+			},
+			wantKind: "errClientRequired",
+		},
+		{
+			name: "empty registration endpoint without issuer identification requires a configured client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.RegistrationEndpoint = ""
+				meta.AuthorizationResponseISSParameterSupported = false
+				return meta
+			},
+			wantKind: "errConfiguration",
+		},
+		{
+			name: "issuer identification unavailable refuses config client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{ClientID: "config-client"} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			wantKind:       "errConfiguration",
+		},
+		{
+			name: "issuer identification unavailable refuses manual cached client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			seedManual:     true,
+			wantKind:       "errConfiguration",
+		},
+		{
+			name: "issuer identification unavailable refuses client metadata document",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			wantKind:       "errConfiguration",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script := newOAuthScript()
+			if tc.scriptCIMD {
+				script.handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI))
+			}
+			if tc.scriptBadCIMDPath != "" {
+				script.handleJSON("/client.json", map[string]any{
+					"client_id":     "{{base}}" + tc.scriptBadCIMDPath,
+					"client_name":   "Evener",
+					"redirect_uris": []string{DefaultRedirectURI},
+				})
+			}
+			if tc.scriptRegister {
+				script.handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client"))
+			}
+			if tc.scriptFreshDCR {
+				fresh := registrationTestDCRResponse(DefaultRedirectURI, "new-client")
+				fresh["client_secret_expires_at"] = int64(4102444800)
+				script.handleJSON("/register", fresh)
+			}
+			var derivedURI string
+			server := startTLSOAuthTestServer(t, script)
+			meta := registrationTestMeta(server)
+			if tc.meta != nil {
+				meta = tc.meta(server)
+			}
+			if tc.scriptDerivedRedirect {
+				var err error
+				derivedURI, err = DeriveIssuerRedirectURI(DefaultRedirectURI, meta.Issuer)
+				if err != nil {
+					t.Fatalf("DeriveIssuerRedirectURI: %v", err)
+				}
+				script.handleJSON("/register", registrationTestDCRResponse(derivedURI, "dcr-derived-client"))
+			}
+			unreachableCIMD := ""
+			if tc.unreachableCIMD {
+				closed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+				unreachableCIMD = closed.URL + "/client.json"
+				closed.Close()
+			}
+			cimdURL := server.URL + "/client.json"
+			if tc.unreachableCIMD {
+				cimdURL = unreachableCIMD
+			}
+			cfg := Config{}
+			if tc.cfg != nil {
+				cfg = tc.cfg(server, cimdURL)
+			}
+			store := newTestStore(t)
+			manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
+			if tc.manualSecret != "" {
+				manual.ClientSecret = tc.manualSecret
+			}
+			if tc.manualExpired {
+				past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+				manual.ClientSecretExpiresAt = &past
+			}
+			if tc.seedManual {
+				if err := store.SaveClient(manual); err != nil {
+					t.Fatalf("SaveClient(manual): %v", err)
+				}
+			}
+			cached := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, tc.cachedDCR)
+			if tc.cachedDCRFull {
+				cached.ClientSecret = "cached-secret"
+				cached.RegistrationAccessToken = "cached-registration-token"
+				cached.RegistrationClientURI = meta.Issuer + "/register/cached-dcr-client"
+				expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+				cached.ClientSecretExpiresAt = &expiry
+			}
+			if tc.cachedDCRFuture {
+				expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+				cached.ClientSecretExpiresAt = &expiry
+			}
+			if tc.cachedDCRExpired {
+				past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+				cached.ClientSecretExpiresAt = &past
+			}
+			if tc.cachedDCR != "" {
+				if err := store.SaveClient(cached); err != nil {
+					t.Fatalf("SaveClient(cached): %v", err)
+				}
+			}
+
+			got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
+			switch tc.wantKind {
+			case "config":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				wantClientID := tc.wantClientID
+				if wantClientID == cimdClientID {
+					wantClientID = cfg.ClientMetadataURL
+				}
+				if got.Source != ClientSourceConfig || got.ClientID != wantClientID ||
+					got.ClientSecret != tc.wantSecret || got.RedirectURI != tc.wantRedirect {
+					t.Fatalf("client record = %+v, want config id=%q secret=%q redirect=%q", got, wantClientID, tc.wantSecret, tc.wantRedirect)
+				}
+			case "manual":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				if !reflect.DeepEqual(got, manual) {
+					t.Fatalf("client record = %+v, want cached manual client %+v", got, manual)
+				}
+			case "cachedDCR":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				if !reflect.DeepEqual(got, cached) {
+					t.Fatalf("client record = %+v, want cached %+v", got, cached)
+				}
+			case "dcr":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				wantRedirect := tc.wantRedirect
+				if wantRedirect == derivedRedirect {
+					wantRedirect = derivedURI
+				}
+				wantExpiry := time.Unix(4102444800, 0).UTC()
+				if got.ClientID != tc.wantClientID || got.Source != ClientSourceDCR || got.RedirectURI != wantRedirect ||
+					(tc.checkDCRStoredNew && (got.ClientSecretExpiresAt == nil || !got.ClientSecretExpiresAt.Equal(wantExpiry))) {
+					t.Fatalf("client record = %+v, want dcr id=%q redirect=%q", got, tc.wantClientID, wantRedirect)
+				}
+			case "errConfiguration":
+				authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
+				if authErr.Issuer != meta.Issuer {
+					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
+				}
+			case "errClientRequired":
+				authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
+				if authErr.Issuer != meta.Issuer {
+					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
+				}
+			default:
+				t.Fatalf("unknown wantKind %q", tc.wantKind)
+			}
+			if paths := server.RequestPaths(); !slices.Equal(paths, tc.wantRequests) {
+				t.Fatalf("request paths = %v, want %v", paths, tc.wantRequests)
+			}
+			if tc.checkManualStored {
+				if stored, found, err := store.LoadManualClient(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI); err != nil || !found || !reflect.DeepEqual(stored, manual) {
+					t.Fatalf("stored client = (%+v, found=%v, err=%v), want only manual record %+v", stored, found, err, manual)
+				}
+			}
+			if tc.checkNoStoredClient {
+				if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || found {
+					t.Fatalf("stored client = (%+v, found=%v, err=%v), want none", stored, found, err)
+				}
+			}
+			if tc.checkCachedDCRStored {
+				stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI)
+				if err != nil || !found {
+					t.Fatalf("LoadClient cached DCR = %+v, %v, %v", stored, found, err)
+				}
+				if !reflect.DeepEqual(stored, cached) {
+					t.Fatalf("cached DCR record changed: %+v", stored)
+				}
+			}
+			if tc.checkExpiredGone {
+				if _, found, loadErr := store.LoadClient(meta.Issuer, DefaultRedirectURI); loadErr != nil || found {
+					t.Fatalf("expired cached client still present: found=%v err=%v", found, loadErr)
+				}
+			}
+			if tc.checkDCRStoredNew {
+				stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI)
+				if err != nil || !found {
+					t.Fatalf("LoadClient after re-registration = %+v, %v, %v", stored, found, err)
+				}
+				if stored.ClientID != "new-client" {
+					t.Fatalf("stored client id = %q, want new-client", stored.ClientID)
+				}
+				requests := server.Requests()
+				if len(requests) != 1 || requests[0].Method != http.MethodPost || requests[0].Path != "/register" {
+					t.Fatalf("registration requests = %+v, want one POST /register", requests)
+				}
+			}
+			if tc.checkDCRRedirect {
+				requests := server.Requests()
+				if len(requests) != 1 || requests[0].Path != "/register" {
+					t.Fatalf("registration requests = %+v, want one POST /register", requests)
+				}
+				body := decodeRegistrationRequest(t, requests[0])
+				if !slices.Equal(body.RedirectURIs, []string{derivedURI}) {
+					t.Fatalf("request redirect_uris = %v, want [%s]", body.RedirectURIs, derivedURI)
+				}
+			}
+			if tc.secondResolve {
+				again, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
+				if err != nil {
+					t.Fatalf("second ResolveClient: %v", err)
+				}
+				if !reflect.DeepEqual(again, got) {
+					t.Fatalf("second resolve = %+v, want cached %+v", again, got)
+				}
+				if requests := server.Requests(); len(requests) != 1 {
+					t.Fatalf("second resolve made registration requests: %+v", requests)
+				}
+			}
+		})
+	}
+}
+
 func TestDCRRequestAndResponseValidation(t *testing.T) {
 	t.Parallel()
 
