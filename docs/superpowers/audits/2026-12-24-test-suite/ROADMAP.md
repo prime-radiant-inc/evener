@@ -611,13 +611,14 @@ Lane 4. Net -1,465 over 3 PRs. Risk: medium-high. Gate: none. Depends on: AP-D1,
 
 Lane 4. Net -100 over 1 PR. Risk: medium-high. Gate: none. Depends on: AP-C1.
 
-- **Steps:** Recipe D. Rebuild it on `newDelayedShell` and `commitDelayedShell`. First assert the durable failed record, so removing `appendStartForwardFailure` is caught. 54 files call it, so expect a few tests to change behavior.
-- **Proof:** Remove `appendStartForwardFailure`: the new durable-failed-record assertion fails.
+- **Status (2026-12-26):** Deletions complete (`#9800` / `57ace9f833`). Helper rebuild blocked — see the four failing fixtures in [`stage1-log/leftovers.md`](stage1-log/leftovers.md#6-stopped-createshell-rebuild) (`TestDelegateResourceSupervision_QuietShellAttentionCompletesNoActionWithoutSecondReport`, `TestRetirementSafetyNotificationPinsDelegateResident`, `TestRetirementSafetyDescendantShellResidentRunning`, and `TestRetirementSafetyColdJobWatchContent`).
+- **Steps:** Recipe D. Before rebuilding `createShell` on `newDelayedShell` and `commitDelayedShell`, first determine how production reaches a settled delegate with a live background job (see the comment at `agent/session_worktree_relock.go:402-412`) and preserve the retirement and notification assertions of those four fixtures as a prerequisite for the replacement. Reuse `TestJobCommitDelayedShellForwardFaultRecordsFailedStart` (`agent/job_shell_start_faults_test.go:12`) for the durable failed-start check instead of adding a duplicate assertion. 54 files call `createShell`, so expect a few tests to change behavior.
+- **Proof:** Remove `appendStartForwardFailure`: `TestJobCommitDelayedShellForwardFaultRecordsFailedStart` fails.
 - **Registries:** AP-D1 owns `FuzzJobManagerErrorRecoveryProgram`; `coverage-floors.txt`: lower the `agent` row by hand if the after-report is below it.
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
-| AP-C2 | `agent-jobs-watch-transcript-2` 3 | -100 | `agent/`: job_shell.go, jobs_test, jobs_testhelpers_test, cov_s1_createshell_test, job_manager_error_recovery_fuzz_test, session_worktree_orphan_test |
+| AP-C2 | `agent-jobs-watch-transcript-2` 3 | -100 | `agent/`: job_shell.go, jobs_test, jobs_testhelpers_test, cov_s1_createshell_test (deletions landed in `#9800`), job_manager_error_recovery_fuzz_test, session_worktree_orphan_test |
 
 #### AP-E2. Delete the test-only schema projection engine
 
@@ -1556,12 +1557,12 @@ In each lane: kit, then folds. Fold before splitting any file.
 
 Lane 3. Net +50 over 1 PR. Risk: low. Gate: none. Depends on: CV-03.
 
-- **Steps:** Recipe R. Wait for the first complete nightly profile. Confirm the gap there, then write the `mcpauth` reauthorization table. Drop any gap the profile does not show.
+- **Steps:** Recipe R. Wait for the first complete nightly profile for files the Ubuntu Go jobs instrument (`.github/workflows/coverage.yml`), confirm those gaps there, and write the `mcpauth` reauthorization table. Drop any Ubuntu-instrumented gap the profile does not show. Do **not** drop the Darwin-only `agent/internal/codemode/rss_darwin.go` based on the Ubuntu nightly profile: it is already covered by `agent/internal/codemode/rss_darwin_test.go` (`TestParseDarwinPSOutput` and `TestMeasureSubtreeRSSOfThisProcess`, added in `#9457` / `aa5c077fc1`), and if its coverage still needs verification, run a targeted Darwin profile.
 - **Proof:** Break each reauthorization transition: its row fails.
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
-| CV-06 | `x-coverage-tracking` 14 | +50 | `agent/internal/codemode/`: rss_darwin.go; `agent/mcpauth/`: transport.go; `agent/mcpprobe/`: anchor.go; `agent/internal/jobstore/`: output.go; `agent/provenance/`: provenance.go; `agent/`: watch_send_rail.go |
+| CV-06 | `x-coverage-tracking` 14 | +50 | `agent/internal/codemode/`: rss_darwin.go (covered on Darwin in `#9457`; verify only with a targeted Darwin profile); `agent/mcpauth/`: transport.go; `agent/mcpprobe/`: anchor.go; `agent/internal/jobstore/`: output.go; `agent/provenance/`: provenance.go; `agent/`: watch_send_rail.go |
 
 ### Wave 1, lane 4: Agent core
 
@@ -3298,18 +3299,19 @@ Lane 13. Net -1,135 over 3 PRs. Risk: medium. Gate: none. Depends on: nothing.
 
 Lane 13. Net -425 over 1 PR. Risk: medium. Gate: none. Depends on: GO-A1.
 
-- **Steps:** Recipe F. Largest pieces: 43 hand-built tests cover one failure-excerpt formatter; agent-shards refusals and the dev dispatcher are tested several times; Test files named for coverage rather than behavior.
+- **Steps:** Recipe F. The `replaySurveyFailures` consolidation in `cmd/evener-dev/agentshards_coverage_test.go` is already complete under DT-01 (`#9784` / `d642aeae92`, `TestReplaySurveyFailuresTable`); do not re-fold it here. Scope GO-G8 to the remaining helper, refusal, and dispatcher cases. Largest pieces: agent-shards refusals and the dev dispatcher are tested several times; test files named for coverage rather than behavior.
 - **Proof:** Accept a bad survey-parallel value; move the framework-line boundary; drop the prefix check.
 - **Docs:** files that name these tests: `docs/design/plans/02-codex-compat-and-config-targets.md`, `test/scenarios/evener-doctor-forensics.md`.
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
-| GO-G8 | `go-rest-1` 6, 7, 8; `go-rest-3` 16, 18 | -425 | `cmd/evener-dev/`: agentshards_coverage_test, agentshards_gaps_test, agentshards_e2e_test; `internal/plugins/`: marketplace_migration_test; `internal/devtool/scratch/`: scratch_gaps_test; `internal/devtool/covstmt/`: covstmt_test; `internal/launchconfig/`: coverage_test, io_test (+7 more) |
+| GO-G8 | `go-rest-1` 6, 7, 8; `go-rest-3` 16, 18 | -425 | `cmd/evener-dev/`: agentshards_coverage_test (remaining non-replay helpers/refusals/dispatcher only; replay fold completed under DT-01), agentshards_gaps_test, agentshards_e2e_test; `internal/plugins/`: marketplace_migration_test; `internal/devtool/scratch/`: scratch_gaps_test; `internal/devtool/covstmt/`: covstmt_test; `internal/launchconfig/`: coverage_test, io_test (+7 more) |
 
 #### DT-01. Shard failure replay as one table
 
 Lane 13. Net -350 over 1 PR. Risk: medium. Gate: none. Depends on: GO-A1.
 
+- **Status (2026-12-26):** Complete (`#9784` / `d642aeae92`, consolidated into `TestReplaySurveyFailuresTable` in `cmd/evener-dev/agentshards_coverage_test.go`). Preserved here and cross-referenced by GO-G8.
 - **Steps:** Recipe F. After GO-A1.
 - **Proof:** Drop one replayed failure line: its row fails.
 
