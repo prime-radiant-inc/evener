@@ -11,12 +11,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
-var (
-	atifMarshalIndent = json.MarshalIndent
-	atifMkdirAll      = os.MkdirAll
-	atifWriteFile     = os.WriteFile
-)
-
 // exportATIF reads a transcript JSONL file, converts it to an ATIF v1.7
 // trajectory, and writes the result to outPath.
 func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
@@ -33,14 +27,14 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 		opts.LaunchSystemPrompt = schema.LaunchSystemPromptBesideTranscript(transcriptPath)
 	}
 	traj := atif.Convert(transcriptData.Header, transcriptData.Entries, opts)
-	data, err := atifMarshalIndent(traj, "", "  ")
+	data, err := json.MarshalIndent(traj, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal ATIF: %w", err)
 	}
-	if err := atifMkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	if err := atifWriteFile(outPath, data, 0o644); err != nil {
+	if err := os.WriteFile(outPath, data, 0o644); err != nil {
 		return fmt.Errorf("write ATIF: %w", err)
 	}
 	return nil
