@@ -429,7 +429,7 @@ func TestServerAppWireThreadClearRefusesUnresolvedWorkAndStaleInstance(t *testin
 			params: appwire.ThreadClearParams{
 				Ref: "local:old", ClientMutationID: "clear-stale", ExpectedInstanceID: "not-old",
 			},
-			wantOutcome: ptrTo(appwire.MutationOutcomeNotAccepted),
+			wantOutcome: new(appwire.MutationOutcomeNotAccepted),
 			wantError:   "clear succeeded with a stale instance",
 		},
 	}
@@ -451,8 +451,6 @@ func TestServerAppWireThreadClearRefusesUnresolvedWorkAndStaleInstance(t *testin
 		})
 	}
 }
-
-func ptrTo[T any](v T) *T { return &v }
 
 func TestServerRejectsOldInstanceTurnMutationsAfterClear(t *testing.T) {
 	tests := []struct {
