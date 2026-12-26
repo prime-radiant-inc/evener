@@ -500,7 +500,8 @@ func TestConcurrentAppendsProjectInOrdinalOrderAcrossUpdatesAndReads(t *testing.
 			wg.Wait()
 
 			if tc.checkUpdates {
-				updates := append(initial, hx.updatesThrough(t, hx.writer.RecordedLength())...)
+				initial = append(initial, hx.updatesThrough(t, hx.writer.RecordedLength())...)
+				updates := initial
 				seen := map[string]bool{}
 				var versions, turnVersions []uint64
 				for _, params := range updates {
