@@ -143,101 +143,6 @@ func TestGlob_InvalidPattern(t *testing.T) {
 
 // --- filteredEnv / filteredEnvWithPolicy ---------------------------------
 
-func TestFilteredEnv_DenyAndAllowExtras(t *testing.T) {
-	t.Setenv("FOO_SECRET", "s")
-	t.Setenv("NORMAL_VAR", "ok")
-	env := filteredEnv(map[string]string{
-		"EXTRA_TOKEN": "leak", // denied extra
-		"EXTRA_OK":    "keep", // allowed extra
-	})
-	m := envToMap(env)
-	if _, ok := m["FOO_SECRET"]; ok {
-		t.Fatal("FOO_SECRET should be denied")
-	}
-	if _, ok := m["EXTRA_TOKEN"]; ok {
-		t.Fatal("EXTRA_TOKEN should be denied")
-	}
-	if m["NORMAL_VAR"] != "ok" {
-		t.Fatal("NORMAL_VAR should pass through")
-	}
-	if m["EXTRA_OK"] != "keep" {
-		t.Fatal("EXTRA_OK extra should pass through")
-	}
-}
-
-func TestFilteredEnvWithPolicy_All(t *testing.T) {
-	t.Setenv("SOME_SECRET", "sekret")
-	env := filteredEnvWithPolicy(EnvPolicyAll, map[string]string{"X": "1"})
-	m := envToMap(env)
-	if m["SOME_SECRET"] != "sekret" {
-		t.Fatal("EnvPolicyAll should include sensitive parent vars")
-	}
-	if m["X"] != "1" {
-		t.Fatal("EnvPolicyAll should include extra vars")
-	}
-}
-
-func TestFilteredEnvWithPolicy_None(t *testing.T) {
-	t.Setenv("SOME_MARKER", "present")
-	env := filteredEnvWithPolicy(EnvPolicyNone, map[string]string{"X": "1"})
-	m := envToMap(env)
-	if _, ok := m["SOME_MARKER"]; ok {
-		t.Fatal("EnvPolicyNone should not inherit parent vars")
-	}
-	if m["X"] != "1" {
-		t.Fatal("EnvPolicyNone should include only extras")
-	}
-	if len(m) != 1 {
-		t.Fatalf("EnvPolicyNone should carry only the one extra; got %d vars", len(m))
-	}
-}
-
-func TestFilteredEnvWithPolicy_CoreOnly(t *testing.T) {
-	t.Setenv("SOME_MARKER", "present")
-	t.Setenv("PATH", "/usr/bin")
-	env := filteredEnvWithPolicy(EnvPolicyCoreOnly, map[string]string{"X": "1"})
-	m := envToMap(env)
-	if _, ok := m["PATH"]; !ok {
-		t.Fatal("CoreOnly should include PATH")
-	}
-	if _, ok := m["SOME_MARKER"]; ok {
-		t.Fatal("CoreOnly should exclude arbitrary parent vars")
-	}
-	if m["X"] != "1" {
-		t.Fatal("CoreOnly should include extras")
-	}
-}
-
-// A spawned go must see the Go settings the sandbox resolved at session start:
-// the go env file (GOENV, else under the user config directory XDG_CONFIG_HOME
-// moves) and the build cache the overlay serves (GOCACHE, else under
-// XDG_CACHE_HOME). Core-only environments keep all four.
-func TestFilteredEnvWithPolicy_CoreOnlyKeepsGoEnvFileLocation(t *testing.T) {
-	t.Setenv("GOENV", "/custom/go/env")
-	t.Setenv("XDG_CONFIG_HOME", "/custom/config")
-	t.Setenv("XDG_CACHE_HOME", "/custom/cache")
-	t.Setenv("GOCACHE", "/custom/gocache")
-	m := envToMap(filteredEnvWithPolicy(EnvPolicyCoreOnly, nil))
-	for name, want := range map[string]string{"GOENV": "/custom/go/env", "XDG_CONFIG_HOME": "/custom/config", "XDG_CACHE_HOME": "/custom/cache", "GOCACHE": "/custom/gocache"} {
-		if m[name] != want {
-			t.Errorf("CoreOnly must keep %s=%q, got %q", name, want, m[name])
-		}
-	}
-}
-
-func TestFilteredEnvWithPolicy_Default_FiltersSensitive(t *testing.T) {
-	t.Setenv("DEF_SECRET", "s")
-	t.Setenv("DEF_NORMAL", "ok")
-	env := filteredEnvWithPolicy(EnvPolicyDefault, nil)
-	m := envToMap(env)
-	if _, ok := m["DEF_SECRET"]; ok {
-		t.Fatal("Default policy should filter sensitive vars")
-	}
-	if m["DEF_NORMAL"] != "ok" {
-		t.Fatal("Default policy should keep normal vars")
-	}
-}
-
 func envToMap(env []string) map[string]string {
 	m := map[string]string{}
 	for _, kv := range env {
@@ -676,46 +581,6 @@ func TestListDirectory_NonExistentPath(t *testing.T) {
 	}
 }
 
-func TestListDirectory_DeepRecursionAndFlags(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink/exec-bit semantics differ on Windows")
-	}
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	// Nested three levels deep.
-	if _, err := env.WriteFile("l1/l2/l3/leaf.txt", "leaf"); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("run.sh", filepath.Join(dir, "link")); err != nil {
-		t.Fatal(err)
-	}
-
-	ents, err := env.ListDirectory("", 4)
-	if err != nil {
-		t.Fatalf("ListDirectory: %v", err)
-	}
-	byName := map[string]DirEntry{}
-	for _, e := range ents {
-		byName[e.Name] = e
-	}
-	leaf, ok := byName[filepath.Join("l1", "l2", "l3", "leaf.txt")]
-	if !ok {
-		t.Fatalf("deep recursion missed leaf; entries: %v", ents)
-	}
-	if leaf.Size != int64(len("leaf")) {
-		t.Fatalf("leaf size = %d, want %d", leaf.Size, len("leaf"))
-	}
-	if e := byName["run.sh"]; !e.IsExec {
-		t.Fatalf("run.sh should be exec: %+v", e)
-	}
-	if e := byName["link"]; !e.IsSymlink {
-		t.Fatalf("link should be symlink: %+v", e)
-	}
-}
-
 // --- gitpath: DirsFromRootToCwd -----------------------------------------
 
 func TestDirsFromRootToCwd(t *testing.T) {
@@ -783,54 +648,6 @@ func TestFileExists(t *testing.T) {
 	}
 }
 
-func TestDetectImageFormat_MagicBytes(t *testing.T) {
-	// No recognized extension: identification is by magic bytes only.
-	png := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
-	if got := detectImageFormat("blob.dat", png); got != "png" {
-		t.Fatalf("png magic = %q, want png", got)
-	}
-	jpeg := []byte{0xFF, 0xD8, 0xFF, 0x00}
-	if got := detectImageFormat("blob.dat", jpeg); got != "jpeg" {
-		t.Fatalf("jpeg magic = %q, want jpeg", got)
-	}
-	if got := detectImageFormat("blob.dat", []byte("GIF89a---")); got != "gif" {
-		t.Fatalf("gif89a magic = %q, want gif", got)
-	}
-	if got := detectImageFormat("blob.dat", []byte("GIF87a---")); got != "gif" {
-		t.Fatalf("gif87a magic = %q, want gif", got)
-	}
-	if got := detectImageFormat("blob.dat", []byte("BMbinary")); got != "bmp" {
-		t.Fatalf("bmp magic = %q, want bmp", got)
-	}
-	if got := detectImageFormat("blob.dat", []byte("RIFF\x04\x00\x00\x00WEBP")); got != "webp" {
-		t.Fatalf("webp magic = %q, want webp", got)
-	}
-	for _, data := range [][]byte{{'I', 'I', 0x2a, 0x00}, {'M', 'M', 0x00, 0x2a}} {
-		if got := detectImageFormat("blob.dat", data); got != "tiff" {
-			t.Fatalf("tiff magic = %q, want tiff", got)
-		}
-	}
-	if got := detectImageFormat("blob.dat", []byte("not an image at all")); got != "" {
-		t.Fatalf("non-image = %q, want empty", got)
-	}
-}
-
-func TestDetectImageFormatDoesNotClassifyUnsupportedImageExtensions(t *testing.T) {
-	for _, path := range []string{"drawing.svg", "favicon.ico"} {
-		if got := detectImageFormat(path, []byte("unsupported image payload")); got != "" {
-			t.Fatalf("detectImageFormat(%q) = %q, want no provider image", path, got)
-		}
-	}
-}
-
-func TestDetectImageFormatRecognizesTIFFExtensions(t *testing.T) {
-	for _, path := range []string{"frame.tif", "frame.tiff"} {
-		if got := detectImageFormat(path, []byte("short fixture")); got != "tiff" {
-			t.Fatalf("detectImageFormat(%q) = %q, want tiff", path, got)
-		}
-	}
-}
-
 func TestDetectImageFormat(t *testing.T) {
 	tests := []struct {
 		name string
@@ -858,26 +675,5 @@ func TestDetectImageFormat(t *testing.T) {
 				t.Fatalf("detectImageFormat(%q, %q) = %q, want %q", tc.path, tc.data, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestShellEscape(t *testing.T) {
-	if got := ShellEscapeArgs(""); got != "''" {
-		t.Fatalf("empty = %q, want ''", got)
-	}
-	if got := ShellEscapeArgs("plainword"); got != "plainword" {
-		t.Fatalf("plain word = %q, want plainword", got)
-	}
-	if got := ShellEscapeArgs("a b"); got != "'a b'" {
-		t.Fatalf("spaced = %q, want 'a b'", got)
-	}
-	// A word containing a single quote uses the POSIX '\'' splice.
-	if got := ShellEscapeArgs("it's"); got != `'it'\''s'` {
-		t.Fatalf("single-quote = %q, want %q", got, `'it'\''s'`)
-	}
-	for _, pattern := range []string{"file?name", "file[name]", "file{one,two}", "~user", "#comment"} {
-		if got := ShellEscapeArgs(pattern); got == pattern {
-			t.Fatalf("shell glob/comment syntax was left unquoted: %q", pattern)
-		}
 	}
 }

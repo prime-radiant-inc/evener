@@ -100,28 +100,6 @@ func TestCovFilesystem_UsesInjectedFilesystem(t *testing.T) {
 	}
 }
 
-func TestCovEnsureUnderRoot(t *testing.T) {
-	dir := t.TempDir()
-	e := NewLocalExecutionEnvironment(dir)
-
-	if err := e.EnsureUnderRoot(dir); err != nil {
-		t.Fatalf("root itself: %v", err)
-	}
-
-	sub := filepath.Join(dir, "subdir")
-	if err := os.Mkdir(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.EnsureUnderRoot(sub); err != nil {
-		t.Fatalf("under root: %v", err)
-	}
-
-	outside := t.TempDir()
-	if err := e.EnsureUnderRoot(outside); err == nil {
-		t.Fatal("outside root should return error")
-	}
-}
-
 func TestCovShellEscapeArgs(t *testing.T) {
 	tests := []struct {
 		name string

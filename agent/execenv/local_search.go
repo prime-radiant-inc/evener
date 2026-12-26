@@ -203,19 +203,6 @@ func resolveGrepDir(path, rootDir string) string {
 	return dir
 }
 
-// buildRipgrepArgs builds the ripgrep argument vector for a Grep call. It is the
-// pure arg-construction core: a fixed no-heading / no-color prefix, then exactly
-// one output-mode flag (files-with-matches / count / line-number), then a NUL
-// path delimiter and the per-file size cap, then optional case-insensitivity
-// and glob filter, then the trailing pattern and directory.
-func buildRipgrepArgs(outputMode string, caseInsensitive bool, globFilter, pattern, dir string, contextLines int) []string {
-	filters := []string(nil)
-	if strings.TrimSpace(globFilter) != "" {
-		filters = []string{globFilter}
-	}
-	return buildRipgrepArgsWithFilters(outputMode, caseInsensitive, filters, pattern, dir, contextLines)
-}
-
 func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFilters []string, pattern, dir string, contextLines int) []string {
 	// --line-buffered flushes each matching record so a timeout can keep the
 	// complete ones. rgCapture cancels rg once the retained cap and its tail
