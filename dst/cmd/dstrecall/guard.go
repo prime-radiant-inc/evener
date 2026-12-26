@@ -86,6 +86,9 @@ func (o *options) guard() error {
 			_ = os.Remove(p.bin)
 		}
 		_ = os.RemoveAll(filepath.Join(p.dir, "work", "ios"))
+		for _, note := range p.notes {
+			fmt.Printf("%s: %s\n", patch, note)
+		}
 		for _, plan := range plans {
 			name := strings.TrimSuffix(filepath.Base(plan), ".json")
 			what := became[name]

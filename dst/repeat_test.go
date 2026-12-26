@@ -843,6 +843,40 @@ func TestWhatHappensDuringTheLastLookIsKept(t *testing.T) {
 	}
 }
 
+// A page that never finishes loading is what the program did wrong, and no lack
+// of the simulator: the run goes on, and the other checks have their say.
+func TestAPageThatNeverFinishesLoadingIsStuck(t *testing.T) {
+	const filter = `import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+const host = spawn("sh", ["dst/clients/web/run.sh"], { stdio: ["pipe", "pipe", "inherit"] });
+const surveys = new Set();
+let asked = "";
+createInterface({ input: process.stdin }).on("line", (line) => host.stdin.write((asked = line) + "\n")).on("close", () => host.stdin.end());
+createInterface({ input: host.stdout }).on("line", (line) => {
+	const r = JSON.parse(line);
+	const key = (id) => JSON.parse(asked).client + " " + id;
+	if (asked.includes('"do":"survey"')) surveys.add(key(r.result?.act));
+	for (const a of r.acts ?? []) if (surveys.has(key(a.act))) Object.assign(a, { taken: false, reason: "still loading: the end of the world" });
+	process.stdout.write((r.acts?.length > 0 ? JSON.stringify(r) : line) + "\n");
+});
+`
+	dir := t.TempDir()
+	web := filepath.Join(dir, "web")
+	if err := errors.Join(os.Mkdir(web, 0o700), os.WriteFile(filepath.Join(web, "filter.mjs"), []byte(filter), 0o600),
+		os.WriteFile(filepath.Join(web, "run.sh"), []byte("exec node "+web+"/filter.mjs\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	runs, out := replay(t, `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},{"at":3000,"do":"start","on":"web-1","chat":2,"text":"m2 [say]"}]}`, "-hosts", dir)
+	kinds := map[string]int{}
+	for _, p := range runs[0].Problems {
+		kinds[p.Kind]++
+	}
+	if len(kinds) != 1 || kinds["stuck"] != 4 { // two clients on two conversations
+		t.Errorf("%v:\n%s", kinds, out)
+	}
+}
+
 // Each of these faults strikes only if the simulated machine does what a real
 // one does.
 func TestAFaultMeetsWhatARealOneWould(t *testing.T) {

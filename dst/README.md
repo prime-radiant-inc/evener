@@ -126,7 +126,10 @@ applies is reported as not built, and `dstrecall` ends with an error.
 A run that the simulator itself broke off (`harness`, such as too much memory, or a failure of its own)
 is no evidence, whatever it reported before: neither with the fix undone, nor when the current code is to
 confirm it. `dstrecall` counts such seeds apart, as `cut_off`. An endless loop of the program (`spin`) and a
-program that does not come up (`start`) end a run too, but they are findings.
+program that does not come up (`start`) end a run too, but they are findings. `doubtful_seeds` names the
+seeds that the current code fails as well, now or with other interleavings: look at them as at any other
+finding. `notes` says when a case could not be built with marks, or when `-clients` left the iPhone out and
+its part of the patch in place.
 
 For a missed case, `dstrecall` also says whether the simulator got there at all. The
 program it searches counts how often each place ran that the patch changes; that
@@ -297,7 +300,8 @@ has come of it. Such a request must not make another copy.
 - When a check fails on current code, first assume that the simulator is wrong.
   Read the trace, then confirm the bug on real processes with `real/run.mjs`.
 - `harness` problems mean that a program used something the simulated machine
-  does not have. Add it; do not ignore it. `missed` is only for a step of a plan that was
+  does not have, or that a client host failed. Add it; do not ignore it. What Evener itself
+  never finishes, such as a page that is loading for ever, is `stuck`. `missed` is only for a step of a plan that was
   not carried out or came to nothing.
 
 ## Known differences from a real machine

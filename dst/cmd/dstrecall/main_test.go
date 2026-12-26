@@ -125,8 +125,49 @@ func TestASearchCountsNoRunThatTheSimulatorCutOff(t *testing.T) {
 	} {
 		o := options{clean: simulator(t, x.clean...), out: t.TempDir(), n: 4, jobs: 1, seed: 1, limit: time.Hour, count: true}
 		v := o.search(program{name: "case", dir: t.TempDir(), bin: simulator(t, x.undone...), env: os.Environ()})
-		if v.BuildErr != "" || v.Seeds != 4 || v.Hits != x.hits || v.Found != (x.hits > 0) || v.CutOff != x.off || v.Doubtful != x.doubtful {
+		if v.BuildErr != "" || v.Seeds != 4 || v.Hits != x.hits || v.Found != (x.hits > 0) || v.CutOff != x.off || v.Doubtful != x.doubtful || len(v.AlsoNow) != x.doubtful {
 			t.Errorf("%s: %+v", name, v)
+		}
+	}
+}
+
+// A case that is searched without its marks, or with a part of its fix still in,
+// is measured for less than it seems to be.
+func TestAProgramSaysWhatItLacks(t *testing.T) {
+	dir := t.TempDir()
+	builder := `#!/bin/sh
+marks=
+while [ $# -gt 0 ]; do
+	case $1 in -marks) marks=1 ;; -work) work=$2 ;; esac
+	shift
+done
+mkdir -p "$work/src"
+[ -z "$marks" ] || [ -n "$MARKABLE" ] || exit 1
+echo '["a.go:1"]' >"$work/marks.json"
+`
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(builder), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	change := "--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1 @@\n-new\n+old\n"
+	program, phone := fmt.Sprintf(change, "hub/server.go"), fmt.Sprintf(change, "ios/A.swift")
+	for _, x := range []struct {
+		patch, markable string
+		notes           int
+	}{{program, "1", 0}, {program, "", 1}, {program + phone, "1", 1}, {program + phone, "", 2}} {
+		t.Setenv("MARKABLE", x.markable)
+		patch := filepath.Join(t.TempDir(), "undo.patch")
+		if err := os.WriteFile(patch, []byte(x.patch), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o := options{clean: simulator(t, ""), out: t.TempDir(), clients: "web", n: 1, jobs: 1, limit: time.Hour}
+		p := o.build("case", patch)
+		if p.err != "" || len(p.notes) != x.notes {
+			t.Errorf("%q, markable %q: %d notes %q, %s", x.patch, x.markable, len(p.notes), p.notes, p.err)
+		}
+		p.bin = o.clean
+		if v := o.search(p); len(v.Notes) != x.notes {
+			t.Errorf("the verdict has the notes %q", v.Notes)
 		}
 	}
 }

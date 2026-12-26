@@ -46,7 +46,7 @@ func (r *Runner) alive() int {
 
 func (r *Runner) surveyOnce(chat *Chat, whole bool) map[string]map[string][]string {
 	w := r.W
-	ended := map[*Client]bool{}
+	ended, loading := map[*Client]bool{}, map[*Client]bool{}
 	var asked []*Client
 	action := map[string]any{"do": "survey"}
 	if !whole {
@@ -57,10 +57,16 @@ func (r *Runner) surveyOnce(chat *Chat, whole bool) map[string]map[string][]stri
 			continue
 		}
 		taken, why := r.actThen(c, action, func(taken bool, why string) {
-			ended[c] = true
-			if !taken {
-				w.fault("harness", fmt.Sprintf("%s could not be surveyed: %s", c.ID, why))
+			if ended[c] = true; taken {
+				return
 			}
+			// What never finishes loading is the program's doing. Its page is not
+			// compared, because only a part of it is there.
+			kind := "harness"
+			if strings.Contains(why, "still loading: ") {
+				kind, loading[c] = "stuck", true
+			}
+			w.fault(kind, fmt.Sprintf("%s could not be surveyed: %s", c.ID, why))
 		})
 		if taken || why == "pending" {
 			asked = append(asked, c)
@@ -78,6 +84,9 @@ func (r *Runner) surveyOnce(chat *Chat, whole bool) map[string]map[string][]stri
 	}
 	screens := map[string]map[string][]string{}
 	for _, c := range asked {
+		if loading[c] {
+			continue
+		}
 		if !ended[c] {
 			w.fault("stuck", fmt.Sprintf("%s: not everything of chat %d opens", c.ID, chat.Slot))
 			continue

@@ -91,11 +91,13 @@ type verdict struct {
 	Hits     int      `json:"hits,omitempty"` // with -count, how many seeds find it
 	Seeds    int      `json:"seeds"`
 	Doubtful int      `json:"doubtful,omitempty"` // failures that the current code shows too
-	CutOff   int      `json:"cut_off,omitempty"`  // seeds that show nothing, because the simulator broke off that run, or one that was to confirm it
+	AlsoNow  []uint64 `json:"doubtful_seeds,omitempty"`
+	CutOff   int      `json:"cut_off,omitempty"` // seeds that show nothing, because the simulator broke off that run, or one that was to confirm it
 	CutFirst string   `json:"cut_first,omitempty"`
 	Seconds  float64  `json:"seconds"`
 	BuildErr string   `json:"build_error,omitempty"`
 	Marks    []mark   `json:"marks,omitempty"` // what the patch changes, and whether it ran at all
+	Notes    []string `json:"notes,omitempty"` // in what the case differs from one that is measured in full
 }
 
 // mark is a place that the undone fix changes. A missed case whose places
@@ -221,9 +223,12 @@ func (o *options) run() error {
 			fmt.Println(string(b))
 		}
 	}
-	found, broken, missed, never, cut, open := 0, 0, 0, 0, 0, 0
+	found, broken, missed, never, cut, open, noted := 0, 0, 0, 0, 0, 0, 0
 	for _, v := range all {
 		cut += v.CutOff
+		if len(v.Notes) > 0 {
+			noted++
+		}
 		if v.CutOff > 0 && !v.Found {
 			open++
 		}
@@ -243,6 +248,9 @@ func (o *options) run() error {
 	fmt.Printf("%d of %d found; %d did not build\n", found, len(all), broken)
 	if missed > 0 {
 		fmt.Printf("of %d missed ones with marks, %d never ran what was undone\n", missed, never)
+	}
+	if noted > 0 {
+		fmt.Printf("%d were searched without their marks or without a part of their patch, as their notes say\n", noted)
 	}
 	if cut > 0 {
 		fmt.Printf("%d seeds show nothing, because the simulator broke a run off; %d of the cases not found have such seeds\n", cut, open)
@@ -287,6 +295,7 @@ type program struct {
 	name, dir, bin, err string
 	env                 []string
 	places              []string // what is marked in it
+	notes               []string // what it lacks
 }
 
 func (o *options) build(name, patch string) program {
@@ -310,7 +319,7 @@ func (o *options) build(name, patch string) program {
 		args = append(args, "-o", p.bin, "./cmd/evener")
 	}
 	marked := slices.Insert(slices.Clone(args), 2, "-marks")
-	if err := exec.CommandContext(context.Background(), "go", marked...).Run(); err == nil {
+	if said, unmarked := exec.CommandContext(context.Background(), "go", marked...).CombinedOutput(); unmarked == nil {
 		b, err := os.ReadFile(filepath.Join(work, "marks.json"))
 		if err != nil {
 			return fail(err, nil)
@@ -320,6 +329,8 @@ func (o *options) build(name, patch string) program {
 		}
 	} else if out, err := exec.CommandContext(context.Background(), "go", args...).CombinedOutput(); err != nil {
 		return fail(err, out)
+	} else {
+		p.notes = append(p.notes, fmt.Sprintf("nothing is marked, because the build with marks failed: %v: %.600s", unmarked, said))
 	}
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
 		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"),
@@ -329,6 +340,7 @@ func (o *options) build(name, patch string) program {
 				if !ofProgram && !ofOthers {
 					return fail(errors.New("the patch changes only iPhone code, and -clients leaves the iPhone out"), nil)
 				}
+				p.notes = append(p.notes, "the iPhone's part of the patch is not undone, because -clients leaves the iPhone out")
 				return p
 			}
 			host := filepath.Join(work, "ios")
@@ -342,7 +354,7 @@ func (o *options) build(name, patch string) program {
 }
 
 func (o *options) search(p program) verdict {
-	v := verdict{Case: p.name}
+	v := verdict{Case: p.name, Notes: p.notes}
 	for _, place := range p.places {
 		v.Marks = append(v.Marks, mark{Place: place})
 	}
@@ -381,6 +393,7 @@ func (o *options) search(p program) verdict {
 				}
 				if fails {
 					v.Doubtful++
+					v.AlsoNow = append(v.AlsoNow, f.seed)
 					continue
 				}
 				cut = why
