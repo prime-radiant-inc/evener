@@ -75,7 +75,9 @@ The hub can run a task on a timetable, so you don't need `cron` or a CI schedule
 
 A Manager can find, watch and control sessions its hub can reach, including sessions you started separately, sessions on connected hosts and other Managers.
 
-When starting a native Evener session, select **Start as Manager** under **Advanced** on the web or **Options** → **Agent** on iOS. The hub rejects this option for external ACP harnesses. From the command line, use `evener serve --manager`. A one-shot run can't be a Manager.
+When starting a native Evener session, select **Start as Manager** under **Advanced** on the web or **Options** → **Agent** on iOS. The hub rejects this option for external ACP harnesses.
+
+From the command line, use `evener serve --manager` for native Evener or `evener serve --manager --acp-harness <id>` for an installed ACP harness configured for full mode. A one-shot run can't be a Manager.
 
 The choice is permanent for that session. It survives resume, restart and Clear; forks and new sessions don't get it. The session list marks Managers with a chip.
 

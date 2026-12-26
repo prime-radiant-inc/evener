@@ -9,10 +9,12 @@ the AppWire `thread/start` parameters. Manager is an immutable session
 property: an existing session cannot gain or lose it.
 
 Choose **Start as Manager** under **Advanced** on the web or **Options** on
-iOS. The hub rejects `manager: true` for ACP launches. From a shell,
-`evener serve --manager` starts a Manager with native Evener or a full-mode
-ACP harness. A one-shot `evener` invocation has no hub connection, so it has
-no Manager mode.
+iOS. The hub rejects `manager: true` for ACP launches.
+
+From a shell, `evener serve --manager` starts a native Evener Manager. To use
+an installed ACP harness configured for full mode, run
+`evener serve --manager --acp-harness <id>`. A one-shot `evener` invocation
+has no hub connection, so it has no Manager mode.
 
 A Manager can observe and control local and remote sessions its hub can reach,
 regardless of who started them. For a native Manager with the `delegate` tool,

@@ -254,9 +254,9 @@ recipient's session ref in `delegate_send`'s `to` field. With ACP delegation
 alone, `delegate_send` takes a `child_id` and only follows up with a delegate.
 
 A native top-level session, including a Manager, can receive a message without
-peer tools. An external ACP session can receive one only if it started in full
-mode or in traditional mode with `tools = true`. Other ACP sessions can appear
-in the peer list but refuse delivery.
+peer tools. An ACP session needs a live full-mode host to receive messages.
+Traditional ACP sessions can appear in the peer list. Even with `tools = true`,
+they lack the authenticated binding the hub checks before delivery.
 
 The hub identifies the sender from its live binding, resumes an exited receiver,
 and delivers over `evener/session/message` once the receiver has a live binding.

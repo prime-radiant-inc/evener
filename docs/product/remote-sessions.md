@@ -49,8 +49,9 @@ without the id and makes a session for every request.
 
 A session with peer tools can list and message sessions across a bridge in
 either direction. It asks its own hub, which asks the hub at the other end of
-the bridge. Listed ACP sessions must have started with [Evener tools enabled
-to receive messages](session-input.md#messages-from-other-sessions).
+the bridge. ACP sessions [need full mode to receive messages](session-input.md#messages-from-other-sessions).
+Traditional sessions can appear in the list but cannot receive messages, even
+with `tools = true`.
 
 The controller opens the bridge and identifies itself, then either hub can send
 requests over it. The controller answers a host's hub for two operations only:
