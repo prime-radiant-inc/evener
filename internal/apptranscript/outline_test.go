@@ -3,6 +3,7 @@ package apptranscript
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -544,6 +545,186 @@ func TestStripToOutlineShortSkillAndMemoryTargets(t *testing.T) {
 	}
 }
 
+// TestStripToOutlineAskUser covers the ask_user outline: the question list and
+// shorthand preserve multi-select, option details and reasoning, inline
+// arguments stay attached within the larger ask_user limit, and option text
+// falls back to the historical detail key only when description is absent.
+func TestStripToOutlineAskUser(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		args            map[string]any
+		wantBodyOmitted bool
+		wantArgsKept    bool
+		want            []appwire.OutlineAskUserQuestion
+	}{
+		{
+			name: "keeps_larger_arguments",
+			args: map[string]any{
+				"questions": []map[string]any{
+					{
+						"header":   "Deploy",
+						"question": "Ship it?",
+						"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+					},
+					map[string]any{"header": "Notify", "question": "Tell the team?"},
+				},
+				"padding": strings.Repeat("p", 3<<10),
+			},
+			wantArgsKept: true,
+			want: []appwire.OutlineAskUserQuestion{
+				{
+					Header:        "Deploy",
+					Question:      "Ship it?",
+					OptionLabels:  []string{"Yes", "No"},
+					OptionDetails: []string{"", ""},
+				},
+				{Header: "Notify", Question: "Tell the team?"},
+			},
+		},
+		{
+			name: "keeps_multi_select",
+			args: map[string]any{
+				"questions": []map[string]any{
+					{
+						"header":       "Pick",
+						"question":     "Which ones?",
+						"multi_select": true,
+						"options":      []map[string]string{{"label": "A"}, {"label": "B"}},
+					},
+				},
+				"padding": strings.Repeat("p", 17<<10),
+			},
+			wantBodyOmitted: true,
+			want: []appwire.OutlineAskUserQuestion{
+				{
+					Header:        "Pick",
+					Question:      "Which ones?",
+					OptionLabels:  []string{"A", "B"},
+					OptionDetails: []string{"", ""},
+					MultiSelect:   true,
+				},
+			},
+		},
+		{
+			name: "normalizes_shorthand",
+			args: map[string]any{
+				"header":       "Pick",
+				"question":     "Which ones?",
+				"multi_select": true,
+				"options":      []map[string]string{{"label": "A"}, {"label": "B"}},
+				"padding":      strings.Repeat("p", 17<<10),
+			},
+			wantBodyOmitted: true,
+			want: []appwire.OutlineAskUserQuestion{
+				{
+					Header:        "Pick",
+					Question:      "Which ones?",
+					OptionLabels:  []string{"A", "B"},
+					OptionDetails: []string{"", ""},
+					MultiSelect:   true,
+				},
+			},
+		},
+		{
+			name: "keeps_option_details_and_reasoning",
+			args: map[string]any{
+				"questions": []map[string]any{
+					{
+						"header":        "Pick",
+						"question":      "Which ones?",
+						"multi_select":  true,
+						"why":           "It changes the plan.",
+						"if_unanswered": "Assume A.",
+						"options": []map[string]string{
+							{"label": "A", "description": "The first option."},
+							{"label": "B", "description": "The second option."},
+						},
+					},
+				},
+				"padding": strings.Repeat("p", 17<<10),
+			},
+			wantBodyOmitted: true,
+			want: []appwire.OutlineAskUserQuestion{
+				{
+					Header:        "Pick",
+					Question:      "Which ones?",
+					OptionLabels:  []string{"A", "B"},
+					OptionDetails: []string{"The first option.", "The second option."},
+					MultiSelect:   true,
+					Why:           "It changes the plan.",
+					IfUnanswered:  "Assume A.",
+				},
+			},
+		},
+		{
+			name: "reads_legacy_detail_key",
+			args: map[string]any{
+				"questions": []map[string]any{
+					{
+						"question": "Which ones?",
+						"options": []map[string]string{
+							{"label": "A", "detail": "The first option."},
+							{"label": "B", "detail": "The second option."},
+						},
+					},
+				},
+			},
+			want: []appwire.OutlineAskUserQuestion{
+				{
+					Question:      "Which ones?",
+					OptionLabels:  []string{"A", "B"},
+					OptionDetails: []string{"The first option.", "The second option."},
+				},
+			},
+		},
+		{
+			name: "blank_description_wins_over_legacy_detail",
+			args: map[string]any{
+				"questions": []map[string]any{
+					{
+						"question": "Which ones?",
+						"options": []map[string]string{
+							{"label": "A", "description": "", "detail": "legacy"},
+							{"label": "B", "detail": "legacy only"},
+						},
+					},
+				},
+			},
+			want: []appwire.OutlineAskUserQuestion{
+				{
+					Question:      "Which ones?",
+					OptionLabels:  []string{"A", "B"},
+					OptionDetails: []string{"", "legacy only"},
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := StripToOutline(appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      "ask_user",
+				ArgumentsJSON: string(encoded),
+			})
+			if got.BodyOmitted != tc.wantBodyOmitted {
+				t.Fatalf("BodyOmitted = %v, want %v", got.BodyOmitted, tc.wantBodyOmitted)
+			}
+			if tc.wantArgsKept && got.ArgumentsJSON != string(encoded) {
+				t.Fatalf("ask_user arguments were stripped at %d bytes", len(encoded))
+			}
+			if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil {
+				t.Fatalf("AskUser meta = %+v", got.OutlineMeta)
+			}
+			if !reflect.DeepEqual(got.OutlineMeta.AskUser.Questions, tc.want) {
+				t.Fatalf("AskUser questions = %+v, want %+v", got.OutlineMeta.AskUser.Questions, tc.want)
+			}
+		})
+	}
+}
+
 func TestStripToOutlineAskUserKeepsLargerArguments(t *testing.T) {
 	questions := make([]map[string]any, 0, 2)
 	questions = append(questions,
@@ -818,6 +999,241 @@ func TestStripToOutlineBinaryAndImages(t *testing.T) {
 	}
 }
 
+// TestExtractOutlineMetaTaskList covers the task_list outline: the mutation
+// bit, the summary named by the last operation, and the auto-started and
+// unchanged-active cases that both recorded markers and legacy snapshots
+// expose.
+func TestExtractOutlineMetaTaskList(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		args          string
+		raw           json.RawMessage
+		checkMutation bool
+		wantMutation  bool
+		wantSummary   string
+	}{
+		{
+			name:          "add names new task",
+			args:          `{"add":[{"description":"Write tests","status":"in_progress"}]}`,
+			checkMutation: true,
+			wantMutation:  true,
+			wantSummary:   "Write tests",
+		},
+		{
+			name:        "update names recorded task",
+			args:        `{"update":[{"id":1,"notes":"Reproduced in 3 of 20 runs.","status":"in_progress"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Reproduce the settle race","status":"in_progress"},{"id":2,"description":"Order the drain before settle","status":"open"}]`),
+			wantSummary: "Reproduce the settle race · in_progress",
+		},
+		{
+			name:        "update folds to auto-started task",
+			args:        `{"update":[{"id":1,"notes":"Reproduced in 3 of 20 runs.","status":"done"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Reproduce the settle race","status":"done"},{"id":2,"description":"Order the drain before settle","status":"in_progress"},{"id":3,"description":"Run the race detector again","status":"open"}]`),
+			wantSummary: "Order the drain before settle · in_progress",
+		},
+		{
+			name:        "last addition wins",
+			args:        `{"add":[{"description":"Reproduce the settle race"},{"description":"Order the drain before settle"},{"description":"Run the race detector again"}]}`,
+			wantSummary: "Run the race detector again",
+		},
+		{
+			name:        "update follows add",
+			args:        `{"add":[{"description":"First add"}],"update":[{"id":1,"status":"done"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Existing task","status":"in_progress"},{"id":2,"description":"Next task","status":"open"}]`),
+			wantSummary: "Existing task · done",
+		},
+		{
+			name:        "add-only ignores unchanged active task",
+			args:        `{"add":[{"description":"First follow-up"},{"description":"Second follow-up"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Active task","status":"in_progress","started":false}]`),
+			wantSummary: "Second follow-up",
+		},
+		{
+			name:        "recorded auto-start wins",
+			args:        `{"update":[{"id":1,"status":"done"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Active task","status":"done","settled":true},{"id":2,"description":"Next task","status":"in_progress","started":true}]`),
+			wantSummary: "Next task · in_progress",
+		},
+		{
+			name:        "legacy snapshot falls back to auto-start",
+			args:        `{"update":[{"id":1,"status":"done"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Active task","status":"done"},{"id":2,"description":"Next task","status":"in_progress"}]`),
+			wantSummary: "Next task · in_progress",
+		},
+		{
+			name:        "reasserted active task leaves update summary",
+			args:        `{"update":[{"id":1,"status":"done"}]}`,
+			raw:         json.RawMessage(`[{"id":1,"description":"Active task","status":"done","settled":true},{"id":2,"description":"Already active","status":"in_progress","started":false}]`),
+			wantSummary: "Active task · done",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := ExtractOutlineMeta(appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      "task_list",
+				ArgumentsJSON: tc.args,
+				Raw:           tc.raw,
+			})
+			if meta == nil {
+				t.Fatal("OutlineMeta = nil")
+			}
+			if tc.checkMutation {
+				if meta.TaskMutation == nil || *meta.TaskMutation != tc.wantMutation {
+					t.Fatalf("TaskMutation = %v, want %v", meta.TaskMutation, tc.wantMutation)
+				}
+			}
+			if meta.TaskSummary != tc.wantSummary {
+				t.Fatalf("TaskSummary = %q, want %q", meta.TaskSummary, tc.wantSummary)
+			}
+		})
+	}
+}
+
+// TestExtractOutlineMetaJobWatch covers the job_watch outline: list counts,
+// single-watch summaries, the summary-only clear result, and pending/missing
+// inspect records.
+func TestExtractOutlineMetaJobWatch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        string
+		raw         json.RawMessage
+		wantRecords []appwire.OutlineWatchRecord
+		wantSummary string
+		wantHasBody bool
+	}{
+		{
+			name: "list and recent records",
+			raw:  json.RawMessage(`{"watches":[{"watch_id":"w1","watching":true,"source":"shell","condition":"output_match: done","deliveries":2}],"recent_watches":[{"watch_id":"w0","source":"shell","end_reason":"fired"}]}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w1", State: "watching", Source: "shell", Condition: "output_match: done", Deliveries: 2},
+				{ID: "w0", State: "ended", Source: "shell", EndReason: "fired"},
+			},
+			wantSummary: "1 active · 1 ended",
+			wantHasBody: true,
+		},
+		{
+			name: "create result record",
+			args: `{"source":"job_1","output_match":"done"}`,
+			raw:  json.RawMessage(`{"watch_id":"w2","source":"job_1","watching":true,"output_match":"done"}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w2", State: "watching", Source: "job_1", Condition: "output_match: done"},
+			},
+			wantSummary: "w2 · watching",
+			wantHasBody: true,
+		},
+		{
+			name: "list counts two active",
+			args: `{"operation":"list"}`,
+			raw:  json.RawMessage(`{"watches":[{"watch_id":"w1","source":"self","watching":true},{"watch_id":"w2","source":"self","watching":true}],"count":2}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w1", State: "watching", Source: "self"},
+				{ID: "w2", State: "watching", Source: "self"},
+			},
+			wantSummary: "2 active",
+			wantHasBody: true,
+		},
+		{
+			name: "list counts ended",
+			args: `{"operation":"list"}`,
+			raw:  json.RawMessage(`{"watches":[],"recent_watches":[{"watch_id":"w0","source":"self","end_reason":"fired"}]}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w0", State: "ended", Source: "self", EndReason: "fired"},
+			},
+			wantSummary: "0 active · 1 ended",
+			wantHasBody: true,
+		},
+		{
+			name: "inspect names watch state",
+			args: `{"operation":"inspect","watch_id":"w1"}`,
+			raw:  json.RawMessage(`{"watch_id":"w1","source":"self","watching":true,"deliveries":1}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w1", State: "watching", Source: "self", Deliveries: 1},
+			},
+			wantSummary: "w1 · watching",
+			wantHasBody: true,
+		},
+		{
+			name: "clear names watch state",
+			args: `{"operation":"clear","watch_id":"w1"}`,
+			raw:  json.RawMessage(`{"watch_id":"w1","source":"self","watching":false,"replaced_existing":false,"fired":false}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w1", State: "cleared", Source: "self"},
+			},
+			wantSummary: "w1 · cleared",
+			wantHasBody: false,
+		},
+		{
+			name: "clear keeps summary only",
+			args: `{"operation":"clear","watch_id":"watch_1"}`,
+			raw:  json.RawMessage(`{"watch_id":"watch_1","source":"self","watching":false,"replaced_existing":false,"fired":false}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "watch_1", State: "cleared", Source: "self"},
+			},
+			wantSummary: "watch_1 · cleared",
+			wantHasBody: false,
+		},
+		{
+			name: "list keeps body",
+			args: `{"operation":"list"}`,
+			raw:  json.RawMessage(`{"watches":[{"watch_id":"watch_1","watching":true,"source":"self"}]}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "watch_1", State: "watching", Source: "self"},
+			},
+			wantSummary: "1 active",
+			wantHasBody: true,
+		},
+		{
+			name: "inspect keeps body",
+			args: `{"operation":"inspect","watch_id":"watch_1"}`,
+			raw:  json.RawMessage(`{"watch_id":"watch_1","source":"self","watching":true,"deliveries":1}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "watch_1", State: "watching", Source: "self", Deliveries: 1},
+			},
+			wantSummary: "watch_1 · watching",
+			wantHasBody: true,
+		},
+		{
+			name: "inspect miss is missing",
+			raw:  json.RawMessage(`{"watch_id":"w9","watching":false}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w9", State: "missing"},
+			},
+			wantSummary: "w9 · missing",
+			wantHasBody: true,
+		},
+		{
+			name: "inspect pending",
+			raw:  json.RawMessage(`{"watch_id":"w10","watching":false,"source":"job_1"}`),
+			wantRecords: []appwire.OutlineWatchRecord{
+				{ID: "w10", State: "pending", Source: "job_1"},
+			},
+			wantSummary: "w10 · pending",
+			wantHasBody: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := ExtractOutlineMeta(appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      "job_watch",
+				ArgumentsJSON: tc.args,
+				Raw:           tc.raw,
+			})
+			if meta == nil {
+				t.Fatal("OutlineMeta = nil")
+			}
+			if !reflect.DeepEqual(meta.WatchRecords, tc.wantRecords) {
+				t.Fatalf("WatchRecords = %+v, want %+v", meta.WatchRecords, tc.wantRecords)
+			}
+			if meta.WatchSummary != tc.wantSummary {
+				t.Fatalf("WatchSummary = %q, want %q", meta.WatchSummary, tc.wantSummary)
+			}
+			if meta.WatchHasBody == nil || *meta.WatchHasBody != tc.wantHasBody {
+				t.Fatalf("WatchHasBody = %v, want %v", meta.WatchHasBody, tc.wantHasBody)
+			}
+		})
+	}
+}
+
 func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
 	task := appwire.ThreadItem{
 		Type:          "commandExecution",
@@ -860,6 +1276,219 @@ func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
 	}
 	if rec := createdMeta.WatchRecords[0]; rec.ID != "w2" || rec.State != "watching" {
 		t.Fatalf("create watch record = %+v", rec)
+	}
+}
+
+// TestExtractOutlineMetaCommandSummaries covers the outline summary target
+// and detail of edit_file, read_file, list_dir, web_fetch, grep and glob,
+// including the strip paths that retain the extracted metadata.
+func TestExtractOutlineMetaCommandSummaries(t *testing.T) {
+	pagedOutput := strings.Repeat("entry.go\t1\n", 80) +
+		"\n\n2 entries (offset 0) \u2014 more with list_dir(offset=2)\nWalk stopped at 3 entries (total unenumerated)."
+	webOutput := `{"answer":"` + strings.Repeat("The release notes list three fixes. ", 40) +
+		`","content_type":"text/html","raw_file":"/tmp/evener/web/release-notes.html","size_bytes":48213,"url":"https://example.com/release-notes"}`
+	for _, tc := range []struct {
+		name              string
+		tool              string
+		args              string
+		output            string
+		status            string
+		wantTarget        string
+		wantDetail        string
+		checkDetail       bool
+		strip             bool
+		wantArgsCleared   bool
+		wantOutputCleared bool
+	}{
+		{
+			name:            "edit_file edits replacement",
+			tool:            "edit_file",
+			args:            `{"file_path":"/repo/a.go","edits":[{"old_string":"a\nb","new_string":"a\nc\nd"}],"padding":"` + strings.Repeat("p", 3<<10) + `"}`,
+			wantTarget:      "/repo/a.go",
+			wantDetail:      "+3 -2",
+			checkDetail:     true,
+			strip:           true,
+			wantArgsCleared: true,
+		},
+		{
+			name:        "edit_file top-level replacement",
+			tool:        "edit_file",
+			args:        `{"file_path":"/repo/a.go","old_string":"one","new_string":"one\ntwo"}`,
+			wantTarget:  "/repo/a.go",
+			wantDetail:  "+2 -1",
+			checkDetail: true,
+		},
+		{
+			name:        "read_file numbered rows",
+			tool:        "read_file",
+			args:        `{"file_path":"agent/tree.go","limit":2,"offset":2}`,
+			output:      "2\t\n3\tfunc settle() {}\n\n[lines 2-3/3 (EOF)]",
+			wantTarget:  "agent/tree.go",
+			wantDetail:  "lines 2-3",
+			checkDetail: true,
+		},
+		{
+			name:        "list_dir simple",
+			tool:        "list_dir",
+			args:        `{"path":"agent"}`,
+			output:      "drain_test.go\t14\ntree.go\t32\ntree_test.go\t39\n\n3 entries",
+			wantTarget:  "agent",
+			wantDetail:  "3 entries",
+			checkDetail: true,
+		},
+		{
+			name:              "list_dir paged",
+			tool:              "list_dir",
+			args:              `{"path":"agent"}`,
+			output:            pagedOutput,
+			wantTarget:        "agent",
+			wantDetail:        "2 entries",
+			checkDetail:       true,
+			strip:             true,
+			wantOutputCleared: true,
+		},
+		{
+			name:        "list_dir empty",
+			tool:        "list_dir",
+			args:        `{"path":"agent"}`,
+			output:      "0 entries",
+			wantTarget:  "agent",
+			wantDetail:  "0 entries",
+			checkDetail: true,
+		},
+		{
+			name:        "list_dir unfooted",
+			tool:        "list_dir",
+			args:        `{"path":"agent"}`,
+			output:      "a.go\nb.go\nc.go",
+			wantTarget:  "agent",
+			wantDetail:  "3 entries",
+			checkDetail: true,
+		},
+		{
+			name:              "web_fetch recorded size",
+			tool:              "web_fetch",
+			args:              `{"url":"https://example.com/release-notes"}`,
+			output:            webOutput,
+			wantTarget:        "https://example.com/release-notes",
+			wantDetail:        "48213 bytes",
+			checkDetail:       true,
+			strip:             true,
+			wantOutputCleared: true,
+		},
+		{
+			name:        "web_fetch fallback size",
+			tool:        "web_fetch",
+			args:        `{"url":"https://example.com/a"}`,
+			output:      "short page",
+			wantTarget:  "https://example.com/a",
+			wantDetail:  "10 bytes",
+			checkDetail: true,
+		},
+		{
+			name:        "grep excludes truncation note",
+			tool:        "grep",
+			args:        `{"pattern":"package agent"}`,
+			output:      "1:package agent\n\n[results truncated at 1; raise head_limit for more]",
+			wantTarget:  "\"package agent\"",
+			wantDetail:  "1 hit",
+			checkDetail: true,
+		},
+		{
+			name:        "glob excludes exclusion note",
+			tool:        "glob",
+			args:        `{"pattern":"*.go"}`,
+			output:      "\n\n0 matches after excluding gitignored paths",
+			wantTarget:  "*.go",
+			wantDetail:  "",
+			checkDetail: true,
+		},
+		{
+			name:       "write_file with truncated arguments",
+			tool:       "write_file",
+			args:       `{"file_path":"agent/tr`,
+			status:     appwire.TurnStatusFailed,
+			wantTarget: "",
+		},
+		{
+			name:       "read_file with no arguments",
+			tool:       "read_file",
+			args:       "",
+			status:     appwire.TurnStatusFailed,
+			wantTarget: "",
+		},
+		{
+			name:       "edit_file with unreadable patch",
+			tool:       "edit_file",
+			args:       `{"patch":"*** Begin Patch\n*** Add File: `,
+			status:     appwire.TurnStatusFailed,
+			wantTarget: "",
+		},
+		{
+			name:       "write_file whose path is the tool name",
+			tool:       "write_file",
+			args:       `{"file_path":"write_file"}`,
+			status:     appwire.TurnStatusFailed,
+			wantTarget: "write_file",
+		},
+		{
+			name:       "read_file names its file",
+			tool:       "read_file",
+			args:       `{"file_path":"agent/tree.go"}`,
+			status:     appwire.TurnStatusFailed,
+			wantTarget: "agent/tree.go",
+		},
+		{
+			name:            "stripped file tool keeps no tool name target",
+			tool:            "write_file",
+			args:            `{"contents":"` + strings.Repeat("c", 3<<10),
+			output:          "unexpected end of JSON input",
+			status:          appwire.TurnStatusFailed,
+			wantTarget:      "",
+			strip:           true,
+			wantArgsCleared: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      tc.tool,
+				ArgumentsJSON: tc.args,
+				Output:        tc.output,
+				Status:        tc.status,
+			}
+			meta := ExtractOutlineMeta(item)
+			target, detail := "", ""
+			if meta != nil {
+				target, detail = meta.SummaryTarget, meta.SummaryDetail
+			}
+			if target != tc.wantTarget {
+				t.Fatalf("SummaryTarget = %q, want %q", target, tc.wantTarget)
+			}
+			if tc.checkDetail && detail != tc.wantDetail {
+				t.Fatalf("SummaryDetail = %q, want %q", detail, tc.wantDetail)
+			}
+			if !tc.strip {
+				return
+			}
+			stripped := StripToOutline(item)
+			if tc.wantArgsCleared && stripped.ArgumentsJSON != "" {
+				t.Fatalf("stripped ArgumentsJSON = %d bytes, want cleared", len(stripped.ArgumentsJSON))
+			}
+			if tc.wantOutputCleared && stripped.Output != "" {
+				t.Fatalf("stripped Output = %d bytes, want cleared", len(stripped.Output))
+			}
+			strippedTarget, strippedDetail := "", ""
+			if stripped.OutlineMeta != nil {
+				strippedTarget, strippedDetail = stripped.OutlineMeta.SummaryTarget, stripped.OutlineMeta.SummaryDetail
+			}
+			if strippedTarget != tc.wantTarget {
+				t.Fatalf("stripped SummaryTarget = %q, want %q", strippedTarget, tc.wantTarget)
+			}
+			if tc.checkDetail && strippedDetail != tc.wantDetail {
+				t.Fatalf("stripped SummaryDetail = %q, want %q", strippedDetail, tc.wantDetail)
+			}
+		})
 	}
 }
 
@@ -1346,6 +1975,150 @@ func TestExtractOutlineMetaWatchClearHasNoBody(t *testing.T) {
 	meta = ExtractOutlineMeta(inspect)
 	if meta == nil || meta.WatchHasBody == nil || !*meta.WatchHasBody {
 		t.Fatalf("inspect WatchHasBody = %+v, want a body", meta)
+	}
+}
+
+// TestExtractOutlineMetaDelegate covers the delegate outline: recorded send
+// state, pending calls, launch receipts, legacy sends that keep their agent
+// after stripping, and raw state winning over a receipt.
+func TestExtractOutlineMetaDelegate(t *testing.T) {
+	legacyRaw, err := json.Marshal(map[string]any{
+		"delegate_id":    "dlg_7",
+		"transcript_ref": "local:child",
+		"status":         "completed",
+		"response":       strings.Repeat("x", 4096),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchReceipt := `{"delegate_id":"dlg_42","child_session_id":"child_1","type":"delegate","status":"running","name":"scout","transcript_ref":"local:child_1","note":"` +
+		strings.Repeat("x", 600) + `"}`
+	for _, tc := range []struct {
+		name            string
+		tool            string
+		args            string
+		output          string
+		raw             json.RawMessage
+		strip           bool
+		wantBodyOmitted bool
+		wantRawCleared  bool
+		want            appwire.OutlineDelegateMeta
+	}{
+		{
+			name: "completed send",
+			tool: "delegate_send",
+			args: `{"to":"dlg_7","message":"audit the parser"}`,
+			raw:  json.RawMessage(`{"delegate_id":"dlg_7","transcript_ref":"<host>:child","status":"completed","action":"send","running_in_background":false,"exhaustion_budget":"turns","exhaustion_limit":12,"reason":"done"}`),
+			want: appwire.OutlineDelegateMeta{
+				DelegateID:       "dlg_7",
+				TranscriptRef:    "<host>:child",
+				Status:           "completed",
+				Reason:           "done",
+				ExhaustionBudget: "turns",
+				ExhaustionLimit:  12,
+				PromptPreview:    "audit the parser",
+				Action:           "send",
+			},
+		},
+		{
+			name: "pending send",
+			tool: "delegate_send",
+			args: `{"to":"dlg_8","content":"wait for me","run_in_background":true}`,
+			want: appwire.OutlineDelegateMeta{
+				DelegateID:          "dlg_8",
+				PromptPreview:       "wait for me",
+				Action:              "delegate_send",
+				RunningInBackground: true,
+			},
+		},
+		{
+			name: "create delegate",
+			tool: "delegate",
+			args: `{"prompt":"map the package","run_in_background":true}`,
+			raw:  json.RawMessage(`{"delegate_id":"dlg_9","transcript_ref":"child_ref","status":"running"}`),
+			want: appwire.OutlineDelegateMeta{
+				DelegateID:          "dlg_9",
+				TranscriptRef:       "child_ref",
+				Status:              "running",
+				PromptPreview:       "map the package",
+				Action:              "delegate",
+				RunningInBackground: true,
+			},
+		},
+		{
+			name:            "legacy send keeps agent after strip",
+			tool:            "job_send_message",
+			args:            `{"target":"job_3","message":"audit the parser"}`,
+			raw:             legacyRaw,
+			strip:           true,
+			wantBodyOmitted: true,
+			wantRawCleared:  true,
+			want: appwire.OutlineDelegateMeta{
+				DelegateID:    "dlg_7",
+				TranscriptRef: "local:child",
+				Status:        "completed",
+				PromptPreview: "audit the parser",
+				Action:        "job_send_message",
+			},
+		},
+		{
+			name:            "launch receipt output",
+			tool:            "delegate",
+			output:          launchReceipt,
+			strip:           true,
+			wantBodyOmitted: true,
+			want: appwire.OutlineDelegateMeta{
+				DelegateID:    "dlg_42",
+				TranscriptRef: "local:child_1",
+				Status:        "running",
+				Action:        "delegate",
+			},
+		},
+		{
+			name:   "raw wins over receipt",
+			tool:   "delegate_send",
+			output: launchReceipt,
+			raw:    json.RawMessage(`{"delegate_id":"dlg_raw","transcript_ref":"local:raw","status":"completed"}`),
+			want: appwire.OutlineDelegateMeta{
+				DelegateID:    "dlg_raw",
+				TranscriptRef: "local:raw",
+				Status:        "completed",
+				Action:        "delegate_send",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      tc.tool,
+				ArgumentsJSON: tc.args,
+				Output:        tc.output,
+				Raw:           tc.raw,
+			}
+			meta := ExtractOutlineMeta(item)
+			if meta == nil || meta.Delegate == nil {
+				t.Fatalf("Delegate = %+v", meta)
+			}
+			if *meta.Delegate != tc.want {
+				t.Fatalf("delegate = %+v, want %+v", meta.Delegate, tc.want)
+			}
+			if !tc.strip {
+				return
+			}
+			stripped := StripToOutline(item)
+			if stripped.BodyOmitted != tc.wantBodyOmitted {
+				t.Fatalf("BodyOmitted = %v, want %v", stripped.BodyOmitted, tc.wantBodyOmitted)
+			}
+			if tc.wantRawCleared && len(stripped.Raw) != 0 {
+				t.Fatalf("Raw = %d bytes, want cleared", len(stripped.Raw))
+			}
+			if stripped.OutlineMeta == nil || stripped.OutlineMeta.Delegate == nil {
+				t.Fatalf("stripped delegate = %+v", stripped.OutlineMeta)
+			}
+			if *stripped.OutlineMeta.Delegate != tc.want {
+				t.Fatalf("stripped delegate = %+v, want %+v", stripped.OutlineMeta.Delegate, tc.want)
+			}
+		})
 	}
 }
 
