@@ -153,7 +153,7 @@ func TestWatchCadencesDeriveNextFireFromTheClockFireNotAnyDelivery(t *testing.T)
 	match := start.Add(90 * time.Second)
 	freezeClockAt(jm, match)
 	chunk := []byte("ready\n")
-	jm.feedJobOutput(rec.JobID, chunk, int64(len(chunk)))
+	jm.feedJobOutputWithProvenance(rec.JobID, chunk, int64(len(chunk)), nil)
 
 	jm.mu.Lock()
 	ring := append([]time.Time(nil), cfg.deliveryTimes...)

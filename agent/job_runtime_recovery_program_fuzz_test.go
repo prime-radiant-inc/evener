@@ -347,13 +347,13 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 		t.Fatalf("foreground promotion output = %+v", res)
 	}
 	foundLiveWork := false
-	for _, handle := range jm.liveWorkHandles() {
+	for _, handle := range jm.liveShellHandles() {
 		if handle.dir == "/virtual/promoted" && strings.Contains(handle.handle, res.JobID) {
 			foundLiveWork = true
 		}
 	}
 	if !foundLiveWork {
-		t.Fatalf("live work handles = %+v, want promoted shell %q", jm.liveWorkHandles(), res.JobID)
+		t.Fatalf("live work handles = %+v, want promoted shell %q", jm.liveShellHandles(), res.JobID)
 	}
 	done, ok := jobDone(jm, res.JobID)
 	if !ok {
@@ -380,7 +380,7 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 	if err != nil {
 		t.Fatalf("new delayed shell: %v", err)
 	}
-	jm.abandonRunningJob(delayed.rec.JobID)
+	jm.abandonRunningJobs()
 	select {
 	case <-delayed.done:
 	default:
@@ -741,7 +741,7 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	if err != nil || output != p.liveOutput || total != int64(len(p.liveOutput)) || truncated {
 		t.Fatalf("terminal session output = %q, %d, %v, %v", output, total, truncated, err)
 	}
-	head, headTotal, headTruncated, err := jm.readOutputHead(rec.JobID, shellInlineOutputBytes)
+	head, headTotal, headTruncated, err := jm.readOutputFromHead(rec.JobID, shellInlineOutputBytes)
 	if err != nil || head != p.liveOutput || headTotal != int64(len(p.liveOutput)) || headTruncated {
 		t.Fatalf("terminal session output head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
@@ -790,13 +790,13 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	if err != nil || total != int64(len(payload)) || !truncated || !strings.Contains(output, p.marker) {
 		t.Fatalf("pruned terminal tail = %q, %d, %v, %v", output, total, truncated, err)
 	}
-	head, headTotal, headTruncated, err := jm.readOutputHead(rec.JobID, shellInlineOutputBytes)
+	head, headTotal, headTruncated, err := jm.readOutputFromHead(rec.JobID, shellInlineOutputBytes)
 	if err != nil || headTotal != int64(len(payload)) || !headTruncated || !strings.Contains(head, p.marker) {
 		t.Fatalf("pruned terminal head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
-	dropped, err := jm.outputDropped(rec.JobID)
-	if err != nil || dropped <= 0 {
-		t.Fatalf("pruned output dropped bytes = %d, %v", dropped, err)
+	parts, err := jm.readOutputHeadTail(rec.JobID, shellInlineOutputBytes, shellInlineOutputBytes, shellInlineOutputBytes)
+	if err != nil || parts.retainedStart <= 0 {
+		t.Fatalf("pruned output dropped bytes = %d, %v", parts.retainedStart, err)
 	}
 }
 

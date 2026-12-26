@@ -395,12 +395,16 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 
 	ended := 0
 	h.jm.mu.Lock()
+	liveAfter := make(map[*watchConfig]struct{}, len(h.jm.watches))
+	for _, cfg := range h.jm.watches {
+		liveAfter[cfg] = struct{}{}
+	}
+	h.jm.mu.Unlock()
 	for _, cfg := range liveBefore {
-		if _, live := watchKeyForConfigLocked(h.jm, cfg); !live {
+		if _, live := liveAfter[cfg]; !live {
 			ended++
 		}
 	}
-	h.jm.mu.Unlock()
 
 	// Isolate the no-send notification rail by shape. A job-finished notification
 	// replaces the generic event reason with the concrete terminal reason, so the
@@ -456,7 +460,7 @@ func (h *ws_harness) applyFeed(op ws_op) {
 		return
 	}
 	h.feedOffsets[jobID] += int64(len(chunk))
-	h.jm.feedJobOutput(jobID, chunk, h.feedOffsets[jobID])
+	h.jm.feedJobOutputWithProvenance(jobID, chunk, h.feedOffsets[jobID], nil)
 }
 
 func (h *ws_harness) applyProgressTick(op ws_op) {

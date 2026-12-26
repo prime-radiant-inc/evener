@@ -33,22 +33,23 @@ func TestStableShellNotificationExcerpt_NonTerminalRecord(t *testing.T) {
 	}
 }
 
-func TestStableShellNotificationExcerpt_OutputPathError(t *testing.T) {
+func TestStableShellNotificationExcerptWithReadTranscript_OutputPathError(t *testing.T) {
 	t.Parallel()
 	rec := &jobstore.JobRecord{
 		JobID:       "j1",
 		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
 		OutputPath:  "/nonexistent/path/output.log",
 		OutputBytes: 0,
 	}
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", rec)
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
 	// readClosedJobOutput fails to open the nonexistent path.
 	if got.text != "" {
 		t.Fatalf("expected empty excerpt for stat error, got %#v", got)
 	}
 }
 
-func TestStableShellNotificationExcerpt_OutputBytesMismatch(t *testing.T) {
+func TestStableShellNotificationExcerptWithReadTranscript_OutputBytesMismatch(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	outputPath := filepath.Join(dir, "output.log")
@@ -58,16 +59,17 @@ func TestStableShellNotificationExcerpt_OutputBytesMismatch(t *testing.T) {
 	rec := &jobstore.JobRecord{
 		JobID:       "j1",
 		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
 		OutputPath:  outputPath,
 		OutputBytes: 999, // mismatch with actual file size
 	}
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", rec)
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
 	if got.text != "" {
 		t.Fatalf("expected empty excerpt for bytes mismatch, got %#v", got)
 	}
 }
 
-func TestStableShellNotificationExcerpt_ValidOutput(t *testing.T) {
+func TestStableShellNotificationExcerptWithReadTranscript_ValidOutput(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	content := "line one\nline two\nline three\n"
@@ -78,10 +80,11 @@ func TestStableShellNotificationExcerpt_ValidOutput(t *testing.T) {
 	rec := &jobstore.JobRecord{
 		JobID:       "j1",
 		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
 		OutputPath:  outputPath,
 		OutputBytes: int64(len(content)),
 	}
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", rec)
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
 	if got.text == "" {
 		t.Fatalf("expected non-empty excerpt, got %#v", got)
 	}
@@ -90,7 +93,7 @@ func TestStableShellNotificationExcerpt_ValidOutput(t *testing.T) {
 	}
 }
 
-func TestStableShellNotificationExcerpt_EmptyOutputFile(t *testing.T) {
+func TestStableShellNotificationExcerptWithReadTranscript_EmptyOutputFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	outputPath := filepath.Join(dir, "output.log")
@@ -100,16 +103,17 @@ func TestStableShellNotificationExcerpt_EmptyOutputFile(t *testing.T) {
 	rec := &jobstore.JobRecord{
 		JobID:       "j1",
 		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
 		OutputPath:  outputPath,
 		OutputBytes: 0,
 	}
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", rec)
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
 	if got.text != "" {
 		t.Fatalf("expected empty excerpt for empty file, got %#v", got)
 	}
 }
 
-func TestStableShellNotificationExcerpt_DefaultPath(t *testing.T) {
+func TestStableShellNotificationExcerptWithReadTranscript_DefaultPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	jobsDir := filepath.Join(dir, "jobs")
@@ -126,9 +130,10 @@ func TestStableShellNotificationExcerpt_DefaultPath(t *testing.T) {
 	rec := &jobstore.JobRecord{
 		JobID:       "job-shell",
 		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
 		OutputBytes: int64(len(content)),
 	}
-	got := stableShellNotificationExcerpt(storePath, rec)
+	got := stableShellNotificationExcerptWithReadTranscript(storePath, rec, transcriptReaderAbsent)
 	if got.text == "" {
 		t.Fatalf("expected non-empty excerpt from default path, got %#v", got)
 	}

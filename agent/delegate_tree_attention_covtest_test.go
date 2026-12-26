@@ -11,7 +11,7 @@ import (
 func TestReconcileDelegateAttentionFromTranscripts_NilController(t *testing.T) {
 	t.Parallel()
 	var c *delegateTreeController
-	err := c.reconcileDelegateAttentionFromTranscripts()
+	err := c.reconcileDelegateAttentionFromTranscriptsPreserving(nil)
 	if err == nil {
 		t.Fatal("expected error for nil controller")
 	}
@@ -21,7 +21,7 @@ func TestReconcileDelegateAttentionFromTranscripts_NilController(t *testing.T) {
 // with no eligible delegates (lines 70-76, 96-100).
 func TestReconcileDelegateAttentionFromTranscripts_Empty(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	if err := c.reconcileDelegateAttentionFromTranscripts(); err != nil {
+	if err := c.reconcileDelegateAttentionFromTranscriptsPreserving(nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -638,9 +638,9 @@ func TestDelegateControllerStopReconcilesRecoveryRequiredSettlementFailure(t *te
 	c, path := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
-	claim, continueRun, err := c.BeginSettlement(lease)
+	claim, continueRun, err := c.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun || claim == nil {
-		t.Fatalf("BeginSettlement = claim:%#v continue:%t err:%v", claim, continueRun, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", claim, continueRun, err)
 	}
 	if err := c.store.Close(); err != nil {
 		t.Fatalf("Close store before settlement failure: %v", err)
@@ -706,9 +706,9 @@ func TestDelegateControllerRecoveryStabilizationWaitsForAdmittedSteer(t *testing
 	if err != nil {
 		t.Fatalf("BeginSteerPersistence: %v", err)
 	}
-	finalizationClaim, continueRun, err := c.BeginFinalization(lease, delegateSettlementTerminal)
+	finalizationClaim, continueRun, err := c.BeginRunFinalization(lease, delegateSettlementTerminal, nil)
 	if err != nil || continueRun || finalizationClaim == nil {
-		t.Fatalf("BeginFinalization = claim:%#v continue:%t err:%v", finalizationClaim, continueRun, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", finalizationClaim, continueRun, err)
 	}
 	c.mu.Lock()
 	c.live[lease.delegateID].attentionIDs = []string{"attention-recovery"}

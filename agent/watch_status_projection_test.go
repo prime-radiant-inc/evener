@@ -109,7 +109,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			want.ID = watchID
 			want.CreatedAt = frozenTestTime.UTC().Format(time.RFC3339Nano)
 
-			got := jm.liveWatchStatuses()
+			got := jm.liveWatchStatusesForSession(jm.sessionID)
 			if len(got) != 1 {
 				t.Fatalf("liveWatchStatuses = %+v, want exactly one row", got)
 			}
@@ -324,7 +324,7 @@ func installOutputWatchForDeliveryTimes(t *testing.T, jm *jobManager) (string, s
 	feed := func() {
 		chunk := []byte("hit\n")
 		offset += int64(len(chunk))
-		jm.feedJobOutput(rec.JobID, chunk, offset)
+		jm.feedJobOutputWithProvenance(rec.JobID, chunk, offset, nil)
 	}
 	return res.WatchID, rec.JobID, feed
 }
@@ -373,7 +373,7 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 		}
 	}
 
-	statuses := jm.liveWatchStatuses()
+	statuses := jm.liveWatchStatusesForSession(jm.sessionID)
 	if len(statuses) != 1 {
 		t.Fatalf("liveWatchStatuses = %+v, want exactly the one live watch", statuses)
 	}
@@ -429,7 +429,7 @@ func TestWatchDeliveryTimesStampFromTheJobManagerClock(t *testing.T) {
 	jm.now = func() time.Time { return deliveredAt }
 	feed()
 
-	statuses := jm.liveWatchStatuses()
+	statuses := jm.liveWatchStatusesForSession(jm.sessionID)
 	if len(statuses) != 1 {
 		t.Fatalf("liveWatchStatuses = %+v, want one row", statuses)
 	}
@@ -529,7 +529,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 	}
 	want := formatWatchStatuses(cfgs)
 
-	got := jm.liveWatchStatuses()
+	got := jm.liveWatchStatusesForSession(jm.sessionID)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("liveWatchStatuses = %+v, want the pure formatter's %+v", got, want)
 	}
@@ -540,7 +540,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 				i, prev.Source, prev.ID, cur.Source, cur.ID, got)
 		}
 	}
-	if again := jm.liveWatchStatuses(); !reflect.DeepEqual(again, got) {
+	if again := jm.liveWatchStatusesForSession(jm.sessionID); !reflect.DeepEqual(again, got) {
 		t.Fatalf("liveWatchStatuses is not stable across calls:\n%+v\n%+v", got, again)
 	}
 
@@ -548,7 +548,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 	// callers rely on to tell "no watches now" from "cannot answer for this
 	// session".
 	empty := newTestJM(t)
-	if rows := empty.liveWatchStatuses(); rows == nil || len(rows) != 0 {
+	if rows := empty.liveWatchStatusesForSession(empty.sessionID); rows == nil || len(rows) != 0 {
 		t.Fatalf("liveWatchStatuses for a manager with no watches = %#v, want a non-nil empty slice", rows)
 	}
 }

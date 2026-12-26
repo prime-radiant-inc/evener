@@ -8,7 +8,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// reconcileDelegateAttentionFromTranscripts is the bootstrap boundary that
+// reconcileDelegateAttentionFromTranscriptsPreserving is the bootstrap boundary that
 // rebuilds owed attention from transcripts. A delegate that no longer owes
 // attention must leave the drive's line entirely: its per-delegate attention
 // state — wake IDs, restore failures, park and drive turn — goes with it, so a
@@ -21,7 +21,7 @@ func TestReconcileDelegateAttentionDropsStateForDelegatesThatOweNothing(t *testi
 		"dlg_stale": {driveTurn: 7, parked: true, restoreFailures: 3},
 	}
 	c.mu.Unlock()
-	if err := c.reconcileDelegateAttentionFromTranscripts(); err != nil {
+	if err := c.reconcileDelegateAttentionFromTranscriptsPreserving(nil); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	c.mu.Lock()
@@ -54,7 +54,7 @@ func TestReconcileDelegateAttentionPreservesStateForDelegatesThatStillOwe(t *tes
 	c.mu.Lock()
 	c.attentionStateLocked("dlg_owed").driveTurn = 7
 	c.mu.Unlock()
-	if err := c.reconcileDelegateAttentionFromTranscripts(); err != nil {
+	if err := c.reconcileDelegateAttentionFromTranscriptsPreserving(nil); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	c.mu.Lock()
@@ -111,7 +111,7 @@ func TestReconcileDelegateAttentionBackfillsOnlyUnjournaledRows(t *testing.T) {
 	}
 	c.mu.Unlock()
 
-	if err := c.reconcileDelegateAttentionFromTranscripts(); err != nil {
+	if err := c.reconcileDelegateAttentionFromTranscriptsPreserving(nil); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 

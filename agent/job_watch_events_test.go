@@ -360,14 +360,14 @@ func TestOutputMatchHonorsScanOffsetThroughFeedPath(t *testing.T) {
 	// A chunk whose end offset is at or below the scan offset is already covered:
 	// it must not fire.
 	below := []byte("server ready\n")
-	jm.feedJobOutput(rec.JobID, below, scanOffset)
+	jm.feedJobOutputWithProvenance(rec.JobID, below, scanOffset, nil)
 	if len(notified) != 0 {
 		t.Fatalf("a chunk ending at the scan offset must not fire; got %d", len(notified))
 	}
 
 	// A later chunk whose end offset is past the scan offset must fire.
 	above := []byte("server ready\n")
-	jm.feedJobOutput(rec.JobID, above, scanOffset+int64(len(above)))
+	jm.feedJobOutputWithProvenance(rec.JobID, above, scanOffset+int64(len(above)), nil)
 	if len(notified) != 1 {
 		t.Fatalf("a post-scan chunk must fire once; got %d", len(notified))
 	}
@@ -464,7 +464,7 @@ func TestOutputMatchDropsOnEndOffsetRegression(t *testing.T) {
 	}
 
 	// First feed at offset 200 fires and arms the last-seen offset.
-	jm.feedJobOutput(rec.JobID, []byte("server ready\n"), 200)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 200, nil)
 	if len(notified) != 1 {
 		t.Fatalf("first feed must fire once; got %d", len(notified))
 	}
@@ -472,7 +472,7 @@ func TestOutputMatchDropsOnEndOffsetRegression(t *testing.T) {
 
 	// A regressed end offset (100 < 200) must drop the chunk before the matcher
 	// and raise exactly one warning notification.
-	jm.feedJobOutput(rec.JobID, []byte("server ready\n"), 100)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 100, nil)
 	if len(notified) != 1 {
 		t.Fatalf("a regressed feed must enqueue exactly one warning; got %d: %+v", len(notified), notified)
 	}

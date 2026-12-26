@@ -281,7 +281,7 @@ func TestActiveShellOutputSuppressesLongRunningReminder(t *testing.T) {
 	for step := range 9 {
 		r.advance(20 * time.Minute)
 		offset += int64(len(chunk))
-		r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+		r.sess.jobManager.feedJobOutputWithProvenance(jobID, chunk, offset, nil)
 		if got := len(r.woken); got != 0 {
 			t.Fatalf("step %d: wakes = %d while shell produces output, want 0", step, got)
 		}
@@ -352,7 +352,7 @@ func TestLongRunningReminderCapsAtTwoAndResetsOnNewOutput(t *testing.T) {
 
 	// New output proves the job is alive and resets the cadence for a future silent stretch.
 	chunk := []byte("alive again\n")
-	r.sess.jobManager.feedJobOutput(jobID, chunk, int64(len(chunk)))
+	r.sess.jobManager.feedJobOutputWithProvenance(jobID, chunk, int64(len(chunk)), nil)
 	r.advance(longRunningJobSilenceInterval - time.Minute)
 	if got := len(r.woken); got != 0 {
 		t.Fatalf("wakes before fresh silence window = %d, want 0", got)
@@ -627,7 +627,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		r.advance(longRunningJobSilenceInterval - time.Minute)
 		// Before jobB fires at T=111m, jobA emits output and leaves the silent stretch.
 		chunk := []byte("alive\n")
-		r.sess.jobManager.feedJobOutput(jobA, chunk, int64(len(chunk)))
+		r.sess.jobManager.feedJobOutputWithProvenance(jobA, chunk, int64(len(chunk)), nil)
 		r.advance(time.Minute)
 
 		reminders := r.reminders()
@@ -691,7 +691,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		r.advance(longRunningJobSilenceInterval)
 		// Before delivery, jobA resumes printing and ends its silent stretch.
 		chunk := []byte("resumed\n")
-		r.sess.jobManager.feedJobOutput(jobA, chunk, int64(len(chunk)))
+		r.sess.jobManager.feedJobOutputWithProvenance(jobA, chunk, int64(len(chunk)), nil)
 
 		survivors, _, _ := r.sess.filterDeliverableJobNotifications(r.sess.drainJobNotifications())
 		if len(survivors) != 0 {
@@ -708,7 +708,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		r2.reminders()
 		// Both hit their final reminder at T=110m while parked, then resumed prints.
 		r2.advance(longRunningJobSilenceInterval)
-		r2.sess.jobManager.feedJobOutput(resumed, chunk, int64(len(chunk)))
+		r2.sess.jobManager.feedJobOutputWithProvenance(resumed, chunk, int64(len(chunk)), nil)
 
 		kept, _, _ := r2.sess.filterDeliverableJobNotifications(r2.sess.drainJobNotifications())
 		if len(kept) != 1 {
@@ -758,7 +758,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		emitHeartbeat := func() {
 			chunk := []byte("heartbeat\n")
 			offset += int64(len(chunk))
-			r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+			r.sess.jobManager.feedJobOutputWithProvenance(jobID, chunk, offset, nil)
 		}
 
 		// Wake 1: three 20m intervals (60m > 55m) must still fire a bounded wake
@@ -823,7 +823,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 			r.advance(20 * time.Minute)
 			chunk := []byte("heartbeat\n")
 			offset += int64(len(chunk))
-			r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+			r.sess.jobManager.feedJobOutputWithProvenance(jobID, chunk, offset, nil)
 		}
 		if got := len(r.woken); got != 0 {
 			t.Fatalf("wakes for actively printing shell with no parked goal = %d, want 0", got)
@@ -873,7 +873,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		// Fresh output ends the exhausted silence stretch and re-arms the reminder
 		// budget so a subsequent quiet yield holds the goal for the next phase.
 		chunk := []byte("phase 2 started\n")
-		r.sess.jobManager.feedJobOutput(jobID, chunk, int64(len(chunk)))
+		r.sess.jobManager.feedJobOutputWithProvenance(jobID, chunk, int64(len(chunk)), nil)
 		if !r.sess.jobManager.hasSupervisedRunningJobs() {
 			t.Fatal("fresh output after an exhausted silence stretch must re-arm goal supervision")
 		}
@@ -902,7 +902,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		pingHolder := func() {
 			chunk := []byte("still running\n")
 			holderOff += int64(len(chunk))
-			r.sess.jobManager.feedJobOutput(holderJob, chunk, holderOff)
+			r.sess.jobManager.feedJobOutputWithProvenance(holderJob, chunk, holderOff, nil)
 		}
 		for range 6 {
 			r.advance(20 * time.Minute)

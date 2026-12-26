@@ -50,9 +50,9 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	}
 }
 
-// TestReadOutputHeadLiveAndStorePaths covers readOutputHead
+// TestReadOutputFromHeadLiveAndStorePaths covers readOutputFromHead
 // for both the live-running path and the store-only fallback path.
-func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
+func TestReadOutputFromHeadLiveAndStorePaths(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
@@ -60,9 +60,9 @@ func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path.
-	content, total, truncated, err := jm.readOutputHead(rec.JobID, 5)
+	content, total, truncated, err := jm.readOutputFromHead(rec.JobID, 5)
 	if err != nil {
-		t.Fatalf("readOutputHead live: %v", err)
+		t.Fatalf("readOutputFromHead live: %v", err)
 	}
 	if content != "hello" {
 		t.Fatalf("content = %q, want 'hello'", content)
@@ -79,9 +79,9 @@ func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	content, total, truncated, err = jm.readOutputHead(rec.JobID, 100)
+	content, total, truncated, err = jm.readOutputFromHead(rec.JobID, 100)
 	if err != nil {
-		t.Fatalf("readOutputHead store: %v", err)
+		t.Fatalf("readOutputFromHead store: %v", err)
 	}
 	if content != "hello world\nsecond line\n" {
 		t.Fatalf("content = %q", content)
@@ -94,15 +94,15 @@ func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
 	}
 
 	// Not found.
-	_, _, _, err = jm.readOutputHead("job_missing", 100)
+	_, _, _, err = jm.readOutputFromHead("job_missing", 100)
 	if err == nil {
 		t.Fatal("missing job should error")
 	}
 }
 
-// TestReadOutputHeadStorePathStatsError covers the error path when the output
+// TestReadOutputFromHeadStorePathStatsError covers the error path when the output
 // file stats fail for a store-only job.
-func TestReadOutputHeadStorePathStatsError(t *testing.T) {
+func TestReadOutputFromHeadStorePathStatsError(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
@@ -118,7 +118,7 @@ func TestReadOutputHeadStorePathStatsError(t *testing.T) {
 	r := recs[rec.JobID]
 	outputPath := jm.outputPathForJob(r, rec.JobID)
 	_ = os.Remove(outputPath)
-	_, _, _, err := jm.readOutputHead(rec.JobID, 100)
+	_, _, _, err := jm.readOutputFromHead(rec.JobID, 100)
 	if err == nil {
 		t.Fatal("missing output file should error")
 	}

@@ -435,7 +435,7 @@ func TestDelegateControllerRestartRepairsPreparedTerminalOnce(t *testing.T) {
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	packet := delegateControllerReportedPacket("prepared")
 	if _, _, err := c.prepareSettlementForTest(delegateLease{delegateID: "dlg_target", generation: 1}, &packet); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	restarted := reopenDelegateController(t, c, path)
 	if aggregate := restarted.durable["dlg_target"]; !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseSettling {
@@ -464,7 +464,7 @@ func TestDelegateControllerRestartRepairKeepsAFailedRunsError(t *testing.T) {
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{runErr: errors.New("provider returned 500\nretry-after: 30")})
 	if _, _, err := c.prepareSettlementForTest(delegateLease{delegateID: "dlg_target", generation: 1}, finish.packet); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	restarted := reopenDelegateController(t, c, path)
 	if _, err := restarted.Reconcile(emptyDelegateReconcileEvidence(restarted)); err != nil {

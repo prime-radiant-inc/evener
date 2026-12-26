@@ -64,11 +64,11 @@ func TestLateFeedsAfterJobExitDoNotResurrectOffsetGuard(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	runningJobByID(t, jm, rec.JobID)
-	jm.feedJobOutput(rec.JobID, []byte("hello\n"), 6)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("hello\n"), 6, nil)
 	finishRunningTestJob(t, jm, rec.JobID)
 	baseline := len(notified) // the job's own completion notice, if any
-	jm.feedJobOutput(rec.JobID, []byte("late1\n"), 11)
-	jm.feedJobOutput(rec.JobID, []byte("late2\n"), 5)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("late1\n"), 11, nil)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("late2\n"), 5, nil)
 	if len(notified) != baseline {
 		t.Fatalf("late feeds after exit produced %d new notifications (baseline %d); the offset guard must not outlive the job", len(notified), baseline)
 	}
@@ -356,7 +356,7 @@ func feedJob(jm *jobManager, jobID string, chunk []byte) {
 	feedOffsets[key] += int64(len(chunk))
 	end := feedOffsets[key]
 	feedOffsetsMu.Unlock()
-	jm.feedJobOutput(jobID, chunk, end)
+	jm.feedJobOutputWithProvenance(jobID, chunk, end, nil)
 }
 
 func TestJobManagerCreateAndList(t *testing.T) {
