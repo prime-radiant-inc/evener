@@ -49,6 +49,23 @@ func writeReviewRun(t *testing.T, cellDir string, rep int) (workDir, stateDir st
 	return workDir, stateDir
 }
 
+// shortTempDir returns a root short enough that a tool-call preview contains
+// the whole root before cutting off the rest of the path. It uses /tmp
+// directly because the test harness's TMPDIR can be long.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "review-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove %s: %v", dir, err)
+		}
+	})
+	return dir
+}
+
 // TestWriteReviewPackShowsWhatTheUserSawAndNoHarnessChrome: a packet carries
 // every message to the user whole, since those are what the reader scores. It
 // leaves out harness chrome that would tell the reader which runs go together,
@@ -447,7 +464,7 @@ func TestWriteReviewPackMasksPathsInTranscripts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := shortTempDir(t)
 			leaks := tc.stage(t, root)
 			packets := filepath.Join(t.TempDir(), "packets")
 			key, _, err := writeReviewPack([]labeledDir{{Label: "v1-A", Dir: filepath.Join(root, "v1-A")}}, packets, root, rand.New(rand.NewPCG(1, 1)))
@@ -530,7 +547,7 @@ func TestReviewPackWritesAndMasksRelativeRoot(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
+			root := shortTempDir(t)
 			writeReviewRun(t, filepath.Join(root, "v1-A", "lunarouter-m"), 1)
 			if tc.chdir {
 				t.Chdir(root)
