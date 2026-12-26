@@ -231,16 +231,6 @@ func acquireScriptedLease(t *testing.T, pool *WorkerPool, sessionID string) *Wor
 	return lease
 }
 
-// acquireScriptedLeaseWithInit acquires a lease with an empty init handshake.
-func acquireScriptedLeaseWithInit(t *testing.T, pool *WorkerPool, sessionID string) *WorkerLease {
-	t.Helper()
-	lease, err := pool.AcquireWithInit(context.Background(), sessionID, nil)
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	return lease
-}
-
 // runScriptedCell executes one cell on a pool of scripted workers and releases
 // the lease and pool before returning.
 func runScriptedCell(t *testing.T, cfg PoolConfig, sessionID string, req CellRequest, script scriptedCell) CellResult {
@@ -258,13 +248,27 @@ func hostCallFrame(epoch uint64, eval codemodewire.Frame, reqID, method string, 
 	return codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{Method: method, Args: args})
 }
 
+// readHostResponse reads frames until the host_response for reqID arrives.
+// It reports false when the frame stream ends without a match.
+func readHostResponse(fr *codemodewire.FrameReader, reqID string) (codemodewire.Frame, bool) {
+	for {
+		rf, err := fr.ReadFrame()
+		if err != nil {
+			return codemodewire.Frame{}, false
+		}
+		if rf.Type == codemodewire.FrameHostResponse && rf.ReqID == reqID {
+			return rf, true
+		}
+	}
+}
+
 // hostCallRoundTrip sends one host_call frame from a scripted worker and
-// returns the decoded host_response payload.
+// returns the decoded host_response payload, skipping non-matching frames.
 func hostCallRoundTrip(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error, reqID, method string, args json.RawMessage) codemodewire.HostResponsePayload {
 	hc, _ := hostCallFrame(epoch, eval, reqID, method, args)
 	_ = send(hc)
-	rf, err := fr.ReadFrame()
-	if err != nil {
+	rf, ok := readHostResponse(fr, reqID)
+	if !ok {
 		return codemodewire.HostResponsePayload{}
 	}
 	var hr codemodewire.HostResponsePayload
@@ -272,12 +276,12 @@ func hostCallRoundTrip(epoch uint64, eval codemodewire.Frame, fr *codemodewire.F
 	return hr
 }
 
-// hostCallDrain sends one host_call frame from a scripted worker and reads its
-// reply without decoding it.
+// hostCallDrain sends one host_call frame from a scripted worker and drains
+// frames until its host_response arrives without decoding it.
 func hostCallDrain(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error, reqID, method string, args json.RawMessage) {
 	hc, _ := hostCallFrame(epoch, eval, reqID, method, args)
 	_ = send(hc)
-	_, _ = fr.ReadFrame()
+	_, _ = readHostResponse(fr, reqID)
 }
 
 // blobChunkFrame builds a blob_chunk frame for reqID and cellGen.
@@ -2090,7 +2094,7 @@ func TestCodeModeBridge_AgentSpawnDoesNotPauseCellTimeoutAfterReturningToJS(t *t
 	})
 	defer pool.Close()
 
-	lease := acquireScriptedLeaseWithInit(t, pool, "sess-spawn-timeout")
+	lease := acquireScriptedLease(t, pool, "sess-spawn-timeout")
 	defer lease.Release()
 
 	host := &stubBridgeHost{
