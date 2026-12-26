@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1040,5 +1041,663 @@ func TestAddMarketplaceReportsAnUnreadableRegistry(t *testing.T) {
 	}
 	if _, err := m.AddMarketplace(ctx, "acme", Source{}); err == nil {
 		t.Fatal("an add over an unreadable marketplace registry succeeded")
+	}
+}
+
+// managerWithEditRepos builds a quiet store holding acme from a git marketplace
+// and returns the source an edit replaces it with.
+func managerWithEditRepos(t *testing.T) (*Manager, context.Context, string) {
+	t.Helper()
+	skipWithoutGit(t)
+	repoA := makeMarketplaceRepoWithPlugin(t, "acme", "widget")
+	repoB := makeMarketplaceRepoWithPlugin(t, "acme", "gadget")
+	m, ctx := newQuietManager(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: repoA})
+	return m, ctx, repoB
+}
+
+// managerWithInstalledAcme builds a quiet store with acme's widget installed.
+func managerWithInstalledAcme(t *testing.T) (*Manager, context.Context, string) {
+	t.Helper()
+	skipWithoutGit(t)
+	repo, name := makeInstallableMarketplace(t)
+	m, ctx := newQuietManager(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: repo})
+	if _, err := m.Install(ctx, "widget", name); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	return m, ctx, name
+}
+
+// quietMarketRepoManager builds a quiet store and a git marketplace repo.
+func quietMarketRepoManager(t *testing.T) (*Manager, context.Context, string) {
+	t.Helper()
+	skipWithoutGit(t)
+	m, ctx := newQuietManager(t)
+	return m, ctx, makeMarketplaceRepo(t, "market-a")
+}
+
+// legacyAcmeManager builds a quiet store holding a legacy-named marketplace.
+func legacyAcmeManager(t *testing.T) (*Manager, context.Context) {
+	t.Helper()
+	m, ctx := newQuietManager(t)
+	plantLegacyMarketplace(t, m, "a/b", "widget")
+	return m, ctx
+}
+
+// noPathCase drives one operation whose error must stay path-free.
+type noPathCase struct {
+	name string
+	// setup prepares the store and returns the failing call plus an optional
+	// post-check on the returned error.
+	setup func(t *testing.T) (m *Manager, run func() error, check func(t *testing.T, err error))
+	// paths returns the absolute paths the error must not name.
+	paths func(t *testing.T, m *Manager) []string
+	// want and forbid are substrings the error must name and must not name.
+	want, forbid []string
+	// wantIs lists sentinels errors.Is must match.
+	wantIs []error
+}
+
+// TestMarketplaceErrorsNameNoPath forces a store read, write, rename, or
+// remove primitive to fail with a real *fs.PathError naming this machine's
+// absolute plugin-store path, and asserts each caller's wire error names the
+// file or marketplace instead and carries none of the path. Every entry also
+// pins whichever sentinel or post-state the old longhand test checked.
+func TestMarketplaceErrorsNameNoPath(t *testing.T) {
+	cases := []noPathCase{
+		{
+			name: "ensure-fetched-save-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx := newQuietManager(t)
+				if err := m.saveMarketplaces(Marketplaces{"market-a": {Source: Source{Kind: SourceURL, URL: "https://example.invalid/repo.git"}}}); err != nil {
+					t.Fatal(err)
+				}
+				origClone := marketplaceGitClone
+				t.Cleanup(func() { marketplaceGitClone = origClone })
+				marketplaceGitClone = func(_ context.Context, _, dest, _, _ string) error { return os.MkdirAll(dest, 0o755) }
+				stubMarketplaceWritePathError(t, m.marketplacesFile())
+				return m, func() error {
+					_, err := m.Browse(ctx, "market-a")
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+			want:  []string{"market-a"},
+		},
+		{
+			name: "add-marketplace-save-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, src := quietMarketRepoManager(t)
+				stubMarketplaceWritePathError(t, m.marketplacesFile())
+				run := func() error {
+					_, err := m.AddMarketplace(ctx, "market-a", Source{Kind: SourceURL, URL: src})
+					return err
+				}
+				check := func(t *testing.T, _ error) {
+					if _, statErr := os.Stat(m.marketplaceDir("market-a")); !os.IsNotExist(statErr) {
+						t.Fatalf("clone survived a rolled-back Add: %v", statErr)
+					}
+				}
+				return m, run, check
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+		},
+		{
+			name: "add-marketplace-rollback-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, src := quietMarketRepoManager(t)
+				stubMarketplaceWriteError(t, errors.New("the store file could not be written"))
+				stubMarketplaceRemovePathError(t, m.marketplaceDir("market-a"))
+				run := func() error {
+					_, err := m.AddMarketplace(ctx, "market-a", Source{Kind: SourceURL, URL: src})
+					return err
+				}
+				return m, run, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("market-a")} },
+			want:  []string{"market-a"},
+		},
+		{
+			name: "remove-marketplace-save-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, src := quietMarketRepoManager(t)
+				mustAddMarketplace(ctx, t, m, "market-a", Source{Kind: SourceURL, URL: src})
+				stubMarketplaceWritePathError(t, m.marketplacesFile())
+				run := func() error { return m.RemoveMarketplace(ctx, "market-a") }
+				check := func(t *testing.T, _ error) {
+					if _, statErr := os.Stat(m.marketplaceDir("market-a")); statErr != nil {
+						t.Fatalf("the clone was removed after a failed save: %v", statErr)
+					}
+				}
+				return m, run, check
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+		},
+		{
+			name: "remove-marketplace-clone-removal-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, src := quietMarketRepoManager(t)
+				mustAddMarketplace(ctx, t, m, "market-a", Source{Kind: SourceURL, URL: src})
+				stubMarketplaceRemovePathError(t, m.marketplaceDir("market-a"))
+				run := func() error { return m.RemoveMarketplace(ctx, "market-a") }
+				check := func(t *testing.T, _ error) {
+					list, listErr := m.ListMarketplaces(ctx)
+					if listErr != nil {
+						t.Fatalf("ListMarketplaces: %v", listErr)
+					}
+					if _, ok := list["market-a"]; ok {
+						t.Fatalf("marketplace still listed after its save-then-remove: %v", list)
+					}
+				}
+				return m, run, check
+			},
+			paths:  func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("market-a")} },
+			wantIs: []error{ErrMarketplaceUnregisteredCloneRemains},
+		},
+		{
+			name: "refresh-marketplace-save-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx := newQuietManager(t)
+				mustAddMarketplace(ctx, t, m, "market-a", Source{Kind: SourceDirectory, Path: makeMarketplaceRepoDirNoGit(t, "market-a")})
+				stubMarketplaceWritePathError(t, m.marketplacesFile())
+				return m, func() error { return m.RefreshMarketplace(ctx, "market-a") }, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+		},
+		{
+			name: "edit-save-failure-rollback-succeeds",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				stubMarketplaceWritePathError(t, m.marketplacesFile())
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+			want:  []string{"acme", marketplacesFileName},
+		},
+		{
+			name: "edit-rollback-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				stubMarketplaceWriteError(t, errors.New("boom"))
+				stubMarketplaceRemovePathError(t, m.marketplaceDir("acme"))
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("acme")} },
+			want:  []string{"acme"},
+		},
+		{
+			name: "edit-unreadable-marketplaces-file",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				if err := os.WriteFile(m.marketplacesFile(), []byte("{ not json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+			want:  []string{marketplacesFileName},
+		},
+		{
+			name: "edit-unreadable-registry-file",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				if err := os.WriteFile(m.registryPath(), []byte("{ not json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.registryPath()} },
+			want:  []string{registryFileName},
+		},
+		{
+			name: "edit-migration-save-failure-names-store-file",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx := legacyAcmeManager(t)
+				stubMarketplaceWritePathErrorFor(t, m.marketplacesFile())
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "a/b", "", nil)
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+			want:  []string{marketplacesFileName},
+		},
+		{
+			name: "edit-fetch-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				staging := m.marketplaceDir(stagingCloneName)
+				orig := marketplaceGitClone
+				t.Cleanup(func() { marketplaceGitClone = orig })
+				marketplaceGitClone = func(_ context.Context, _, _, _, _ string) error {
+					return &fs.PathError{Op: "clone", Path: staging, Err: errors.New("permission denied")}
+				}
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir(stagingCloneName)} },
+			want:  []string{"acme"},
+		},
+		{
+			name: "edit-aside-move-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				dest := m.marketplaceDir("acme")
+				aside := m.marketplaceDir(asideCloneName)
+				stubMarketplaceRenamePathError(t, dest, func(from, to string) bool { return from == dest && to == aside })
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("acme")} },
+			want:  []string{"acme"},
+		},
+		{
+			name: "edit-clone-rename-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, name := managerWithInstalledAcme(t)
+				clone := m.marketplaceDir(name)
+				stubMarketplaceRenamePathError(t, clone, func(from, _ string) bool { return from == clone })
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, name, "beta", nil)
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{m.marketplaceDir("acme"), m.marketplaceDir("beta")}
+			},
+			want: []string{"acme"},
+		},
+		{
+			name: "edit-install-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				skipWithoutGit(t)
+				dir := makeDirectoryMarketplace(t, "acme", "widget")
+				repo := makeMarketplaceRepoWithPlugin(t, "acme", "gadget")
+				m, ctx := newQuietManager(t)
+				mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceDirectory, Path: dir})
+				dest := m.marketplaceDir("acme")
+				stubMarketplaceRenamePathError(t, dest, func(_, to string) bool { return to == dest })
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repo})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("acme")} },
+			want:  []string{"acme"},
+		},
+		{
+			name: "edit-swap-rollback-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, repoB := managerWithEditRepos(t)
+				dest := m.marketplaceDir("acme")
+				aside := m.marketplaceDir(asideCloneName)
+				orig := marketplaceRename
+				t.Cleanup(func() { marketplaceRename = orig })
+				marketplaceRename = func(from, to string) error {
+					switch {
+					case from == aside:
+						// Restoring the old clone the swap set aside fails.
+						return &fs.PathError{Op: "rename", Path: aside, Err: errors.New("permission denied")}
+					case to == dest:
+						// Installing the freshly-fetched clone fails after the aside move.
+						return &fs.PathError{Op: "rename", Path: dest, Err: errors.New("permission denied")}
+					}
+					return orig(from, to)
+				}
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{m.marketplaceDir("acme"), m.marketplaceDir(asideCloneName)}
+			},
+			want:   []string{"acme"},
+			wantIs: []error{errRenameRollbackIncomplete},
+		},
+		{
+			name: "rename-registry-save-failure-names-registry-file",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, name := managerWithInstalledAcme(t)
+				stubInstallSavePathError(t, m.registryPath())
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, name, "beta", nil)
+					return err
+				}, nil
+			},
+			paths:  func(_ *testing.T, m *Manager) []string { return []string{m.registryPath()} },
+			want:   []string{registryFileName},
+			forbid: []string{marketplacesFileName},
+		},
+		{
+			name: "rename-between-names-error-survives-identity",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, name := managerWithInstalledAcme(t)
+				stubMarketplaceWritePathErrorFor(t, m.marketplacesFile())
+				// The stub below lets the rekeyed first registry save land so the restore
+				// it fails is a real second write, not a no-op.
+				stubRegistrySaveFailingSecondWrite(t)
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, name, "beta", nil)
+					return err
+				}, nil
+			},
+			paths:  func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+			want:   []string{marketplacesFileName},
+			wantIs: []error{errStoreBetweenNames},
+		},
+		{
+			name: "rename-between-names-rollback-failure-survives-identity",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, name := managerWithInstalledAcme(t)
+				repoB := makeMarketplaceRepoWithPlugin(t, "acme", "gadget")
+				stubMarketplaceWritePathErrorFor(t, m.marketplacesFile())
+				stubMarketplaceRemovePathError(t, m.marketplaceDir("beta"))
+				// The stub below lets the rekeyed first registry save land so the restore
+				// it fails is a real second write, not a no-op.
+				stubRegistrySaveFailingSecondWrite(t)
+				return m, func() error {
+					_, err := m.EditMarketplace(ctx, name, "beta", &Source{Kind: SourceURL, URL: repoB})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{m.marketplacesFile(), m.marketplaceDir("beta")}
+			},
+			wantIs: []error{errStoreBetweenNames},
+		},
+		{
+			name: "migration-triggered-save-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx := legacyAcmeManager(t)
+				stubMarketplaceWritePathErrorFor(t, m.marketplacesFile())
+				return m, func() error {
+					_, err := m.ListMarketplaces(ctx)
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplacesFile()} },
+			want:  []string{marketplacesFileName},
+		},
+		{
+			name: "browse-corrupt-catalog",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				skipWithoutGit(t)
+				src := makeMarketplaceRepo(t, "acme")
+				m, ctx := newQuietManager(t)
+				mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: src})
+				clone := m.marketplaceDir("acme")
+				if err := os.WriteFile(filepath.Join(clone, ".claude-plugin", "marketplace.json"), []byte("{ not json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return m, func() error {
+					_, err := m.Browse(ctx, "acme")
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("acme")} },
+			want:  []string{"acme", "marketplace.json"},
+		},
+		{
+			name: "add-corrupt-catalog",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				dir := filepath.Join(t.TempDir(), "corrupt-acme")
+				if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"), []byte("{ not json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				makeGitRepo(t, dir, "README.md", "mkt")
+				m := NewManager(t.TempDir())
+				m.Stderr = io.Discard
+				return m, func() error {
+					_, err := m.AddMarketplace(context.Background(), "", Source{Kind: SourceURL, URL: dir})
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{m.marketplaceDir(stagingCloneName), m.marketplacesDir()}
+			},
+			want: []string{"marketplace.json"},
+		},
+		{
+			name: "upgrade-corrupt-catalog",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx, name := managerWithInstalledAcme(t)
+				clone := m.marketplaceDir(name)
+				if err := os.WriteFile(filepath.Join(clone, ".claude-plugin", "marketplace.json"), []byte("{ not json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return m, func() error {
+					_, err := m.Upgrade(ctx, "widget", name)
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{m.marketplaceDir("acme")} },
+			want:  []string{"marketplace.json"},
+		},
+	}
+	// Lock holders and migrations read the marker and record before they can
+	// name a marketplace, so those failures must be scrubbed at that boundary
+	// too.
+	for _, tc := range []struct{ name, file string }{
+		{"lock-holder-migration-rename-marker-read-failure", renameMarkerFileName},
+		{"lock-holder-migration-record-read-failure", migrationRecordFileName},
+	} {
+		tc := tc
+		cases = append(cases, noPathCase{
+			name: tc.name,
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx := legacyAcmeManager(t)
+				path, err := m.storePath(tc.file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				origRead := marketplaceReadFile
+				t.Cleanup(func() { marketplaceReadFile = origRead })
+				marketplaceReadFile = func(p string) ([]byte, error) {
+					if p == path {
+						return nil, &fs.PathError{Op: "read", Path: p, Err: errors.New("permission denied")}
+					}
+					return origRead(p)
+				}
+				return m, func() error {
+					_, err := m.ListMarketplaces(ctx)
+					return err
+				}, nil
+			},
+			paths: func(t *testing.T, m *Manager) []string {
+				path, err := m.storePath(tc.file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []string{path}
+			},
+		})
+	}
+	// A fresh migration writes its marker and record first, then moves the
+	// clone and cache and saves; each failure must stay path-free.
+	cases = append(cases,
+		noPathCase{
+			name: "migration-recovery-move-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m := NewManager(t.TempDir())
+				var stderr bytes.Buffer
+				m.Stderr = &stderr
+				plantLegacyMarketplace(t, m, "a/b", "widget")
+				plantRenameMarker(t, m, "a/b", "a-b")
+				oldDir, newDir := m.marketplaceDir("a/b"), m.marketplaceDir("a-b")
+				orig := marketplaceRename
+				t.Cleanup(func() { marketplaceRename = orig })
+				marketplaceRename = func(from, to string) error {
+					if from == oldDir && to == newDir {
+						return &fs.PathError{Op: "rename", Path: oldDir, Err: errors.New("permission denied")}
+					}
+					return orig(from, to)
+				}
+				run := func() error {
+					_, err := m.ListMarketplaces(context.Background())
+					return err
+				}
+				check := func(t *testing.T, _ error) {
+					mustExist(t, renameMarkerFile(m))
+					if !strings.Contains(stderr.String(), oldDir) {
+						t.Fatalf("recovery log = %q, want the raw failing path %q", stderr.String(), oldDir)
+					}
+				}
+				return m, run, check
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{m.Root, m.marketplaceDir("a/b"), m.marketplaceDir("a-b")}
+			},
+			want: []string{`"a/b"`, `"a-b"`},
+		},
+		noPathCase{
+			name: "migration-save-failure-own-rollback-fails",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, _ := legacyAcmeManager(t)
+				oldDir, oldCache := m.marketplaceDir("a/b"), filepath.Join(m.cacheDir(), "a", "b")
+				stubMarketplaceRenameError(t, errors.New("boom"), func(_, to string) bool {
+					return to == oldDir || to == oldCache
+				})
+				stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
+				run := func() error {
+					_, err := m.ListMarketplaces(context.Background())
+					return err
+				}
+				check := func(t *testing.T, _ error) { mustExist(t, renameMarkerFile(m)) }
+				return m, run, check
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{
+					m.marketplaceDir("a/b"), m.marketplaceDir("a-b"),
+					filepath.Join(m.cacheDir(), "a", "b"), filepath.Join(m.cacheDir(), "a-b"),
+				}
+			},
+		},
+		noPathCase{
+			name: "migration-recovery-rollback-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, _ := legacyAcmeManager(t)
+				plantRenameMarker(t, m, "a/b", "a-b")
+				oldDir, oldCache := m.marketplaceDir("a/b"), filepath.Join(m.cacheDir(), "a", "b")
+				stubMarketplaceRenameError(t, errors.New("boom"), func(_, to string) bool {
+					return to == oldDir || to == oldCache
+				})
+				stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
+				run := func() error { return m.migrateStore(context.Background()) }
+				check := func(t *testing.T, _ error) { mustExist(t, renameMarkerFile(m)) }
+				return m, run, check
+			},
+			paths: func(_ *testing.T, m *Manager) []string {
+				return []string{
+					m.marketplaceDir("a/b"), m.marketplaceDir("a-b"),
+					filepath.Join(m.cacheDir(), "a", "b"), filepath.Join(m.cacheDir(), "a-b"),
+				}
+			},
+		},
+		noPathCase{
+			name: "migration-marker-write-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, _ := legacyAcmeManager(t)
+				path := renameMarkerFile(m)
+				stubMarketplaceWriteFailingFile(t, renameMarkerFileName, &fs.PathError{Op: "write", Path: path, Err: errors.New("permission denied")})
+				return m, func() error {
+					_, err := m.ListMarketplaces(context.Background())
+					return err
+				}, nil
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{renameMarkerFile(m)} },
+			want:  []string{renameMarkerFileName},
+		},
+		noPathCase{
+			name: "migration-record-write-failure",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, _ := legacyAcmeManager(t)
+				path, err := m.storePath(migrationRecordFileName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stubMarketplaceWriteFailingFile(t, migrationRecordFileName, &fs.PathError{Op: "write", Path: path, Err: errors.New("permission denied")})
+				return m, func() error {
+					_, err := m.ListMarketplaces(context.Background())
+					return err
+				}, nil
+			},
+			paths: func(t *testing.T, m *Manager) []string {
+				path, err := m.storePath(migrationRecordFileName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []string{path}
+			},
+			want: []string{migrationRecordFileName},
+		},
+		noPathCase{
+			name: "migration-merge-save-failure-keeps-marker",
+			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
+				m, ctx := newQuietManager(t)
+				plantInterruptedMerge(t, m, "a/b")
+				stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
+				run := func() error {
+					_, err := m.ListMarketplaces(ctx)
+					return err
+				}
+				check := func(t *testing.T, _ error) { mustExist(t, renameMarkerFile(m)) }
+				return m, run, check
+			},
+			paths: func(_ *testing.T, m *Manager) []string { return []string{renameMarkerFile(m)} },
+			want:  []string{`"a/b"`, `"a-b"`},
+		},
+	)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, run, check := tc.setup(t)
+			err := run()
+			if err == nil {
+				t.Fatal("operation succeeded, want the failure reported")
+			}
+			for _, path := range tc.paths(t, m) {
+				if strings.Contains(err.Error(), path) {
+					t.Fatalf("err = %v, want no absolute path %q in the client-facing error", err, path)
+				}
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("err = %v, want it to name %q", err, want)
+				}
+			}
+			for _, forbid := range tc.forbid {
+				if strings.Contains(err.Error(), forbid) {
+					t.Fatalf("err = %v, want it not to name %q", err, forbid)
+				}
+			}
+			for _, sentinel := range tc.wantIs {
+				if !errors.Is(err, sentinel) {
+					t.Fatalf("err = %v, want errors.Is(err, %v)", err, sentinel)
+				}
+			}
+			if check != nil {
+				check(t, err)
+			}
+		})
 	}
 }
