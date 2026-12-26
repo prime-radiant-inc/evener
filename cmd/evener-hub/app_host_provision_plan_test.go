@@ -823,9 +823,7 @@ func TestProvisionPlan_DoesNotBlockLocalRequestsOnSameConnection(t *testing.T) {
 	server := newHubAppServer(cfg, sources)
 	wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
 	t.Cleanup(wire.Close)
-	client := dialHubRPC(t, wire)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, wire)
 
 	plan := make(chan error, 1)
 	go func() {

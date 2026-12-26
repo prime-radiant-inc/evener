@@ -375,9 +375,7 @@ func TestHubRPCRealLocalItemReadUsesOneReadAndPreservesHandoff(t *testing.T) {
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	response, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: "local:" + sessionID, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
 	})
@@ -440,9 +438,7 @@ func TestHubRPCRealLocalBoundedItemReadContinuesNativeCursor(t *testing.T) {
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 
 	initial, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
@@ -504,9 +500,7 @@ func TestHubRPCRealLocalFreshReadRecoversHiddenNativeReset(t *testing.T) {
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	read := func(replace bool) appwire.ThreadReadResponse {
 		response, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 			Ref: ref, IncludeTurns: true, Subscribe: true, ReplaceSubscription: replace, ItemLimit: 40,
@@ -570,9 +564,7 @@ func TestHubRPCRealLocalBoundedItemReadRebasesByteFitBoundary(t *testing.T) {
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	initial, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
 	})
@@ -631,9 +623,7 @@ func TestHubRPCRealLocalExhaustedNativePageSplitsByteFit(t *testing.T) {
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	initial, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
 	})
@@ -1517,9 +1507,7 @@ func realDaemonBehindHub(t *testing.T, sessionID string, n int) (*appwire.Client
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	return client, ref
 }
 

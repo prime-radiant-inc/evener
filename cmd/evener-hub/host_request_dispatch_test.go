@@ -27,9 +27,7 @@ func hostRequestDispatchHub(t *testing.T, handle func(method string, params json
 	server := newHubAppServer(testWebConfig(t, hubcore.WebConfig{RemoteHostRegistry: hosts}), sources)
 	wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
 	t.Cleanup(wire.Close)
-	client := dialHubRPC(t, wire)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, wire)
 	return client, calls
 }
 
@@ -342,9 +340,7 @@ func TestThreadMetadataReadStalledPeerReturnsUnavailableWithoutBlockingHealthyRe
 	server := newHubAppServer(testWebConfig(t, localCfg), sources)
 	wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
 	t.Cleanup(wire.Close)
-	client := dialHubRPC(t, wire)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, wire)
 
 	heldReads := func() int {
 		n := 0
