@@ -631,7 +631,6 @@ func probeAuthRequiredWrapper(metadataURL, scopes string) func(http.Handler) htt
 
 type oauthProbeHarness struct {
 	oauth    *probeOAuthServer
-	srv      *httptest.Server
 	endpoint string
 	store    *mcpauth.Store
 	auth     *mcpauth.Authenticator
@@ -648,7 +647,6 @@ func newOAuthProbeHarness(t *testing.T, name, kind string, oauth *probeOAuthServ
 	store, auth := newProbeOAuthAuth(t, client)
 	return oauthProbeHarness{
 		oauth:    oauth,
-		srv:      srv,
 		endpoint: endpoint,
 		store:    store,
 		auth:     auth,
@@ -758,13 +756,8 @@ func runProbeCleanupCase(t *testing.T, useOAuth bool, token string) {
 			switch request.Method {
 			case http.MethodGet:
 				getCount.Add(1)
-				select {
-				case <-request.Context().Done():
-					return
-				case <-release:
-					w.WriteHeader(http.StatusMethodNotAllowed)
-					return
-				}
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
 			case http.MethodDelete:
 				deleteCount.Add(1)
 				deleteStartOnce.Do(func() { close(deleteStarted) })
@@ -1668,11 +1661,13 @@ func TestProbe_HTTP_HeadersAttached(t *testing.T) {
 		header         string
 		wantEmptyError bool
 		probeOpts      func(*testing.T) []mcpprobe.ProbeOptions
+		overwriteAuth  bool
 	}{
 		{
-			name:       "anonymous probe attaches configured headers",
-			serverName: "authed",
-			header:     "Bearer probe-token",
+			name:          "anonymous probe attaches configured headers",
+			serverName:    "authed",
+			header:        "Bearer probe-token",
+			overwriteAuth: true,
 		},
 		{
 			name:           "options probe attaches static headers",
@@ -1693,7 +1688,7 @@ func TestProbe_HTTP_HeadersAttached(t *testing.T) {
 			srv := newMCPTestServer(t, func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					mu.Lock()
-					if gotAuth == "" {
+					if tc.overwriteAuth || gotAuth == "" {
 						gotAuth = r.Header.Get("Authorization")
 					}
 					mu.Unlock()
