@@ -703,10 +703,8 @@ func TestClientOverrideRequestShaping(t *testing.T) {
 				if got.Temperature != nil {
 					t.Fatal("ShapeRequest must drop sampling the row turned off")
 				}
-			} else {
-				if got.MaxTokens != nil || got.Temperature == nil {
-					t.Fatalf("request must pass through untouched: %+v", got)
-				}
+			} else if got.MaxTokens != nil || got.Temperature == nil {
+				t.Fatalf("request must pass through untouched: %+v", got)
 			}
 			if tc.wantDefault != "" && c.DefaultProvider() != tc.wantDefault {
 				t.Fatalf("the first override is the default when the registry has none: %q", c.DefaultProvider())

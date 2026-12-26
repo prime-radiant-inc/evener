@@ -1207,13 +1207,23 @@ func TestNilClient(t *testing.T) {
 // lifecycleAdapter carries the optional lifecycle hooks so a test can control
 // which adapter passes initialize, close, and error propagation.
 type lifecycleAdapter struct {
-	fakeAdapter
+	name        string
 	closed      bool
 	initialized bool
 	closeErr    error
 	initErr     error
 	started     chan struct{}
 	release     chan struct{}
+}
+
+func (a *lifecycleAdapter) Name() string { return a.name }
+
+func (a *lifecycleAdapter) Complete(_ context.Context, req Request) (Response, error) {
+	return Response{Provider: a.name, Model: req.Model, Message: Assistant("ok")}, nil
+}
+
+func (a *lifecycleAdapter) Stream(context.Context, Request) (Stream, error) {
+	return nil, ErrStreamUnsupported
 }
 
 func (a *lifecycleAdapter) Close() error {
@@ -1242,7 +1252,7 @@ func TestClient_Lifecycle(t *testing.T) {
 			name: "Close calls closable adapters",
 			run: func(t *testing.T) {
 				c := NewClient()
-				closable := &lifecycleAdapter{fakeAdapter: fakeAdapter{name: "closable"}}
+				closable := &lifecycleAdapter{name: "closable"}
 				c.Register(closable)
 				c.Register(&fakeAdapter{name: "nonclosable"})
 				if err := c.Close(); err != nil {
@@ -1257,7 +1267,7 @@ func TestClient_Lifecycle(t *testing.T) {
 			name: "Initialize calls initializable adapters",
 			run: func(t *testing.T) {
 				c := NewClient()
-				initable := &lifecycleAdapter{fakeAdapter: fakeAdapter{name: "initable"}}
+				initable := &lifecycleAdapter{name: "initable"}
 				c.Register(initable)
 				c.Register(&fakeAdapter{name: "plain"})
 				if err := c.Initialize(context.Background()); err != nil {
@@ -1271,7 +1281,7 @@ func TestClient_Lifecycle(t *testing.T) {
 		{
 			name: "Register calls Initialize",
 			run: func(t *testing.T) {
-				adapter := &lifecycleAdapter{fakeAdapter: fakeAdapter{name: "test"}}
+				adapter := &lifecycleAdapter{name: "test"}
 				c := NewClient()
 				c.Register(adapter)
 				if !adapter.initialized {
@@ -1290,9 +1300,9 @@ func TestClient_Lifecycle(t *testing.T) {
 			name: "dispatch cannot reach adapter before Initialize returns",
 			run: func(t *testing.T) {
 				adapter := &lifecycleAdapter{
-					fakeAdapter: fakeAdapter{name: "blockinit"},
-					started:     make(chan struct{}),
-					release:     make(chan struct{}),
+					name:    "blockinit",
+					started: make(chan struct{}),
+					release: make(chan struct{}),
 				}
 				c := NewClient()
 				registerDone := make(chan struct{})
@@ -1325,7 +1335,7 @@ func TestClient_Lifecycle(t *testing.T) {
 			name: "Close and Initialize return the adapter error",
 			run: func(t *testing.T) {
 				c := NewClient()
-				c.Register(&lifecycleAdapter{fakeAdapter: fakeAdapter{name: "failing"}, closeErr: closeErr, initErr: initErr})
+				c.Register(&lifecycleAdapter{name: "failing", closeErr: closeErr, initErr: initErr})
 				if err := c.Close(); !errors.Is(err, closeErr) {
 					t.Fatalf("Close = %v, want the adapter's close error", err)
 				}
