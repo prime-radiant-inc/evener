@@ -2016,7 +2016,7 @@ func (s *Session) prepareChildEnvironment(ctx context.Context, workingDir, sessi
 	ownsFreshEnv := preparedEnv.ownsFresh
 	if !hasPreparedEnv {
 		var err error
-		subEnv, ownsFreshEnv, err = s.prepareSubagentEnvironmentFor(workingDir, reqSandbox, sessionID)
+		subEnv, ownsFreshEnv, err = s.prepareSubagentEnvironmentFor(workingDir, reqSandbox, sessionID, "")
 		if err != nil {
 			return nil, false, false, err
 		}

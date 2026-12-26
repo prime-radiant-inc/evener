@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/envvars"
 )
@@ -18,35 +17,25 @@ import (
 func worldUsableBaseForTest(t *testing.T) string {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), "host-temp")
-	if err := os.Mkdir(base, sessionTmpLeafMode); err != nil {
+	if err := os.Mkdir(base, worldDirMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(base, sessionTmpLeafMode); err != nil {
+	if err := os.Chmod(base, worldDirMode); err != nil {
 		t.Fatal(err)
 	}
 	return base
 }
 
-// retainedAgedSessionTmpIn mints a session temp container in base, retains it
-// exactly as a session close does, and ages it past the reclaim window, so the
-// sweep removes it if and only if it walks base.
+// retainedAgedSessionTmpIn leaves in base a temp directory retained exactly as
+// a session with a detached command leaves it, aged past the reclaim window, so
+// the sweep removes it if and only if it walks base.
 func retainedAgedSessionTmpIn(t *testing.T, base string) string {
 	t.Helper()
 	restore := SetWorldTempBasesForTesting([]string{base})
-	tmp, err := NewSessionTmp()
-	restore()
-	if err != nil {
-		t.Fatalf("NewSessionTmp in %q: %v", base, err)
-	}
-	if err := tmp.Retain(); err != nil {
-		t.Fatalf("Retain: %v", err)
-	}
-	container := filepath.Dir(tmp.Dir)
-	aged := time.Now().Add(-2 * crashedSessionScratchMaxAge)
-	if err := os.Chtimes(container, aged, aged); err != nil {
-		t.Fatal(err)
-	}
-	return container
+	defer restore()
+	dir := retainedSessionTmp(t, "S1")
+	ageForSweep(t, dir)
+	return dir
 }
 
 // requireOnlyBases stops a test before it mints or sweeps anything unless the
@@ -61,9 +50,13 @@ func requireOnlyBases(t *testing.T, want ...string) {
 	}
 }
 
-// TestHostTempBasesEnvUnsetKeepsTheDefaults pins that an unset variable leaves
-// the bases exactly as they were: /tmp, then /var/tmp.
-func TestHostTempBasesEnvUnsetKeepsTheDefaults(t *testing.T) {
+// defaultBasesWithTempDir lists the default bases, unset variable and all, for
+// a process whose temp dir is temp.
+func defaultBasesWithTempDir(t *testing.T, temp string) []string {
+	t.Helper()
+	previous := sessionScratchTempDir
+	sessionScratchTempDir = func() string { return temp }
+	t.Cleanup(func() { sessionScratchTempDir = previous })
 	t.Setenv(envvars.EVENERHostTempBases.Name, "")
 	if err := envvars.EVENERHostTempBases.Unsetenv(); err != nil {
 		t.Fatal(err)
@@ -72,8 +65,46 @@ func TestHostTempBasesEnvUnsetKeepsTheDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("worldTempBaseCandidates with the variable unset: %v", err)
 	}
+	return got
+}
+
+// TestDefaultWorldTempBases pins the order an unset variable leaves: the temp
+// dir, then /tmp, then /var/tmp.
+func TestDefaultWorldTempBases(t *testing.T) {
+	// /var/tmp stands in for a temp dir others can reach; listing only stats it.
+	got := defaultBasesWithTempDir(t, "/var/tmp")
+	if want := []string{"/var/tmp", "/tmp", "/var/tmp"}; !slices.Equal(got, want) {
+		t.Fatalf("bases = %v, want %v", got, want)
+	}
+}
+
+// TestWorldTempBaseNeedsReachableParents: a temp dir another user cannot walk to
+// is no use as a base, however open its own mode is.
+func TestWorldTempBaseNeedsReachableParents(t *testing.T) {
+	hidden := worldDirUnder(t, canonicalTempDir(t), "private", 0o700)
+	got := defaultBasesWithTempDir(t, hidden)
 	if want := []string{"/tmp", "/var/tmp"}; !slices.Equal(got, want) {
-		t.Fatalf("bases with the variable unset = %v, want %v", got, want)
+		t.Fatalf("bases = %v, want %v without %q", got, want, hidden)
+	}
+}
+
+// TestWorldTempBaseIsNeverASessionDir: a run started by a session's command has
+// that session's temp directory as its temp dir. Allocating there would put its
+// directories inside one the outer session removes.
+func TestWorldTempBaseIsNeverASessionDir(t *testing.T) {
+	// A link in a session temp tree's shape, resolving to a directory others can
+	// reach, so only the shape can leave it out.
+	tree := filepath.Join(UserTempDir(t.TempDir()), "tmp")
+	if err := os.MkdirAll(tree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(tree, "S1")
+	if err := os.Symlink("/var/tmp", session); err != nil {
+		t.Fatal(err)
+	}
+	got := defaultBasesWithTempDir(t, session)
+	if want := []string{"/tmp", "/var/tmp"}; !slices.Equal(got, want) {
+		t.Fatalf("bases = %v, want %v without %q", got, want, session)
 	}
 }
 
@@ -116,13 +147,13 @@ func TestHostTempBasesEnvRefusesAMalformedValue(t *testing.T) {
 			if bases != nil {
 				t.Fatalf("worldTempBaseCandidates(%q) returned bases %v alongside its error", value, bases)
 			}
-			if tmp, err := NewSessionTmp(); err == nil || !strings.Contains(err.Error(), envvars.EVENERHostTempBases.Name) {
+			if tmp, err := NewSessionTmp("S1", nil); err == nil || !strings.Contains(err.Error(), envvars.EVENERHostTempBases.Name) {
 				if tmp != nil {
 					_ = tmp.Remove()
 				}
 				t.Fatalf("NewSessionTmp under %q = %v; want an error naming %s", value, err, envvars.EVENERHostTempBases.Name)
 			}
-			if err := SweepCrashedSessionScratch(t.TempDir()); err == nil || !strings.Contains(err.Error(), envvars.EVENERHostTempBases.Name) {
+			if err := SweepCrashedSessionScratch(); err == nil || !strings.Contains(err.Error(), envvars.EVENERHostTempBases.Name) {
 				t.Fatalf("SweepCrashedSessionScratch under %q = %v; want an error naming %s", value, err, envvars.EVENERHostTempBases.Name)
 			}
 		})
@@ -130,13 +161,13 @@ func TestHostTempBasesEnvRefusesAMalformedValue(t *testing.T) {
 }
 
 // TestNewSessionTmpMintsInTheHostTempBasesEnv: with the variable set, a session
-// temp container is created in the base it names.
+// temp directory is created in the base it names.
 func TestNewSessionTmpMintsInTheHostTempBasesEnv(t *testing.T) {
 	base := worldUsableBaseForTest(t)
 	t.Setenv(envvars.EVENERHostTempBases.Name, base)
 	requireOnlyBases(t, base)
 
-	tmp, err := NewSessionTmp()
+	tmp, err := NewSessionTmp("S1", nil)
 	if err != nil {
 		t.Fatalf("NewSessionTmp: %v", err)
 	}
@@ -145,8 +176,8 @@ func TestNewSessionTmpMintsInTheHostTempBasesEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := filepath.Dir(filepath.Dir(tmp.Dir)); got != canonical {
-		t.Fatalf("container base = %q, want the one %s names, %q", got, envvars.EVENERHostTempBases.Name, canonical)
+	if want := filepath.Join(UserTempDir(canonical), "tmp", "S1"); tmp.Dir != want {
+		t.Fatalf("Dir = %q, want %q in the base %s names", tmp.Dir, want, envvars.EVENERHostTempBases.Name)
 	}
 }
 
@@ -159,7 +190,7 @@ func TestNewSessionTmpValidatesHostTempBasesEnvLikeTheDefaults(t *testing.T) {
 	t.Setenv(envvars.EVENERHostTempBases.Name, private+string(os.PathListSeparator)+base)
 	requireOnlyBases(t, private, base)
 
-	tmp, err := NewSessionTmp()
+	tmp, err := NewSessionTmp("S1", nil)
 	if err != nil {
 		t.Fatalf("NewSessionTmp: %v", err)
 	}
@@ -168,20 +199,20 @@ func TestNewSessionTmpValidatesHostTempBasesEnvLikeTheDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := filepath.Dir(filepath.Dir(tmp.Dir)); got != canonical {
-		t.Fatalf("container base = %q, want the world-usable %q rather than the private %q", got, canonical, private)
+	if want := filepath.Join(UserTempDir(canonical), "tmp", "S1"); tmp.Dir != want {
+		t.Fatalf("Dir = %q, want %q rather than one in the private %q", tmp.Dir, want, private)
 	}
 
 	t.Setenv(envvars.EVENERHostTempBases.Name, private)
 	requireOnlyBases(t, private)
-	if tmp, err := NewSessionTmp(); err == nil {
+	if tmp, err := NewSessionTmp("S1", nil); err == nil {
 		_ = tmp.Remove()
 		t.Fatalf("NewSessionTmp minted %q in a base that is not world-usable", tmp.Dir)
 	}
 }
 
 // TestSweepWalksOnlyTheHostTempBasesEnv is the property the variable exists
-// for: a process started with it set reclaims abandoned containers in the base
+// for: a process started with it set reclaims abandoned temp directories in the base
 // it names and leaves every other host temp alone. The decoy base stands in for
 // the machine's /tmp.
 func TestSweepWalksOnlyTheHostTempBasesEnv(t *testing.T) {
@@ -193,11 +224,11 @@ func TestSweepWalksOnlyTheHostTempBasesEnv(t *testing.T) {
 	t.Setenv(envvars.EVENERHostTempBases.Name, named)
 	requireOnlyBases(t, named)
 
-	if err := SweepCrashedSessionScratch(t.TempDir()); err != nil {
+	if err := SweepCrashedSessionScratch(); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if _, err := os.Stat(abandoned); !os.IsNotExist(err) {
-		t.Errorf("abandoned container %q in the named base survived the sweep: %v", abandoned, err)
+		t.Errorf("abandoned temp dir %q in the named base survived the sweep: %v", abandoned, err)
 	}
 	if _, err := os.Stat(decoy); err != nil {
 		t.Errorf("the sweep reached %q, outside the bases %s names: %v", decoy, envvars.EVENERHostTempBases.Name, err)

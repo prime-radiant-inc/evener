@@ -162,7 +162,7 @@ deletes its subdirectories out from under any `go` or `golangci-lint` process
 reading export data, which surfaces as spurious `could not import ... (open
 ...-d: no such file or directory)` failures in unrelated lanes. Go-backed
 lint runs are insulated by the sibling `LINT_GOCACHE` cache
-(`scripts/lib/lint-gocache.sh`, falling back to the session scratch when the
+(`scripts/lib/lint-gocache.sh`, falling back to `$TMPDIR` when the
 sibling is not writable), but tests and fuzz runs still use the ambient cache:
 wait until the lanes are idle, or rerun the affected gate after the clean.
 Go's own cache trim already reclaims entries unused for days, so a manual
@@ -326,7 +326,7 @@ record of what that work was.
 Two pockets are larger, and neither has ever had a removal tool, because
 for both of them git's own "is this safe" check is unavailable:
 
-- `scripts/ops/report-tmp-debris.sh` — per-session scratch under `/tmp`,
+- `scripts/ops/report-tmp-debris.sh` — per-session scratch and temp under `/tmp`,
   measured at 10.0G across 120 entries on the same volume as the
   checkout. Scratch checkouts at ~270M each, stray per-session build
   caches, chrome profiles, dumps. A scratch checkout can hold a

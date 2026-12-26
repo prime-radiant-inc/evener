@@ -716,7 +716,7 @@ test("a restored artifacts document does not adopt a replacement session's same-
 // and the concrete target — and the pane rebinds against the scratch
 // directory the thread snapshot advertises.
 test("a restored scratch document reads the same scratch file again", async () => {
-  const scratchDir = "/tmp/evener-scratch-sess_owner/sess_owner";
+  const scratchDir = "/tmp/evener-1000/scratch/sess_owner/sess_owner";
   client.on("thread/read", (params) => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, scratchDir } },
     requestGeneration: params.requestGeneration,
@@ -746,8 +746,8 @@ test("a restored scratch document reads the same scratch file again", async () =
 // session's same-named scratch file for the recorded one: the pane reads the
 // recorded target or refuses.
 test("a restored scratch document does not adopt a replacement session's same-named file", async () => {
-  const oldDir = "/tmp/evener-scratch-sess_owner/sess_owner";
-  const newDir = "/tmp/evener-scratch-sess_replacement/sess_replacement";
+  const oldDir = "/tmp/evener-1000/scratch/sess_owner/sess_owner";
+  const newDir = "/tmp/evener-1000/scratch/sess_replacement/sess_replacement";
   client.on("thread/read", (params) => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, scratchDir: newDir } },
     requestGeneration: params.requestGeneration,

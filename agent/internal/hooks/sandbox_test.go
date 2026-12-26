@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // TestHookCommandEnvScrubsSecrets covers reconciliation #5: hook commands built
@@ -55,7 +56,7 @@ func realBwrapWrapper(t *testing.T, home, cwd, sessionTmp string) *sandbox.Wrapp
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestHookCommandConfined(t *testing.T) {
 
 // A session started in a nested package runs its hooks at the Git worktree
 // root, so the env floor must judge npm's project config there. A root .npmrc
-// naming an unserved external cache has to fall back to the session scratch
+// naming an unserved external cache has to fall back to the session temp
 // (#4542 review).
 func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
@@ -116,7 +117,7 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	writeFile(filepath.Join(worktree, ".npmrc"), "cache="+rootCache+"\n")
 
 	home := t.TempDir()
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	net := true
 	rp, err := sandbox.Resolve(
 		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net},
@@ -137,7 +138,7 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	if !slices.Contains(rp.CacheRoots, packageCache) || slices.Contains(rp.CacheRoots, rootCache) {
 		t.Fatalf("test premise: cache roots = %v, want the package cache only", rp.CacheRoots)
 	}
-	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sessionTmp)
+	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -162,7 +163,7 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	if workdir != worktree {
 		t.Fatalf("hook workdir = %q, want the worktree root %q", workdir, worktree)
 	}
-	if want := filepath.Join(sessionTmp, "npm"); got != want {
-		t.Fatalf("npm_config_cache = %q, want the session scratch %q", got, want)
+	if want := filepath.Join(sessionTmp, ".evener-cache", "npm"); got != want {
+		t.Fatalf("npm_config_cache = %q, want the session temp %q", got, want)
 	}
 }

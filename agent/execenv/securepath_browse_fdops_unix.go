@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // This file holds the fd-anchored browse operations (glob and the native grep
@@ -96,7 +98,7 @@ func (f *secureDirFS) Stat(name string) (fs.FileInfo, error) {
 // (invisible) rather than surfacing a raw errno.
 func toFsErr(err error) error {
 	switch {
-	case errors.Is(err, errSymlinkComponent), errors.Is(err, errEscapesRoot),
+	case errors.Is(err, sandbox.ErrSymlinkComponent), errors.Is(err, sandbox.ErrEscapesRoot),
 		errors.Is(err, unix.ELOOP), errors.Is(err, unix.EXDEV):
 		return fs.ErrNotExist
 	default:

@@ -135,7 +135,7 @@ func unconfirmedWrapper(t *testing.T, recheck *BackendRecheck) *Wrapper {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := NewWrapper(rp, host.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, host.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

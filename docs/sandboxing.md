@@ -12,9 +12,9 @@ Limit what a session can read, write and reach on the network. Turn the sandbox 
 | Mode (CLI / browser) | Can read | Can write | Use it for |
 | --- | --- | --- | --- |
 | `off` / **Full access** | anything you can | anything you can | work you already trust |
-| `read-only` / **Read-only** | anything except masked paths | a private scratch directory only | review and exploration |
-| `workspace-write` / **Workspace write** | anything except masked paths | the project, its git data (not config or hooks), scratch and build caches | everyday coding |
-| `restricted` / **Restricted** | the project, plus what commands need to run | the project, its git data (not config or hooks) and scratch | code you trust less |
+| `read-only` / **Read-only** | anything except masked paths | its scratch and temp directories only | review and exploration |
+| `workspace-write` / **Workspace write** | anything except masked paths | the project, its git data (not config or hooks), scratch, temp and build caches | everyday coding |
+| `restricted` / **Restricted** | the project, plus what commands need to run | the project, its git data (not config or hooks), scratch and temp | code you trust less |
 
 Network is a separate choice, and it's on by default in every mode. Turning it off cuts network access for commands and web tools, so a test that downloads dependencies or talks to a local server can fail. Fetch dependencies first, or leave the network on.
 
@@ -33,6 +33,8 @@ evener --model provider/model --sandbox workspace-write --sandbox-net off "Fix t
 ```
 
 To make it the default for hub sessions, set **Sandbox** under **Settings → Agent setup → Session defaults**. A sandbox set there for the whole host is a floor: a single launch can match or tighten it, never weaken it. A direct `evener` command ignores that setting, so pass the flags.
+
+Evener keeps a sandboxed session's scratch and temp directories outside everything else the session can write. If you start one in `/` or another directory that holds every temp directory on the machine, it doesn't start, and a session can't switch to a worktree that contains its own directories.
 
 The mode is fixed for the life of the session, including when you resume it. If Evener can't enforce the mode you asked for, it refuses to start. Fix the cause; don't rerun with the sandbox off.
 
@@ -66,6 +68,8 @@ include <tunables/global>
 
 Load it with `sudo systemctl reload apparmor`, run the check again, and restart the hub. The profile lets any program on the machine create user namespaces through bubblewrap, which Ubuntu restricts to reduce exposure to kernel bugs. On a shared machine, ask whoever runs it first.
 
+If the check prints `works` but Evener says bubblewrap isn't usable, the machine may not let Evener inspect the processes it starts. Some containers block that. Evener checks each sandbox before its command runs, so it doesn't start a sandboxed session there.
+
 <a id="the-fail-closed-floor"></a>
 
 ## Check what is in force
@@ -92,11 +96,21 @@ These stay hidden when you move them with `hub_state_root`, `run_dir`, `EVENER_P
 ## What changes inside a sandbox
 
 - Commands can't change git config or git hooks, so `git config --local` fails. Commits work.
+- On Linux, commands commit only in the checkout the session is in. Committing in another worktree fails, and so do `git worktree add`, `remove` and `move`. File tools can't change another worktree's git state either. Ask Evener to create or switch worktrees, or run git outside the sandbox. If a command tried anyway, `git worktree prune` outside the sandbox clears a removed worktree, and `git worktree repair <new path>` fixes a moved one. Renaming a branch that another worktree has checked out also fails, but only after the branch has its new name, so that worktree says it has no commits yet. Nothing is lost: `git branch -m <new> <old>` outside the sandbox puts the old name back.
+- On Linux, `git gc` works but keeps old reflog entries and the records of worktrees that are gone. The next `git gc` outside the sandbox clears them.
 - SSH agent, GPG, Docker and cloud credential variables (`AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`) are removed, as are variables whose names contain `API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `CREDENTIAL`. Other names, such as `DB_PASS` or `GATEWAY_KEY`, stay visible to commands.
 - On Linux, commands get a private `/tmp`.
+- The scratch and temp directories are the same as without a sandbox. Other users on the machine can read `TMPDIR`, so secrets belong in scratch. See [Environment variables](environment-variables.md).
 - Some build caches start empty, so the first build can be slow.
 - `restricted` hides global git ignore and attributes files outside the project.
-- On Linux, empty git files or folders such as `config.worktree` or `hooks` can be left behind.
+- On Linux, empty git files or folders such as `config.worktree`, `hooks` or `worktrees` can be left behind.
+- Commands can't remove or rename the project folder, or the folders that hold git config and hooks.
+- If the project folder, or a folder above git config, becomes a link, the next command is refused. Put the real folder back to continue.
+- `.git` can be a link to a folder. If the link changes during a session, the next command is refused, and the message says where the link should point. Put the same link back to continue.
+- A git folder outside the project that doesn't point back to it gets no access. The startup line says so, and how to fix it. For a moved worktree, `git worktree repair` works. If the path in the worktree's `.git` file goes through a link, for example because you moved your projects folder and left a link in its place, some git versions leave that file as it is. Then make it say `gitdir:` followed by the path `git rev-parse --absolute-git-dir` prints there. For a `.git` link, point it straight at the git folder and run `git config core.worktree <project folder>` outside the sandbox.
+- A session won't start sandboxed if a writable folder contains Evener's state directory. Pick a narrower folder, or turn the sandbox off for that session.
+- A git repository at `~/.git`, such as a dotfiles repository, holds Evener's state directory, so it can't be writable as a whole. A session in a folder of that repository can write only that folder, and the startup line says so. In `workspace-write`, commits of files in the folder work; git can't change the repository's other files, so a checkout or pull that touches them leaves them as they were. In `restricted`, git isn't available there. Evener can't create worktrees of that repository from such a session. A session in your home folder itself still won't start sandboxed, nor will one inside the git folder, or in a folder that contains it, such as `~/dotfiles` when `~/.git` is a link into it.
+- A subagent or worktree switch is refused if a link the session started with, such as `~/.gitconfig` or an extra folder, now points somewhere else.
 
 <a id="denials"></a>
 
@@ -108,7 +122,7 @@ The agent gets an error naming what was refused. In an interactive session with 
 
 ## Delegates
 
-Delegates inherit the session's limits and can't relax them. A delegate with no file-editing tools, such as an explorer or reviewer, is read-only even when your session is off.
+Delegates inherit the session's limits and can't relax them. A delegate, worktree switch or restore can't move into a different repository outside the session's folder; it is refused. A delegate with no file-editing tools, such as an explorer or reviewer, is read-only even when your session is off.
 
 On a Linux host without working bubblewrap, that read-only delegate still can't write with its file tools, but **its shell is unconfined**. You and the parent session get a warning.
 
@@ -132,7 +146,7 @@ MCP servers you launched with **keep network access when the network is off**. T
 - **Things that run later.** A custom `core.hooksPath` inside a writable folder stays writable, and those hooks can run in a later unsandboxed `git`. Build caches inside a writable folder stay writable too.
 - **Hardlinks** already inside the project that point to a secret outside it.
 - **Unlisted daemon sockets.** On Linux only the sockets listed above are masked under `/run`.
-- **Sockets in other delegates' scratch.** On Linux, `read-only` and `workspace-write` commands can connect to a socket another delegate of the session left in its temp directory.
+- **Sockets in other delegates' scratch.** On Linux, `read-only` and `workspace-write` commands can connect to a socket another delegate of the session left in its scratch directory.
 - **Local sockets on macOS.** With the network on, only `restricted` narrows which ones a command can reach.
 - **Other processes running as you.** The sandbox confines the session, not them.
 - **Code Mode on a host with no sandbox support.** Its [JavaScript worker](code-mode.md) then runs unconfined.

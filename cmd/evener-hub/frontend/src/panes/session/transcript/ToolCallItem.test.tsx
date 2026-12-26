@@ -1661,7 +1661,7 @@ test("an outlined write_file whose stripped path is the tool name opens that fil
 
 test("a write_file card outside the cwd opens its scratch file beside, not a workspace twin", () => {
   resetThreadsStoreForTests();
-  const scratchDir = "/private/var/folders/evener-scratch-sess/sess";
+  const scratchDir = "/private/var/folders/evener-501/scratch/sess/sess";
   const source = seedSourceThread("ref_a", "/home/proj", { scratchDir });
   renderAtLevel(
     makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
@@ -1706,7 +1706,7 @@ test("a write_file card outside every served root shows no Open beside control",
   resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj", {
     artifactsDir: "/state/p/sessions/s1/artifacts",
-    scratchDir: "/tmp/evener-scratch-s1/s1",
+    scratchDir: "/tmp/evener-1000/scratch/s1/s1",
   });
   renderAtLevel(
     makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),

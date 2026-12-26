@@ -456,7 +456,7 @@ func TestRunLiveProbeRemovesItsSessionScratch(t *testing.T) {
 
 	cfg := runConfig{model: "openai/m", reasoningEffort: "low", harness: "live", outDir: filepath.Join(dir, "out"), timeout: time.Minute}
 	_ = runProbe(cfg, probeFile{ID: "live", Prompt: "hi"}, 1, nil, nil)
-	if !strings.Contains(scratch, "evener-scratch-") {
+	if !strings.HasPrefix(scratch, filepath.Join(sandbox.UserTempDir(dir), "scratch")+string(filepath.Separator)) {
 		t.Fatalf("probe session scratch = %q, want a named scratch in the session's tree", scratch)
 	}
 	if _, err := os.Stat(filepath.Dir(scratch)); !os.IsNotExist(err) {
@@ -511,7 +511,7 @@ func TestCatalogToolsLeavesNoScratchTree(t *testing.T) {
 	if _, err := catalogTools(provider.EmbeddedRegistry(), "openai/gpt-5.4-mini"); err != nil {
 		t.Fatalf("catalogTools: %v", err)
 	}
-	left, err := filepath.Glob(filepath.Join(tmp, "evener-scratch-*"))
+	left, err := filepath.Glob(filepath.Join(sandbox.UserTempDir(tmp), "scratch", "*"))
 	if err != nil {
 		t.Fatal(err)
 	}

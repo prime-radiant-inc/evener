@@ -135,7 +135,7 @@ test("a file link outside the session cwd, or without a session, offers no open-
 
 test.each([
   { root: "artifacts", dir: "/state/p/sessions/s1/artifacts", path: "reports/audit.md" },
-  { root: "scratch", dir: "/tmp/evener-scratch-s1/s1", path: "notes/report.md" },
+  { root: "scratch", dir: "/tmp/evener-1000/scratch/s1/s1", path: "notes/report.md" },
 ] as const)(
   "a file link inside the session's $root root offers the in-app open-beside control",
   ({ root, dir, path }) => {

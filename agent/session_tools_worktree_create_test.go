@@ -88,7 +88,7 @@ func TestMain(m *testing.M) {
 	fastGitDirForTest = prependFastGitToPath()
 
 	// Every root below is created inside this one, which also collects the
-	// scratch and temp containers the sessions under test retain at close.
+	// scratch and temp directories the sessions under test retain at close.
 	hostTemp, err := sandboxtest.RedirectHostTemp("evener-agent-test-")
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
@@ -99,9 +99,9 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		_ = os.Setenv("HOME", testHome)
 		_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(testHome, ".config"))
-		// The user cache dir is a session scratch base (sandbox.SweepCrashedSessionScratch
-		// walks it), and XDG_CACHE_HOME outranks HOME there, so a developer's own
-		// value would hand the tests the real cache.
+		// The tool artifact store falls back to the user cache dir, and
+		// XDG_CACHE_HOME outranks HOME there, so a developer's own value would
+		// hand the tests the real cache.
 		_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(testHome, ".cache"))
 	}
 	// Pin the config home every test inherits, so a session whose launch

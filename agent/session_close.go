@@ -541,8 +541,8 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	if s.mcpMgr != nil {
 		s.mcpMgr.Close()
 	}
-	// Scratch goes last: SessionEnd hooks and MCP servers above still run with
-	// TMPDIR inside it, and bubblewrap refuses a missing bind source.
+	// The session directories go last: SessionEnd hooks and MCP servers above
+	// still use them, and bubblewrap refuses a missing bind source.
 	if options.cleanupEnv {
 		s.endOwnedCurrentScratch()
 	}

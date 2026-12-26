@@ -643,8 +643,9 @@ func detectAttachmentMediaType(origName, mediaType string, data []byte) string {
 // The resolved policy alone does not know the session scratch, which is
 // provisioned after resolution; folding it in with WithSessionScratch is what
 // makes a path under $EVENER_SCRATCH_DIR/uploads/ readable in restricted and
-// read-only sandboxes, exactly as LocalExecutionEnvironment.sandbox() does for
-// the live file-tool layer. persistInputImages always runs without s.mu held,
+// read-only sandboxes, as LocalExecutionEnvironment.sandbox() does for the live
+// file-tool layer. That layer also grants the session temp directory, which
+// holds no uploads and is left out here. persistInputImages always runs without s.mu held,
 // so taking the lock here via currentEnv is safe.
 func (s *Session) fileToolsCanRead(path string) bool {
 	le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)

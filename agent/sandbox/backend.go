@@ -16,11 +16,22 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
+// SessionDirs are the directories a session's commands and file tools share, each
+// "" when it has none.
+type SessionDirs struct {
+	Scratch string // the child's EVENER_SCRATCH_DIR
+	Tmp     string // the child's TMPDIR
+}
+
+// List returns the directories there are. A blank one is left out, so it never
+// becomes an empty grant root.
+func (d SessionDirs) List() []string { return appendNonEmpty(appendNonEmpty(nil, d.Scratch), d.Tmp) }
+
 // Wrapper turns a spawned command's argv into a kernel-wrapped argv that
 // confines the command — and every descendant it forks — to a ResolvedPolicy's
 // boundary. It is built once per sandboxed session from the resolved policy, the
-// probed backend binary, and the per-session tmp dir, then carried on the
-// execution environment and threaded to the MCP-stdio and hook spawn sites
+// probed backend binary, and the session's scratch and temp directories, then
+// carried on the execution environment and threaded to the MCP-stdio and hook spawn sites
 // (which do not flow through execenv). A nil *Wrapper means no kernel confinement
 // — exactly today's behavior, so a non-sandboxed spawn is byte-identical to
 // before.
@@ -31,21 +42,28 @@ import (
 type Wrapper struct {
 	policy     ResolvedPolicy
 	binaryPath string // absolute backend binary, resolved outside cwd (PATH-injection defense)
-	sessionTmp string // per-session writable tmp; also the child's TMPDIR
+	dirs       SessionDirs
+	refusal    error // when set, every command is refused with it (RefusingWrapper)
 }
+
+// RefusingWrapper returns a wrapper that confines nothing and refuses every
+// command with err: the wrapper of an environment whose sandbox could not be
+// derived, so a hook or server spawned there never runs unconfined.
+func RefusingWrapper(err error) *Wrapper { return &Wrapper{refusal: err} }
 
 var wrapSeatbelt = seatbeltWrap
 
 // NewWrapper builds a kernel wrapper for policy using the backend binary at
-// binaryPath and the per-session tmp dir sessionTmp. It refuses a backend that
-// imposes no containment (BackendNone) and a non-absolute binary path: a
+// binaryPath and the session's scratch and temp directories. It refuses a
+// backend that imposes no containment (BackendNone) and a non-absolute binary path: a
 // cwd-relative sandbox binary is a PATH-injection vector — a spawned command
 // could drop a fake "bwrap"/"sandbox-exec" beside the worktree and neuter the
 // sandbox. The caller resolves the binary via HostFacts.BwrapPath /
 // HostFacts.SandboxExecPath (both absolute). The Seatbelt Wrap path additionally
 // hard-codes /usr/bin/sandbox-exec regardless of binaryPath, so a bogus stored
-// path can never redirect the exec.
-func NewWrapper(policy ResolvedPolicy, binaryPath, sessionTmp string) (*Wrapper, error) {
+// path can never redirect the exec. It refuses session directories strictly inside
+// a root the policy can write (CheckSessionDir).
+func NewWrapper(policy ResolvedPolicy, binaryPath string, dirs SessionDirs) (*Wrapper, error) {
 	switch policy.Backend {
 	case BackendBwrap, BackendSeatbelt:
 	default:
@@ -54,22 +72,39 @@ func NewWrapper(policy ResolvedPolicy, binaryPath, sessionTmp string) (*Wrapper,
 	if !filepath.IsAbs(binaryPath) {
 		return nil, fmt.Errorf("sandbox: backend binary path %q must be an absolute path (cwd-relative sandbox binaries are a PATH-injection vector)", binaryPath)
 	}
-	// bubblewrap pins a MISSING protected git surface by mounting over it, which
-	// materializes that name on the real filesystem — so the surfaces whose empty
-	// residue would break the repo are written with inert content first, once per
-	// wrapper, rather than as a side effect of every Wrap. Seatbelt matches path
-	// strings and creates nothing, so it needs no preparation.
-	if policy.Backend == BackendBwrap {
-		if err := prepareGitSurfaces(policy); err != nil {
+	for _, dir := range dirs.List() {
+		if err := policy.CheckSessionDir(dir); err != nil {
 			return nil, err
 		}
-		// The session scratch is allocated after Resolve, so a cache root
-		// sharing storage with it (scratch kept under ~/.cache) is dropped
+	}
+	// The session's directories are canonicalized once, here: the backends
+	// bind them by this path and the spawn check opens them without following
+	// links.
+	dirs = SessionDirs{Scratch: canonicalSessionDir(dirs.Scratch), Tmp: canonicalSessionDir(dirs.Tmp)}
+	if policy.Backend == BackendBwrap {
+		// The session's directories are allocated after Resolve, so a cache root
+		// sharing storage with one (scratch kept under ~/.cache) is dropped
 		// here, by the same rule Resolve applies to persistent write roots.
-		policy.CacheRoots = dropCacheRootsSharingWriteRoots(slices.Clone(policy.CacheRoots), appendNonEmpty(nil, sessionTmp))
+		policy.CacheRoots = dropCacheRootsSharingWriteRoots(slices.Clone(policy.CacheRoots), dirs.List())
 		policy = prepareCacheRoots(policy)
 	}
-	return &Wrapper{policy: policy, binaryPath: binaryPath, sessionTmp: sessionTmp}, nil
+	w := &Wrapper{policy: policy, binaryPath: binaryPath, dirs: dirs}
+	// Checked once now, every protected name included, so a workspace where one
+	// already sits behind a link refuses at session start, and its missing git
+	// surfaces exist before the first spawn.
+	if err := w.checkSpawn(policy.protectedNames()); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// canonicalSessionDir resolves a session directory, or where creating it would
+// put it, through its symlinks.
+func canonicalSessionDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return resolvedPlace(dir)
 }
 
 // prepareCacheRoots creates, empty, each overlaid cache root that does not exist
@@ -97,7 +132,7 @@ func warmOverlayProbes(rp ResolvedPolicy) {
 		return
 	}
 	for _, c := range rp.CacheRoots {
-		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
+		if isRealDir(rp.cacheRootAt(c)) {
 			overlayLowerOK(rp, c)
 		}
 	}
@@ -128,9 +163,9 @@ func recreateMissingCacheRoots(rp ResolvedPolicy) {
 // EINVAL (#4220). The verdict is judged here, at each spawn, so a root that only
 // becomes a directory later is judged when it appears.
 //
-// The session scratch is checked once, when the wrapper is built (NewWrapper):
-// a cache link retargeted onto the scratch mid-session would at worst send the
-// session's own scratch writes into the discarded layer, which the threat
+// The session's directories are checked once, when the wrapper is built
+// (NewWrapper): a cache link retargeted onto one mid-session would at worst send
+// the session's own writes there into the discarded layer, which the threat
 // model leaves to the session (docs/internals/sandbox-internals.md#threat-model).
 func servableCacheRoot(rp ResolvedPolicy, c string) bool {
 	fi, err := os.Stat(c)
@@ -140,19 +175,24 @@ func servableCacheRoot(rp ResolvedPolicy, c string) bool {
 	}
 	// The shared-tree guard Resolve applied, applied again to where the root
 	// resolves now: a retargeted parent must not make it a temp root or /.
-	return len(guardedHostRoots([]string{resolveExistingPrefix(c)}, rp.resolveHost.Home, rp.Git.WorktreeRoot)) == 1 &&
-		overlayLowerOK(rp, c)
+	// Neither where it resolves now nor its recorded lower may lie under a
+	// mask, which the overlay would expose. The recorded lower is what gets
+	// mounted, so it must still be a directory at its own path.
+	resolved, lower := resolveExistingPrefix(c), rp.cacheRootAt(c)
+	return isRealDir(lower) && physicalLanding(lower) == lower &&
+		len(guardedHostRoots([]string{resolved}, rp.resolveHost.Home, rp.Git.WorktreeRoot)) == 1 &&
+		!rp.MasksWrite(resolved) && !rp.MasksWrite(lower) && overlayLowerOK(rp, c)
 }
 
-// overlayLowerOK reports whether bwrap can mount an unprivileged overlay with c
-// as its lower on this host (HostFacts.OverlayLowerOK, #4220). A nil probe means
+// overlayLowerOK reports whether bwrap can mount an unprivileged overlay with
+// c's recorded location (cacheRootAt) as its lower on this host (HostFacts.OverlayLowerOK, #4220). A nil probe means
 // yes: no overlay support, or a hand-built policy in a test. The probe memoizes
 // per root, so asking at every spawn costs one probe per root per session.
 func overlayLowerOK(rp ResolvedPolicy, c string) bool {
 	if rp.resolveHost.OverlayLowerOK == nil {
 		return true
 	}
-	return rp.resolveHost.OverlayLowerOK(c)
+	return rp.resolveHost.OverlayLowerOK(rp.cacheRootAt(c))
 }
 
 // liveCacheRoots returns the cache roots bwrap overlays at this spawn: the
@@ -207,8 +247,15 @@ func landsInPersistentRoot(rp ResolvedPolicy, c string) bool {
 // Policy returns the resolved policy this wrapper enforces.
 func (w *Wrapper) Policy() ResolvedPolicy { return w.policy }
 
-// SessionTmp returns the per-session writable tmp directory (the child's TMPDIR).
-func (w *Wrapper) SessionTmp() string { return w.sessionTmp }
+// ScratchDir returns the session's scratch directory (the child's
+// EVENER_SCRATCH_DIR).
+func (w *Wrapper) ScratchDir() string { return w.dirs.Scratch }
+
+// TmpDir returns the session's temp directory (the child's TMPDIR).
+func (w *Wrapper) TmpDir() string { return w.dirs.Tmp }
+
+// SessionDirs returns both of the session's directories.
+func (w *Wrapper) SessionDirs() SessionDirs { return w.dirs }
 
 // unconfirmedReason is the refusal reason of a command whose sandbox check has
 // not answered yet.
@@ -223,6 +270,9 @@ const unconfirmedReason = "sandbox not yet confirmed: the host check timed out; 
 // later command refuses the same way. A nil wrapper, or a policy that was never
 // unconfirmed, confirms at once.
 func (w *Wrapper) Confirm(ctx context.Context) error {
+	if w != nil && w.refusal != nil {
+		return w.refusal
+	}
 	if w == nil || w.policy.Backend != BackendBwrap || w.policy.resolveHost.BwrapRecheck == nil {
 		return nil
 	}
@@ -232,7 +282,7 @@ func (w *Wrapper) Confirm(ctx context.Context) error {
 	case CheckFailed:
 		return noBwrapRefusal(w.policy.Mode, w.policy.Network)
 	default:
-		return &RefusalError{Mode: w.policy.Mode, Net: w.policy.Network, Kind: RefusalUnconfirmed, Reason: unconfirmedReason}
+		return w.policy.refuse(RefusalUnconfirmed, unconfirmedReason)
 	}
 }
 
@@ -257,8 +307,11 @@ var launcherEnv = []string{"PATH=/usr/bin:/bin"}
 // that the launcher reads at startup: bwrap's --args, or a reader process after
 // sandbox-exec's "--". The values never appear in the launcher's environment or
 // argv, and they apply on the far side of the confinement, where the loader
-// that reads them is the child's own. The spawn site owns that fd and releases
-// it with ReleaseChildEnv once the launcher has started.
+// that reads them is the child's own.
+//
+// On bubblewrap the command is held before exec until Admit checks the
+// sandbox's mounts. The spawn site calls Admit right after cmd.Start, or when
+// cmd will not start, which also releases every fd Confine attached.
 //
 // It is the single helper every kernel-wrapped spawn routes through (execenv,
 // hooks, mcp). A nil wrapper leaves cmd unchanged (an unsandboxed spawn's
@@ -286,6 +339,9 @@ func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
 	if w == nil {
 		return nil
 	}
+	if w.refusal != nil {
+		return w.refusal
+	}
 	childEnv := cmd.Env
 	if childEnv == nil {
 		childEnv = os.Environ()
@@ -298,15 +354,25 @@ func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
 	if trustedInfra {
 		target = w.withNetworkAllowed()
 	}
+	if err := target.checkSpawn(target.policy.spawnNames()); err != nil {
+		return err
+	}
 	if target.policy.Backend == BackendSeatbelt && dir != "" {
 		cmd.Dir = dir
 	}
 	original := cmd.Args
 	argv := target.Wrap(original, dir)
+	if target.policy.Backend == BackendBwrap {
+		var err error
+		if argv, err = target.holdForAdmission(cmd, argv); err != nil {
+			return err
+		}
+	}
 	if !delta.empty() {
 		fd := childEnvFdBase + len(cmd.ExtraFiles)
 		channel, err := childEnvFile(target.policy.Backend, delta)
 		if err != nil {
+			_ = Admit(context.Background(), cmd)
 			return err
 		}
 		argv = childEnvArgv(target.policy.Backend, argv, len(original), fd)
@@ -318,15 +384,22 @@ func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
 	return nil
 }
 
-// ReleaseChildEnv closes this process's copy of every extra fd cmd carries,
-// which for a confined spawn is Confine's private child-env channel. Call it
-// once the launcher has started (it holds its own copy from exec on) or when
-// cmd will not start.
-func ReleaseChildEnv(cmd *exec.Cmd) {
+// Admit admits a sandboxed command only after its mounts match what evener
+// opened. Call it right after cmd.Start succeeds, or when cmd will not start;
+// a second call does nothing. It first closes this process's copy of every
+// extra fd cmd carries (the launcher holds its own from exec on). For a
+// bubblewrap command it then waits until the sandbox holds the command before
+// exec, checks every mount through the sandbox's own root, and only then lets
+// the command run. A sandbox whose mounts do not match is killed before Admit
+// returns a RefusalError; one still being set up when ctx, the spawn's
+// context, ends is killed before Admit returns ctx's error. Either way its
+// command never runs, and the caller still waits for cmd.
+func Admit(ctx context.Context, cmd *exec.Cmd) error {
 	for _, f := range cmd.ExtraFiles {
 		_ = f.Close()
 	}
 	cmd.ExtraFiles = nil
+	return admitPending(ctx, cmd)
 }
 
 // envDelta is the childEnvDelta that turns the launcher environment into the
@@ -551,7 +624,7 @@ func (w *Wrapper) Wrap(argv []string, cwd string) []string {
 		return argv
 	}
 	if w.policy.Backend == BackendSeatbelt {
-		wrapped, err := wrapSeatbelt(argv, w.policy, w.sessionTmp, cwd)
+		wrapped, err := wrapSeatbelt(argv, w.policy, w.dirs, cwd)
 		if err != nil {
 			// Unreachable in a real deployment: the resolver selects the seatbelt
 			// backend only on darwin, where seatbeltWrap always succeeds. A seatbelt
@@ -571,7 +644,7 @@ func (w *Wrapper) Wrap(argv []string, cwd string) []string {
 	if w.policy.CacheStrategy == CacheOverlay {
 		recreateMissingCacheRoots(w.policy)
 	}
-	flags := buildBwrapArgv(w.policy, w.sessionTmp, cwd)
+	flags := buildBwrapArgv(w.policy, w.dirs, cwd)
 	out := make([]string, 0, 1+len(flags)+3+len(argv))
 	out = append(out, w.binaryPath)
 	out = append(out, flags...)

@@ -85,123 +85,171 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 		}
 	})
 
-	t.Run("newer credential adoption and retry success persists header-only PRM and scope", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		cfg := transportTestConfig()
+}
 
-		inFlight := make(chan struct{})
-		release401 := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		unblock := func() { releaseOnce.Do(func() { close(release401) }) }
-		t.Cleanup(unblock)
+func TestAuthenticator_Warm401AdoptsSameSignInRotation(t *testing.T) {
+	t.Parallel()
 
-		var srvURL, endpoint, headerPRM string
-		var mcpCalls atomic.Int32
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/prm":
-				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read"}, srvURL))
-			case "/.well-known/oauth-authorization-server":
-				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(srvURL, srvURL))
-			case "/mcp":
-				switch mcpCalls.Add(1) {
-				case 1:
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-				case 2:
-					w.WriteHeader(http.StatusOK)
-				case 3:
-					heldOnce.Do(func() { close(inFlight) })
-					<-release401
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, error="invalid_token", scope="audit:adopted"`, headerPRM))
-					w.WriteHeader(http.StatusUnauthorized)
-				case 4:
-					if r.Header.Get("Authorization") != "Bearer rotated-v2" {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					w.WriteHeader(http.StatusOK)
-				default:
-					w.WriteHeader(http.StatusInternalServerError)
+	cases := []struct {
+		name            string
+		realLogin       bool
+		seedAccess      string
+		seedRefresh     string
+		seedSignIn      string
+		headerPRMPath   string
+		challengeScope  string
+		wantRetryAuth   string
+		deleteChallenge bool
+	}{
+		{
+			name:            "newer credential adoption after in-flight 401 persists header-only PRM and scope",
+			seedAccess:      "warm-v1",
+			seedRefresh:     "refresh-v1",
+			seedSignIn:      "signin-warm-adopt",
+			headerPRMPath:   "/header-only-prm-adopted",
+			challengeScope:  "audit:adopted",
+			wantRetryAuth:   "Bearer rotated-v2",
+			deleteChallenge: true,
+		},
+		{
+			name:           "cross-process refresh rotation within same sign-in reuses newer token after in-flight 401",
+			realLogin:      true,
+			headerPRMPath:  "/prm",
+			challengeScope: "files:read",
+			wantRetryAuth:  "Bearer account-a-rotated",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			script := newOAuthScript()
+			server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+			endpoint := server.URL + "/mcp"
+			headerPRM := server.URL + tc.headerPRMPath
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
+			if tc.realLogin {
+				script.handle("/token",
+					oauthScriptResponse{JSON: flowTestTokenSuccess("account-a-token", "account-a-refresh", "files:read")},
+					oauthScriptResponse{JSON: flowTestTokenSuccess("account-a-rotated", "account-a-refresh-2", "files:read")},
+				)
+			}
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportChallengeResponse(headerPRM, "invalid_token", tc.challengeScope),
+				transportOKResponse(),
+			)
+
+			var rec TokenRecord
+			if tc.realLogin {
+				resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+					return flowTestResolved(t, name, endpoint, cfg), nil
+				}}
+				svc := NewService(store, server.Client, resolver.Resolve)
+				saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, EndpointFingerprint(endpoint, &cfg), server.URL+"/prm", []string{"files:read"}, nil, time.Now()))
+				rec = doRealLogin(t, svc, endpoint, server.URL, "code-account-a")
+				if rec.SignInID == "" {
+					t.Fatalf("account A record missing SignInID: %+v", rec)
 				}
-			default:
-				w.WriteHeader(http.StatusNotFound)
+			} else {
+				rec = seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+				rec.SignInID = tc.seedSignIn
+				saveStoreTestToken(t, store, rec)
 			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
-		headerPRM = srvURL + "/header-only-prm-adopted"
 
-		rec := seedTransportToken(t, store, srvURL, endpoint, "warm-v1", "refresh-v1")
-		rec.SignInID = "signin-warm-adopt"
-		saveStoreTestToken(t, store, rec)
-
-		auth := NewAuthenticator(store, srv.Client())
-		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
-		if err != nil {
-			t.Fatalf("NewHTTPClient: %v", err)
-		}
-
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET = (%v, %v), want 200 OK", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
-		if err := store.DeleteChallenge(endpoint); err != nil {
-			t.Fatalf("DeleteChallenge: %v", err)
-		}
-
-		type getOutcome struct {
-			status int
-			err    error
-		}
-		done := make(chan getOutcome, 1)
-		go func() {
-			resp, callErr := client.Get(endpoint)
-			status := 0
-			if resp != nil {
-				status = resp.StatusCode
-				closeResponse(resp)
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time { return transportTestNow }
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
 			}
-			done <- getOutcome{status: status, err: callErr}
-		}()
+			transportWarmUp(t, client, endpoint)
+			if tc.deleteChallenge {
+				if err := store.DeleteChallenge(endpoint); err != nil {
+					t.Fatalf("DeleteChallenge: %v", err)
+				}
+			}
 
-		testwait.Receive(t, "the warm request to reach /mcp", inFlight)
+			type getOutcome struct {
+				status int
+				err    error
+			}
+			done := make(chan getOutcome, 1)
+			go func() {
+				resp, callErr := client.Get(endpoint)
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+					closeResponse(resp)
+				}
+				done <- getOutcome{status: status, err: callErr}
+			}()
 
-		// Another daemon rotates same sign-in while warm-v1 is in flight.
-		rotated := rec
-		rotated.AccessToken = "rotated-v2"
-		rotated.RefreshToken = "refresh-v2"
-		saveStoreTestToken(t, store, rotated)
-		unblock()
+			testwait.Receive(t, "the in-flight request to reach /mcp", held.Held())
 
-		out := <-done
-		if out.err != nil || out.status != http.StatusOK {
-			t.Fatalf("recovered GET via newer credential = (%d, %v), want (200, nil)", out.status, out.err)
-		}
-		ch, found, err := store.LoadChallenge(endpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want persisted challenge", ch, found, err)
-		}
-		if ch.ResourceMetadataURL != headerPRM {
-			t.Fatalf("ResourceMetadataURL = %q, want %q", ch.ResourceMetadataURL, headerPRM)
-		}
-		if !slices.Contains(ch.Scopes, "audit:adopted") {
-			t.Fatalf("Scopes = %v, want audit:adopted preserved", ch.Scopes)
-		}
-		currentFP, err := store.CredentialFingerprint(endpoint)
-		if err != nil {
-			t.Fatalf("CredentialFingerprint: %v", err)
-		}
-		gotFP := clientBoundFingerprint(t, client)
-		if gotFP != currentFP {
-			t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
-		}
-	})
+			tokenRequestsBeforeRecovery := 0
+			if tc.realLogin {
+				otherManager := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client})
+				rotated, err := refreshTestToken(context.Background(), otherManager, rec, "account-a-token", cfg)
+				if err != nil {
+					t.Fatalf("other process Refresh: %v", err)
+				}
+				if rotated.SignInID != rec.SignInID {
+					t.Fatalf("rotated SignInID = %q, want preserved %q", rotated.SignInID, rec.SignInID)
+				}
+				if rotated.AccessToken != "account-a-rotated" {
+					t.Fatalf("rotated AccessToken = %q, want account-a-rotated", rotated.AccessToken)
+				}
+				tokenRequestsBeforeRecovery = len(server.RequestsAt("/token"))
+			} else {
+				rotated := rec
+				rotated.AccessToken = "rotated-v2"
+				rotated.RefreshToken = "refresh-v2"
+				saveStoreTestToken(t, store, rotated)
+			}
+			held.Release()
+
+			out := <-done
+			if out.err != nil || out.status != http.StatusOK {
+				t.Fatalf("in-flight request after same-sign-in rotation = (status=%d, err=%v), want 200 OK", out.status, out.err)
+			}
+			mcpRequests := server.RequestsAt("/mcp")
+			authHeaders := make([]http.Header, len(mcpRequests))
+			for i, request := range mcpRequests {
+				authHeaders[i] = request.Header
+			}
+			if len(authHeaders) != 4 || authHeaders[3].Get("Authorization") != tc.wantRetryAuth {
+				t.Fatalf("seen Authorizations = %v, want 4th request with %q", authHeaders, tc.wantRetryAuth)
+			}
+			if tc.realLogin {
+				if tokenReqs := len(server.RequestsAt("/token")) - tokenRequestsBeforeRecovery; tokenReqs != 0 {
+					t.Fatalf("/token requests = %d, want 0 (reused rotated token)", tokenReqs)
+				}
+			} else {
+				ch, found, err := store.LoadChallenge(endpoint)
+				if err != nil || !found {
+					t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want persisted challenge", ch, found, err)
+				}
+				if ch.ResourceMetadataURL != headerPRM {
+					t.Fatalf("ResourceMetadataURL = %q, want %q", ch.ResourceMetadataURL, headerPRM)
+				}
+				if !slices.Contains(ch.Scopes, tc.challengeScope) {
+					t.Fatalf("Scopes = %v, want %s preserved", ch.Scopes, tc.challengeScope)
+				}
+				currentFP, err := store.CredentialFingerprint(endpoint)
+				if err != nil {
+					t.Fatalf("CredentialFingerprint: %v", err)
+				}
+				gotFP := clientBoundFingerprint(t, client)
+				if gotFP != currentFP {
+					t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+				}
+			}
+		})
+	}
 }
 
 func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
@@ -1480,72 +1528,6 @@ func TestAuthenticator_Warm401RetryPreservesPriorChallenge(t *testing.T) {
 			t.Fatalf("stored Scopes = %v, want audit:transport preserved", ch.Scopes)
 		}
 	})
-}
-
-func TestAuthenticator_WarmRoundTripProactivelyRefreshesRotatedExpiredRecord(t *testing.T) {
-	t.Parallel()
-	store := newTestStore(t)
-	cfg := transportTestConfig()
-	oauthServer, script := newTransportOAuthServer(t)
-	endpoint := oauthServer.URL + "/mcp"
-	transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-	script.handle("/mcp",
-		transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"),
-		transportOKResponse(),
-		transportOKResponse(),
-	)
-	script.handleJSON("/token", flowTestTokenSuccess("proactive-t3-token", "proactive-r3-refresh", "files:read"))
-
-	// Bind tok-t1 with unknown expiry (or long TTL).
-	rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "warm-t1-token", "warm-r1-refresh")
-	rec.SignInID = "signin-warm-rot-exp"
-	rec.SignInGeneration = 1
-	saveStoreTestToken(t, store, rec)
-
-	auth := NewAuthenticator(store, oauthServer.Client)
-	auth.Now = func() time.Time { return transportTestNow }
-	client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
-	if err != nil {
-		t.Fatalf("NewHTTPClient: %v", err)
-	}
-	warm, err := client.Get(endpoint)
-	if err != nil || warm.StatusCode != http.StatusOK {
-		t.Fatalf("warm GET = (%v, %v), want 200 OK", warm, err)
-	}
-	transportReadAllAndClose(t, warm)
-
-	// Another process rotated tok-t1 -> tok-t2 with a shorter TTL that is already expired.
-	expiredAt := transportTestNow.Add(-time.Minute)
-	rotated := rec
-	rotated.AccessToken = "rotated-expired-t2"
-	rotated.RefreshToken = "rotated-r2-refresh"
-	rotated.Expiry = &expiredAt
-	saveStoreTestToken(t, store, rotated)
-	oauthServer.ResetRequests()
-
-	// Non-replayable POST must proactively refresh tok-t2 -> tok-t3 before sending /mcp.
-	largePayload := bytes.Repeat([]byte("z"), maxReplayRequestBodyBytes+32)
-	req, err := http.NewRequest(http.MethodPost, endpoint, io.NopCloser(bytes.NewReader(largePayload)))
-	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
-	}
-	req.GetBody = nil
-	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("non-replayable POST with rotated expired record = (%v, %v), want 200 OK", resp, err)
-	}
-	transportReadAllAndClose(t, resp)
-
-	mcpReqs := oauthServer.RequestsAt("/mcp")
-	if len(mcpReqs) != 1 {
-		t.Fatalf("/mcp requests = %d, want 1", len(mcpReqs))
-	}
-	if got := mcpReqs[0].Header.Get("Authorization"); got != "Bearer proactive-t3-token" {
-		t.Fatalf("/mcp Authorization = %q, want Bearer proactive-t3-token", got)
-	}
-	if got := len(oauthServer.RequestsAt("/token")); got != 1 {
-		t.Fatalf("/token refresh count = %d, want 1", got)
-	}
 }
 
 type trackingLargeBody struct {

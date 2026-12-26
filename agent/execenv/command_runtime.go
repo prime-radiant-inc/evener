@@ -1,18 +1,21 @@
 package execenv
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/procgroup"
 )
 
@@ -42,6 +45,9 @@ type commandRuntimeConfig struct {
 	SysProcAttr      *syscall.SysProcAttr
 	Wrapper          *sandbox.Wrapper
 	TerminationGrace time.Duration
+	// Context is the spawn's context: a sandboxed start stops waiting for its
+	// sandbox when it ends. Nil waits for the sandbox.
+	Context context.Context
 }
 
 type commandRuntimeFactory interface {
@@ -78,7 +84,8 @@ func (systemCommandRuntimeFactory) Argv(name string, args ...string) commandRunt
 }
 
 type systemCommandRuntime struct {
-	cmd *exec.Cmd
+	cmd      *exec.Cmd
+	admitCtx context.Context // Configure's Context: bounds the wait for a sandbox
 	// argv marks a runtime that runs a program directly rather than through a
 	// shell. A start failure on this route is a refusal a shell would have
 	// reported as an exit status (see CommandStartError); on the shell route it
@@ -195,6 +202,10 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 		c.cmd.Err = nil
 	}
 	c.confineErr = wrapCommandForSandbox(c.cmd, config.Wrapper, config.Dir)
+	c.admitCtx = config.Context
+	if c.admitCtx == nil {
+		c.admitCtx = context.Background()
+	}
 	c.wrapped = config.Wrapper != nil
 	c.terminationGrace = config.TerminationGrace
 	if config.CombinedOutput == nil {
@@ -207,10 +218,19 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 	}
 }
 
+// Start starts the command and, when it is sandboxed, admits it (Admit). A
+// refused sandbox was killed before it ran anything; Start reaps it and returns
+// the refusal.
 func (c *systemCommandRuntime) Start() error {
-	// The launcher has its own copy of the private child-env fd once started,
-	// and an unstarted command needs none.
-	defer sandbox.ReleaseChildEnv(c.cmd)
+	err := c.start()
+	if admitErr := sandbox.Admit(c.admitCtx, c.cmd); admitErr != nil && err == nil {
+		_ = c.Wait()
+		return admitErr
+	}
+	return err
+}
+
+func (c *systemCommandRuntime) start() error {
 	if c.scriptErr != nil {
 		return c.scriptErr
 	}
@@ -256,7 +276,7 @@ func resolveScriptDir(dir, base string) string {
 
 func oversizedScriptDir(config commandRuntimeConfig) string {
 	if config.Wrapper != nil {
-		if dir := strings.TrimSpace(config.Wrapper.SessionTmp()); dir != "" {
+		if dir := strings.TrimSpace(config.Wrapper.ScratchDir()); dir != "" {
 			return resolveScriptDir(dir, "")
 		}
 	}
@@ -633,13 +653,39 @@ func (c *systemCommandRuntime) reapProcessGroup() {
 
 // wrapCommandForSandbox empties ExtraFiles so a spawned process inherits no
 // evener fds beyond stdio, and in a sandboxed session raises the env floor and
-// confines cmd. Confinement attaches its private child-env fd, which Start
-// closes once the launcher has it.
+// confines cmd. Confinement attaches private fds, which Start's Admit closes.
 func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) error {
 	cmd.ExtraFiles = nil
 	if wrapper == nil {
 		return nil
 	}
-	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionTmp(), dir)
+	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionDirs(), dir)
+	if !strings.Contains(cmd.Args[0], "/") {
+		keepAbsolutePathEntries(cmd)
+	}
 	return wrapper.Confine(cmd, dir)
+}
+
+// keepAbsolutePathEntries drops the empty and relative entries from the PATH of
+// a program named without a path. The sandbox launcher searches that PATH for it
+// itself, with the sandbox's own view of the files, so the name can't be
+// resolved for it here. With no entry left the program can't be found, and it
+// doesn't start: the launcher would read an empty PATH as the working directory.
+func keepAbsolutePathEntries(cmd *exec.Cmd) {
+	if pathEntriesAreAbsolute(cmd.Env) {
+		return
+	}
+	pathPrefix := envvars.Path.Name + "="
+	for i, kv := range slices.Backward(cmd.Env) {
+		value, ok := strings.CutPrefix(kv, pathPrefix)
+		if !ok {
+			continue
+		}
+		dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return !filepath.IsAbs(dir) })
+		cmd.Env[i] = pathPrefix + strings.Join(dirs, string(os.PathListSeparator))
+		if len(dirs) == 0 && cmd.Err == nil {
+			cmd.Err = &exec.Error{Name: cmd.Args[0], Err: exec.ErrNotFound}
+		}
+		return
+	}
 }

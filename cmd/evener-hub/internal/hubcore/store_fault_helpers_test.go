@@ -5,10 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,7 +51,6 @@ var errInjectedFault = errors.New("injected non-retryable fault")
 
 var (
 	lockedDriverName    = "sqlite-locked-test"
-	lockedDriverOnce    sync.Once
 	lockedBeginFailures atomic.Int64 // number of Begin calls to fail
 	lockedTxExecFails   atomic.Int64 // number of Exec calls INSIDE a tx to fail
 	lockedTxQueryFails  atomic.Int64 // number of Query calls INSIDE a tx to fail
@@ -63,129 +60,49 @@ var (
 	errInjectedLock     error        // the real driver error injected as the lock failure
 )
 
-type lockedDriver struct {
-	real driver.Driver
-}
-
-type lockedConn struct {
-	real driver.Conn
-}
-
-type lockedTx struct {
-	real driver.Tx
-}
-
 func initLockedDriver() {
-	lockedDriverOnce.Do(func() {
-		var realDrv driver.Driver
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			panic(fmt.Sprintf("lockedDriver: cannot open sqlite: %v", err))
-		}
-		realDrv = db.Driver()
-		_ = db.Close()
-		sql.Register(lockedDriverName, &lockedDriver{real: realDrv})
+	registerTestSQLDriver(lockedDriverName, testSQLHooks{
+		beginBefore: func() error {
+			if n := lockedBeginFailures.Add(-1); n >= 0 {
+				return errInjectedLock
+			}
+			lockedBeginFailures.Add(1)
+			return nil
+		},
+		afterBegin: func() { lockedTxActive.Store(true) },
+		exec: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+			if lockedTxActive.Load() {
+				if n := lockedTxExecFails.Add(-1); n >= 0 {
+					return nil, errInjectedLock
+				}
+				lockedTxExecFails.Add(1)
+			}
+			return testSQLExecContext(ctx, conn, query, args)
+		},
+		query: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+			if lockedTxActive.Load() {
+				if n := lockedTxQueryFails.Add(-1); n >= 0 {
+					return nil, errInjectedLock
+				}
+				lockedTxQueryFails.Add(1)
+			}
+			return testSQLQueryContext(ctx, conn, query, args)
+		},
+		commitBefore: func() error {
+			lockedTxActive.Store(false)
+			if n := lockedTxCommitFails.Add(-1); n >= 0 {
+				return errInjectedLock
+			}
+			lockedTxCommitFails.Add(1)
+			return nil
+		},
+		rollbackBefore: func() {
+			lockedTxActive.Store(false)
+			if lockedTxRollback != nil {
+				lockedTxRollback()
+			}
+		},
 	})
-}
-
-func (d *lockedDriver) Open(name string) (driver.Conn, error) {
-	conn, err := d.real.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &lockedConn{real: conn}, nil
-}
-
-func (c *lockedConn) Prepare(query string) (driver.Stmt, error) {
-	return c.real.Prepare(query)
-}
-
-func (c *lockedConn) Close() error { return c.real.Close() }
-
-func (c *lockedConn) Begin() (driver.Tx, error) {
-	if n := lockedBeginFailures.Add(-1); n >= 0 {
-		return nil, errInjectedLock
-	}
-	lockedBeginFailures.Add(1)
-	tx, err := c.real.Begin() //nolint:staticcheck // deprecated driver.Conn.Begin used for test coverage
-	if err != nil {
-		return nil, err
-	}
-	lockedTxActive.Store(true)
-	return &lockedTx{real: tx}, nil
-}
-
-func (c *lockedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if beginTx, ok := c.real.(driver.ConnBeginTx); ok {
-		if n := lockedBeginFailures.Add(-1); n >= 0 {
-			return nil, errInjectedLock
-		}
-		lockedBeginFailures.Add(1)
-		tx, err := beginTx.BeginTx(ctx, opts)
-		if err != nil {
-			return nil, err
-		}
-		lockedTxActive.Store(true)
-		return &lockedTx{real: tx}, nil
-	}
-	return c.Begin()
-}
-
-func (c *lockedConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if lockedTxActive.Load() {
-		if n := lockedTxExecFails.Add(-1); n >= 0 {
-			return nil, errInjectedLock
-		}
-		lockedTxExecFails.Add(1)
-	}
-	if execerCtx, ok := c.real.(driver.ExecerContext); ok {
-		return execerCtx.ExecContext(ctx, query, args)
-	}
-	if execer, ok := c.real.(driver.Execer); ok { //nolint:staticcheck // deprecated driver.Execer used for test coverage
-		dargs := make([]driver.Value, len(args))
-		for i, a := range args {
-			dargs[i] = a.Value
-		}
-		return execer.Exec(query, dargs)
-	}
-	return nil, driver.ErrSkip
-}
-
-func (c *lockedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if lockedTxActive.Load() {
-		if n := lockedTxQueryFails.Add(-1); n >= 0 {
-			return nil, errInjectedLock
-		}
-		lockedTxQueryFails.Add(1)
-	}
-	if queryerCtx, ok := c.real.(driver.QueryerContext); ok {
-		return queryerCtx.QueryContext(ctx, query, args)
-	}
-	if queryer, ok := c.real.(driver.Queryer); ok { //nolint:staticcheck // deprecated driver.Queryer used for test coverage
-		dargs := make([]driver.Value, len(args))
-		for i, a := range args {
-			dargs[i] = a.Value
-		}
-		return queryer.Query(query, dargs)
-	}
-	return nil, driver.ErrSkip
-}
-
-func (t *lockedTx) Commit() error {
-	lockedTxActive.Store(false)
-	if n := lockedTxCommitFails.Add(-1); n >= 0 {
-		return errInjectedLock
-	}
-	lockedTxCommitFails.Add(1)
-	return t.real.Commit()
-}
-
-func (t *lockedTx) Rollback() error {
-	lockedTxActive.Store(false)
-	if lockedTxRollback != nil {
-		lockedTxRollback()
-	}
-	return t.real.Rollback()
 }
 
 // setupLockedStore creates a PinSectionStore whose openDB uses the locked driver.
@@ -228,7 +145,6 @@ func resetLockedCounters() {
 
 var (
 	errorDriverName   = "sqlite-error-test"
-	errorDriverOnce   sync.Once
 	errorQueryTarget  atomic.Int64 // fail the Nth query inside a tx (1-indexed, 0 = never)
 	errorQueryCount   atomic.Int64 // count of queries inside current tx
 	errorExecTarget   atomic.Int64 // fail the Nth exec inside a tx (1-indexed, 0 = never)
@@ -238,145 +154,45 @@ var (
 	errorTxActive     atomic.Bool  // true while a tx is active on the conn
 )
 
-type errorDriver struct {
-	real driver.Driver
-}
-
-type errorConn struct {
-	real driver.Conn
-}
-
-type errorTx struct {
-	real driver.Tx
-}
-
-type errorResult struct {
-	real driver.Result
-}
-
 func initErrorDriver() {
-	errorDriverOnce.Do(func() {
-		var realDrv driver.Driver
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			panic(fmt.Sprintf("errorDriver: cannot open sqlite: %v", err))
-		}
-		realDrv = db.Driver()
-		_ = db.Close()
-		sql.Register(errorDriverName, &errorDriver{real: realDrv})
+	registerTestSQLDriver(errorDriverName, testSQLHooks{
+		afterBegin: func() {
+			errorTxActive.Store(true)
+			errorQueryCount.Store(0)
+			errorExecCount.Store(0)
+			errorResultCount.Store(0)
+		},
+		exec: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+			if errorTxActive.Load() {
+				n := errorExecCount.Add(1)
+				if target := errorExecTarget.Load(); n == target {
+					return nil, errInjectedFault
+				}
+			}
+			return testSQLExecContext(ctx, conn, query, args)
+		},
+		query: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+			if errorTxActive.Load() {
+				n := errorQueryCount.Add(1)
+				if target := errorQueryTarget.Load(); n == target {
+					return nil, errInjectedFault
+				}
+			}
+			return testSQLQueryContext(ctx, conn, query, args)
+		},
+		commitBefore: func() error {
+			errorTxActive.Store(false)
+			return nil
+		},
+		rollbackBefore: func() { errorTxActive.Store(false) },
+		rowsAffected: func(result driver.Result) (int64, error) {
+			n := errorResultCount.Add(1)
+			if target := errorResultTarget.Load(); n == target {
+				return 0, errInjectedFault
+			}
+			return result.RowsAffected()
+		},
 	})
-}
-
-func (d *errorDriver) Open(name string) (driver.Conn, error) {
-	conn, err := d.real.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &errorConn{real: conn}, nil
-}
-
-func (c *errorConn) Prepare(query string) (driver.Stmt, error) {
-	return c.real.Prepare(query)
-}
-
-func (c *errorConn) Close() error { return c.real.Close() }
-
-func (c *errorConn) Begin() (driver.Tx, error) {
-	tx, err := c.real.Begin() //nolint:staticcheck // deprecated driver.Conn.Begin used for test coverage
-	if err != nil {
-		return nil, err
-	}
-	errorTxActive.Store(true)
-	errorQueryCount.Store(0)
-	errorExecCount.Store(0)
-	errorResultCount.Store(0)
-	return &errorTx{real: tx}, nil
-}
-
-func (c *errorConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if beginTx, ok := c.real.(driver.ConnBeginTx); ok {
-		tx, err := beginTx.BeginTx(ctx, opts)
-		if err != nil {
-			return nil, err
-		}
-		errorTxActive.Store(true)
-		errorQueryCount.Store(0)
-		errorExecCount.Store(0)
-		errorResultCount.Store(0)
-		return &errorTx{real: tx}, nil
-	}
-	return c.Begin()
-}
-
-func (c *errorConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if errorTxActive.Load() {
-		n := errorExecCount.Add(1)
-		if target := errorExecTarget.Load(); n == target {
-			return nil, errInjectedFault
-		}
-	}
-	if execerCtx, ok := c.real.(driver.ExecerContext); ok {
-		result, err := execerCtx.ExecContext(ctx, query, args)
-		if err != nil {
-			return nil, err
-		}
-		// Wrap the result so we can inject RowsAffected errors.
-		return &errorResult{real: result}, nil
-	}
-	if execer, ok := c.real.(driver.Execer); ok { //nolint:staticcheck // deprecated driver.Execer used for test coverage
-		dargs := make([]driver.Value, len(args))
-		for i, a := range args {
-			dargs[i] = a.Value
-		}
-		result, err := execer.Exec(query, dargs)
-		if err != nil {
-			return nil, err
-		}
-		return &errorResult{real: result}, nil
-	}
-	return nil, driver.ErrSkip
-}
-
-func (c *errorConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if errorTxActive.Load() {
-		n := errorQueryCount.Add(1)
-		if target := errorQueryTarget.Load(); n == target {
-			return nil, errInjectedFault
-		}
-	}
-	if queryerCtx, ok := c.real.(driver.QueryerContext); ok {
-		return queryerCtx.QueryContext(ctx, query, args)
-	}
-	if queryer, ok := c.real.(driver.Queryer); ok { //nolint:staticcheck // deprecated driver.Queryer used for test coverage
-		dargs := make([]driver.Value, len(args))
-		for i, a := range args {
-			dargs[i] = a.Value
-		}
-		return queryer.Query(query, dargs)
-	}
-	return nil, driver.ErrSkip
-}
-
-func (t *errorTx) Commit() error {
-	errorTxActive.Store(false)
-	return t.real.Commit()
-}
-
-func (t *errorTx) Rollback() error {
-	errorTxActive.Store(false)
-	return t.real.Rollback()
-}
-
-func (r *errorResult) LastInsertId() (int64, error) {
-	return r.real.LastInsertId()
-}
-
-func (r *errorResult) RowsAffected() (int64, error) {
-	n := errorResultCount.Add(1)
-	if target := errorResultTarget.Load(); n == target {
-		return 0, errInjectedFault
-	}
-	return r.real.RowsAffected()
 }
 
 // setupErrorStore creates a PinSectionStore whose openDB uses the error driver.

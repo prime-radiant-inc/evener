@@ -223,7 +223,7 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	}
 }
 
-// TestGrep_FallbackWithoutRipgrep reach the same native arm the same way,
+// This test reaches the same native arm the same way,
 // without needing to defeat ripgrep detection. The error must name "grep" as
 // the operation that spent the budget: the budget is shared code with glob's,
 // so nothing about the failure itself distinguishes the two callers unless

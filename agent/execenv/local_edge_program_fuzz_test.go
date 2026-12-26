@@ -146,8 +146,8 @@ func runLocalEdgeContractProgram(t *testing.T, program []byte) localEdgeTrace {
 		t.Fatalf("write cwd lookup tool: %v", err)
 	}
 	t.Chdir(root)
-	if got, ok := lookPathInEnv("cwd-tool", []string{"PATH=" + string(os.PathListSeparator)}); !ok || got != "cwd-tool" {
-		t.Fatalf("lookPathInEnv empty PATH component = (%q,%t), want cwd-tool/true", got, ok)
+	if got, ok := lookPathInEnv("cwd-tool", []string{"PATH=" + string(os.PathListSeparator)}); ok || got != "" {
+		t.Fatalf("lookPathInEnv empty PATH component = (%q,%t), want no match", got, ok)
 	}
 
 	venvRoot := filepath.Join(root, "venv-root")

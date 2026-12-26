@@ -175,7 +175,7 @@ func TestReadOnlyRoleDelegateUsesRealWriteBlockedBoundary(t *testing.T) {
 	if local.Sandbox == nil || local.Sandbox.Mode != sandbox.ModeReadOnly || local.Wrapper == nil {
 		t.Fatalf("read-only role delegate must have a real read-only wrapper, got sandbox=%+v wrapper=%v", local.Sandbox, local.Wrapper)
 	}
-	scratch := local.Wrapper.SessionTmp()
+	scratch := local.Wrapper.ScratchDir()
 	if scratch == "" {
 		t.Fatal("read-only role delegate has no private scratch directory")
 	}

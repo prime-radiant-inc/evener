@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/cappedoutput"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/envvars"
 )
 
@@ -28,12 +29,9 @@ import (
 // to SIGKILL. It returns an ExecResult capturing stdout, stderr, exit code,
 // timeout status, and duration.
 func (e *LocalExecutionEnvironment) ExecCommand(ctx context.Context, command string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error) {
-	dir, env, timeoutMS, err := e.prepareCommandRun(ctx, timeoutMS, workingDir, envVars)
-	if err != nil {
-		return ExecResult{ExitCode: 127}, err
-	}
-	cmd, runEnv := e.commandRuntimeForCommand(command, dir, env)
-	return e.runCommandStdout(ctx, cmd, timeoutMS, dir, runEnv, nil)
+	return e.runCommandStdout(ctx, func(dir string, env []string) (commandRuntime, []string) {
+		return e.commandRuntimeForCommand(command, dir, env)
+	}, timeoutMS, workingDir, envVars, nil)
 }
 
 // commandRuntimeForCommand is ExecCommand's runtime choice for one command
@@ -53,9 +51,9 @@ func (e *LocalExecutionEnvironment) ExecCommand(ctx context.Context, command str
 //     not name the program. That could run a binary the shell would not find,
 //     or run one where the shell would have reported it missing.
 //   - a relative or empty PATH component is relative to the child's working
-//     directory, which bash reaches by chdir and lookPathInEnv does not reach at
-//     all. A child PATH holding one keeps the shell rather than resolving the
-//     name against this process's own directory.
+//     directory, which bash reaches by chdir and lookPathInEnv skips. A child
+//     PATH holding one keeps the shell rather than passing over the program
+//     bash would run.
 //   - bash reports a command it cannot execute as 126 (a directory, a
 //     non-executable file), while an exec failure reaches the caller as 127.
 //   - bash runs a file the kernel refuses as a shell script (a shebang-less
@@ -132,9 +130,9 @@ func exportedFunctionShadows(name string, env []string) bool {
 
 // pathEntriesAreAbsolute reports whether every component of the child
 // environment's PATH is an absolute directory. bash resolves a relative or empty
-// component against the directory the command runs in; lookPathInEnv resolves it
-// against this process's own directory, so a PATH holding one keeps the shell
-// instead of resolving the name somewhere bash would not look. A PATH that is
+// component against the directory the command runs in; lookPathInEnv skips it,
+// so a PATH holding one keeps the shell instead of passing over a program bash
+// would run. A PATH that is
 // absent or empty reports false: bash then searches its own built-in default
 // PATH, which this process cannot see.
 func pathEntriesAreAbsolute(env []string) bool {
@@ -297,36 +295,66 @@ func (e *LocalExecutionEnvironment) execPreparedCommand(ctx context.Context, cmd
 // and Stdout stays empty on the result, since the buffer nothing streamed
 // into is never read.
 func (e *LocalExecutionEnvironment) execPreparedCommandStdout(ctx context.Context, cmd commandRuntime, timeoutMS int, workingDir string, envVars map[string]string, sink io.Writer) (ExecResult, error) {
-	dir, env, timeoutMS, err := e.prepareCommandRun(ctx, timeoutMS, workingDir, envVars)
-	if err != nil {
-		return ExecResult{ExitCode: 127}, err
-	}
-	return e.runCommandStdout(ctx, cmd, timeoutMS, dir, env, sink)
+	return e.runCommandStdout(ctx, func(_ string, env []string) (commandRuntime, []string) { return cmd, env },
+		timeoutMS, workingDir, envVars, sink)
 }
 
 // prepareCommandRun settles everything a command run needs before a runtime is
-// chosen: the default timeout, the validated working directory, the sandbox
-// confirmation, and the child environment. ExecCommand builds them once so its
-// runtime choice (a PATH lookup) costs no second environment build on the shell
-// tool's critical path.
-func (e *LocalExecutionEnvironment) prepareCommandRun(ctx context.Context, timeoutMS int, workingDir string, envVars map[string]string) (string, []string, int, error) {
+// chosen: the validated working directory, the sandbox confirmation, and the
+// child environment. It builds them once so ExecCommand's runtime choice (a PATH
+// lookup) costs no second environment build on the shell tool's critical path.
+func (e *LocalExecutionEnvironment) prepareCommandRun(ctx context.Context, workingDir string, envVars map[string]string) (string, []string, error) {
+	dir, err := e.resolveCommandWorkingDir(workingDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := e.confirmSandbox(ctx); err != nil {
+		return "", nil, err
+	}
+	return dir, e.launchEnv(dir, envVars), nil
+}
+
+// confirmSandbox confirms the sandbox before a spawn (Wrapper.Confirm). When ctx
+// ends while the host check has not answered, the error is ctx's as well.
+func (e *LocalExecutionEnvironment) confirmSandbox(ctx context.Context) error {
+	err := e.Wrapper.Confirm(ctx)
+	if refusal, ok := errors.AsType[*sandbox.RefusalError](err); ok && refusal.Kind == sandbox.RefusalUnconfirmed && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return err
+}
+
+// unstartedResult is the result of a command that did not start because of err.
+// A context that ends before the command runs is reported as one that ends while
+// it does.
+func unstartedResult(start time.Time, err error) ExecResult {
+	result := ExecResult{ExitCode: 127, DurationMS: time.Since(start).Milliseconds()}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		result.ExitCode, result.TimedOut = 124, true
+	case errors.Is(err, context.Canceled):
+		result.ExitCode = 130
+	}
+	return result
+}
+
+// runCommandStdout prepares a run and runs the runtime choose picks for its
+// directory and child environment, with the environment choose returns,
+// capturing stdout and stderr (or streaming stdout to sink).
+func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, choose func(dir string, env []string) (commandRuntime, []string), timeoutMS int, workingDir string, envVars map[string]string, sink io.Writer) (ExecResult, error) {
 	if timeoutMS <= 0 {
 		timeoutMS = 10_000
 	}
-	dir, err := e.resolveCommandWorkingDir(workingDir)
-	if err != nil {
-		return "", nil, timeoutMS, err
-	}
-	if err := e.Wrapper.Confirm(ctx); err != nil {
-		return "", nil, timeoutMS, err
-	}
-	return dir, e.launchEnv(dir, envVars), timeoutMS, nil
-}
-
-// runCommandStdout runs an already-chosen runtime with a prepared directory and
-// child environment, capturing stdout and stderr (or streaming stdout to sink).
-func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd commandRuntime, timeoutMS int, dir string, env []string, sink io.Writer) (ExecResult, error) {
 	start := time.Now()
+	// The command's time covers its sandbox's confirmation and its start, which
+	// waits for the sandbox.
+	ctx, cancel := context.WithDeadline(ctx, start.Add(time.Duration(timeoutMS)*time.Millisecond))
+	defer cancel()
+	dir, env, err := e.prepareCommandRun(ctx, workingDir, envVars)
+	if err != nil {
+		return unstartedResult(start, err), err
+	}
+	cmd, env := choose(dir, env)
 	stdout := cappedoutput.New(e.outputCaptureCapBytes())
 	stderr := cappedoutput.New(e.outputCaptureCapBytes())
 	config := commandRuntimeConfig{
@@ -336,6 +364,7 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 		Stderr:           stderr,
 		Wrapper:          e.Wrapper,
 		TerminationGrace: e.terminationGraceDuration(),
+		Context:          ctx,
 	}
 	if sink != nil {
 		config.Stdout = sink
@@ -351,7 +380,7 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 			_, _ = io.WriteString(stderr, refusal.Error()+"\n")
 			return ExecResult{ExitCode: refusal.Status, Stderr: stderr.String()}, refusal
 		}
-		return ExecResult{ExitCode: 127}, err
+		return unstartedResult(start, err), err
 	}
 	pid := cmd.PID()
 	e.runningPIDs.Store(pid, cmd)
@@ -376,10 +405,6 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 		timedOut = errors.Is(waitErr, context.DeadlineExceeded)
 	case <-done:
 		waitErr = exitErr
-	case <-time.After(time.Duration(timeoutMS) * time.Millisecond):
-		interrupted = true
-		timedOut = true
-		waitErr = context.DeadlineExceeded
 	}
 
 	// waitErr already records why the command was interrupted, so exitErr from
@@ -479,7 +504,7 @@ func (e *LocalExecutionEnvironment) prepareStreamCommand(ctx context.Context, wo
 	if confirmCtx == nil {
 		confirmCtx = context.Background()
 	}
-	if err := e.Wrapper.Confirm(confirmCtx); err != nil {
+	if err := e.confirmSandbox(confirmCtx); err != nil {
 		return "", nil, err
 	}
 	return dir, e.launchEnv(dir, envVars), nil
@@ -502,6 +527,7 @@ func (e *LocalExecutionEnvironment) startStreamCommand(ctx context.Context, cmd 
 		CombinedOutput:   combinedOutput,
 		Wrapper:          e.Wrapper,
 		TerminationGrace: e.terminationGraceDuration(),
+		Context:          ctx,
 	})
 
 	if err := cmd.Start(); err != nil {
@@ -626,18 +652,15 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 	env := e.launchEnv(dir, envVars)
 	// A detached process outlives the session, and the session's scratch is
 	// deleted when the session is archived, so the process must not be told
-	// about the scratch, and its TMPDIR must be the world-usable container the
-	// session's end keeps for it — never the scratch, which a confined env's
-	// TMPDIR names.
-	// With no container, keep the inherited TMPDIR unless this env names scratch.
-	container := e.unsandboxedTmpContainer()
-	dropTmpDir := container != nil || e.tmpDirNamesScratch()
+	// about the scratch. Its TMPDIR is the session temp directory, which the
+	// session's end keeps for it; with none, it keeps the inherited TMPDIR.
+	tmp := e.ownedTmp()
 	env = slices.DeleteFunc(env, func(kv string) bool {
 		return strings.HasPrefix(kv, envvars.EVENERScratchDir.Name+"=") ||
-			(dropTmpDir && strings.HasPrefix(kv, envvars.TmpDir.Name+"="))
+			(tmp != nil && strings.HasPrefix(kv, envvars.TmpDir.Name+"="))
 	})
-	if container != nil {
-		env = append(env, envvars.TmpDir.Assignment(container.Dir))
+	if tmp != nil {
+		env = append(env, envvars.TmpDir.Assignment(tmp.Dir))
 	}
 	config := commandRuntimeConfig{
 		Dir:         dir,
@@ -646,6 +669,7 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 		Stdout:      nullDevice,
 		Stderr:      nullDevice,
 		SysProcAttr: sysProcAttr,
+		Context:     ctx,
 	}
 	config.ExecutablePath = launchExecutable(cmd, env)
 	cmd.Configure(config)
@@ -656,8 +680,8 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 	}
 	pid := cmd.PID()
 	_ = nullDevice.Close()
-	if container != nil {
-		container.usedByDetached.Store(true)
+	if tmp != nil {
+		tmp.usedByDetached.Store(true)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -676,8 +700,10 @@ func (e *LocalExecutionEnvironment) launchEnv(dir string, envVars map[string]str
 }
 
 // launchExecutable is the path cmd's first argument resolves to on env's PATH,
-// or "" when it is empty, names a path, or is not found, leaving the runtime to
-// resolve it itself.
+// or "" when it is empty, names a path, or is in none of PATH's absolute
+// entries, leaving the runtime to resolve it itself. os/exec has by then searched
+// this process's own PATH, and refuses a match in a relative entry there with
+// exec.ErrDot.
 func launchExecutable(cmd commandRuntime, env []string) string {
 	args := cmd.Args()
 	if len(args) == 0 {
@@ -704,14 +730,16 @@ func lookPathInEnv(name string, env []string) (string, bool) {
 }
 
 // LookPathInPathValue resolves a bare command name against a PATH variable
-// value using the same rules launchExecutable applies.
+// value using the same rules launchExecutable applies. Only absolute entries
+// are searched: an empty or relative one names a different directory depending
+// on where the process runs, so it is skipped and the search carries on.
 func LookPathInPathValue(name, pathValue string) (string, bool) {
 	if name == "" || strings.ContainsAny(name, `/\\`) || pathValue == "" {
 		return "", false
 	}
 	for _, dir := range filepath.SplitList(pathValue) {
-		if dir == "" {
-			dir = "."
+		if !filepath.IsAbs(dir) {
+			continue
 		}
 		candidate := filepath.Join(dir, name)
 		info, err := os.Stat(candidate)

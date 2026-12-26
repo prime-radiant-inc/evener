@@ -24,7 +24,7 @@ func TestEnvFloorIgnoresRelativeKubeconfigEntries(t *testing.T) {
 		"relative beside external":        {"rel/kubeconfig" + sep + filepath.Join(string(filepath.Separator), "elsewhere", "kc"), false},
 		"external beside relative (last)": {filepath.Join(string(filepath.Separator), "elsewhere", "kc") + sep + "rel/kubeconfig", false},
 	} {
-		out := ApplyEnvFloor([]string{"KUBECONFIG=" + tc.value}, policy, "", "")
+		out := ApplyEnvFloor([]string{"KUBECONFIG=" + tc.value}, policy, SessionDirs{}, "")
 		_, present := envValue(out, "KUBECONFIG")
 		if present != tc.kept {
 			t.Errorf("%s: KUBECONFIG kept = %v, want %v (%v)", name, present, tc.kept, out)
@@ -38,7 +38,7 @@ func TestEnvFloorResultDoesNotAliasItsInput(t *testing.T) {
 	t.Parallel()
 	input := []string{"KEEP=1", "SSH_AUTH_SOCK=/agent.sock", "ALSO=2"}
 	before := slices.Clone(input)
-	out := ApplyEnvFloor(input, ResolvedPolicy{Mode: ModeRestricted}, "", "")
+	out := ApplyEnvFloor(input, ResolvedPolicy{Mode: ModeRestricted}, SessionDirs{}, "")
 	for i := range out {
 		out[i] = "MUTATED=1"
 	}

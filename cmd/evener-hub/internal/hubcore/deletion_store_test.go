@@ -603,6 +603,9 @@ func TestValidateDeletionSnapshot(t *testing.T) {
 		{"invalid state", deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
 			record("project-delete-0123456789", 1, "bogus", target),
 		}}},
+		{"invalid target", deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
+			record("project-delete-0123456789", 1, DeletionStateDeleting, []DeletionTarget{{Ref: "", ThreadID: ""}}),
+		}}},
 		{"no targets", deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
 			record("project-delete-0123456789", 1, DeletionStateDeleting, nil),
 		}}},

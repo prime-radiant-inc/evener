@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // kernelWrappedEnv resolves mode against bwrap facts anchored at home and attaches a
@@ -24,7 +25,7 @@ func kernelWrappedEnv(t *testing.T, bwrapPath, home, cwd, sessionTmp string, mod
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, bwrapPath, sessionTmp)
+	w, err := sandbox.NewWrapper(rp, bwrapPath, sandbox.SessionDirs{Scratch: sessionTmp, Tmp: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -67,11 +68,79 @@ func TestNoSandboxByteIdentical(t *testing.T) {
 	}
 }
 
+// The sandbox launcher searches the child's PATH itself for a bare name, so a
+// directly run program gets a PATH holding only absolute entries, and doesn't
+// start when there are none. A shell keeps PATH as it is, and so does a command
+// line naming its program by path, which may be a script using those entries.
+func TestWrapForSandboxKeepsAbsolutePathEntriesForDirectPrograms(t *testing.T) {
+	t.Parallel()
+	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	env := kernelWrappedEnv(t, "/usr/bin/bwrap", t.TempDir(), cwd, t.TempDir(), sandbox.ModeWorkspaceWrite, true)
+	configure := func(t *testing.T, rt *systemCommandRuntime, path string) {
+		t.Helper()
+		childEnv := []string{"PATH=" + path}
+		rt.Configure(commandRuntimeConfig{Dir: cwd, Env: childEnv, ExecutablePath: launchExecutable(rt, childEnv), Wrapper: env.Wrapper})
+		t.Cleanup(func() { _ = sandbox.Admit(context.Background(), rt.cmd) })
+		if rt.confineErr != nil {
+			t.Fatal(rt.confineErr)
+		}
+	}
+	const mixed = ":/usr/bin:.:bin:/bin:"
+
+	direct := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+	configure(t, direct, mixed)
+	if got := direct.cmd.Args[len(direct.cmd.Args)-2:]; !slices.Equal(got, []string{"sh", "argument"}) {
+		t.Errorf("wrapped program = %q, want the name left for the launcher to find", got)
+	}
+	if got := sandboxtest.ConfinedChildEnv(t, direct.cmd)["PATH"]; got != "/usr/bin:/bin" {
+		t.Errorf("direct program PATH = %q, want its absolute entries", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(cwd, "build.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"./build.sh", "./build.sh; true"} {
+		routed, _ := env.commandRuntimeForCommand(line, cwd, []string{"PATH=" + mixed})
+		rt := routed.(*systemCommandRuntime)
+		if direct := line == "./build.sh"; rt.argv != direct {
+			t.Fatalf("%q runs directly = %t, want %t", line, rt.argv, direct)
+		}
+		configure(t, rt, mixed)
+		if got := sandboxtest.ConfinedChildEnv(t, rt.cmd)["PATH"]; got != mixed {
+			t.Errorf("%q PATH = %q, want %q", line, got, mixed)
+		}
+	}
+
+	// The sandbox adds the developer toolchain to PATH, where it may be the only
+	// absolute entry.
+	policy := *env.Sandbox
+	policy.ToolchainBinDir = t.TempDir()
+	withToolchain, err := sandbox.NewWrapper(policy, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolchain := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+	toolchain.Configure(commandRuntimeConfig{Dir: cwd, Env: []string{"PATH=bin"}, Wrapper: withToolchain})
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), toolchain.cmd) })
+	if got := sandboxtest.ConfinedChildEnv(t, toolchain.cmd)["PATH"]; got != policy.ToolchainBinDir || toolchain.cmd.Err != nil || toolchain.confineErr != nil {
+		t.Errorf("PATH = %q, start error %v, %v, want the toolchain directory %q and none", got, toolchain.cmd.Err, toolchain.confineErr, policy.ToolchainBinDir)
+	}
+
+	// This process's own PATH finds sh; the child's doesn't.
+	for _, path := range []string{"", ".", ":bin"} {
+		rt := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+		configure(t, rt, path)
+		if err := rt.Start(); !errors.Is(err, exec.ErrNotFound) {
+			t.Errorf("start with PATH %q = %v, want exec.ErrNotFound", path, err)
+		}
+	}
+}
+
 func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	env := kernelWrappedEnv(t, "/usr/bin/bwrap", home, cwd, sessionTmp, sandbox.ModeWorkspaceWrite, true)
 
 	cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test seam
@@ -80,7 +149,7 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if err := wrapCommandForSandbox(cmd, env.Wrapper, cwd); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	t.Cleanup(func() { sandbox.ReleaseChildEnv(cmd) })
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), cmd) })
 
 	if cmd.Args[0] != "/usr/bin/bwrap" || cmd.Path != "/usr/bin/bwrap" {
 		t.Errorf("sandboxed spawn must exec bwrap: args[0]=%q path=%q", cmd.Args[0], cmd.Path)
@@ -88,8 +157,8 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if !slices.Contains(cmd.Args, "--unshare-pid") {
 		t.Errorf("wrapped argv missing confinement flags: %v", cmd.Args)
 	}
-	// Env floor: ssh-agent + cloud creds dropped, TMPDIR points at the session
-	// tmp, as the confined child observes it.
+	// Env floor: ssh-agent + cloud creds dropped, the two session variables name
+	// the wrapper's directories, as the confined child observes it.
 	child := sandboxtest.ConfinedChildEnv(t, cmd)
 	if _, ok := child["SSH_AUTH_SOCK"]; ok {
 		t.Errorf("env floor must drop SSH_AUTH_SOCK: %v", child)
@@ -97,8 +166,8 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if _, ok := child["AWS_SECRET_ACCESS_KEY"]; ok {
 		t.Errorf("env floor must drop AWS_* creds: %v", child)
 	}
-	if child["TMPDIR"] != sessionTmp {
-		t.Errorf("env floor must point TMPDIR at the session tmp: %v", child)
+	if child["EVENER_SCRATCH_DIR"] != sessionTmp || child["TMPDIR"] != env.Wrapper.TmpDir() {
+		t.Errorf("env floor must name the wrapper's scratch and temp: %v", child)
 	}
 }
 
@@ -117,10 +186,11 @@ func TestNoInheritedFDs(t *testing.T) {
 	if err := wrapCommandForSandbox(cmd, env.Wrapper, env.RootDir); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	t.Cleanup(func() { sandbox.ReleaseChildEnv(cmd) })
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), cmd) })
 
-	// The only extra fd is the sandbox's own private child-env channel.
-	if len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == f {
+	// The only extra fds are the sandbox's own: its child-env channel and its
+	// admission handshake.
+	if len(cmd.ExtraFiles) == 0 || slices.Contains(cmd.ExtraFiles, f) {
 		t.Errorf("fd hygiene: a sandboxed spawn must inherit no evener fds, got %d extra files", len(cmd.ExtraFiles))
 	}
 }

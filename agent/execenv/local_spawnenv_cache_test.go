@@ -4,12 +4,10 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/agent/sandbox"
 )
 
 // cacheTestEnv is an unsandboxed environment whose scratch and world-usable
-// temp container are confined to the test's own temp dirs, so a test can
+// temp directory are confined to the test's own temp dirs, so a test can
 // derive and re-derive child environments without reading or littering the
 // machine's real temp.
 func cacheTestEnv(t *testing.T) *LocalExecutionEnvironment {
@@ -82,29 +80,6 @@ func TestCommandEnvironment_CacheInvalidatesOnLoginPATHChange(t *testing.T) {
 	env.LoginPATH = ""
 	if got := envToMap(env.commandEnvironment(nil))["PATH"]; got != "/inherited/bin" {
 		t.Fatalf("PATH = %q after clearing LoginPATH, want the inherited value back", got)
-	}
-}
-
-// TestCommandEnvironment_CacheInvalidatesOnSandboxChange: the TMPDIR export
-// depends on whether this env's file tools are confined, so adding a
-// file-tool-confining policy without a kernel wrapper must move TMPDIR from
-// the world-usable container to the session scratch on the next spawn.
-func TestCommandEnvironment_CacheInvalidatesOnSandboxChange(t *testing.T) {
-	requireContainerPlatform(t)
-	env := cacheTestEnv(t)
-	first := envToMap(env.commandEnvironment(nil))
-	scratch := first["EVENER_SCRATCH_DIR"]
-	container := first["TMPDIR"]
-	if scratch == "" || container == "" || container == scratch {
-		t.Fatalf("unconfined env exported scratch=%q tmpdir=%q, want distinct scratch and container", scratch, container)
-	}
-
-	// A write-blocked off policy has no kernel wrapper but still confines the
-	// file tools, which is the shape whose TMPDIR is the session scratch.
-	env.Sandbox = &sandbox.ResolvedPolicy{Mode: sandbox.ModeReadOnly}
-	second := envToMap(env.commandEnvironment(nil))
-	if got := second["TMPDIR"]; got != second["EVENER_SCRATCH_DIR"] {
-		t.Fatalf("TMPDIR = %q after the file tools became confined, want the session scratch %q: the cached base ignored the sandbox change", got, second["EVENER_SCRATCH_DIR"])
 	}
 }
 

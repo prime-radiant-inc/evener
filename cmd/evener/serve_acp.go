@@ -312,6 +312,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				tasks:                tasks,
 				updateMeta:           surfaces.updateMetaThroughStore,
 				resumed:              resume != "",
+				scratchTempDir:       resumedMeta.ScratchTempDir,
 				launch:               effectiveLaunch,
 				externalChildSession: w.liveChildFullHostSession,
 				externalCompaction:   externalCompaction,

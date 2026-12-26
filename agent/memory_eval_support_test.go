@@ -459,7 +459,7 @@ func memoryEvalLocal(t *testing.T, home, workspace, scratch string) *execenv.Loc
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, scratch)
+	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: scratch})
 	if err != nil {
 		t.Fatal(err)
 	}

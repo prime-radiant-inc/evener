@@ -1397,7 +1397,7 @@ func buildCommittedDelegate(root *Session, args delegateArgs, lane committedDele
 	}
 	var isolation delegateIsolation
 	if lane.dir != "" {
-		env, ownsFresh, envErr := root.prepareSubagentEnvironmentFor(lane.dir, requestedSandbox, reservation.descriptor.ChildSessionID)
+		env, ownsFresh, envErr := root.prepareSubagentEnvironmentFor(lane.dir, requestedSandbox, reservation.descriptor.ChildSessionID, "")
 		isolation, err = delegateIsolation{env: env, ownsFreshEnv: ownsFresh}, envErr
 	} else {
 		isolation, err = runtime.prepareIsolation(ctx, reservation, project, requestedSandbox)

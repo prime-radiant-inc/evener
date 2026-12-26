@@ -90,7 +90,7 @@ func benchPathDirs(b *testing.B) (dirs []string, pathValue string) {
 
 // benchSpawnEnv returns an environment rooted at a fresh temp dir whose PATH is
 // benchPathWidth empty directories, with the process environment fixed to
-// benchEnvWidth entries and the scratch and temp container confined to this
+// benchEnvWidth entries and the scratch and temp directory confined to this
 // benchmark's tmpdir. It returns the env and those PATH directories so a caller
 // can drop a fixture executable among them.
 func benchSpawnEnv(b *testing.B) (*LocalExecutionEnvironment, []string) {
@@ -101,7 +101,7 @@ func benchSpawnEnv(b *testing.B) (*LocalExecutionEnvironment, []string) {
 	root := b.TempDir()
 	env := NewLocalExecutionEnvironment(root)
 	benchConfineScratch(b, env)
-	// Provision the lazy per-session scratch and temp container before the loop:
+	// Provision the lazy per-session scratch and temp directory before the loop:
 	// both are minted once per environment, so measuring them would price first
 	// use rather than a spawn.
 	_ = env.commandEnvironment(nil)
@@ -110,20 +110,14 @@ func benchSpawnEnv(b *testing.B) (*LocalExecutionEnvironment, []string) {
 
 // benchConfineScratch confines everything env mints below the benchmark's own
 // tmpdir: its sandbox scratch, and the world-usable temp base that the session
-// temp container is created under. A benchmark may not read or litter the
-// machine's real temp, and a spawn or search that mints a container would
+// temp directory is created under. A benchmark may not read or litter the
+// machine's real temp, and a spawn or search that mints a temp directory would
 // otherwise leave one there. Every benchmark that constructs an environment
 // calls this, not only the ones routed through benchSpawnEnv.
 func benchConfineScratch(b *testing.B, env *LocalExecutionEnvironment) {
 	b.Helper()
 	env.sandboxTmpBase = b.TempDir()
-	worldBase := filepath.Join(b.TempDir(), "host-temp")
-	if err := os.Mkdir(worldBase, 0o700); err != nil {
-		b.Fatal(err)
-	}
-	if err := os.Chmod(worldBase, 0o777|os.ModeSticky); err != nil {
-		b.Fatal(err)
-	}
+	worldBase := openTempBase(b, filepath.Join(b.TempDir(), "host-temp"))
 	b.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{worldBase}))
 	b.Cleanup(env.Cleanup)
 }

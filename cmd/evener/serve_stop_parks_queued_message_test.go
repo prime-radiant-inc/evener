@@ -104,53 +104,30 @@ func startStopParkDaemon(t *testing.T) *stopParkDaemon {
 	}
 
 	runDir := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServeWithDeps([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServeWithDeps([]string{
 			"--model", "openai/gpt-test",
 			"--addr", "127.0.0.1:0",
 			"--dir", t.TempDir(),
 			"--state-dir", t.TempDir(),
 			"--run-dir", runDir,
 		}, deps)
-	}()
-
-	entry := waitForServeTestRendezvous(t, runDir)
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		cancel()
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "stop-park-test", Version: "test"},
-	}); err != nil {
-		client.Close()
-		cancel()
-		t.Fatalf("Initialize: %v", err)
-	}
+	t.Cleanup(cancel)
+	client := daemon.dial(ctx, "stop-park-test")
 	t.Cleanup(func() {
 		client.Close()
-		if err := shutdownServeTestDaemon(ctx, entry); err != nil {
+		if daemon.shutdownErrorf(ctx) != nil {
 			return
 		}
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Errorf("runServeWithDeps: %v", runErr)
-			}
-		case <-ctx.Done():
-			t.Errorf("runServeWithDeps did not exit: %v", ctx.Err())
-		}
-		cancel()
+		daemon.awaitExitWithin(ctx)
 	})
 	return &stopParkDaemon{
 		adapter: adapter,
 		client:  client,
 		ctx:     ctx,
-		ref:     appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String(),
+		ref:     appwire.Ref{SourceID: "local", ThreadID: daemon.entry.SessionID}.String(),
 	}
 }
 

@@ -53,7 +53,7 @@ func runArgv(t *testing.T, argv []string, rp ResolvedPolicy, sessionTmp string) 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	cmd.ExtraFiles = nil
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -87,7 +87,7 @@ func TestBwrapDelegateRestrictedConfinedToOwnLane(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve parent: %v", err)
 	}
-	wParent, err := NewWrapper(rpParent, facts.BwrapPath, sessionTmp)
+	wParent, err := NewWrapper(rpParent, facts.BwrapPath, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestBwrapWorkspaceWriteDelegateCannotWriteOtherLanes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-root: %v", err)
 	}
-	wParent, err := NewWrapper(rpParent, facts.BwrapPath, sessionTmp)
+	wParent, err := NewWrapper(rpParent, facts.BwrapPath, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestBwrapWorkspaceWriteDelegateCanCommitInLane(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-root: %v", err)
 	}
-	wParent, err := NewWrapper(rpParent, facts.BwrapPath, sessionTmp)
+	wParent, err := NewWrapper(rpParent, facts.BwrapPath, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestBwrapResumedDelegateReconfined(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve at lane: %v", err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestBwrapDepthGrandchildConfined(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestReRootNetOffInherited(t *testing.T) {
 	if rpChild.Network {
 		t.Errorf("re-rooted child of a net=off parent must stay net=off")
 	}
-	w, err := NewWrapper(*rpChild, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(*rpChild, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
 	}

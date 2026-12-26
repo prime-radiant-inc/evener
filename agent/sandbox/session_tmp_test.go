@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,20 +13,67 @@ import (
 	"time"
 )
 
-// hostTempForTest points the world temp bases at a base this test owns, made
-// world-usable (0777 + sticky) so the selection check accepts it, and returns
-// that base.
-func hostTempForTest(t *testing.T) string {
+func newSessionTmp(t *testing.T, id string) *SessionTmp {
 	t.Helper()
-	base := filepath.Join(t.TempDir(), "host-temp")
-	if err := os.Mkdir(base, sessionTmpLeafMode); err != nil {
-		t.Fatal(err)
+	tmp, err := NewSessionTmp(id, nil)
+	if err != nil {
+		t.Fatalf("NewSessionTmp(%q): %v", id, err)
 	}
-	if err := os.Chmod(base, sessionTmpLeafMode); err != nil {
-		t.Fatal(err)
+	return tmp
+}
+
+// retainedSessionTmp is a temp directory as a session with a detached command
+// leaves it: on disk, with its lock free.
+func retainedSessionTmp(t *testing.T, id string) string {
+	t.Helper()
+	tmp := newSessionTmp(t, id)
+	if err := tmp.Retain(); err != nil {
+		t.Fatalf("Retain: %v", err)
 	}
-	t.Cleanup(SetWorldTempBasesForTesting([]string{base}))
-	return base
+	return tmp.Dir
+}
+
+func ageForSweep(t *testing.T, paths ...string) {
+	t.Helper()
+	aged := time.Now().Add(-2 * crashedSessionScratchMaxAge)
+	for _, path := range paths {
+		if err := os.Chtimes(path, aged, aged); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertExists(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("%s must exist: %v", path, err)
+	}
+}
+
+func assertMissing(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s must be gone: %v", path, err)
+	}
+}
+
+// unlinkLockOnce makes the next temp lock on path lose its file between the
+// open and the check that follows, as a removal of the directory does.
+func unlinkLockOnce(t *testing.T, path string) {
+	t.Helper()
+	previous := acquireSessionTmpLockFile
+	done := false
+	acquireSessionTmpLockFile = func(p string) (scratchLease, bool, error) {
+		lease, contended, err := previous(p)
+		if p == path && !done {
+			done = true
+			if removeErr := os.Remove(p); removeErr != nil {
+				t.Fatal(removeErr)
+			}
+		}
+		return lease, contended, err
+	}
+	t.Cleanup(func() { acquireSessionTmpLockFile = previous })
 }
 
 // hostHasWorldUsableTempBase reports whether this machine actually offers a base a
@@ -45,114 +93,146 @@ func hostHasWorldUsableTempBase() bool {
 	return false
 }
 
-// isolateScratchBases removes every scratch allocation base from the sweep's
+// isolateScratchBases removes the temp dir from the sweep's
 // candidate set so a test's own host-temp base is the only one walked.
 func isolateScratchBases(t *testing.T) {
 	t.Helper()
 	missing := filepath.Join(t.TempDir(), "missing-base")
-	oldTemp, oldCache := sessionScratchTempDir, sessionScratchUserCacheDir
+	previous := sessionScratchTempDir
 	sessionScratchTempDir = func() string { return missing }
-	sessionScratchUserCacheDir = func() (string, error) { return "", errors.New("no cache dir") }
-	t.Cleanup(func() {
-		sessionScratchTempDir, sessionScratchUserCacheDir = oldTemp, oldCache
-	})
+	t.Cleanup(func() { sessionScratchTempDir = previous })
 }
 
-// TestSessionTmpContainerShape pins the container's two-level contract: a
-// prefix-named, owner-controlled container at 0711 (traversable, so an
-// arbitrary uid can reach the leaf; not writable, so no other uid can create or
-// hold the .evener-session.lock the reclaim depends on) and a 1777 sticky leaf
-// inside it.
-func TestSessionTmpContainerShape(t *testing.T) {
-	base := hostTempForTest(t)
-	tmp, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
+func TestNewSessionTmpLayout(t *testing.T) {
+	base := worldBase(t)
+	first := newSessionTmp(t, "S1")
+	t.Cleanup(func() { _ = first.Remove() })
+	dir := filepath.Join(UserTempDir(base), "tmp", "S1")
+	if first.Dir != dir {
+		t.Fatalf("Dir = %q, want %q", first.Dir, dir)
 	}
-	t.Cleanup(func() { _ = tmp.Remove() })
+	assertMode(t, UserTempDir(base), 0o711)
+	assertMode(t, filepath.Dir(dir), 0o711)
+	assertMode(t, dir, worldDirMode)
+	assertExists(t, dir+".lock")
 
-	container := filepath.Dir(tmp.Dir)
-	if filepath.Base(tmp.Dir) != sessionTmpLeafName {
-		t.Errorf("leaf = %q, want the %q subdirectory of the container", tmp.Dir, sessionTmpLeafName)
+	second := newSessionTmp(t, "S1")
+	if second.Dir != dir+"-2" {
+		t.Fatalf("second Dir = %q, want %q", second.Dir, dir+"-2")
 	}
-	if !strings.HasPrefix(filepath.Base(container), sessionScratchPrefix) {
-		t.Errorf("container %q must carry the %q prefix, or the crashed-scratch sweep reaps it by nothing", container, sessionScratchPrefix)
+	if !second.HasLease() {
+		t.Error("a fresh temp directory must hold its lock")
 	}
-	canonicalBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
+	if err := second.Remove(); err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(container) != canonicalBase {
-		t.Errorf("container %q is not directly inside the chosen base %q", container, canonicalBase)
-	}
-	if got := fileMode(t, container); got != 0o711 {
-		t.Errorf("container mode = %04o, want 0711 (reachable by others, not writable by them)", got)
-	}
-	leafInfo, err := os.Stat(tmp.Dir)
-	if err != nil {
-		t.Fatalf("stat leaf: %v", err)
-	}
-	if got := leafInfo.Mode().Perm(); got != 0o777 {
-		t.Errorf("leaf mode = %04o, want 0777", got)
-	}
-	if leafInfo.Mode()&os.ModeSticky == 0 {
-		t.Errorf("leaf mode = %v, want the sticky bit set so no uid may remove another's temp entry", leafInfo.Mode())
-	}
+	assertExists(t, dir)
+	assertMissing(t, dir+"-2")
+	assertMissing(t, dir+"-2.lock")
+}
 
-	// The container holds a live lease, and releasing it makes the container
-	// acquirable again — the same liveness discipline a session scratch has, which
-	// is what makes the 24h reclaim safe.
-	if !tmp.HasLease() {
-		t.Fatal("a fresh container must hold its liveness lease")
+func TestNewSessionTmpNeverReopens(t *testing.T) {
+	worldBase(t)
+	dir := retainedSessionTmp(t, "S1")
+	kept := filepath.Join(dir, "kept")
+	if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, contended, _ := acquireScratchLease(filepath.Join(container, sessionScratchLeaseName)); !contended {
-		t.Error("a fresh container's lease must be contended")
+	again := newSessionTmp(t, "S1")
+	t.Cleanup(func() { _ = again.Remove() })
+	if again.Dir != dir+"-2" {
+		t.Fatalf("Dir = %q, want %q", again.Dir, dir+"-2")
 	}
-	if err := tmp.Retain(); err != nil {
-		t.Fatalf("Retain: %v", err)
+	assertExists(t, kept)
+}
+
+func TestNewSessionTmpUnnamed(t *testing.T) {
+	base := worldBase(t)
+	first, second := newSessionTmp(t, ""), newSessionTmp(t, "")
+	t.Cleanup(func() { _ = errors.Join(first.Remove(), second.Remove()) })
+	tree := filepath.Join(UserTempDir(base), "tmp")
+	for _, tmp := range []*SessionTmp{first, second} {
+		if filepath.Dir(tmp.Dir) != tree {
+			t.Errorf("Dir = %q, want one in %q", tmp.Dir, tree)
+		}
 	}
-	if tmp.HasLease() {
-		t.Error("Retain must release the lease")
-	}
-	lease, contended, err := acquireScratchLease(filepath.Join(container, sessionScratchLeaseName))
-	if err != nil || contended {
-		t.Fatalf("after Retain the lease must be acquirable: contended=%v err=%v", contended, err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatalf("release probe lease: %v", err)
-	}
-	if _, err := os.Stat(container); err != nil {
-		t.Fatalf("Retain must keep the directory: %v", err)
+	if first.Dir == second.Dir {
+		t.Errorf("two unnamed sessions share %q", first.Dir)
 	}
 }
 
-// TestSessionTmpRemoveReclaimsContainer proves Remove takes the whole container
-// (lease included) and refuses anything outside the session scratch namespace.
-func TestSessionTmpRemoveReclaimsContainer(t *testing.T) {
-	base := hostTempForTest(t)
-	tmp, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
+func TestNewSessionTmpRejectsUnsafeID(t *testing.T) {
+	base := worldBase(t)
+	for _, id := range []string{".", "..", "a/b", "../escape"} {
+		if tmp, err := NewSessionTmp(id, nil); err == nil {
+			t.Errorf("NewSessionTmp(%q) = %q, want an error", id, tmp.Dir)
+		}
 	}
-	container := filepath.Dir(tmp.Dir)
-	if err := tmp.Remove(); err != nil {
-		t.Fatalf("Remove: %v", err)
+	assertEmptyDir(t, base)
+}
+
+// A lock file that was removed after it was opened locks nothing anyone else
+// can see, so the name is treated as taken.
+func TestNewSessionTmpRefusesAnUnlinkedLock(t *testing.T) {
+	base := worldBase(t)
+	dir := filepath.Join(UserTempDir(base), "tmp", "S1")
+	unlinkLockOnce(t, dir+".lock")
+	tmp := newSessionTmp(t, "S1")
+	t.Cleanup(func() { _ = tmp.Remove() })
+	if tmp.Dir != dir+"-2" {
+		t.Fatalf("Dir = %q, want %q", tmp.Dir, dir+"-2")
 	}
-	if _, err := os.Stat(container); !os.IsNotExist(err) {
-		t.Fatalf("container remains after Remove: %v", err)
+	assertMissing(t, dir)
+}
+
+// TestSessionTmpRemove: Remove takes the directory and its lock, including
+// after Retain, and refuses anything outside a temp tree.
+func TestSessionTmpRemove(t *testing.T) {
+	base := worldBase(t)
+	for _, retain := range []bool{false, true} {
+		tmp := newSessionTmp(t, "S1")
+		if retain {
+			if err := tmp.Retain(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tmp.Remove(); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		assertMissing(t, tmp.Dir)
+		assertMissing(t, tmp.Dir+".lock")
+		if tmp.HasLease() {
+			t.Error("Remove must release the lock")
+		}
 	}
 
 	unrelated := filepath.Join(base, "ordinary-temp")
 	if err := os.Mkdir(unrelated, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	outside := &SessionTmp{Dir: filepath.Join(unrelated, sessionTmpLeafName), container: unrelated, base: base}
-	if err := outside.Remove(); err == nil {
-		t.Fatal("Remove accepted a container outside the session scratch namespace")
+	if err := (&SessionTmp{Dir: unrelated}).Remove(); err == nil {
+		t.Fatal("Remove accepted a directory outside a temp tree")
 	}
-	if _, err := os.Stat(unrelated); err != nil {
-		t.Fatalf("Remove touched an unrelated directory: %v", err)
+	assertExists(t, unrelated)
+}
+
+// A refused per-user directory sends allocation to the next base.
+func TestNewSessionTmpSkipsARefusedUserDir(t *testing.T) {
+	root := canonicalTempDir(t)
+	refused := worldDirUnder(t, root, "refused", 0o755)
+	healthy := worldDirUnder(t, root, "healthy", 0o755)
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, UserTempDir(refused)); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(SetWorldTempBasesForTesting([]string{refused, healthy}))
+
+	tmp := newSessionTmp(t, "S1")
+	t.Cleanup(func() { _ = tmp.Remove() })
+	if want := filepath.Join(UserTempDir(healthy), "tmp", "S1"); tmp.Dir != want {
+		t.Fatalf("Dir = %q, want %q", tmp.Dir, want)
+	}
+	assertEmptyDir(t, elsewhere)
 }
 
 // TestSessionTmpRequiresWorldUsableBase: the container must never be created in
@@ -183,7 +263,7 @@ func TestSessionTmpRequiresWorldUsableBase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(SetWorldTempBasesForTesting(tc.bases))
-			if _, err := NewSessionTmp(); err == nil {
+			if _, err := NewSessionTmp("S1", nil); err == nil {
 				t.Fatalf("NewSessionTmp accepted %v", tc.bases)
 			}
 			// Every candidate base, not just the first: a refusal must leave nothing
@@ -205,57 +285,40 @@ func TestSessionTmpRequiresWorldUsableBase(t *testing.T) {
 // provisioning while a later candidate can. The first entries here are rejected by
 // the mode check (a plain file, a private dir); the last is a real world-usable
 // base, and the container must come from it.
-//
-// The valid-but-refusing sub-case (a base whose modes pass and whose MkdirTemp
-// still fails) is not constructible portably — a 1777/sticky base grants exactly
-// the creation it advertises — so what the loop's error-join covers there is
-// exercised by the all-candidates-fail case above.
 func TestSessionTmpFallsBackToALaterBase(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(notADir, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	healthy := filepath.Join(t.TempDir(), "healthy")
+	healthy := filepath.Join(canonicalTempDir(t), "healthy")
 	if err := os.Mkdir(healthy, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(healthy, sessionTmpLeafMode); err != nil {
+	if err := os.Chmod(healthy, worldDirMode); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(SetWorldTempBasesForTesting([]string{notADir, t.TempDir(), healthy}))
 
-	tmp, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp must fall back to a later usable base: %v", err)
-	}
+	tmp := newSessionTmp(t, "S1")
 	t.Cleanup(func() { _ = tmp.Remove() })
-	canonical, err := filepath.EvalSymlinks(healthy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if container := filepath.Dir(tmp.Dir); filepath.Dir(container) != canonical {
-		t.Fatalf("container %q did not come from the last usable base %q", container, canonical)
+	if want := filepath.Join(UserTempDir(healthy), "tmp", "S1"); tmp.Dir != want {
+		t.Fatalf("Dir = %q, want %q from the last usable base", tmp.Dir, want)
 	}
 }
 
-// TestSessionTmpPrivilegeDropE2E is the #495 field vector, end to end: a child
-// that is another uid creates its temp directory inside the container leaf.
+// TestSessionTmpPrivilegeDropE2E: a child that is another uid creates its temp
+// files inside a session temp directory.
 //
 // It is an explicit opt-in (EVENER_TMPDIR_PRIVDROP_E2E=1), per
 // docs/developing-evener/testing.md: it needs a real world-usable host temp, the
-// external `mktemp`, a `sudo` that may drop to `nobody`, and the real container
-// bases — none of which a default test may depend on. The permission bits that
-// make a foreign uid's write possible are asserted deterministically and without
-// any of that by TestSessionTmpContainerShape, and the container/leaf modes by
-// agent/execenv's TestCommandEnvironment_UnsandboxedSessionExportsScratchVars.
+// external `mktemp`, a `sudo` that may drop to `nobody`, and the real temp
+// bases — none of which a default test may depend on. The modes that make a
+// foreign uid's write possible are asserted deterministically by
+// TestNewSessionTmpLayout.
 //
-// Cleanup of what the other uid creates stays best-effort, and this test does not
-// assume otherwise: it attempts Remove and force-removes through the same
-// privilege-drop tool when that fails. The unremovable case — a NON-EMPTY nested
-// 0700 subtree, which the owner cannot descend into — is covered deterministically
-// by TestSessionTmpSweepReportsUnremovableContainer. (An EMPTY nested directory is
-// removable: the sticky bit on the leaf lets the leaf's owner unlink any entry,
-// empty or not, that it is not the owner of.)
+// Cleanup of what the other uid creates stays best-effort: a non-empty nested
+// 0700 subtree cannot be removed by the owner of the directory above it
+// (TestSweepSessionTmpReportsUnremovableDir).
 //
 // Run it with:
 //
@@ -264,252 +327,111 @@ func TestSessionTmpPrivilegeDropE2E(t *testing.T) {
 	if os.Getenv("EVENER_TMPDIR_PRIVDROP_E2E") != "1" {
 		t.Skip("set EVENER_TMPDIR_PRIVDROP_E2E=1 to run the privilege-drop end-to-end check")
 	}
-	// The sweep this test runs walks the scratch allocation bases as well as the
-	// world temp bases, so both are confined: the scratch bases to a path that does
-	// not exist, the world base to the fixture below. Without this the run would
-	// read and delete the machine's real temp/cache.
+	// Keeps the test's own temp dir, which another uid cannot reach, out of the
+	// candidate bases.
 	isolateScratchBases(t)
 	if !hostHasWorldUsableTempBase() {
-		t.Skipf("this host offers no world-usable host temp base (%v)", defaultWorldTempBases)
+		t.Skip("this host offers no world-usable host temp base")
 	}
-	tmp, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
-	}
-	container := filepath.Dir(tmp.Dir)
+	tmp := newSessionTmp(t, "privdrop")
 	t.Cleanup(func() {
 		if err := tmp.Remove(); err != nil {
-			// Best-effort by construction: a foreign nested subtree is
-			// unremovable. Leave no residue behind by force when we can.
-			_ = exec.Command("sudo", "-n", "rm", "-rf", container).Run()
+			// A foreign nested subtree is unremovable. Leave no residue behind
+			// by force when we can.
+			_ = exec.Command("sudo", "-n", "rm", "-rf", tmp.Dir).Run()
 		}
 	})
 
-	if got := fileMode(t, container); got != 0o711 {
-		t.Fatalf("container mode = %04o, want 0711 so another uid can traverse to the leaf", got)
-	}
-	leafInfo, err := os.Stat(tmp.Dir)
-	if err != nil {
-		t.Fatalf("stat leaf: %v", err)
-	}
-	if leafInfo.Mode().Perm() != 0o777 || leafInfo.Mode()&os.ModeSticky == 0 {
-		t.Fatalf("leaf mode = %v, want 0777 + sticky", leafInfo.Mode())
-	}
-
 	uid := privilegeDropTarget(t)
 	if uid == "" {
-		t.Skip("no working privilege drop to another uid on this host; permission bits asserted above")
+		t.Skip("no working privilege drop to another uid on this host")
 	}
 	created := runAsUID(t, uid, tmp.Dir, "mktemp", "-d")
 	if !strings.HasPrefix(created, tmp.Dir+string(filepath.Separator)) {
-		t.Fatalf("arbitrary uid created %q, want a directory inside the container leaf %q", created, tmp.Dir)
+		t.Fatalf("arbitrary uid created %q, want a directory inside %q", created, tmp.Dir)
 	}
 	info, err := os.Stat(created)
 	if err != nil || !info.IsDir() {
 		t.Fatalf("arbitrary uid's temp dir %q must exist: %v", created, err)
 	}
 
-	// A flat file the other uid made IS removable by the leaf's owner (that is
-	// what the sticky bit guarantees).
+	// A flat file the other uid made is removable by the directory's owner
+	// (that is what the sticky bit guarantees).
 	flat := runAsUID(t, uid, tmp.Dir, "mktemp")
 	if err := os.Remove(flat); err != nil {
-		t.Errorf("the container owner must be able to unlink a flat entry another uid created: %v", err)
-	}
-
-	// The reclaim must not touch a directory under our prefix that is not ours: it
-	// walks world-writable temp bases, where any local user can plant that name, and
-	// acquiring our lease inside someone else's directory and removing it
-	// recursively would destroy files we do not own.
-	//
-	// The sweep's base set is confined to this fixture — the scratch bases are
-	// isolated above and the world base is this one — so the run cannot pick up
-	// unrelated residue or touch the machine's real temp: this check is about
-	// ownership, not about the host. The fixture root lives directly under /tmp
-	// because an arbitrary uid has to be able to reach it, and it is made
-	// traversable (0711) with a world-writable child (1777) so another uid can plant
-	// a directory in it, exactly as it could in /tmp.
-	// Directly under the world-usable /tmp rather than t.TempDir(): the test
-	// process's own temp path sits under a 0700 directory, which another uid cannot
-	// even traverse, so a fixture there would be unreachable for the very reason
-	// R12 names rather than for the ownership rule under test.
-	fixtureRoot, err := os.MkdirTemp("/tmp", sessionScratchPrefix+"ownertest-")
-	if err != nil {
-		t.Fatalf("create fixture root: %v", err)
-	}
-	if err := os.Chmod(fixtureRoot, 0o711); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = exec.Command("sudo", "-n", "rm", "-rf", fixtureRoot).Run() })
-	base := filepath.Join(fixtureRoot, "host")
-	if err := os.Mkdir(base, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(base, sessionTmpLeafMode); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = exec.Command("sudo", "-n", "rm", "-rf", base).Run() })
-
-	foreign := filepath.Join(base, sessionScratchPrefix+"foreign")
-	runAsUID(t, uid, base, "mkdir", foreign)
-	// World-writable + sticky, like a directory an attacker would plant: without the
-	// ownership guard the sweep would acquire its lease inside it, so the guard is
-	// the only thing between the reclaim and someone else's files.
-	runAsUID(t, uid, base, "chmod", "1777", foreign)
-	runAsUID(t, uid, base, "sh", "-c", "echo keep > "+foreign+"/payload")
-	// Only the owner (or root) may set a directory's times, so age it through the
-	// privilege-drop tool: the sweep decides by mtime, and this fixture has to look
-	// stale for the ownership guard to be what saves it.
-	if out, err := exec.Command("sudo", "-n", "touch", "-d", "2 days ago", foreign).CombinedOutput(); err != nil {
-		t.Fatalf("age foreign fixture: %v\n%s", err, out)
-	}
-
-	t.Cleanup(SetWorldTempBasesForTesting([]string{base}))
-	if err := SweepCrashedSessionScratch(t.TempDir()); err != nil {
-		t.Fatalf("sweep over a foreign-owned candidate: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(foreign, "payload")); err != nil {
-		t.Fatalf("the reclaim removed a directory this process does not own: %v", err)
-	}
-	// The direct observable: the guard skips the candidate BEFORE acquiring a lease,
-	// so the sweep must not have created its lock file inside someone else's
-	// directory at all.
-	if _, err := os.Stat(filepath.Join(foreign, sessionScratchLeaseName)); !os.IsNotExist(err) {
-		t.Fatalf("the reclaim created a lease inside a directory this process does not own: %v", err)
+		t.Errorf("the owner must be able to unlink a flat entry another uid created: %v", err)
 	}
 }
 
-// TestSessionTmpContainerReapedByCrashedSweep: the container's base is walked by
-// the crashed-scratch sweep, so the existing 24h reclaim covers it under the same
-// lease discipline — a stale released container goes, a stale one with a live
-// lease stays.
-func TestSessionTmpContainerReapedByCrashedSweep(t *testing.T) {
-	hostTempForTest(t)
+// TestSweepSessionTmp: the sweep reclaims a temp directory once it is old and
+// nothing holds its lock, along with the lock, and an old lock left without a
+// directory.
+func TestSweepSessionTmp(t *testing.T) {
+	worldBase(t)
 	isolateScratchBases(t)
-	workspace := t.TempDir()
 
-	stale, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
-	}
-	staleContainer := filepath.Dir(stale.Dir)
-	if err := stale.Retain(); err != nil {
-		t.Fatalf("Retain: %v", err)
-	}
-	live, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
-	}
+	stale := retainedSessionTmp(t, "stale")
+	fresh := retainedSessionTmp(t, "fresh")
+	live := newSessionTmp(t, "live")
 	t.Cleanup(func() { _ = live.Remove() })
-	liveContainer := filepath.Dir(live.Dir)
-
-	aged := time.Now().Add(-2 * crashedSessionScratchMaxAge)
-	for _, dir := range []string{staleContainer, liveContainer} {
-		if err := os.Chtimes(dir, aged, aged); err != nil {
+	tree := filepath.Dir(stale)
+	staleOrphan, freshOrphan := filepath.Join(tree, "gone.lock"), filepath.Join(tree, "new.lock")
+	for _, lock := range []string{staleOrphan, freshOrphan} {
+		if err := os.WriteFile(lock, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	ageForSweep(t, stale, live.Dir, staleOrphan)
 
-	if err := SweepCrashedSessionScratch(workspace); err != nil {
+	if err := SweepCrashedSessionScratch(); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if _, err := os.Stat(staleContainer); !os.IsNotExist(err) {
-		t.Errorf("stale released container was not reaped: %v", err)
+	for _, path := range []string{stale, stale + ".lock", staleOrphan} {
+		assertMissing(t, path)
 	}
-	if _, err := os.Stat(liveContainer); err != nil {
-		t.Errorf("sweep removed a container holding a live lease: %v", err)
+	for _, path := range []string{fresh, fresh + ".lock", live.Dir, live.Dir + ".lock", freshOrphan} {
+		assertExists(t, path)
 	}
 }
 
-// TestSessionTmpContainerReapedWhenWorkspaceContainsItsBase: a container is
-// minted in a world temp base regardless of where the workspace is (NewSessionTmp
-// takes no workspace), so the reclaim has to visit that base even when the
-// scratch allocator's workspace filter would refuse it — a workspace that
-// CONTAINS the base, or is the base. Without that, such a session's containers
-// are never reclaimed and accumulate as world-traversable directories.
-func TestSessionTmpContainerReapedWhenWorkspaceContainsItsBase(t *testing.T) {
-	base := hostTempForTest(t)
+// A sweep holding a lock the path no longer names holds nothing, so it leaves
+// the directory alone.
+func TestSweepSessionTmpRefusesAnUnlinkedLock(t *testing.T) {
+	worldBase(t)
 	isolateScratchBases(t)
-	// A workspace ABOVE the base: the base is inside it, so scratch allocation
-	// refuses the base and only the container rule can put it back in the sweep.
-	workspace := filepath.Dir(base)
+	dir := retainedSessionTmp(t, "S1")
+	ageForSweep(t, dir)
+	unlinkLockOnce(t, dir+".lock")
 
-	stale, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
-	}
-	container := filepath.Dir(stale.Dir)
-	if err := stale.Retain(); err != nil {
-		t.Fatalf("Retain: %v", err)
-	}
-	aged := time.Now().Add(-2 * crashedSessionScratchMaxAge)
-	if err := os.Chtimes(container, aged, aged); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SweepCrashedSessionScratch(workspace); err != nil {
+	if err := SweepCrashedSessionScratch(); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if _, err := os.Stat(container); !os.IsNotExist(err) {
-		t.Fatalf("a container under a base the workspace contains must still be reclaimed: %v", err)
-	}
+	assertExists(t, dir)
 }
 
-// TestSessionTmpSweepReportsUnremovableContainer: a container the owner cannot
-// unlink — the same failure a foreign uid's nested 0700 subtree produces — is
-// reported and left in place, and the sweep still reclaims the rest rather than
-// aborting the base.
-func TestSessionTmpSweepReportsUnremovableContainer(t *testing.T) {
-	hostTempForTest(t)
+// A directory the owner cannot remove — as with a foreign uid's nested 0700
+// subtree — is reported and kept with its lock, and the rest are still
+// reclaimed.
+func TestSweepSessionTmpReportsUnremovableDir(t *testing.T) {
+	worldBase(t)
 	isolateScratchBases(t)
-	workspace := t.TempDir()
-
-	stuck, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
-	}
-	stuckContainer := filepath.Dir(stuck.Dir)
-	if err := stuck.Retain(); err != nil {
-		t.Fatalf("Retain: %v", err)
-	}
-	// The stuck container holds a tree this process cannot remove, as a subtree
-	// another uid planted in the world-writable leaf would be.
-	stuckTombstone := filepath.Base(crashedSessionScratchTombstone(stuckContainer))
+	stuck := retainedSessionTmp(t, "stuck")
+	reapable := retainedSessionTmp(t, "reapable")
 	sessionScratchRemoveTree = func(dir string) error {
-		if filepath.Base(dir) == stuckTombstone {
-			return errors.New("permission denied: a subtree another uid planted")
+		if dir == stuck {
+			return errors.New("permission denied")
 		}
 		return removeTree(dir)
 	}
-	t.Cleanup(func() {
-		sessionScratchRemoveTree = removeTree
-		_ = os.RemoveAll(stuckContainer)
-	})
-	reapable, err := NewSessionTmp()
-	if err != nil {
-		t.Fatalf("NewSessionTmp: %v", err)
-	}
-	reapableContainer := filepath.Dir(reapable.Dir)
-	if err := reapable.Retain(); err != nil {
-		t.Fatalf("Retain: %v", err)
-	}
+	t.Cleanup(func() { sessionScratchRemoveTree = removeTree })
+	ageForSweep(t, stuck, reapable)
 
-	aged := time.Now().Add(-2 * crashedSessionScratchMaxAge)
-	for _, dir := range []string{stuckContainer, reapableContainer} {
-		if err := os.Chtimes(dir, aged, aged); err != nil {
-			t.Fatal(err)
-		}
+	if err := SweepCrashedSessionScratch(); err == nil {
+		t.Error("sweep reported success though it could not remove a directory")
 	}
-
-	sweepErr := SweepCrashedSessionScratch(workspace)
-	if sweepErr == nil {
-		t.Error("sweep reported success though it could not remove a container")
-	}
-	if _, err := os.Stat(stuckContainer); err != nil {
-		t.Errorf("sweep must leave an unremovable container in place for the operator: %v", err)
-	}
-	if _, err := os.Stat(reapableContainer); !os.IsNotExist(err) {
-		t.Errorf("one unremovable container must not abort the reclaim of the rest: %v", err)
-	}
+	assertExists(t, stuck)
+	assertExists(t, stuck+".lock")
+	assertMissing(t, reapable)
 }
 
 // privilegeDropTarget returns a username this host can become non-interactively,
@@ -540,4 +462,49 @@ func runAsUID(t *testing.T, uid, dir string, argv ...string) string {
 		t.Fatalf("sudo %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// Tool caches are redirected into the temp directory, which any user can write.
+// The directory holding them is private.
+func TestNewSessionTmpHoldsAPrivateCacheDir(t *testing.T) {
+	worldBase(t)
+	tmp := newSessionTmp(t, "S1")
+	t.Cleanup(func() { _ = tmp.Remove() })
+	assertMode(t, filepath.Join(tmp.Dir, ".evener-cache"), 0o700)
+}
+
+func TestSessionTmpRemoveLeavesAHeldDirectory(t *testing.T) {
+	worldBase(t)
+	tmp := newSessionTmp(t, "S1")
+	if err := tmp.Retain(); err != nil {
+		t.Fatalf("Retain: %v", err)
+	}
+	holder, contended, err := acquireSessionTmpLock(tmp.Dir + ".lock")
+	if err != nil || contended {
+		t.Fatalf("take the released lock: contended=%v err=%v", contended, err)
+	}
+	t.Cleanup(func() { _ = holder.Release() })
+
+	// Remove may report the contention; what matters is that nothing goes.
+	_ = tmp.Remove()
+	assertExists(t, tmp.Dir)
+	assertExists(t, tmp.Dir+".lock")
+}
+
+func TestSessionTmpFailedRemovalKeepsDirectoryAndLock(t *testing.T) {
+	worldBase(t)
+	tmp := newSessionTmp(t, "S1")
+	sessionScratchRemoveTree = func(string) error {
+		return errors.New("permission denied")
+	}
+	t.Cleanup(func() { sessionScratchRemoveTree = removeTree })
+
+	if err := tmp.Remove(); err == nil {
+		t.Error("Remove reported success though the directory stayed")
+	}
+	assertExists(t, tmp.Dir)
+	assertExists(t, tmp.Dir+".lock")
+	if tmp.HasLease() {
+		t.Error("a failed removal must release the lock for the sweep to retry")
+	}
 }

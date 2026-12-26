@@ -23,12 +23,11 @@ func materializeWorkspace(t *testing.T, kind WorkspaceKind) string {
 		return identifier.ResolveClean(t.TempDir())
 	case MainCheckout:
 		root := identifier.ResolveClean(t.TempDir())
-		gittest.Run(t, root, "init", "-q")
+		newRepository(t, root)
 		return root
 	case LinkedWorktree:
 		main := identifier.ResolveClean(t.TempDir())
-		gittest.Run(t, main, "init", "-q")
-		gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+		newRepository(t, main)
 		wt := main + "-wt"
 		gittest.Run(t, main, "worktree", "add", "-q", wt)
 		return identifier.ResolveClean(wt)
@@ -155,5 +154,46 @@ func overlayFixtureDir(t *testing.T) string {
 		t.Skipf("needs a writable directory outside /tmp: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return identifier.ResolveClean(dir)
+}
+
+const worldDirMode = 0o777 | os.ModeSticky
+
+// worldDirUnder makes parent/name with mode parentMode and, inside it, a
+// directory with /tmp's own mode, which it returns.
+func worldDirUnder(t *testing.T, parent, name string, parentMode os.FileMode) string {
+	t.Helper()
+	outer := filepath.Join(parent, name)
+	base := filepath.Join(outer, "host-temp")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for dir, mode := range map[string]os.FileMode{outer: parentMode, base: worldDirMode} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return base
+}
+
+// worldBase points the world temp bases at a world-usable base this test owns,
+// and returns it.
+func worldBase(t *testing.T) string {
+	t.Helper()
+	base := worldDirUnder(t, canonicalTempDir(t), "base", 0o755)
+	t.Cleanup(SetWorldTempBasesForTesting([]string{base}))
+	return base
+}
+
+// olderScratch makes the scratch an older session left in base, with a file in it.
+func olderScratch(t *testing.T, base, rootID, sessionID string) string {
+	t.Helper()
+	dir := filepath.Join(base, "evener-scratch-"+rootID, sessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kept.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }

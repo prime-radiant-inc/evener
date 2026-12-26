@@ -198,7 +198,7 @@ func sbxSandboxedParent(t *testing.T, s *Session, facts sandbox.HostFacts, cwd s
 	if err != nil {
 		t.Fatalf("resolve parent: %v", err)
 	}
-	wrapper, err := sandbox.NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	wrapper, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("parent wrapper: %v", err)
 	}
@@ -274,7 +274,7 @@ func writeColdRestorableTranscript(t *testing.T, stateDir, childID, parentID, ta
 // environment it fails on can be the live parent's shared one, not a fresh
 // one this restore created: the caller's mintedScratch gate only proves the
 // environment held no SCRATCH at adoption time, while the parent's
-// world-usable TMPDIR container — provisioned long before this restore and
+// world-usable TMPDIR directory — provisioned long before this restore and
 // still serving the parent's spawned children — is something
 // DisposeSessionScratch also removes, breaking removeUnsandboxedTmpLocked's
 // own rule that a live env keeps its container. The settle must leave the
@@ -333,7 +333,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	}
 
 	// The parent's environment has already served commands, so it holds the
-	// world-usable TMPDIR container every spawned child receives. The scratch
+	// world-usable TMPDIR directory every spawned child receives. The scratch
 	// that first command minted is then dropped — DisposeUnsandboxedScratch's
 	// own contract keeps the container and its lease — so the grandchild's
 	// restore enters against a scratchless environment that nonetheless holds
@@ -344,7 +344,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	}
 	containerDir := strings.TrimSpace(probe.Stdout)
 	if containerDir == "" {
-		t.Fatal("fixture expected the parent environment to hold a TMPDIR container")
+		t.Fatal("fixture expected the parent environment to hold a TMPDIR directory")
 	}
 	parentEnv.DisposeUnsandboxedScratch()
 	if dir := parentEnv.SessionScratchDir(); dir != "" {
@@ -410,7 +410,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	// The parent's container is NOT this restore's to remove: the live parent
 	// and its already-spawned children still point at it as TMPDIR.
 	if _, err := os.Stat(containerDir); err != nil {
-		t.Errorf("the failed grandchild restore destroyed the live parent's TMPDIR container %q: %v", containerDir, err)
+		t.Errorf("the failed grandchild restore destroyed the live parent's TMPDIR directory %q: %v", containerDir, err)
 	}
 }
 
@@ -545,7 +545,7 @@ func TestWorktreeReentryRestoreFailureKeepsOnlyTheNamedScratch(t *testing.T) {
 	// the restore's own.
 	_ = launchEnv.DisposeSessionScratch()
 
-	want := filepath.Join("evener-scratch-"+meta.ID, meta.ID)
+	want := filepath.Join("scratch", meta.ID, meta.ID)
 	if left := sandboxScratchDirs(t, scratchBase); !slices.Equal(left, []string{want}) {
 		t.Errorf("failed worktree re-entry restore left scratch %v, want only the session's named %s", left, want)
 	}

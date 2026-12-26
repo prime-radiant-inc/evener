@@ -86,7 +86,7 @@ type resumeCapture struct {
 	workingDir string
 	project    identifier.Project
 	stateDir   string
-	reclaimed  []string
+	reclaims   int
 	restoreCfg agent.RestoreSessionConfig
 }
 
@@ -120,7 +120,7 @@ func runServeCrossBucket(t *testing.T, args []string, cwd string, capture *resum
 		deps.restoreSession = unreachableRestore(t)
 	} else {
 		deps.restoreSession = captureRestore(capture)
-		deps.reclaimScratch = func(dir string) { capture.reclaimed = append(capture.reclaimed, dir) }
+		deps.reclaimScratch = func() { capture.reclaims++ }
 	}
 	base := []string{"--model", "openai/gpt-test", "--addr", "127.0.0.1:0", "--run-dir", t.TempDir()}
 	return runServeWithDeps(append(base, args...), deps)
@@ -137,7 +137,7 @@ func runCrossBucket(t *testing.T, cfg runConfig, cwd string, capture *resumeCapt
 		runRestoreSession = unreachableRestore(t)
 	} else {
 		runRestoreSession = captureRestore(capture)
-		cfg.reclaimScratch = func(dir string) { capture.reclaimed = append(capture.reclaimed, dir) }
+		cfg.reclaimScratch = func() { capture.reclaims++ }
 	}
 	cfg.noDefaultMarketplaces = true
 	if cfg.stdout == nil {
@@ -192,8 +192,8 @@ func TestServeResumeResolvesSessionInSiblingBucket(t *testing.T) {
 		t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
 	}
 	requireForeignProject(t, capture)
-	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectA {
-		t.Errorf("scratch reclaim ran for %v, want exactly the finalized working dir %q", capture.reclaimed, home.projectA)
+	if capture.reclaims != 1 {
+		t.Errorf("scratch reclaim ran %d times, want once", capture.reclaims)
 	}
 }
 
@@ -218,8 +218,8 @@ func TestRunResumeResolvesSessionInSiblingBucket(t *testing.T) {
 		t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
 	}
 	requireForeignProject(t, capture)
-	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectA {
-		t.Errorf("scratch reclaim ran for %v, want exactly the finalized working dir %q", capture.reclaimed, home.projectA)
+	if capture.reclaims != 1 {
+		t.Errorf("scratch reclaim ran %d times, want once", capture.reclaims)
 	}
 }
 
@@ -600,7 +600,7 @@ func TestResumeDoesNotExpandOnCorruptCallerBucket(t *testing.T) {
 }
 
 // TestServeResumeReclaimsScratchWhenResumeFails pins that a resume that fails
-// still reclaims crash scratch for the directory serve was started in.
+// still reclaims crash scratch.
 func TestServeResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	home := newCrossBucketHome(t)
 	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
@@ -609,21 +609,21 @@ func TestServeResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	deps.seedMarketplaces = func(context.Context) error { return nil }
 	deps.getwd = func() (string, error) { return home.projectB, nil }
 	deps.restoreSession = unreachableRestore(t)
-	var reclaimed []string
-	deps.reclaimScratch = func(dir string) { reclaimed = append(reclaimed, dir) }
+	var reclaims int
+	deps.reclaimScratch = func() { reclaims++ }
 	base := []string{"--model", "openai/gpt-test", "--addr", "127.0.0.1:0", "--run-dir", t.TempDir()}
 
 	err := runServeWithDeps(append(base, "--resume", identifier.MustNewSessionID()), deps)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("serve --resume for an unsaved session = %v, want os.ErrNotExist", err)
 	}
-	if len(reclaimed) != 1 || reclaimed[0] != home.projectB {
-		t.Errorf("scratch reclaim ran for %v, want the caller directory %q even though resume failed", reclaimed, home.projectB)
+	if reclaims != 1 {
+		t.Errorf("scratch reclaim ran %d times, want once even though resume failed", reclaims)
 	}
 }
 
-// TestRunResumeReclaimsScratchWhenResumeFails pins the same fallback for the
-// one-shot entry point.
+// TestRunResumeReclaimsScratchWhenResumeFails pins the same for the one-shot
+// entry point.
 func TestRunResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	home := newCrossBucketHome(t)
 	capture := &resumeCapture{}
@@ -631,8 +631,8 @@ func TestRunResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("run --resume for an unsaved session = %v, want os.ErrNotExist", err)
 	}
-	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectB {
-		t.Errorf("scratch reclaim ran for %v, want the caller directory %q even though resume failed", capture.reclaimed, home.projectB)
+	if capture.reclaims != 1 {
+		t.Errorf("scratch reclaim ran %d times, want once even though resume failed", capture.reclaims)
 	}
 }
 

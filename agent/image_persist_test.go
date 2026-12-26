@@ -427,7 +427,7 @@ func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
 		}
 	}
 	sess.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
-	nameRootScratch(sess.env, sess.ID(), sess.ID())
+	nameRootScratch(sess.env, sess.ID(), sess.ID(), "")
 	if err := os.Remove(filepath.Join(stateDir, "sessions", sess.ID()+".meta.json")); err != nil {
 		t.Fatalf("remove initial session meta: %v", err)
 	}

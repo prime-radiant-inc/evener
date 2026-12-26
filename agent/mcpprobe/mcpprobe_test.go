@@ -32,6 +32,7 @@ import (
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -405,6 +406,62 @@ func TestProbe_Parallel_BoundedByWallClock(t *testing.T) {
 			t.Errorf("%s: Status = %q, want available (Error=%q)", got.Name, got.Status, got.Error)
 		}
 	}
+}
+
+// limitFromArrival applies a request's own limit only once the server reports
+// the request, so connecting can't use the limit up. The request is then
+// canceled on its real connection.
+type limitFromArrival struct {
+	base    http.RoundTripper
+	arrived <-chan struct{}
+}
+
+func (l limitFromArrival) RoundTrip(request *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(request.Context()))
+	go func() {
+		defer cancel()
+		select {
+		case <-l.arrived:
+			<-request.Context().Done()
+		case <-ctx.Done():
+		}
+	}()
+	response, err := l.base.RoundTrip(request.WithContext(ctx))
+	if err != nil {
+		cancel()
+	}
+	return response, err
+}
+
+// openDescriptors counts this process's open descriptors for the file at path.
+// A caller waiting for a lock keeps the lock file open while it waits.
+func openDescriptors(t *testing.T, path string) int {
+	t.Helper()
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatalf("list open descriptors: %v", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		// Not every descriptor names a file, and another test may close one
+		// before it is read.
+		name, err := sandbox.FdPath(fd)
+		if err != nil {
+			continue
+		}
+		if got, err := os.Stat(name); err == nil && os.SameFile(want, got) {
+			count++
+		}
+	}
+	return count
 }
 
 func awaitProbeSignal(t *testing.T, ch <-chan struct{}, what string) {
@@ -798,7 +855,9 @@ func runProbeCleanupCase(t *testing.T, useOAuth bool, token string) {
 	got := probeSingleServer(context.Background(), t, cfg, mcpprobe.ProbeOptions{
 		Auth:       auth,
 		HTTPClient: httpClient,
-		Timeout:    300 * time.Millisecond,
+		// The probe's own limit is what must cancel the DELETE. It starts with
+		// the probe, so it also has to cover the handshake before the DELETE.
+		Timeout: 2 * time.Second,
 	})
 	requireProbeAvailable(t, got)
 	if count := getCount.Load(); count != 0 {
@@ -1132,8 +1191,11 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 				release := make(chan struct{})
 				var startOnce, cancelOnce sync.Once
 				t.Cleanup(func() { close(release) })
+				probeCtx, endProbe := context.WithCancel(context.Background())
+				defer endProbe()
 				oauth.handle("/prm", func(w http.ResponseWriter, request *http.Request) {
 					startOnce.Do(func() { close(started) })
+					endProbe()
 					select {
 					case <-request.Context().Done():
 						cancelOnce.Do(func() { close(canceled) })
@@ -1142,8 +1204,8 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 				})
 				srv := newMCPTestServer(t, probeChallengeWrapper(http.StatusUnauthorized, fmt.Sprintf("Bearer resource_metadata=%q", oauth.url()+"/prm")))
 				h := newOAuthProbeHarness(t, "discovery-timeout", "http", oauth, srv, oauth.client(), false)
-				h.opts.Timeout = 250 * time.Millisecond
-				requireProbeUnreachable(t, h.probe(context.Background(), t))
+				h.opts.Timeout = testwait.Budget(t)
+				requireProbeUnreachable(t, h.probe(probeCtx, t))
 				awaitProbeSignal(t, started, "discovery metadata request started")
 				awaitProbeSignal(t, canceled, "discovery metadata request canceled")
 				requireNoProbeOAuthRequest(t, oauth, "/authorize", "/register", "/token")
@@ -1174,11 +1236,13 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 					}
 				})
 				saveProbeOAuthToken(t, h.store, oauth.url(), h.endpoint, accessToken, refreshToken)
+				refreshClient := *oauth.client()
+				refreshClient.Transport = limitFromArrival{base: refreshClient.Transport, arrived: tokenStarted}
 				h.auth.Manager = mcpauth.NewTokenManager(h.store, mcpauth.ManagerOptions{
-					HTTPClient:     oauth.client(),
-					RefreshTimeout: 150 * time.Millisecond,
+					HTTPClient:     &refreshClient,
+					RefreshTimeout: time.Millisecond,
 				})
-				h.opts.Timeout = 500 * time.Millisecond
+				h.opts.Timeout = testwait.Budget(t)
 				got := h.probe(context.Background(), t)
 				requireProbeNeedsAuth(t, got, mcpauth.ErrKindReauthRequired)
 				stored, found, loadErr := h.store.LoadToken(oauth.url(), h.endpoint)
@@ -1483,11 +1547,36 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 				defer holderLock.Unlock()
 				auth := mcpauth.NewAuthenticator(store, oauth.client())
 				cfg := mcpconfig.ServerConfig{Name: "held-pending", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
-				results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
-					Auth:       auth,
-					HTTPClient: oauth.client(),
-					Timeout:    150 * time.Millisecond,
+				lockFile := filepath.Join(storeRoot, "locks", "token-"+mcpauth.CredentialKey(oauth.url(), endpoint)+".lock")
+				if got := openDescriptors(t, lockFile); got != 1 {
+					t.Fatalf("lock file has %d open descriptors before the probe, want the holder's one", got)
+				}
+				probeCtx, endProbe := context.WithCancel(context.Background())
+				defer endProbe()
+				resultsCh := make(chan []mcpprobe.Result, 1)
+				go func() {
+					resultsCh <- mcpprobe.Probe(probeCtx, []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
+						Auth:       auth,
+						HTTPClient: oauth.client(),
+						Timeout:    testwait.Budget(t),
+					})
+				}()
+				// Opening the lock file comes just before the first attempt at the
+				// lock, so the probe has to keep it open from one look to the next.
+				looks := 0
+				testwait.Until(t, "probe waiting for the held token lock", func() bool {
+					if len(resultsCh) != 0 {
+						t.Fatalf("results = %+v before the probe waited for the held token lock", <-resultsCh)
+					}
+					if openDescriptors(t, lockFile) > 1 {
+						looks++
+					} else {
+						looks = 0
+					}
+					return looks > 1
 				})
+				endProbe()
+				results := testwait.Receive(t, "probe result", resultsCh)
 				probeReturned.Store(true)
 				if len(results) != 1 || results[0].Status != "unreachable" {
 					t.Fatalf("results = %+v, want unreachable when refresh lock is held past timeout", results)
@@ -1782,5 +1871,28 @@ func TestProbe_ReportsTypedAuthErrorKind(t *testing.T) {
 			t.Parallel()
 			tc.run(t)
 		})
+	}
+}
+
+// A match through a relative or empty PATH entry is reported as exec.ErrDot,
+// also when the selected directory is itself given relative to the process.
+func TestLaunchLookupPathReportsRelativeEntries(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(filepath.Join(project, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(project, "server"), filepath.Join(project, "bin", "server")} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(base)
+	for _, dir := range []string{project, "project"} {
+		for _, launchPath := range []string{string(os.PathListSeparator), ".", "bin"} {
+			if got, err := mcpprobe.LaunchLookupPath(launchPath, dir)("server"); !errors.Is(err, exec.ErrDot) || got != "" {
+				t.Errorf("lookup with PATH %q in %q = %q, %v, want exec.ErrDot", launchPath, dir, got, err)
+			}
+		}
 	}
 }

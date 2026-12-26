@@ -258,62 +258,51 @@ func TestLoginPATH_SurvivesSandboxInvocationGrant(t *testing.T) {
 
 // --- always-on session scratch vars ---------------------------------------
 
-// sandboxSessionScratchPrefixForTest mirrors sandbox.sessionScratchPrefix. It is
-// duplicated deliberately: the session temp container execenv creates must carry
-// exactly the prefix the sandbox package's crashed-scratch sweep gates on, and
-// that cross-package coupling is what the assertion below pins. There is no
-// exported accessor, and adding one just for this test would widen the sandbox
-// API for no production caller.
-const sandboxSessionScratchPrefixForTest = "evener-sandbox-"
+// openTempBase makes dir a temp base any user can create in, like /tmp.
+func openTempBase(tb testing.TB, dir string) string {
+	tb.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		tb.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
+		tb.Fatal(err)
+	}
+	return dir
+}
 
-// worldTempForTest points container provisioning at a base this test owns, made
+// worldTempForTest points temp directory provisioning at a base this test owns, made
 // world-usable (0777 + sticky) so the selection accepts it. It exists because the
-// container's shape assertions must not depend on the machine's /tmp —
+// temp directory's shape assertions must not depend on the machine's /tmp —
 // AGENTS.md: "Do not make make test or go test ./... depend on ... ambient
 // developer machine state" — and because a host with no world-usable base would
 // otherwise fail the test while production behaves correctly (it leaves TMPDIR
 // inherited).
 func worldTempForTest(t *testing.T) string {
 	t.Helper()
-	base := filepath.Join(t.TempDir(), "host-temp")
-	if err := os.Mkdir(base, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(base, 0o777|os.ModeSticky); err != nil {
-		t.Fatal(err)
-	}
+	base := openTempBase(t, filepath.Join(t.TempDir(), "host-temp"))
 	t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
 	return base
 }
 
-// requireContainerPlatform skips a test whose assertions are about the POSIX temp
-// container. Windows keeps TMPDIR on the session scratch (sandbox.SessionTmpSupported
-// is false there), so there is no container to assert about.
-func requireContainerPlatform(t *testing.T) {
+// canonicalWorldTemp is worldTempForTest by the base's symlink-resolved path,
+// the spelling temp directories are allocated under.
+func canonicalWorldTemp(t *testing.T) string {
 	t.Helper()
-	if !sandbox.SessionTmpSupported {
-		t.Skip("the world-usable temp container is POSIX-only; this platform keeps TMPDIR on the scratch")
+	base, err := filepath.EvalSymlinks(worldTempForTest(t))
+	if err != nil {
+		t.Fatal(err)
 	}
+	return base
 }
 
-// redirectUserCacheDirForTest points os.UserCacheDir at a directory this test owns
-// (HOME and XDG_CACHE_HOME), mirroring cmd/evener's reclaim tests. It exists
-// because the crashed-scratch sweep also walks the user cache base: without it a
-// test that runs the sweep would read — and delete from — the machine's real cache
-// and temp, which AGENTS.md's determinism rule forbids.
-func redirectUserCacheDirForTest(t *testing.T) string {
+// requireSessionTmpPlatform skips a test whose assertions are about the session
+// temp directory. Where sandbox.SessionTmpSupported is false (Windows), TMPDIR is
+// inherited, so there is no directory to assert about.
+func requireSessionTmpPlatform(t *testing.T) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatalf("UserCacheDir: %v", err)
+	if !sandbox.SessionTmpSupported {
+		t.Skip("the world-usable temp directory is POSIX-only; this platform keeps TMPDIR on the scratch")
 	}
-	if err := os.MkdirAll(cache, 0o700); err != nil {
-		t.Fatalf("create cache base: %v", err)
-	}
-	return cache
 }
 
 // TestCommandEnvironment_UnsandboxedSessionExportsScratchVars: docs/developing-evener/environment.md
@@ -323,13 +312,13 @@ func redirectUserCacheDirForTest(t *testing.T) string {
 //
 // The two are no longer the same directory. EVENER_SCRATCH_DIR stays the private
 // 0700 session scratch — the file tools' writable root — while TMPDIR names a
-// world-usable session temp container in a host temp, because an unsandboxed
+// world-usable session temp directory in a host temp, because an unsandboxed
 // command can spawn a child that becomes another uid and no such child can write
 // a 0700 directory (#495). The amended decision record
 // (docs/superpowers/specs/2026-07-15-session-scratch-and-orchestration-posture-design.md,
 // "Environment") states the rule; this test pins its observable shape.
 func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
-	requireContainerPlatform(t)
+	requireSessionTmpPlatform(t)
 	base := worldTempForTest(t)
 	home := t.TempDir()
 	worktree := filepath.Join(home, "project")
@@ -337,6 +326,7 @@ func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := NewLocalExecutionEnvironment(worktree)
+	env.SetScratchIdentity("ROOT", "S1")
 	t.Cleanup(env.Cleanup)
 	got := envToMap(env.commandEnvironment(nil))
 	scratch, ok := got["EVENER_SCRATCH_DIR"]
@@ -370,24 +360,12 @@ func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 	if tmpInfo.Mode()&os.ModeSticky == 0 {
 		t.Fatalf("TMPDIR %q mode = %v, want the sticky bit set so no uid may remove another's entry", tmpDir, tmpInfo.Mode())
 	}
-	container := filepath.Dir(tmpDir)
-	if !strings.HasPrefix(filepath.Base(container), sandboxSessionScratchPrefixForTest) {
-		t.Fatalf("temp container %q must carry the sessionScratchPrefix (%q) or the crashed-scratch sweep reaps it by nothing",
-			container, sandboxSessionScratchPrefixForTest)
-	}
-	containerInfo, err := os.Stat(container)
-	if err != nil {
-		t.Fatalf("temp container %q must exist: %v", container, err)
-	}
-	if perm := containerInfo.Mode().Perm(); perm != 0o711 {
-		t.Fatalf("temp container %q mode = %04o, want 0711 (reachable by others, not writable by them)", container, perm)
-	}
 	canonicalBase, err := filepath.EvalSymlinks(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := filepath.Dir(container); got != canonicalBase {
-		t.Fatalf("temp container base = %q, want the provisioned world-usable base %q", got, canonicalBase)
+	if want := filepath.Join(sandbox.UserTempDir(canonicalBase), "tmp", "S1"); tmpDir != want {
+		t.Fatalf("TMPDIR = %q, want the session's own temp directory %q", tmpDir, want)
 	}
 
 	// Provisioned once per env: a second spawn reuses the same directories rather
@@ -397,65 +375,63 @@ func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 		t.Fatalf("second commandEnvironment call allocated a different scratch dir: %q vs %q", got2["EVENER_SCRATCH_DIR"], scratch)
 	}
 	if got2["TMPDIR"] != tmpDir {
-		t.Fatalf("second commandEnvironment call allocated a different temp container: %q vs %q", got2["TMPDIR"], tmpDir)
+		t.Fatalf("second commandEnvironment call allocated a different temp directory: %q vs %q", got2["TMPDIR"], tmpDir)
 	}
 }
 
-// TestCommandEnvironment_UnsandboxedTmpContainerRetainedAtClose: a close RETAINS
-// the temp container — releasing its lease, keeping the directory — exactly as it
+// TestCommandEnvironment_UnsandboxedTempDirRetainedAtClose: a close RETAINS
+// the temp directory — releasing its lease, keeping the directory — exactly as it
 // retains the private scratch, and for a reason that rules out removing it: a
 // detached command leaves the session on purpose and keeps the TMPDIR it was
 // spawned with, so removing the directory at close would strand it on a path that
 // no longer exists. Retained means reclaimable, and the test proves the whole
-// path: once the container is old enough, the crashed-scratch sweep collects it.
-func TestCommandEnvironment_UnsandboxedTmpContainerRetainedAtClose(t *testing.T) {
-	requireContainerPlatform(t)
-	// Confine BOTH base sets the sweep walks — the scratch allocation bases come
-	// from TMPDIR and the user cache dir — so this test neither reads nor deletes
-	// the machine's real temp/cache. The world base is confined by worldTempForTest.
+// path: once the temp directory is old enough, the crashed-scratch sweep collects it.
+func TestCommandEnvironment_UnsandboxedTempDirRetainedAtClose(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	// Confine BOTH base sets the sweep walks — the temp dir comes from TMPDIR, the
+	// world base from worldTempForTest — so this test neither reads nor deletes
+	// the machine's real temp.
 	t.Setenv("TMPDIR", t.TempDir())
-	redirectUserCacheDirForTest(t)
 	worldTempForTest(t)
 	worktree := t.TempDir()
 	env := NewLocalExecutionEnvironment(worktree)
 	tmpDir := envToMap(env.commandEnvironment(nil))["TMPDIR"]
 	if tmpDir == "" {
-		t.Fatal("an unconfined unsandboxed env must export a TMPDIR container")
+		t.Fatal("an unconfined unsandboxed env must export a TMPDIR directory")
 	}
-	container := filepath.Dir(tmpDir)
-	if _, err := os.Stat(container); err != nil {
-		t.Fatalf("temp container %q must exist before close: %v", container, err)
+	if _, err := os.Stat(tmpDir); err != nil {
+		t.Fatalf("temp directory %q must exist before close: %v", tmpDir, err)
 	}
 
 	env.Cleanup()
 
-	if _, err := os.Stat(container); err != nil {
-		t.Fatalf("Cleanup must RETAIN the session temp container %q (a detached command may still be using it): %v", container, err)
+	if _, err := os.Stat(tmpDir); err != nil {
+		t.Fatalf("Cleanup must RETAIN the session temp directory %q (a detached command may still be using it): %v", tmpDir, err)
 	}
 	if scratch := env.SessionScratchDir(); scratch == "" {
-		t.Fatal("Cleanup must RETAIN the private scratch for the handoff, not remove it with the temp container")
+		t.Fatal("Cleanup must RETAIN the private scratch for the handoff, not remove it with the temp directory")
 	}
 
 	aged := time.Now().Add(-48 * time.Hour)
-	if err := os.Chtimes(container, aged, aged); err != nil {
+	if err := os.Chtimes(tmpDir, aged, aged); err != nil {
 		t.Fatal(err)
 	}
-	if err := sandbox.SweepCrashedSessionScratch(worktree); err != nil {
-		t.Fatalf("sweep over a released container: %v", err)
+	if err := sandbox.SweepCrashedSessionScratch(); err != nil {
+		t.Fatalf("sweep over a released temp directory: %v", err)
 	}
-	if _, err := os.Stat(container); !os.IsNotExist(err) {
-		t.Fatalf("a retained container whose lease the close released must be reclaimed by the sweep: %v", err)
+	if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
+		t.Fatalf("a retained temp directory whose lease the close released must be reclaimed by the sweep: %v", err)
 	}
 }
 
-// TestCommandEnvironment_TmpContainerFailureLeavesTmpDirInherited: a container
+// TestCommandEnvironment_TempDirFailureLeavesTmpDirInherited: a temp directory
 // that cannot be provisioned must leave TMPDIR alone — inherited from the process
 // env, which is the fail-closed direction — and never fall back to the private
 // scratch, which is exactly the value #495 removes. The failure is sticky so a
 // broken host temp is not re-probed on every spawn. Provisioning is driven here by
 // an empty base set, so the test needs no ambient host temp and no production seam.
-func TestCommandEnvironment_TmpContainerFailureLeavesTmpDirInherited(t *testing.T) {
-	requireContainerPlatform(t)
+func TestCommandEnvironment_TempDirFailureLeavesTmpDirInherited(t *testing.T) {
+	requireSessionTmpPlatform(t)
 	t.Cleanup(sandbox.SetWorldTempBasesForTesting(nil))
 
 	worktree := t.TempDir()
@@ -464,41 +440,30 @@ func TestCommandEnvironment_TmpContainerFailureLeavesTmpDirInherited(t *testing.
 	got := envToMap(env.commandEnvironment(nil))
 	scratch := got["EVENER_SCRATCH_DIR"]
 	if scratch == "" {
-		t.Fatal("EVENER_SCRATCH_DIR must still be exported when the temp container cannot be provisioned")
+		t.Fatal("EVENER_SCRATCH_DIR must still be exported when the temp directory cannot be provisioned")
 	}
 	if got["TMPDIR"] == scratch {
-		t.Fatalf("TMPDIR = %q must not fall back to the private scratch when the container fails", got["TMPDIR"])
+		t.Fatalf("TMPDIR = %q must not fall back to the private scratch when temp directory provisioning fails", got["TMPDIR"])
 	}
 
 	// Sticky failure: even after a world-usable base becomes available, the env must
 	// not re-attempt provisioning — the failure is recorded once, not re-probed per
 	// spawn.
-	base := filepath.Join(t.TempDir(), "host-temp")
-	if err := os.Mkdir(base, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(base, 0o777|os.ModeSticky); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
-	canonicalBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	canonicalBase := canonicalWorldTemp(t)
 	again := envToMap(env.commandEnvironment(nil))
 	if strings.HasPrefix(again["TMPDIR"], canonicalBase+string(filepath.Separator)) {
-		t.Fatalf("a failed container provisioning must be sticky, but a later spawn minted %q under the now-available base", again["TMPDIR"])
+		t.Fatalf("a failed temp directory provisioning must be sticky, but a later spawn minted %q under the now-available base", again["TMPDIR"])
 	}
 }
 
-// TestCommandEnvironment_TmpContainerExportedWhenScratchUnavailable: the two
+// TestCommandEnvironment_TempDirExportedWhenScratchUnavailable: the two
 // variables answer different needs, so an env whose private scratch cannot be
 // provisioned must still hand its spawn a world-usable TMPDIR. Inheriting the
 // ambient TMPDIR instead would leave a privilege-dropping child on a temp this
 // process knows nothing about — possibly a private one — which is the failure #495
 // is about.
-func TestCommandEnvironment_TmpContainerExportedWhenScratchUnavailable(t *testing.T) {
-	requireContainerPlatform(t)
+func TestCommandEnvironment_TempDirExportedWhenScratchUnavailable(t *testing.T) {
+	requireSessionTmpPlatform(t)
 	base := worldTempForTest(t)
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(env.Cleanup)
@@ -519,8 +484,8 @@ func TestCommandEnvironment_TmpContainerExportedWhenScratchUnavailable(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := filepath.Dir(filepath.Dir(tmpDir)); got != canonicalBase {
-		t.Fatalf("TMPDIR = %q, want the container leaf under the world-usable base %q", tmpDir, canonicalBase)
+	if got := filepath.Dir(filepath.Dir(filepath.Dir(tmpDir))); got != canonicalBase {
+		t.Fatalf("TMPDIR = %q, want a temp directory under the world-usable base %q", tmpDir, canonicalBase)
 	}
 }
 
@@ -536,7 +501,7 @@ func TestCommandEnvironment_SandboxedSessionScratchUnchanged(t *testing.T) {
 	env.inheritedEnv = func() []string { return []string{"PATH=/usr/bin:/bin"} }
 	w, err := sandbox.NewWrapper(
 		sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite, Backend: sandbox.BackendBwrap},
-		"/usr/bin/bwrap", t.TempDir())
+		"/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

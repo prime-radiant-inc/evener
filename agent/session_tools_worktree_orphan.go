@@ -230,6 +230,6 @@ func (s *Session) parentProvenLive(m worktree.Marker) bool {
 // removal did not happen, so a lane this pass could not collect is exactly as
 // protected as it was rather than open to another session's sweep. The shared
 // restoreLockMarker never displaces a lock taken in the meantime.
-func (s *Session) restoreOrphanedDelegateMarker(lanePath, expectedReason string) {
-	s.restoreLockMarker(lanePath, expectedReason, "orphaned delegate")
+func (s *Session) restoreOrphanedDelegateMarker(files execenv.FileMutator, lanePath, expectedReason string) {
+	s.restoreLockMarker(files, lanePath, expectedReason, "orphaned delegate")
 }

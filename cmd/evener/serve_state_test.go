@@ -311,57 +311,35 @@ func startSessionControlLifecycle(t *testing.T, adapter llm.ProviderAdapter, con
 	}
 
 	runDir := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServeWithDeps([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServeWithDeps([]string{
 			"--model", "openai/gpt-test",
 			"--addr", "127.0.0.1:0",
 			"--dir", t.TempDir(),
 			"--state-dir", t.TempDir(),
 			"--run-dir", runDir,
 		}, deps)
-	}()
+	})
 
-	entry := waitForServeTestRendezvous(t, runDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		cancel()
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "session-control-test", Version: "test"},
-	}); err != nil {
-		client.Close()
-		cancel()
-		t.Fatalf("Initialize: %v", err)
-	}
+	t.Cleanup(cancel)
+	client := daemon.dial(ctx, "session-control-test")
 
 	lifecycle := &sessionControlLifecycle{
 		server: observedServer,
 		client: client,
 		ctx:    ctx,
-		ref:    appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String(),
+		ref:    appwire.Ref{SourceID: "local", ThreadID: daemon.entry.SessionID}.String(),
 	}
 	t.Cleanup(func() {
 		observedServer.release()
 		observedServer.terminalReleaseOnce.Do(func() { close(observedServer.releaseTerminalProjection) })
 		observedServer.unclaimedPassReleaseOnce.Do(func() { close(observedServer.releaseUnclaimedPass) })
 		client.Close()
-		if err := shutdownServeTestDaemon(ctx, entry); err != nil {
+		if daemon.shutdownErrorf(ctx) != nil {
 			return
 		}
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Errorf("runServeWithDeps: %v", runErr)
-			}
-		case <-ctx.Done():
-			t.Errorf("runServeWithDeps did not exit: %v", ctx.Err())
-		}
-		cancel()
+		daemon.awaitExitWithin(ctx)
 	})
 	return lifecycle
 }
@@ -560,35 +538,24 @@ func TestRunServe_StreamErrorPublishesSystemErrorStatus(t *testing.T) {
 	}
 
 	runDir := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServeWithDeps([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServeWithDeps([]string{
 			"--model", "openai/gpt-test",
 			"--addr", "127.0.0.1:0",
 			"--dir", t.TempDir(),
 			"--state-dir", t.TempDir(),
 			"--run-dir", runDir,
 		}, deps)
-	}()
+	})
 
-	entry := waitForServeTestRendezvous(t, runDir)
+	entry := daemon.entry
 	t.Cleanup(func() {
 		observedServer.releaseCarrierOnce.Do(func() { close(observedServer.releaseCarrier) })
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-state-test")
 	defer client.Close()
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-state-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 	if _, err := client.TurnStart(ctx, appwire.TurnStartParams{
@@ -637,17 +604,8 @@ func TestRunServe_StreamErrorPublishesSystemErrorStatus(t *testing.T) {
 		t.Fatalf("thread/read = status %q, capabilities %+v; want systemError with send/queue/interrupt advertised (queue and interrupt are harness support)", thread.Thread.Status.Type, thread.Thread.Evener.Capabilities)
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServeWithDeps: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServeWithDeps did not exit after shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(5 * time.Second)
 }
 
 // TestHoldServeStateForAwaitingWake proves holdServeStateForAwaitingWake mirrors
@@ -1051,35 +1009,44 @@ func assertClearKeptOldIdentity(t *testing.T, obs clearObservation) {
 	}
 }
 
-// TestRunServeClearPreparationFailureKeepsOldIdentity drives the fallible half
-// of the swap -- projecting the new session's transcript -- into failure and
-// requires the daemon to abandon the replacement rather than publish half of it.
-func TestRunServeClearPreparationFailureKeepsOldIdentity(t *testing.T) {
-	deps, state, args := newClearServeDeps(t)
-	state.failPrepareFrom = 2
-	obs := runClearAttempt(t, deps, state, args, nil)
-	assertClearKeptOldIdentity(t, obs)
-	if len(obs.steps) == 0 || obs.steps[0] != "prepare" {
-		t.Fatalf("clear steps = %v, want preparation attempted before any shared state moved", obs.steps)
-	}
-	for _, step := range obs.steps {
-		if step == "rendezvous" {
-			t.Fatalf("clear updated the rendezvous after preparation failed: steps = %v", obs.steps)
-		}
-	}
-}
-
-// TestRunServeClearRendezvousFailureKeepsOldIdentity fails the last fallible
-// step. Everything before it succeeded, so this is the case an activate-first
-// sequence has to undo -- and an undo that emits a thread/closed on the way
-// through has already told every subscriber the thread ended.
-func TestRunServeClearRendezvousFailureKeepsOldIdentity(t *testing.T) {
-	deps, state, args := newClearServeDeps(t)
-	state.failRendezvous = true
-	obs := runClearAttempt(t, deps, state, args, nil)
-	assertClearKeptOldIdentity(t, obs)
-	if len(obs.steps) < 2 || obs.steps[0] != "prepare" || obs.steps[1] != "rendezvous" {
-		t.Fatalf("clear steps = %v, want prepare then rendezvous before any install", obs.steps)
+// TestRunServeClearFailureKeepsOldIdentity drives a fallible half of the swap
+// into failure and requires the daemon to abandon the replacement rather than
+// publish half of it: a preparation failure must not move shared state, and a
+// rendezvous failure must undo the earlier steps without telling subscribers
+// the thread ended.
+func TestRunServeClearFailureKeepsOldIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		configure       func(*clearTestState)
+		wantStepsPrefix []string
+		forbidStep      string
+	}{
+		{
+			name:            "preparation failure",
+			configure:       func(state *clearTestState) { state.failPrepareFrom = 2 },
+			wantStepsPrefix: []string{"prepare"},
+			forbidStep:      "rendezvous",
+		},
+		{
+			name:            "rendezvous failure",
+			configure:       func(state *clearTestState) { state.failRendezvous = true },
+			wantStepsPrefix: []string{"prepare", "rendezvous"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps, state, args := newClearServeDeps(t)
+			tc.configure(state)
+			obs := runClearAttempt(t, deps, state, args, nil)
+			assertClearKeptOldIdentity(t, obs)
+			for i, want := range tc.wantStepsPrefix {
+				if len(obs.steps) <= i || obs.steps[i] != want {
+					t.Fatalf("clear steps = %v, want step %d to be %q", obs.steps, i, want)
+				}
+			}
+			if tc.forbidStep != "" && slices.Contains(obs.steps, tc.forbidStep) {
+				t.Fatalf("clear updated %s before the failure: steps = %v", tc.forbidStep, obs.steps)
+			}
+		})
 	}
 }
 
