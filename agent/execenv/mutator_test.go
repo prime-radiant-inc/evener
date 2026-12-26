@@ -10,8 +10,7 @@ import (
 
 // TestRemovePathOffModeSurfacesRemoveFailure pins issue #2376: off-mode
 // RemovePath must report a genuine filesystem failure instead of an unconditional
-// success. A read-only wrapping is the injected boundary (the same seam
-// local_edge_program_fuzz_test.go uses): Remove returns EPERM, so the call must
+// success. A read-only wrapping is the injected boundary: Remove returns EPERM, so the call must
 // return an error and leave the target in place. A missing target stays a no-op.
 func TestRemovePathOffModeSurfacesRemoveFailure(t *testing.T) {
 	t.Parallel()
