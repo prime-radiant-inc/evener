@@ -954,7 +954,7 @@ func TestDoctorChecks(t *testing.T) {
 					t.Fatal(err)
 				}
 				return m, func(t *testing.T, findings []DoctorFinding) {
-					if len(findings) != 1 {
+					if len(findings) != 1 || findings[0].Level != LevelFail || findings[0].Check != checkOrphanScanRegistryUnreadable {
 						t.Fatalf("findings = %+v, want the one registry FAIL", findings)
 					}
 				}

@@ -1188,7 +1188,6 @@ type sweepFixture struct {
 	name     string
 	clone    string
 	dir      string
-	target   string
 	sentinel string
 	link     string
 	hop      string
@@ -1418,7 +1417,7 @@ func sweepCloneSymlinkTargetStore(t *testing.T) (*Manager, sweepFixture) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	return m, sweepFixture{name: "acme", clone: clone, target: target, sentinel: sentinel}
+	return m, sweepFixture{name: "acme", clone: clone, sentinel: sentinel}
 }
 
 // TestMarketplaceSweepGuard covers the guard that protects a marketplace's
@@ -1450,7 +1449,7 @@ func TestMarketplaceSweepGuard(t *testing.T) {
 	}
 	sweepsClone := func(msg string) func(*testing.T, *Manager, sweepFixture, MarketplaceRef) {
 		return func(t *testing.T, _ *Manager, f sweepFixture, _ MarketplaceRef) {
-			if _, err := os.Stat(f.clone); !os.IsNotExist(err) {
+			if _, err := os.Lstat(f.clone); !os.IsNotExist(err) {
 				t.Fatalf(msg+" %s: %v", f.clone, err)
 			}
 		}
