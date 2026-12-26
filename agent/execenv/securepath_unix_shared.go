@@ -5,6 +5,8 @@ package execenv
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 
@@ -59,6 +61,40 @@ func (s *sandboxFS) isGrantedRoot(abs string) bool {
 		}
 	}
 	return false
+}
+
+// checkReadableFile verifies that an already-opened file's canonical kernel
+// path is permitted by the active file-tool read policy. It uses SyscallConn
+// so obtaining the descriptor does not switch f into blocking mode.
+func (s *sandboxFS) checkReadableFile(tool, path string, f *os.File) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	var canon string
+	var canonErr error
+	raw, err := f.SyscallConn()
+	if err != nil {
+		canonErr = err
+	} else if ctrlErr := raw.Control(func(fd uintptr) {
+		canon, canonErr = canonicalPathForFd(int(fd))
+	}); ctrlErr != nil {
+		canonErr = ctrlErr
+	}
+	if canonErr != nil || canon == "" {
+		if s.canonicalRecheck {
+			return s.deny(tool, abs, denyReasonOutsideRead)
+		}
+		return canonErr
+	}
+	switch {
+	case s.policy.FileToolCanRead(canon):
+		return nil
+	case s.policy.Masks(canon):
+		return s.deny(tool, abs, denyReasonMasked)
+	default:
+		return s.deny(tool, abs, denyReasonOutsideRead)
+	}
 }
 
 // tempName returns an unpredictable temp basename for the atomic write. The

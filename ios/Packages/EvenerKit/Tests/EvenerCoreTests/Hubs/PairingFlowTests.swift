@@ -125,6 +125,76 @@ struct PairingFlowTests {
         #expect(world.hubs.hubs.isEmpty)
     }
 
+    @Test func aSingleUseSignInLinkExchangesItsCodeForADeviceBearerToken() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.unreachable, .ok(#"{"token":"device-secret-1"}"#))
+
+        #expect(world.flow.submit("  http://100.64.1.2:9180/auth/code/ONEUSE\n"))
+        #expect(world.flow.step == .saving(origin("http://100.64.1.2:9180")))
+
+        await world.clock.pass(.seconds(1))
+        await eventually { world.flow.step.isOver }
+
+        let hub = try #require(world.hubs.activeHub)
+        #expect(world.flow.step == .paired(hub, alreadySaved: false))
+        #expect(hub.origin == origin("http://100.64.1.2:9180"))
+        #expect(hub.token == "device-secret-1")
+        #expect(world.hub.signInsSent.count == 2)
+        #expect(world.hub.signInsSent[0].method == .put)
+        #expect(world.hub.signInsSent[0].url.absoluteString == "http://100.64.1.2:9180/auth/code/ONEUSE")
+        #expect(world.hub.signInsSent[0].headers["Accept"] == "application/json")
+    }
+
+    @Test func aSpentOrExpiredSignInLinkReportsExpired() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.status(401))
+
+        #expect(world.flow.submit("https://studio.example/auth/code/SPENT"))
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.expired(origin("https://studio.example"))))
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func anOlderHubRefusingPutStopsWithoutConsumingTheLink() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.status(405))
+
+        #expect(world.flow.submit("https://studio.example/auth/code/OLDHUB"))
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.unrecognized))
+        #expect(world.hub.signInsSent.count == 1)
+        #expect(world.hub.signInsSent[0].method == .put)
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func anUnreachableSignInLinkStopsAfterTheRetryBudget() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.unreachable)
+
+        #expect(world.flow.submit("http://192.0.2.1:9180/auth/code/LANONLY"))
+        for _ in 0..<15 {
+            await world.clock.pass(.seconds(1))
+        }
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.unreachable(origin("http://192.0.2.1:9180"))))
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func aNonHubSignInLinkStopsAsUnrecognized() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.status(404))
+
+        #expect(world.flow.submit("https://studio.example/auth/code/NOTAHUB"))
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.unrecognized))
+        #expect(world.hub.signInsSent.count == 1)
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
     // MARK: Text that is none of the three
 
     @Test(arguments: [

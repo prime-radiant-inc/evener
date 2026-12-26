@@ -416,11 +416,26 @@ func (s *Session) TakeExternalStartupContext() ([]string, string) {
 // BeginExternalTurn makes the lineage of claim's input the lineage of whatever
 // a ToolsOnly session's tools do until the next turn.
 func (s *Session) BeginExternalTurn(claim HeadlessInputClaim) {
+	// Genuine human turns reset the peer-message exchange count, and an
+	// incoming peer message seeds the exchange count from its own carried
+	// lineage so a human-renewed exchange does not inherit stale retained IDs.
+	seedSessionMessages := (claim.Kind == HeadlessInputStart || claim.Kind == HeadlessInputQueue) && claim.Actor.Kind != "manager"
+	for _, steer := range claim.Steering {
+		if (steer.Source == events.SteeringSourceUser && steer.SteeringKind != events.SteeringKindHumanNote && steer.Actor.Kind != "manager") ||
+			steer.SteeringKind == events.SteeringKindSessionMessage {
+			seedSessionMessages = true
+			break
+		}
+	}
 	var lineage *provenance.Causal
 	for _, steer := range claim.Steering {
 		lineage = provenance.Union(lineage, steer.Provenance)
 	}
-	s.replaceActiveProvenance(lineage)
+	if seedSessionMessages {
+		s.replaceActiveProvenance(lineage)
+	} else {
+		s.replaceActiveProvenanceKeepingSessionMessages(lineage)
+	}
 }
 
 // ClearExternalPendingAsk clears any pending ask_user questions on a ToolsOnly

@@ -56,6 +56,19 @@ func (s *RemoteHubSource) PeerHubID() string {
 	return client.PeerHubID()
 }
 
+// PeerHubKey is the verified instance public key of the attached host's hub,
+// or empty when no verified bridge is up.
+func (s *RemoteHubSource) PeerHubKey() string {
+	if s.clientIfAttached == nil {
+		return ""
+	}
+	client, ok := s.clientIfAttached(s.id)
+	if !ok || client == nil {
+		return ""
+	}
+	return client.PeerHubKey()
+}
+
 // InvokePeer asks the host's hub for its sessions, or hands it a message for
 // one. Its refs stay in the host's namespace.
 func (s *RemoteHubSource) InvokePeer(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {

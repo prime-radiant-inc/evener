@@ -8,15 +8,32 @@ import SwiftUI
 final class SettingsOperation {
     private(set) var busy = false
     var error: String?
-    @ObservationIgnored private var waitingReads: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var waitingReads: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// Reconnection or a changed endpoint can request a read while an edit
     /// is finishing. The next read must observe the result of that edit.
     func read(_ work: @MainActor () async throws -> Void) async {
         while busy && !Task.isCancelled {
-            await withCheckedContinuation { waitingReads.append($0) }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || !busy {
+                        continuation.resume()
+                    } else {
+                        waitingReads[id] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resumeWaitingRead(id)
+                }
+            }
         }
         if !Task.isCancelled { await perform(work) }
+    }
+
+    private func resumeWaitingRead(_ id: UUID) {
+        waitingReads.removeValue(forKey: id)?.resume()
     }
 
     func perform(_ work: @MainActor () async throws -> Void) async {
@@ -25,7 +42,7 @@ final class SettingsOperation {
         error = nil
         defer {
             busy = false
-            let readers = waitingReads
+            let readers = Array(waitingReads.values)
             waitingReads.removeAll()
             for reader in readers { reader.resume() }
         }

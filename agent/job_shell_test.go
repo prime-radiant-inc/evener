@@ -79,6 +79,47 @@ func waitForShellDone(t *testing.T, jm *jobManager, jobID string) {
 	}
 }
 
+// waitForAllJobsSettled blocks until every running or finishing job on jm has
+// closed its done channel and finished emitting notices, so a session can close
+// without racing its testCloseGrace deadline against already-released test jobs.
+func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
+	t.Helper()
+	if jm == nil {
+		return
+	}
+	jm.mu.Lock()
+	dones := make([]<-chan struct{}, 0, len(jm.running)+len(jm.finishing))
+	for _, run := range jm.running {
+		if run != nil && run.done != nil {
+			dones = append(dones, run.done)
+		}
+	}
+	for _, done := range jm.finishing {
+		if done != nil && !channelClosed(done) {
+			dones = append(dones, done)
+		}
+	}
+	jm.mu.Unlock()
+
+	for _, done := range dones {
+		testwait.Receive(t, "released background job to finish", done)
+	}
+	testwait.Until(t, "all background jobs and notice emissions to settle", func() bool {
+		jm.mu.Lock()
+		busy := len(jm.running) > 0
+		if !busy {
+			for _, done := range jm.finishing {
+				if !channelClosed(done) {
+					busy = true
+					break
+				}
+			}
+		}
+		jm.mu.Unlock()
+		return !busy && !jm.hasNoticeEmissionInFlight()
+	})
+}
+
 // waitForShellReceiptResolved blocks until the stable-delegate controller holds
 // no shell receipt for jobID. The receipt is the one piece of a finishing
 // shell's state that outlives its running-map entry: finalization drops it

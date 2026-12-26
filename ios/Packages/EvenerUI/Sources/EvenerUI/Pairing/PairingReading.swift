@@ -145,6 +145,7 @@ struct FailureReading: View {
     private var title: LocalizedStringKey {
         switch failure {
         case .unrecognized: "That is not a pairing code"
+        case .unreachable: "The hub could not be reached"
         case .expired: "That code has expired"
         case .denied: "Another device was approved"
         case .invitationFull: "That code is used up"
@@ -158,6 +159,8 @@ struct FailureReading: View {
         switch failure {
         case .unrecognized:
             Text("Evener pairs with the code or the link shown under Clients in its settings on your computer.")
+        case .unreachable:
+            Text("This iPhone could not reach that hub. Check that both are on the same network or Tailscale, then try again.")
         case .expired:
             Text("A pairing code lasts ten minutes, and stops working if the hub restarts. Make a new code on your computer, then scan it.")
         case .denied:
@@ -179,7 +182,7 @@ struct FailureReading: View {
     private var address: String? {
         switch failure {
         case .unrecognized: nil
-        case .expired(let origin), .denied(let origin), .invitationFull(let origin), .codeMismatch(let origin),
+        case .unreachable(let origin), .expired(let origin), .denied(let origin), .invitationFull(let origin), .codeMismatch(let origin),
              .envelope(let origin, _), .notSaved(let origin, _):
             origin.serialized
         }

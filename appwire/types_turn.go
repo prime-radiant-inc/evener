@@ -1308,12 +1308,12 @@ type GoalSetResponse struct {
 // them to the in-flight turn as a single STEERING message. Input lets clients
 // atomically append the current composer payload before the drain.
 //
-// The drain takes the messages that wait when it arrives, whatever
-// ExpectedQueueRevision says: a turn can take the head while the request is on
-// its way. A queue that emptied on the way leaves nothing to do, and the
-// receipt then names no turn and projects as removed. ExpectedQueueRevision
-// tells that apart from a drain of a queue the client saw empty, which is a
-// Conflict when it carries no Input.
+// Fresh requests check ExpectedQueueRevision against the durable queue revision
+// and return Conflict if the queue has moved since the client's snapshot, so a
+// stale client refreshes instead of steering messages it never saw. An empty
+// queue with no Input also returns Conflict. Retries of an already-accepted
+// drain replay its receipt (including a no-op removed projection when entries
+// were consumed in flight).
 type TurnDrainAsSteerParams struct {
 	ManagerProof          *SessionActorProof `json:"managerProof,omitempty"`
 	Ref                   string             `json:"ref"`

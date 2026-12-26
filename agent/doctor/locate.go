@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -169,24 +170,45 @@ func resolveBuckets(stateBase string) ([]bucket, string, error) {
 // entry beside them. A caller whose reads are confined checks these first,
 // since the commands follow symlinks (globBuckets).
 func ReadPaths(stateBase string) ([]string, error) {
-	buckets, _, err := resolveBuckets(stateBase)
+	buckets, stateRoot, err := resolveBuckets(stateBase)
 	if err != nil {
 		return nil, err
 	}
 	var paths []string
+	projects := filepath.Join(stateRoot, "evener", "projects")
+	if isDir(projects) {
+		paths = append(paths, projects)
+		if _, err := os.ReadDir(projects); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	for _, b := range buckets {
+		paths = append(paths, b.dir)
 		mutations := filepath.Join(b.dir, "mutations")
-		stores, _ := os.ReadDir(mutations)
+		paths = append(paths, mutations)
+		stores, err := os.ReadDir(mutations)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		for _, store := range stores {
 			paths = append(paths, filepath.Join(mutations, store.Name()))
 		}
-		entries, _ := os.ReadDir(schema.SessionsDir(b.dir))
+		sessionsDir := schema.SessionsDir(b.dir)
+		paths = append(paths, sessionsDir)
+		entries, err := os.ReadDir(sessionsDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		for _, entry := range entries {
-			paths = append(paths, filepath.Join(schema.SessionsDir(b.dir), entry.Name()))
-			inside := pathsFor(b, entry.Name())
-			for _, journal := range []string{inside.JobsPath, inside.DelegatesPath} {
-				if fileExists(journal) {
-					paths = append(paths, journal)
+			entryPath := filepath.Join(sessionsDir, entry.Name())
+			paths = append(paths, entryPath)
+			if isDir(entryPath) {
+				subEntries, err := os.ReadDir(entryPath)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+				for _, sub := range subEntries {
+					paths = append(paths, filepath.Join(entryPath, sub.Name()))
 				}
 			}
 		}

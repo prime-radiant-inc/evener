@@ -12,7 +12,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func s2cov_seedHistory(sess *Session, n int) []schema.Turn {
+func seedSelfCompactHistory(sess *Session, n int) []schema.Turn {
 	hist := make([]schema.Turn, 0, n)
 	for range n {
 		hist = append(hist, schema.NewTurn(schema.TurnUserInput, llm.User("turn")))
@@ -23,10 +23,10 @@ func s2cov_seedHistory(sess *Session, n int) []schema.Turn {
 	return hist
 }
 
-// TestS2Cov_MaybeElicitNoteBeforeCompaction_PinsElicitedNote drives the forced-
+// TestMaybeElicitNoteBeforeCompaction_PinsElicitedNote drives the forced-
 // note elicitation happy path, the already-pinned skip, and the elicit-error
 // warning branch.
-func TestS2Cov_MaybeElicitNoteBeforeCompaction_PinsElicitedNote(t *testing.T) {
+func TestMaybeElicitNoteBeforeCompaction_PinsElicitedNote(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
 	go func() {
@@ -36,7 +36,7 @@ func TestS2Cov_MaybeElicitNoteBeforeCompaction_PinsElicitedNote(t *testing.T) {
 	// Force "compaction imminent" and a non-empty foldable prefix.
 	sess.contextMgr.CheckpointThreshold = 0
 	sess.contextMgr.PreserveRecentTurns = 0
-	hist := s2cov_seedHistory(sess, 3)
+	hist := seedSelfCompactHistory(sess, 3)
 
 	var gotFoldable int
 	sess.elicitNoteFn = func(_ context.Context, foldable []schema.Turn) (string, error) {
@@ -59,7 +59,7 @@ func TestS2Cov_MaybeElicitNoteBeforeCompaction_PinsElicitedNote(t *testing.T) {
 	sess.maybeElicitNoteBeforeCompaction(context.Background(), hist, 0)
 }
 
-func TestS2Cov_MaybeElicitNoteBeforeCompaction_ErrorWarns(t *testing.T) {
+func TestMaybeElicitNoteBeforeCompaction_ErrorWarns(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
 	mu := newChanCollector()
@@ -67,7 +67,7 @@ func TestS2Cov_MaybeElicitNoteBeforeCompaction_ErrorWarns(t *testing.T) {
 
 	sess.contextMgr.CheckpointThreshold = 0
 	sess.contextMgr.PreserveRecentTurns = 0
-	hist := s2cov_seedHistory(sess, 2)
+	hist := seedSelfCompactHistory(sess, 2)
 	sess.elicitNoteFn = func(_ context.Context, _ []schema.Turn) (string, error) {
 		return "", errors.New("boom")
 	}
@@ -82,9 +82,9 @@ func TestS2Cov_MaybeElicitNoteBeforeCompaction_ErrorWarns(t *testing.T) {
 	}
 }
 
-// TestS2Cov_MaybeNudgeSelfCompact_NudgesOnceThenLatches covers the WarnThreshold
+// TestMaybeNudgeSelfCompact_NudgesOnceThenLatches covers the WarnThreshold
 // nudge and its per-compaction latch.
-func TestS2Cov_MaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
+func TestMaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
 	go func() {
@@ -92,7 +92,7 @@ func TestS2Cov_MaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
 		}
 	}()
 	sess.contextMgr.WarnThreshold = 0
-	s2cov_seedHistory(sess, 2)
+	seedSelfCompactHistory(sess, 2)
 
 	if !sess.maybeNudgeSelfCompact(0) {
 		t.Fatal("first nudge did not fire")

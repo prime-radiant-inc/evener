@@ -943,13 +943,14 @@ Five forensics facts that have each closed an investigation:
   self-description.** A batch of "JSON escaping" tool failures was
   actually `stop_reason: max_tokens` truncation at an output cap; the
   malformed JSON was the symptom of the cut, not the cause.
-- **The client-mutation journal proves delivery.** The daemon writes
+- **The client-mutation journal records durable receipts.** The daemon writes
   `<state-dir>/mutations/<SID>.json` recording every accepted AND
-  rejected client mutation, and drops one only after it has been
-  settled for 30 days and 1,000 newer ones have settled. A recent
-  mutation absent from that journal never reached the daemon — which
-  localizes a "queued reply never sent" bug to the client (e.g. the web
-  outbox) without reading a line of client code.
+  rejected client mutation that reached its first durable write, and
+  retains every recorded receipt for the lifetime of the session
+  (it cannot recover entries already dropped by older versions).
+  Absence from that journal means no durable receipt was found —
+  either the request never reached the daemon, it failed before its
+  first durable write, or an older version evicted it.
 - **An `ASSISTANT` turn is not proof the user was answered.** When a
   provider grinds through failing attempts and evener stops early, the
   round settles whatever the model had already streamed as a normal

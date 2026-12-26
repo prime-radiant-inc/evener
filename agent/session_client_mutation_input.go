@@ -114,8 +114,10 @@ func prepareDrainAsSteerInput(
 	record *clientMutationRecord,
 	params *appwire.TurnDrainAsSteerParams,
 ) error {
-	// A drain asks for the whole queue, so it takes what waits when it arrives.
-	// The revision it names says only whether the queue moved on the way.
+	if snapshot.QueueRevision != params.ExpectedQueueRevision {
+		rejectClientMutation(record, appwire.Conflict("queue revision changed"))
+		return nil
+	}
 	waiting := slices.DeleteFunc(slices.Clone(snapshot.InputQueue), func(entry clientMutationQueueEntry) bool {
 		return clientMutationQueueEntryReserved(snapshot, entry.ID)
 	})
@@ -124,10 +126,8 @@ func prepareDrainAsSteerInput(
 			rejectClientMutation(record, appwire.Conflict("queue contains an entry reserved by another mutation"))
 			return nil
 		}
-		if snapshot.QueueRevision == params.ExpectedQueueRevision {
-			rejectClientMutation(record, appwire.Conflict("queue is empty"))
-			return nil
-		}
+		rejectClientMutation(record, appwire.Conflict("queue is empty"))
+		return nil
 	}
 	reserveClientMutationTurnID(snapshot, record)
 	record.StableQueueEntryIDs = clientMutationQueueIDs(waiting)

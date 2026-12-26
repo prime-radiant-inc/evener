@@ -1929,9 +1929,9 @@ func hubPagesBeforeFrom(f *hubThreadFacts, ref string) bool {
 // answer onto a notification and broadcasts it to every subscriber
 // (app_relay.go's publishTarget), while sessionConnectionRecoveryError refuses
 // a mutation per connection: a connection established before a recovery
-// completed keeps being refused until it reads a session again or reconnects,
-// even once the recovery has cleared and this projection says the session is
-// forkable again. Projecting per connection would mean per-connection state on
+// completed keeps being refused for that session until it reads that session
+// again or reconnects, even once the recovery has cleared and this projection
+// says the session is forkable again. Projecting per connection would mean per-connection state on
 // a shared broadcast, which is a larger design question than this fence. The
 // refusal that connection meets is sessionConnectionRecoveryError's stale
 // branch, which sessionActionRecoveryError reaches before any session-level

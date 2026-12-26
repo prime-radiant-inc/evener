@@ -230,18 +230,27 @@ func TestAReplyWaitsForATurnThatDoesNotAnswerIt(t *testing.T) {
 	}
 }
 
-// A drain asks for everything that waits. The messages the client saw can be
-// taken, and new ones arrive, while the request is on its way.
-func TestADrainTakesWhatWaitsWhenItArrives(t *testing.T) {
+// A drain requires the queue revision the client saw so a stale client never
+// steers messages queued since its snapshot. Once refreshed to the current
+// revision, the drain takes what waits.
+func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
 	t.Parallel()
 
-	t.Run("after a turn took the head", func(t *testing.T) {
+	t.Run("after a turn took the head and another message arrived", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
 		seen := uint64(0)
 		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
 			queueOneMutation(t, sess, "cm-unseen", "unseen")
-			receipt := drainMutation(t, sess, seen, "draft")
+			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+				ClientMutationID:      "cm-stale-drain",
+				ExpectedQueueRevision: seen,
+				Input:                 []appwire.InputItem{{Type: "text", Text: "draft"}},
+			}); !isClientMutationConflict(err) {
+				t.Errorf("stale drain = %v, want conflict", err)
+			}
+			current := sess.clientMutations.snapshot().QueueRevision
+			receipt := drainMutation(t, sess, current, "draft")
 			if !slices.Equal(receipt.ConsumedClientMutationIDs, []string{"cm-waits", "cm-unseen"}) {
 				t.Errorf("the drain took %q, want the messages that still waited", receipt.ConsumedClientMutationIDs)
 			}
@@ -260,12 +269,11 @@ func TestADrainTakesWhatWaitsWhenItArrives(t *testing.T) {
 		var sess *Session
 		seen := uint64(0)
 		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
-			receipt := drainMutation(t, sess, seen, "")
-			if receipt.ProjectionState != appwire.MutationProjectionRemoved || receipt.TurnID != "" {
-				t.Errorf("receipt = %+v, want one that promises no turn", receipt)
-			}
-			if again := drainMutation(t, sess, seen, ""); again.ProjectionState != receipt.ProjectionState || again.TurnID != "" {
-				t.Errorf("the repeated request got %+v, want %+v again", again, receipt)
+			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+				ClientMutationID:      "cm-stale-empty",
+				ExpectedQueueRevision: seen,
+			}); !isClientMutationConflict(err) {
+				t.Errorf("stale drain = %v, want conflict", err)
 			}
 			return agenttest.FinalResponse("done")
 		})
@@ -288,9 +296,14 @@ func TestADrainTakesWhatWaitsWhenItArrives(t *testing.T) {
 		if _, err := sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: "cancel"}); err != nil {
 			t.Fatalf("cancel: %v", err)
 		}
-		drainMutation(t, sess, seen, "")
+		if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+			ClientMutationID:      "cm-stale-held",
+			ExpectedQueueRevision: seen,
+		}); !isClientMutationConflict(err) {
+			t.Fatalf("stale drain = %v, want conflict", err)
+		}
 		if !sess.clientMutations.steeringHeld() {
-			t.Fatal("a drain that found nothing released the steer the Stop parked")
+			t.Fatal("a refused stale drain released the steer the Stop parked")
 		}
 	})
 }
@@ -411,7 +424,11 @@ func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
 	if err != nil || promoted.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
 		t.Fatalf("promote of the message that ran = %+v %v, want nothing to do", promoted.Receipt, err)
 	}
-	drained, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "drain", ExpectedQueueRevision: seen.Revision}, actor)
+	if _, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "stale-drain", ExpectedQueueRevision: seen.Revision}, actor); !isClientMutationConflict(err) {
+		t.Fatalf("stale drain = %v, want a conflict", err)
+	}
+	current, _ := store.QueueProjection()
+	drained, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "drain", ExpectedQueueRevision: current.Revision}, actor)
 	if err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, []string{"after", "last", "newest"}) {
 		t.Fatalf("drain = %+v %v, want the three messages that still waited", drained.Receipt, err)
 	}

@@ -3,6 +3,8 @@ package hub
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,43 +22,110 @@ import (
 // peerHubListTimeout bounds how long one unresponsive hub delays a listing.
 const peerHubListTimeout = 5 * time.Second
 
+type controllerBridge struct {
+	client  appwire.SessionHubClient
+	peerKey string
+}
+
 // controllerHubs holds the hubs that attached to this one, by hub ID. A
 // controller has one client per live bridge, the newest last.
 type controllerHubs struct {
 	mu      sync.Mutex
-	clients map[string][]appwire.SessionHubClient
+	clients map[string][]controllerBridge
 }
 
-// add keeps client until its connection ends. Adding it again changes nothing.
-func (c *controllerHubs) add(lifetime context.Context, id string, client appwire.SessionHubClient) {
+// add keeps client until its connection ends. Adding it again updates its
+// verified peerKey when proven; a conflicting key from another hub is refused.
+func (c *controllerHubs) add(lifetime context.Context, id string, client appwire.SessionHubClient, peerKeys ...string) error {
+	peerKey := ""
+	if len(peerKeys) > 0 {
+		peerKey = peerKeys[0]
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.clients == nil {
-		c.clients = map[string][]appwire.SessionHubClient{}
+		c.clients = map[string][]controllerBridge{}
 	}
-	if slices.Contains(c.clients[id], client) {
-		return
+	for i := range c.clients[id] {
+		existing := &c.clients[id][i]
+		if existing.client == client {
+			if peerKey != "" {
+				existing.peerKey = peerKey
+			}
+			return nil
+		}
+		if existing.peerKey != peerKey {
+			return appwire.Conflict("hub ID is already in use by another connected hub")
+		}
 	}
-	c.clients[id] = append(c.clients[id], client)
+	c.clients[id] = append(c.clients[id], controllerBridge{client: client, peerKey: peerKey})
 	context.AfterFunc(lifetime, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.clients[id] = slices.DeleteFunc(c.clients[id], func(live appwire.SessionHubClient) bool { return live == client })
+		c.clients[id] = slices.DeleteFunc(c.clients[id], func(live controllerBridge) bool { return live.client == client })
 		if len(c.clients[id]) == 0 {
 			delete(c.clients, id)
 		}
 	})
+	return nil
 }
 
-// live returns the newest client of each attached controller.
-func (c *controllerHubs) live() map[string]appwire.SessionHubClient {
+// live returns the newest bridge of each attached controller.
+func (c *controllerHubs) live() map[string]controllerBridge {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	live := map[string]appwire.SessionHubClient{}
-	for id, clients := range c.clients {
-		live[id] = clients[len(clients)-1]
+	live := map[string]controllerBridge{}
+	for id, bridges := range c.clients {
+		live[id] = bridges[len(bridges)-1]
 	}
 	return live
+}
+
+func (o *sessionOperations) ensurePeerIdentity() (string, ed25519.PrivateKey) {
+	o.peerIdentityOnce.Do(func() {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err == nil {
+			o.peerPub = base64.RawURLEncoding.EncodeToString(pub)
+			o.peerPriv = priv
+		}
+	})
+	return o.peerPub, o.peerPriv
+}
+
+func (o *sessionOperations) peerPublicKey() string {
+	pub, _ := o.ensurePeerIdentity()
+	return pub
+}
+
+func peerProofMessage(challenge, verifierHubID, verifierKey, proverHubID, proverKey string) []byte {
+	return []byte("evener-peer-identify-v1\x00" + challenge + "\x00" + verifierHubID + "\x00" + verifierKey + "\x00" + proverHubID + "\x00" + proverKey)
+}
+
+func (o *sessionOperations) signPeerChallenge(challenge, verifierHubID, verifierKey, selfHubID string) string {
+	if challenge == "" {
+		return ""
+	}
+	pub, priv := o.ensurePeerIdentity()
+	if len(priv) == 0 {
+		return ""
+	}
+	sig := ed25519.Sign(priv, peerProofMessage(challenge, verifierHubID, verifierKey, selfHubID, pub))
+	return base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func (o *sessionOperations) verifyPeerProof(challenge, selfHubID, selfKey, peerHubID, peerKey, proof string) bool {
+	if challenge == "" || peerKey == "" || proof == "" {
+		return false
+	}
+	pub, err := base64.RawURLEncoding.DecodeString(peerKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(proof)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(pub), peerProofMessage(challenge, selfHubID, selfKey, peerHubID, peerKey), sig)
 }
 
 // peerHub is another hub one connection away. source is what its sessions are
@@ -66,6 +135,25 @@ type peerHub struct {
 	invoke func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
 }
 
+func (o *sessionOperations) isSelfHost(remote *appsource.RemoteHubSource) bool {
+	if o.hubID == "" || remote.PeerHubID() != o.hubID {
+		return false
+	}
+	return remote.PeerHubKey() == o.peerPublicKey()
+}
+
+func (o *sessionOperations) isConfiguredHostName(name string) bool {
+	if o.sources == nil {
+		return false
+	}
+	for _, source := range o.sources.All() {
+		if remote, ok := source.(*appsource.RemoteHubSource); ok && remote.ID() == name {
+			return true
+		}
+	}
+	return false
+}
+
 // hosts lists the configured hosts by name, without one that leads back here.
 func (o *sessionOperations) hosts() []*appsource.RemoteHubSource {
 	var hosts []*appsource.RemoteHubSource
@@ -73,27 +161,43 @@ func (o *sessionOperations) hosts() []*appsource.RemoteHubSource {
 		return nil
 	}
 	for _, source := range o.sources.All() {
-		if remote, ok := source.(*appsource.RemoteHubSource); ok && (o.hubID == "" || remote.PeerHubID() != o.hubID) {
+		if remote, ok := source.(*appsource.RemoteHubSource); ok && !o.isSelfHost(remote) {
 			hosts = append(hosts, remote)
 		}
 	}
 	return hosts
 }
 
-// attachedHostNames maps the hub ID each attached host reports to that host's
-// name. Two hubs can each be a host of the other, and a controller that is also
-// a host goes by its host name. An ID two hosts report names neither. The ID is
-// the hub's own word, so it never renames or reroutes a host.
-func (o *sessionOperations) attachedHostNames() map[string]string {
-	names, reports := map[string]string{}, map[string]int{}
+type verifiedAttachedHost struct {
+	name    string
+	peerKey string
+}
+
+// attachedHostIdentities maps each unambiguous hub ID reported by a single
+// attached host to that host's configured name and verified instance key. Two
+// hubs that host each other coalesce only when both directions prove the same
+// instance key; an ID two hosts report names neither.
+func (o *sessionOperations) attachedHostIdentities() map[string]verifiedAttachedHost {
+	hosts, reports := map[string]verifiedAttachedHost{}, map[string]int{}
 	for _, host := range o.hosts() {
 		if id := host.PeerHubID(); id != "" {
-			names[id] = host.ID()
+			hosts[id] = verifiedAttachedHost{name: host.ID(), peerKey: host.PeerHubKey()}
 			reports[id]++
 		}
 	}
-	maps.DeleteFunc(names, func(id, _ string) bool { return reports[id] > 1 })
-	return names
+	maps.DeleteFunc(hosts, func(id string, _ verifiedAttachedHost) bool { return reports[id] > 1 })
+	return hosts
+}
+
+func (o *sessionOperations) coalescedHostName(peerID, controllerKey string) (string, bool) {
+	if controllerKey == "" {
+		return "", false
+	}
+	host, ok := o.attachedHostIdentities()[peerID]
+	if !ok || host.peerKey == "" || host.peerKey != controllerKey {
+		return "", false
+	}
+	return host.name, true
 }
 
 // peerHubs lists each configured host and each other connected hub, by source.
@@ -102,11 +206,15 @@ func (o *sessionOperations) peerHubs() []peerHub {
 	for _, host := range o.hosts() {
 		hubs = append(hubs, peerHub{host.ID(), host.InvokePeer})
 	}
-	names := o.attachedHostNames()
-	for id, client := range o.controllers.live() {
-		if _, ok := names[id]; !ok {
-			hubs = append(hubs, peerHub{id, client.Invoke})
+	attached := o.attachedHostIdentities()
+	for id, bridge := range o.controllers.live() {
+		if host, ok := attached[id]; ok && bridge.peerKey != "" && host.peerKey == bridge.peerKey {
+			continue
 		}
+		if o.isConfiguredHostName(id) {
+			continue
+		}
+		hubs = append(hubs, peerHub{id, bridge.client.Invoke})
 	}
 	slices.SortFunc(hubs, func(a, b peerHub) int { return strings.Compare(a.source, b.source) })
 	return hubs
@@ -120,8 +228,8 @@ func (o *sessionOperations) peerHubNamed(source string) (peerHub, bool) {
 	if i := slices.IndexFunc(hubs, func(h peerHub) bool { return h.source == source }); i >= 0 {
 		return hubs[i], true
 	}
-	if client, ok := o.controllers.live()[source]; ok {
-		return peerHub{source, client.Invoke}, true
+	if bridge, ok := o.controllers.live()[source]; ok && !o.isConfiguredHostName(source) {
+		return peerHub{source, bridge.client.Invoke}, true
 	}
 	return peerHub{}, false
 }
@@ -137,10 +245,32 @@ func (o *sessionOperations) registerPeerHubs() {
 		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
 			return out, err
 		}
-		if client, lifetime := appserver.SessionToolsPeerClient(ctx); client != nil && validPeerHubID(params.HubID) && params.HubID != o.hubID {
-			o.controllers.add(lifetime, params.HubID, client)
+		serverChallenge := appserver.SessionToolsPeerChallenge(ctx)
+		verifiedKey := ""
+		if params.PeerKey != "" && params.Proof != "" {
+			if !o.verifyPeerProof(serverChallenge, o.hubID, o.peerPublicKey(), params.HubID, params.PeerKey, params.Proof) {
+				return out, appwire.InvalidRequest("invalid peer identity proof")
+			}
+			verifiedKey = params.PeerKey
+			appserver.RecordSessionToolsPeerKey(ctx, verifiedKey)
 		}
-		return appwire.SessionToolsPeerResponse{HubID: o.hubID}, nil
+		plainIdentify := params.PeerKey == "" && params.Challenge == "" && params.Proof == ""
+		if (plainIdentify || verifiedKey != "") && validPeerHubID(params.HubID) && params.HubID != o.hubID {
+			if client, lifetime := appserver.SessionToolsPeerClient(ctx); client != nil {
+				if err := o.controllers.add(lifetime, params.HubID, client, verifiedKey); err != nil {
+					return out, err
+				}
+			}
+		}
+		if plainIdentify {
+			return appwire.SessionToolsPeerResponse{HubID: o.hubID}, nil
+		}
+		return appwire.SessionToolsPeerResponse{
+			HubID:     o.hubID,
+			PeerKey:   o.peerPublicKey(),
+			Challenge: serverChallenge,
+			Proof:     o.signPeerChallenge(params.Challenge, params.HubID, params.PeerKey, o.hubID),
+		}, nil
 	})
 	appserver.HandleTyped(o.server.Router(), appwire.MethodHubSessionToolsPeer, func(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 		peer := appserver.SessionToolsPeerID(ctx)
@@ -155,8 +285,10 @@ func (o *sessionOperations) registerPeerHubs() {
 			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("that host is this hub; use the session's local ref")
 		}
 		source := peer
-		if name, ok := o.attachedHostNames()[peer]; ok {
+		if name, ok := o.coalescedHostName(peer, appserver.SessionToolsPeerKey(ctx)); ok {
 			source = name
+		} else if o.isConfiguredHostName(peer) {
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("peer hub ID conflicts with a configured host name")
 		}
 		return o.answerHub(ctx, source, request)
 	})
@@ -175,6 +307,18 @@ func (o *sessionOperations) hubPeer(host string) appwire.SessionHubClient {
 type hostHubPeer struct {
 	operations *sessionOperations
 	host       string
+}
+
+func (p hostHubPeer) PeerPublicKey() string {
+	return p.operations.peerPublicKey()
+}
+
+func (p hostHubPeer) SignPeerChallenge(challenge, peerHubID, peerPublicKey, selfHubID string) string {
+	return p.operations.signPeerChallenge(challenge, peerHubID, peerPublicKey, selfHubID)
+}
+
+func (p hostHubPeer) VerifyPeerProof(challenge, selfHubID, selfPublicKey, peerHubID, peerPublicKey, proof string) bool {
+	return p.operations.verifyPeerProof(challenge, selfHubID, selfPublicKey, peerHubID, peerPublicKey, proof)
 }
 
 func (hostHubPeer) State(context.Context) (appwire.ManagerView, error) {
@@ -267,23 +411,28 @@ func (h peerHub) list(ctx context.Context, request appwire.SessionPeersRequest) 
 	return page, nil
 }
 
-// messageAcross hands a message to the hub that runs its receiver, which
-// decides whether to accept it.
+// messageAcross validates sender-side message bounds and rate limits before
+// handing a message to the hub that runs its receiver.
 func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.Ref, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
-	if !o.cfg.PeerMessaging {
-		return none, errPeerMessagingOff.NotAccepted(m.ClientMutationID)
+	if err := o.validateSessionMessageContent(m); err != nil {
+		return none, err
 	}
 	hub, ok := o.peerHubNamed(receiver.SourceID)
 	if !ok {
 		return none, appwire.Unavailable("no hub named " + receiver.SourceID + " is connected").NotAccepted(m.ClientMutationID)
 	}
+	fresh, err := o.admitSenderMessageRate(sender.Ref, m.ClientMutationID)
+	if err != nil {
+		return none, err
+	}
 	m.Ref, m.From = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: receiver.ThreadID}.String(), &sender
 	response, err := hub.invoke(ctx, appwire.SessionOperationRequest{Message: &m})
 	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
-		return none, appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
+		err = appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
 	}
 	if err != nil {
+		o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)
 		return none, err
 	}
 	if response.Message == nil {
