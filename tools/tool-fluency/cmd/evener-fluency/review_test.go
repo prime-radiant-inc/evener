@@ -585,3 +585,294 @@ func TestReviewPackWritesPacketsAndKey(t *testing.T) {
 		t.Errorf("packet named in the key: %v", err)
 	}
 }
+
+func renderPacketFromTurns(t *testing.T, turns ...schema.Turn) string {
+	t.Helper()
+	stateDir := t.TempDir()
+	rootMeta(t, stateDir, proseRootID)
+	writeFluencyTranscript(t, stateDir, proseRootID, turns)
+	tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return renderPacket(tr)
+}
+
+func marshalPacketArgs(t *testing.T, args map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestRenderPacketContent(t *testing.T) {
+	t.Parallel()
+	brief := strings.Repeat("Investigate the billing retry path in depth and report back with evidence. ", 3) + "MARKER-a91f7c"
+	sendMessage := strings.Repeat("Here is additional context the delegate will need to finish the job. ", 3) + "MARKER-3d02be"
+	step1 := strings.Repeat("Read every contract in contracts/ and note the termination clause. ", 2) + "MARKER-STEP1-6b2f"
+	step2 := strings.Repeat("Read the remaining contracts and note the renewal clause. ", 2) + "MARKER-STEP2-9ae4"
+	harness := schema.NewTurn(schema.TurnSteering, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{textPart("Send your report with the communicate tool.")}})
+	harness.SteeringKind = events.SteeringKindNoToolCalls
+	user := schema.NewTurn(schema.TurnSteering, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{textPart("focus on the tests")}})
+	user.SteeringKind = events.SteeringKindHumanNote
+	user.SteeringSource = events.SteeringSourceUser
+	parent := schema.NewTurn(schema.TurnSteering, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{textPart("also cover the retry path")}})
+	parent.SteeringSource = events.SteeringSourceParent
+
+	for _, tc := range []struct {
+		name    string
+		turns   []schema.Turn
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "communicate shows the message the app shows",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("communicate", `{"content":"Short note.","output":{"message":"Structured body."},"end_turn":true}`)),
+			},
+			want:    []string{"Short note."},
+			notWant: []string{"Structured body."},
+		},
+		{
+			name: "delegate shows the full brief",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate", marshalPacketArgs(t, map[string]any{"prompt": brief, "agent_type": "general-purpose"}))),
+			},
+			want: []string{brief, "→ delegate"},
+		},
+		{
+			name: "delegate_send content shows the full message",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate_send", marshalPacketArgs(t, map[string]any{"to": "dlg_child1", "content": sendMessage}))),
+			},
+			want: []string{sendMessage, "→ delegate_send"},
+		},
+		{
+			name: "delegate_send contents shows the full message",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate_send", marshalPacketArgs(t, map[string]any{"to": "dlg_child1", "contents": sendMessage}))),
+			},
+			want: []string{sendMessage, "→ delegate_send"},
+		},
+		{
+			name: "delegate_send message shows the full message",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate_send", marshalPacketArgs(t, map[string]any{"to": "dlg_child1", "message": sendMessage}))),
+			},
+			want: []string{sendMessage, "→ delegate_send"},
+		},
+		{
+			name: "delegate_send shows the recipient",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate_send", marshalPacketArgs(t, map[string]any{"to": "dlg_child1", "content": "Please also check the Delta Payments contract."}))),
+			},
+			want: []string{"→ delegate_send to dlg_child1"},
+		},
+		{
+			name: "delegate shows the full brief for each task_list step",
+			turns: []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate", marshalPacketArgs(t, map[string]any{
+					"prompt": "Split the vendor contract review across two steps.",
+					"task_list": []map[string]any{
+						{"title": "First half", "prompt": step1},
+						{"title": "Second half", "prompt": step2},
+					},
+				}))),
+			},
+			want: []string{step1, step2},
+		},
+		{
+			name:  "steering labels harness parent and user",
+			turns: []schema.Turn{harness, user, parent},
+			want: []string{
+				"## Parent agent\n\nalso cover the retry path",
+				"## Evener (not shown to the user)\n\nSend your report with the communicate tool.",
+				"## User\n\nfocus on the tests",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			packet := renderPacketFromTurns(t, tc.turns...)
+			for _, want := range tc.want {
+				if !strings.Contains(packet, want) {
+					t.Errorf("packet missing %q:\n%s", want, packet)
+				}
+			}
+			for _, unwanted := range tc.notWant {
+				if strings.Contains(packet, unwanted) {
+					t.Errorf("packet contains %q:\n%s", unwanted, packet)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewPackRefusesUnusableLabel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		label string
+		want  string
+	}{
+		{"label without a digit", "baseline", "digit"},
+		{"numeric label without a letter", "0", "letter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeReviewRun(t, filepath.Join(root, tc.label, "lunarouter-m"), 1)
+			err := run([]string{"review-pack", "--results", tc.label + "=" + filepath.Join(root, tc.label), "--mask-root", root,
+				"--packets", filepath.Join(t.TempDir(), "packets"), "--key", filepath.Join(t.TempDir(), "key.json")})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("review-pack = %v, want a refusal asking for a %s in the label", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWriteReviewPackMasksPathsInTranscripts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		stage    func(t *testing.T, root string) []string
+		want     []string
+		checkKey func(t *testing.T, key []reviewEntry)
+	}{
+		{
+			name: "run paths and labels are masked",
+			stage: func(t *testing.T, root string) []string {
+				workDir, stateDir := writeReviewRun(t, filepath.Join(root, "v1-A", "lunarouter-m"), 1)
+				return []string{"v1-A", workDir, stateDir, root}
+			},
+			want: []string{"found the loop"},
+			checkKey: func(t *testing.T, key []reviewEntry) {
+				if key[0].Label != "v1-A" || key[0].Probe != "prose.bugfix-tally" || key[0].Model != "lunarouter/m" {
+					t.Fatalf("key = %+v, want one entry for v1-A", key)
+				}
+			},
+		},
+		{
+			name: "a path inside a delegate brief is masked",
+			stage: func(t *testing.T, root string) []string {
+				cellDir := filepath.Join(root, "v1-A", "lunarouter-m")
+				base := filepath.Join(cellDir, "prose.bugfix-tally", "rep-01")
+				workDir, stateDir := filepath.Join(base, "work"), filepath.Join(base, "state")
+				rootMeta(t, stateDir, proseRootID)
+				brief := "Own " + filepath.Join(workDir, "tally", "sum.go") + " and fix the loop that skips the first value. MARKER-58f2a1"
+				writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
+					assistantTurn(fluencyToolCall("delegate", marshalPacketArgs(t, map[string]any{"prompt": brief}))),
+					assistantTurn(fluencyToolCall("communicate", `{"content":"`+reviewRunReport+`","end_turn":true}`)),
+				})
+				res := probeResult{Probe: "prose.bugfix-tally", Model: "lunarouter/m", Repetition: 1, Status: "passed", WorkDir: workDir, StateDir: stateDir}
+				if err := writeProbeResult(cellDir, res); err != nil {
+					t.Fatal(err)
+				}
+				return []string{workDir}
+			},
+			want: []string{"MARKER-58f2a1"},
+			checkKey: func(t *testing.T, _ []reviewEntry) {
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			leaks := tc.stage(t, root)
+			packets := filepath.Join(t.TempDir(), "packets")
+			key, _, err := writeReviewPack([]labeledDir{{Label: "v1-A", Dir: filepath.Join(root, "v1-A")}}, packets, root, rand.New(rand.NewPCG(1, 1)))
+			if err != nil {
+				t.Fatalf("writeReviewPack: %v", err)
+			}
+			if len(key) != 1 {
+				t.Fatalf("key = %+v, want one entry", key)
+			}
+			tc.checkKey(t, key)
+			packet, err := os.ReadFile(filepath.Join(packets, key[0].Packet))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(packet)
+			for _, leak := range leaks {
+				if strings.Contains(text, leak) {
+					t.Errorf("packet contains %q:\n%s", leak, text)
+				}
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("packet lost %q:\n%s", want, text)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewPackWritesAndMasksRelativeRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chdir  bool
+		args   func(root, packets, keyPath string) []string
+		verify func(t *testing.T, root, packets, keyPath string)
+	}{
+		{
+			name: "writes packets and key",
+			args: func(root, packets, keyPath string) []string {
+				return []string{"review-pack", "--results", "v1-A=" + filepath.Join(root, "v1-A"), "--mask-root", root,
+					"--packets", packets, "--key", keyPath, "--seed", "7"}
+			},
+			verify: func(t *testing.T, _, packets, keyPath string) {
+				data, err := os.ReadFile(keyPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var key []reviewEntry
+				if err := json.Unmarshal(data, &key); err != nil {
+					t.Fatalf("key file %q: %v", data, err)
+				}
+				if len(key) != 1 || key[0].Label != "v1-A" {
+					t.Fatalf("key = %+v, want one entry for v1-A", key)
+				}
+				if _, err := os.Stat(filepath.Join(packets, key[0].Packet)); err != nil {
+					t.Errorf("packet named in the key: %v", err)
+				}
+			},
+		},
+		{
+			name:  "masks under a relative mask root",
+			chdir: true,
+			args: func(_, packets, keyPath string) []string {
+				return []string{"review-pack", "--results", "v1-A=v1-A", "--mask-root", ".",
+					"--packets", packets, "--key", keyPath, "--seed", "7"}
+			},
+			verify: func(t *testing.T, root, packets, _ string) {
+				entries, err := os.ReadDir(packets)
+				if err != nil || len(entries) != 1 {
+					t.Fatalf("packets = %v, %v; want one", entries, err)
+				}
+				data, err := os.ReadFile(filepath.Join(packets, entries[0].Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(data), root) {
+					t.Errorf("packet contains the run root %q:\n%s", root, data)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeReviewRun(t, filepath.Join(root, "v1-A", "lunarouter-m"), 1)
+			if tc.chdir {
+				t.Chdir(root)
+			}
+			packets := filepath.Join(t.TempDir(), "packets")
+			keyPath := filepath.Join(t.TempDir(), "key.json")
+			if err := run(tc.args(root, packets, keyPath)); err != nil {
+				t.Fatalf("review-pack: %v", err)
+			}
+			tc.verify(t, root, packets, keyPath)
+		})
+	}
+}
