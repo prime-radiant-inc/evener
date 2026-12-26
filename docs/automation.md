@@ -85,7 +85,7 @@ For example, ask a native Evener Manager with delegation enabled:
 
 > Start a worker in /srv/projects/myapp to fix the failing tests. Tell me when it has a question or finishes.
 
-The worker is an independent session. It can keep running after the Manager's turn ends. A full-mode external harness started as a Manager from the command line can supervise existing sessions but can't start independent workers.
+The worker is an independent session. It can keep running after the Manager's turn ends. A full-mode ACP Manager can supervise existing sessions, but it can't use `delegate` with `hub` to start a worker.
 
 A Manager can answer other sessions' questions and approvals, send them messages, stop their work, and archive or delete sessions. Your tool policy still applies, so say what it must not do.
 
