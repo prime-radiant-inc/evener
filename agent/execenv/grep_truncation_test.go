@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,32 +76,6 @@ func checkGrepTruncation(t *testing.T, arm string, env *LocalExecutionEnvironmen
 	}
 }
 
-func TestGrepSaysWhenTheCapCutItsResults(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeGrepTruncationTree(t, root)
-	fallback := NewLocalExecutionEnvironment(root)
-	defer fallback.Cleanup()
-	fallback.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
-	checkGrepTruncation(t, "fallback", fallback, root)
-
-	rg, err := exec.LookPath("rg")
-	if err != nil {
-		t.Skip("ripgrep not installed; cannot check the rg arm")
-	}
-	withRg := NewLocalExecutionEnvironment(root)
-	defer withRg.Cleanup()
-	withRg.lookPath = func(string) (string, error) { return rg, nil }
-	checkGrepTruncation(t, "ripgrep", withRg, root)
-}
-
-func TestSandboxGrepSaysWhenTheCapCutItsResults(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeRestricted)
-	writeGrepTruncationTree(t, worktree)
-	checkGrepTruncation(t, "sandboxed", env, worktree)
-}
-
 // TestGrepCapDisclosure pins the note a cut search shows and how the results
 // cap counts output rows: context lines and separators included, exact-cap
 // output without a note, and count rows capped with the same note, across the
@@ -136,54 +109,42 @@ func TestGrepCapDisclosure(t *testing.T) {
 		},
 	}
 	for _, sc := range []grepShapeCase{
-		{
-			name: "the cap counts context lines and separators", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 4, want: []string{
-				"1:hit 1", "2-x", "--", "4-z", "", grepTruncationNote(4),
-			},
-		},
-		{
-			name: "output exactly at the cap has no note", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 5, want: []string{
-				"1:hit 1", "2-x", "--", "4-z", "5:hit 2",
-			},
-		},
-		{
-			name: "the result cap keeps the first five matching lines", path: "cap", pattern: "match", maxResults: 5, want: []string{
-				"cap/many.txt:1:match line",
-				"cap/many.txt:2:match line",
-				"cap/many.txt:3:match line",
-				"cap/many.txt:4:match line",
-				"cap/many.txt:5:match line",
-				"",
-				grepTruncationNote(5),
-			},
-		},
-		{
-			name: "the fallback result cap keeps three matching lines", path: "capneedle", pattern: "needle", maxResults: 3, want: []string{
-				"capneedle/many.txt:1:needle",
-				"capneedle/many.txt:2:needle",
-				"capneedle/many.txt:3:needle",
-				"",
-				grepTruncationNote(3),
-			},
-		},
-		{
-			name: "count mode reports every matching file under the cap", path: "capcount", pattern: "hit", mode: "count", want: []string{
-				"capcount/a.txt:1",
-				"capcount/b.txt:1",
-				"capcount/c.txt:1",
-				"capcount/d.txt:1",
-				"capcount/e.txt:1",
-			},
-		},
-		{
-			name: "count mode caps matching rows with the truncation note", path: "capcount", pattern: "hit", mode: "count", maxResults: 3, want: []string{
-				"capcount/a.txt:1",
-				"capcount/b.txt:1",
-				"capcount/c.txt:1",
-				"",
-				grepTruncationNote(3),
-			},
-		},
+		{name: "the cap counts context lines and separators", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 4, want: []string{
+			"1:hit 1", "2-x", "--", "4-z", "", grepTruncationNote(4),
+		}},
+		{name: "output exactly at the cap has no note", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 5, want: []string{
+			"1:hit 1", "2-x", "--", "4-z", "5:hit 2",
+		}},
+		{name: "the result cap keeps the first five matching lines", path: "cap", pattern: "match", maxResults: 5, want: []string{
+			"cap/many.txt:1:match line",
+			"cap/many.txt:2:match line",
+			"cap/many.txt:3:match line",
+			"cap/many.txt:4:match line",
+			"cap/many.txt:5:match line",
+			"",
+			grepTruncationNote(5),
+		}},
+		{name: "the fallback result cap keeps three matching lines", path: "capneedle", pattern: "needle", maxResults: 3, want: []string{
+			"capneedle/many.txt:1:needle",
+			"capneedle/many.txt:2:needle",
+			"capneedle/many.txt:3:needle",
+			"",
+			grepTruncationNote(3),
+		}},
+		{name: "count mode reports every matching file under the cap", path: "capcount", pattern: "hit", mode: "count", want: []string{
+			"capcount/a.txt:1",
+			"capcount/b.txt:1",
+			"capcount/c.txt:1",
+			"capcount/d.txt:1",
+			"capcount/e.txt:1",
+		}},
+		{name: "count mode caps matching rows with the truncation note", path: "capcount", pattern: "hit", mode: "count", maxResults: 3, want: []string{
+			"capcount/a.txt:1",
+			"capcount/b.txt:1",
+			"capcount/c.txt:1",
+			"",
+			grepTruncationNote(3),
+		}},
 	} {
 		cases = append(cases, grepCapCase{
 			name: sc.name,
