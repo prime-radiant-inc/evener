@@ -8,7 +8,6 @@ import (
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/internal/daemonprocess"
 )
 
 // TestConfirmedStoppedShutdownHoldsReservationsAcrossFinalChecksAndSuccess
@@ -31,10 +30,7 @@ func TestConfirmedStoppedShutdownHoldsReservationsAcrossFinalChecksAndSuccess(t 
 		sessionID, workspaceID := hubtest.SessionID(t), hubtest.SessionID(t)
 		group := []string{sessionID, workspaceID}
 		slices.Sort(group)
-		finish := locks.BeginForceStop(group)
-		if _, err := locks.PersistForceStop(group, sessionID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
+		finish := beginForceStopRecoveryForTest(t, locks, group, sessionID)
 		if err := locks.ConfirmForceStop(sessionID); err != nil {
 			t.Fatal(err)
 		}
