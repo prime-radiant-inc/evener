@@ -129,7 +129,7 @@ properties on the classes `.L` (light) and `.D` (dark).
 | 27 | The Board at the largest text size, dark | [BoardLargestDark.dc.html](boards/BoardLargestDark.dc.html) | | Board 21's proposed phones in dark. |
 | 28 | The message box at the largest text size | [ComposerLargest.dc.html](boards/ComposerLargest.dc.html) | 29 | Typing at accessibility sizes: two lines of the message stay readable, the box stops at the header, and what gives way, in order. |
 | 29 | The message box at the largest text size, dark | [ComposerLargestDark.dc.html](boards/ComposerLargestDark.dc.html) | | Board 28's proposed phones in dark. |
-| 30 | Typing in landscape | [ComposerLandscape.dc.html](boards/ComposerLandscape.dc.html) | | The toolbar and heading step aside while typing, for a message and for an answer. |
+| 30 | Typing in landscape | [ComposerLandscape.dc.html](boards/ComposerLandscape.dc.html) | | The toolbar steps aside while typing, for a message and for an answer. |
 
 Boards 9, 10 and 11 are a record of what was weighed. Build from the
 others. Each screen board (16 to 21) opens with three panels: what changes
@@ -223,7 +223,7 @@ Titles and labels (board 15):
 | A session's or agent's name over its conversation | SF 17 semibold, one line in the toolbar | `ConversationTitle` uses `.headline` |
 | A session's or agent's name on Session info | New York 22 bold | `TextStyle.heading1` |
 | A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
-| A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Never a second line under it. | The system's |
+| A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Only conversations add a compact subtitle. | The system's |
 | A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`, on an 18 pt line; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
 
 New York is for a name someone gave something, at the top of the screen
@@ -291,7 +291,7 @@ Vertical rhythm in the transcript (board 2):
 | Row and row | 0 | Slots touch; the slot's own 12 + 12 is the air. |
 | Prose and a row | 4 (`xs`) | With the slot's padding it reads as 16. |
 | What a row opens | Starts 4 under the line, ends 12 above the next slot | The opened part belongs to its line. |
-| Turn and turn | 24 (`xl`) | Above a person's message or a new turn's prose, measured from words to words: a row on one side supplies 12 of it with its slot. Between two rows it is a gap of 12 between their slots, so a new turn's first row has its words 36 from the words above, where rows of one turn are 24 apart. |
+| Turn and turn | 24 (`xl`) | Above a person's message or a new turn's prose, measured from words to words: a row on one side supplies 12 of it with its slot. Where the rows stay distinct, leave 12 between their slots. Adjacent actions share a stretch across turns, with no extra gap. |
 | Unread divider | 32 (`xxl`) | The only larger break. |
 
 Times appear only during a left pull and occupy no vertical space.
@@ -708,8 +708,8 @@ the same change.
 | Up-down and title-menu marks | Not in `EvenerDesign`, because their places draw them differently, so one view would change what is on screen. Up-down: `TextStyle.mark` in session details (`SessionInfoValue`), caption2 in the composer (`ComposerModelEffort`). Title menu: caption2 after an agent's name (`ConversationTitle`), title3 after the hub's name (`BoardMasthead`) |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content, and Session details' jobs, watches, agents and tasks share `OverviewRowLines`. The other rows lay out their own lines, because no three draw the same ones: between lines, the notes in Session details have 3 and 6, the Board's session row `Space.xxs` (`Space.xs` when roomier), a search result 3, with its project above its preview, and the gallery's working row 2 |
 | A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diagram is not marked: `MermaidBlockView` reports no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
-| While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
-| While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes neither steps aside, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
+| While typing at accessibility sizes, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | Effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
+| While typing in landscape, the toolbar steps aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes the toolbar stays, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
 
 Corners set outside the `Radius` scale (every file under
 `ios/Packages/EvenerUI/Sources` that sets one by a number, or by a
