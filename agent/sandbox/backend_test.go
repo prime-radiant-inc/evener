@@ -659,7 +659,7 @@ func TestServableCacheRootProbesARootThatAppearsLate(t *testing.T) {
 		t.Fatal(err)
 	}
 	rp := ResolvedPolicy{
-		CacheStrategy: CacheOverlay, CacheRoots: []string{link},
+		CacheStrategy: CacheOverlay, CacheRoots: []string{link}, cacheRootsAt: map[string]string{link: drive},
 		resolveHost: HostFacts{OS: "linux", Home: dir, OverlayLowerOK: func(string) bool { return false }},
 	}
 	if servableCacheRoot(rp, link) {

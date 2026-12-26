@@ -42,15 +42,70 @@ func TestBuildBwrapArgvOverlaysACacheRootFromItsRecordedLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	rp := overlayPolicy(t, home, spelled)
-	if err := os.Remove(spelled); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(other, spelled); err != nil {
-		t.Fatal(err)
-	}
+	relink(t, other, spelled)
 	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, rp.Git.WorktreeRoot)
 	if !hasSeq(args, "--overlay-src", recorded, "--tmp-overlay", spelled) {
 		t.Fatalf("want the overlay of %s from its recorded location %s: %v", spelled, recorded, args)
+	}
+}
+
+func relink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, target, link)
+}
+
+// A cache root is served by whether its recorded location can be an overlay
+// lower, wherever its link points by now. One that is not served leaves the go
+// cache in the session's own directory.
+func TestACacheRootIsJudgedAtItsRecordedLocation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lowers func(recorded, other string) string // the only place an overlay works on, or anywhere
+		change func(t *testing.T, recorded string)
+		served bool
+	}{
+		"recorded works": {func(recorded, _ string) string { return recorded }, func(*testing.T, string) {}, true},
+		"only new works": {func(_, other string) string { return other }, func(*testing.T, string) {}, false},
+		"recorded gone": {nil, func(t *testing.T, recorded string) {
+			if err := os.Remove(recorded); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		"recorded is a link": {nil, func(t *testing.T, recorded string) {
+			relink(t, varTmpDir(t), recorded)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := varTmpDir(t)
+			recorded, other := filepath.Join(varTmpDir(t), "modcache"), filepath.Join(varTmpDir(t), "elsewhere")
+			for _, d := range []string{recorded, other} {
+				if err := os.Mkdir(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spelled := filepath.Join(home, "gomod")
+			symlink(t, recorded, spelled)
+			rp := overlayPolicy(t, home, spelled)
+			relink(t, other, spelled)
+			tc.change(t, recorded)
+			rp.resolveHost.OverlayLowerOK = func(root string) bool {
+				return tc.lowers == nil || resolveExistingPrefix(root) == tc.lowers(recorded, other)
+			}
+			if got := slices.Contains(liveCacheRoots(rp), spelled); got != tc.served {
+				t.Errorf("overlaid = %v, want %v", got, tc.served)
+			}
+			dirs := SessionDirs{Scratch: "/session-scratch", Tmp: "/session-tmp"}
+			env := ApplyEnvFloor([]string{"HOME=" + home, "GOMODCACHE=" + spelled}, rp, dirs, rp.Git.WorktreeRoot)
+			cache, _ := envValue(env, "GOMODCACHE")
+			if kept := cache == spelled; kept != tc.served {
+				t.Errorf("GOMODCACHE = %q, want it kept: %v", cache, tc.served)
+			}
+			if !tc.served && !isUnder(cache, dirs.Tmp) {
+				t.Errorf("GOMODCACHE = %q, want it in the session's %s", cache, dirs.Tmp)
+			}
+		})
 	}
 }
 

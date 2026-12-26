@@ -132,7 +132,7 @@ func warmOverlayProbes(rp ResolvedPolicy) {
 		return
 	}
 	for _, c := range rp.CacheRoots {
-		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
+		if isRealDir(rp.cacheRootAt(c)) {
 			overlayLowerOK(rp, c)
 		}
 	}
@@ -176,21 +176,23 @@ func servableCacheRoot(rp ResolvedPolicy, c string) bool {
 	// The shared-tree guard Resolve applied, applied again to where the root
 	// resolves now: a retargeted parent must not make it a temp root or /.
 	// Neither where it resolves now nor its recorded lower may lie under a
-	// mask, which the overlay would expose.
-	resolved := resolveExistingPrefix(c)
-	return len(guardedHostRoots([]string{resolved}, rp.resolveHost.Home, rp.Git.WorktreeRoot)) == 1 &&
-		!rp.MasksWrite(resolved) && !rp.MasksWrite(rp.cacheRootAt(c)) && overlayLowerOK(rp, c)
+	// mask, which the overlay would expose. The recorded lower is what gets
+	// mounted, so it must still be a directory at its own path.
+	resolved, lower := resolveExistingPrefix(c), rp.cacheRootAt(c)
+	return isRealDir(lower) && physicalLanding(lower) == lower &&
+		len(guardedHostRoots([]string{resolved}, rp.resolveHost.Home, rp.Git.WorktreeRoot)) == 1 &&
+		!rp.MasksWrite(resolved) && !rp.MasksWrite(lower) && overlayLowerOK(rp, c)
 }
 
-// overlayLowerOK reports whether bwrap can mount an unprivileged overlay with c
-// as its lower on this host (HostFacts.OverlayLowerOK, #4220). A nil probe means
+// overlayLowerOK reports whether bwrap can mount an unprivileged overlay with
+// c's recorded location (cacheRootAt) as its lower on this host (HostFacts.OverlayLowerOK, #4220). A nil probe means
 // yes: no overlay support, or a hand-built policy in a test. The probe memoizes
 // per root, so asking at every spawn costs one probe per root per session.
 func overlayLowerOK(rp ResolvedPolicy, c string) bool {
 	if rp.resolveHost.OverlayLowerOK == nil {
 		return true
 	}
-	return rp.resolveHost.OverlayLowerOK(c)
+	return rp.resolveHost.OverlayLowerOK(rp.cacheRootAt(c))
 }
 
 // liveCacheRoots returns the cache roots bwrap overlays at this spawn: the

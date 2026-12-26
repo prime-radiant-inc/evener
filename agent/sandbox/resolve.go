@@ -649,7 +649,12 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	// cache root must never be a masked path either (#4542 review).
 	rp.CacheRoots = filterMasked(rp.CacheRoots, wholeMask)
 	rp.CacheRoots = dropCacheRootsSharingWriteRoots(rp.CacheRoots, bwrapWriteRoots(rp))
-	rp.cacheRootsAt = recordRoots(nil, rp.CacheRoots...)
+	rp.cacheRootsAt = make(map[string]string, len(rp.CacheRoots))
+	for _, c := range rp.CacheRoots {
+		// Where a link leads even when nothing is there yet: a drive that is
+		// not mounted.
+		rp.cacheRootsAt[c] = physicalLanding(c)
+	}
 
 	// File-tool read roots: restricted needs the grant, and the read-anywhere
 	// modes' file tools use it as an open anchor.

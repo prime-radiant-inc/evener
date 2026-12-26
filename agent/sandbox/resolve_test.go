@@ -1095,6 +1095,9 @@ func TestCacheRootsUnavailableAtResolutionAreServedOnceAvailable(t *testing.T) {
 	if !slices.Contains(liveCacheRoots(rp), link) {
 		t.Errorf("a cache root whose drive is now mounted must be overlaid: %v (policy %v)", liveCacheRoots(rp), rp.CacheRoots)
 	}
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, rp.SessionDir); !hasSeq(args, "--overlay-src", drive, "--tmp-overlay", link) {
+		t.Errorf("want the overlay of %s from the mounted drive %s: %v", link, drive, args)
+	}
 }
 
 // An overlay at or inside a persistent write root (an extra writable root)

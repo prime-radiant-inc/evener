@@ -823,7 +823,9 @@ persistent write roots are redirected into the session cache,
   (a file, a link to an unmounted drive) is overlaid only once it is, one
   whose real location has since moved into the workspace, onto a shared tree,
   or to share storage with a write root is not overlaid, and one inside
-  another is served by the outer overlay. Whether an overlay can be mounted
+  another is served by the outer overlay. The overlay reads from where the root led
+  when the policy was built, so a root is judged there too, and one whose recorded
+  directory is gone is not overlaid. Whether an overlay can be mounted
   also depends on each root's filesystem: a root the host refuses as an
   unprivileged overlay lower (one on an overlayfs root, or a network mount; the
   kernel returns EINVAL) is probed once per root and left out of the overlay
