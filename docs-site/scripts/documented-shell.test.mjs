@@ -184,7 +184,7 @@ function runDailyContinuation(t, { unwritable = false, parent = fixtureParent } 
     }
     result = spawnSync(
       '/bin/sh',
-      ['-c', `${dailyContinuationBlock}\nblock_status=$?\nprintf '%s' "$PWD" >&3\nexit "$block_status"`],
+      ['-e', '-c', `${dailyContinuationBlock}\nblock_status=$?\nprintf '%s' "$PWD" >&3\nexit "$block_status"`],
       { cwd: caller, env, encoding: 'utf8', stdio, ...credentials },
     );
   } finally {
@@ -344,6 +344,17 @@ exec "${realGit}" "$@"
     gitRoots.push({ top: top.stdout.trim(), gitDir: gitDir.stdout.trim() });
   }
 
+  let committedFiles = [];
+  if (gitRoots.some((r) => r.top === workspace)) {
+    const tree = spawnSync(realGit, ['-C', workspace, 'ls-tree', '--name-only', 'HEAD'], {
+      env: realGitEnv,
+      encoding: 'utf8',
+    });
+    if (tree.status === 0) {
+      committedFiles = tree.stdout.trim().split('\n').filter(Boolean).sort();
+    }
+  }
+
   let preserved = null;
   if (collision === 'directory') preserved = readFileSync(path.join(collidedPath, 'keep'));
   if (collision === 'file') preserved = readFileSync(collidedPath);
@@ -361,11 +372,13 @@ exec "${realGit}" "$@"
     stderr: result.stderr,
     caller,
     callerCwd: readFileSync(callerAfterPath, 'utf8'),
+    entries: readdirSync(caller).sort(),
     docsDir,
     workspace,
     collidedPath,
     root,
     gitRoots,
+    committedFiles,
     gitCalls: readFileSync(gitCallsPath, 'utf8'),
     preserved,
   };
@@ -429,7 +442,9 @@ test('getting-started practice workspace initializes git in its own directory an
   // (distinct from 2 for a missing script or 127 for a missing interpreter).
   assert.equal(r.status, 1, r.stderr);
   assert.equal(r.callerCwd, r.workspace);
+  assert.deepEqual(r.entries, ['evener-docs', 'evener-first-task']);
   assert.deepEqual(r.gitRoots, [{ top: r.workspace, gitDir: path.join(r.workspace, '.git') }]);
+  assert.deepEqual(r.committedFiles, ['README.md', 'check.py', 'receipt.py']);
   const printedLines = r.stdout.trim().split('\n');
   assert.ok(printedLines.includes(r.workspace));
 
@@ -445,7 +460,7 @@ test('getting-started practice workspace initializes git in its own directory an
   const wrongScript = runPracticeSetup(t, {
     block: practiceSetupBlock.replace('python3 check.py', 'python3 missing-check.py'),
   });
-  assert.notEqual(wrongScript.status, 1);
+  assert.equal(wrongScript.status, 2);
 });
 
 for (const collisionName of ['evener-docs', 'evener-first-task']) {
@@ -455,6 +470,7 @@ for (const collisionName of ['evener-docs', 'evener-first-task']) {
       assert.notEqual(r.status, 0);
       assert.equal(r.gitCalls, '');
       assert.deepEqual(r.gitRoots, []);
+      assert.deepEqual(r.entries, [collisionName]);
       assert.equal(r.callerCwd, r.caller);
       if (collision === 'directory' || collision === 'file') {
         assert.deepEqual(r.preserved, Buffer.from([0, 13, 255]));
@@ -478,6 +494,7 @@ test('practice setup aborts cleanly on an unwritable parent directory', (t) => {
   assert.notEqual(r.status, 0, r.stderr);
   assert.equal(r.gitCalls, '');
   assert.deepEqual(r.gitRoots, []);
+  assert.deepEqual(r.entries, []);
   assert.equal(existsSync(r.docsDir), false);
   assert.equal(existsSync(r.workspace), false);
   assert.equal(r.callerCwd, r.caller);
@@ -486,6 +503,7 @@ test('practice setup aborts cleanly on an unwritable parent directory', (t) => {
 test('practice setup stops when git init fails', (t) => {
   const r = runPracticeSetup(t, { failGit: true });
   assert.equal(r.status, 41, r.stderr);
+  assert.equal(r.stdout, '');
   assert.equal(r.gitCalls, `${r.caller}\tclone\n${r.workspace}\tinit\n`);
   assert.deepEqual(r.gitRoots, []);
   assert.equal(r.callerCwd, r.workspace);
@@ -503,7 +521,7 @@ test('getting-started CLI block passes registered flags and a non-empty prompt',
   const callsFD = openSync(callsPath, 'w', 0o600);
   let result;
   try {
-    result = spawnSync('/bin/sh', ['-c', gettingStartedCLIBlock], {
+    result = spawnSync('/bin/sh', ['-e', '-c', gettingStartedCLIBlock], {
       cwd: workspace,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
       encoding: 'utf8',

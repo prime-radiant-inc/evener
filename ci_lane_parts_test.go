@@ -607,12 +607,16 @@ func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T
 		})
 	}
 
-	// Every required aggregate rejects any skipped lane unless changes
-	// succeeded and named that lane in outputs.skip.
+	// Every required aggregate must carry if: always() so skipped changes (on
+	// merge_group, push, workflow_dispatch), failed lanes, and cancellations all
+	// reach REQUIRE_LANES instead of leaving the required check skipped.
 	needing := map[string][]string{}
 	for name, job := range workflow.Jobs {
 		if len(job.Steps) == 0 || !strings.Contains(job.Steps[0].Run, "REQUIRE_LANES") {
 			continue
+		}
+		if !strings.Contains(job.If, "always()") {
+			t.Errorf("%s if = %q, want always() so skipped or failed dependencies still reach REQUIRE_LANES", name, job.If)
 		}
 		var needs []string
 		list, _ := job.Needs.([]any)
@@ -654,8 +658,14 @@ func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T
 				if passes(event, map[string]string{"changes": "skipped", lane: "skipped"}, "") {
 					t.Errorf("%s on %s passed when %s was skipped without changes naming it", name, event, lane)
 				}
+				if passes(event, map[string]string{"changes": "failure", lane: "skipped"}, fmt.Sprintf("[%q]", lane)) {
+					t.Errorf("%s on %s passed when changes failed even though skip named %s", name, event, lane)
+				}
 				if passes(event, map[string]string{lane: "failure"}, "") {
 					t.Errorf("%s on %s passed when %s failed", name, event, lane)
+				}
+				if passes(event, map[string]string{lane: "cancelled"}, "") {
+					t.Errorf("%s on %s passed when %s was cancelled", name, event, lane)
 				}
 			}
 		}

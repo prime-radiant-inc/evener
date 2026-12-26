@@ -847,10 +847,20 @@ func TestGolangciCacheVerifiesBinaryAndNeverSavesFailedInstall(t *testing.T) {
 	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
 	for _, jobName := range []string{"lint-golangci", "lint-tagged"} {
 		job := jobs[jobName]
+		cacheIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-cache" })
+		restoreIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-restore" })
 		installIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-install" })
 		saveIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
-		if installIdx < 0 || saveIdx < 0 {
-			t.Fatalf("%s: install step = %d, save step = %d", jobName, installIdx, saveIdx)
+		if cacheIdx < 0 || restoreIdx < 0 || installIdx < 0 || saveIdx < 0 {
+			t.Fatalf("%s: cache=%d restore=%d install=%d save=%d", jobName, cacheIdx, restoreIdx, installIdx, saveIdx)
+		}
+		if !strings.Contains(job.Steps[cacheIdx].Run, `bin=$(go env GOPATH)/bin/golangci-lint`) {
+			t.Errorf("%s: golangci-cache run = %q does not export $(go env GOPATH)/bin/golangci-lint", jobName, job.Steps[cacheIdx].Run)
+		}
+		for label, step := range map[string]cacheWorkflowStep{"restore": job.Steps[restoreIdx], "save": job.Steps[saveIdx]} {
+			if !strings.Contains(step.With["path"], "${{ steps.golangci-cache.outputs.bin }}") {
+				t.Errorf("%s %s: cache path = %q lacks steps.golangci-cache.outputs.bin", jobName, label, step.With["path"])
+			}
 		}
 		if !strings.Contains(job.Steps[saveIdx].If, "steps.golangci-install.outputs.ready == 'true'") {
 			t.Errorf("%s: cache save if = %q lacks steps.golangci-install.outputs.ready == 'true'", jobName, job.Steps[saveIdx].If)
@@ -859,14 +869,18 @@ func TestGolangciCacheVerifiesBinaryAndNeverSavesFailedInstall(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			preVer      string
+			preMode     os.FileMode
 			installFail bool
+			omitBinary  bool
 			wantMake    bool
 			wantOK      bool
 		}{
-			{"poisoned cache missing binary triggers install", "", false, true, true},
-			{"stale binary version triggers install", "0.0.1", false, true, true},
-			{"matching cached binary skips install", pinned, false, false, true},
-			{"failed install leaves ready unset", "", true, true, false},
+			{"poisoned cache missing binary triggers install", "", 0, false, false, true, true},
+			{"non-executable cached file triggers install", pinned, 0o644, false, false, true, true},
+			{"stale binary version triggers install", "0.0.1", 0o755, false, false, true, true},
+			{"matching cached binary skips install", pinned, 0o755, false, false, false, true},
+			{"failed install leaves ready unset", "", 0, true, false, true, false},
+			{"install exiting zero without binary leaves ready unset", "", 0, false, true, true, false},
 		} {
 			t.Run(jobName+"/"+tc.name, func(t *testing.T) {
 				dir := t.TempDir()
@@ -880,13 +894,16 @@ func TestGolangciCacheVerifiesBinaryAndNeverSavesFailedInstall(t *testing.T) {
 				}
 				binPath := filepath.Join(gopath, "bin", "golangci-lint")
 				if tc.preVer != "" {
-					writeTestFile(t, binPath, []byte(fmt.Sprintf("#!/bin/sh\necho 'golangci-lint has version %s built with go'\n", tc.preVer)), 0o755)
+					writeTestFile(t, binPath, []byte(fmt.Sprintf("#!/bin/sh\necho 'golangci-lint has version %s built with go'\n", tc.preVer)), tc.preMode)
 				}
 				makeCalls := filepath.Join(dir, "make-calls")
 				makeScript := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n", makeCalls)
-				if tc.installFail {
+				switch {
+				case tc.installFail:
 					makeScript += "exit 1\n"
-				} else {
+				case tc.omitBinary:
+					makeScript += "exit 0\n"
+				default:
 					makeScript += fmt.Sprintf("printf '#!/bin/sh\\necho \"golangci-lint has version %s built with go\"\\n' >%q\nchmod 0755 %q\n", pinned, binPath, binPath)
 				}
 				writeTestFile(t, filepath.Join(shim, "make"), []byte(makeScript), 0o755)

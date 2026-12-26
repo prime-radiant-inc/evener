@@ -193,10 +193,19 @@ func TestCoverageWorkflowPostsFailureStatusWhenAreasFail(t *testing.T) {
 	t.Parallel()
 	jobs := readCacheWorkflow(t, ".github/workflows/coverage.yml")
 	reportJob := jobs["report"]
+	if !strings.Contains(reportJob.If, "always()") {
+		t.Errorf("coverage.yml report job if = %q, want always() so failed measure jobs still post failure status", reportJob.If)
+	}
 	reportIdx := slices.IndexFunc(reportJob.Steps, func(s cacheWorkflowStep) bool { return s.ID == "report" })
 	postIdx := slices.IndexFunc(reportJob.Steps, func(s cacheWorkflowStep) bool { return strings.Contains(s.Run, "statuses/$GITHUB_SHA") })
 	if reportIdx < 0 || postIdx < 0 {
 		t.Fatalf("coverage.yml report step = %d, post step = %d", reportIdx, postIdx)
+	}
+	if got, want := reportJob.Steps[postIdx].Env["MEASURE_RESULT"], "${{ needs.measure.result }}"; got != want {
+		t.Errorf("post step MEASURE_RESULT = %q, want %q", got, want)
+	}
+	if got, want := reportJob.Steps[postIdx].Env["REPORT_EXIT"], "${{ steps.report.outputs.exit_code }}"; got != want {
+		t.Errorf("post step REPORT_EXIT = %q, want %q", got, want)
 	}
 
 	root := writeCoverageWorkspace(t, nil)
