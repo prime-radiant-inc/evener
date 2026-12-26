@@ -280,6 +280,8 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				eq("read_transcript", ``, `{}`),
 			},
 		},
+		// Only the top-level intent is free text; the registry strips just
+		// that one, so a nested field named intent stays meaningful.
 		{
 			name: "nested_intent_is_meaningful",
 			relations: []fingerprintRelation{
@@ -287,6 +289,9 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				eq("task_list", `{"intent":"alpha","update":[{"id":1}]}`, `{"intent":"beta","update":[{"id":1}]}`),
 			},
 		},
+		// Whitespace-only arguments are not an empty object: ExecuteCall
+		// rejects them as invalid JSON, so the fingerprint treats them as
+		// opaque bytes rather than folding them into the {} call.
 		{
 			name: "whitespace_only_is_not_an_empty_object",
 			exact: []fingerprintExactCase{
@@ -296,6 +301,9 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				diff("read_transcript", `{}`, "   "),
 			},
 		},
+		// Canonicalization does not parse a body that raw-argument validation
+		// rejects; the size and UTF-8 limits are the pre-parse boundary, so
+		// those bodies fall back to the byte-exact signature.
 		{
 			name: "rejected_raw_arguments_fall_back_to_exact",
 			exact: []fingerprintExactCase{
@@ -310,6 +318,9 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				eq("read_file", `{"offset_bytes":1}`, `{"offset_bytes":1e0}`),
 			},
 		},
+		// An integer literal beyond int64 falls through to ParseFloat and is
+		// rounded, so two distinct integers beyond int64 collapse to one float
+		// value; the fingerprint keeps them distinct.
 		{
 			name: "huge_integers_stay_distinct",
 			relations: []fingerprintRelation{
@@ -318,8 +329,11 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				diff("read_file", `{"offset_bytes":-9223372036854775809}`, `{"offset_bytes":-9223372036854775810}`),
 			},
 		},
+		// Values that fit int64 stay exact and their equivalent literals keep
+		// folding; genuine floats fold to the same value while distinct floats
+		// stay distinct. The pair straddling 2^53 stays distinct.
 		{
-			name: "int64_and_float_paths_unchanged",
+			name: "int64_and_float_values_compare_by_numeric_value",
 			relations: []fingerprintRelation{
 				diff("read_file", `{"offset_bytes":9007199254740992}`, `{"offset_bytes":9007199254740993}`),
 				diff("read_file", `{"offset_bytes":42}`, `{"offset_bytes":43}`),
@@ -338,6 +352,11 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				diff("read_transcript", `{"mode":"foreground"}`, `{"mode":"background"}`),
 			},
 		},
+		// A root null body dispatches as an empty argument object: the
+		// registry unmarshals it to a nil map and normalizes that to an empty
+		// map, the same effective call as a zero-length body. A nested null
+		// reaches the handler as a real value and stays distinct from the key
+		// being absent.
 		{
 			name: "root_null_is_an_empty_argument_object",
 			relations: []fingerprintRelation{
@@ -354,6 +373,8 @@ func TestFailureFingerprint_Tiers(t *testing.T) {
 				{tool: "t", args: `not json`},
 			},
 		},
+		// A shell job description is free text, while a task description
+		// reaches the handler and stays meaningful.
 		{
 			name: "shell_description_is_presentation_only",
 			relations: []fingerprintRelation{
