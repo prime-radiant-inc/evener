@@ -122,6 +122,7 @@ const CLASS = {
   project: requireClass(styles.project, "commandpalette.module.css", "project"),
   age: requireClass(styles.age, "commandpalette.module.css", "age"),
   snippet: requireClass(styles.snippet, "commandpalette.module.css", "snippet"),
+  snippetLead: requireClass(styles.snippetLead, "commandpalette.module.css", "snippetLead"),
   mark: requireClass(styles.mark, "commandpalette.module.css", "mark"),
   help: requireClass(styles.help, "commandpalette.module.css", "help"),
 };
@@ -294,20 +295,34 @@ export function commandErrorMessage(err: unknown): string {
   return msg || "command failed";
 }
 
-function Highlighted({ parts }: { parts: HighlightPart[] }) {
+function Highlighted({
+  parts,
+  hideLead = false,
+}: {
+  parts: HighlightPart[];
+  /** Hides a snippet's context before its first matched word on narrow rows. */
+  hideLead?: boolean;
+}) {
   return (
     <>
-      {parts.map((part, i) =>
-        part.mark ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: parts are a fixed positional split of one string, order is their identity
-          <mark key={i} className={CLASS.mark}>
-            {part.text}
-          </mark>
-        ) : (
-          // biome-ignore lint/suspicious/noArrayIndexKey: parts are a fixed positional split of one string, order is their identity
-          <span key={i}>{part.text}</span>
-        ),
-      )}
+      {parts.map((part, i) => {
+        const key = i;
+        if (part.mark) {
+          return (
+            <mark key={key} className={CLASS.mark}>
+              {part.text}
+            </mark>
+          );
+        }
+        if (hideLead && i === 0) {
+          return (
+            <span key={key} className={CLASS.snippetLead}>
+              {part.text}
+            </span>
+          );
+        }
+        return <span key={key}>{part.text}</span>;
+      })}
     </>
   );
 }
@@ -1805,7 +1820,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           ↳
         </span>
         <span className={CLASS.snippet}>
-          <Highlighted parts={item.match.snippet} />
+          <Highlighted parts={item.match.snippet} hideLead />
         </span>
         <span className={CLASS.age}>turn {item.match.turn}</span>
       </>
@@ -1839,7 +1854,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           </span>
           {item.snippet && (
             <span className={CLASS.snippet}>
-              <Highlighted parts={item.snippet} />
+              <Highlighted parts={item.snippet} hideLead />
             </span>
           )}
         </span>
@@ -1867,7 +1882,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
         </span>
         {item.snippet && (
           <span className={CLASS.snippet}>
-            <Highlighted parts={item.snippet} />
+            <Highlighted parts={item.snippet} hideLead />
           </span>
         )}
       </span>

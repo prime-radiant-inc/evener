@@ -158,6 +158,19 @@
   color: var(--ink-mid);
 }
 
+/* A snippet's context before its first matched word. */
+.snippetLead {
+  display: inline;
+}
+
+@media (max-width: 599px) {
+  /* A phone-width row's snippet gives both of its lines to the matched words:
+   * the leading context alone can fill them. */
+  .snippetLead {
+    display: none;
+  }
+}
+
 .mark {
   background: var(--accent-bg);
   color: var(--ink-hi);
