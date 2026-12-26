@@ -43,15 +43,16 @@ die() { printf 'test-cost: %s\n' "$1" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--dir) dir="${2:-}"; shift 2 ;;
-		--run) runRe="${2:-}"; shift 2 ;;
-		--top) top="${2:-}"; shift 2 ;;
-		--min-ms) minMs="${2:-}"; shift 2 ;;
-		--reps) reps="${2:-}"; shift 2 ;;
-		--json) jsonOut="${2:-}"; shift 2 ;;
+		--dir) dir="${2:-}" ;;
+		--run) runRe="${2:-}" ;;
+		--top) top="${2:-}" ;;
+		--min-ms) minMs="${2:-}" ;;
+		--reps) reps="${2:-}" ;;
+		--json) jsonOut="${2:-}" ;;
 		-h|--help) sed -n '2,40p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
+	shift 2 || die "$1 requires a value"
 done
 [ -n "$dir" ] || die "--dir is required (see --help)"
 [ -d "$dir" ] || die "no such directory: $dir"
