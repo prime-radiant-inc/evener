@@ -343,10 +343,9 @@ type ProjectApproval func(projectDir string, data []byte) bool
 // setting, rather than found at a layer's own path.
 type ConfigFile struct {
 	Path string
-	// ProjectDir is set when the project's own launch settings named a file in
-	// the project. Such a file is read as .evener/mcp.json is: only once
-	// approved, and without running its command expressions. Empty is a file the
-	// user chose.
+	// ProjectDir is set when only the project's launch settings named the file.
+	// Such a file is read as .evener/mcp.json is: only once approved, and
+	// without running its command expressions. Empty is a file the user chose.
 	ProjectDir string
 }
 

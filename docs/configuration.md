@@ -51,12 +51,12 @@ A repository can come with its own Evener settings. Evener doesn't use them unti
 Three files need your approval, all in the project's `.evener` folder:
 
 - `launch.toml`: settings shared with everyone who uses the repository.
-- `launch.local.toml`: settings for your copy only. When you save **Project settings** in Evener, your version is approved for you.
+- `launch.local.toml`: settings for your copy only. When you save **Project settings** in Evener, your version is approved for you. If an unapproved `launch.local.toml` is already on disk, saving refuses to replace it until you approve or delete it.
 - `mcp.json`: [MCP servers](mcp.md).
 
-If a settings file you approved names an MCP config file inside the project, that file needs its own approval too. The project includes all its Git worktrees. A file outside the project, or one your own settings also name, is yours and loads without asking.
+If a settings file you approved names an MCP config file, that file needs its own approval too. One your own session defaults or **New session** options also name is yours and loads without asking.
 
-Until you approve a file, nothing in it applies, not even a stricter sandbox. Once approved, `launch.toml` and `launch.local.toml` can set the same things. Where both set the same single value or environment variable, `launch.local.toml` wins. Skill folders, plugin folders and MCP servers from both files are combined. Paths in either file can be absolute, or relative to the folder that holds `.evener`. A relative path that leads out of that folder is ignored, and so is one that starts with `~/`.
+Until you approve a file, nothing in it applies, not even a stricter sandbox. Once approved, `launch.toml` and `launch.local.toml` can set the same things. Where both set the same single value or environment variable, `launch.local.toml` wins. Skill folders, plugin folders and MCP servers from both files are combined. Paths in `launch.toml` must be relative to the folder that holds `.evener`, without leading out of that folder or escaping through a symlink. Paths in `launch.local.toml` can also be absolute. A path that starts with `~/` is ignored in both.
 
 Open **Project settings** and review **Repository settings**. Read the commands, MCP servers, extension folders, environment variables and prompt files, because they can run code. Select **Trust this file** only if you want all of it. If the file changes, you'll be asked again.
 

@@ -768,14 +768,20 @@ func (c SessionConfig) mcpConfigFiles(env execenv.ExecutionEnvironment) []mcpcon
 
 // restoredProjectMCPConfigFiles is the ProjectMCPConfigFiles of a session restored
 // in dir with cfg from its snapshot. A snapshot that does not record who named its
-// files gets every one that lies in the project. userFiles are the ones the user
-// names now, which are theirs.
-func restoredProjectMCPConfigFiles(cfg SessionConfig, dir string, userFiles []string) []string {
+// files gets every one that lies in the project, and any saved file that projectFiles
+// currently classifies as project-named requires approval too. userFiles are the
+// ones the user names now, which are theirs.
+func restoredProjectMCPConfigFiles(cfg SessionConfig, dir string, userFiles, projectFiles []string) []string {
 	files := slices.Clone(cfg.ProjectMCPConfigFiles)
 	if files == nil && len(cfg.MCPConfigFiles) > 0 {
 		files = slices.Clone(cfg.MCPConfigFiles)
 		if project, err := identifier.ResolveProject(dir); err == nil {
 			files = identifier.PathsInProject(project, files)
+		}
+	}
+	for _, path := range cfg.MCPConfigFiles {
+		if slices.Contains(projectFiles, path) && !slices.Contains(files, path) {
+			files = append(files, path)
 		}
 	}
 	return slices.DeleteFunc(files, func(path string) bool { return slices.Contains(userFiles, path) })

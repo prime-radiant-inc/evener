@@ -21,6 +21,7 @@ func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string
 		unrecorded, projects         bool
+		launchProjects               bool
 		outside, userNames, approved bool
 		started                      bool
 	}{
@@ -28,6 +29,9 @@ func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
 		{name: "recorded as the project's and approved", projects: true, approved: true, started: true},
 		{name: "recorded as the project's and named by the user now", projects: true, userNames: true, started: true},
 		{name: "recorded as the user's", started: true},
+		{name: "recorded empty in older snapshot and classified as project's now", outside: true, launchProjects: true},
+		{name: "recorded empty in older snapshot, classified as project's now, and approved", outside: true, launchProjects: true, approved: true, started: true},
+		{name: "recorded empty in older snapshot, classified as project's and user-named now", outside: true, launchProjects: true, userNames: true, started: true},
 		{name: "unrecorded in the project", unrecorded: true},
 		{name: "unrecorded in the project and approved", unrecorded: true, approved: true, started: true},
 		{name: "unrecorded in the project and named by the user now", unrecorded: true, userNames: true, started: true},
@@ -52,6 +56,9 @@ func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
 			}
 			if tc.userNames {
 				restoreCfg.UserMCPConfigFiles = []string{file}
+			}
+			if tc.launchProjects {
+				restoreCfg.ProjectMCPConfigFiles = []string{file}
 			}
 			saved, err := json.Marshal(schema.SessionMeta{ID: "project-mcp-resume", ProfileID: "openai", Model: "gpt-5.2", Config: cfg.toSnapshot()})
 			if err != nil {

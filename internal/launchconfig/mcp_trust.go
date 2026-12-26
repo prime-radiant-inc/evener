@@ -3,13 +3,16 @@ package launchconfig
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/identifier"
 )
 
 var (
@@ -58,6 +61,78 @@ func ownMCPPath(cwd string) string {
 	return mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd))
 }
 
+// mcpFileTrustState evaluates the TrustState of one MCP config file at path.
+// Approved hashes remain project-wide across branch switches, while per-file
+// keys in MetaTrust.Files distinguish an edit to a previously approved file
+// (TrustChanged) from a never-reviewed file (TrustUntrusted). Existing records
+// saved before Files existed attribute prior hashes to .evener/mcp.json.
+func mcpFileTrustState(stateRoot, cwd, path, hash string) TrustState {
+	if hash == "" {
+		return TrustAbsent
+	}
+	paths, err := PathsFor(stateRoot, cwd)
+	if err != nil || paths.Meta == "" {
+		return TrustUntrusted
+	}
+	meta, err := LoadMeta(paths.Meta)
+	if err != nil {
+		return TrustUntrusted
+	}
+	state := ComputeTrustState(hash, meta.MCPTrust)
+	if state != TrustChanged {
+		return state
+	}
+	if len(meta.MCPTrust.Files) > 0 {
+		if _, ok := meta.MCPTrust.Files[mcpFileKey(cwd, path)]; ok {
+			return TrustChanged
+		}
+		return TrustUntrusted
+	}
+	if own := ownMCPPath(cwd); own != "" && mcpFileKey(cwd, path) == mcpFileKey(cwd, own) {
+		return TrustChanged
+	}
+	return TrustUntrusted
+}
+
+func mcpFileKey(cwd, path string) string {
+	canonPath := canonicalOrClean(path)
+	var root string
+	if own := ownMCPPath(cwd); own != "" {
+		root = canonicalOrClean(filepath.Dir(filepath.Dir(own)))
+	} else {
+		root = canonicalOrClean(cwd)
+	}
+	if root != "" && identifier.PathUnder(canonPath, root) {
+		if rel, err := filepath.Rel(root, canonPath); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.ToSlash(canonPath)
+}
+
+func canonicalOrClean(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	trimmed := strings.TrimRight(path, `/\`)
+	if i := strings.LastIndexAny(trimmed, `/\`); i >= 0 {
+		base := trimmed[i+1:]
+		if base != "" && base != "." && base != ".." {
+			parent := trimmed[:i]
+			if parent == "" {
+				parent = string(trimmed[i])
+			}
+			if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
+				return filepath.Join(resolvedParent, base)
+			}
+		}
+	}
+	return filepath.Clean(path)
+}
+
 // NamedMCPStatuses reports the MCP config files that launch files name in cwd's
 // project, given as Resolved.ProjectMCPConfigs. It reports each once and leaves
 // out missing ones and the .evener/mcp.json that MCPStatus covers. The error joins
@@ -65,12 +140,16 @@ func ownMCPPath(cwd string) string {
 func NamedMCPStatuses(stateRoot, cwd string, paths []string) ([]*RepoStatus, error) {
 	var statuses []*RepoStatus
 	var unreadable []error
-	seen := map[string]bool{ownMCPPath(cwd): true}
+	seen := map[string]bool{}
+	if own := ownMCPPath(cwd); own != "" {
+		seen[canonicalOrClean(own)] = true
+	}
 	for _, path := range paths {
-		if seen[path] {
+		key := canonicalOrClean(path)
+		if seen[key] {
 			continue
 		}
-		seen[path] = true
+		seen[key] = true
 		status, err := mcpFileStatus(stateRoot, cwd, path)
 		if err != nil {
 			unreadable = append(unreadable, err)
@@ -78,11 +157,6 @@ func NamedMCPStatuses(stateRoot, cwd string, paths []string) ([]*RepoStatus, err
 		}
 		if status.Trust == TrustAbsent {
 			continue
-		}
-		if status.Trust == TrustChanged {
-			// The project's files share one record, which cannot tell a named
-			// file's edit from its first review.
-			status.Trust = TrustUntrusted
 		}
 		statuses = append(statuses, status)
 	}
@@ -116,7 +190,7 @@ func mcpFileStatus(stateRoot, cwd, path string) (*RepoStatus, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	status := &RepoStatus{Path: path, Hash: mcpconfig.ConfigDigest(data)}
-	status.Trust = mcpTrustState(stateRoot, cwd, status.Hash)
+	status.Trust = mcpFileTrustState(stateRoot, cwd, path, status.Hash)
 	if status.Trust != TrustTrusted {
 		status.Preview = previewText(data)
 	}
@@ -176,5 +250,31 @@ func ApproveMCP(stateRoot, cwd, hash string, now time.Time) error {
 	if paths.Meta == "" {
 		return errNoApprovalRecord
 	}
-	return UpdateMeta(paths.Meta, cwd, now, func(m *Meta) { m.MCPTrust = m.MCPTrust.Approve(hash, now) })
+	return UpdateMeta(paths.Meta, cwd, now, func(m *Meta) {
+		m.MCPTrust = approveMCPTrust(m.MCPTrust, hash, statuses, cwd, now)
+	})
+}
+
+func approveMCPTrust(t MetaTrust, hash string, statuses []*RepoStatus, cwd string, at time.Time) MetaTrust {
+	files := make(map[string]string)
+	if t.Decision == "trusted" {
+		if len(t.Files) > 0 {
+			files = maps.Clone(t.Files)
+		} else if prev := trustHashes(t); len(prev) > 0 {
+			if own := ownMCPPath(cwd); own != "" {
+				files[mcpFileKey(cwd, own)] = prev[len(prev)-1]
+			}
+		}
+	}
+	approved := t.Approve(hash, at)
+	alreadyApproved := trustHashes(approved)
+	for _, s := range statuses {
+		if s.Hash != "" && slices.Contains(alreadyApproved, s.Hash) {
+			files[mcpFileKey(cwd, s.Path)] = s.Hash
+		}
+	}
+	if len(files) > 0 {
+		approved.Files = files
+	}
+	return approved
 }

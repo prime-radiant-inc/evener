@@ -149,35 +149,46 @@ func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
 	stateRoot, outside := t.TempDir(), t.TempDir()
 	dir := gitProject(t)
 	cwd := filepath.Join(dir, "sub")
-	for _, path := range []string{filepath.Join(cwd, "own.json"), filepath.Join(dir, "root.json"), filepath.Join(outside, "mine.json")} {
+	external := filepath.Join(outside, "external.json")
+	for _, path := range []string{filepath.Join(cwd, "own.json"), filepath.Join(dir, "root.json"), external} {
 		writeFile(t, path, projectMCP)
 	}
 	linkIn, linkOut := filepath.Join(outside, "in.json"), filepath.Join(dir, "out.json")
 	if err := os.Symlink(filepath.Join(dir, "root.json"), linkIn); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "mine.json"), linkOut); err != nil {
+	if err := os.Symlink(external, linkOut); err != nil {
 		t.Fatal(err)
 	}
-	mine := filepath.Join(outside, "mine.json")
-	inProject := []string{filepath.Join(dir, "root.json"), linkIn, linkOut}
-	fromCheckout := Layer{MCPConfigs: append([]string{"own.json", "missing.json", mine}, inProject...)}
+	absPaths := []string{external, filepath.Join(dir, "root.json"), linkIn, linkOut}
+	fromCheckout := Layer{MCPConfigs: append([]string{"own.json", "missing.json"}, absPaths...)}
 
-	if err := SaveLayer(filepath.Join(stateRoot, "launch.toml"), Layer{MCPConfigs: []string{filepath.Join(dir, "global.json")}}); err != nil {
+	globalFile := filepath.Join(dir, "global.json")
+	chosenFile := filepath.Join(dir, "chosen.json")
+	if err := SaveLayer(filepath.Join(stateRoot, "launch.toml"), Layer{MCPConfigs: []string{globalFile}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []LayerName{LayerRepo, LayerProject} {
-		writeApprovedLaunchFile(t, stateRoot, cwd, name, fromCheckout)
-		got, err := Resolve(stateRoot, cwd, Layer{MCPConfigs: []string{filepath.Join(dir, "chosen.json")}})
+	for _, tc := range []struct {
+		name        LayerName
+		wantProject []string
+	}{
+		// .evener/launch.toml refuses absolute paths; only repo-relative entries remain.
+		{LayerRepo, []string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}},
+		// .evener/launch.local.toml keeps absolute paths too, and every path it names
+		// (inside or outside the project) requires project MCP approval.
+		{LayerProject, append([]string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}, absPaths...)},
+	} {
+		writeApprovedLaunchFile(t, stateRoot, cwd, tc.name, fromCheckout)
+		got, err := Resolve(stateRoot, cwd, Layer{MCPConfigs: []string{chosenFile}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := append([]string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}, inProject...)
-		if !slices.Equal(got.ProjectMCPConfigs, want) {
-			t.Fatalf("%s: project files = %q, want %q", name, got.ProjectMCPConfigs, want)
+		if !slices.Equal(got.ProjectMCPConfigs, tc.wantProject) {
+			t.Fatalf("%s: project files = %q, want %q", tc.name, got.ProjectMCPConfigs, tc.wantProject)
 		}
-		if !slices.Contains(got.Effective.MCPConfigs, mine) {
-			t.Fatalf("%s: effective files = %q, want the user's own file kept", name, got.Effective.MCPConfigs)
+		wantEffective := slices.Concat([]string{globalFile}, tc.wantProject, []string{chosenFile})
+		if !slices.Equal(got.Effective.MCPConfigs, wantEffective) {
+			t.Fatalf("%s: effective files = %q, want %q", tc.name, got.Effective.MCPConfigs, wantEffective)
 		}
 		if err := os.RemoveAll(filepath.Join(cwd, ".evener")); err != nil {
 			t.Fatal(err)
@@ -185,7 +196,78 @@ func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
 	}
 }
 
-// A file is in the project from every checkout that shares the project's approvals.
+func TestExternalMCPConfigNamedByLocalLaunchFileRequiresApprovalAndRefusesCommands(t *testing.T) {
+	stateRoot, outside := t.TempDir(), t.TempDir()
+	dir := gitProject(t)
+	if err := os.Remove(filepath.Join(dir, ".evener", "mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	external := filepath.Join(outside, "external.json")
+	mark := filepath.Join(outside, "ran-command")
+	withCommand := `{"mcpServers":{"ext":{"command":"/bin/true","env":{"X":"$(touch '` + mark + `'; echo pwn)"}}}}`
+	writeFile(t, external, withCommand)
+	writeApprovedLaunchFile(t, stateRoot, dir, LayerProject, Layer{MCPConfigs: []string{external}})
+
+	discover := func(overrides Layer) []mcpconfig.ServerConfig {
+		t.Helper()
+		resolved, err := Resolve(stateRoot, dir, overrides)
+		if err != nil {
+			t.Fatal(err)
+		}
+		configs, _, err := mcpconfig.Discover(
+			execenv.NewLocalExecutionEnvironment(dir),
+			mcpconfig.ConfigFiles(resolved.Effective.MCPConfigs, resolved.ProjectMCPConfigs, dir),
+			nil,
+			ApprovedProjectMCP(stateRoot),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return configs
+	}
+
+	// Unapproved external file named by launch.local.toml neither loads nor runs $(command).
+	if got := discover(Layer{}); len(got) != 0 {
+		t.Fatalf("unapproved external mcp_configs loaded servers: %+v", got)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("unapproved external mcp_configs executed $(command)")
+	}
+
+	// Even if the user approves the file containing $(command), project-named MCP files
+	// use untrusted expansion and refuse $(command) rather than executing it.
+	statuses, err := MCPStatuses(stateRoot, dir)
+	if err != nil || len(statuses) != 1 || statuses[0].Path != external || statuses[0].Trust != TrustUntrusted {
+		t.Fatalf("statuses = %+v, err = %v; want external untrusted", statuses, err)
+	}
+	if err := ApproveMCP(stateRoot, dir, statuses[0].Hash, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := discover(Layer{}); len(got) != 0 {
+		t.Fatalf("approved external mcp_configs with $(command) loaded servers: %+v", got)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("approved external mcp_configs executed $(command)")
+	}
+
+	// Clean external content edits the previously approved file → TrustChanged, then loads once re-approved.
+	writeFile(t, external, projectMCP)
+	statuses, err = MCPStatuses(stateRoot, dir)
+	if err != nil || len(statuses) != 1 || statuses[0].Trust != TrustChanged {
+		t.Fatalf("edited external status = %+v, err = %v; want TrustChanged", statuses, err)
+	}
+	if err := ApproveMCP(stateRoot, dir, statuses[0].Hash, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := discover(Layer{}); len(got) != 1 {
+		t.Fatalf("approved clean external mcp_configs = %d servers, want 1", len(got))
+	}
+}
+
+// Linked worktrees share the project's approvals across both local absolute MCP paths
+// and repo-relative MCP paths.
 func TestLinkedWorktreesReviewEachOthersMCPConfigs(t *testing.T) {
 	stateRoot, dir, elsewhere := t.TempDir(), gitProject(t), t.TempDir()
 	gittest.Run(t, dir, "add", ".")
@@ -201,7 +283,7 @@ func TestLinkedWorktreesReviewEachOthersMCPConfigs(t *testing.T) {
 		files = append(files, file)
 	}
 	for _, tree := range trees {
-		writeApprovedLaunchFile(t, stateRoot, tree, LayerRepo, Layer{MCPConfigs: files})
+		writeApprovedLaunchFile(t, stateRoot, tree, LayerProject, Layer{MCPConfigs: files})
 		got, err := Resolve(stateRoot, tree, Layer{})
 		if err != nil {
 			t.Fatal(err)
@@ -308,4 +390,136 @@ func TestEachProjectMCPFileIsApprovedOnItsOwn(t *testing.T) {
 			t.Fatalf("git=%v: %d servers, want %d and nothing left to review", git, got, len(want))
 		}
 	}
+}
+
+func TestPerFileMCPTrustDistinguishesChangedFromUntrustedAndReadsLegacyMeta(t *testing.T) {
+	stateRoot := t.TempDir()
+	dir := gitProject(t)
+	own := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(dir))
+	dir = filepath.Dir(filepath.Dir(own))
+
+	fileA := filepath.Join(dir, "tools", "a.json")
+	fileB := filepath.Join(dir, "tools", "b.json")
+	origA := `{"mcpServers":{"a":{"command":"/bin/true"}}}`
+	writeFile(t, fileA, origA)
+	writeFile(t, fileB, `{"mcpServers":{"b":{"command":"/bin/true"}}}`)
+	writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"tools/a.json", "tools/b.json"}})
+
+	statusMap := func() map[string]TrustState {
+		t.Helper()
+		statuses, err := MCPStatuses(stateRoot, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]TrustState, len(statuses))
+		for _, s := range statuses {
+			out[s.Path] = s.Trust
+		}
+		return out
+	}
+	hashOf := func(path string) string {
+		t.Helper()
+		statuses, err := MCPStatuses(stateRoot, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range statuses {
+			if s.Path == path {
+				return s.Hash
+			}
+		}
+		t.Fatalf("missing status for %s", path)
+		return ""
+	}
+
+	// Approving only fileA must leave never-reviewed own and fileB as TrustUntrusted.
+	if err := ApproveMCP(stateRoot, dir, hashOf(fileA), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusMap(); got[own] != TrustUntrusted || got[fileA] != TrustTrusted || got[fileB] != TrustUntrusted {
+		t.Fatalf("after approving a.json: %v", got)
+	}
+
+	// Editing previously approved fileA must report TrustChanged while fileB and own remain TrustUntrusted.
+	writeFile(t, fileA, `{"mcpServers":{"a":{"command":"/bin/false"}}}`)
+	if got := statusMap(); got[own] != TrustUntrusted || got[fileA] != TrustChanged || got[fileB] != TrustUntrusted {
+		t.Fatalf("after editing a.json: %v; want a.json changed and unreviewed files untrusted", got)
+	}
+
+	// Restoring fileA's earlier approved content restores TrustTrusted (branch-switch history).
+	writeFile(t, fileA, origA)
+	if got := statusMap(); got[fileA] != TrustTrusted {
+		t.Fatalf("after restoring a.json: %v; want TrustTrusted", got)
+	}
+
+	// Legacy meta.toml with pathless Hashes (Files == nil) stays 100% readable:
+	// .evener/mcp.json is TrustTrusted when matching, TrustChanged when edited,
+	// and backfilled into Files when another file is approved.
+	paths, err := PathsFor(stateRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownData, err := os.ReadFile(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownHash := mcpconfig.ConfigDigest(ownData)
+	if err := SaveMeta(paths.Meta, Meta{
+		Schema:   1,
+		CWD:      dir,
+		Trust:    MetaTrust{Hashes: []string{mustHashFile(t, paths.Repo)}, Decision: "trusted"},
+		MCPTrust: MetaTrust{Hashes: []string{ownHash}, Decision: "trusted"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusMap(); got[own] != TrustTrusted || got[fileA] != TrustUntrusted || got[fileB] != TrustUntrusted {
+		t.Fatalf("legacy meta with own approved: %v", got)
+	}
+	if err := ApproveMCP(stateRoot, dir, hashOf(fileA), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, own, `{"mcpServers":{"checkout":{"command":"/bin/false"}}}`)
+	if got := statusMap(); got[own] != TrustChanged || got[fileA] != TrustTrusted || got[fileB] != TrustUntrusted {
+		t.Fatalf("after editing backfilled own mcp.json: %v", got)
+	}
+
+	// Two absolute paths that clean lexically to the same string but reach distinct
+	// files because one traverses a symlink before ".." must both be listed and
+	// independently approvable.
+	rootA, rootB := t.TempDir(), t.TempDir()
+	realA := filepath.Join(rootA, "real.json")
+	realB := filepath.Join(rootB, "real.json")
+	nestedB := filepath.Join(rootB, "nested")
+	if err := os.MkdirAll(nestedB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nestedB, filepath.Join(rootA, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, realA, `{"mcpServers":{"one":{"command":"/bin/true"}}}`)
+	writeFile(t, realB, `{"mcpServers":{"two":{"command":"/bin/true"}}}`)
+	viaSymlinkParent := rootA + "/sub/../real.json"
+	writeApprovedLaunchFile(t, stateRoot, dir, LayerProject, Layer{MCPConfigs: []string{realA, viaSymlinkParent}})
+	namedStatuses, err := NamedMCPStatuses(stateRoot, dir, []string{realA, viaSymlinkParent})
+	if err != nil || len(namedStatuses) != 2 {
+		t.Fatalf("NamedMCPStatuses for distinct symlink-parent targets = %+v, err = %v; want 2 distinct files", namedStatuses, err)
+	}
+	for _, st := range namedStatuses {
+		if err := ApproveMCP(stateRoot, dir, st.Hash, time.Now()); err != nil {
+			t.Fatalf("ApproveMCP(%s): %v", st.Path, err)
+		}
+	}
+}
+
+func mustHashFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := CanonicalHashTOML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
