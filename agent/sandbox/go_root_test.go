@@ -227,17 +227,18 @@ func TestProbeGoRootRunsGoWithoutAConfigDirectory(t *testing.T) {
 	t.Parallel()
 	onPath, _ := goRootDirs(t)
 	var goEnv []string
-	system := goRootProbeSystem{
-		goBin:           filepath.Join(onPath, "bin", "go"),
-		goEnv:           &goEnv,
-		outsideModule:   onPath,
-		goBinaryPresent: true,
-	}
-	system.env = map[string]string{
+	stub := stubProbeSystem{env: map[string]string{
 		"HOME":            "/Users/tester/session-home",
 		"XDG_CONFIG_HOME": "/Users/tester/session-config",
 		"GOROOT":          onPath,
 		"PATH":            "/usr/bin:/bin",
+	}}
+	system := goRootProbeSystem{
+		stubProbeSystem: stub,
+		goBin:           filepath.Join(onPath, "bin", "go"),
+		goEnv:           &goEnv,
+		outsideModule:   onPath,
+		goBinaryPresent: true,
 	}
 	if got := probeGoRoot(system); got != onPath {
 		t.Fatalf("probeGoRoot = %q, want %q", got, onPath)
