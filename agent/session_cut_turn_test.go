@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -217,7 +218,18 @@ func TestATurnABrokenEntryCutShortGoesOnByItself(t *testing.T) {
 			if syncs != nil {
 				r.requireStopped(t)
 				syncs()
-				r.retry()
+				// The entry's own retry sleeps on this clock, and may start
+				// that sleep late.
+				senders := closedWhenDone(&r.sendersWG)
+				testwait.Until(t, "the unsynced entry's retry to end", func() bool {
+					r.retry()
+					select {
+					case <-senders:
+						return true
+					default:
+						return false
+					}
+				})
 			}
 			if err := runAcceptedInput(r.Session); err != nil {
 				t.Fatalf("the turn did not go on: %v", err)
