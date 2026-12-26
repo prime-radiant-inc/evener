@@ -62,6 +62,9 @@ type scriptedClient struct {
 	mergeScript   []scriptedMerge
 	mergeIndex    int
 	drop          *DropEvent
+	dropErr       error
+	runs          []GroupRun
+	runsErr       error
 
 	// now is the run's clock when scripted calls advance it.
 	now *time.Time
@@ -175,12 +178,12 @@ func (c *scriptedClient) Enqueue(ctx context.Context, repo, prID string, jump bo
 
 func (c *scriptedClient) QueueDrop(ctx context.Context, repo, pr string) (*DropEvent, error) {
 	c.record(ctx, "QueueDrop", repo, pr, false)
-	return c.drop, nil
+	return c.drop, c.dropErr
 }
 
 func (c *scriptedClient) MergeGroupRuns(ctx context.Context, repo string) ([]GroupRun, error) {
 	c.record(ctx, "MergeGroupRuns", repo, "", false)
-	return nil, nil
+	return c.runs, c.runsErr
 }
 
 func (c *scriptedClient) callsTo(method string) []scriptedCall {
