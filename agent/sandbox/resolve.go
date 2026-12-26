@@ -429,12 +429,20 @@ var defaultSystemReadRoots = []string{
 // the session's own worktree.
 var sharedTempRoots = []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
 
+// maxGoLauncherHops bounds the links goToolchainLinks follows from the launcher
+// on PATH: more than any real installation chains, so a loop ends in no link
+// presented.
+const maxGoLauncherHops = 8
+
 // goToolchainLinks names the Go toolchain's launcher for restricted mode: the
 // link PATH uses when it lies outside the toolchain, paired with the toolchain's
 // own go, which an admitted read root exposes. The sandbox makes the link from
 // that pair and never reads the host's, so a link a task repoints between
-// spawns leads nowhere new. A spelling an admitted tree already exposes needs
-// nothing: the host's own link is there and its target is granted or not.
+// spawns leads nowhere new. A spelling an admitted tree already exposes is the
+// host's own link, and the sandbox follows it to that link's target, so the
+// target must be exposed too, and so on until the executable. The first
+// spelling outside every admitted tree is the one presented; it points
+// straight at the executable, so the links after it never matter.
 func goToolchainLinks(host HostFacts, granted []string, worktree string) []PathLink {
 	target := filepath.Join(host.GoRoot, "bin", "go")
 	if host.GoRoot == "" || host.GoLinkPath == "" || host.GoLinkPath == target {
@@ -443,14 +451,67 @@ func goToolchainLinks(host HostFacts, granted []string, worktree string) []PathL
 	if !slices.Contains(granted, host.GoRoot) && !underByIdentity(host.GoRoot, worktree) {
 		return nil // the toolchain itself was not admitted
 	}
-	if isUnderAnyRoot(host.GoLinkPath, granted) {
-		return nil
+	for path, hops := host.GoLinkPath, 0; hops < maxGoLauncherHops; hops++ {
+		if path == target {
+			return nil
+		}
+		if !isUnderAnyRoot(path, granted) {
+			link := guardedHostRoots([]string{path}, host.Home, worktree)
+			if len(link) != 1 {
+				return nil
+			}
+			return []PathLink{{Path: link[0], Target: target}}
+		}
+		next, err := os.Readlink(path)
+		if err != nil {
+			return nil // the admitted tree holds the executable itself
+		}
+		if !filepath.IsAbs(next) {
+			next = filepath.Join(filepath.Dir(path), next)
+		}
+		path = filepath.Clean(next)
 	}
-	link := guardedHostRoots([]string{host.GoLinkPath}, host.Home, worktree)
-	if len(link) != 1 {
-		return nil
+	return nil
+}
+
+// repositoryWorktrees lists the working-tree roots of the repository layout
+// belongs to: the main worktree when the common dir is a repository's own .git,
+// and every linked worktree its registry still names. Like ClassifyWorkspace
+// it reads git's metadata directly (<common>/worktrees/<id>/gitdir holds a
+// linked worktree's .git path), so resolving runs no git.
+func repositoryWorktrees(layout GitLayout) []string {
+	var roots []string
+	if filepath.Base(layout.CommonDir) == ".git" {
+		roots = append(roots, filepath.Dir(layout.CommonDir))
 	}
-	return []PathLink{{Path: link[0], Target: target}}
+	registry := filepath.Join(layout.CommonDir, "worktrees")
+	entries, err := os.ReadDir(registry)
+	if err != nil {
+		return roots
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		named, err := os.ReadFile(filepath.Join(registry, entry.Name(), "gitdir"))
+		if err != nil {
+			continue
+		}
+		gitdir := strings.TrimSpace(string(named))
+		if filepath.Base(gitdir) != ".git" {
+			continue
+		}
+		roots = append(roots, filepath.Dir(gitdir))
+	}
+	return roots
+}
+
+// insideAnotherWorktree reports whether dir lies in a worktree of layout's
+// repository other than the one being resolved.
+func insideAnotherWorktree(dir string, layout GitLayout, worktree string) bool {
+	return slices.ContainsFunc(repositoryWorktrees(layout), func(root string) bool {
+		return !sameFile(root, worktree) && underByIdentity(dir, root)
+	})
 }
 
 // guardedHostRoots filters host-derived grant candidates (the developer-toolchain
@@ -1148,11 +1209,12 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
 		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
-		if len(goRoot) == 1 && underByIdentity(goRoot[0], worktree) {
-			// Admitted with the worktree. Naming it again would grant whatever
-			// a task replaces it with. Compared by file identity: on a
-			// case-insensitive filesystem another spelling of the worktree would
-			// otherwise read as outside it.
+		if len(goRoot) == 1 && (underByIdentity(goRoot[0], worktree) || insideAnotherWorktree(goRoot[0], layout, worktree)) {
+			// Admitted with a worktree of this repository, this session's or
+			// another's. Naming it again would grant whatever a task working
+			// in that worktree replaces it with. Containment is judged by file
+			// identity: on a case-insensitive filesystem another spelling of a
+			// worktree would otherwise read as outside it.
 			goRoot = nil
 		}
 		gitConfig := guardedHostRoots(slices.Concat(host.GitGlobalConfigPaths, host.GitSystemConfigPaths), host.Home, worktree)

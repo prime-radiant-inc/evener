@@ -238,17 +238,21 @@ An individual filesystem call already in progress may still block until it retur
   starts. Bubblewrap creates the link from that pair and never reads the
   host's link. Seatbelt allows the link on that path's spelling as metadata and
   nothing else; the kernel follows the host's link, and wherever it then leads
-  is still subject to the read roots and the denylist. The root passes through
-  the same shared-tree guard as the developer-toolchain directories, the grant
-  reaches the spawned layer only, and it adds nothing to any write surface.
-  A toolchain kept inside the session's worktree is admitted with that worktree
-  and never becomes a root of its own: a policy re-rooted to another worktree
-  (a delegate's lane, a switched worktree) leaves it behind, so a spawn in the new
-  worktree has no Go toolchain. An exported `GOROOT` that reaches the admitted
-  toolchain through a link (`GOROOT=$HOME/go-current`) is set to the toolchain's
-  real path for the spawn, because the sandbox presents only the launcher from
-  that link and go would otherwise look for its tools under the link's path. Any
-  other `GOROOT` stays as the user set it.
+  is still subject to the read roots and the denylist. A link inside an admitted
+  tree is the host's own and is left as it is; the resolver follows it to the
+  link's target and presents the first spelling outside every admitted tree,
+  pointing that at the toolchain's own `go`. The root passes through the same
+  shared-tree guard as the developer-toolchain directories, the grant reaches
+  the spawned layer only, and it adds nothing to any write surface. A toolchain
+  kept inside a worktree of the session's repository is admitted with that
+  worktree and with no other: a session in another worktree, however its policy
+  was resolved (a delegate's lane, a switched worktree, a resumed session), gets
+  no root for it, because the worktree it sits in is writable by the session
+  working there. An exported `GOROOT` that reaches the admitted toolchain through
+  a link (`GOROOT=$HOME/go-current`) is set to the toolchain's real path for the
+  spawn, because the sandbox presents only the launcher from that link and go
+  would otherwise look for its tools under the link's path. Any other `GOROOT`
+  stays as the user set it.
 
   The probed directories are treated as untrusted input, because `xcode-select -p`
   honours `$DEVELOPER_DIR`: each candidate passes through the **same shared-tree

@@ -361,3 +361,101 @@ func TestGoToolchainInsideTheWorktreeIsKnownByIdentity(t *testing.T) {
 		}
 	}
 }
+
+// TestRestrictedPresentsEachLauncherHopOutsideAdmittedTrees: a launcher
+// inside an admitted tree is the host's own link and the sandbox follows it to
+// its next hop. When that hop lies outside every admitted tree the sandbox has
+// nothing there, so the resolver presents that spelling as a link to the
+// toolchain's go and leaves the hop inside the admitted tree as it is.
+func TestRestrictedPresentsEachLauncherHopOutsideAdmittedTrees(t *testing.T) {
+	t.Parallel()
+	root := goRootDir(t)
+	target := filepath.Join(root, "bin", "go")
+	next := goLink(t, target, t.TempDir())
+	cwd := writableMainRepo(t)
+	if err := os.MkdirAll(filepath.Join(cwd, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cwd, "bin")) })
+	visible := filepath.Join(cwd, "bin", "go")
+	if err := os.Symlink(next, visible); err != nil {
+		t.Fatal(err)
+	}
+
+	host := darwinSeatbeltHost()
+	host.GoRoot, host.GoLinkPath = root, visible
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	want := []PathLink{{Path: next, Target: target}}
+	if !slices.Equal(rp.SpawnedLinks, want) {
+		t.Errorf("restricted spawned links = %+v, want the hop outside the admitted trees alone, %+v", rp.SpawnedLinks, want)
+	}
+}
+
+// namesToolchain reports whether any granted root is the toolchain directory
+// or lies inside it: the toolchain granted as a root of its own.
+func namesToolchain(roots []string, toolchain string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool { return underByIdentity(root, toolchain) })
+}
+
+// TestRestrictedAdmitsAToolchainInAnotherWorktreeOnlyThere: a toolchain kept
+// in a worktree of the same repository is admitted with that worktree and no
+// other. A session in a different worktree gets no root for it: that tree is
+// writable by the session working in it, so a task there could replace the
+// toolchain with a link and have this session read wherever the link leads.
+// The rule holds however the policy was resolved, from a fresh probe or a
+// re-rooted one.
+func TestRestrictedAdmitsAToolchainInAnotherWorktreeOnlyThere(t *testing.T) {
+	t.Parallel()
+	_, laneA, laneB := twoLinkedLanes(t)
+	toolchain := filepath.Join(laneA, "vendor", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := goLink(t, filepath.Join(toolchain, "bin", "go"), t.TempDir())
+
+	for name, base := range goRootHosts(toolchain) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			host := base
+			host.GoLinkPath = link
+			inItsWorktree, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, laneA)
+			if err != nil {
+				t.Fatalf("Resolve(restricted) in the toolchain's worktree: %v", err)
+			}
+			if namesToolchain(inItsWorktree.Spawned.ReadRoots, toolchain) {
+				t.Errorf("a toolchain inside the worktree became a read root of its own: %v", inItsWorktree.Spawned.ReadRoots)
+			}
+			if len(inItsWorktree.SpawnedLinks) != 1 {
+				t.Errorf("the launcher outside the worktree must still be presented: %+v", inItsWorktree.SpawnedLinks)
+			}
+
+			elsewhere, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, laneB)
+			if err != nil {
+				t.Fatalf("Resolve(restricted) in a sibling worktree: %v", err)
+			}
+			if namesToolchain(elsewhere.Spawned.ReadRoots, toolchain) {
+				t.Errorf("a toolchain kept in another worktree became a read root here: %v", elsewhere.Spawned.ReadRoots)
+			}
+			if len(elsewhere.SpawnedLinks) != 0 {
+				t.Errorf("a launcher for a toolchain kept in another worktree must not be presented: %+v", elsewhere.SpawnedLinks)
+			}
+			moved, err := elsewhere.ReRoot(laneA)
+			if err != nil {
+				t.Fatalf("ReRoot into the toolchain's worktree: %v", err)
+			}
+			if namesToolchain(moved.Spawned.ReadRoots, toolchain) {
+				t.Errorf("after moving into the toolchain's worktree it became a read root of its own: %v", moved.Spawned.ReadRoots)
+			}
+			moved, err = inItsWorktree.ReRoot(laneB)
+			if err != nil {
+				t.Fatalf("ReRoot out of the toolchain's worktree: %v", err)
+			}
+			if namesToolchain(moved.Spawned.ReadRoots, toolchain) {
+				t.Errorf("after moving out of the toolchain's worktree it became a read root of its own: %v", moved.Spawned.ReadRoots)
+			}
+		})
+	}
+}

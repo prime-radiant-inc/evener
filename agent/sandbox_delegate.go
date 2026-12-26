@@ -691,7 +691,10 @@ func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironmen
 	if !ok {
 		return fmt.Errorf("restore session sandbox: execution environment does not support sandboxing (mode %q)", cfg.Sandbox)
 	}
-	prober := sandbox.Prober(execenv.SandboxHostProber())
+	// The test prober is chosen before a real one is built: building the real
+	// one resolves the login shell's PATH, which starts the user's shell. The
+	// environment's LoginPATH is that PATH, the one its spawned commands get.
+	var prober sandbox.Prober = sandbox.RealProber{CommandPATH: le.LoginPATH}
 	if cfg.testOnly.sandboxProber != nil {
 		prober = cfg.testOnly.sandboxProber
 	}
