@@ -929,45 +929,6 @@ func duringCheckFetch(t *testing.T, f urlPluginFixture, op func()) bool {
 	return finishedDuringFetch
 }
 
-// An explicit refresh of a clone a check is fetching waits for that fetch,
-// so the two gits do not collide on the clone's ref locks.
-func TestCheckUpdates_AnExplicitRefreshWaitsForTheCheckFetch(t *testing.T) {
-	f := installURLPlugin(t, unpinned)
-	if duringCheckFetch(t, f, func() {
-		if err := f.m.RefreshMarketplace(context.Background(), "acme"); err != nil {
-			t.Errorf("RefreshMarketplace: %v", err)
-		}
-	}) {
-		t.Fatal("an explicit refresh ran while a check was fetching the same clone")
-	}
-}
-
-// Removing a marketplace a check is fetching waits for that fetch, so the
-// clone is not deleted under a running git (which Windows refuses).
-func TestCheckUpdates_RemovingAMarketplaceWaitsForTheCheckFetch(t *testing.T) {
-	f := installURLPlugin(t, unpinned)
-	if duringCheckFetch(t, f, func() {
-		if err := f.m.RemoveMarketplace(context.Background(), "acme"); err != nil {
-			t.Errorf("RemoveMarketplace: %v", err)
-		}
-	}) {
-		t.Fatal("a marketplace was removed while a check was fetching its clone")
-	}
-}
-
-// Renaming a marketplace a check is fetching waits for that fetch, so its
-// clone is not moved under a running git.
-func TestCheckUpdates_RenamingAMarketplaceWaitsForTheCheckFetch(t *testing.T) {
-	f := installURLPlugin(t, unpinned)
-	if duringCheckFetch(t, f, func() {
-		if _, err := f.m.EditMarketplace(context.Background(), "acme", "renamed", nil); err != nil {
-			t.Errorf("EditMarketplace: %v", err)
-		}
-	}) {
-		t.Fatal("a marketplace was renamed while a check was fetching its clone")
-	}
-}
-
 // A check's fast-forward holds the clone's lock too, so another check's
 // fetch of the same clone does not run beside it.
 func TestCheckUpdates_TheFastForwardHoldsTheCloneLock(t *testing.T) {
@@ -1023,34 +984,9 @@ func TestCheckUpdates_AWaitForTheCloneLockEndsWithTheBudget(t *testing.T) {
 	}
 }
 
-// Another evener process removing a marketplace a check is fetching waits for
-// that fetch too: the clone lock is a file lock, not this process's alone.
-func TestCheckUpdates_AnotherProcessRemovingAMarketplaceWaitsForTheCheckFetch(t *testing.T) {
-	f := installURLPlugin(t, unpinned)
-	other := NewManager(f.m.Root)
-	other.Stderr = &bytes.Buffer{}
-	if duringCheckFetch(t, f, func() {
-		if err := other.RemoveMarketplace(context.Background(), "acme"); err != nil {
-			t.Errorf("RemoveMarketplace: %v", err)
-		}
-	}) {
-		t.Fatal("another process removed a marketplace while a check was fetching its clone")
-	}
-}
-
-// Re-sourcing a marketplace to a directory while a check fetches its clone
-// waits for the fetch before removing the old clone.
-func TestCheckUpdates_ReSourcingToADirectoryWaitsForTheCheckFetch(t *testing.T) {
-	f := installURLPlugin(t, unpinned)
-	if duringCheckFetch(t, f, func() {
-		if _, err := f.m.EditMarketplace(context.Background(), "acme", "", &Source{Kind: SourceDirectory, Path: f.mktRepo}); err != nil {
-			t.Errorf("EditMarketplace: %v", err)
-		}
-	}) {
-		t.Fatal("the old clone was removed while a check was fetching it")
-	}
-}
-
+// Marketplace operations on a clone a check is fetching wait for that fetch,
+// so the two gits do not collide on the clone's ref locks, even when the
+// operation comes from another evener process.
 func TestCheckUpdates_MarketplaceOperationsWaitForTheCheckFetch(t *testing.T) {
 	tests := []struct {
 		name           string
