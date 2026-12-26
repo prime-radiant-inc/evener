@@ -29,6 +29,26 @@ func (s *captureSink) records() []apilog.APIAttemptRecord {
 	return s.Records()
 }
 
+// legacySignedToolCallRequest is a pre-Interactions tool-call history carrying
+// a legacy thought signature. The adapter must replay its raw function steps
+// as fallback text blocks when the server rejects unsigned history.
+func legacySignedToolCallRequest() llm.Request {
+	return llm.Request{
+		Model: "gemini-3.8-flash",
+		Messages: []llm.Message{
+			llm.User("check files"),
+			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
+					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
+				}},
+			}},
+			llm.ToolResult("c1", "main.go", false),
+			llm.User("summarize"),
+		},
+	}
+}
+
 const interactionsJSON = `{"id":"int_ok","model":"gemini-3.8-flash","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hello"}]}],"usage":{"total_input_tokens":5,"total_output_tokens":2,"total_tokens":7}}`
 
 const interactionsSSE = "event: interaction.created\n" +
@@ -254,20 +274,7 @@ func TestProtocolComplete_RequireNoToolsRejectsInjectedWireTools(t *testing.T) {
 
 func TestProtocolCompleteStorePolicyBlocks2xxFailedSignatureRetry(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	const failed2xxSig400 = `{"id":"int_failed","model":"gemini-3.8-flash","status":"failed","errors":[{"code":"invalid_argument","message":"missing thought_signature"}]}`
 
@@ -771,6 +778,115 @@ func TestProtocolIncompleteStreamNamesTheInstanceAndDistinguishesQueuedEOF(t *te
 	})
 }
 
+// TestStreamGenerateIncompleteStreamRetryPolicy covers whether an incomplete
+// stream that drops before completion is retried, by store policy and by
+// whether interaction.created supplied an interaction ID.
+func TestStreamGenerateIncompleteStreamRetryPolicy(t *testing.T) {
+	t.Parallel()
+	createdFrame := func(id string) string {
+		return "event: interaction.created\n" +
+			`data: {"event_type":"interaction.created","interaction":{"id":"` + id + `","status":"in_progress"}}` + "\n\n"
+	}
+	for _, tc := range []struct {
+		name           string
+		firstResponse  string
+		store          *bool
+		fieldsStoreOff bool
+		wantHits       int32
+		wantPendingID  string
+	}{
+		{
+			name:          "stored in_progress EOF after interaction.created is non-retryable",
+			firstResponse: createdFrame("int_stored_1"),
+			store:         new(true),
+			wantHits:      1,
+			wantPendingID: "int_stored_1",
+		},
+		{
+			name:          "stateless in_progress EOF after interaction.created retries and succeeds",
+			firstResponse: createdFrame("int_stored_1"),
+			wantHits:      2,
+		},
+		{
+			name:     "stored EOF before interaction.created retries and succeeds",
+			store:    new(true),
+			wantHits: 2,
+		},
+		{
+			name:           "omitted store in_progress EOF after interaction.created is non-retryable",
+			firstResponse:  createdFrame("int_omitted_1"),
+			fieldsStoreOff: true,
+			wantHits:       1,
+			wantPendingID:  "int_omitted_1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				n := hits.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if n == 1 {
+					_, _ = w.Write([]byte(tc.firstResponse))
+					return
+				}
+				_, _ = w.Write([]byte(interactionsSSE))
+			}))
+			t.Cleanup(srv.Close)
+
+			provider := registry.Provider{Base: "google", APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL + "/v1beta"}}
+			if tc.fieldsStoreOff {
+				provider.Caps = registry.Caps{Fields: map[string]bool{"store": false}}
+			}
+			r, err := registry.Load(
+				registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+				registry.WithStateRoot(t.TempDir()),
+				registry.WithEnv(func(string) (string, bool) { return "", false }),
+				registry.WithInstances(map[string]registry.Provider{"google": provider}),
+			)
+			if err != nil {
+				t.Fatalf("registry.Load: %v", err)
+			}
+			c := llm.NewClient(llm.WithRegistry(r))
+			noSleep := func(context.Context, time.Duration) error { return nil }
+			sr, err := llm.StreamGenerate(context.Background(), llm.GenerateOptions{
+				Client:   c,
+				Provider: "google",
+				Model:    "gemini-3.8-flash",
+				Prompt:   new("hello"),
+				Store:    tc.store,
+				Sleep:    noSleep,
+			})
+			if err != nil {
+				t.Fatalf("StreamGenerate open: %v", err)
+			}
+			var streamErr error
+			for ev := range sr.Events() {
+				if ev.Type == llm.StreamEventError {
+					streamErr = ev.Err
+				}
+			}
+			if got := hits.Load(); got != tc.wantHits {
+				t.Fatalf("StreamGenerate HTTP POSTs = %d, want %d", got, tc.wantHits)
+			}
+			if tc.wantPendingID == "" {
+				if streamErr != nil {
+					t.Fatalf("StreamGenerate err = %v, want nil", streamErr)
+				}
+				return
+			}
+			le, ok := errors.AsType[llm.Error](streamErr)
+			if !ok || le.Retryable() || !errors.Is(streamErr, ErrPendingInteractionStatus) {
+				t.Fatalf("in_progress EOF error = %T %v, want non-retryable ErrPendingInteractionStatus", streamErr, streamErr)
+			}
+			rawMap, _ := le.Raw().(map[string]any)
+			if rawMap["interaction_id"] != tc.wantPendingID {
+				t.Fatalf("in_progress EOF raw = %#v, want interaction_id=%s", le.Raw(), tc.wantPendingID)
+			}
+		})
+	}
+}
+
 // Not parallel: temporarily overrides DefaultProtocol.Client for deterministic in-memory StreamGenerate testing.
 func TestStreamGenerateStoredPostAcceptanceAdapterDeadlines(t *testing.T) {
 	prevClient := DefaultProtocol.Client
@@ -927,20 +1043,7 @@ func TestStreamGenerateStoredPostAcceptanceAdapterDeadlines(t *testing.T) {
 
 func TestProtocolStreamWrapperCloseDuringS1DoesNotDeadlock(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	releaseServer := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -988,20 +1091,7 @@ func TestProtocolStreamWrapperCloseDuringS1DoesNotDeadlock(t *testing.T) {
 
 func TestProtocolStreamPre2xxRetryS2InBandSignature400SurfacesError(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1098,20 +1188,7 @@ func (c *manualDeadlineCtx) Err() error {
 
 func TestProtocolStreamWrapperCallerDeadlineAndCancel(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	newBlockingServer := func(t *testing.T) *httptest.Server {
 		t.Helper()
@@ -1241,20 +1318,7 @@ func TestProtocolStreamWrapperCallerDeadlineAndCancel(t *testing.T) {
 
 func TestProtocolStreamPre2xxRetryAndPost2xxPassthrough(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	const inBandSig400 = "event: interaction.created\n" +
 		`data: {"event_type":"interaction.created","interaction":{"id":"int_persisted","status":"in_progress"}}` + "\n\n" +

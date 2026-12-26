@@ -132,20 +132,7 @@ func TestFinalizeBodyLocksAndCallScopedPreparerSnapshot(t *testing.T) {
 
 func TestLegacyUnsignedToolCall400FallbackCompleteAndStream(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	t.Run("Complete retries once with structured text blocks", func(t *testing.T) {
 		var attempts int32
