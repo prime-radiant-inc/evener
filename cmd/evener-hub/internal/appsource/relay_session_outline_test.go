@@ -86,10 +86,7 @@ func relayRouteLease(t *testing.T, lease RelaySessionLease) RelaySessionRoutePub
 func TestRelaySessionOutlineUnsupportedLeavesNoState(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 
 	if _, err := lease.Read(t.Context(), params); !appwire.IsOutlineUnsupported(err) {
@@ -125,10 +122,7 @@ func TestRelaySessionLegacyReadClampsItemLimit(t *testing.T) {
 		ItemsView:    string(appwire.TurnItemsViewFull),
 		ItemLimit:    100,
 	}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	read := readRelayAsync(t.Context(), lease, params)
 	call := <-daemon.reads
@@ -149,10 +143,7 @@ func TestRelaySessionLegacyReadClampsItemLimit(t *testing.T) {
 func TestRelaySessionPostCaptureFailureKeepsExistingDemand(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	session := relaySessionFor(t, source)
 
@@ -194,10 +185,7 @@ func TestRelaySessionPostCaptureFailureKeepsExistingDemand(t *testing.T) {
 func TestRelaySessionPostCaptureFailureRollsBackNewDemand(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	session := relaySessionFor(t, source)
 
