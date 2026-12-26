@@ -1258,7 +1258,7 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 			name:       "none auth never runs an api_key command",
 			auth:       "none",
 			apiKey:     "$(none-mint)",
-			token:      "token",
+			token:      "unexpected-command-output",
 			wantSource: "none",
 			checkRuns:  true,
 			wantRuns:   0,
