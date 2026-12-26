@@ -2,12 +2,31 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// requireBudgetRefusal asserts that err is a *globBudgetError naming op with
+// the expected kind and returns it for callers that inspect the refusal's
+// count or directory.
+func requireBudgetRefusal(t *testing.T, err error, op string, kind globBudgetKind) *globBudgetError {
+	t.Helper()
+	budgetErr, refused := errors.AsType[*globBudgetError](err)
+	if !refused {
+		t.Fatalf("error = %v (%T), want a *globBudgetError with op %q and kind %v", err, err, op, kind)
+	}
+	if budgetErr.kind != kind {
+		t.Fatalf("globBudgetError.kind = %v, want %v", budgetErr.kind, kind)
+	}
+	if budgetErr.op != op {
+		t.Fatalf("globBudgetError.op = %q, want %q", budgetErr.op, op)
+	}
+	return budgetErr
+}
 
 func stubMaxGlobDirListings(t *testing.T, n int) {
 	t.Helper()

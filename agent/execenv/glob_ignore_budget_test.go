@@ -74,14 +74,8 @@ func TestGlobIgnoreDiscoveryRefusesRatherThanUnderExcluding(t *testing.T) {
 	root := globBudgetFixture(t, dirCount)
 	stubMaxGlobDirListings(t, listingBudget)
 
-	set, _, err := loadWholeIgnoreSet(t, root)
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over a %d-directory tree with a listing budget of %d = (%d rules, %v), want a *globBudgetError; a set that gave up partway would be reported as complete and would silently stop excluding", dirCount, listingBudget, len(set.dirs), err)
-	}
-	if budgetErr.kind != budgetListings {
-		t.Fatalf("globBudgetError.kind = %v, want budgetListings", budgetErr.kind)
-	}
+	_, _, err := loadWholeIgnoreSet(t, root)
+	requireBudgetRefusal(t, err, "glob", budgetListings)
 }
 
 // TestBoundedReadRefusesMidListingOnTheLiveEntryCeiling pins that the
@@ -125,14 +119,8 @@ func TestBoundedReadRefusesMidListingOnTheLiveEntryCeiling(t *testing.T) {
 	}
 
 	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
-	entries, err := fsys.ReadDir("sub")
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("ReadDir(sub) with %d entries already held against a ceiling of %d = (%d entries, %v), want a *globBudgetError", ancestorHeld, ceiling, len(entries), err)
-	}
-	if budgetErr.kind != budgetLiveEntries {
-		t.Fatalf("globBudgetError.kind = %v, want budgetLiveEntries", budgetErr.kind)
-	}
+	_, err := fsys.ReadDir("sub")
+	budgetErr := requireBudgetRefusal(t, err, "glob", budgetLiveEntries)
 	// Refusing mid-read means the peak sits just past the ceiling, within one
 	// chunk of it. Refusing after the read would put it at the ancestor's
 	// holdings plus the directory's whole contents.
@@ -174,13 +162,7 @@ func TestGlobIgnoreDiscoveryIsChargedToTheBudget(t *testing.T) {
 	if errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("budget refusal reported %v, which the walk skips silently; it must fail the glob visibly instead", err)
 	}
-	var budgetErr *globBudgetError
-	if !errors.As(err, &budgetErr) {
-		t.Fatalf("GlobWithExclusions(include_ignored=false) error = %v (%T), want a *globBudgetError", err, err)
-	}
-	if budgetErr.op != "glob" {
-		t.Fatalf("globBudgetError.op = %q, want %q (this is glob's own call, not grep's)", budgetErr.op, "glob")
-	}
+	requireBudgetRefusal(t, err, "glob", budgetListings)
 	if counter.calls > budget+1 {
 		t.Fatalf("the call made %d directory listings against a budget of %d, want at most %d: it kept walking past the bound", counter.calls, budget, budget+1)
 	}
@@ -211,16 +193,7 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	budget := newGlobBudget("glob")
 	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
 	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over a %d-entry directory with an entry budget of %d = %v, want a *globBudgetError; the refusal is being swallowed as if it were an unreadable entry", fileCount, entryCap, err)
-	}
-	if budgetErr.kind != budgetEntries {
-		t.Fatalf("globBudgetError.kind = %v, want budgetEntries", budgetErr.kind)
-	}
-	if budgetErr.op != "glob" {
-		t.Fatalf("globBudgetError.op = %q, want %q", budgetErr.op, "glob")
-	}
+	requireBudgetRefusal(t, err, "glob", budgetEntries)
 }
 
 // This test reaches the same native arm the same way,
@@ -263,16 +236,10 @@ func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 	stubMaxGlobDirListings(t, budget)
 
 	_, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
-	var budgetErr *globBudgetError
-	if !errors.As(err, &budgetErr) {
-		t.Fatalf("grepNative's own walk over a %d-directory tree with a listing budget of %d = (_, %v), want a *globBudgetError; grepWalk charges nothing to the budget", dirCount, budget, err)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("budget refusal reported %v, which the walk skips silently; it must fail the grep visibly instead", err)
 	}
-	if budgetErr.kind != budgetListings {
-		t.Fatalf("globBudgetError.kind = %v, want budgetListings", budgetErr.kind)
-	}
-	if budgetErr.op != "grep" {
-		t.Fatalf("globBudgetError.op = %q, want %q", budgetErr.op, "grep")
-	}
+	requireBudgetRefusal(t, err, "grep", budgetListings)
 }
 
 // TestGrepWalkDoesNotChargeSkippedDirectories proves grepNative's own walk
@@ -358,17 +325,8 @@ func TestGrepWalkStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	stubMaxGlobDirEntries(t, budget)
 	stubGlobDirChunk(t, 5)
 
-	out, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
-	var budgetErr *globBudgetError
-	if !errors.As(err, &budgetErr) {
-		t.Fatalf("grepNative over a %d-entry directory with an entry budget of %d = (%q, %v), want a *globBudgetError; grep's walks are swallowing the refusal as if it were an unreadable entry", fileCount, budget, out, err)
-	}
-	if budgetErr.kind != budgetEntries {
-		t.Fatalf("globBudgetError.kind = %v, want budgetEntries", budgetErr.kind)
-	}
-	if budgetErr.op != "grep" {
-		t.Fatalf("globBudgetError.op = %q, want %q", budgetErr.op, "grep")
-	}
+	_, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
+	requireBudgetRefusal(t, err, "grep", budgetEntries)
 }
 
 // TestGlobIgnoreDiscoveryPropagatesTheLiveEntryRefusal pins that discovery
@@ -406,13 +364,7 @@ func TestGlobIgnoreDiscoveryPropagatesTheLiveEntryRefusal(t *testing.T) {
 	budget := newGlobBudget("glob")
 	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
 	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over a %d-level tree holding %d entries per level against a ceiling of %d = %v, want a *globBudgetError; the refusal is being absorbed by discovery's best-effort arm", depth, perDir, ceiling, err)
-	}
-	if budgetErr.kind != budgetLiveEntries {
-		t.Fatalf("globBudgetError.kind = %v, want budgetLiveEntries", budgetErr.kind)
-	}
+	requireBudgetRefusal(t, err, "glob", budgetLiveEntries)
 }
 
 // patternScopeFixture builds a t.TempDir() holding a small sub/ (one .txt
@@ -482,14 +434,8 @@ func TestGlobIgnoreDiscoveryStillCoversEverythingForAWildcardPattern(t *testing.
 	root := patternScopeFixture(t, hugeCount)
 	stubMaxGlobDirEntries(t, 10)
 
-	matches, err := NewLocalExecutionEnvironment(root).Glob(t.Context(), "**/*.txt", root, false)
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf(`Glob("**/*.txt") over a base with a %d-file huge/ sibling and a lowered entry cap = (%v, %v), want a *globBudgetError`, hugeCount, matches, err)
-	}
-	if budgetErr.kind != budgetEntries {
-		t.Fatalf("globBudgetError.kind = %v, want budgetEntries", budgetErr.kind)
-	}
+	_, err := NewLocalExecutionEnvironment(root).Glob(t.Context(), "**/*.txt", root, false)
+	requireBudgetRefusal(t, err, "glob", budgetEntries)
 }
 
 // TestGlobIgnoreDiscoveryAppliesAnAncestorGitignoreAboveThePrefix proves the
@@ -786,13 +732,7 @@ func TestLoadIgnoreSetRefusesAnOversizedRulesFile(t *testing.T) {
 	budget := newGlobBudget("glob")
 	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
 	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over a %d-byte .gitignore with a per-file cap of %d = %v, want a *globBudgetError", fileBytes, fileCap, err)
-	}
-	if budgetErr.kind != budgetRulesFile {
-		t.Fatalf("globBudgetError.kind = %v, want budgetRulesFile", budgetErr.kind)
-	}
+	budgetErr := requireBudgetRefusal(t, err, "glob", budgetRulesFile)
 	if budgetErr.count > fileCap+1 {
 		t.Fatalf("read %d bytes before refusing, want no more than the cap of %d plus the byte that proves it was exceeded: the file was materialized first", budgetErr.count, fileCap)
 	}
@@ -841,13 +781,7 @@ func TestLoadIgnoreSetRefusesTooManyRetainedRules(t *testing.T) {
 	stubMaxGlobIgnoreTotalBytes(t, total)
 
 	set, budget, err := loadWholeIgnoreSet(t, root)
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over %d directories each carrying %d rules in a few dozen source bytes (combined source %d, far under the %d-byte budget) = %v, want a *globBudgetError: charging source bytes missed the %d compiled matchers entirely", dirs, rulesPerFile, sourceBytes, total, err, dirs*rulesPerFile)
-	}
-	if budgetErr.kind != budgetRulesTotal {
-		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
-	}
+	requireBudgetRefusal(t, err, "glob", budgetRulesTotal)
 	if want := total + rulesPerFile*globIgnoreRuleBytes + sourceBytes/dirs; budget.ruleBytes > want {
 		t.Fatalf("retained %d bytes before refusing, want no more than %d (the budget plus the one file that crossed it, rules and source together): every rules file was compiled before anything refused", budget.ruleBytes, want)
 	}
@@ -877,13 +811,7 @@ func TestLoadIgnoreSetChargesALongRulesSource(t *testing.T) {
 	budget := newGlobBudget("glob")
 	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
 	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over one %d-byte rule line against a retention budget of %d = %v, want a *globBudgetError: the flat per-rule charge cannot see a matcher that big", lineBytes, total, err)
-	}
-	if budgetErr.kind != budgetRulesTotal {
-		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
-	}
+	requireBudgetRefusal(t, err, "glob", budgetRulesTotal)
 	if budget.ruleBytes < lineBytes {
 		t.Fatalf("ruleBytes = %d after refusing a %d-byte rule, want at least its source: the charge ignored the expression the matcher was built from", budget.ruleBytes, lineBytes)
 	}
@@ -965,13 +893,7 @@ func TestLoadIgnoreSetChargesRuleFreeFilesAgainstTheReadBudget(t *testing.T) {
 	stubMaxGlobIgnoreTotalBytes(t, total)
 
 	set, budget, err := loadWholeIgnoreSet(t, root)
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("loadIgnoreSet over %d rule-free files of %d bytes each against a read budget of %d = %v, want a *globBudgetError: the source a rule-free file is read from has to count", dirs, perFile, total, err)
-	}
-	if budgetErr.kind != budgetRulesTotal {
-		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
-	}
+	requireBudgetRefusal(t, err, "glob", budgetRulesTotal)
 	if len(set.dirs) != 0 {
 		t.Fatalf("retained %d matchers for rule-free files, want 0", len(set.dirs))
 	}
@@ -1164,13 +1086,7 @@ func TestRetainIgnoreFileSaturatesInsteadOfWrapping(t *testing.T) {
 	budget := newGlobBudget("glob")
 	budget.ruleBytes = int(^uint(0) >> 1)
 	err := budget.retainIgnoreFile(ignoreFileCost{rules: 1, source: 1})
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("retaining a charge past the top of int = %v, want a *globBudgetError", err)
-	}
-	if budgetErr.kind != budgetRulesTotal {
-		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
-	}
+	requireBudgetRefusal(t, err, "glob", budgetRulesTotal)
 	if budget.ruleBytes <= 0 {
 		t.Fatalf("ruleBytes = %d after saturation, want a positive saturated value rather than a wrap to a small number", budget.ruleBytes)
 	}
@@ -1411,13 +1327,7 @@ func TestRetainIgnoreFileChargesEachCost(t *testing.T) {
 	smallTotal := globIgnoreFileOverheadBytes + rules*globIgnoreRuleBytes - 1
 	stubMaxGlobIgnoreTotalBytes(t, smallTotal)
 	err := many.retainIgnoreFile(ignoreFileCost{rules: rules, source: rules})
-	budgetErr, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("retaining %d rules against a budget of %d = %v, want a *globBudgetError: each rule must be charged", rules, smallTotal, err)
-	}
-	if budgetErr.kind != budgetRulesTotal {
-		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
-	}
+	requireBudgetRefusal(t, err, "glob", budgetRulesTotal)
 }
 
 // TestCompiledIgnoreRulesMatchesGoGitignoreSkips pins the rule count the budget
