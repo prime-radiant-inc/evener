@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 var baseNow = time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
@@ -1656,11 +1657,9 @@ func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.loop.Start(context.Background())
+	t.Cleanup(h.loop.Stop)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for handler.count() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "background tick error logged", func() bool { return handler.count() > 0 })
 	if handler.count() == 0 {
 		h.loop.Stop()
 		t.Fatal("expected background tick error to be logged")
