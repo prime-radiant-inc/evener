@@ -799,6 +799,339 @@ func TestNewServiceAppliesDefaultHTTPTimeoutForPartialConfig(t *testing.T) {
 	}
 }
 
+func TestLoginSuccessPaths(t *testing.T) {
+	callbackNow := time.Date(2026, 5, 7, 23, 15, 0, 0, time.UTC)
+	manualNow := time.Date(2026, 5, 7, 23, 20, 0, 0, time.UTC)
+	browserFailureNow := time.Date(2026, 5, 7, 23, 25, 0, 0, time.UTC)
+	const redirectURI = "http://localhost:1455/auth/callback"
+	callbackResult := CallbackResult{Code: "callback-code", State: "expected-state"}
+	callbackTokens := TokenSet{
+		AccessToken:  "access-token",
+		RefreshToken: "refresh-token",
+		IDToken: testJWT(t, map[string]any{
+			"email":        "user@example.com",
+			"account_id":   "acct_123",
+			"workspace_id": "ws_123",
+		}),
+		TokenType: "Bearer",
+		Scope:     "openid profile email offline_access",
+		Expiry:    callbackNow.Add(time.Hour),
+	}
+	browserFailureTokens := TokenSet{
+		AccessToken:  "access-token",
+		RefreshToken: "refresh-token",
+		TokenType:    "Bearer",
+		Scope:        "openid profile email offline_access",
+		Expiry:       browserFailureNow.Add(time.Hour),
+	}
+	tests := []struct {
+		name             string
+		now              time.Time
+		waitResult       CallbackResult
+		waitErr          error
+		openBrowserErr   error
+		manualCode       string
+		wantExchangeCode string
+		checkExchangeURI bool
+		exchange         TokenSet
+		check            func(t *testing.T, status AuthStatus, gotPort int, stateDir string)
+	}{
+		{
+			name:             "callback path",
+			now:              callbackNow,
+			waitResult:       callbackResult,
+			wantExchangeCode: "callback-code",
+			checkExchangeURI: true,
+			exchange:         callbackTokens,
+			check: func(t *testing.T, status AuthStatus, gotPort int, stateDir string) {
+				if !status.SignedIn {
+					t.Fatal("SignedIn = false, want true")
+				}
+				if status.Source != AuthSourceOAuth {
+					t.Fatalf("Source = %q, want %q", status.Source, AuthSourceOAuth)
+				}
+				if status.Email != "user@example.com" {
+					t.Fatalf("Email = %q, want %q", status.Email, "user@example.com")
+				}
+				if gotPort != DefaultCallbackPort {
+					t.Fatalf("callback port = %d, want %d", gotPort, DefaultCallbackPort)
+				}
+				record, err := LoadAuth(stateDir, "openai")
+				if err != nil {
+					t.Fatalf("LoadAuth() error = %v", err)
+				}
+				if record.Email != "user@example.com" || record.AccountID != "acct_123" || record.WorkspaceID != "ws_123" {
+					t.Fatalf("stored record = %+v", record)
+				}
+			},
+		},
+		{
+			name:             "manual pasteback path",
+			now:              manualNow,
+			waitErr:          context.DeadlineExceeded,
+			manualCode:       "manual-code",
+			wantExchangeCode: "manual-code",
+			exchange: TokenSet{
+				AccessToken:  "manual-access-token",
+				RefreshToken: "manual-refresh-token",
+				TokenType:    "Bearer",
+				Scope:        "openid profile email offline_access",
+				Expiry:       manualNow.Add(2 * time.Hour),
+			},
+			check: func(t *testing.T, status AuthStatus, gotPort int, stateDir string) {
+				if !status.SignedIn {
+					t.Fatal("SignedIn = false, want true")
+				}
+				if gotPort != DefaultCallbackPort {
+					t.Fatalf("callback port = %d, want %d", gotPort, DefaultCallbackPort)
+				}
+				record, err := LoadAuth(stateDir, "openai")
+				if err != nil {
+					t.Fatalf("LoadAuth() error = %v", err)
+				}
+				if record.AccessToken != "manual-access-token" {
+					t.Fatalf("stored AccessToken = %q, want %q", record.AccessToken, "manual-access-token")
+				}
+			},
+		},
+		{
+			name:           "browser open failure is non-fatal",
+			now:            browserFailureNow,
+			waitResult:     callbackResult,
+			openBrowserErr: errors.New("browser unavailable"),
+			exchange:       browserFailureTokens,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			var expectedState string
+			var gotPort int
+			server := &stubCallbackServer{
+				redirectURI: redirectURI,
+				waitResult:  tt.waitResult,
+				waitErr:     tt.waitErr,
+			}
+
+			svc := newTestService(tt.now)
+			if tt.openBrowserErr != nil {
+				svc.openBrowser = func(string) error { return tt.openBrowserErr }
+			}
+			svc.startCallbackServer = func(_ context.Context, _ Config, port int, state string) (callbackServer, error) {
+				expectedState = state
+				gotPort = port
+				return server, nil
+			}
+			if tt.manualCode != "" {
+				svc.readRedirectURL = func(context.Context) (string, error) {
+					return server.redirectURI + "?code=" + tt.manualCode + "&state=" + expectedState, nil
+				}
+			}
+			svc.exchangeCode = func(ctx context.Context, client *http.Client, cfg Config, req TokenExchangeRequest) (TokenSet, error) {
+				if tt.wantExchangeCode != "" && req.Code != tt.wantExchangeCode {
+					t.Fatalf("Code = %q, want %q", req.Code, tt.wantExchangeCode)
+				}
+				if tt.checkExchangeURI {
+					if req.RedirectURI != server.redirectURI {
+						t.Fatalf("RedirectURI = %q, want %q", req.RedirectURI, server.redirectURI)
+					}
+					if strings.TrimSpace(req.CodeVerifier) == "" {
+						t.Fatal("CodeVerifier = empty, want generated verifier")
+					}
+				}
+				return tt.exchange, nil
+			}
+
+			status, err := svc.Login(context.Background(), stateDir, "openai")
+			if err != nil {
+				t.Fatalf("Login() error = %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, status, gotPort, stateDir)
+			}
+		})
+	}
+}
+
+func TestStatusReportsAuthSourceAndExpiry(t *testing.T) {
+	now := time.Date(2026, 5, 7, 23, 40, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		envKey string
+		record func() AuthRecord
+		check  func(t *testing.T, status AuthStatus)
+	}{
+		{
+			name: "signed out without env or stored auth",
+			check: func(t *testing.T, status AuthStatus) {
+				if status.SignedIn {
+					t.Fatal("SignedIn = true, want false")
+				}
+				if status.Source != AuthSourceSignedOut {
+					t.Fatalf("Source = %q, want %q", status.Source, AuthSourceSignedOut)
+				}
+			},
+		},
+		{
+			name:   "env key without stored auth",
+			envKey: "sk-env",
+			check: func(t *testing.T, status AuthStatus) {
+				if !status.SignedIn {
+					t.Fatal("SignedIn = false, want true")
+				}
+				if status.Source != AuthSourceEnv {
+					t.Fatalf("Source = %q, want %q", status.Source, AuthSourceEnv)
+				}
+			},
+		},
+		{
+			name:   "stored oauth takes precedence over env key",
+			envKey: "sk-env",
+			record: func() AuthRecord { return sampleAuthRecord() },
+			check: func(t *testing.T, status AuthStatus) {
+				if !status.SignedIn {
+					t.Fatal("SignedIn = false, want true")
+				}
+				if status.Source != AuthSourceOAuth {
+					t.Fatalf("Source = %q, want %q", status.Source, AuthSourceOAuth)
+				}
+			},
+		},
+		{
+			name:   "stored oauth reports email",
+			record: func() AuthRecord { return sampleAuthRecord() },
+			check: func(t *testing.T, status AuthStatus) {
+				if !status.SignedIn {
+					t.Fatal("SignedIn = false, want true")
+				}
+				if status.Source != AuthSourceOAuth {
+					t.Fatalf("Source = %q, want %q", status.Source, AuthSourceOAuth)
+				}
+				if status.Email != "user@example.com" {
+					t.Fatalf("Email = %q, want %q", status.Email, "user@example.com")
+				}
+			},
+		},
+		{
+			name: "expired access token with refresh token is refreshable",
+			record: func() AuthRecord {
+				record := sampleAuthRecord()
+				record.Expiry = now.Add(-time.Minute)
+				return record
+			},
+			check: func(t *testing.T, status AuthStatus) {
+				if status.NeedsLogin {
+					t.Fatal("NeedsLogin = true, want false: a refresh token is on file and ResolveRuntimeCredentials refreshes it on next use")
+				}
+				if !status.NeedsRefresh {
+					t.Fatal("NeedsRefresh = false, want true")
+				}
+			},
+		},
+		{
+			name: "expired access token with blank refresh token needs login",
+			record: func() AuthRecord {
+				record := sampleAuthRecord()
+				record.RefreshToken = "   "
+				record.Expiry = now.Add(-time.Minute)
+				return record
+			},
+			check: func(t *testing.T, status AuthStatus) {
+				if !status.NeedsLogin {
+					t.Fatal("NeedsLogin = false, want true: no usable refresh token to recover the session with")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oaitest.IsolateOpenAIAuth(t)
+			if tt.envKey != "" {
+				t.Setenv("OPENAI_API_KEY", tt.envKey)
+			}
+			stateDir := t.TempDir()
+			if tt.record != nil {
+				if err := SaveAuth(stateDir, "openai", tt.record()); err != nil {
+					t.Fatalf("SaveAuth() error = %v", err)
+				}
+			}
+
+			svc := newTestService(now)
+			status, err := svc.Status(stateDir, "openai")
+			if err != nil {
+				t.Fatalf("Status() error = %v", err)
+			}
+			tt.check(t, status)
+		})
+	}
+}
+
+func TestRuntimeCredentialsResolvesFromStoreOrEnv(t *testing.T) {
+	now := time.Date(2026, 5, 7, 23, 50, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		envKey     string
+		record     func() AuthRecord
+		wantBearer string
+		wantSource string
+	}{
+		{
+			name:   "stored oauth wins over env key",
+			envKey: "sk-env",
+			record: func() AuthRecord {
+				record := sampleAuthRecord()
+				record.AccessToken = "stored-access-token"
+				return record
+			},
+			wantBearer: "stored-access-token",
+			wantSource: AuthSourceOAuth,
+		},
+		{
+			name:       "env key when no stored auth",
+			envKey:     "sk-env",
+			wantBearer: "sk-env",
+			wantSource: AuthSourceEnv,
+		},
+		{
+			name: "fresh stored token",
+			record: func() AuthRecord {
+				record := sampleAuthRecord()
+				record.AccessToken = "stored-access-token"
+				record.Expiry = time.Date(2026, 5, 8, 1, 0, 0, 0, time.UTC)
+				return record
+			},
+			wantBearer: "stored-access-token",
+			wantSource: AuthSourceOAuth,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oaitest.IsolateOpenAIAuth(t)
+			if tt.envKey != "" {
+				t.Setenv("OPENAI_API_KEY", tt.envKey)
+			}
+			stateDir := t.TempDir()
+			if tt.record != nil {
+				if err := SaveAuth(stateDir, "openai", tt.record()); err != nil {
+					t.Fatalf("SaveAuth() error = %v", err)
+				}
+			}
+
+			svc := newTestService(now)
+			creds, err := svc.ResolveRuntimeCredentials(context.Background(), stateDir, "openai")
+			if err != nil {
+				t.Fatalf("ResolveRuntimeCredentials() error = %v", err)
+			}
+			if creds.BearerToken != tt.wantBearer {
+				t.Fatalf("BearerToken = %q, want %q", creds.BearerToken, tt.wantBearer)
+			}
+			if creds.Source != tt.wantSource {
+				t.Fatalf("Source = %q, want %q", creds.Source, tt.wantSource)
+			}
+		})
+	}
+}
+
 func newTestService(now time.Time) *Service {
 	tokens := TokenSet{
 		AccessToken:  "access-token",

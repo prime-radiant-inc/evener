@@ -49,6 +49,67 @@ func TestConfigDefaults(t *testing.T) {
 func TestAuthorizeURLContainsRequiredQueryParams(t *testing.T) {
 	cfg := DefaultConfig()
 	redirectURI := cfg.RedirectURI(1455)
+func TestAuthorizeURLQueryParameters(t *testing.T) {
+	type queryParam struct {
+		key  string
+		want string
+	}
+	tests := []struct {
+		name             string
+		port             int
+		state            string
+		challenge        string
+		openBrowser      bool
+		checkRedirectURI bool
+		wantEndpoint     string
+		wantQuery        []queryParam
+	}{
+		{
+			name:         "contains required query parameters",
+			port:         1455,
+			state:        "state-123",
+			challenge:    "challenge-456",
+			openBrowser:  true,
+			wantEndpoint: "https://auth.openai.com/oauth/authorize",
+			wantQuery: []queryParam{
+				{"response_type", "code"},
+				{"client_id", "app_EMoamEEZ73f0CkXaXp7hrann"},
+				{"redirect_uri", "http://localhost:1455/auth/callback"},
+				{"scope", "openid profile email offline_access"},
+				{"code_challenge_method", "S256"},
+				{"id_token_add_organizations", "true"},
+				{"codex_cli_simplified_flow", "true"},
+				{"originator", "pi"},
+			},
+		},
+		{
+			name:             "uses localhost callback redirect",
+			port:             17777,
+			state:            "state-123",
+			challenge:        "challenge-456",
+			checkRedirectURI: true,
+			wantQuery: []queryParam{
+				{"redirect_uri", "http://localhost:17777/auth/callback"},
+			},
+		},
+		{
+			name:      "propagates state and PKCE challenge",
+			port:      1455,
+			state:     "csrf-state",
+			challenge: "pkce-code-challenge",
+			wantQuery: []queryParam{
+				{"state", "csrf-state"},
+				{"code_challenge", "pkce-code-challenge"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			redirectURI := cfg.RedirectURI(tt.port)
+			if tt.checkRedirectURI && redirectURI != "http://localhost:17777/auth/callback" {
+				t.Fatalf("RedirectURI(17777) = %q, want localhost callback", redirectURI)
+			}
 
 	authURL, err := cfg.AuthorizeURL(AuthorizeURLOptions{
 		RedirectURI:   redirectURI,
@@ -59,11 +120,27 @@ func TestAuthorizeURLContainsRequiredQueryParams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthorizeURL returned error: %v", err)
 	}
+			authURL, err := cfg.AuthorizeURL(AuthorizeURLOptions{
+				RedirectURI:   redirectURI,
+				State:         tt.state,
+				CodeChallenge: tt.challenge,
+				OpenBrowser:   tt.openBrowser,
+			})
+			if err != nil {
+				t.Fatalf("AuthorizeURL returned error: %v", err)
+			}
 
 	parsed, err := url.Parse(authURL)
 	if err != nil {
 		t.Fatalf("Parse(%q) returned error: %v", authURL, err)
 	}
+			parsed, err := url.Parse(authURL)
+			if err != nil {
+				t.Fatalf("Parse(%q) returned error: %v", authURL, err)
+			}
+			if tt.wantEndpoint != "" && (parsed.Scheme != "https" || parsed.Host != "auth.openai.com" || parsed.Path != "/oauth/authorize") {
+				t.Fatalf("authorize endpoint = %s, want %s", parsed.String(), tt.wantEndpoint)
+			}
 
 	if parsed.Scheme != "https" || parsed.Host != "auth.openai.com" || parsed.Path != "/oauth/authorize" {
 		t.Fatalf("authorize endpoint = %s, want https://auth.openai.com/oauth/authorize", parsed.String())
@@ -135,6 +212,13 @@ func TestAuthorizeURLPropagatesStateAndPKCEChallenge(t *testing.T) {
 	}
 	if got := query.Get("code_challenge"); got != "pkce-code-challenge" {
 		t.Fatalf("code_challenge = %q, want %q", got, "pkce-code-challenge")
+			query := parsed.Query()
+			for _, param := range tt.wantQuery {
+				if got := query.Get(param.key); got != param.want {
+					t.Fatalf("query[%s] = %q, want %q", param.key, got, param.want)
+				}
+			}
+		})
 	}
 }
 

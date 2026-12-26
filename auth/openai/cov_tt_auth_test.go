@@ -204,10 +204,35 @@ func TestLoginManualRedirectParseFailure(t *testing.T) {
 	svc := newTestService(time.Date(2026, 5, 8, 0, 0, 0, 0, time.UTC))
 	svc.startCallbackServer = func(context.Context, Config, int, string) (callbackServer, error) {
 		return covBlockingCallbackServer(), nil
+func TestLoginManualRedirectErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		redirect string
+		wantErr  error
+	}{
+		{
+			name:     "relative redirect URL without scheme or host",
+			redirect: "/relative-no-scheme?code=c",
+			wantErr:  ErrInvalidRedirectURL,
+		},
+		{
+			name:     "state mismatch",
+			redirect: "http://localhost/auth/callback?code=c&state=WRONG",
+			wantErr:  ErrStateMismatch,
+		},
 	}
 	svc.readRedirectURL = func(context.Context) (string, error) {
 		return "/relative-no-scheme?code=c", nil // parses but fails the scheme/host guard
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newTestService(time.Date(2026, 5, 8, 0, 0, 0, 0, time.UTC))
+			svc.startCallbackServer = func(context.Context, Config, int, string) (callbackServer, error) {
+				return covBlockingCallbackServer(), nil
+			}
+			svc.readRedirectURL = func(context.Context) (string, error) {
+				return tt.redirect, nil
+			}
 
 	if _, err := svc.Login(context.Background(), t.TempDir(), "openai"); err == nil ||
 		!errors.Is(err, ErrInvalidRedirectURL) {
@@ -229,6 +254,11 @@ func TestLoginManualRedirectStateMismatch(t *testing.T) {
 	if _, err := svc.Login(context.Background(), t.TempDir(), "openai"); err == nil ||
 		!errors.Is(err, ErrStateMismatch) {
 		t.Fatalf("Login() error = %v, want ErrStateMismatch", err)
+			if _, err := svc.Login(context.Background(), t.TempDir(), "openai"); err == nil ||
+				!errors.Is(err, tt.wantErr) {
+				t.Fatalf("Login() error = %v, want %v", err, tt.wantErr)
+			}
+		})
 	}
 }
 
