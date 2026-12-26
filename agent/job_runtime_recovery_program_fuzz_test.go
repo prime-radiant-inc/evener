@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -291,10 +290,6 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 	output, total, truncated, err := jm.readOutput(res.JobID, shellInlineOutputBytes)
 	if err != nil || output != p.runtimeOutput || total != int64(len(p.runtimeOutput)) || truncated {
 		t.Fatalf("durable runtime output = %q, %d, %v, %v", output, total, truncated, err)
-	}
-	matches, err := jm.grepOutput(res.JobID, regexp.MustCompile(regexp.QuoteMeta(p.marker)))
-	if err != nil || len(matches) != 1 || matches[0].Line != p.marker {
-		t.Fatalf("durable runtime grep = %+v, %v", matches, err)
 	}
 
 	return jrrpRuntimeSummary{
@@ -745,10 +740,6 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	if err != nil || head != p.liveOutput || headTotal != int64(len(p.liveOutput)) || headTruncated {
 		t.Fatalf("terminal session output head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
-	matches, err := jm.grepOutput(rec.JobID, regexp.MustCompile(regexp.QuoteMeta(p.marker)))
-	if err != nil || len(matches) != 1 || matches[0].Line != p.marker {
-		t.Fatalf("terminal session grep = %+v, %v", matches, err)
-	}
 }
 
 // jrrpAssertPrunedOutputLifecycle runs a real OutputStore at a minimized
@@ -891,10 +882,6 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	output, total, truncated, err := restarted.readOutput(rec.JobID, shellInlineOutputBytes)
 	if err != nil || output != p.liveOutput || total != int64(len(p.liveOutput)) || truncated {
 		t.Fatalf("reconciled output = %q, %d, %v, %v", output, total, truncated, err)
-	}
-	matches, err := restarted.grepOutput(rec.JobID, regexp.MustCompile(regexp.QuoteMeta(p.marker)))
-	if err != nil || len(matches) != 1 || matches[0].Line != p.marker {
-		t.Fatalf("reconciled grep = %+v, %v", matches, err)
 	}
 	if err := restarted.reconcileLostJobs(); err != nil {
 		t.Fatalf("idempotent reconciliation: %v", err)

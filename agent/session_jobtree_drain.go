@@ -1265,14 +1265,10 @@ func isNoReportFailure(err error) bool {
 	return errors.Is(err, errBareTextWithoutResultTool) || errors.Is(err, errEmptyResponseExhausted)
 }
 
-// drainJobTree contains the drain loop behind an injectable recheck channel.
+// drainJobTreeWith contains the drain loop behind an injectable recheck channel.
 // Production always passes the session clock's ticker; deterministic tests can
 // explicitly drive rechecks without depending on wall time or advancing every
 // unrelated waiter on a shared fake clock.
-func (s *Session) drainJobTree(ctx context.Context, recheck <-chan time.Time) (string, error) {
-	return s.drainJobTreeWith(ctx, recheck, s.kickDriveTree, s.ProcessInputKind)
-}
-
 func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time, kick func(context.Context) error, process func(context.Context, string, []ImageAttachment, EntryKind) (string, error)) (string, error) {
 	s.clearDrainGraceTree()
 	defer s.clearDrainGraceTree()

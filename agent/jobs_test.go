@@ -6,9 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -314,27 +312,6 @@ func TestShellDurableStartForwardFailureRetainsOutputArtifacts(t *testing.T) {
 	t.Cleanup(func() { _ = jobstore.RemoveOutputArtifacts(outputPath) })
 }
 
-func TestCreateJobOutputForIDValidatesOwnerBeforeFilesystemAccess(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	filesystemAccessed := false
-	jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) {
-		filesystemAccessed = true
-		return nil, errors.New("unexpected filesystem access")
-	}
-	for _, jobID := range []string{
-		"job_invalid",
-		"job_02wMz5Txv1C3Hut0M8GCeB_000000000000",
-	} {
-		if _, _, err := jm.createJobOutputForID(jobID); err == nil {
-			t.Fatalf("createJobOutputForID(%q) succeeded", jobID)
-		}
-	}
-	if filesystemAccessed {
-		t.Fatal("createJobOutputForID reached filesystem before rejecting the owner")
-	}
-}
-
 type feedKey struct {
 	jm    *jobManager
 	jobID string
@@ -345,7 +322,7 @@ var (
 	feedOffsets   = map[feedKey]int64{}
 )
 
-// feedJob drives feedJobOutput with the running lifetime offset for a job,
+// feedJob drives feedJobOutputWithProvenance with the running lifetime offset for a job,
 // mirroring the production contract where each chunk's end offset is the job's
 // cumulative output byte count. Tests that feed the matcher directly (without an
 // OutputStore append) use this so the matcher's monotone-offset invariant holds
@@ -692,9 +669,6 @@ func TestJobManagerTerminalOutputValidatesRetainedSidecar(t *testing.T) {
 	if content, total, truncated, err := jm.readOutput(jobID, 1024); err == nil {
 		t.Fatalf("readOutput content=%q total=%d truncated=%v, want sidecar validation error", content, total, truncated)
 	}
-	if matches, err := jm.grepOutput(jobID, regexp.MustCompile(`more`)); err == nil {
-		t.Fatalf("grepOutput matches=%+v, want sidecar validation error", matches)
-	}
 }
 
 func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
@@ -733,13 +707,6 @@ func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
 	}
 	if content != "still running\n" || total != int64(len("still running\n")) || truncated {
 		t.Fatalf("readOutput = %q, %d, %v", content, total, truncated)
-	}
-	matches, err := jm.grepOutput(jobID, regexp.MustCompile(`running`))
-	if err != nil {
-		t.Fatalf("grepOutput returned error: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "still running" {
-		t.Fatalf("grepOutput matches = %+v, want retained running output", matches)
 	}
 }
 
@@ -923,27 +890,6 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 	got := recs[rec.JobID]
 	if got.Status != jobstore.StatusCancelled || got.Reason != "stopped_by_parent" {
 		t.Fatalf("record = %+v, want cancelled/stopped_by_parent despite watch cleanup failure", got)
-	}
-}
-
-func TestGrepOutputFileSkipsOverlongLine(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "job_A.log")
-	overlong := strings.Repeat("x", maxJobGrepLineBytes+1024) + "ready\n"
-	if err := os.WriteFile(path, []byte(overlong+"later ready\n"), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-
-	matches, err := grepOutputFile(path, regexp.MustCompile(`ready`), 4096, nil)
-	if err != nil {
-		t.Fatalf("grepOutputFile: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "later ready" {
-		t.Fatalf("matches = %+v, want only bounded later line", matches)
-	}
-	if matches[0].ByteOffset != int64(len(overlong)) {
-		t.Fatalf("byte offset = %d, want %d", matches[0].ByteOffset, len(overlong))
 	}
 }
 

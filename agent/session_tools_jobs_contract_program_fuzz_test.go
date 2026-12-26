@@ -124,23 +124,6 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 				t.Fatalf("delegate result violates JSON budget %d: %q", maxChars, first)
 			}
 		}
-
-		// Retained internal watch-send parsing remains a compatibility boundary
-		// even though the public job_watch surface rejects the field.
-		watchShapes := []map[string]any{
-			{},
-			{"send": map[string]any{}},
-			{"send": map[string]any{"to": "dlg_contract"}},
-			{"send": map[string]any{"to": "   "}},
-			{"send": "invalid"},
-		}
-		for _, args := range watchShapes {
-			first, firstErr := watchSendArg(args)
-			second, secondErr := watchSendArg(args)
-			if (firstErr == nil) != (secondErr == nil) || !jobtoolsSameWatchSend(first, second) {
-				t.Fatalf("watchSendArg is non-deterministic for %#v", args)
-			}
-		}
 	})
 }
 
@@ -167,11 +150,4 @@ func jobtoolsAssertStableStateResult(t *testing.T, call func() (any, error)) {
 	if firstState.Output != secondState.Output || string(firstJSON) != string(secondJSON) {
 		t.Fatalf("state result is non-deterministic")
 	}
-}
-
-func jobtoolsSameWatchSend(a, b *watchSendArgs) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.To == b.To
 }

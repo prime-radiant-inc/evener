@@ -68,26 +68,12 @@ func (c *delegateTreeController) supervisionSuppressedLocked(aggregate *delegate
 	return c.closing || aggregate.Phase == delegatestore.PhaseStopping || aggregate.PendingStopSeq != 0 || live.recoveryRequired
 }
 
-// BeginSettlement makes the final pending-steer decision and fences new work
-// while the runtime performs its last cleanup and samples terminal evidence.
-func (c *delegateTreeController) BeginSettlement(lease delegateLease) (*delegateSettlementClaim, bool, error) {
-	return c.BeginFinalization(lease, delegateSettlementOrdinary)
-}
-
-// BeginFinalization fences new runtime work and joins any quiet-attention write
-// that was already admitted for the exact generation. Only ordinary
-// finalization arbitrates pending steering.
-func (c *delegateTreeController) BeginFinalization(lease delegateLease, mode delegateSettlementMode) (*delegateSettlementClaim, bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	decision := c.reduceBeginFinalizationIntent(finishIntent{lease: lease, mode: mode})
-	return decision.claim, decision.continued, decision.err
-}
-
-// BeginRunFinalization binds the sampled run error to the exact settlement
-// claim. Packetless no-action authority requires this fact to be known and nil;
-// generic controller callers cannot obtain that authority through a claim whose
-// run result was not supplied.
+// BeginRunFinalization makes the final pending-steer decision and fences new
+// runtime work while the runtime performs its last cleanup and samples terminal
+// evidence, joining any quiet-attention write already admitted for the exact
+// generation. Only ordinary finalization arbitrates pending steering. It binds
+// the sampled run error to the exact settlement claim; packetless no-action
+// authority requires that error to be known and nil.
 func (c *delegateTreeController) BeginRunFinalization(lease delegateLease, mode delegateSettlementMode, runErr error) (*delegateSettlementClaim, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

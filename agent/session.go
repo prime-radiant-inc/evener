@@ -4215,8 +4215,8 @@ func (s *Session) recordOwedResultsLocked() error {
 // successful one: it returns nil and the turn is gone. That is how kata qm9y
 // lost every SessionStart hook exit with a green test suite.
 //
-// writeTranscript and writeTranscriptDurable are the only two doors to the
-// writer, so no call site has to know which side of that window it is on. A turn
+// writeTranscriptLocked and writeTranscriptDurableLocked are the only two doors
+// to the writer, so no call site has to know which side of that window it is on. A turn
 // written before attachTranscript is held; everything after goes straight
 // through. Both report a held turn as written (nil error), which is accurate —
 // it has not failed, it has not been flushed yet.

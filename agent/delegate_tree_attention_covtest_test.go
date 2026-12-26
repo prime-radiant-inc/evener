@@ -6,17 +6,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
-// TestReconcileDelegateAttentionFromTranscripts_NilController covers the
-// nil-controller guard (lines 64-65).
-func TestReconcileDelegateAttentionFromTranscripts_NilController(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	err := c.reconcileDelegateAttentionFromTranscriptsPreserving(nil)
-	if err == nil {
-		t.Fatal("expected error for nil controller")
-	}
-}
-
 // TestReconcileDelegateAttentionFromTranscripts_Empty covers the happy path
 // with no eligible delegates (lines 70-76, 96-100).
 func TestReconcileDelegateAttentionFromTranscripts_Empty(t *testing.T) {

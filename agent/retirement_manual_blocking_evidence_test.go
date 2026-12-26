@@ -79,9 +79,14 @@ func startRunningRetirementShell(t *testing.T, root *Session) *jobstore.JobRecor
 // no owner result to deliver in these tests, and a NotifyPending record would
 // itself be evidence the transition assertions must not see.
 func finalizeRetirementShell(root *Session, jobID string) error {
-	return root.jobManager.finalizeWithRunNoNotification(jobID, func(*runningJob) (jobstore.Status, string, *int, error) {
-		return jobstore.StatusCompleted, "fixture_cleanup", nil, nil
-	})
+	jm := root.jobManager
+	jm.mu.Lock()
+	run := jm.running[jobID]
+	jm.mu.Unlock()
+	if run == nil {
+		return nil
+	}
+	return jm.finalizeKeptSync(run, jobstore.StatusCompleted, "fixture_cleanup", nil)
 }
 
 func appendRetirementJournalEvents(t *testing.T, root *Session, events ...jobstore.Event) {

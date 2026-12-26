@@ -332,7 +332,7 @@ appenders and exactly one drainer:
   `agent/session_notifications.go`).
 - **Watch outbox** — the durable pending watch sends (jobstore `watch_send_pending`
   records). Appended by the `jobManager`'s observation paths (`onSessionEvent`,
-  `feedJobOutput`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
+  `feedJobOutputWithProvenance`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
   drained by `drainPendingWatchSends` (`agent/session_watch_drain.go`), the **sole** executor
   of watch-send delivery.
 

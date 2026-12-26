@@ -10,7 +10,8 @@ import (
 // TestLiveWatchStatuses_StructuredFields pins the structured projection for
 // each trigger kind. It installs one real watch per case through the same
 // configureWatch path job_watch uses, then compares the row
-// liveWatchStatuses returns against the fields read straight off the config.
+// liveWatchStatusesForSession returns against the fields read straight off the
+// config.
 func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -111,10 +112,10 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 
 			got := jm.liveWatchStatusesForSession(jm.sessionID)
 			if len(got) != 1 {
-				t.Fatalf("liveWatchStatuses = %+v, want exactly one row", got)
+				t.Fatalf("liveWatchStatusesForSession = %+v, want exactly one row", got)
 			}
 			if !reflect.DeepEqual(got[0], want) {
-				t.Fatalf("liveWatchStatuses[0] = %+v, want %+v", got[0], want)
+				t.Fatalf("liveWatchStatusesForSession[0] = %+v, want %+v", got[0], want)
 			}
 		})
 	}
@@ -375,7 +376,7 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 
 	statuses := jm.liveWatchStatusesForSession(jm.sessionID)
 	if len(statuses) != 1 {
-		t.Fatalf("liveWatchStatuses = %+v, want exactly the one live watch", statuses)
+		t.Fatalf("liveWatchStatusesForSession = %+v, want exactly the one live watch", statuses)
 	}
 	if statuses[0].Deliveries != total {
 		t.Fatalf("Deliveries = %d, want %d", statuses[0].Deliveries, total)
@@ -431,7 +432,7 @@ func TestWatchDeliveryTimesStampFromTheJobManagerClock(t *testing.T) {
 
 	statuses := jm.liveWatchStatusesForSession(jm.sessionID)
 	if len(statuses) != 1 {
-		t.Fatalf("liveWatchStatuses = %+v, want one row", statuses)
+		t.Fatalf("liveWatchStatusesForSession = %+v, want one row", statuses)
 	}
 	want := []string{deliveredAt.UTC().Format(time.RFC3339Nano)}
 	if !reflect.DeepEqual(statuses[0].DeliveryTimes, want) {
@@ -531,7 +532,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 
 	got := jm.liveWatchStatusesForSession(jm.sessionID)
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("liveWatchStatuses = %+v, want the pure formatter's %+v", got, want)
+		t.Fatalf("liveWatchStatusesForSession = %+v, want the pure formatter's %+v", got, want)
 	}
 	for i := 1; i < len(got); i++ {
 		prev, cur := got[i-1], got[i]
@@ -541,7 +542,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 		}
 	}
 	if again := jm.liveWatchStatusesForSession(jm.sessionID); !reflect.DeepEqual(again, got) {
-		t.Fatalf("liveWatchStatuses is not stable across calls:\n%+v\n%+v", got, again)
+		t.Fatalf("liveWatchStatusesForSession is not stable across calls:\n%+v\n%+v", got, again)
 	}
 
 	// A manager with no watches keeps the non-nil empty answer the projection's
@@ -549,7 +550,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 	// session".
 	empty := newTestJM(t)
 	if rows := empty.liveWatchStatusesForSession(empty.sessionID); rows == nil || len(rows) != 0 {
-		t.Fatalf("liveWatchStatuses for a manager with no watches = %#v, want a non-nil empty slice", rows)
+		t.Fatalf("liveWatchStatusesForSession for a manager with no watches = %#v, want a non-nil empty slice", rows)
 	}
 }
 

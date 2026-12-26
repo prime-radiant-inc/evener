@@ -216,7 +216,7 @@ type ws_harness struct {
 	captured []jobNotification
 
 	// feedOffsets tracks each job's monotone lifetime output offset so
-	// feedJobOutput's monotone-offset contract holds across sequential feeds.
+	// feedJobOutputWithProvenance's monotone-offset contract holds across sequential feeds.
 	feedOffsets map[string]int64
 
 	// installedSnapshot mirrors the model's installed-id slice so applyClear

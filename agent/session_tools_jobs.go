@@ -27,8 +27,6 @@ const (
 	jobToolResultDefaultMaxChar = 20_000
 	jobToolResultMinJSONChars   = 800
 	jobManagerUnavailableReason = "job manager is not available"
-	maxJobGrepMatches           = 100
-	maxJobGrepLineBytes         = 4096
 	jobKindAgent                = "agent"
 	jobKindShell                = "shell"
 	jobPhaseStarting            = "starting"

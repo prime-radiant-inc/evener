@@ -93,7 +93,7 @@ type WatchCadenceInfo struct {
 // WatchStatusInfo describes one live watch with structured fields, so a
 // consumer can render its note and cadence without parsing the
 // watchConditionSummary prose that job_list hands the model. It is the
-// structured sibling of watchListEntry; liveWatchStatuses builds it from the
+// structured sibling of watchListEntry; liveWatchStatusesForSession builds it from the
 // same live registry under the same lock and visibility predicate.
 type WatchStatusInfo struct {
 	ID             string             `json:"id"`

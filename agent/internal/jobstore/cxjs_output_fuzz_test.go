@@ -92,9 +92,8 @@ func FuzzCxjsGrepReaderLimit(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data, pat []byte, patSel uint8, limitBytes, maxMatches, maxLineBytes int) {
 		// Bound the numeric knobs so the fuzzer can't drive gigantic allocations
-		// or plateau on identical huge budgets. grepReaderLimit's callers
-		// (GrepLimitLineBytes / GrepOutputFileLimitFromFile) guarantee limitBytes >= 1 before
-		// reaching it, so the harness honors that precondition. maxMatches and
+		// or plateau on identical huge budgets. grepReaderLimit's caller
+		// (GrepLimitLineBytes) guarantees limitBytes >= 1 before reaching it, so the harness honors that precondition. maxMatches and
 		// maxLineBytes still span their guard values (0, negative, > limit).
 		limitBytes = cxjs_boundInt(limitBytes, 1, 1<<16)
 		maxMatches = cxjs_boundInt(maxMatches, -4, 4096)

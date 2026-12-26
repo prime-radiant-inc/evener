@@ -377,13 +377,13 @@ func TestOutputMatchHonorsScanOffsetThroughFeedPath(t *testing.T) {
 // the store-derived end offset exists to make correct: a running job's output store
 // already holds bytes the matcher was never fed (the watch did not exist while they
 // were produced), attach sets the scan offset to that lifetime length, and live
-// output is then appended via the real appendJobOutput -> feedJobOutput path.
+// output is then appended via the real appendJobOutput -> feedJobOutputWithProvenance path.
 //
 // The byte counts are chosen so the two feed strategies diverge: the matcher-local
 // 0-based counter the old Feed wrapper maintained would compute an end offset at or
 // below the scan offset for the first live chunk and SILENTLY DISCARD it, never
 // firing on live output; the store's lifetime Len() is already past the scan offset,
-// so the production FeedAt path fires. Reverting feedJobOutput's FeedAt(chunk,
+// so the production FeedAt path fires. Reverting feedJobOutputWithProvenance's FeedAt(chunk,
 // endOffset) call to Feed(chunk) makes this test fail at the "first live chunk must
 // fire" assertion.
 func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
@@ -565,7 +565,7 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 // TestAttachScanTokenStraddlingBoundaryFiresOnce drives the no-double-fire-across
 // -the-seam case under -race: a partial token is retained at attach (no newline),
 // the watch attaches (seeding the carry + scan offset), then the rest of the
-// token arrives via the real appendJobOutput->feedJobOutput path. The token must
+// token arrives via the real appendJobOutput->feedJobOutputWithProvenance path. The token must
 // fire EXACTLY once — the attach scan sees no complete matching line, and the
 // live FeedAt completes the seeded carry into one match.
 func TestAttachScanTokenStraddlingBoundaryFiresOnce(t *testing.T) {
@@ -1309,7 +1309,7 @@ func TestOutputMatchFiresInsideOneEnormousLine(t *testing.T) {
 // TestTerminalCatchupFiresInsideOneEnormousLine is the incident on the TERMINAL
 // path: a job that has already finished, whose output is one >4KB line with the
 // token buried in it. Catch-up used to scan through the line-based grep, which
-// skips any line over maxJobGrepLineBytes, so the catch-up the docs point agents
+// skips any line over its line-byte cap, so the catch-up the docs point agents
 // at was exactly as blind as the live watch used to be.
 func TestTerminalCatchupFiresInsideOneEnormousLine(t *testing.T) {
 	t.Parallel()

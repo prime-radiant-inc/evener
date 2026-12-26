@@ -13,25 +13,8 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// stableShellNotificationExcerpt
+// stableShellNotificationExcerptWithReadTranscript
 // ---------------------------------------------------------------------------
-
-func TestStableShellNotificationExcerpt_NilRecord(t *testing.T) {
-	t.Parallel()
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", nil)
-	if got.text != "" || got.complete {
-		t.Fatalf("expected empty excerpt for nil record, got %#v", got)
-	}
-}
-
-func TestStableShellNotificationExcerpt_NonTerminalRecord(t *testing.T) {
-	t.Parallel()
-	rec := &jobstore.JobRecord{JobID: "j1", Status: jobstore.StatusRunning}
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", rec)
-	if got.text != "" || got.complete {
-		t.Fatalf("expected empty excerpt for non-terminal record, got %#v", got)
-	}
-}
 
 func TestStableShellNotificationExcerptWithReadTranscript_OutputPathError(t *testing.T) {
 	t.Parallel()
@@ -136,36 +119,6 @@ func TestStableShellNotificationExcerptWithReadTranscript_DefaultPath(t *testing
 	got := stableShellNotificationExcerptWithReadTranscript(storePath, rec, transcriptReaderAbsent)
 	if got.text == "" {
 		t.Fatalf("expected non-empty excerpt from default path, got %#v", got)
-	}
-}
-
-func TestStableShellNotificationExcerpt_TruncatedOutput(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	// Create output larger than terminalExcerptBytes.
-	content := make([]byte, terminalExcerptBytes+100)
-	for i := range content {
-		content[i] = 'x'
-	}
-	outputPath := filepath.Join(dir, "output.log")
-	if err := os.WriteFile(outputPath, content, 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-	rec := &jobstore.JobRecord{
-		JobID:       "j1",
-		Status:      jobstore.StatusCompleted,
-		OutputPath:  outputPath,
-		OutputBytes: int64(len(content)),
-	}
-	got := stableShellNotificationExcerpt("/some/store/jobs.jsonl", rec)
-	if got.text == "" {
-		t.Fatalf("expected non-empty excerpt, got %#v", got)
-	}
-	if got.complete {
-		t.Fatal("expected incomplete (truncated) excerpt")
-	}
-	if !contains(got.text, "[excerpt truncated]") {
-		t.Fatalf("expected truncated marker, got %q", got.text)
 	}
 }
 
