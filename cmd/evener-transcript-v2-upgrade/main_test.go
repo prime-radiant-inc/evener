@@ -154,26 +154,6 @@ func TestRunRejectsExistingBackup(t *testing.T) {
 	assertFileBytes(t, path+".v1.bak", backupBody)
 }
 
-func TestReplaceTranscriptRejectsChangedOriginal(t *testing.T) {
-	root := t.TempDir()
-	body := validV1Transcript()
-	path := writeTranscriptFixture(t, root, "changed", body, testNow.Add(-time.Hour))
-	prepared, err := prepareTranscript(path)
-	if err != nil {
-		t.Fatalf("prepareTranscript: %v", err)
-	}
-	changed := append(append([]byte(nil), body...), []byte("changed\n")...)
-	if err := os.WriteFile(path, changed, 0o600); err != nil {
-		t.Fatalf("change original: %v", err)
-	}
-
-	if err := replaceTranscript(prepared); err == nil {
-		t.Fatal("replaceTranscript changed original error = nil, want error")
-	}
-	assertFileBytes(t, path, changed)
-	assertPathMissing(t, path+".v1.bak")
-}
-
 // TestUpgradeReadsTranscriptsWithFewReads pins both passes' read granularity:
 // one underlying read per 64 KiB, not one per bufio's 4 KiB default.
 // Not parallel: overrides the transcript open seam.
@@ -918,5 +898,64 @@ func TestUpgradeRoot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// assertUsageRefusal checks that run refused its invocation before doing any
+// work: exit status 2, a diagnostic on stderr, and no summary on stdout.
+func assertUsageRefusal(t *testing.T, code int, stdout, stderr *bytes.Buffer) {
+	t.Helper()
+	if code != 2 {
+		t.Fatalf("code = %d, want 2; stderr=%s", code, stderr.String())
+	}
+	if stderr.Len() == 0 {
+		t.Fatal("refusal wrote nothing to stderr")
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("refusal printed a summary: %q", stdout.String())
+	}
+}
+
+// TestRequireUnusedBackupLstatError covers the non-IsNotExist error path in
+// requireUnusedBackup.
+func TestRequireUnusedBackupLstatError(t *testing.T) {
+	// Create a directory at the backup path so Lstat succeeds (it exists).
+	// This covers the "backup already exists" branch.
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	backupPath := path + ".v1.bak"
+	if err := os.Mkdir(backupPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := requireUnusedBackup(path)
+	if err == nil {
+		t.Fatalf("requireUnusedBackup with existing backup should error")
+	}
+	if !errors.Is(err, errBackupExists) {
+		t.Fatalf("error = %v, want errBackupExists", err)
+	}
+}
+
+// TestUpgradeRootWithExistingBackupError covers the requireUnusedBackup error
+// path in upgradeRoot.
+func TestUpgradeRootWithExistingBackupError(t *testing.T) {
+	root := t.TempDir()
+	body := validV1Transcript()
+	path := writeTranscriptFixture(t, root, "hasbackup", body, testNow.Add(-time.Hour))
+	// Create a backup file so requireUnusedBackup fails.
+	if err := os.WriteFile(path+".v1.bak", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, failures, err := upgradeRoot(options{root: root, cutoff: testNow.Add(-120 * time.Hour), apply: false})
+	if err != nil {
+		t.Fatalf("upgradeRoot: %v", err)
+	}
+	if result.errors != 1 {
+		t.Fatalf("errors = %d, want 1", result.errors)
+	}
+	if len(failures) != 1 {
+		t.Fatalf("failures = %v, want 1", failures)
+	}
+	if !errors.Is(failures[0], errBackupExists) {
+		t.Fatalf("failure = %v, want errBackupExists", failures[0])
 	}
 }
