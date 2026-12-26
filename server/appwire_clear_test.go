@@ -46,8 +46,7 @@ func requireMutationErrorData(t *testing.T, err error, wantID string, wantOutcom
 }
 
 func TestServerAppWireThreadClearInvokesConfiguredClear(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	called := false
 	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error {
 		called = true
@@ -304,8 +303,7 @@ func TestServerAppWireThreadClearWaitsForAnInFlightInputStep(t *testing.T) {
 }
 
 func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -357,8 +355,7 @@ func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T
 }
 
 func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	interruptCalls := 0
@@ -417,8 +414,7 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 }
 
 func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
 
 	srv.SetProcessing(true)
@@ -501,8 +497,7 @@ func TestServerRejectsOldInstanceTurnMutationsAfterClear(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := NewServer(ServerConfig{})
-			setAppIdentity(t, srv, "local", "old")
+			srv := newIdentifiedTestServer(t, "local", "old")
 			prepared, err := PrepareAppIdentityForRef("local", "new", "local:old", "")
 			if err != nil {
 				t.Fatalf("prepare replacement: %v", err)
