@@ -132,15 +132,9 @@ func TestServeACPDelegationEqualKeyRaceAdmitsOnce(t *testing.T) {
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 		f.delegationChildHarness(harnessID, t.TempDir(), "echo-brief") +
 		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	held := f.startHeldTurn(client, entry)
-	defer f.cancelHeldTurn(client, entry, held.Turn)
-
+	_, entry, first, closeRoot := bootDelegationRoot(t, f)
+	defer closeRoot()
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	first := launchMCPHelperAfterBinding(t, stdio)
-	defer first.close()
-	initializeMCPHelper(t, first)
 	second := launchMCPHelperAfterBinding(t, stdio)
 	defer second.close()
 	initializeMCPHelper(t, second)
@@ -423,6 +417,75 @@ func TestServeACPDelegationReadCursorRefusals(t *testing.T) {
 	})
 }
 
+func TestServeACPDelegationReadCursorCases(t *testing.T) {
+	const (
+		bigHarness   = "child-big"
+		smallHarness = "child-small"
+	)
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(bigHarness, t.TempDir(), "big-text") +
+		f.delegationChildHarness(smallHarness, t.TempDir(), "echo-brief") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q, %q]\n", bigHarness, smallHarness))
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	big := startDelegation(t, session, 10, map[string]any{
+		"harness": bigHarness, "name": "big", "brief": "publish a long report", "request_id": "req-big-1",
+	})
+	small := startDelegation(t, session, 11, map[string]any{
+		"harness": smallHarness, "name": "small", "brief": "small report", "request_id": "req-small-1",
+	})
+	waitDelegationSettled(t, session, 20, big.Run)
+	waitDelegationSettled(t, session, 21, small.Run)
+
+	for _, tc := range []struct {
+		name           string
+		id             int
+		arguments      map[string]any
+		argumentsAfter func() map[string]any
+		wantManifest   int
+		wantCode       string
+	}{
+		{name: "empty arguments answer the manifest", id: 30, arguments: map[string]any{}, wantManifest: 2},
+		{name: "empty run and cursor answer the manifest", id: 31, arguments: map[string]any{"run": "", "cursor": ""}, wantManifest: 2},
+		{name: "run-less cursor refuses", id: 32, arguments: map[string]any{"cursor": "not-a-delegate-cursor"}, wantCode: "invalid_cursor"},
+		{name: "malformed cursor refuses before unknown run", id: 33, arguments: map[string]any{"run": "run-this-journal-does-not-hold", "cursor": "not-a-delegate-cursor"}, wantCode: "invalid_cursor"},
+		{name: "malformed cursor on a known run refuses", id: 34, arguments: map[string]any{"run": big.Run, "cursor": "not-a-delegate-cursor"}, wantCode: "invalid_cursor"},
+		{
+			name: "another run's cursor refuses",
+			id:   36,
+			argumentsAfter: func() map[string]any {
+				page := delegationReadReportFrom(t, delegationReadAnswerRaw(t, session, 35, map[string]any{
+					"run": big.Run, "wait_ms": 5000,
+				}))
+				if page.NextCursor == "" {
+					t.Fatalf("the long report answered no next_cursor, so the cross-run case cannot be posed")
+				}
+				return map[string]any{"run": small.Run, "cursor": page.NextCursor}
+			},
+			wantCode: "invalid_cursor",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			arguments := tc.arguments
+			if tc.argumentsAfter != nil {
+				arguments = tc.argumentsAfter()
+			}
+			if tc.wantManifest > 0 {
+				manifest := delegationReadManifestFrom(t, delegationReadAnswerRaw(t, session, tc.id, arguments))
+				if len(manifest.Children) != tc.wantManifest {
+					t.Fatalf("manifest carries %d children, want %d", len(manifest.Children), tc.wantManifest)
+				}
+				return
+			}
+			if code := delegationToolErrorCode(t, session, tc.id, "delegate_read", arguments); code != tc.wantCode {
+				t.Fatalf("%s refusal code = %q, want %q", tc.name, code, tc.wantCode)
+			}
+		})
+	}
+}
+
 // TestServeACPDelegationReadWaitsAreClamped pins the read wait bounds: a
 // negative wait answers at once and an oversized wait answers after the 5000 ms
 // ceiling, never after the requested interval.
@@ -485,11 +548,7 @@ func TestServeACPDelegationSendRefusesNarrowedAllowlist(t *testing.T) {
 			}
 			f.writeHarnesses(rootRow + childRows() +
 				fmt.Sprintf("\n[mcp.%s]\nchildren = [%q, %q]\n", harness, narrowHarness, keepHarness))
-			client, entry, closeOwner := f.boot("--acp-harness", harness)
-			held := f.startHeldTurn(client, entry)
-			stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-			session := launchMCPHelperAfterBinding(t, stdio)
-			initializeMCPHelper(t, session)
+			_, entry, session, closeRoot := bootDelegationHarnessRoot(t, f, harness)
 
 			narrow := startDelegation(t, session, 10, map[string]any{
 				"harness": narrowHarness, "name": "narrow",
@@ -497,9 +556,7 @@ func TestServeACPDelegationSendRefusesNarrowedAllowlist(t *testing.T) {
 			})
 			settled := waitDelegationSettled(t, session, 20, narrow.Run)
 
-			f.cancelHeldTurn(client, entry, held.Turn)
-			session.close()
-			closeOwner()
+			closeRoot()
 
 			// The current profile admits only the kept harness, so the resumed root's
 			// live intersection is non-empty while the existing child's harness is out.
@@ -508,16 +565,10 @@ func TestServeACPDelegationSendRefusesNarrowedAllowlist(t *testing.T) {
 			if err := os.Remove(filepath.Join(f.wd, "prompt-count")); err != nil && !os.IsNotExist(err) {
 				t.Fatalf("clear the first boot's prompt count: %v", err)
 			}
-			client, entry, closeOwner = f.boot("--resume", entry.SessionID)
-			defer closeOwner()
 			// A resumed root replays the first boot's admitted mutation, so the held
 			// turn needs an id the previous worker never used to reach the vendor.
-			held = f.startHeldTurnAs(client, entry, "mcp-hold-resumed")
-			defer f.cancelHeldTurnAs(client, entry, held.Turn, "mcp-hold-resumed")
-			stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
-			session = launchMCPHelperAfterBinding(t, stdio)
-			defer session.close()
-			initializeMCPHelper(t, session)
+			_, entry, session, closeRoot = bootDelegationResumedRoot(t, f, entry.SessionID, "mcp-hold-resumed")
+			defer closeRoot()
 
 			if code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
 				"child_id": narrow.ChildID, "after_run": settled.Run,
@@ -542,6 +593,27 @@ func assertNoDelegationRunGeneration(t *testing.T, stateDir, sessionID, childID 
 		if delegationEventGeneration(t, event, "run_started") == generation {
 			t.Fatalf("the refused send journaled a generation-%d run start for %s: %v", generation, childID, event)
 		}
+	}
+}
+
+// assertNonResumableFollowupRefuses sends one follow-up to a settled child that
+// never offered resume: it must refuse typed, journal no second run generation,
+// and carry the single resumability closure.
+func assertNonResumableFollowupRefuses(t *testing.T, f *acpMCPFixture, sessionID string, session *mcpSession, child delegationStartResult, brief, requestID string) {
+	t.Helper()
+	if code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
+		"child_id":   child.ChildID,
+		"after_run":  child.Run,
+		"brief":      brief,
+		"request_id": requestID,
+	}); code != "not_resumable" {
+		t.Fatalf("non-resumable follow-up refusal code = %q, want %q", code, "not_resumable")
+	}
+	assertNoDelegationRunGeneration(t, f.state, sessionID, child.ChildID, 2)
+	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, sessionID))
+	closed := journalEventsOfKind(events, child.ChildID, "delegate_resumability_closed")
+	if len(closed) != 1 {
+		t.Fatalf("the non-resumable child journaled %d resumability closures, want exactly 1: %v", len(closed), closed)
 	}
 }
 
@@ -773,15 +845,8 @@ func TestServeACPDelegationSpawnFailureClosesChild(t *testing.T) {
 			f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 				f.delegationChildHarness(harnessID, t.TempDir(), tc.mode) +
 				fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
-			client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-			defer closeOwner()
-			held := f.startHeldTurn(client, entry)
-			defer f.cancelHeldTurn(client, entry, held.Turn)
-
-			stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-			session := launchMCPHelperAfterBinding(t, stdio)
-			defer session.close()
-			initializeMCPHelper(t, session)
+			_, entry, session, closeRoot := bootDelegationRoot(t, f)
+			defer closeRoot()
 
 			start := startDelegation(t, session, 10, map[string]any{
 				"harness":    harnessID,
@@ -1726,15 +1791,8 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 				t.Fatalf("%s stop closure reason = %q, want %q", harnessID, got, "followup_limit")
 			}
 
-			resumedProc := startDelegationServe(t, f, "--resume", entry.SessionID)
-			client, entry = dialDelegationServe(f.ctx, t, resumedProc)
-			defer client.Close()
-			f.waitTurnSettled(client, entry, held.Turn)
-			_ = f.startHeldTurnAs(client, entry, "mcp-hold-restart-"+harnessID)
-			stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
-			session = launchMCPHelperAfterBinding(t, stdio)
-			defer session.close()
-			initializeMCPHelper(t, session)
+			client, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-restart-"+harnessID)
+			defer closeResumed()
 
 			// Recovery: the resumed root projects the child again, so its
 			// settled reports stay readable.
@@ -1811,15 +1869,8 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 		client.Close()
 		waitDelegationPeerExit(t, recordDir)
 
-		resumedProc := startDelegationServe(t, f, "--resume", entry.SessionID)
-		client, entry = dialDelegationServe(f.ctx, t, resumedProc)
-		defer client.Close()
-		f.waitTurnSettled(client, entry, held.Turn)
-		_ = f.startHeldTurnAs(client, entry, "mcp-hold-branch-resumable")
-		stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
-		session = launchMCPHelperAfterBinding(t, stdio)
-		defer session.close()
-		initializeMCPHelper(t, session)
+		client, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-branch-resumable")
+		defer closeResumed()
 
 		follow := sendDelegation(t, session, 30, map[string]any{
 			"child_id": child.ChildID, "after_run": child.Run,
@@ -1852,20 +1903,7 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 		if settled.Outcome != string(appwire.DelegateOutcomeFailed) {
 			t.Fatalf("abrupt-exit outcome = %q/%q, want %q", settled.Outcome, settled.Reason, appwire.DelegateOutcomeFailed)
 		}
-		if code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
-			"child_id":   child.ChildID,
-			"after_run":  child.Run,
-			"brief":      "follow-up to a dead child",
-			"request_id": "req-branch-non-resumable-2",
-		}); code != "not_resumable" {
-			t.Fatalf("non-resumable follow-up refusal code = %q, want %q", code, "not_resumable")
-		}
-		assertNoDelegationRunGeneration(t, f.state, entry.SessionID, child.ChildID, 2)
-
-		events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
-		if closed := journalEventsOfKind(events, child.ChildID, "delegate_resumability_closed"); len(closed) != 1 {
-			t.Fatalf("the non-resumable child journaled %d resumability closures, want exactly 1", len(closed))
-		}
+		assertNonResumableFollowupRefuses(t, f, entry.SessionID, session, child, "follow-up to a dead child", "req-branch-non-resumable-2")
 	})
 }
 

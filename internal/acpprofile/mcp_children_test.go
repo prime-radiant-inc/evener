@@ -42,6 +42,7 @@ func TestMCPChildrenFailIsolation(t *testing.T) {
 		{"malformed tools keeps children", "[mcp.codex]\ntools='yes'\nchildren=['opencode']\n", false, []string{"opencode"}},
 		{"non-string element fails whole children key", "[mcp.codex]\ntools=true\nchildren=['opencode',123]\n", true, nil},
 		{"children only leaves tools opted out", "[mcp.codex]\nchildren=['opencode','claude']\n", false, []string{"opencode", "claude"}},
+		{"well-formed children keeps tools", "[mcp.codex]\ntools=true\nchildren=['opencode','claude']\n", true, []string{"opencode", "claude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := loadMCPBlockProfile(t, tc.block)
