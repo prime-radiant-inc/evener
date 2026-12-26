@@ -171,11 +171,11 @@ func (c *cancellingClient) MergeGroupRuns(context.Context, string) ([]GroupRun, 
 	return nil, nil
 }
 
-// TestDroppedBranchesNameThisPRsMergeGroupRun pins the defect #6505 fixed and
-// #6514 landed: every drop names the merge-group run the operator should read,
-// resolved by the queue branch prefix because the branch carries the base tip,
-// never the PR head. It is parametrized over the reason so one assertion covers
-// every branch of the drop decision.
+// TestDroppedBranchesNameThisPRsMergeGroupRun pins that every drop names the
+// merge-group run the operator should read, resolved by the queue branch
+// prefix because the branch carries the base tip, never the PR head. It is
+// parametrized over the reason so one assertion covers every branch of the
+// drop decision.
 func TestDroppedBranchesNameThisPRsMergeGroupRun(t *testing.T) {
 	t.Parallel()
 	const (
@@ -221,19 +221,17 @@ func TestDroppedBranchesNameThisPRsMergeGroupRun(t *testing.T) {
 			if out.DropClass != tc.class {
 				t.Fatalf("DropClass = %v, want %v", out.DropClass, tc.class)
 			}
-			// The resolution the pre-#6514 suite could not see: the run, found
-			// by prefix, is named. If the run is not resolved the fallback names
-			// the prefix instead, so a run here is the strong claim.
+			// The run, found by prefix, is named. If the run is not resolved the
+			// fallback names the prefix instead, so a resolved run here is the
+			// strong claim.
 			if out.Run.Group == nil {
 				t.Fatalf("drop named no resolved run; fallback was %q", out.Run.String())
 			}
 			if out.Run.Group.DatabaseID != 123456789 || out.Run.Group.URL != runURL {
 				t.Fatalf("drop named run %d (%s), want %d (%s)", out.Run.Group.DatabaseID, out.Run.Group.URL, 123456789, runURL)
 			}
-			// The operator reads Reason, not Run: a drop line without the run in
-			// it sends them hunting through the Actions API, and asserting only
-			// the structured field would pass while the printed line lost it
-			// (the deleted shell suite checked those lines carried the URL).
+			// The operator reads Reason, not Run: Reason must name the run so a
+			// drop line does not send them hunting through the Actions API.
 			if !strings.Contains(out.Reason, runURL) {
 				t.Fatalf("drop reason = %q, want it to name the run at %s", out.Reason, runURL)
 			}
@@ -261,13 +259,13 @@ func TestUnconfirmedMergeRemoval(t *testing.T) {
 	}
 }
 
-// TestDropResolvesTheBaseTipRunAndNotThePRHead pins what #6514's base-tip
-// finding was about: the queue branch carries the base tip the queue tested on
-// top of, not the PR head, so the run is reached by branch prefix alone. A run
-// for another PR must not be picked just for being first in the list, and the
-// lookup is given no commit SHA to match on — the head would be the wrong one,
-// and a push to the queued PR between the drop and its detection would
-// redirect the lookup to a head that never got a merge-group run.
+// TestDropResolvesTheBaseTipRunAndNotThePRHead pins that the queue branch
+// carries the base tip the queue tested on top of, not the PR head, so the run
+// is reached by branch prefix alone. A run for another PR must not be picked
+// just for being first in the list, and the lookup is given no commit SHA to
+// match on: the head would be the wrong one, and a push to the queued PR
+// between the drop and its detection would redirect the lookup to a head that
+// never got a merge-group run.
 func TestDropResolvesTheBaseTipRunAndNotThePRHead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -308,8 +306,7 @@ func TestDropResolvesTheBaseTipRunAndNotThePRHead(t *testing.T) {
 
 // TestDropWithoutABaseSkipsTheRunLookup pins the fallbacks: a status read that
 // supplied no base has no prefix to filter by, so no run list is issued and the
-// reason names the run generically. #6514's suite asserted on the argv of that
-// skipped call; here the absence of the call is the assertion.
+// reason names the run generically.
 func TestDropWithoutABaseSkipsTheRunLookup(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
@@ -444,11 +441,9 @@ func TestSecondRunForThisPRIsTheOneNamed(t *testing.T) {
 	}
 }
 
-// TestFailedChecksDropNamesTheFailedSiblingRun is #8739's regression: several
-// workflows run on one merge-group branch, and the first prefix match can be a
-// successful sibling (Swift qualification) while the required check failed in
-// another workflow (CI). A failed_checks drop must name the failed run, not
-// whichever workflow happened to answer first.
+// TestFailedChecksDropNamesTheFailedSiblingRun pins that when several
+// workflows run on one merge-group branch, a failed_checks drop names the
+// failed run rather than whichever workflow happened to answer first.
 func TestFailedChecksDropNamesTheFailedSiblingRun(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -480,10 +475,9 @@ func TestFailedChecksDropNamesTheFailedSiblingRun(t *testing.T) {
 	}
 }
 
-// TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun is #8739's
-// second reproduction: the sibling workflow is still running, so `gh run list`
-// reports no failure conclusion for any of them. Pointing at the first sibling
-// sends the operator to the wrong workflow; the candidate's checks page names
+// TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun pins the
+// case where the sibling workflow is still running, so `gh run list` reports
+// no failure conclusion for any of them: the candidate's checks page names
 // the failed check on the merge-group commit instead.
 func TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun(t *testing.T) {
 	t.Parallel()
@@ -517,12 +511,11 @@ func TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun(t *testing.
 	}
 }
 
-// TestFailedChecksDropIgnoresAStaleCandidateFailure is the re-enqueue half of
-// #8739: the PR was dropped once on an older merge-group candidate that has a
-// completed failure, and is now dropped again while the newest candidate's
-// sibling workflows are still running. The failure scan must be limited to the
-// newest candidate's full branch and head SHA, so the old candidate's failure
-// cannot redirect the operator away from the new candidate's checks page.
+// TestFailedChecksDropIgnoresAStaleCandidateFailure pins a re-enqueue over an
+// older merge-group candidate with a completed failure: the failure scan is
+// limited to the newest candidate's full branch and head SHA, so the old
+// candidate's failure cannot redirect the operator away from the new
+// candidate's checks page.
 func TestFailedChecksDropIgnoresAStaleCandidateFailure(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -760,16 +753,15 @@ func TestMergedStateEndsTheRunWithoutAnEnqueue(t *testing.T) {
 	}
 }
 
-// TestMergedCommitWinsOverAStaleQueueSnapshot pins #6480's finding: the queue
-// snapshot can lag a merge, so a verdict read from it alone reports a PR that
-// already merged. The PR's own state decides.
+// TestMergedCommitWinsOverAStaleQueueSnapshot pins that the PR's own state
+// decides a merge: the queue snapshot can lag a merge, so a verdict read from
+// it alone reports a PR that already merged.
 //
 // The merge becomes visible only on the final observation, after the last
 // scheduled poll: the status reads stay OPEN with a queue entry for the whole
 // wait, and the merge lookup answers merged only once the deadline has passed.
-// That is the case a first-read merge cannot stand in for -- with the merge
-// visible up front the run exits before polling, and deleting the final
-// observation would still pass.
+// A merge visible up front would exit before polling, so the case depends on
+// the final observation after the last poll.
 func TestMergedCommitWinsOverAStaleQueueSnapshot(t *testing.T) {
 	t.Parallel()
 	const sha = "abcdef0123456789abcdef0123456789abcdef01"
@@ -807,9 +799,9 @@ func TestMergedCommitWinsOverAStaleQueueSnapshot(t *testing.T) {
 // entry another operator made for the same pull request after the initial
 // lookup. That entry then turns a refused mutation into reported success.
 //
-// The ordering is what makes the difference: the enqueue context's error has to
-// be read before the cancel, because cancelling sets it to Canceled whatever it
-// was, and a check that runs afterwards calls every failure uncertain.
+// The enqueue context's error is read before the cancel, because cancelling
+// sets it to Canceled whatever it was, so a check after the cancel would call
+// every failure uncertain.
 func TestAnExplicitMutationRefusalIsNotReconciled(t *testing.T) {
 	t.Parallel()
 	c := &fakeClient{
@@ -917,14 +909,9 @@ func TestTimeoutReportsThePositionAndState(t *testing.T) {
 	}
 }
 
-// TestWaitSleepsAtMostThePollInterval pins the poll's pacing: a long wait is
-// bounded to one poll interval per sleep, so the last sleep is the remaining
-// time rather than a full interval past the deadline.
-//
-// It also pins what a cancellation must do to that sleep: the wait wakes on the
-// context, reports an interrupt, and never takes the timeout branch. That is
-// the difference between an interrupted operator and one whose wait expired,
-// and the two are both exit codes a caller acts on differently.
+// TestCancelledWaitStopsPollingAndReportsAnInterrupt pins what a cancellation
+// does to the wait's sleep: the wait wakes on the context, reports an
+// interrupt, and never takes the timeout branch.
 func TestCancelledWaitStopsPollingAndReportsAnInterrupt(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -956,6 +943,9 @@ func TestCancelledWaitStopsPollingAndReportsAnInterrupt(t *testing.T) {
 	}
 }
 
+// TestWaitSleepsAtMostThePollInterval pins the poll's pacing: a long wait is
+// bounded to one poll interval per sleep, so the last sleep is the remaining
+// time rather than a full interval past the deadline.
 func TestWaitSleepsAtMostThePollInterval(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
@@ -1130,6 +1120,11 @@ func TestAConfirmedEnqueueThatIsGoneIsADropNotAFailure(t *testing.T) {
 	}
 }
 
+// TestReadStatusKeepsAnAnswerItsOwnAllowanceOutlived pins the distinction
+// readStatus makes with its two contexts: the read context bounds how long
+// the run waits, and the invocation context says whether the operator stopped
+// it. An answer that arrived before the read's allowance expired stands while
+// the invocation is live, and a cancelled invocation discards it.
 func TestReadStatusKeepsAnAnswerItsOwnAllowanceOutlived(t *testing.T) {
 	t.Parallel()
 	// The read's allowance is already spent when the call returns: expired before
@@ -1158,6 +1153,11 @@ func TestReadStatusKeepsAnAnswerItsOwnAllowanceOutlived(t *testing.T) {
 	}
 }
 
+// TestAWrappedRefusalIsStillAnAnswer pins that a refusal is still an answer
+// when it reaches the classifier wrapped, as Run's clients and the gh client
+// wrap it: matching through wrapping keeps a wrapped refusal from being
+// classified as an unknown outcome and reconciled against another operator's
+// queue entry. The expired flag does not override the refusal.
 func TestAWrappedRefusalIsStillAnAnswer(t *testing.T) {
 	t.Parallel()
 	refusal := &RefusalError{Detail: "the pull request is already in the merge queue, so --jump was refused"}
@@ -1584,35 +1584,23 @@ func (c *failingRecheckClient) Status(ctx context.Context, repo, pr string) (Sta
 	return c.fakeClient.Status(ctx, repo, pr)
 }
 
-// TestAnInterruptedRecheckIsNotATimeout pins that the operator's stop outranks a
-// position the run confirmed after the deadline.
-//
-// The first post-deadline poll confirms the PR is still queued at a known
-// position. The recheck after it is interrupted -- a SIGINT, the operator ending
-// the wait -- and the run has that position in hand. The fallback below the
-// interrupt check reports the confirmed position and exits 1, which the
-// documented workflow tells the caller to repeat by running the command again.
-// That is the wrong instruction for a wait the operator just cancelled: they
-// ended it, they did not ask to be told to run it. Exit 130 is the code that
-// says the wait was stopped rather than lost, and every other interrupt path
-// already returns it.
-//
-// The fallback is still right for the two endings beside this one: a recheck
-// that FAILS or runs out while the invocation is genuinely live leaves the run
-// with the confirmed position and no newer answer, which is a timeout.
+// TestAnInterruptedRecheckIsNotATimeout pins that the operator's stop outranks
+// a position the run confirmed after the deadline: the recheck after the last
+// poll is interrupted, and the run exits with the interrupt code instead of
+// reporting a timeout that tells the caller to repeat a wait they cancelled.
+// A recheck that fails or runs out while the invocation is live leaves the
+// confirmed position as a timeout with that position.
 func TestAnInterruptedRecheckIsNotATimeout(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := &interruptedRecheckClient{statuses: []Status{{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}}}
-	c.now = &now
-	c.cancel = cancel
-	clock := Clock{
-		Now: func() time.Time { return now },
-		// The sleep spends the wait, so the next read is a post-deadline poll.
-		Sleep: func(_ context.Context, d time.Duration) bool { now = now.Add(d); c.waited = true; return true },
-	}
+	c := &scriptedClient{statusScript: []scriptedStatus{
+		{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}},
+		{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}},
+		{cancel: cancel, err: context.Canceled},
+	}}
+	clock := c.clock(&now)
 	var stdout, stderr strings.Builder
 	if code := Run(ctx, opts(time.Second), c, clock, &stdout, &stderr); code != InterruptedExit {
 		t.Fatalf("Run = exit %d (stdout %q, stderr %q), want %d: the operator stopped the final recheck, and reporting a timeout at exit 1 tells the caller to repeat a wait they cancelled", code, stdout.String(), stderr.String(), InterruptedExit)
@@ -2098,22 +2086,19 @@ func TestACompleteReplyAfterTheSignalIsNotAQueueVerdict(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	clock := Clock{
-		Now: func() time.Time { return now },
-		// The sleep spends the budget, so the read that follows is the last
-		// observation and the one whose reply decides the run.
-		Sleep: func(_ context.Context, d time.Duration) bool { now = now.Add(d); return true },
-	}
-	c := &lateReplyClient{cancel: cancel}
+	c := &scriptedClient{statusScript: []scriptedStatus{
+		{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}},
+		{status: Status{ID: "PR_6499", State: mergedState, MergeCommit: new(string)}, cancel: cancel},
+	}}
+	clock := c.clock(&now)
 	var stdout, stderr strings.Builder
 	if code := Run(ctx, opts(30*time.Second), c, clock, &stdout, &stderr); code != InterruptedExit {
 		t.Fatalf("Run = exit %d, want %d: the reply arrived after the operator cancelled, and reporting its verdict says a wait they stopped reached its own conclusion (stdout %q)", code, InterruptedExit, stdout.String())
 	}
 	// The run has to have REACHED the final observation. A client that cancels on
-	// the initial status read never enters the wait, and the case then passes
-	// without exercising the path it names -- which is what an earlier version of
-	// this test did.
-	if c.observedAt == noLateRead {
+	// the initial status read never enters the wait, so at least one later read
+	// must have been made.
+	if c.statusCalls() <= 1 {
 		t.Fatal("the run never made a read after the initial one, so no reply arrived late and the case proves nothing about the one it exists to reject")
 	}
 	// The wait reported where the PR entered the queue, which is not a terminal
@@ -2195,24 +2180,24 @@ func (c *lateReplyClient) MergeGroupRuns(context.Context, string) ([]GroupRun, e
 }
 
 // TestAPollWhoseStatusQueryExhaustsItsBudgetStillGetsTheFinalObservation pins
-// the read site M1 is about: the status query inside a poll.
-//
-// The poll's own allowance bounds the status read, and a descendant holding the
-// output pipe can spend it after `gh pr view` has already answered that the PR is
-// not merged. The read then produces no status, and the run used to report that
-// as a lookup failure (exit 2) even though the invocation was live and the final
-// observation had an allowance of its own waiting. The merge that landed in that
-// window was never observed, and the caller was told nothing was decided.
-//
-// The poll keeps a sliver of the caller's wait, which is what makes the poll --
-// not the shared post-deadline allowance -- the budget that runs out. The status
-// read spends it, and the merge is visible to the observation that follows.
+// the status query inside a poll: its own allowance can run out under a live
+// invocation after `gh pr view` answered that the PR is not merged. The read
+// then has no status, and the poll's exhausted allowance is not the end of the
+// run because a final observation still follows. The poll keeps a sliver of the
+// wait so its own budget runs out, and the merge is visible to the observation
+// that follows.
 func TestAPollWhoseStatusQueryExhaustsItsBudgetStillGetsTheFinalObservation(t *testing.T) {
 	t.Parallel()
 	sha := "abcdef0123456789abcdef0123456789abcdef01"
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	c := &pollBudgetClient{sha: sha, now: &now}
-	c.statuses = []Status{{ID: "PR_6499", State: "OPEN", Entry: queueEntry(3)}}
+	c := &scriptedClient{
+		statusScript: []scriptedStatus{
+			{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(3)}},
+			{wait: true, advance: time.Second},
+		},
+		mergeScript: []scriptedMerge{{}, {}, {sha: sha, merged: true}},
+	}
+	c.now = &now
 	clock := Clock{
 		Now: func() time.Time { return now },
 		// The sleep leaves a millisecond of the caller's wait, so the poll reads
@@ -2267,26 +2252,18 @@ func (c *pollBudgetClient) MergedCommit(context.Context, string, string) (string
 	return c.sha, c.spent, nil
 }
 
-// TestAMergeThatOutlivedItsReadAllowanceIsStillAMerge pins the other two read
-// sites M2 names, where a decoded MERGED result was discarded because the read's
-// own allowance had expired.
+// TestAMergeThatOutlivedItsReadAllowanceIsStillAMerge pins that a decoded
+// MERGED answer outranks an expired read allowance at both merge read sites,
+// and only an operator cancellation outranks the answer:
 //
-// Both are M1's rule with the answer PRESENT instead of absent: a usable answer
-// outranks an expired read allowance, and only an operator cancellation outranks
-// the answer.
-//
-//   - mergedOutcome checked the read context, so a complete MERGED reply whose
-//     pipe a descendant held past the poll's allowance was thrown away and the
-//     run went on to report a timeout it had already been told not to.
-//   - startupEnding turned a nil error into the lookup failure whenever the
-//     starting allowance had expired, which discarded an initial status that
-//     reported MERGED before Execute ever reached its merge check.
+//   - mergedOutcome returns a complete MERGED reply even when the read's
+//     allowance expired while the pipe drained.
+//   - startupEnding returns no failure for a decoded starting status when the
+//     starting allowance expired alongside it.
 //
 // The allowance is already spent when the call returns, which is the state an
-// overrun leaves behind. Asserting the deadline the read RECEIVES rather than
-// waiting one out is the same choice TestAStalledStartingLookupIsBounded makes:
-// waiting a real allowance would spend the suite's half-minute proving a timer
-// fires, and the finding is about which context decides.
+// overrun leaves behind. Asserting that state directly keeps the case free of
+// a real allowance wait.
 func TestAMergeThatOutlivedItsReadAllowanceIsStillAMerge(t *testing.T) {
 	t.Parallel()
 	const sha = "abcdef0123456789abcdef0123456789abcdef01"
@@ -2552,19 +2529,13 @@ func (c *confirmedRefreshCancelledClient) Status(ctx context.Context, repo, pr s
 	return c.fakeClient.Status(ctx, repo, pr)
 }
 
-// TestASupplementalProbeThatTimesOutKeepsTheStatusItSupplemented pins the startup
-// medium: the status read answers, and the `gh pr view` probe that only upgrades
-// a queue read into a merge then spends the starting allowance.
-//
-// The probe is supplemental to the status, so its ending cannot discard the
-// position the run was given. `--wait 0` used to exit 2 there instead of naming
-// where the PR is queued, for a read that succeeded.
+// TestASupplementalProbeThatTimesOutKeepsTheStatusItSuppressed pins that the
+// `gh pr view` probe only upgrades a queue read into a merge, so its exhausted
+// allowance cannot discard the position the status read supplied.
 //
 // The allowance is already spent when the probe returns, which is the state an
 // overrun leaves behind. Driving startupProbeEnding with that ending asserts the
-// deadline rule rather than waiting a real thirty-second allowance out to prove a
-// timer fires -- the same choice TestAStalledStartingLookupIsBounded and
-// TestReadStatusKeepsAnAnswerItsOwnAllowanceOutlived make.
+// deadline rule rather than waiting a real thirty-second allowance out.
 func TestASupplementalProbeThatTimesOutKeepsTheStatusItSuppressed(t *testing.T) {
 	t.Parallel()
 	// refusalFor answered the probe's own read context: an inner spent allowance
@@ -2594,16 +2565,19 @@ func TestASupplementalProbeThatTimesOutKeepsTheStatusItSuppressed(t *testing.T) 
 	}
 }
 
-// TestASupplementalProbeKeepsThePositionEndToEnd is the same finding driven
-// through Execute: the status answers, the probe returns the allowance's ending,
-// and `--wait 0` reports the position rather than exit 2. A decoded merge still
-// wins over the status it supplements.
+// TestASupplementalProbeKeepsThePositionEndToEnd drives the supplemental probe
+// through Execute: the status answers, the probe returns the allowance's
+// ending, and `--wait 0` reports the position rather than exit 2. A decoded
+// merge still wins over the status it supplements.
 func TestASupplementalProbeKeepsThePositionEndToEnd(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	c := &startupProbeClient{}
-	c.statuses = []Status{{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(4)}}
-	out, exitErr := Execute(context.Background(), opts(0), c, (&fakeClock{now: now}).clock())
+	clock := &fakeClock{now: now}
+	c := &scriptedClient{
+		statusScript: []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(4)}}},
+		mergeScript:  []scriptedMerge{{err: context.DeadlineExceeded}},
+	}
+	out, exitErr := Execute(context.Background(), opts(0), c, clock.clock())
 	if exitErr != nil {
 		t.Fatalf("Execute: %v, want the position the status read reported: the probe that supplements it could not be read", exitErr)
 	}
@@ -2613,9 +2587,11 @@ func TestASupplementalProbeKeepsThePositionEndToEnd(t *testing.T) {
 
 	// A decoded merge still wins over the status it supplements.
 	const sha = "abcdef0123456789abcdef0123456789abcdef01"
-	merged := &startupProbeClient{sha: sha, mergeWins: true}
-	merged.statuses = []Status{{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(4)}}
-	out, exitErr = Execute(context.Background(), opts(0), merged, (&fakeClock{now: now}).clock())
+	merged := &scriptedClient{
+		statusScript: []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(4)}}},
+		mergeScript:  []scriptedMerge{{sha: sha, merged: true}},
+	}
+	out, exitErr = Execute(context.Background(), opts(0), merged, clock.clock())
 	if exitErr != nil {
 		t.Fatalf("Execute: %v, want the merge the probe read", exitErr)
 	}
@@ -2758,6 +2734,828 @@ func TestRunExitCodes(t *testing.T) {
 					t.Fatalf("last line = %q, want it to carry %q", last, field)
 				}
 			}
+		})
+	}
+}
+
+// TestAPostDeadlineAnswerIsThisInstantsQueue covers the reads that answer
+// after the deadline from each place a run makes them: the recheck after the
+// loop, the confirmation after an enqueue, and the wait's own poll. Each
+// answer arrives after the deadline, so it is this instant's queue and the
+// timeout verdict is exit 1 with the position it confirmed.
+func TestAPostDeadlineAnswerIsThisInstantsQueue(t *testing.T) {
+	cases := []struct {
+		name         string
+		wait         time.Duration
+		client       *scriptedClient
+		wantExit     int
+		wantPosition int64
+	}{
+		{
+			name: "stalled recheck after a post-deadline poll",
+			wait: time.Second,
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}, advance: finalObservationAllowance - time.Millisecond},
+				{wait: true},
+			}},
+			wantExit:     1,
+			wantPosition: 4,
+		},
+		{
+			name: "failed recheck after a post-deadline poll",
+			wait: time.Second,
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(4)}},
+				{err: errors.New("read tcp: connection reset by peer")},
+			}},
+			wantExit:     1,
+			wantPosition: 4,
+		},
+		{
+			name: "post-deadline confirmation with a stalled recheck",
+			wait: 2 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{spend: 2 * time.Second}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(7)}, advance: finalObservationAllowance - time.Millisecond},
+					{wait: true},
+				},
+			},
+			wantExit:     1,
+			wantPosition: 7,
+		},
+		{
+			name: "confirmation answering after the deadline",
+			wait: time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(5)}, advance: 2 * finalObservationAllowance},
+				},
+			},
+			wantExit:     1,
+			wantPosition: 5,
+		},
+		{
+			name: "poll answering after the deadline",
+			wait: time.Second,
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN"}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(9)}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(9)}, advance: time.Millisecond},
+				{err: context.DeadlineExceeded},
+			}},
+			wantExit:     1,
+			wantPosition: 9,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			c := tc.client
+			clock := c.clock(&now)
+			var stdout, stderr strings.Builder
+			code := Run(context.Background(), opts(tc.wait), c, clock, &stdout, &stderr)
+			if code != tc.wantExit {
+				t.Fatalf("Run = exit %d (stdout %q, stderr %q), want %d", code, stdout.String(), stderr.String(), tc.wantExit)
+			}
+			if !strings.Contains(stdout.String(), fmt.Sprintf("position=%d", tc.wantPosition)) {
+				t.Fatalf("stdout %q does not name position=%d: the post-deadline answer was discarded", stdout.String(), tc.wantPosition)
+			}
+		})
+	}
+}
+
+// TestTheConfirmationDrawsOnThePostDeadlineAllowance covers the confirmation
+// read after an enqueue: a spent wait leaves a post-deadline allowance, a
+// read that starts before the deadline is given the shared allowance rather
+// than the fraction of the wait left, and a run with no wait starts that
+// allowance when the confirmation starts.
+func TestTheConfirmationDrawsOnThePostDeadlineAllowance(t *testing.T) {
+	cases := []struct {
+		name   string
+		wait   time.Duration
+		client *scriptedClient
+		check  func(t *testing.T, out Outcome, exitErr *ExitError, c *scriptedClient)
+	}{
+		{
+			name: "confirmation after the wait spent",
+			wait: time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{spend: time.Second}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(2)}, refuseExpired: true},
+				},
+			},
+			check: func(t *testing.T, out Outcome, exitErr *ExitError, _ *scriptedClient) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the confirmation to draw on the post-deadline allowance and report where the accepted enqueue landed", exitErr)
+				}
+				if out.Kind != TimedOut || out.Position != 2 {
+					t.Fatalf("outcome = %+v, want TimedOut at position 2: the enqueue was accepted, the confirmation read confirmed it, and only the wait had run out", out)
+				}
+			},
+		},
+		{
+			name: "confirmation starts before the deadline",
+			wait: 2 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{spend: 2*time.Second - time.Millisecond}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(6)}},
+				},
+			},
+			check: func(t *testing.T, out Outcome, exitErr *ExitError, c *scriptedClient) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the confirmation to answer", exitErr)
+				}
+				var confirmation *scriptedCall
+				for _, call := range c.requests {
+					if call.Method == "Status" && call.AfterEnqueue {
+						confirmation = &call
+						break
+					}
+				}
+				if confirmation == nil {
+					t.Fatal("no status read followed the enqueue, so the confirmation was not made")
+				}
+				if !confirmation.HadDeadline || confirmation.Budget <= time.Second {
+					t.Fatalf("the confirmation was handed budget %v (deadline %v), want the shared post-deadline allowance: a mutation accepted just before expiry leaves it a sliver of the wait", confirmation.Budget, confirmation.HadDeadline)
+				}
+			},
+		},
+		{
+			name: "no wait with a lost reply",
+			wait: 0,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{spend: 2 * finalObservationAllowance, err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}, refuseExpired: true},
+				},
+			},
+			check: func(t *testing.T, out Outcome, exitErr *ExitError, _ *scriptedClient) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the confirmation read to happen and report where the enqueue landed", exitErr)
+				}
+				if out.Kind != Queued || out.Position != 1 {
+					t.Fatalf("outcome = %+v, want Queued at position 1: the mutation's ending was unknown, the read that followed found the entry", out)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			c := tc.client
+			clock := c.clock(&now)
+			out, exitErr := Execute(context.Background(), opts(tc.wait), c, clock)
+			tc.check(t, out, exitErr, c)
+		})
+	}
+}
+
+// TestTheWaitBoundsItsReads covers the deadlines reads receive after the
+// wait begins and after the enqueue: a wait's reads carry deadlines within
+// the wait, the post-deadline allowance is spent once rather than per read,
+// and every confirmation read after an enqueue carries a deadline.
+func TestTheWaitBoundsItsReads(t *testing.T) {
+	cases := []struct {
+		name       string
+		wait       time.Duration
+		client     *scriptedClient
+		useExecute bool
+		check      func(t *testing.T, c *scriptedClient, start, now time.Time, stdout string)
+	}{
+		{
+			name:   "a wait whose sleeps spend its budget",
+			wait:   60 * time.Second,
+			client: &scriptedClient{statusScript: []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}}}},
+			check: func(t *testing.T, c *scriptedClient, _, _ time.Time, stdout string) {
+				reads := c.readsAfterWait()
+				if len(reads) == 0 {
+					t.Fatalf("no read was made during the wait, so this case did not reach the path it exists to test (reads %d, stdout %q)", len(c.reads()), stdout)
+				}
+				if expired := c.expiredAfterWait(); expired != 0 {
+					t.Fatalf("%d read(s) were issued on a context that was already over, so those gh calls could never have started", expired)
+				}
+				for i, call := range reads {
+					if !call.HadDeadline {
+						t.Fatalf("poll read %d of %d was issued with a context carrying no deadline: the wait's budget bounds only the sleeps", i+1, len(reads))
+					}
+					if call.Budget > 2*pollInterval {
+						t.Fatal("a read was given a budget reaching past the end of the wait, so the limit the caller set is not the limit the reads obey")
+					}
+				}
+			},
+		},
+		{
+			name: "a wait whose reads spend the post-deadline allowance",
+			wait: time.Second,
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}, advance: finalObservationAllowance},
+			}},
+			check: func(t *testing.T, c *scriptedClient, start, now time.Time, stdout string) {
+				if len(c.readsAfterWait()) == 0 {
+					t.Fatalf("no read was made during the wait, so this case did not reach the path it exists to test (reads %d, stdout %q)", len(c.reads()), stdout)
+				}
+				if limit := time.Second + finalObservationAllowance; now.Sub(start) > limit {
+					t.Fatalf("the run went on for %v against a --wait of %v, want at most %v: each post-deadline read starting its own allowance is how --wait 1 spent about a minute reading", now.Sub(start), time.Second, limit)
+				}
+			},
+		},
+		{
+			name:       "confirmation read with no wait is bounded",
+			wait:       0,
+			client:     &scriptedClient{statusScript: []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN"}}, {status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}}}},
+			useExecute: true,
+			check:      checkFirstConfirmationBounded,
+		},
+		{
+			name:       "confirmation read with a wait is bounded",
+			wait:       60 * time.Second,
+			client:     &scriptedClient{statusScript: []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN"}}, {status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}}}},
+			useExecute: true,
+			check:      checkFirstConfirmationBounded,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			start := now
+			c := tc.client
+			clock := c.clock(&now)
+			var stdout, stderr strings.Builder
+			if tc.useExecute {
+				_, _ = Execute(context.Background(), opts(tc.wait), c, clock)
+			} else {
+				_ = Run(context.Background(), opts(tc.wait), c, clock, &stdout, &stderr)
+			}
+			tc.check(t, c, start, now, stdout.String())
+		})
+	}
+}
+
+func checkFirstConfirmationBounded(t *testing.T, c *scriptedClient, _, _ time.Time, _ string) {
+	var after []scriptedCall
+	for _, call := range c.callsTo("Status") {
+		if call.AfterEnqueue {
+			after = append(after, call)
+		}
+	}
+	if len(after) == 0 {
+		t.Fatalf("no status read followed the enqueue, so this case did not reach the read it exists to bound (reads %d)", c.statusCalls())
+	}
+	if !after[0].HadDeadline {
+		t.Fatal("the status read that decides whether the enqueue landed was issued on a context carrying no deadline: a stalled gh call there holds the command past the limit the caller set")
+	}
+}
+
+// TestStartingReadBoundedAndInterrupt covers the starting lookup: its read
+// carries a finite allowance, and a signal during it is the interrupt rather
+// than a lookup failure.
+func TestStartingReadBoundedAndInterrupt(t *testing.T) {
+	cases := []struct {
+		name         string
+		statuses     []scriptedStatus
+		injectCancel bool
+		cancelStep   int
+		check        func(t *testing.T, code int, stdout, stderr string, c *scriptedClient)
+	}{
+		{
+			name:     "a stalled starting lookup carries a deadline",
+			statuses: []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}}},
+			check: func(t *testing.T, _ int, _, _ string, c *scriptedClient) {
+				reads := c.callsTo("Status")
+				if len(reads) == 0 || !reads[0].HadDeadline {
+					t.Fatal("the first status read was issued on a context carrying no deadline: a stalled gh pr view holds the whole invocation before the wait it was asked for even starts")
+				}
+			},
+		},
+		{
+			name:         "a signal during the starting lookup is an interrupt",
+			statuses:     []scriptedStatus{{cancel: func() {}, wait: true}},
+			injectCancel: true,
+			cancelStep:   0,
+			check: func(t *testing.T, code int, _, stderr string, _ *scriptedClient) {
+				if code != InterruptedExit {
+					t.Fatalf("Run = exit %d, want %d: a starting read ended by the operator's signal is not a lookup failure", code, InterruptedExit)
+				}
+				if stderr == "" {
+					t.Fatal("an interrupted run wrote no diagnostic")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			c := &scriptedClient{statusScript: tc.statuses}
+			clock := c.clock(&now)
+			ctx := context.Background()
+			if tc.injectCancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				t.Cleanup(cancel)
+				c.statusScript[tc.cancelStep].cancel = cancel
+			}
+			var stdout, stderr strings.Builder
+			code := Run(ctx, opts(time.Hour), c, clock, &stdout, &stderr)
+			tc.check(t, code, stdout.String(), stderr.String(), c)
+		})
+	}
+}
+
+// TestEnqueueRequest covers the enqueue call itself: the request carries this
+// repository and pull request, a queued PR gets no enqueue call, and --jump
+// rides on the call. The requests are the arguments production code passed,
+// compared with the expected values in each row.
+func TestEnqueueRequest(t *testing.T) {
+	cases := []struct {
+		name         string
+		jump         bool
+		client       *scriptedClient
+		wantRepo     string
+		wantPRID     string
+		wantJump     bool
+		wantEnqueues int
+		wantRunCalls int
+		check        func(t *testing.T, out Outcome, exitErr *ExitError)
+	}{
+		{
+			name: "a queued no-jump enqueue",
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN"}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}},
+			}},
+			wantRepo:     "prime-radiant-inc/evener",
+			wantPRID:     "PR_6499",
+			wantJump:     false,
+			wantEnqueues: 1,
+			wantRunCalls: 0,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v", exitErr)
+				}
+				if out.Kind != Queued || out.Position != 1 {
+					t.Fatalf("outcome = %+v, want Queued at position 1", out)
+				}
+			},
+		},
+		{
+			name: "jump rides on the enqueue call",
+			jump: true,
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN"}},
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)}},
+			}},
+			wantRepo:     "prime-radiant-inc/evener",
+			wantPRID:     "PR_6499",
+			wantJump:     true,
+			wantEnqueues: 1,
+			wantRunCalls: -1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v", exitErr)
+				}
+			},
+		},
+		{
+			name: "jump on a queued PR is refused",
+			jump: true,
+			client: &scriptedClient{statusScript: []scriptedStatus{
+				{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(3)}},
+			}},
+			wantEnqueues: 0,
+			wantRunCalls: -1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr == nil {
+					t.Fatal("--jump on a queued PR must be refused")
+				}
+				if exitErr.Kind != JumpRefused || exitErr.Position != 3 {
+					t.Fatalf("refusal = %+v, want JumpRefused at position 3", exitErr)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			c := tc.client
+			clock := c.clock(&now)
+			req := opts(0)
+			req.Jump = tc.jump
+			out, exitErr := Execute(context.Background(), req, c, clock)
+			tc.check(t, out, exitErr)
+			enqueues := c.callsTo("Enqueue")
+			if len(enqueues) != tc.wantEnqueues {
+				t.Fatalf("enqueue calls = %d, want %d", len(enqueues), tc.wantEnqueues)
+			}
+			for _, call := range enqueues {
+				if call.Repo != tc.wantRepo || call.PR != tc.wantPRID || call.Jump != tc.wantJump {
+					t.Fatalf("enqueue request = repo %q pr %q jump %v, want repo %q pr %q jump %v", call.Repo, call.PR, call.Jump, tc.wantRepo, tc.wantPRID, tc.wantJump)
+				}
+			}
+			if tc.wantRunCalls >= 0 {
+				if got := len(c.callsTo("MergeGroupRuns")); got != tc.wantRunCalls {
+					t.Fatalf("run list was read %d time(s) on the enqueue path, want %d", got, tc.wantRunCalls)
+				}
+			}
+		})
+	}
+}
+
+// TestEnqueueOutcomes covers what the run reports after an enqueue: a reply
+// that named an entry keeps its position, a waiting run keeps waiting for the
+// outcome, a fresh status outranks the reply, a gone entry is a drop when the
+// reply named one and a failure when it did not, and a lost or expired reply
+// is reconciled against the queue.
+func TestEnqueueOutcomes(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
+	start := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name             string
+		wait             time.Duration
+		client           *scriptedClient
+		cancelStatusStep int
+		check            func(t *testing.T, out Outcome, exitErr *ExitError)
+	}{
+		{
+			name: "confirmed entry, refresh fails, no wait",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5}, err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the position the mutation's reply named", exitErr)
+				}
+				if out.Kind != Queued || out.Position != 5 {
+					t.Fatalf("outcome = %+v, want Queued at position 5: that is the entry the mutation returned", out)
+				}
+			},
+		},
+		{
+			name: "unconfirmed mutation, refresh fails",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr == nil || exitErr.Kind != LookupFailed {
+					t.Fatalf("refusal = %+v, want LookupFailed: no reply named an entry, so nothing established the enqueue", exitErr)
+				}
+			},
+		},
+		{
+			name: "confirmed entry, every read fails while waiting",
+			wait: 30 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5}, err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, waited Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the timeout verdict at the confirmed position", exitErr)
+				}
+				if waited.Kind != TimedOut || waited.Position != 5 || waited.QueueState != absent {
+					t.Fatalf("outcome = %+v, want TimedOut at position 5 and the state %q", waited, absent)
+				}
+			},
+		},
+		{
+			name: "operator cancels during confirmation without a wait",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5, State: "QUEUED"}}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{cancel: func() {}, wait: true},
+				},
+			},
+			cancelStatusStep: 1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr == nil || exitErr.Kind != Interrupted {
+					t.Fatalf("refusal = %+v, want Interrupted: the operator's stop outranks the confirmed position", exitErr)
+				}
+			},
+		},
+		{
+			name: "operator cancels during confirmation with a wait",
+			wait: 30 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5, State: "QUEUED"}}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{cancel: func() {}, wait: true},
+				},
+			},
+			cancelStatusStep: 1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr == nil || exitErr.Kind != Interrupted {
+					t.Fatalf("refusal = %+v, want Interrupted: a stop during the confirmation outranks the confirmed position even when a wait was asked for", exitErr)
+				}
+			},
+		},
+		{
+			name: "confirmed entry, refresh fails, then the queue merges",
+			wait: 90 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5}, err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+				},
+				mergeScript: []scriptedMerge{{}, {sha: sha, merged: true}},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v", exitErr)
+				}
+				if out.Kind != Merged || out.SHA != sha {
+					t.Fatalf("outcome = %+v, want Merged with sha %s: the wait had 90 seconds left and the queue merged the pull request inside it", out, sha)
+				}
+			},
+		},
+		{
+			name: "confirmed entry, mutation reported no failure, then the queue merges",
+			wait: 90 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5}}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+				},
+				mergeScript: []scriptedMerge{{}, {sha: sha, merged: true}},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v", exitErr)
+				}
+				if out.Kind != Merged || out.SHA != sha {
+					t.Fatalf("outcome = %+v, want Merged with sha %s: the mutation named the entry, only the confirmation failed, and the wait had 90 seconds left", out, sha)
+				}
+			},
+		},
+		{
+			name: "confirmed entry, refresh fails, then the queue drops it",
+			wait: 90 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5}, err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+				},
+				drop: &DropEvent{CreatedAt: start.Add(-time.Minute), Reason: "failed_checks"},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the drop the poll observed", exitErr)
+				}
+				if out.Kind != Dropped || out.PRState != "OPEN" {
+					t.Fatalf("outcome = %+v, want Dropped: the poll after the confirmation read the entry gone", out)
+				}
+			},
+		},
+		{
+			name: "fresh status outranks the confirmed entry",
+			wait: 90 * time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: &QueueEntry{Position: 5}, err: fmt.Errorf("gh: %w", ErrIncompleteReply)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{err: errors.New("read tcp: connection reset by peer")},
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(2)}},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v", exitErr)
+				}
+				if out.Kind != TimedOut || out.Position != 2 || out.QueueState != "QUEUED" {
+					t.Fatalf("outcome = %+v, want TimedOut at position 2 in QUEUED: that is the read the poll made, and it is newer than the mutation's reply", out)
+				}
+			},
+		},
+		{
+			name: "confirmed entry, confirmation finds it gone",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{entry: queueEntry(2)}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+				},
+				drop: &DropEvent{CreatedAt: start.Add(-time.Minute), Reason: "failed_checks"},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the drop reported", exitErr)
+				}
+				if out.Kind != Dropped {
+					t.Fatalf("outcome = %+v, want Dropped", out)
+				}
+				if out.DropClass != DropChecksFailed {
+					t.Fatalf("DropClass = %v, want %v: the queue's own removal reason was available and explains the drop", out.DropClass, DropChecksFailed)
+				}
+			},
+		},
+		{
+			name: "no reply named an entry and no read found one",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Base: "main"}},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr == nil {
+					t.Fatal("an enqueue that was never confirmed and left no entry was reported as success")
+				}
+				if exitErr.Kind != EnqueueLeftNoEntry {
+					t.Fatalf("kind = %v, want EnqueueLeftNoEntry: no reply named an entry and no read found one", exitErr.Kind)
+				}
+				if exitErr.PRState != "OPEN" {
+					t.Fatalf("refusal PRState = %q, want OPEN", exitErr.PRState)
+				}
+			},
+		},
+		{
+			name: "reply lost, read-back finds the queue entry",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{err: ErrIncompleteReply}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(2)}},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the queue entry the read found after a lost reply", exitErr)
+				}
+				if out.Kind != Queued || out.Position != 2 {
+					t.Fatalf("outcome = %+v, want Queued at position 2", out)
+				}
+			},
+		},
+		{
+			name: "reply lost, read-back finds no entry",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{err: ErrIncompleteReply}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, _ Outcome, exitErr *ExitError) {
+				if exitErr == nil || exitErr.Kind != EnqueueFailed {
+					t.Fatalf("refusal = %+v, want EnqueueFailed after a lost reply and a read that found no entry", exitErr)
+				}
+			},
+		},
+		{
+			name: "expired mutation is read back",
+			wait: time.Millisecond,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{wait: true, finish: time.Hour}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: mergedState}},
+				},
+			},
+			cancelStatusStep: -1,
+			check: func(t *testing.T, out Outcome, exitErr *ExitError) {
+				if exitErr != nil {
+					t.Fatalf("Execute: %v, want the queue read back and reported", exitErr)
+				}
+				if out.Kind != Merged {
+					t.Fatalf("outcome = %+v, want Merged: the enqueue expired and the read that followed found the pull request merged", out)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := start
+			c := tc.client
+			clock := c.clock(&now)
+			ctx := context.Background()
+			if tc.cancelStatusStep >= 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				t.Cleanup(cancel)
+				c.statusScript[tc.cancelStatusStep].cancel = cancel
+			}
+			out, exitErr := Execute(ctx, opts(tc.wait), c, clock)
+			tc.check(t, out, exitErr)
+		})
+	}
+}
+
+// TestEnqueueRefusalIsAnAnswer covers the enqueue failures that are answers:
+// an explicit refusal is not reconciled even when the deadline passed while
+// it returned, and a failed enqueue keeps gh's own text in the diagnostic.
+func TestEnqueueRefusalIsAnAnswer(t *testing.T) {
+	cases := []struct {
+		name   string
+		wait   time.Duration
+		client *scriptedClient
+		check  func(t *testing.T, exitErr *ExitError, c *scriptedClient)
+	}{
+		{
+			name: "an explicit refusal with time left",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{err: errors.New("gh: the pull request is already in the merge queue and --jump was refused")}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(3)}},
+				},
+			},
+			check: func(t *testing.T, exitErr *ExitError, _ *scriptedClient) {
+				if exitErr == nil {
+					t.Fatal("an enqueue GitHub refused was reported as success, from another operator's queue entry")
+				}
+				if exitErr.Kind != EnqueueFailed {
+					t.Fatalf("kind = %v, want EnqueueFailed: the call reported a refusal, which is an answer and not something to reconcile", exitErr.Kind)
+				}
+			},
+		},
+		{
+			name: "a refusal arriving across the deadline",
+			wait: time.Second,
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{
+					spend: time.Second - time.Millisecond,
+					wait:  true,
+					err:   &RefusalError{Detail: "the pull request is already in the merge queue, so --jump was refused"},
+				}},
+				statusScript: []scriptedStatus{
+					{status: Status{ID: "PR_6499", State: "OPEN"}},
+					{status: Status{ID: "PR_6499", State: "OPEN", Entry: queueEntry(3)}},
+				},
+			},
+			check: func(t *testing.T, exitErr *ExitError, c *scriptedClient) {
+				if exitErr == nil {
+					t.Fatal("a refused --jump was reported as success because another operator had queued the PR")
+				}
+				if exitErr.Kind != EnqueueFailed {
+					t.Fatalf("kind = %v, want EnqueueFailed: the call returned a refusal, which is an answer even when the allowance expired while its output drained", exitErr.Kind)
+				}
+				if got := c.statusCalls(); got != 1 {
+					t.Fatalf("%d status read(s) followed the refusal, want none: a refusal is an answer, and reconciling it is what let another operator's queue entry be reported as this invocation's success", got-1)
+				}
+			},
+		},
+		{
+			name: "a failed enqueue keeps gh's output",
+			client: &scriptedClient{
+				enqueueScript: []scriptedEnqueue{{err: errors.New("HTTP 422: Pull request is not mergeable")}},
+				statusScript:  []scriptedStatus{{status: Status{ID: "PR_6499", State: "OPEN"}}},
+			},
+			check: func(t *testing.T, exitErr *ExitError, _ *scriptedClient) {
+				if exitErr == nil || exitErr.Kind != EnqueueFailed {
+					t.Fatalf("refusal = %+v, want EnqueueFailed", exitErr)
+				}
+				if exitErr.Detail != "HTTP 422: Pull request is not mergeable" {
+					t.Fatalf("refusal Detail = %q, want gh's own text %q", exitErr.Detail, "HTTP 422: Pull request is not mergeable")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			c := tc.client
+			clock := c.clock(&now)
+			_, exitErr := Execute(context.Background(), opts(tc.wait), c, clock)
+			tc.check(t, exitErr, c)
 		})
 	}
 }
