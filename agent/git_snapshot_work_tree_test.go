@@ -60,15 +60,17 @@ func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
 		t.Fatalf("fixture: a non-zero exit = %v, want an *exec.ExitError", exitErr)
 	}
+	answers := truncationGitEnv{results: map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
+		"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
+	}}
 	env := failedStatusEnv{
-		results: map[string]execenv.ExecResult{
-			"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
-			"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
-			"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
-		},
-		status:  execenv.ExecResult{Stdout: " M a\n?? b\n", ExitCode: 128},
-		exitErr: exitErr,
+		truncationGitEnv: answers,
+		status:           execenv.ExecResult{Stdout: " M a\n?? b\n", ExitCode: 128},
+		exitErr:          exitErr,
 	}
+
 
 	_, _, modified, untracked, _, statusKnown, probeFailed := snapshotGit(context.Background(), env, root)
 	if statusKnown || probeFailed || modified != 0 || untracked != 0 {
