@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -181,5 +182,129 @@ func TestCoverageReportGathersMeasurementsFromOneDirectory(t *testing.T) {
 		if string(status) != step.status {
 			t.Errorf("after measuring %s: status line %q, want %q", step.measure, status, step.status)
 		}
+	}
+}
+
+// TestCoverageWorkflowPostsFailureStatusWhenAreasFail drives coverage.yml's
+// report and status-posting steps over gathered measurements so any failed or
+// missing area posts state=failure with the failed area count rather than a
+// false-green state=success.
+func TestCoverageWorkflowPostsFailureStatusWhenAreasFail(t *testing.T) {
+	t.Parallel()
+	jobs := readCacheWorkflow(t, ".github/workflows/coverage.yml")
+	reportJob := jobs["report"]
+	if !strings.Contains(reportJob.If, "always()") {
+		t.Errorf("coverage.yml report job if = %q, want always() so failed measure jobs still post failure status", reportJob.If)
+	}
+	reportIdx := slices.IndexFunc(reportJob.Steps, func(s cacheWorkflowStep) bool { return s.ID == "report" })
+	postIdx := slices.IndexFunc(reportJob.Steps, func(s cacheWorkflowStep) bool { return strings.Contains(s.Run, "statuses/$GITHUB_SHA") })
+	if reportIdx < 0 || postIdx < 0 {
+		t.Fatalf("coverage.yml report step = %d, post step = %d", reportIdx, postIdx)
+	}
+	if got, want := reportJob.Steps[postIdx].Env["MEASURE_RESULT"], "${{ needs.measure.result }}"; got != want {
+		t.Errorf("post step MEASURE_RESULT = %q, want %q", got, want)
+	}
+	if got, want := reportJob.Steps[postIdx].Env["REPORT_EXIT"], "${{ steps.report.outputs.exit_code }}"; got != want {
+		t.Errorf("post step REPORT_EXIT = %q, want %q", got, want)
+	}
+
+	root := writeCoverageWorkspace(t, nil)
+	completeDir := t.TempDir()
+	for _, mod := range []string{"app", "lib"} {
+		if out, err := runCoverageScript(t, root, []string{mod}, nil, "--measure", completeDir); err != nil {
+			t.Fatalf("measure %s: %v\n%s", mod, err, out)
+		}
+	}
+	oneMissingDir := t.TempDir()
+	if out, err := runCoverageScript(t, root, []string{"app"}, nil, "--measure", oneMissingDir); err != nil {
+		t.Fatalf("measure app: %v\n%s", err, out)
+	}
+	bothMissingDir := t.TempDir()
+
+	repo, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(repo, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraFlags := "--areas-file " + filepath.Join(root, "areas.txt") +
+		" --modules '" + rel + "/app " + rel + "/lib' --area 'app lib'"
+	reportScript := strings.Replace(
+		reportJob.Steps[reportIdx].Run,
+		`scripts/coverage/coverage-floor.sh --report "$RUNNER_TEMP/coverage"`,
+		`scripts/coverage/coverage-floor.sh `+extraFlags+` --report "$RUNNER_TEMP/coverage"`,
+		1,
+	)
+
+	for _, tc := range []struct {
+		name          string
+		covDir        string
+		measureResult string
+		wantState     string
+		wantCount     string
+		forbidOne     bool
+	}{
+		{"all areas measured", completeDir, "success", "state=success", "", false},
+		{"one area missing", oneMissingDir, "success", "state=failure", "1 ", false},
+		{"two areas missing", bothMissingDir, "success", "state=failure", "2 ", false},
+		{"measure job failed with zero unmeasured areas", completeDir, "failure", "state=failure", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runnerTemp := t.TempDir()
+			if err := os.Symlink(tc.covDir, filepath.Join(runnerTemp, "coverage")); err != nil {
+				t.Fatal(err)
+			}
+			ghOut := filepath.Join(runnerTemp, "out")
+			summary := filepath.Join(runnerTemp, "summary")
+			cmd := exec.Command("bash", "-eo", "pipefail", "-c", reportScript)
+			cmd.Env = append(os.Environ(), "GOWORK=", "RUNNER_TEMP="+runnerTemp, "GITHUB_OUTPUT="+ghOut, "GITHUB_STEP_SUMMARY="+summary)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("report step failed: %v\n%s", err, out)
+			}
+			outBytes, _ := os.ReadFile(ghOut)
+			_, reportExit, _ := strings.Cut(strings.TrimSpace(string(outBytes)), "exit_code=")
+
+			shim := t.TempDir()
+			calls := filepath.Join(shim, "gh-calls")
+			writeTestFile(t, filepath.Join(shim, "gh"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$GH_CALLS\"\n"), 0o755)
+			postCmd := exec.Command("bash", "-eo", "pipefail", "-c", reportJob.Steps[postIdx].Run)
+			postCmd.Env = append(os.Environ(),
+				"PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GH_CALLS="+calls,
+				"RUNNER_TEMP="+runnerTemp,
+				"MEASURE_RESULT="+tc.measureResult,
+				"REPORT_EXIT="+reportExit,
+				"GITHUB_REPOSITORY=o/r",
+				"GITHUB_SHA=deadbeef",
+				"RUN_URL=https://example.test/run/1",
+			)
+			if out, err := postCmd.CombinedOutput(); err != nil {
+				t.Fatalf("post step failed: %v\n%s", err, out)
+			}
+			argsRaw, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(strings.TrimSpace(string(argsRaw)), "\n")
+			if !slices.Contains(args, tc.wantState) {
+				t.Errorf("gh args = %q, missing %s", args, tc.wantState)
+			}
+			descIdx := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "description=") })
+			if descIdx < 0 {
+				t.Fatalf("gh args = %q, missing description", args)
+			}
+			desc := strings.TrimPrefix(args[descIdx], "description=")
+			if len(desc) > 140 {
+				t.Errorf("description length %d > 140: %q", len(desc), desc)
+			}
+			if tc.wantCount != "" && !strings.HasPrefix(desc, tc.wantCount) {
+				t.Errorf("description = %q, want prefix %q", desc, tc.wantCount)
+			}
+			if tc.forbidOne && strings.HasPrefix(desc, "1 ") {
+				t.Errorf("description = %q fabricates a 1-area count when 0 areas were unmeasured", desc)
+			}
+		})
 	}
 }

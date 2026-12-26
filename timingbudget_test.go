@@ -116,9 +116,10 @@ func runTimingBudgetFixture(t *testing.T, measuredPath, budgetPath, dir string, 
 // from its own, the measurement producers, and the scripts it sources.
 
 // TestTimingBudgetScriptForwardsCheckAndStrict pins the script's flag handling
-// on a run over budget: --check --strict exits nonzero with the verdict, and
-// --check alone prints the same verdict and exits 0, so --strict is what the
-// script forwards to make the exit nonzero.
+// on a run over budget: --check --strict exits nonzero with the verdict,
+// --check alone prints the same verdict and exits 0 outside CI, and --local
+// overrides CI=1 to keep the run warn-only (how merge_group avoids evicting
+// bystanders on load spikes while still failing on broken measurements).
 func TestTimingBudgetScriptForwardsCheckAndStrict(t *testing.T) {
 	measured := "SUM\texample.com/mod\t10.00\nCPU\texample.com/mod\t10.00\n"
 	budget := `{"metric":"package-cpu-seconds","perTestCeilingSeconds":3,"packages":{"example.com/mod":1}}`
@@ -133,6 +134,16 @@ func TestTimingBudgetScriptForwardsCheckAndStrict(t *testing.T) {
 	out, err = runTimingBudgetScript(t, measured, budget, []string{"--check"}, nil)
 	if err != nil || !strings.Contains(out, "FAIL  example.com/mod") {
 		t.Fatalf("--check alone must report the verdict and exit 0: %v\n%s", err, out)
+	}
+	out, err = runTimingBudgetScript(t, measured, budget, []string{"--check", "--local"}, []string{"CI=1"})
+	if err != nil || !strings.Contains(out, "FAIL  example.com/mod") {
+		t.Fatalf("--check --local under CI=1 must report the verdict and exit 0: %v\n%s", err, out)
+	}
+	// A broken measurement (missing CPU row for a Go package that ran tests)
+	// still fails under --check --local even with CI=1.
+	broken := "SUM\texample.com/mod\t1.00\nTEST\texample.com/mod\tTestA\t0.10\n"
+	if out, err = runTimingBudgetScript(t, broken, budget, []string{"--check", "--local"}, []string{"CI=1"}); err == nil {
+		t.Fatalf("broken measurement must fail under --check --local:\n%s", out)
 	}
 }
 
