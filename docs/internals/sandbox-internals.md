@@ -153,9 +153,10 @@ The policy itself depends only on what the user chose:
   path below the root's recorded location, and the path the kernel reports for
   the opened file. Where the kernel reports none, macOS refuses and Linux goes by
   the first two.
-  An entry of a folder being listed, searched or statted is judged against the
-  folder's path as the kernel reports it. Where the kernel reports none, macOS
-  refuses the folder and Linux works its path out from the root's recorded
+  A listing, glob or grep judges each entry by its place below the folder the
+  walk starts from, and a stat by its place in its parent folder, using the path
+  the kernel reports for that folder. Where the kernel reports none, macOS
+  refuses the walk or stat and Linux works the path out from the root's recorded
   location. A stat on macOS also judges the path reported for the entry itself.
   The plugin and skills carve-outs keep their follow-and-validate check.
 - Only the roots the user chose are bound writable. The worktree registry that
