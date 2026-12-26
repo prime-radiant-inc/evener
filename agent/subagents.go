@@ -411,13 +411,13 @@ func isRootOnlySubagentTool(name string) bool {
 // subagent, independent of rootOnlySubagentTools. That list's removal is
 // allowance-gated (a coordinator with delegation_allowance keeps its
 // members), but these exclusions are unconditional: ask_user cannot be asked
-// by a subagent (spec §7 point 1), and only the coordinator writes the session
-// URL list (#6080). The grant loop otherwise consults the PARENT's own
-// registry, where ask_user and the URL tools are legitimately registered on an
-// interactive root session. Without this check the loop has no reason to
-// reject them.
+// by a subagent (spec §7 point 1), only the coordinator writes the session
+// URL list (#6080), and starting sessions is a root-only grant. The grant
+// loop otherwise consults the PARENT's own registry, where ask_user and the
+// URL tools are legitimately registered on an interactive root session.
+// Without this check the loop has no reason to reject them.
 func protectedGrantTools() []string {
-	return []string{"ask_user", "urls_add", "urls_remove"}
+	return []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}
 }
 
 func isProtectedGrantTool(name string) bool {
@@ -1532,6 +1532,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.StartupWarnings = nil
 	// Ordinary children never inherit the parent's session-start role.
 	subCfg.Manager = false
+	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
 	subCfg.codeWorkerPool = s.codeWorkerPool

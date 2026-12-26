@@ -552,6 +552,11 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 			return err
 		}
 	}
+	if s.cfg.SessionSpawning && !s.isSubagentSession() {
+		if err := registerStartSessionTool(reg, s); err != nil {
+			return err
+		}
+	}
 	if s.modelSnapshot != nil {
 		if _, inline := inlineModelSnapshot(*s.modelSnapshot); !inline {
 			if err := registerModelListTool(reg, s); err != nil {
