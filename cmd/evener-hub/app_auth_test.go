@@ -2,11 +2,8 @@ package hub
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,21 +29,6 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-const copilotDeviceInstanceToml = "[providers.work]\nbase = \"github-copilot\"\n"
-
-// gatewayCopilotDeviceToml is a Copilot instance whose default model generates
-// through a separate API-key gateway. Its connection is still the account, so
-// Settings must offer the Copilot sign-in and not the gateway key.
-const gatewayCopilotDeviceToml = `
-[providers.work]
-base = "github-copilot"
-api_key_env = ["GATEWAY_KEY"]
-default_model = "claude-x"
-[providers.work.models."claude-x"]
-auth = "bearer"
-base_url = "https://gateway.example.com/v1"
-`
-
 // writeCopilotOAuthRecord stores a launchable Copilot record for instance.
 func writeCopilotOAuthRecord(t *testing.T, stateDir, instance, email string) githubcopilot.AuthRecord {
 	t.Helper()
@@ -60,105 +42,6 @@ func writeCopilotOAuthRecord(t *testing.T, stateDir, instance, email string) git
 		t.Fatalf("SaveAuth(%s): %v", instance, err)
 	}
 	return record
-}
-
-// copilotDeviceTransport scripts the GitHub endpoints a Copilot device
-// sign-in uses, so the hub runs its real device-flow code without a network.
-// Requests are counted by path, which is how a test proves a poll stayed
-// local.
-type copilotDeviceTransport struct {
-	mu            sync.Mutex
-	calls         map[string]int
-	device        string
-	polls         []string
-	user          string
-	session       string
-	userEntered   chan struct{}
-	userRelease   chan struct{}
-	userEnterOnce *sync.Once
-}
-
-func newCopilotDeviceTransport() *copilotDeviceTransport {
-	return &copilotDeviceTransport{
-		calls: map[string]int{},
-		device: `{"device_code":"device-code-1","user_code":"USER-1",` +
-			`"verification_uri":"https://github.com/login/device","expires_in":600,"interval":5}`,
-		polls: []string{`{"error":"authorization_pending"}`},
-		user:  `{"id":42,"login":"octocat","email":"octocat@example.test"}`,
-		session: fmt.Sprintf(`{"token":"copilot-session-token","expires_at":%d}`,
-			time.Now().Add(24*time.Hour).Unix()),
-	}
-}
-
-func (t *copilotDeviceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.mu.Lock()
-	t.calls[req.URL.Path]++
-	call := t.calls[req.URL.Path]
-	body := ""
-	var entered, release chan struct{}
-	var enterOnce *sync.Once
-	switch req.URL.Path {
-	case "/login/device/code":
-		body = t.device
-	case "/login/oauth/access_token":
-		index := min(call-1, len(t.polls)-1)
-		body = t.polls[index]
-	case "/user":
-		entered, release, enterOnce = t.userEntered, t.userRelease, t.userEnterOnce
-		body = t.user
-	case "/copilot_internal/v2/token":
-		body = t.session
-	default:
-		t.mu.Unlock()
-		return nil, fmt.Errorf("unexpected Copilot request path %q", req.URL.Path)
-	}
-	t.mu.Unlock()
-	if entered != nil {
-		enterOnce.Do(func() { close(entered) })
-	}
-	if release != nil {
-		<-release
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK, Status: "200 OK",
-		Header:  http.Header{"Content-Type": {"application/json"}},
-		Body:    io.NopCloser(strings.NewReader(body)),
-		Request: req,
-	}, nil
-}
-
-func (t *copilotDeviceTransport) callCount(path string) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.calls[path]
-}
-
-// blockAccountPreparation parks the account request until release runs and
-// returns the channel that reports it arrived.
-func (t *copilotDeviceTransport) blockAccountPreparation() (entered <-chan struct{}, release func()) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	enteredCh := make(chan struct{})
-	releaseCh := make(chan struct{})
-	t.userEntered, t.userRelease = enteredCh, releaseCh
-	t.userEnterOnce = &sync.Once{}
-	var once sync.Once
-	return enteredCh, func() { once.Do(func() { close(releaseCh) }) }
-}
-
-// newCopilotDeviceTestController builds a hermetic controller over providers
-// whose GitHub and Copilot endpoints are the transport's, with a movable clock.
-func newCopilotDeviceTestController(t *testing.T, providers string) (*hubAuthController, *copilotDeviceTransport, *time.Time) {
-	t.Helper()
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, providers))
-	transport := newCopilotDeviceTransport()
-	ctrl.client = &http.Client{Transport: transport}
-	ctrl.copilotService = githubcopilot.NewService(ctrl.copilotCfg, ctrl.client)
-	now := time.Now()
-	ctrl.now = func() time.Time { return now }
-	return ctrl, transport, &now
 }
 
 // TestAuth_CopilotStatusReportsTheStoredRecord is the signed-in half of the
@@ -1177,20 +1060,6 @@ func TestHubRPCAuthStoresOAuthWhereTheRegistryReads(t *testing.T) {
 	if _, err := authopenai.LoadAuth(registryRoot, "openai-codex"); !errors.Is(err, authopenai.ErrAuthNotFound) {
 		t.Fatalf("LoadAuth(%s) err=%v, want ErrAuthNotFound after logout", registryRoot, err)
 	}
-}
-
-func hubAuthTestJWT(t *testing.T, payload map[string]any) string {
-	t.Helper()
-	headerBytes, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return base64.RawURLEncoding.EncodeToString(headerBytes) + "." +
-		base64.RawURLEncoding.EncodeToString(payloadBytes) + "."
 }
 
 func TestAuth_List_IncludesAllProviders(t *testing.T) {
@@ -2218,27 +2087,6 @@ func authRowOf(t *testing.T, resp appwire.AuthListResponse, provider string) app
 	}
 	t.Fatalf("evener/auth/list has no %q entry: %+v", provider, resp.Providers)
 	return appwire.AuthStatusResponse{}
-}
-
-// renameProvidersEntry is what an instance rename leaves behind for a
-// credential write already in flight: providers.toml re-keyed and the
-// registry reloaded onto it.
-func renameProvidersEntry(t *testing.T, c *hubAuthController, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("rewrite providers.toml: %v", err)
-	}
-	if err := c.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
-}
-
-// attachTestRegistry gives a controller a hermetic registry rooted at its own
-// state dir and credentials store, so instance resolution sees exactly the
-// credential state the test set up and nothing from the machine.
-func attachTestRegistry(t *testing.T, c *hubAuthController) {
-	t.Helper()
-	c.reg = newTestRegistry(t, c.stateDir, "", c.creds, nil)
 }
 
 // mustStateRoot is the Evener state root of the test's isolated environment.
