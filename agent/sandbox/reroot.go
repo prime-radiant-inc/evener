@@ -65,7 +65,8 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 // every step in that repository. A child at this
 // policy's own worktree root must also find its .git to be the link this policy
 // recorded, or no link when it recorded none, and so must any child a config or
-// included file both protect. An accepted child inherits the
+// included file both protect. An accepted child writes git data only where this
+// policy recorded it, or inside this policy's worktree root. It inherits the
 // root's common dir and, unless it is in the root's repository, whose surfaces
 // it lists itself, this policy's protected git surfaces, which a write root
 // inside the workspace can hold. It gets no read root for a Go toolchain that a
@@ -118,6 +119,14 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 	}
 	if goRoot := child.resolveHost.GoRoot; rp.Mode == ModeRestricted && !slices.Contains(rp.Spawned.ReadRoots, goRoot) {
 		child.Spawned.ReadRoots = slices.DeleteFunc(slices.Clone(child.Spawned.ReadRoots), func(r string) bool { return r == goRoot })
+	}
+	child.gitWritesAt = maps.Clone(child.gitWritesAt)
+	for p, at := range child.gitWritesAt {
+		if recorded, ok := rp.gitWritesAt[p]; ok {
+			child.gitWritesAt[p] = recorded
+		} else if !identifier.PathUnder(at, workspace) {
+			child.gitWritesAt[p] = p
+		}
 	}
 	child.rootCommonDir, child.rootFolder = rp.rootCommonDir, rp.rootFolder
 	return child, nil

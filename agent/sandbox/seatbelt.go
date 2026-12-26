@@ -137,10 +137,10 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 	if canon == nil {
 		canon = identityCanon
 	}
-	// Writable roots and session directories are canonical already (Resolve,
-	// NewWrapper). They are named as recorded, never by where a link put in
-	// their place since then leads.
-	recorded := slices.Concat(rp.Spawned.WriteRoots, dirs.List())
+	// Writable roots and session directories were canonicalized when the session
+	// started (Resolve, NewWrapper). They are named as recorded, never by where
+	// a link put in their place since then leads.
+	recorded := slices.Concat(rp.spawnedWritesAt(), dirs.List())
 	ps := &paramSet{canon: func(p string) string {
 		if slices.Contains(recorded, p) {
 			return p
@@ -300,7 +300,7 @@ func (ps *paramSet) defineRead(key, root string) []string {
 // write roots; the main repo's config is under no write root (write-denied) yet
 // stays readable.
 func writeRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
-	roots := dedupeRoots(slices.Concat(rp.Spawned.WriteRoots, dirs.List()))
+	roots := dedupeRoots(slices.Concat(rp.spawnedWritesAt(), dirs.List()))
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
 		keys = append(keys, ps.define(fmt.Sprintf("WRITABLE_ROOT_%d", i), root))

@@ -229,6 +229,10 @@ type ResolvedPolicy struct {
 	// lower is that recorded path (cacheRootAt).
 	cacheRootsAt map[string]string
 
+	// gitWritesAt records where each of Git.WritablePaths led when the policy
+	// was built. Seatbelt grants that place (spawnedWritesAt).
+	gitWritesAt map[string]string
+
 	// registries are the worktree registries (<common>/worktrees) a bubblewrap
 	// command sees read-only, but for the session's own entry: this policy's
 	// repository's and those of the policies it derives from. ControlPolicy,
@@ -689,6 +693,11 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		rp.cacheRootsAt[c] = physicalLanding(c)
 	}
 
+	rp.gitWritesAt = make(map[string]string, len(layout.WritablePaths))
+	for _, p := range layout.WritablePaths {
+		rp.gitWritesAt[p] = physicalLanding(p)
+	}
+
 	// File-tool read roots: restricted needs the grant, and the read-anywhere
 	// modes' file tools use it as an open anchor.
 	rp.FileTool.ReadRoots = dedupeRoots(slices.Concat(rp.FileTool.ReadRoots, rp.UnmaskedRoots))
@@ -811,6 +820,17 @@ func (rp ResolvedPolicy) cacheRootAt(c string) string {
 		return at
 	}
 	return c
+}
+
+// spawnedWritesAt returns the canonical paths of the roots a command may write.
+func (rp ResolvedPolicy) spawnedWritesAt() []string {
+	out := slices.Clone(rp.Spawned.WriteRoots)
+	for i, r := range out {
+		if at, ok := rp.gitWritesAt[r]; ok {
+			out[i] = at
+		}
+	}
+	return out
 }
 
 // protectedNames returns every path that must not change under a writable root

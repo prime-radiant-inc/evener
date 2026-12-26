@@ -1,0 +1,98 @@
+//go:build linux || darwin
+
+package sandbox
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/identifier"
+)
+
+// writeGranted reports whether a writable root of the profile holds path.
+func writeGranted(params []DirParam, path string) bool {
+	return slices.ContainsFunc(params, func(p DirParam) bool {
+		return strings.HasPrefix(p.Key, "WRITABLE_ROOT_") && identifier.PathUnder(path, p.Path)
+	})
+}
+
+// linkGitData moves the git data directory leaf of cwd's repository to a store
+// outside it and leaves a link.
+func linkGitData(t *testing.T, cwd, leaf string) (link, store string) {
+	t.Helper()
+	store = filepath.Join(varTmpDir(t), leaf)
+	link = filepath.Join(classify(t, cwd).CommonDir, leaf)
+	if err := os.MkdirAll(link, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(store, os.DirFS(link)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, link+".old"); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, store, link)
+	return link, store
+}
+
+// Git data kept elsewhere through a link is granted where the link led when the
+// session started, in the session and in every policy derived from it.
+func TestSeatbeltGrantsLinkedGitDataAtItsRecordedPlace(t *testing.T) {
+	requireGit(t)
+	for _, kind := range []WorkspaceKind{MainCheckout, LinkedWorktree} {
+		for _, leaf := range []string{"objects", "logs", "rr-cache"} {
+			t.Run(fmt.Sprintf("%s/%s", kind, leaf), func(t *testing.T) {
+				cwd := materializeWorkspace(t, kind)
+				link, store := linkGitData(t, cwd, leaf)
+				w := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+				if err := w.checkSpawn(w.policy.spawnNames()); err != nil {
+					t.Fatal(err)
+				}
+				other := varTmpDir(t)
+				check := func(when string, rp ResolvedPolicy) {
+					t.Helper()
+					_, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
+					if !writeGranted(params, filepath.Join(store, "file")) {
+						t.Errorf("%s: %s is not writable", when, store)
+					}
+					if writeGranted(params, filepath.Join(other, "file")) {
+						t.Errorf("%s: %s is writable", when, other)
+					}
+				}
+				check("at the start", w.policy)
+				relink(t, other, link)
+				check("with the link changed", w.policy)
+				child, err := w.policy.ReRoot(cwd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check("derived with the link changed", *child)
+			})
+		}
+	}
+}
+
+// A repository made in the workspace during the session gets no write outside
+// the workspace through a link in its git data.
+func TestDerivedPolicyGrantsNoGitDataOutsideTheWorkspace(t *testing.T) {
+	requireGit(t)
+	cwd := materializeWorkspace(t, MainCheckout)
+	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite}, hostWithHome(t, "darwin"), cwd)
+	nested := filepath.Join(cwd, "nested")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newRepository(t, nested)
+	_, store := linkGitData(t, nested, "objects")
+	child, err := rp.ReRoot(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, params := SeatbeltPolicy(*child, SessionDirs{}, identifier.ResolveClean); writeGranted(params, filepath.Join(store, "file")) {
+		t.Errorf("%s is writable", store)
+	}
+}
