@@ -1201,12 +1201,14 @@ func (c *delegateTreeController) holdDelegateAttention(delegateID, attentionID s
 	return err
 }
 
-// holdAttentionRestoreLocked is the one definition of the hold mutation: the
-// nil-map initialization plus the counted hold. Both hold sites share it — the
-// wake driver's selection, which already holds c.mu, and the standalone hold,
-// which takes the mutex itself — so the mutation semantics cannot diverge
-// between what tests exercise and what the driver takes. Callers must hold
-// c.mu.
+// holdAttentionRestoreLocked marks delegateID as owned by an attention wake
+// pass: its runtime was restored cold and the pass is between that restore and
+// its reservation decision. Release claims must not reap the runtime inside
+// that span, because the reservation would commit against a husk and the wake
+// retry would pay a second cold restore. The pass releases the hold at exit,
+// whichever way it decides. Holds count, so overlapping wake passes each keep
+// their own reference and one pass's exit cannot drop another's hold. Callers
+// must hold c.mu.
 func (c *delegateTreeController) holdAttentionRestoreLocked(delegateID string) {
 	if c.attentionRestoreHolds == nil {
 		c.attentionRestoreHolds = make(map[string]int)
