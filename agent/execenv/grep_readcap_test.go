@@ -168,8 +168,10 @@ func TestGrepOverCapDisclosure(t *testing.T) {
 		{
 			// The walk skips a file past the read cap the way it skips a binary one —
 			// without a match, without spending a result — and says so in a note, on the
-			// off arm; a file named as the target past the cap is a deliberate request,
-			// so it is searched in bounded windows rather than skipped (#4574 round 4).
+			// off arm; a directory holding nothing else says so too, and a tree with no
+			// over-cap file says nothing. A file named as the target past the cap is a
+			// deliberate request, so it is searched in bounded windows rather than
+			// skipped, while a named under-cap file is read whole (#4574 round 4).
 			name:  "off arm skips an over-cap walk file and searches named targets",
 			setup: newOffReadCapEnv,
 			check: func(t *testing.T, env *LocalExecutionEnvironment, root string) {
@@ -183,22 +185,9 @@ func TestGrepOverCapDisclosure(t *testing.T) {
 				if want := "1:needle small"; got != want {
 					t.Fatalf("named under-cap file = %q, want %q", got, want)
 				}
-			},
-		},
-		{
-			// A walk over a directory that holds an over-cap file skips it — the cap is
-			// what keeps one file's bytes bounded — but not silently: the result says
-			// how many files were left out and how to search one (#4574 round 4,
-			// MEDIUM). A directory holding nothing else says so too, so an empty result
-			// never reads as "genuinely no matches".
-			name:  "off arm walk discloses over-cap files and stays quiet when none are left out",
-			setup: newOffReadCapEnv,
-			check: func(t *testing.T, env *LocalExecutionEnvironment, root string) {
 				base := filepath.Dir(root)
-				checkWalkPastTheReadCap(t, env, root, "files_with_matches", "small.txt")
-				checkWalkPastTheReadCap(t, env, root, "content", "small.txt:1:needle small")
 				onlyBig := filepath.Join(base, "onlybig")
-				got, err := env.Grep(t.Context(), "needle", onlyBig, "", false, 100, "content")
+				got, err = env.Grep(t.Context(), "needle", onlyBig, "", false, 100, "content")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -224,20 +213,13 @@ func TestGrepOverCapDisclosure(t *testing.T) {
 		},
 		{
 			// The sandboxed arm's walk and named-file path apply the same cap, note,
-			// and bounded-window search of a named over-cap file.
+			// and bounded-window search of a named over-cap file, with the walk
+			// disclosing its over-cap omissions.
 			name:  "sandboxed arm walk and named target past the read cap",
 			setup: newSandboxedReadCapEnv,
 			check: func(t *testing.T, env *LocalExecutionEnvironment, root string) {
 				checkWalkPastTheReadCap(t, env, root, "files_with_matches", "small.txt")
 				checkNamedOverCapBigFile(t, env, filepath.Join(root, "big.txt"))
-			},
-		},
-		{
-			// The sandboxed arm's walk discloses the same over-cap omissions.
-			name:  "sandboxed arm walk discloses over-cap files",
-			setup: newSandboxedReadCapEnv,
-			check: func(t *testing.T, env *LocalExecutionEnvironment, root string) {
-				checkWalkPastTheReadCap(t, env, root, "files_with_matches", "small.txt")
 			},
 		},
 	}
