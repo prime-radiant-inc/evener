@@ -7,6 +7,24 @@ import (
 	_ "time/tzdata"
 )
 
+func mustParseCron(t *testing.T, spec string) CronSchedule {
+	t.Helper()
+	sched, err := ParseCron(spec)
+	if err != nil {
+		t.Fatalf("ParseCron(%q): %v", spec, err)
+	}
+	return sched
+}
+
+func mustLoadLocation(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatalf("LoadLocation(%q): %v", name, err)
+	}
+	return loc
+}
+
 func TestParseCron(t *testing.T) {
 	t.Parallel()
 
@@ -149,10 +167,7 @@ func TestNext_Descriptors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		sched, err := ParseCron(tc.spec)
-		if err != nil {
-			t.Fatalf("ParseCron(%q): %v", tc.spec, err)
-		}
+		sched := mustParseCron(t, tc.spec)
 		got := sched.Next(tc.after, time.UTC)
 		if !got.Equal(tc.want) {
 			t.Fatalf("spec %q Next(%s) = %s, want %s", tc.spec, tc.after, got, tc.want)
@@ -163,10 +178,7 @@ func TestNext_Descriptors(t *testing.T) {
 	}
 
 	// Impossible calendar date yields zero time before year 3000.
-	impossible, err := ParseCron("0 0 31 2 *")
-	if err != nil {
-		t.Fatalf("ParseCron impossible: %v", err)
-	}
+	impossible := mustParseCron(t, "0 0 31 2 *")
 	if got := impossible.Next(base, time.UTC); !got.IsZero() {
 		t.Fatalf("impossible schedule Next = %s, want zero time", got)
 	}
@@ -229,19 +241,13 @@ func TestNext_VixieDOMDOWOr(t *testing.T) {
 func TestNext_SpringForwardSkipped(t *testing.T) {
 	t.Parallel()
 
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatalf("LoadLocation: %v", err)
-	}
+	ny := mustLoadLocation(t, "America/New_York")
 
 	// America/New_York springs forward on 2027-03-14: 01:59 EST (-05:00) -> 03:00 EDT (-04:00).
 	// 01:00 EST is 06:00 UTC; 03:00 EDT is 07:00 UTC.
 	beforeGap := time.Date(2027, time.March, 14, 6, 0, 0, 0, time.UTC)
 
-	sched, err := ParseCron("0 2,3 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	sched := mustParseCron(t, "0 2,3 * * *")
 	first := sched.Next(beforeGap, ny)
 	wantFirst := time.Date(2027, time.March, 14, 7, 0, 0, 0, time.UTC) // 03:00 EDT
 	if !first.Equal(wantFirst) {
@@ -254,10 +260,7 @@ func TestNext_SpringForwardSkipped(t *testing.T) {
 	}
 
 	// 02:30 on 2027-03-14 does not exist and is skipped completely rather than shifted.
-	inGap, err := ParseCron("30 2 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	inGap := mustParseCron(t, "30 2 * * *")
 	gotGap := inGap.Next(beforeGap, ny)
 	wantGap := time.Date(2027, time.March, 15, 6, 30, 0, 0, time.UTC) // 02:30 EDT next day
 	if !gotGap.Equal(wantGap) {
@@ -265,10 +268,7 @@ func TestNext_SpringForwardSkipped(t *testing.T) {
 	}
 
 	// 15-minute schedule skips the nonexistent hour cleanly and resumes at 03:00 EDT.
-	quarter, err := ParseCron("*/15 * * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	quarter := mustParseCron(t, "*/15 * * * *")
 	after0145 := time.Date(2027, time.March, 14, 6, 45, 0, 0, time.UTC) // 01:45 EST
 	gotQuarter := quarter.Next(after0145, ny)
 	if !gotQuarter.Equal(wantFirst) {
@@ -279,18 +279,12 @@ func TestNext_SpringForwardSkipped(t *testing.T) {
 func TestNext_FallBackFiresOnce(t *testing.T) {
 	t.Parallel()
 
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatalf("LoadLocation: %v", err)
-	}
+	ny := mustLoadLocation(t, "America/New_York")
 
 	// America/New_York falls back on 2027-11-07: 02:00 EDT (-04:00) -> 01:00 EST (-05:00).
 	// Transition instant: 2027-11-07 06:00 UTC.
 	// 00:45 EDT is 04:45 UTC; 01:00 EDT is 05:00 UTC; 02:00 EST is 07:00 UTC.
-	quarter, err := ParseCron("*/15 * * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	quarter := mustParseCron(t, "*/15 * * * *")
 	wantSlots := []time.Time{
 		time.Date(2027, time.November, 7, 5, 0, 0, 0, time.UTC),  // 01:00 EDT
 		time.Date(2027, time.November, 7, 5, 15, 0, 0, time.UTC), // 01:15 EDT
@@ -317,10 +311,7 @@ func TestNext_FallBackFiresOnce(t *testing.T) {
 	}
 
 	// Single daily slot inside the repeated hour fires once at the earlier offset (01:00 EDT).
-	oneAM, err := ParseCron("0 1 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	oneAM := mustParseCron(t, "0 1 * * *")
 	beforeMidnightEnd := time.Date(2027, time.November, 7, 4, 0, 0, 0, time.UTC) // 00:00 EDT
 	first := oneAM.Next(beforeMidnightEnd, ny)
 	wantFirst := time.Date(2027, time.November, 7, 5, 0, 0, 0, time.UTC) // 01:00 EDT
@@ -337,27 +328,18 @@ func TestNext_FallBackFiresOnce(t *testing.T) {
 func TestNext_LordHowe30Minute(t *testing.T) {
 	t.Parallel()
 
-	lh, err := time.LoadLocation("Australia/Lord_Howe")
-	if err != nil {
-		t.Fatalf("LoadLocation: %v", err)
-	}
+	lh := mustLoadLocation(t, "Australia/Lord_Howe")
 
 	// Spring forward: 2027-10-03 02:00 +10:30 -> 02:30 +11:00 (transition at 2027-10-02 15:30 UTC).
 	beforeSpring := time.Date(2027, time.October, 2, 14, 30, 0, 0, time.UTC) // 2027-10-03 01:00 +10:30
-	springSched, err := ParseCron("0,30 2 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	springSched := mustParseCron(t, "0,30 2 * * *")
 	gotSpring := springSched.Next(beforeSpring, lh)
 	wantSpring := time.Date(2027, time.October, 2, 15, 30, 0, 0, time.UTC) // 2027-10-03 02:30 +11:00
 	if !gotSpring.Equal(wantSpring) {
 		t.Fatalf("Lord Howe spring 0,30 2 = %s (%s), want %s (02:30 +11:00)", gotSpring, gotSpring.In(lh), wantSpring)
 	}
 
-	inHalfHourGap, err := ParseCron("15 2 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	inHalfHourGap := mustParseCron(t, "15 2 * * *")
 	gotGap := inHalfHourGap.Next(beforeSpring, lh)
 	wantGap := time.Date(2027, time.October, 3, 15, 15, 0, 0, time.UTC) // 2027-10-04 02:15 +11:00
 	if !gotGap.Equal(wantGap) {
@@ -367,10 +349,7 @@ func TestNext_LordHowe30Minute(t *testing.T) {
 	// Fall back: 2027-04-04 02:00 +11:00 -> 01:30 +10:30 (transition at 2027-04-03 15:00 UTC).
 	// Positive offset zone: earlier offset for 01:30..01:59 is +11:00 (14:30..14:59 UTC),
 	// later offset is +10:30 (15:00..15:29 UTC).
-	quarter, err := ParseCron("*/15 * * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	quarter := mustParseCron(t, "*/15 * * * *")
 	wantFallSlots := []time.Time{
 		time.Date(2027, time.April, 3, 14, 30, 0, 0, time.UTC), // 01:30 +11:00 (earlier)
 		time.Date(2027, time.April, 3, 14, 45, 0, 0, time.UTC), // 01:45 +11:00 (earlier)
@@ -386,10 +365,7 @@ func TestNext_LordHowe30Minute(t *testing.T) {
 	}
 
 	// Single slot at 01:30 resolves to the earlier offset (+11:00 = 14:30 UTC) and fires once.
-	halfPastOne, err := ParseCron("30 1 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	halfPastOne := mustParseCron(t, "30 1 * * *")
 	beforeFall := time.Date(2027, time.April, 3, 13, 0, 0, 0, time.UTC) // 00:00 +11:00
 	first := halfPastOne.Next(beforeFall, lh)
 	wantFirst := time.Date(2027, time.April, 3, 14, 30, 0, 0, time.UTC) // 01:30 +11:00
@@ -414,10 +390,7 @@ func TestNext_LordHowe30Minute(t *testing.T) {
 func TestLatestSlotWindow(t *testing.T) {
 	t.Parallel()
 
-	daily, err := ParseCron("0 8 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	daily := mustParseCron(t, "0 8 * * *")
 	anchor := time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
 	if got := daily.LatestSlot(anchor, anchor, time.UTC); !got.IsZero() {
 		t.Fatalf("equal bounds = %s, want zero", got)
@@ -447,10 +420,7 @@ func TestLatestSlotWindow(t *testing.T) {
 func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 	t.Parallel()
 
-	everyMin, err := ParseCron("* * * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	everyMin := mustParseCron(t, "* * * * *")
 
 	// 10-year jump on * * * * * (~5.26M minutes) must resolve exactly without walking them.
 	after := time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -465,24 +435,15 @@ func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 		t.Fatalf("10-year LatestSlot = %s, want %s", got, wantLatest)
 	}
 
-	leapDay, err := ParseCron("0 0 29 2 *")
-	if err != nil {
-		t.Fatalf("ParseCron leap: %v", err)
-	}
+	leapDay := mustParseCron(t, "0 0 29 2 *")
 	wantLeap := time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)
 	got = leapDay.LatestSlot(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC), time.UTC)
 	if !got.Equal(wantLeap) {
 		t.Fatalf("leap-day 56-year LatestSlot = %s, want %s", got, wantLeap)
 	}
 
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatalf("LoadLocation: %v", err)
-	}
-	biz, err := ParseCron("*/5 9-17 * * 1-5")
-	if err != nil {
-		t.Fatalf("ParseCron biz: %v", err)
-	}
+	ny := mustLoadLocation(t, "America/New_York")
+	biz := mustParseCron(t, "*/5 9-17 * * 1-5")
 	// Saturday afternoon: latest match was Friday 17:55 EST = 22:55 UTC.
 	satUntil := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
 	wantBiz := time.Date(2026, 12, 4, 22, 55, 0, 0, time.UTC)
@@ -499,10 +460,7 @@ func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 	}
 
 	// December-only cron woken in February collapses the whole gap to the latest December slot.
-	decOnly, err := ParseCron("*/5 9-17 * 12 MON-FRI")
-	if err != nil {
-		t.Fatalf("ParseCron decOnly: %v", err)
-	}
+	decOnly := mustParseCron(t, "*/5 9-17 * 12 MON-FRI")
 	decAfter := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	febUntil := time.Date(2027, 2, 5, 12, 0, 0, 0, time.UTC)
 	wantDecLast := time.Date(2026, 12, 31, 17, 55, 0, 0, time.UTC)
@@ -511,10 +469,7 @@ func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 	}
 
 	// Fall-back fold: at 01:15 EST (06:15 UTC), 01:30 EDT (05:30 UTC) already elapsed.
-	foldCron, err := ParseCron("30 1 * * *")
-	if err != nil {
-		t.Fatalf("ParseCron fold: %v", err)
-	}
+	foldCron := mustParseCron(t, "30 1 * * *")
 	foldAfter := time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC)  // 00:00 EDT
 	foldUntil := time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC) // 01:15 EST (second pass)
 	wantFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)  // 01:30 EDT (first pass)
@@ -565,13 +520,85 @@ func TestNext_SteppedDayWildcardSemantics(t *testing.T) {
 	}
 }
 
+func TestNext_DayFieldMatching(t *testing.T) {
+	t.Parallel()
+	dec13 := time.Date(2026, time.December, 13, 9, 0, 0, 0, time.UTC)
+	jun1 := time.Date(2026, time.June, 1, 9, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name  string
+		spec  string
+		start time.Time
+		want  []time.Time
+	}{
+		{
+			name:  "both day fields constrained match on either",
+			spec:  "0 9 15 * MON",
+			start: dec13,
+			want: []time.Time{
+				time.Date(2026, time.December, 14, 9, 0, 0, 0, time.UTC),
+				time.Date(2026, time.December, 15, 9, 0, 0, 0, time.UTC),
+				time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			name:  "only day of week constrained matches Mondays",
+			spec:  "0 9 * * MON",
+			start: dec13,
+			want: []time.Time{
+				time.Date(2026, time.December, 14, 9, 0, 0, 0, time.UTC),
+				time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			name:  "only day of month constrained matches the fifteenth",
+			spec:  "0 9 15 * *",
+			start: dec13,
+			want:  []time.Time{time.Date(2026, time.December, 15, 9, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:  "step one day of month matches only Mondays",
+			spec:  "0 9 */1 * MON",
+			start: jun1,
+			want:  []time.Time{time.Date(2026, time.June, 8, 9, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:  "step two day of month matches only odd numbered Mondays",
+			spec:  "0 9 */2 * MON",
+			start: jun1,
+			want:  []time.Time{time.Date(2026, time.June, 15, 9, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:  "step one day of week matches only the fifteenth",
+			spec:  "0 9 15 * */1",
+			start: jun1,
+			want:  []time.Time{time.Date(2026, time.June, 15, 9, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:  "two restricted day fields match on either",
+			spec:  "0 9 15 * MON",
+			start: jun1,
+			want:  []time.Time{time.Date(2026, time.June, 8, 9, 0, 0, 0, time.UTC)},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sched := mustParseCron(t, test.spec)
+			cur := test.start
+			for i, want := range test.want {
+				got := sched.Next(cur, time.UTC)
+				if !got.Equal(want) {
+					t.Fatalf("slot %d = %s, want %s", i, got, want)
+				}
+				cur = got
+			}
+		})
+	}
+}
+
 func TestLatestSlotPastMaxCronYearTerminatesWithoutOverflow(t *testing.T) {
 	t.Parallel()
 
-	everyMin, err := ParseCron("* * * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
+	everyMin := mustParseCron(t, "* * * * *")
 	runBounded := func(t *testing.T, loc *time.Location, after, until time.Time) time.Time {
 		t.Helper()
 		ch := make(chan time.Time, 1)
@@ -591,10 +618,7 @@ func TestLatestSlotPastMaxCronYearTerminatesWithoutOverflow(t *testing.T) {
 		t.Fatalf("UTC year-3300 LatestSlot = %s, want %s", got, wantUTC)
 	}
 
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatalf("LoadLocation: %v", err)
-	}
+	ny := mustLoadLocation(t, "America/New_York")
 	got := runBounded(t, ny, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), until)
 	if got.IsZero() || got.After(time.Date(3000, time.January, 2, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("NY year-3300 LatestSlot = %s, want a clamped non-zero match", got)
