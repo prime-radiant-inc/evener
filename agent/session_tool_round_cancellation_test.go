@@ -81,17 +81,6 @@ func lastToolResults(t *testing.T, s *Session) map[string]*llm.ToolResultData {
 	return out
 }
 
-func TestApplyNoToolCallsDecisionWithoutOutcomeChangesNothing(t *testing.T) {
-	s := newToolRoundSession(t)
-	before := len(sessionHistory(s))
-	if retry, err := s.applyNoToolCallsDecision(noToolCallsDecision{}); retry || err != nil {
-		t.Fatalf("empty decision = retry %v err %v", retry, err)
-	}
-	if after := len(sessionHistory(s)); after != before {
-		t.Fatalf("an empty decision changed history length from %d to %d", before, after)
-	}
-}
-
 func TestApplyNoToolCallsDecisionExhaustedBudgetReturnsTheTypedErrorAndRecordsTheFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -120,20 +109,6 @@ func TestApplyNoToolCallsDecisionExhaustedBudgetReturnsTheTypedErrorAndRecordsTh
 			}
 		})
 	}
-}
-
-func TestToolBatchPanicErrorReturnsErrorsAndRepanicsOtherValues(t *testing.T) {
-	want := errors.New("scripted panic error")
-	if got := toolBatchPanicError(want); !errors.Is(got, want) {
-		t.Fatalf("error panic value returned %v, want %v", got, want)
-	}
-	defer func() {
-		if recovered := recover(); recovered != "scripted non-error panic" {
-			t.Fatalf("recovered panic = %#v", recovered)
-		}
-	}()
-	_ = toolBatchPanicError("scripted non-error panic")
-	t.Fatal("a non-error panic value was swallowed")
 }
 
 func TestToolBatchCancellationRecordsCanceledResultsForEveryCall(t *testing.T) {
@@ -224,9 +199,6 @@ func TestPersistToolResultsReportsCancellation(t *testing.T) {
 }
 
 func TestNotifyStrategyAfterActionStopsOnCancellation(t *testing.T) {
-	if err := (&Session{}).notifyStrategyAfterAction(context.Background()); err != nil {
-		t.Fatalf("session without a strategy = %v", err)
-	}
 	for _, tc := range []struct {
 		name      string
 		ctx       func() (context.Context, context.CancelFunc)

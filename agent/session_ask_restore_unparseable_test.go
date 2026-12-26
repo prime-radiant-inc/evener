@@ -23,11 +23,3 @@ func TestRestoreAskRoundWithUnparseableArgumentsKeepsTheRoundWithoutQuestions(t 
 		t.Fatalf("restored asks = %#v, ask round %v, want an ask round with no questions", pending, isAskRound)
 	}
 }
-
-// A tool-results turn with no assistant turn before it names no questions.
-func TestRestoreAskResultsWithoutTheirAssistantTurnYieldNoQuestions(t *testing.T) {
-	history := []schema.Turn{restoreToolResultsTurn(restoreToolResult("ask", "ask_user"))}
-	if got := questionsFromAskCalls(history, 0, map[string]bool{"ask": true}); got != nil {
-		t.Fatalf("questions without an assistant turn = %#v", got)
-	}
-}

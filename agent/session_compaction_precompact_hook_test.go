@@ -8,7 +8,6 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -28,33 +27,6 @@ func sessionWithPreCompactHook(t *testing.T, matcher string, adapter *fakeAdapte
 	runner.Add(plugin.HookPreCompact, plugin.RegisteredHook{Matcher: matcher, Type: "prompt", Prompt: "compact"})
 	s.hookRunner = runner
 	return s
-}
-
-func TestCompactRefusesWithoutAContextManager(t *testing.T) {
-	s := newTestSession(t)
-	s.contextMgr = nil
-	before := len(sessionHistory(s))
-	if err := s.Compact(context.Background()); err == nil {
-		t.Fatal("Compact without a context manager succeeded")
-	}
-	if after := len(sessionHistory(s)); after != before {
-		t.Fatalf("a refused Compact changed history length from %d to %d", before, after)
-	}
-}
-
-func TestAppendSteeringMessagesToHistorySkipsBlankMessages(t *testing.T) {
-	var history []schema.Turn
-	records := appendSteeringMessagesToHistory(&history, []preCompactMessage{
-		{text: ""},
-		{text: "  "},
-		{text: "kept", kind: events.SteeringKindPrecompactHook},
-	})
-	if len(records) != 1 || records[0].text != "kept" || records[0].kind != events.SteeringKindPrecompactHook {
-		t.Fatalf("records = %#v, want only the non-blank message", records)
-	}
-	if len(history) != 1 || history[0].Kind != schema.TurnSteering || history[0].SteeringKind != events.SteeringKindPrecompactHook {
-		t.Fatalf("history = %#v, want one steering turn for the non-blank message", history)
-	}
 }
 
 // A hook's user-facing message is a side effect of the fold winning

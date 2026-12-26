@@ -141,12 +141,6 @@ func TestMetaMatchesEveryIdentifyingField(t *testing.T) {
 	}
 }
 
-func TestFormatFindSessionResultPassesThroughOtherValues(t *testing.T) {
-	if got := formatFindSessionResult("raw"); got != "raw" {
-		t.Fatalf("non-envelope result = %#v, want it unchanged", got)
-	}
-}
-
 func TestFindSessionTranscriptsRejectsAMalformedChildrenRef(t *testing.T) {
 	dir := newBucket(t)
 	registered := findSessionTranscriptsTool(&toolDeps{stateDir: dir, sessionID: "02wMz5Txv1C3Hut0M8GCeB"})

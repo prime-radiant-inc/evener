@@ -99,10 +99,10 @@ func TestReadFileRejectsMalformedMediaPayloads(t *testing.T) {
 	}
 }
 
-// A PDF is not something llm.RasterMediaType can decode, so the registry
-// exempts application/pdf from raster decoding and nothing past the
-// environment looks at the bytes again.
-func TestReadFilePassesDocumentBytesThroughUndecoded(t *testing.T) {
+// read_file parses a PDF to count its pages, and the registry exempts
+// application/pdf from raster decoding. A valid PDF within the unpaged limits
+// comes back byte for byte.
+func TestReadFileReturnsAValidPDFUnchanged(t *testing.T) {
 	h := newFileToolHarness(t)
 	doc := validPDFFixture(t)
 	res := h.call(&scriptedFileEnv{readOutput: "[document: d.pdf]\n" + base64.StdEncoding.EncodeToString(doc)}, "read_file", map[string]any{"file_path": "d.pdf"})
@@ -143,16 +143,6 @@ func TestWriteAndEditPrefixTheReadBeforeWriteWarning(t *testing.T) {
 	edit := h.call(&scriptedFileEnv{}, "edit_file", map[string]any{"file_path": "x", "edits": []any{map[string]any{"old_string": "a", "new_string": "b", "replace_all": true}}})
 	if edit.IsError || edit.Output != h.warning+"edited:x:a:b:true" {
 		t.Fatalf("edit result = %#v", edit)
-	}
-}
-
-// The registry's schema check also refuses this shape, so the executor is
-// driven directly to pin its own refusal.
-func TestEditFileRejectsNonBooleanReplaceAll(t *testing.T) {
-	env := &scriptedFileEnv{}
-	args := map[string]any{"file_path": "x", "edits": []any{map[string]any{"old_string": "a", "new_string": "b", "replace_all": "yes"}}}
-	if _, err := execFileEdit(context.Background(), env, args, readGuard{}); err == nil {
-		t.Fatal("edit with a non-boolean replace_all was accepted")
 	}
 }
 

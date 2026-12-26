@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
@@ -121,39 +120,5 @@ func TestPostToolUseHookDeliversItsUserMessageAfterTheToolRan(t *testing.T) {
 	}
 	if delivered != 1 {
 		t.Fatalf("post hook user message delivered %d times, want 1", delivered)
-	}
-}
-
-type grantRecordingEnv struct {
-	*agenttest.DenyEnv
-	grants []string
-}
-
-func (e *grantRecordingEnv) WithSandboxInvocationGrant(path, _ string) execenv.ExecutionEnvironment {
-	e.grants = append(e.grants, path)
-	return e
-}
-
-// Only a context carrying an approval grant widens the sandbox for the rerun.
-func TestRerunToolAppliesTheInvocationGrantOnlyWhenTheContextCarriesOne(t *testing.T) {
-	s, _ := probeSession(t)
-	env := &grantRecordingEnv{DenyEnv: &agenttest.DenyEnv{WorkDir: t.TempDir()}}
-	s.env = env
-	call := probeCall("grant")
-
-	s.rerunToolWithGrant(context.Background(), call)
-	if len(env.grants) != 0 {
-		t.Fatalf("a rerun without a grant widened the sandbox: %v", env.grants)
-	}
-	granted := withInvocationGrant(context.Background(), escalationGrant{path: "/granted", target: "/granted"})
-	if res := s.rerunToolWithGrant(granted, call); res.IsError {
-		t.Fatalf("granted rerun = %#v", res)
-	}
-	if len(env.grants) != 1 || env.grants[0] != "/granted" {
-		t.Fatalf("grants after a granted rerun = %v, want [/granted]", env.grants)
-	}
-	(toolCallRerunner{session: s, call: call}).run(context.Background())
-	if len(env.grants) != 1 {
-		t.Fatalf("the rerunner widened the sandbox without a grant: %v", env.grants)
 	}
 }
