@@ -21,6 +21,10 @@ var (
 // sessionScratchLeaseName is held for the lifetime of a live scratch owner.
 const sessionScratchLeaseName = ".evener-session.lock"
 
+// legacySessionScratchPrefix names disposable scratch directories left directly
+// in a temp base by versions prior to the per-user layout.
+const legacySessionScratchPrefix = "evener-sandbox-"
+
 // IsSessionScopedPath reports whether path lies inside a directory Evener
 // reclaims for a session: one of the trees of a per-user directory, an older
 // scratch tree, or a directory an older evener names evener-sandbox-* and removes
@@ -34,7 +38,7 @@ func IsSessionScopedPath(path string) bool {
 		if isUserTempTree(dir, scratchTreeName) || isUserTempTree(dir, disposableTreeName) || isUserTempTree(dir, tmpTreeName) {
 			return true
 		}
-		if strings.HasPrefix(filepath.Base(dir), "evener-sandbox-") || isOlderScratchTree(dir) {
+		if strings.HasPrefix(filepath.Base(dir), legacySessionScratchPrefix) || isOlderScratchTree(dir) {
 			return true
 		}
 		parent := filepath.Dir(dir)
@@ -158,15 +162,18 @@ func (s *SessionScratch) Cleanup() error {
 
 // SweepCrashedSessionScratch reclaims what sessions left behind: the disposable
 // scratch, in every base scratch can live in, that a crashed session never
-// removed or a live ownership move released, and the session temp directories in
-// the world temp bases whose lock is free. It reports only the failures an
-// operator can act on — an unreadable directory, a per-user directory it refuses,
-// a directory it owned but could not remove — so it is best called once at
-// process start, off the startup path.
+// removed or a live ownership move released; the session temp directories in
+// the world temp bases whose lock is free; and legacy evener-sandbox-*
+// directories left directly in those bases by earlier versions. It reports only
+// the failures an operator can act on — an unreadable directory, a per-user
+// directory it refuses, a directory it owned but could not remove — so it is
+// best called once at process start, off the startup path.
 func SweepCrashedSessionScratch() error {
 	var failures []error
+	var legacyBases []string
 	for _, base := range SessionScratchTreeBases() {
 		failures = append(failures, sweepDisposableSessionScratch(base))
+		legacyBases = appendUnique(legacyBases, base)
 	}
 	// Elsewhere the world temp bases are meaningless names, and walking them
 	// would scan directories Evener never allocated in.
@@ -176,7 +183,13 @@ func SweepCrashedSessionScratch() error {
 		for _, candidate := range candidates {
 			if base, ok := validWorldTempBase(candidate); ok {
 				failures = append(failures, sweepSessionTmp(base))
+				legacyBases = appendUnique(legacyBases, base)
 			}
+		}
+	}
+	for _, base := range legacyBases {
+		if err := sweepCrashedSessionScratch(base, legacySessionScratchPrefix); !errors.Is(err, fs.ErrNotExist) {
+			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
@@ -188,7 +201,7 @@ func sweepDisposableSessionScratch(base string) error {
 	if disposable == "" {
 		return err
 	}
-	return sweepCrashedSessionScratch(disposable)
+	return sweepCrashedSessionScratch(disposable, "")
 }
 
 // existingUserTempTree returns this user's named tree in base, or "" when there
@@ -276,12 +289,13 @@ func isCrashedSessionScratchTombstone(name string) bool {
 	return strings.HasPrefix(name, ".") && strings.HasSuffix(name, crashedSessionScratchTombstoneSuffix)
 }
 
-// sweepCrashedSessionScratch removes old Evener-owned children of base, and only
-// when their lease is currently acquirable. A candidate whose lease is held, or
-// whose age cannot be read, is left untouched and is not an error: it is someone
-// else's. Its identity is verified after the lease is acquired, and it is renamed
-// to a tombstone before its removal.
-func sweepCrashedSessionScratch(base string) error {
+// sweepCrashedSessionScratch removes old Evener-owned children of base (limited
+// to prefix when non-empty), and only when their lease is currently acquirable.
+// A candidate whose lease is held, or whose age cannot be read, is left
+// untouched and is not an error: it is someone else's. Its identity is verified
+// after the lease is acquired, and it is renamed to a tombstone before its
+// removal.
+func sweepCrashedSessionScratch(base, prefix string) error {
 	entries, err := sessionScratchReadDir(base)
 	if err != nil {
 		return fmt.Errorf("sandbox: read session scratch base %q: %w", base, err)
@@ -293,6 +307,9 @@ func sweepCrashedSessionScratch(base string) error {
 			continue
 		}
 		if isCrashedSessionScratchTombstone(entry.Name()) {
+			if prefix != "" && !strings.HasPrefix(entry.Name(), "."+prefix) {
+				continue
+			}
 			// A sweeper that crashed between its rename and the removal left this
 			// behind, where the candidate filter can never enumerate it again.
 			// Reclaim it under the same age, ownership, and lease gates — the
@@ -315,6 +332,9 @@ func sweepCrashedSessionScratch(base string) error {
 				failures = append(failures, fmt.Errorf("sandbox: remove crashed session scratch tombstone %q: %w", tombstone, removeErr))
 			}
 			_ = lease.Release()
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(entry.Name(), prefix) {
 			continue
 		}
 		info, err := entry.Info()

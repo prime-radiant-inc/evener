@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // openFor opens a session's scratch the way an environment does.
@@ -162,6 +163,49 @@ func TestOlderTreesAreListedAndRemoved(t *testing.T) {
 	for _, dir := range []string{running.Dir, target} {
 		if _, err := os.Stat(filepath.Join(dir, "kept.txt")); err != nil {
 			t.Errorf("removal touched %s: %v", dir, err)
+		}
+	}
+}
+
+// Aged unleased legacy evener-sandbox-* directories (and their tombstones) left
+// by pre-per-user-layout sessions are reclaimed by SweepCrashedSessionScratch,
+// while fresh, leased, named older trees, and unrelated directories stay put.
+func TestSweepCrashedSessionScratchReclaimsLegacySandboxDirs(t *testing.T) {
+	base := isolateSessionScratchTreeBase(t)
+	stale := filepath.Join(base, "evener-sandbox-stale")
+	tombstone := filepath.Join(base, ".evener-sandbox-tomb"+crashedSessionScratchTombstoneSuffix)
+	fresh := filepath.Join(base, "evener-sandbox-fresh")
+	live := filepath.Join(base, "evener-sandbox-live")
+	named := filepath.Dir(olderScratch(t, base, "ROOT", "CHILD"))
+	unrelated := filepath.Join(base, "unrelated")
+	for _, dir := range []string{stale, tombstone, fresh, live, unrelated} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease, contended, err := acquireScratchLease(filepath.Join(live, sessionScratchLeaseName))
+	if err != nil || contended {
+		t.Fatalf("acquire live lease: %v, contended=%v", err, contended)
+	}
+	t.Cleanup(func() { _ = lease.Release() })
+
+	old := time.Now().Add(-2 * crashedSessionScratchMaxAge)
+	for _, dir := range []string{stale, tombstone, live, named, unrelated} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SweepCrashedSessionScratch(); err != nil {
+		t.Fatalf("SweepCrashedSessionScratch: %v", err)
+	}
+	for _, removed := range []string{stale, tombstone} {
+		if _, err := os.Lstat(removed); !os.IsNotExist(err) {
+			t.Errorf("legacy %s survived sweep: %v", removed, err)
+		}
+	}
+	for _, kept := range []string{fresh, live, named, unrelated} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s was removed by sweep: %v", kept, err)
 		}
 	}
 }

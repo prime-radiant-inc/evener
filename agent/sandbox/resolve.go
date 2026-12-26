@@ -833,6 +833,18 @@ func (rp ResolvedPolicy) spawnedWritesAt() []string {
 	return out
 }
 
+// linkedGitWriteTargets returns the recorded targets of git metadata entries
+// in Spawned.WriteRoots that resolved through a symlink to a different path.
+func (rp ResolvedPolicy) linkedGitWriteTargets() []string {
+	var out []string
+	for _, r := range rp.Spawned.WriteRoots {
+		if at, ok := rp.gitWritesAt[r]; ok && at != r {
+			out = append(out, at)
+		}
+	}
+	return dedupeRoots(out)
+}
+
 // protectedNames returns every path that must not change under a writable root
 // while a command runs: each mask, each protected git surface (the temp trees
 // included), and the recorded location of each relinked read root of a

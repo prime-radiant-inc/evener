@@ -20,6 +20,13 @@ func writeGranted(params []DirParam, path string) bool {
 	})
 }
 
+// readGranted reports whether a readable root of the profile holds path.
+func readGranted(params []DirParam, path string) bool {
+	return slices.ContainsFunc(params, func(p DirParam) bool {
+		return strings.HasPrefix(p.Key, "READABLE_ROOT_") && identifier.PathUnder(path, p.Path)
+	})
+}
+
 // linkGitData moves the git data directory leaf of cwd's repository to a store
 // outside it and leaves a link.
 func linkGitData(t *testing.T, cwd, leaf string) (link, store string) {
@@ -43,37 +50,64 @@ func linkGitData(t *testing.T, cwd, leaf string) (link, store string) {
 // session started, in the session and in every policy derived from it.
 func TestSeatbeltGrantsLinkedGitDataAtItsRecordedPlace(t *testing.T) {
 	requireGit(t)
-	for _, kind := range []WorkspaceKind{MainCheckout, LinkedWorktree} {
-		for _, leaf := range []string{"objects", "logs", "rr-cache"} {
-			t.Run(fmt.Sprintf("%s/%s", kind, leaf), func(t *testing.T) {
-				cwd := materializeWorkspace(t, kind)
-				link, store := linkGitData(t, cwd, leaf)
-				w := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
-				if err := w.checkSpawn(w.policy.spawnNames()); err != nil {
-					t.Fatal(err)
-				}
-				other := varTmpDir(t)
-				check := func(when string, rp ResolvedPolicy) {
-					t.Helper()
-					_, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
-					if !writeGranted(params, filepath.Join(store, "file")) {
-						t.Errorf("%s: %s is not writable", when, store)
+	for _, mode := range []Mode{ModeWorkspaceWrite, ModeRestricted} {
+		for _, kind := range []WorkspaceKind{MainCheckout, LinkedWorktree} {
+			for _, leaf := range []string{"objects", "logs", "rr-cache"} {
+				t.Run(fmt.Sprintf("%s/%s/%s", mode, kind, leaf), func(t *testing.T) {
+					cwd := materializeWorkspace(t, kind)
+					link, store := linkGitData(t, cwd, leaf)
+					w := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: mode}, cwd)
+					if err := w.checkSpawn(w.policy.spawnNames()); err != nil {
+						t.Fatal(err)
 					}
-					if writeGranted(params, filepath.Join(other, "file")) {
-						t.Errorf("%s: %s is writable", when, other)
+					other := varTmpDir(t)
+					check := func(when string, rp ResolvedPolicy) {
+						t.Helper()
+						_, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
+						if !writeGranted(params, filepath.Join(store, "file")) {
+							t.Errorf("%s: %s is not writable", when, store)
+						}
+						if !readGranted(params, filepath.Join(store, "file")) {
+							t.Errorf("%s: %s is not readable", when, store)
+						}
+						if writeGranted(params, filepath.Join(other, "file")) {
+							t.Errorf("%s: %s is writable", when, other)
+						}
+						if mode == ModeRestricted && readGranted(params, filepath.Join(other, "file")) {
+							t.Errorf("%s: %s is readable", when, other)
+						}
 					}
-				}
-				check("at the start", w.policy)
-				relink(t, other, link)
-				check("with the link changed", w.policy)
-				child, err := w.policy.ReRoot(cwd)
-				if err != nil {
-					t.Fatal(err)
-				}
-				check("derived with the link changed", *child)
-			})
+					check("at the start", w.policy)
+					relink(t, other, link)
+					check("with the link changed", w.policy)
+					child, err := w.policy.ReRoot(cwd)
+					if err != nil {
+						t.Fatal(err)
+					}
+					check("derived with the link changed", *child)
+				})
+			}
 		}
 	}
+}
+
+// Replacing the external directory a linked git data entry resolved to with a
+// symlink mid-session refuses the next Seatbelt spawn.
+func TestSeatbeltRefusesLinkedGitDataTargetReplacedByLink(t *testing.T) {
+	requireGit(t)
+	cwd := materializeWorkspace(t, MainCheckout)
+	_, store := linkGitData(t, cwd, "objects")
+	w := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+	if err := w.checkSpawn(w.policy.spawnNames()); err != nil {
+		t.Fatal(err)
+	}
+	other := varTmpDir(t)
+	if err := os.Rename(store, store+".old"); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, other, store)
+	err := w.checkSpawn(w.policy.spawnNames())
+	requirePolicyRefusal(t, err)
 }
 
 // A repository made in the workspace during the session gets no write outside

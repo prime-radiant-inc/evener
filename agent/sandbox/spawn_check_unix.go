@@ -56,7 +56,11 @@ func (w *Wrapper) checkSpawn(names []string) error {
 		chains[root] = chain
 		return chain, nil
 	}
-	for _, root := range slices.Concat(writeRoots, w.dirs.List()) {
+	roots := slices.Concat(writeRoots, w.dirs.List())
+	if rp.Backend == BackendSeatbelt {
+		roots = append(roots, rp.linkedGitWriteTargets()...)
+	}
+	for _, root := range roots {
 		if _, err := openRoot(root); err != nil && !isMissing(err) {
 			return err
 		}

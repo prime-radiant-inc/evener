@@ -755,7 +755,12 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	places, spelled := physicalPlaces(configFile), filepath.Clean(configFile)
 	inWritable := func(p string) bool { return isUnderAnyRoot(p, writable) }
 	if slices.ContainsFunc(places, inWritable) {
-		out = append(out, places...)
+		landing := places[len(places)-1]
+		for _, p := range places {
+			if p == landing || inWritable(p) {
+				out = append(out, p)
+			}
+		}
 	}
 	if inWritable(spelled) {
 		out = append(out, spelled)

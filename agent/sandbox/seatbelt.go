@@ -257,7 +257,7 @@ func readRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
 	if rp.Spawned.Read == ReadAnywhere {
 		return []string{ps.define("READABLE_ROOT_0", "/")}
 	}
-	roots := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs.List()))
+	roots := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, rp.linkedGitWriteTargets(), dirs.List()))
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
 		keys = append(keys, ps.defineRead(fmt.Sprintf("READABLE_ROOT_%d", i), root)...)

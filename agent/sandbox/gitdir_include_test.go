@@ -57,6 +57,11 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 			t.Setenv("HOME", filepath.Dir(cwd))
 			writeInclude(t, filepath.Join(cwd, ".git", "config"), "~/"+filepath.Base(cwd)+"/included.cfg")
 		}, []string{"included.cfg"}},
+		"a parent directory link outside the workspace": {func(t *testing.T, cwd, outside string) {
+			alias := filepath.Join(outside, "parent")
+			symlink(t, filepath.Dir(cwd), alias)
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), filepath.Join(alias, filepath.Base(cwd), "included.cfg"))
+		}, []string{"included.cfg"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cwd, outside := materializeWorkspace(t, MainCheckout), clean(t.TempDir())
@@ -70,6 +75,18 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 					for _, rel := range tc.want {
 						if p := filepath.Join(cwd, rel); !slices.Contains(rp.Git.ProtectedPaths, p) {
 							t.Errorf("%v: %s is not protected: %v", mode, p, rp.Git.ProtectedPaths)
+						}
+					}
+					if name == "a parent directory link outside the workspace" {
+						alias := filepath.Join(outside, "parent")
+						if slices.Contains(rp.Git.ProtectedPaths, alias) {
+							t.Errorf("%v: parent symlink %s was added to ProtectedPaths: %v", mode, alias, rp.Git.ProtectedPaths)
+						}
+						if facts.OS == "darwin" {
+							text, params := SeatbeltPolicy(rp, SessionDirs{}, nil)
+							if writeDenied(text, params, alias) {
+								t.Errorf("%v: Seatbelt write-denied parent symlink %s", mode, alias)
+							}
 						}
 					}
 				}
