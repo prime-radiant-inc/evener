@@ -201,7 +201,8 @@ func stubMatrixSuite(t *testing.T, run func(runConfig) error) {
 }
 
 func TestRunMatrixCommandCells(t *testing.T) {
-	// --inherit-operator-env unsets the variable; t.Setenv restores it.
+	// The hermetic row sets the variable to an empty string with t.Setenv and
+	// expects it to read "1" after the run; t.Setenv restores it afterward.
 	for _, tc := range []struct {
 		name   string
 		setup  func(t *testing.T)
