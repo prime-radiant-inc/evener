@@ -3386,9 +3386,9 @@ func TestDelegateControllerFinalizationDrainsAdmittedQuietAttention(t *testing.T
 			if err != nil || quiet == nil {
 				t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
 			}
-			finalization, continueRun, err := controller.BeginFinalization(lease, test.mode)
+			finalization, continueRun, err := controller.BeginRunFinalization(lease, test.mode, nil)
 			if err != nil || continueRun || finalization == nil {
-				t.Fatalf("BeginFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
+				t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
 			}
 			select {
 			case <-finalization.ready:
@@ -3423,9 +3423,9 @@ func TestDelegateResourceSupervision_QuietAttentionFsyncPrecedesFinalization(t *
 			if err != nil || quiet == nil {
 				t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
 			}
-			finalization, continueRun, err := controller.BeginFinalization(lease, test.mode)
+			finalization, continueRun, err := controller.BeginRunFinalization(lease, test.mode, nil)
 			if err != nil || continueRun || finalization == nil {
-				t.Fatalf("BeginFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
+				t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
 			}
 
 			var prematureErr error
@@ -3477,9 +3477,9 @@ func TestDelegateResourceSupervision_FinalizationRejectsLaterQuietAttention(t *t
 		t.Run(test.name, func(t *testing.T) {
 			root, controller, lease, clock := newStableQuietSupervisionHarness(t)
 			clock.Advance(delegateQuietWindow)
-			finalization, continueRun, err := controller.BeginFinalization(lease, test.mode)
+			finalization, continueRun, err := controller.BeginRunFinalization(lease, test.mode, nil)
 			if err != nil || continueRun || finalization == nil {
-				t.Fatalf("BeginFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
+				t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
 			}
 			quiet, err := controller.BeginQuietAttention(root, lease, clock.Now())
 			if quiet != nil || !errors.Is(err, errDelegateTargetBusy) {
@@ -3496,9 +3496,9 @@ func TestDelegateResourceSupervision_QuietAttentionClaimDrainsBeforeStopCompleti
 	if err != nil || quiet == nil {
 		t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
 	}
-	finalization, continueRun, err := controller.BeginFinalization(lease, delegateSettlementTerminal)
+	finalization, continueRun, err := controller.BeginRunFinalization(lease, delegateSettlementTerminal, nil)
 	if err != nil || continueRun || finalization == nil {
-		t.Fatalf("BeginFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
 	}
 	select {
 	case <-finalization.ready:
@@ -3565,9 +3565,9 @@ func TestDelegateControllerOrdinaryFinalizationAdoptsExactCoveringStop(t *testin
 		t.Fatalf("StopSubtree: %v", err)
 	}
 
-	finalization, continueRun, err := controller.BeginFinalization(lease, delegateSettlementOrdinary)
+	finalization, continueRun, err := controller.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun || finalization == nil {
-		t.Fatalf("BeginFinalization after covered stop = claim:%#v continue:%t err:%v", finalization, continueRun, err)
+		t.Fatalf("BeginRunFinalization after covered stop = claim:%#v continue:%t err:%v", finalization, continueRun, err)
 	}
 	if finalization.mode != delegateSettlementTerminal {
 		t.Fatalf("effective finalization mode = %d, want terminal stop", finalization.mode)
@@ -3616,9 +3616,9 @@ func TestDelegateControllerOrdinaryFinalizationRetainsModeWhenItPrecedesStop(t *
 	if err != nil || quiet == nil {
 		t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
 	}
-	finalization, continueRun, err := controller.BeginFinalization(lease, delegateSettlementOrdinary)
+	finalization, continueRun, err := controller.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun || finalization == nil {
-		t.Fatalf("BeginFinalization before stop = claim:%#v continue:%t err:%v", finalization, continueRun, err)
+		t.Fatalf("BeginRunFinalization before stop = claim:%#v continue:%t err:%v", finalization, continueRun, err)
 	}
 	result, _, _, err := controller.StopSubtree(rootDelegateActor("root-session"), lease.delegateID)
 	if err != nil {
@@ -6150,7 +6150,7 @@ func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizin
 			// The command the delegate owns is still alive and prints the
 			// readiness line now, which is the fire.
 			line := []byte("server ready\n")
-			s.jobManager.feedJobOutput(fixture.shellJobID, line, int64(len(line)))
+			s.jobManager.feedJobOutputWithProvenance(fixture.shellJobID, line, int64(len(line)), nil)
 			// The parent's sweep, with the notice queued and the child
 			// finalizing.
 			fixture.parent.driveChildrenWithUndeliveredAttention()

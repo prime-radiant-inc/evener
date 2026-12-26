@@ -430,14 +430,9 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 	wrcInstall(jm, key, cfg)
 
 	jm.mu.Lock()
-	foundKey, found := watchKeyForConfigLocked(jm, cfg)
-	if !found || foundKey != key {
+	if jm.watches[key] != cfg {
 		jm.mu.Unlock()
-		t.Fatalf("watchKeyForConfigLocked = %+v, %t; want %+v", foundKey, found, key)
-	}
-	if _, found := watchKeyForConfigLocked(jm, wrcConfig("missing", "", "", "", "", "")); found {
-		jm.mu.Unlock()
-		t.Fatal("missing config was found in live watches")
+		t.Fatalf("live watch under %+v = %p, want the installed config %p", key, jm.watches[key], cfg)
 	}
 	pruned := jm.pruneWatchedTargetWatchesLocked(key.Target, "finished", frozenTestTime)
 	jm.mu.Unlock()

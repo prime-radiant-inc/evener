@@ -451,10 +451,10 @@ func (s *Session) clearPromptNamePendingAfterAttempt(err error) {
 // always positive.
 const ungatedFoldRevision = -1
 
-// launchCompactionNamerGated is launchCompactionNamer threading the
-// launching fold's publication revision into the async naming goroutine for
-// the completion-side staleness comparison inside applySessionNameResult's
-// locked apply. The ungated wrapper stays for callers outside a fold flush.
+// launchCompactionNamerGated launches the async naming goroutine, threading the
+// launching fold's publication revision into it for the completion-side
+// staleness comparison inside applySessionNameResult's locked apply. A caller
+// outside a fold flush passes ungatedFoldRevision.
 func (s *Session) launchCompactionNamerGated(ctx context.Context, turn schema.Turn, publishedRevision int) {
 	if s.stateDir == "" {
 		return

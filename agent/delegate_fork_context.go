@@ -75,12 +75,6 @@ func (s *Session) applyForkedDelegateWorkspace(child *Session, activeGenID strin
 	return nil
 }
 
-// delegateContextEntries is the conversation a forked delegate inherits from
-// its parent's entries: the completed rounds, as conversation only.
-func delegateContextEntries(parent []transcript.Entry) []transcript.Entry {
-	return delegateConversationEntries(completedDelegateContext(parent))
-}
-
 func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry {
 	out := make([]transcript.Entry, 0, len(entries))
 	// position maps a parent entry's index to the index it takes among the

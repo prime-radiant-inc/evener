@@ -995,7 +995,7 @@ func TestDelegateControllerRunFinishedAppendFailureKeepsPreparedAndWaiter(t *tes
 		t.Fatalf("AdmitStartInput: %v", err)
 	}
 	if _, _, err := c.prepareSettlementForTest(lease, nil); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if err := c.store.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

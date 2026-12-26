@@ -140,7 +140,7 @@ func (jm *jobManager) recordWatchSend(d watchSendDelivery, terminalEvents ...[]j
 	}
 	state = jm.watchSendState(d, target)
 	state.NotificationJobID = notificationJobID
-	// Coalescing (recordWatchSendPending) unions the superseded pending's
+	// Coalescing (planWatchSendPending) unions the superseded pending's
 	// provenance into the survivor and recomputes the self-influence depth on
 	// the union — two below-threshold branches with disjoint delivered priors
 	// can cross the runaway threshold only together. Everything downstream

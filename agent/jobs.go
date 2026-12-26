@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -650,11 +649,11 @@ type liveWorkHandle struct {
 
 // liveShellHandles returns the launch-time working directory of every
 // background SHELL job still in jm.running, paired with a handle describing it.
-// It is the shell-only projection of liveWorkHandles, used by the tree-wide
-// disposal walk (liveShellsUnderTree): delegate job records are excluded there
-// because a retained delegate child is enumerated (and honestly labeled)
-// through the subagent-tree scan instead. A shell job with no recorded working
-// dir is omitted (the guard is best-effort, not a source of false refusals).
+// The tree-wide disposal walk (liveShellsUnderTree) uses it: delegate job
+// records are excluded because a retained delegate child is enumerated (and
+// honestly labeled) through the subagent-tree scan instead. A shell job with no
+// recorded working dir is omitted (the guard is best-effort, not a source of
+// false refusals).
 func (jm *jobManager) liveShellHandles() []liveWorkHandle {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
@@ -1506,7 +1505,7 @@ func readJobOutputPageForRecord(path string, rec *jobstore.JobRecord, beforeByte
 // store's already-folded record, and nil when neither holds the job.
 //
 // The live record is cloned under jm.mu: the job path mutates it in place
-// there (finalizeJob, stampLastActivityLocked, noteJobActivity), and a caller
+// there (finalizeJob, stampLastActivityLocked), and a caller
 // reads the returned record after the lock is released - the same reason every
 // other live-record reader in this file clones under the lock.
 func (jm *jobManager) recordForRead(jobID string) (run *runningJob, rec *jobstore.JobRecord, err error) {
@@ -1900,10 +1899,6 @@ func (jm *jobManager) finalizeKeptSync(run *runningJob, status jobstore.Status, 
 }
 
 func (jm *jobManager) finalizeWithRun(jobID string, prepare func(*runningJob) (jobstore.Status, string, *int, error)) error {
-	return jm.finalizeWithRunMode(jobID, prepare, true)
-}
-
-func (jm *jobManager) finalizeWithRunMode(jobID string, prepare func(*runningJob) (jobstore.Status, string, *int, error), armNotification bool) error {
 	jm.mu.Lock()
 	run := jm.running[jobID]
 	if run == nil {
@@ -1926,20 +1921,14 @@ func (jm *jobManager) finalizeWithRunMode(jobID string, prepare func(*runningJob
 		status, reason, exitCode, prepareErr := prepare(run)
 		if prepareErr != nil {
 			err = prepareErr
-		} else if armNotification {
-			err = jm.finishJob(run, status, reason, exitCode)
 		} else {
-			err = jm.finalizeKeptSync(run, status, reason, exitCode)
+			err = jm.finishJob(run, status, reason, exitCode)
 		}
 	} else {
-		if armNotification {
-			err = jm.forwardFinishedJob(run, terminal)
-			if err == nil {
-				jm.emitFinishedJob(run, terminal)
-				err = jm.armFinalizedJob(run, terminal)
-			}
-		} else {
-			err = jm.finalizeKeptSync(run, "", "", nil)
+		err = jm.forwardFinishedJob(run, terminal)
+		if err == nil {
+			jm.emitFinishedJob(run, terminal)
+			err = jm.armFinalizedJob(run, terminal)
 		}
 	}
 
@@ -2528,18 +2517,4 @@ func readJobOutputHeadTail(readEdge outputEdgeReader, inlineMaxBytes, headBytes,
 		}
 	}
 	return jobOutputExcerptParts{head: head, tail: tail, totalBytes: max(headTotal, tailTotal), retainedStart: tailRetainedStart, truncated: true}, nil
-}
-
-// grepOutputFile greps a closed job's visible output through one opened
-// regular file (reopened once on a concurrent change), refusing it before any
-// scanning when its metadata total disagrees with rec.
-func grepOutputFile(path string, re *regexp.Regexp, limitBytes int, rec *jobstore.JobRecord) ([]jobstore.Match, error) {
-	return readOpenedJobOutput(path, func(f *os.File) ([]jobstore.Match, error) {
-		return jobstore.GrepOutputFileLimitFromFile(path, f, re, limitBytes, maxJobGrepMatches, maxJobGrepLineBytes, func(total, fileBytes int64) error {
-			if totalErr := checkOutputTotalForRecord(rec, total); totalErr != nil {
-				return totalErr
-			}
-			return checkOutputFileNotGrownPastRecord(rec, fileBytes, total)
-		})
-	})
 }

@@ -627,12 +627,6 @@ func (c *delegateTreeController) authorizeMutationLocked(actor delegateActor, ta
 	return nil
 }
 
-func (c *delegateTreeController) AuthorizeMutation(actor delegateActor, targetID string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.authorizeMutationLocked(actor, targetID)
-}
-
 // stableWorktreeSnapshots returns immutable descriptor/lifecycle rows for all
 // stable worktree delegates. It intentionally does not consult jobs.jsonl.
 func (c *delegateTreeController) stableWorktreeSnapshots() []delegateWorktreeSnapshot {
