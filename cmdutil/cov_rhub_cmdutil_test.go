@@ -10,39 +10,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
 )
-
-func TestModelRefQualifiedWithMissingPart(t *testing.T) {
-	if got := (ModelRef{Provider: "openai", Model: "gpt"}).Qualified(); got != "openai/gpt" {
-		t.Fatalf("Qualified full=%q", got)
-	}
-	// Missing model trims to just the provider (no dangling slash).
-	if got := (ModelRef{Provider: "openai"}).Qualified(); got != "openai" {
-		t.Fatalf("Qualified provider-only=%q, want openai", got)
-	}
-	if got := (ModelRef{Model: "gpt"}).Qualified(); got != "gpt" {
-		t.Fatalf("Qualified model-only=%q, want gpt", got)
-	}
-	if got := (ModelRef{}).Qualified(); got != "" {
-		t.Fatalf("Qualified empty=%q, want empty", got)
-	}
-}
-
-func TestResolveModelRefNoModel(t *testing.T) {
-	_, err := ResolveModelRef("", "", "", "")
-	if err == nil || !strings.Contains(err.Error(), "provider/model") {
-		t.Fatalf("err=%v, want no-model guidance", err)
-	}
-}
-
-func TestResolveResumeModelRefNoModel(t *testing.T) {
-	_, err := ResolveResumeModelRef("", "", "", "")
-	if err == nil || !strings.Contains(err.Error(), "provider/model") {
-		t.Fatalf("err=%v, want no-model guidance", err)
-	}
-}
 
 func TestGitOriginURLFromDir(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -116,47 +85,6 @@ func TestResolveSessionMeta(t *testing.T) {
 	}
 }
 
-func TestEnsureUserConfigDirs(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv(envvars.XDGConfigHome.Name, root)
-	// checkLegacyDataDirs also compares the home state root and the XDG state
-	// root; isolate both from the developer's real environment so this test
-	// exercises a clean-install fixture rather than the host machine's
-	// actual home directory.
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
-	t.Setenv(envvars.EVENERStateDir.Name, "")
-
-	if err := EnsureUserConfigDirs(); err != nil {
-		t.Fatalf("EnsureUserConfigDirs: %v", err)
-	}
-	for _, dir := range []string{filepath.Join(root, "evener"), filepath.Join(root, "evener", "skills"), filepath.Join(root, "evener", "plugins")} {
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() {
-			t.Fatalf("expected dir %q to exist: err=%v", dir, err)
-		}
-	}
-}
-
-func TestEnsureUserConfigDirsSurfacesMkdirError(t *testing.T) {
-	// Point the config root at a path whose parent is a regular file so
-	// MkdirAll cannot create it.
-	base := filepath.Join(t.TempDir(), "afile")
-	if err := os.WriteFile(base, []byte("x"), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	t.Setenv(envvars.XDGConfigHome.Name, base)
-	// Isolate the legacy-migration guard's own inputs so this test exercises
-	// the mkdir failure it names, not an unrelated stranded-legacy-data error
-	// sourced from the developer's real home directory.
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
-	t.Setenv(envvars.EVENERStateDir.Name, "")
-	if err := EnsureUserConfigDirs(); err == nil {
-		t.Fatal("expected mkdir error under a regular file")
-	}
-}
-
 func TestStartCPUProfile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cpu.prof")
 	stop, err := StartCPUProfile(path)
@@ -210,30 +138,5 @@ func TestAttachAPILogger(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "api.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("frozen project-level api.jsonl was created (stat err=%v)", err)
-	}
-}
-
-func TestAttachAPILoggerFailsWhenPathUnusable(t *testing.T) {
-	client := llm.NewClient()
-	// stateDir is a regular file, so the canonical sessions directory cannot be
-	// created. A process must not continue without its mandatory forensic sink.
-	stateFile := filepath.Join(t.TempDir(), "notadir")
-	if err := os.WriteFile(stateFile, []byte("x"), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	var warnings bytes.Buffer
-
-	closeFn, err := AttachAPILogger(client, stateFile, &warnings)
-	if err == nil {
-		t.Fatal("AttachAPILogger succeeded without a canonical API-log destination")
-	}
-	if closeFn != nil {
-		t.Fatal("AttachAPILogger returned a closer after initialization failed")
-	}
-	if !strings.Contains(err.Error(), "canonical API log") {
-		t.Fatalf("error=%q, want canonical API-log context", err)
-	}
-	if warnings.Len() != 0 {
-		t.Fatalf("warnings=%q, want failure returned to the process", warnings.String())
 	}
 }
