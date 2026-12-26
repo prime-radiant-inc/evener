@@ -1,6 +1,21 @@
 package envvars
 
-import "testing"
+import (
+	"os/exec"
+	"slices"
+	"testing"
+)
+
+func TestApplyOverlayReplacesDuplicateParentKeys(t *testing.T) {
+	parent := []string{"K=first", "K=last"}
+	cmd := exec.Cmd{Env: ApplyOverlay(parent, map[string]string{"K": "new"})}
+	if !slices.Contains(cmd.Environ(), "K=new") {
+		t.Errorf("child did not receive overlay in %q", cmd.Env)
+	}
+	if !slices.Equal(parent, []string{"K=first", "K=last"}) {
+		t.Errorf("parent environment changed to %q", parent)
+	}
+}
 
 func TestEVENERScratchDirIsRegisteredInternalVariable(t *testing.T) {
 	if EVENERScratchDir.Name != "EVENER_SCRATCH_DIR" {
