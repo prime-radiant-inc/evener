@@ -27,32 +27,6 @@ func TestInbandErrorStatusAllTypes(t *testing.T) {
 	}
 }
 
-// TestInbandStreamErrorEmptyMessage covers the empty message fallback
-// (line 166-167).
-func TestInbandStreamErrorEmptyMessage(t *testing.T) {
-	t.Parallel()
-	payload := map[string]any{
-		"error": map[string]any{
-			"type": "invalid_request_error",
-		},
-	}
-	err := inbandStreamError(payload)
-	if err == nil {
-		t.Fatal("inbandStreamError should return an error")
-	}
-}
-
-// TestInbandStreamErrorNoErrorObject covers the case where the error object
-// is missing.
-func TestInbandStreamErrorNoErrorObject(t *testing.T) {
-	t.Parallel()
-	payload := map[string]any{}
-	err := inbandStreamError(payload)
-	if err == nil {
-		t.Fatal("inbandStreamError with no error object should return an error")
-	}
-}
-
 // TestInbandStreamErrorPayloadFallbacks covers inbandStreamError payloads
 // that omit the message or the error object.
 func TestInbandStreamErrorPayloadFallbacks(t *testing.T) {
