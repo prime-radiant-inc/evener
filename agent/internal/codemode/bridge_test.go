@@ -2638,6 +2638,135 @@ func TestCodeModeBridge_AgentRunHandsOffCPUPermitToChild(t *testing.T) {
 	}
 }
 
+func TestCodeModeBridge_AgentCallsHandOffCPUPermitToChild(t *testing.T) {
+	t.Parallel()
+	const childCode = "return 41 + 1;"
+	cases := []struct {
+		name       string
+		parentCode string
+		method     string
+		reqID      string
+		args       string
+		send       bool
+	}{
+		{
+			name:       "agent_run",
+			parentCode: "return await agents.run({ prompt: 'child' });",
+			method:     "agent_run",
+			reqID:      "hc-agent-run",
+			args:       `{"prompt":"child"}`,
+		},
+		{
+			name:       "agent_send",
+			parentCode: "return await agents.send('dlg_1', 'child');",
+			method:     "agent_send",
+			reqID:      "hc-agent-send",
+			args:       `{"delegate_id":"dlg_1","message":"child"}`,
+			send:       true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			childRan := make(chan struct{})
+			var childOnce sync.Once
+			buildID := "cpu-handoff-" + tc.name
+			pool := NewWorkerPool(PoolConfig{
+				MaxActiveCPU:   1,
+				MaxLiveWorkers: 4,
+				BuildID:        buildID,
+				SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+					return spawnScriptedWorker(buildID, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+						var evalPayload codemodewire.EvalCellPayload
+						_ = codemodewire.DecodePayload(eval, &evalPayload)
+						if evalPayload.Code != tc.parentCode {
+							out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{Data: "42"})
+							_ = send(out)
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+							_ = send(done)
+							return
+						}
+						call, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, tc.reqID, codemodewire.HostCallPayload{
+							Method: tc.method,
+							Args:   json.RawMessage(tc.args),
+						})
+						if err := send(call); err != nil {
+							return
+						}
+						if _, err := fr.ReadFrame(); err != nil {
+							return
+						}
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+						_ = send(done)
+					}), nil
+				},
+			})
+			defer pool.Close()
+
+			childResult := func(ctx context.Context) (BridgeAgentResult, error) {
+				childLease, err := pool.AcquireWithInit(ctx, "child-session", nil)
+				if err != nil {
+					return BridgeAgentResult{}, err
+				}
+				defer childLease.Release()
+				childRes := ExecuteCell(ctx, CellRequest{
+					CellID:  "child-cell",
+					CellGen: 1,
+					Code:    childCode,
+					Lease:   childLease,
+					Host:    &stubBridgeHost{},
+				})
+				if !childRes.OK {
+					return BridgeAgentResult{}, fmt.Errorf("child cell failed: %s", childRes.ErrorMessage)
+				}
+				childOnce.Do(func() { close(childRan) })
+				return BridgeAgentResult{Text: "42", Status: "completed"}, nil
+			}
+			host := &stubBridgeHost{}
+			if tc.send {
+				host.agentSend = func(ctx context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error) {
+					result, err := childResult(ctx)
+					if err != nil {
+						return BridgeAgentResult{}, err
+					}
+					result.DelegateID = req.DelegateID
+					return result, nil
+				}
+			} else {
+				host.agentRun = func(ctx context.Context, _ BridgeAgentRunRequest) (BridgeAgentResult, error) {
+					return childResult(ctx)
+				}
+			}
+
+			parentLease, err := pool.Acquire(context.Background(), "parent-session")
+			if err != nil {
+				t.Fatalf("Acquire(parent): %v", err)
+			}
+			defer parentLease.Release()
+
+			// TRIPWIRE: the permit handoff completes immediately; 3s only fires on the MaxActiveCPU=1 deadlock.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			res := ExecuteCell(ctx, CellRequest{
+				CellID:    "parent-cell",
+				CellGen:   1,
+				Code:      tc.parentCode,
+				TimeoutMS: 60000,
+				Lease:     parentLease,
+				Host:      host,
+			})
+			if !res.OK {
+				t.Fatalf("parent cell failed: %q", res.ErrorMessage)
+			}
+			select {
+			case <-childRan:
+			default:
+				t.Fatal("child never executed on the shared worker pool")
+			}
+		})
+	}
+}
+
 func TestCodeModeBridge_AgentSendRecordsEvidenceAndForwardsRequest(t *testing.T) {
 	t.Parallel()
 	pool := NewWorkerPool(PoolConfig{

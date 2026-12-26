@@ -23,11 +23,13 @@ import (
 )
 
 type recordingAdapter struct {
-	provider string
-	respond  func(ctx context.Context, req llm.Request) (llm.Response, error)
+	provider  string
+	respond   func(ctx context.Context, req llm.Request) (llm.Response, error)
+	buildBody func(req llm.Request, res registry.Resolved) (map[string]any, error)
 
 	mu       sync.Mutex
 	requests []llm.Request
+	bodies   []map[string]any
 }
 
 func staticProfile(p *provider.Profile) func() *provider.Profile {
@@ -37,6 +39,25 @@ func staticProfile(p *provider.Profile) func() *provider.Profile {
 func (a *recordingAdapter) Name() string { return a.provider }
 
 func (a *recordingAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if a.buildBody != nil {
+		res, err := llm.EmbeddedRegistry().Resolve(a.provider + "/" + req.Model)
+		if err != nil {
+			return llm.Response{}, err
+		}
+		body, err := a.buildBody(req, res)
+		if err != nil {
+			return llm.Response{}, err
+		}
+		a.mu.Lock()
+		a.requests = append(a.requests, req)
+		a.bodies = append(a.bodies, body)
+		fn := a.respond
+		a.mu.Unlock()
+		if fn != nil {
+			return fn(ctx, req)
+		}
+		return llm.Response{Provider: a.provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
+	}
 	a.mu.Lock()
 	a.requests = append(a.requests, req)
 	fn := a.respond
@@ -59,6 +80,20 @@ func (a *recordingAdapter) Requests() []llm.Request {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]llm.Request(nil), a.requests...)
+}
+
+func (a *recordingAdapter) Bodies() []map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]map[string]any(nil), a.bodies...)
+}
+
+func chatBody(req llm.Request, res registry.Resolved) (map[string]any, error) {
+	return chatcompletions.DefaultProtocol.BuildBody(req, res)
+}
+
+func responsesBody(req llm.Request, res registry.Resolved) (map[string]any, error) {
+	return responses.DefaultProtocol.BuildBody(llm.ShapeRequest(req, res), res)
 }
 
 // chatBodyAdapter dispatches through the real Chat Completions request builder
@@ -181,12 +216,38 @@ func (s *recordingSink) AppendSettlement(_ context.Context, rec apilog.APIAttemp
 	return nil
 }
 
+func (s *recordingSink) WrapComplete(next llm.CompleteFunc) llm.CompleteFunc {
+	return func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		return next(ctx, req)
+	}
+}
+
+func (s *recordingSink) WrapStream(next llm.StreamFunc) llm.StreamFunc {
+	return func(ctx context.Context, req llm.Request) (llm.Stream, error) {
+		return next(ctx, req)
+	}
+}
+
+func (s *recordingSink) snapshot() ([]apilog.APIAttemptRecord, []apilog.APIAttemptGroupSettlement) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.attempts), slices.Clone(s.settlements)
+}
+
 func clientWith(adapters ...llm.ProviderAdapter) *llm.Client {
 	c := llm.NewClient()
 	for _, a := range adapters {
 		c.Register(a)
 	}
 	return c
+}
+
+func newCaller(profile *provider.Profile, adapters ...llm.ProviderAdapter) *singlecall.Caller {
+	cfg := singlecall.Config{Client: clientWith(adapters...)}
+	if profile != nil {
+		cfg.Profile = staticProfile(profile)
+	}
+	return singlecall.New(cfg)
 }
 
 // testResolveRoute mirrors production route resolution closely enough for the
@@ -709,6 +770,47 @@ func TestCallerSchemaValidation(t *testing.T) {
 		}
 		if res.Usage.TotalTokens != 40 {
 			t.Fatalf("Usage = %+v, want TotalTokens=40", res.Usage)
+		}
+	})
+
+	t.Run("validation failures return SchemaValidationError and preserve billed Usage", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name               string
+			reply              string
+			input, output, all int
+		}{
+			{name: "invalid json", reply: "not valid json", input: 45, output: 15, all: 60},
+			{name: "schema mismatch", reply: `{"ok":"not-a-bool"}`, input: 33, output: 7, all: 40},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				adapter := &recordingAdapter{
+					provider: "openai",
+					respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+						return llm.Response{
+							Provider: "openai",
+							Model:    req.Model,
+							Message:  llm.Assistant(tc.reply),
+							Usage:    llm.Usage{InputTokens: tc.input, OutputTokens: tc.output, TotalTokens: tc.all},
+						}, nil
+					},
+				}
+				res := newCaller(provider.NewOpenAIProfile("gpt-5.2"), adapter).Query(context.Background(), singlecall.Request{
+					Prompt: "return json",
+					Schema: okSchema,
+				})
+				if _, ok := errors.AsType[*singlecall.SchemaValidationError](res.Err); !ok {
+					t.Fatalf("Err = %v, want *singlecall.SchemaValidationError", res.Err)
+				}
+				if res.Data != nil {
+					t.Fatalf("Data = %#v, want nil on validation failure", res.Data)
+				}
+				if res.Usage.InputTokens != tc.input || res.Usage.OutputTokens != tc.output || res.Usage.TotalTokens != tc.all {
+					t.Fatalf("Usage = %+v, want preserved billed usage %d/%d/%d", res.Usage, tc.input, tc.output, tc.all)
+				}
+			})
 		}
 	})
 
