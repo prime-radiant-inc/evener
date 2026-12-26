@@ -20,7 +20,7 @@ import (
 // pendingTranscriptWarnings and flushed by emitSessionStartEnvelope, same as
 // the pre-existing plugin/hook/MCP buffers.
 //
-// Mirrors cov_mcp_warning_flush_test.go's TestMCPWarningFlush_NewSession
+// Mirrors mcp_warning_flush_test.go's TestMCPWarningFlush_NewSession
 // (same fault-injection-then-drain-then-assert-order shape), forcing the
 // transcript.NewWriter failure via the sessionInitFault("new_transcript")
 // test seam, and asserts the WARNING's position on the stream.

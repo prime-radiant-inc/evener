@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestS3Cov_NormalizeNodeOutput(t *testing.T) {
+func TestNormalizeNodeOutput(t *testing.T) {
 	t.Parallel()
 
 	t.Run("nil yields empty envelope", func(t *testing.T) {
@@ -57,7 +57,7 @@ func TestS3Cov_NormalizeNodeOutput(t *testing.T) {
 	})
 }
 
-func TestS3Cov_HasMeaningfulNodeOutput(t *testing.T) {
+func TestHasMeaningfulNodeOutput(t *testing.T) {
 	t.Parallel()
 	if hasMeaningfulNodeOutput(nodeOutput{}) {
 		t.Fatal("empty output should not be meaningful")
@@ -76,7 +76,7 @@ func TestS3Cov_HasMeaningfulNodeOutput(t *testing.T) {
 	}
 }
 
-func TestS3Cov_HasMeaningfulRawOutput(t *testing.T) {
+func TestHasMeaningfulRawOutput(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -104,7 +104,7 @@ func TestS3Cov_HasMeaningfulRawOutput(t *testing.T) {
 	}
 }
 
-func TestS3Cov_PredictionMessage(t *testing.T) {
+func TestPredictionMessage(t *testing.T) {
 	t.Parallel()
 	pinnedLight := predictionMessage(false, lowPressurePredict-0.1, false)
 	if !strings.HasPrefix(pinnedLight, "Note pinned.") || !strings.Contains(pinnedLight, "Context is light") {
@@ -121,7 +121,7 @@ func TestS3Cov_PredictionMessage(t *testing.T) {
 	}
 }
 
-func TestS3Cov_CanonicalNodeOutputText(t *testing.T) {
+func TestCanonicalNodeOutputText(t *testing.T) {
 	t.Parallel()
 	got := canonicalNodeOutputText(map[string]any{"message": "hi"})
 	if !strings.Contains(got, `"message":"hi"`) {

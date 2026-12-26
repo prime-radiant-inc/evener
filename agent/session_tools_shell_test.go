@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -749,17 +750,93 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 	}
 }
 
+type closeOrderCleanupEnv struct {
+	*execenv.LocalExecutionEnvironment
+	mu                  sync.Mutex
+	startedCount        int
+	signaledCount       int
+	settledCount        int
+	cleanedCount        int
+	cleanedBeforeSettle bool
+	terminators         []func(int)
+}
+
+func newCloseOrderCleanupEnv(dir string) *closeOrderCleanupEnv {
+	return &closeOrderCleanupEnv{
+		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(dir),
+	}
+}
+
+func (e *closeOrderCleanupEnv) StreamCommand(_ context.Context, _, _ string, _ map[string]string, _ io.Writer) (*execenv.StreamHandle, error) {
+	exitCh := make(chan int, 1)
+	var once sync.Once
+	finish := func(code int) { once.Do(func() { exitCh <- code }) }
+
+	e.mu.Lock()
+	e.startedCount++
+	e.terminators = append(e.terminators, finish)
+	e.mu.Unlock()
+
+	return &execenv.StreamHandle{
+		Wait: func() (int, error) {
+			code := <-exitCh
+			e.mu.Lock()
+			e.settledCount++
+			e.mu.Unlock()
+			return code, nil
+		},
+		Signal: func() {
+			e.mu.Lock()
+			e.signaledCount++
+			e.mu.Unlock()
+			finish(0)
+		},
+	}, nil
+}
+
+func (e *closeOrderCleanupEnv) Cleanup() {
+	e.mu.Lock()
+	e.cleanedCount++
+	if e.signaledCount < e.startedCount || e.settledCount < e.startedCount {
+		e.cleanedBeforeSettle = true
+	}
+	terminators := slices.Clone(e.terminators)
+	e.mu.Unlock()
+	for _, fn := range terminators {
+		fn(137)
+	}
+	e.LocalExecutionEnvironment.Cleanup()
+}
+
+func (e *closeOrderCleanupEnv) assertCleanedAfterJobsSettled(t *testing.T, wantJobs int) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.startedCount != wantJobs || e.signaledCount != wantJobs || e.settledCount != wantJobs {
+		t.Fatalf("close-order shell counts: started=%d signaled=%d settled=%d, want %d each",
+			e.startedCount, e.signaledCount, e.settledCount, wantJobs)
+	}
+	if e.cleanedCount == 0 {
+		t.Fatal("env.Cleanup was never called during session close")
+	}
+	if e.cleanedBeforeSettle {
+		t.Fatal("env.Cleanup ran before the job manager signaled and settled running background shells")
+	}
+}
+
 func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	s := newShellToolTestSession(t, SessionConfig{StateDir: stateDir})
+	env := newCloseOrderCleanupEnv(t.TempDir())
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	s, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{StateDir: stateDir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	s.jobManager.clock = agenttest.NewFakeClock()
+	t.Cleanup(func() { s.Close() })
 	sessionID := s.ID()
-
-	// Close marks the running shell cancelled, signals it, then joins its real
-	// durable completion before the environment cleanup can reap the process.
-	// An abandoned job would leave the record "running" instead of the
-	// cancellation this test exists to pin.
-	useProductionCloseGrace(s)
 
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -780,6 +857,7 @@ func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T)
 	}
 
 	s.Close()
+	env.assertCleanedAfterJobsSettled(t, 1)
 
 	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl"))
 	if err != nil {
@@ -803,7 +881,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	t.Parallel()
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
-	env := execenv.NewLocalExecutionEnvironment(workDir)
+	env := newCloseOrderCleanupEnv(workDir)
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
@@ -823,6 +901,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	if err != nil {
 		t.Fatalf("NewSession child: %v", err)
 	}
+	child.jobManager.clock = agenttest.NewFakeClock()
 	childID := child.ID()
 	parent.subagents.track(&subagent{id: childID, sess: child})
 
@@ -845,6 +924,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	}
 
 	parent.Close()
+	env.assertCleanedAfterJobsSettled(t, 1)
 
 	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, childID), "jobs.jsonl"))
 	if err != nil {
