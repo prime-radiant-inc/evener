@@ -718,7 +718,7 @@
   }
 
   :global(:root):not([data-workspace-viewport="mobile"])
-    .railRow.flatSession:not(:has(.chevronButton)):is(:hover, :has(.actions:is(:focus-within, [data-open="true"])))
+    .railRow.flatSession:not(:has(.chevronButton)):is(:hover, :has(.actions:focus-within), :has(.actions [data-open="true"]))
     .textCol {
     mask-image: linear-gradient(
       to right,
