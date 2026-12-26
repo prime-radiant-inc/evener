@@ -280,3 +280,85 @@ func TestRunMatrixCommandConfiguresHermeticEnvOnceBeforeDispatch(t *testing.T) {
 		t.Fatalf("%s = %q after a default (hermetic) matrix run, want 1", envvars.EVENERNoUserSkills.Name, got)
 	}
 }
+
+func stubMatrixSuite(t *testing.T, run func(runConfig) error) {
+	t.Helper()
+	orig := runMatrixSuite
+	t.Cleanup(func() { runMatrixSuite = orig })
+	runMatrixSuite = run
+}
+
+func TestRunMatrixCommandCells(t *testing.T) {
+	// --inherit-operator-env unsets the variable; t.Setenv restores it.
+	for _, tc := range []struct {
+		name   string
+		setup  func(t *testing.T)
+		args   func(out string) []string
+		verify func(t *testing.T, got []runConfig)
+	}{
+		{
+			name: "runs every pair on the cli harness",
+			args: func(out string) []string {
+				return []string{"--version", "v1-A=/bin/a", "--models", "lunarouter/m1, lunarouter/m2",
+					"--out", out, "--repetitions", "3", "--system-prompt-append", "extra.md"}
+			},
+			verify: func(t *testing.T, got []runConfig) {
+				if len(got) != 2 {
+					t.Fatalf("ran %d configurations, want 2", len(got))
+				}
+				for _, cfg := range got {
+					if cfg.harness != "cli" || cfg.evenerBin != "/bin/a" || cfg.repetitions != 3 || !slices.Equal(cfg.systemPromptAppend, []string{"extra.md"}) {
+						t.Errorf("config %+v, want the cli harness, /bin/a, 3 repetitions, and extra.md appended", cfg)
+					}
+				}
+			},
+		},
+		{
+			name:  "inherit operator env flows to each cell",
+			setup: func(t *testing.T) { t.Setenv(envvars.EVENERNoUserSkills.Name, "1") },
+			args: func(out string) []string {
+				return []string{"--version", "v1-A=/bin/a", "--models", "m1,m2", "--out", out, "--inherit-operator-env"}
+			},
+			verify: func(t *testing.T, got []runConfig) {
+				if len(got) != 2 {
+					t.Fatalf("ran %d configurations, want 2", len(got))
+				}
+				for _, cfg := range got {
+					if !cfg.inheritOperatorEnv {
+						t.Errorf("config %+v, want inheritOperatorEnv=true", cfg)
+					}
+				}
+			},
+		},
+		{
+			name:  "hermetic env is configured once before dispatch",
+			setup: func(t *testing.T) { t.Setenv(envvars.EVENERNoUserSkills.Name, "") },
+			args: func(out string) []string {
+				return []string{"--version", "v1=/bin/a", "--models", "m", "--out", out}
+			},
+			verify: func(t *testing.T, _ []runConfig) {
+				if got := envvars.EVENERNoUserSkills.Getenv(); got != "1" {
+					t.Fatalf("%s = %q after a default (hermetic) matrix run, want 1", envvars.EVENERNoUserSkills.Name, got)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+			var mu sync.Mutex
+			var got []runConfig
+			stubMatrixSuite(t, func(cfg runConfig) error {
+				mu.Lock()
+				defer mu.Unlock()
+				got = append(got, cfg)
+				return nil
+			})
+			if err := runMatrixCommand(tc.args(t.TempDir())); err != nil {
+				t.Fatalf("matrix: %v", err)
+			}
+			tc.verify(t, got)
+		})
+	}
+}
