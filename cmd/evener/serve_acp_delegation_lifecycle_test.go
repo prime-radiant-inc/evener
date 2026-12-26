@@ -394,6 +394,15 @@ func TestServeACPDelegationReadCursorCases(t *testing.T) {
 			},
 			wantCode: "invalid_cursor",
 		},
+		{
+			name: "another run's cursor at the report start refuses",
+			id:   37,
+			arguments: map[string]any{
+				"run":    small.Run,
+				"cursor": encodeDelegateCursor(big.Run, 0),
+			},
+			wantCode: "invalid_cursor",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arguments := tc.arguments
