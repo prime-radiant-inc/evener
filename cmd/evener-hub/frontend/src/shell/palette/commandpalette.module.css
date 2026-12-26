@@ -145,8 +145,14 @@
   font-size: var(--font-size-caption);
 }
 
+/* A snippet keeps the matched words in view. The hub opens it with up to 40
+ * characters of context, which a single truncated line can spend entirely
+ * before the marked words on any layout, so the line wraps to a second one. */
 .snippet {
-  composes: truncate from "../../styles/text.module.css";
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   flex: 1 1 auto;
   min-width: 0;
   color: var(--ink-mid);
