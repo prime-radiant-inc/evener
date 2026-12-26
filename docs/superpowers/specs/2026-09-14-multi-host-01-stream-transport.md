@@ -267,7 +267,7 @@ corrupt stream"):
   own context cancellation. (Shipped coverage:
   `TestStreamTransportCloseWaitsForInProgressClose`,
   `TestStreamTransportCloseAdmitsNoFurtherWrites`,
-  `TestStreamTransportQueuedSendHonorsCancel`, `appwire/stream_transport_test.go`.)
+  `TestStreamTransportQueuedSendHonorsCancelOrSeesPoison/honors_canceled_context`, `appwire/stream_transport_test.go`.)
 - **Bounded drain (new):** a deliberately non-conforming stream whose `Close`
   does **not** interrupt a blocked `Write` must still not hang `Close`: assert
   `Close` returns within `streamCloseDrainTimeout` (with the test seam set
