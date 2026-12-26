@@ -1327,3 +1327,145 @@ func TestIsUpdateDeliveryIDRecognizesOnlyUpdateIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestApplyStoppedFinishRejectsInvalidDelivery covers a stopping generation's
+// refused finish: a missing delivery id or a terminal packet with invalid
+// fields leaves the state unchanged.
+func TestApplyStoppedFinishRejectsInvalidDelivery(t *testing.T) {
+	tests := []struct {
+		name       string
+		deliveryID string
+		mutate     func(*TerminalPacket)
+		want       string
+	}{
+		{name: "missing delivery id", want: "delivery id"},
+		{name: "invalid message", deliveryID: "dlg_alpha/delivery/1", mutate: func(p *TerminalPacket) { p.Message = json.RawMessage(`not-json`) }, want: "message"},
+		{name: "invalid structured result", deliveryID: "dlg_alpha/delivery/1", mutate: func(p *TerminalPacket) { p.StructuredResult = json.RawMessage(`{`) }, want: "structured result"},
+		{name: "oversized structured result", deliveryID: "dlg_alpha/delivery/1", mutate: func(p *TerminalPacket) {
+			p.StructuredResult = json.RawMessage(`"` + strings.Repeat("x", MaxTerminalStructuredResultBytes) + `"`)
+		}, want: "exceeds"},
+		{name: "invalid metadata", deliveryID: "dlg_alpha/delivery/1", mutate: func(p *TerminalPacket) { p.Metadata = json.RawMessage(`{`) }, want: "metadata"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state := applyEvents(t,
+				createdEvent("dlg_alpha", ""),
+				startedEvent("dlg_alpha", 1, TriggerOwnerInput),
+				stopRequestedEvent("dlg_alpha"),
+			)
+			want := stateJSON(t, state)
+			packet := stoppedPacket()
+			if tc.mutate != nil {
+				tc.mutate(packet)
+			}
+			err := Apply(state, finishedEvent("dlg_alpha", 1, OutcomeStopped, DispositionTerminalError, tc.deliveryID, packet))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Apply stopped finish error = %v, want invalid %s rejection", err, tc.want)
+			}
+			if got := stateJSON(t, state); got != want {
+				t.Fatalf("state mutated after invalid %s:\n got %s\nwant %s", tc.name, got, want)
+			}
+		})
+	}
+}
+
+// TestApplyTypedExhaustionClonesResumability pins that each resumable
+// exhaustion budget projects its typed metadata and clones Resumable.
+func TestApplyTypedExhaustionClonesResumability(t *testing.T) {
+	tests := []struct {
+		name     string
+		budget   ExhaustionBudget
+		reason   string
+		limit    int
+		prepared string
+	}{
+		{name: "tool rounds", budget: ExhaustionBudgetToolRounds, reason: "tool_round_budget_exhausted", limit: 17, prepared: "tool budget exhausted"},
+		{name: "server continuations", budget: ExhaustionBudgetServerContinuations, reason: "server_continuation_budget_exhausted", limit: 8, prepared: "pause budget exhausted"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resumable := true
+			state := applyEvents(t,
+				createdEvent("dlg_alpha", ""),
+				startedEvent("dlg_alpha", 1, TriggerOwnerInput),
+				preparedEvent("dlg_alpha", 1, TerminalPacket{Kind: PacketTerminalError, Message: json.RawMessage(`"` + tc.prepared + `"`)}),
+			)
+			event := finishedEvent("dlg_alpha", 1, OutcomeExhausted, DispositionTerminalError, "dlg_alpha/delivery/1", nil)
+			event.RunFinished.Outcome.Reason = tc.reason
+			event.RunFinished.Outcome.ExhaustionBudget = tc.budget
+			event.RunFinished.Outcome.ExhaustionLimit = tc.limit
+			event.RunFinished.Outcome.Resumable = &resumable
+			if err := Apply(state, event); err != nil {
+				t.Fatalf("Apply typed exhaustion: %v", err)
+			}
+			resumable = false
+			got := state["dlg_alpha"].LatestOutcome
+			if got == nil || got.Status != OutcomeExhausted || got.ExhaustionBudget != tc.budget || got.ExhaustionLimit != tc.limit || got.Resumable == nil || !*got.Resumable {
+				t.Fatalf("typed exhaustion = %#v, want cloned %s metadata", got, tc.name)
+			}
+		})
+	}
+}
+
+// TestApplyCompletedNoAction pins the state a completed_no_action finish
+// leaves: idle phase, the completed outcome, and no delivery.
+func TestApplyCompletedNoAction(t *testing.T) {
+	tests := []struct {
+		name  string
+		id    string
+		event Event
+	}{
+		{
+			name: "sets phase idle",
+			id:   "dlg_a",
+			event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{
+				Generation: 1, Outcome: Outcome{Status: OutcomeCompleted, EndedAt: time.Now()}, Disposition: DispositionCompletedNoAction,
+			}},
+		},
+		{name: "projects completed outcome", id: "dlg_alpha", event: finishedEvent("dlg_alpha", 1, OutcomeCompleted, DispositionCompletedNoAction, "", nil)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state := applyEvents(t, createdEvent(tc.id, ""), startedEvent(tc.id, 1, TriggerAttention))
+			if err := Apply(state, tc.event); err != nil {
+				t.Fatalf("Apply completed_no_action finish: %v", err)
+			}
+			got := state[tc.id]
+			if got.Phase != PhaseIdle {
+				t.Fatalf("phase = %s, want Idle after completed_no_action", got.Phase)
+			}
+			if got.LatestOutcome == nil || got.LatestOutcome.Status != OutcomeCompleted {
+				t.Fatalf("latest outcome = %#v, want completed", got.LatestOutcome)
+			}
+			if len(got.PendingDeliveries) != 0 {
+				t.Fatalf("pending deliveries = %#v, want none", got.PendingDeliveries)
+			}
+		})
+	}
+}
+
+// TestFoldRejectsSequenceMismatch covers Fold's contiguous sequence check.
+func TestFoldRejectsSequenceMismatch(t *testing.T) {
+	late := createdEvent("dlg_a", "")
+	late.Seq = 99
+	tests := []struct {
+		name   string
+		events []Event
+		want   string
+	}{
+		{
+			name:   "gap at second event",
+			events: []Event{{Seq: 2, Kind: EventDelegateCreated, DelegateID: "dlg_alpha", Created: &DelegateCreated{Descriptor: testDescriptor("dlg_alpha", "")}}},
+			want:   "sequence 2, want 1",
+		},
+		{name: "starts above sequence one", events: []Event{late}, want: "sequence"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Fold(tc.events)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Fold error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
