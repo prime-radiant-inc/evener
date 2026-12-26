@@ -13,8 +13,7 @@ import (
 // advertisement: a daemon that accepts file items and serves
 // evener/mutation/status says so in Initialize.
 func TestAppWireFileInputInitializeAdvertises(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	client := dialServerAppWire(t, srv)
 	features := client.Features()
 	if !features.FileInput {
@@ -30,27 +29,12 @@ func TestAppWireFileInputInitializeAdvertises(t *testing.T) {
 // wired, mirroring SkillInput, so a daemon that cannot consume an upload never
 // offers one.
 func TestAppWireFileInputCapabilityFollowsWiring(t *testing.T) {
-	bare := NewServer(ServerConfig{})
-	setAppIdentity(t, bare, "local", "th_1")
+	bare := newIdentifiedTestServer(t, "local", "th_1")
 	if caps := bare.appCapabilities("idle", false); caps.FileInput {
 		t.Fatal("a server with no turn seams advertises FileInput")
 	}
-	wired := NewServer(ServerConfig{})
-	setAppIdentity(t, wired, "local", "th_1")
-	wired.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Start: func(appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-			return appwire.TurnStartResponse{}, nil
-		},
-		Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			return appwire.TurnSteerResponse{}, nil
-		},
-		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			return appwire.TurnQueueResponse{}, nil
-		},
-		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
+	wired := newIdentifiedTestServer(t, "local", "th_1")
+	wired.SetRetrySafeTurnFunctions(retrySafeInputNoops())
 	if caps := wired.appCapabilities("idle", false); !caps.FileInput {
 		t.Fatal("a fully wired server does not advertise FileInput")
 	}
@@ -65,62 +49,41 @@ func fileItem() appwire.InputItem {
 // every input-bearing turn mutation refuses a file item when its own seam is
 // unwired, with the typed unsupported-input error and no dispatch.
 func TestAppWireFileInputRejectsUnwiredTurnMutations(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
+	conn := newAppWireTestConn(t, srv)
 	input := []appwire.InputItem{{Type: "text", Text: "see this"}, fileItem()}
-
-	t.Run("turn/start", func(t *testing.T) {
-		_, err := srv.handleAppTurnStart(context.Background(), appwire.TurnStartParams{
-			Ref:                "local:th_1",
-			ClientMutationID:   "file-start",
-			ExpectedInstanceID: "th_1",
-			Input:              input,
+	for _, tc := range []struct {
+		name   string
+		method string
+		params any
+	}{
+		{"turn/start", appwire.MethodTurnStart, appwire.TurnStartParams{
+			Ref: "local:th_1", ClientMutationID: "file-start", ExpectedInstanceID: "th_1", Input: input,
+		}},
+		{"turn/steer", appwire.MethodTurnSteer, appwire.TurnSteerParams{
+			Ref: "local:th_1", ClientMutationID: "file-steer", ExpectedInstanceID: "th_1", Input: input,
+		}},
+		{"turn/queue", appwire.MethodTurnQueue, appwire.TurnQueueParams{
+			Ref: "local:th_1", ClientMutationID: "file-queue", ExpectedInstanceID: "th_1", Input: input,
+		}},
+		{"turn/drainAsSteer", appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
+			Ref: "local:th_1", ClientMutationID: "file-drain", ExpectedInstanceID: "th_1", Input: input,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			werr := appWireCallError(t, conn, tc.method, tc.params)
+			if werr.Code != appwire.CodeInvalidParams {
+				t.Fatalf("%s file input error code = %v, want %v", tc.name, werr.Code, appwire.CodeInvalidParams)
+			}
 		})
-		if got := wireErrorOf(t, err).Code; got != appwire.CodeInvalidParams {
-			t.Fatalf("turn/start file input error code = %v, want %v", got, appwire.CodeInvalidParams)
-		}
-	})
-	t.Run("turn/steer", func(t *testing.T) {
-		_, err := srv.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{
-			Ref:                "local:th_1",
-			ClientMutationID:   "file-steer",
-			ExpectedInstanceID: "th_1",
-			Input:              input,
-		})
-		if got := wireErrorOf(t, err).Code; got != appwire.CodeInvalidParams {
-			t.Fatalf("turn/steer file input error code = %v, want %v", got, appwire.CodeInvalidParams)
-		}
-	})
-	t.Run("turn/queue", func(t *testing.T) {
-		_, err := srv.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{
-			Ref:                "local:th_1",
-			ClientMutationID:   "file-queue",
-			ExpectedInstanceID: "th_1",
-			Input:              input,
-		})
-		if got := wireErrorOf(t, err).Code; got != appwire.CodeInvalidParams {
-			t.Fatalf("turn/queue file input error code = %v, want %v", got, appwire.CodeInvalidParams)
-		}
-	})
-	t.Run("turn/drainAsSteer", func(t *testing.T) {
-		_, err := srv.handleAppTurnDrainAsSteer(context.Background(), appwire.TurnDrainAsSteerParams{
-			Ref:                "local:th_1",
-			ClientMutationID:   "file-drain",
-			ExpectedInstanceID: "th_1",
-			Input:              input,
-		})
-		if got := wireErrorOf(t, err).Code; got != appwire.CodeInvalidParams {
-			t.Fatalf("turn/drainAsSteer file input error code = %v, want %v", got, appwire.CodeInvalidParams)
-		}
-	})
+	}
 }
 
 // TestAppWireFileInputReachesWiredTurnStart pins the other half: when the
 // endpoint is wired, the same file item reaches the seam instead of being
 // refused.
 func TestAppWireFileInputReachesWiredTurnStart(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	reached := false
 	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Start: func(appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
@@ -128,14 +91,13 @@ func TestAppWireFileInputReachesWiredTurnStart(t *testing.T) {
 			return appwire.TurnStartResponse{}, nil
 		},
 	})
-	if _, err := srv.handleAppTurnStart(context.Background(), appwire.TurnStartParams{
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.TurnStartResponse](t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{
 		Ref:                "local:th_1",
 		ClientMutationID:   "file-start-wired",
 		ExpectedInstanceID: "th_1",
 		Input:              []appwire.InputItem{fileItem()},
-	}); err != nil {
-		t.Fatalf("turn/start with file input on a wired server: %v", err)
-	}
+	})
 	if !reached {
 		t.Fatal("the wired start seam never ran for a file-only input")
 	}
@@ -145,8 +107,7 @@ func TestAppWireFileInputReachesWiredTurnStart(t *testing.T) {
 // the wire: the named mutations settle from the target's own answer, and the
 // 64-id cap is enforced.
 func TestAppWireMutationStatusReturnsReceipts(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	srv.SetClientMutationStatusFunc(func(ids []string) []appwire.MutationReceipt {
 		var out []appwire.MutationReceipt
 		for _, id := range ids {
@@ -195,18 +156,15 @@ func TestAppWireMutationStatusReturnsReceipts(t *testing.T) {
 // reconnect settles against when the session knows none of the named
 // mutations: receipts serializes as [] and never null.
 func TestAppWireMutationStatusEmptyReceiptsSerializesAsArray(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	srv.SetClientMutationStatusFunc(func([]string) []appwire.MutationReceipt { return nil })
 
-	response, err := srv.handleAppMutationStatus(context.Background(), appwire.MutationStatusParams{
+	conn := newAppWireTestConn(t, srv)
+	response := appWireCall[appwire.MutationStatusResponse](t, conn, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{
 		Ref:               "local:th_1",
 		ThreadID:          "th_1",
 		ClientMutationIDs: []string{"cm-unknown"},
 	})
-	if err != nil {
-		t.Fatalf("handleAppMutationStatus: %v", err)
-	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		t.Fatalf("marshal mutation status response: %v", err)
@@ -220,8 +178,7 @@ func TestAppWireMutationStatusEmptyReceiptsSerializesAsArray(t *testing.T) {
 // daemon publishes the session's per-entry file counts verbatim, and omits the
 // key entirely when every queued entry has no files.
 func TestAppWireQueueFileCountsPassThrough(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 
 	srv.mu.Lock()
 	srv.appEnvelope.Queue = appwire.QueueState{Revision: 2, Preview: []string{"a", "b"}, FileCounts: []int{1, 0}}

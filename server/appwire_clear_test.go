@@ -35,19 +35,14 @@ func requireMutationErrorData(t *testing.T, err error, wantID string, wantOutcom
 	if err == nil {
 		t.Fatalf("mutation %q succeeded, want a %s error", wantID, wantOutcome)
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("mutation error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.ClientMutationID != wantID || data.MutationOutcome != wantOutcome {
-		t.Fatalf("mutation error data = %#v, want clientMutationID %q outcome %q", wire.Data, wantID, wantOutcome)
+	data := errorDataOf(t, err)
+	if data.ClientMutationID != wantID || data.MutationOutcome != wantOutcome {
+		t.Fatalf("mutation error data = %#v, want clientMutationID %q outcome %q", data, wantID, wantOutcome)
 	}
 }
 
 func TestServerAppWireThreadClearInvokesConfiguredClear(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	called := false
 	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error {
 		called = true
@@ -304,8 +299,7 @@ func TestServerAppWireThreadClearWaitsForAnInFlightInputStep(t *testing.T) {
 }
 
 func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -357,8 +351,7 @@ func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T
 }
 
 func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	interruptCalls := 0
@@ -398,13 +391,9 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 	if err == nil {
 		t.Fatal("turn mutation succeeded while clear was replacing the instance")
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("turn mutation error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.ClientMutationID != "interrupt-1" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("turn mutation error data = %#v, want named notAccepted mutation", wire.Data)
+	data := errorDataOf(t, err)
+	if data.ClientMutationID != "interrupt-1" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("turn mutation error data = %#v, want named notAccepted mutation", data)
 	}
 	if interruptCalls != 0 {
 		t.Fatalf("interrupt callback calls = %d, want 0", interruptCalls)
@@ -417,8 +406,7 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 }
 
 func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
 
 	srv.SetProcessing(true)
@@ -436,13 +424,9 @@ func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testin
 	if err == nil {
 		t.Fatal("clear succeeded with a stale instance")
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("stale clear error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("stale clear error data = %#v, want notAccepted", wire.Data)
+	data := errorDataOf(t, err)
+	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("stale clear error data = %#v, want notAccepted", data)
 	}
 }
 
@@ -501,8 +485,7 @@ func TestServerRejectsOldInstanceTurnMutationsAfterClear(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := NewServer(ServerConfig{})
-			setAppIdentity(t, srv, "local", "old")
+			srv := newIdentifiedTestServer(t, "local", "old")
 			prepared, err := PrepareAppIdentityForRef("local", "new", "local:old", "")
 			if err != nil {
 				t.Fatalf("prepare replacement: %v", err)
