@@ -28,6 +28,9 @@ func requireBudgetRefusal(t *testing.T, err error, op string, kind globBudgetKin
 	return budgetErr
 }
 
+// stubMaxGlobDirListings lowers the directory-listing budget for a test and
+// restores it when the test ends, so a budget test can use a tree small
+// enough for t.TempDir() rather than one large enough to trip the real bound.
 func stubMaxGlobDirListings(t *testing.T, n int) {
 	t.Helper()
 	orig := maxGlobDirListings

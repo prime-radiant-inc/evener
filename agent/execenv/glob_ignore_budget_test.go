@@ -16,9 +16,6 @@ import (
 	gitignore "github.com/sabhiram/go-gitignore"
 )
 
-// stubMaxGlobDirListings lowers the directory-listing budget for a test and
-// restores it when the test ends, so a budget test can use a tree small
-// enough for t.TempDir() rather than one large enough to trip the real bound.
 // loadWholeIgnoreSet loads root's ignore set under a fresh glob budget and the
 // whole base ignore scope, returning the set and the budget it was loaded
 // under — the standard discovery shape of these tests.
@@ -190,9 +187,7 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	stubMaxGlobDirEntries(t, entryCap)
 	stubGlobDirChunk(t, 5)
 
-	budget := newGlobBudget("glob")
-	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
-	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
+	_, _, err := loadWholeIgnoreSet(t, root)
 	requireBudgetRefusal(t, err, "glob", budgetEntries)
 }
 
@@ -215,23 +210,21 @@ func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 	requireBudgetRefusal(t, err, "grep", budgetListings)
 }
 
-// TestGrepWalkDoesNotChargeSkippedDirectories proves grepNative's own walk
-// charges the listing budget only for directories it actually descends into.
-// The d.IsDir() block in grepNative's callback charges budget.listing(true)
-// only after the dot-directory and gitignore filepath.SkipDir checks earlier
-// in the same callback run, so a directory the walk immediately skips costs
-// nothing. The tree here mixes both kinds of exclusion the callback applies —
-// dot-prefixed directories and directories a root .gitignore matches — and
-// its excluded directories alone outnumber the lowered listing budget, while
-// only a handful of directories are ever actually listed: the base plus the
-// 3 real directories = 4 listings, comfortably under the budget of 25 and
-// comfortably below what charging the exclusions would spend, so headroom
-// cannot hide a regression here. Moving the charge above the skip checks
-// would instead start charging the 20 dot and 10 gitignored directories the
-// walk was about to skip anyway, which on their own are more than enough to
-// cross the budget of 25 partway through (the walk gives up as soon as the
-// running total does, well short of a legitimate 4): that is the only way
-// this test can fail.
+// TestGrepWalkDoesNotChargeSkippedDirectories proves grep's walk charges the
+// listing budget only for directories it actually descends into. The charge
+// runs after the dot-directory and gitignore skip checks pass, so a directory
+// the walk immediately skips costs nothing. The tree here mixes both kinds of
+// exclusion the walk applies — dot-prefixed directories and directories a
+// root .gitignore matches — and its excluded directories alone outnumber the
+// lowered listing budget, while only a handful of directories are ever
+// actually listed: the base plus the 3 real directories = 4 listings,
+// comfortably under the budget of 25 and comfortably below what charging the
+// exclusions would spend, so headroom cannot hide a regression here. Moving
+// the charge above the skip checks would instead start charging the 20 dot
+// and 10 gitignored directories the walk was about to skip anyway, which on
+// their own are more than enough to cross the budget of 25 partway through
+// (the walk gives up as soon as the running total does, well short of a
+// legitimate 4): that is the only way this test can fail.
 func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 	root := t.TempDir()
 
@@ -268,7 +261,7 @@ func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 
 	out, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
 	if budgetErr, refused := errors.AsType[*globBudgetError](err); refused {
-		t.Fatalf("grepNative over a tree with %d dot-excluded and %d gitignored directories against only %d listed directories, with a listing budget of %d well above ignore discovery's own cost, refused: %v; the walk is charging directories it is about to skip toward the budget instead of only the ones it actually descends into", dotCount, gitignoredCount, realCount, budget, budgetErr)
+		t.Fatalf("grepNative over a tree with %d dot-excluded and %d gitignored directories against only %d listed directories and a listing budget of %d well above the %d listings those directories need, refused: %v; the walk is charging directories it is about to skip toward the budget instead of only the ones it actually descends into", dotCount, gitignoredCount, realCount, budget, realCount+1, budgetErr)
 	}
 	if err != nil {
 		t.Fatalf("grepNative: %v", err)
@@ -278,19 +271,11 @@ func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 	}
 }
 
-// TestGrepWalkStopsOnADirectoryWithTooManyEntries pins grep's ignore
-// discovery surfacing the entries refusal, not grepNative's own walk. root
-// itself is the one oversized directory here (30 files, no subdirectories),
-// and loadIgnoreSet's fs.WalkDir walk lists it before grepNative's own walk
-// ever starts, so the refusal always comes from ignore discovery's callback
-// swallowing-guard. It cannot also pin the equivalent guard in grepNative's
-// own walk callback: that guard only matters if a directory grows past the
-// entries bound between ignore discovery's pass and the walk's own, and no
-// static tree can produce that — ignore discovery's skip set is always a
-// subset of the walk's, so ignore discovery always reaches (and refuses) any
-// oversized directory first. Only concurrent growth reaches it, which
-// TestGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery
-// forces by growing the directory inside a stubbed walk.
+// TestGrepWalkStopsOnADirectoryWithTooManyEntries pins that grep's walk
+// surfaces the per-directory entries refusal instead of swallowing it as an
+// unreadable entry. root itself is the one oversized directory here (30 files,
+// no subdirectories), so the walk's first listing crosses the lowered entry
+// bound and grepNative must fail with the refusal.
 func TestGrepWalkStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	const fileCount = 30
 	const budget = 10
@@ -334,9 +319,7 @@ func TestGlobIgnoreDiscoveryPropagatesTheLiveEntryRefusal(t *testing.T) {
 	}
 	stubMaxGlobLiveEntries(t, ceiling)
 
-	budget := newGlobBudget("glob")
-	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
-	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
+	_, _, err := loadWholeIgnoreSet(t, root)
 	requireBudgetRefusal(t, err, "glob", budgetLiveEntries)
 }
 
@@ -702,9 +685,7 @@ func TestLoadIgnoreSetRefusesAnOversizedRulesFile(t *testing.T) {
 	}
 	stubMaxGlobIgnoreFileBytes(t, fileCap)
 
-	budget := newGlobBudget("glob")
-	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
-	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
+	_, _, err := loadWholeIgnoreSet(t, root)
 	budgetErr := requireBudgetRefusal(t, err, "glob", budgetRulesFile)
 	if budgetErr.count > fileCap+1 {
 		t.Fatalf("read %d bytes before refusing, want no more than the cap of %d plus the byte that proves it was exceeded: the file was materialized first", budgetErr.count, fileCap)
@@ -781,9 +762,7 @@ func TestLoadIgnoreSetChargesALongRulesSource(t *testing.T) {
 	writeRootGitignore(t, root, long+"\n")
 	stubMaxGlobIgnoreTotalBytes(t, total)
 
-	budget := newGlobBudget("glob")
-	fsys := boundedDirFS{FS: os.DirFS(root), budget: budget, ctx: t.Context()}
-	_, err := loadIgnoreSet(t.Context(), fsys, nil, budget, wholeBaseIgnoreScope())
+	_, budget, err := loadWholeIgnoreSet(t, root)
 	requireBudgetRefusal(t, err, "glob", budgetRulesTotal)
 	if budget.ruleBytes < lineBytes {
 		t.Fatalf("ruleBytes = %d after refusing a %d-byte rule, want at least its source: the charge ignored the expression the matcher was built from", budget.ruleBytes, lineBytes)
@@ -976,9 +955,7 @@ func TestLoadIgnoreSetMaterializesLinesOnlyAfterTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	stubMaxGlobIgnoreTotalBytes(t, 1)
-	budget2 := newGlobBudget("glob")
-	fsys2 := boundedDirFS{FS: os.DirFS(root2), budget: budget2, ctx: t.Context()}
-	if _, err := loadIgnoreSet(t.Context(), fsys2, nil, budget2, wholeBaseIgnoreScope()); err == nil {
+	if _, _, err := loadWholeIgnoreSet(t, root2); err == nil {
 		t.Fatalf("loadIgnoreSet over a rule file against a 1-byte budget = nil error, want a refusal")
 	}
 	if collections != 0 {
@@ -992,9 +969,7 @@ func TestLoadIgnoreSetMaterializesLinesOnlyAfterTheBudget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root3, ".gitignore"), []byte(blankHeavy), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	budget3 := newGlobBudget("glob")
-	fsys3 := boundedDirFS{FS: os.DirFS(root3), budget: budget3, ctx: t.Context()}
-	set3, err := loadIgnoreSet(t.Context(), fsys3, nil, budget3, wholeBaseIgnoreScope())
+	set3, _, err := loadWholeIgnoreSet(t, root3)
 	if err != nil {
 		t.Fatalf("loadIgnoreSet over a blank-heavy .gitignore with one rule: %v", err)
 	}
@@ -1448,12 +1423,10 @@ func TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory(t *testing.T) {
 
 // TestGrepWalkListsEachDirectoryOnce proves the native grep pays one listing
 // per searched directory: rule discovery rides the search walk, so a tree of
-// N directories plus the base fits a listing budget of exactly N+1. The
-// separate discovery pass the walk used to pay first needed its own N+1
-// listings and refused at the same budget before the search walk began.
-// The nested .gitignore proves the single walk still loads rules where they
-// apply: the excluded file under dir03 is dropped while the same-named file
-// in dir04 stays findable, all inside the same exact budget.
+// N directories plus the base fits a listing budget of exactly N+1. The nested
+// .gitignore proves the single walk still loads rules where they apply: the
+// excluded file under dir03 is dropped while the same-named file in dir04
+// stays findable, all inside the same exact budget.
 func TestGrepWalkListsEachDirectoryOnce(t *testing.T) {
 	root := t.TempDir()
 	for i := range 6 {
