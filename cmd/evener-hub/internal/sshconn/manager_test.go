@@ -1773,12 +1773,21 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	mr := newProtocolMismatchRunner()
 	log := &startupEventLog{}
 	// The blocking backoff sleep parks the original supervisor while a
-	// replacement attaches. The replacement then retires its channel and a
-	// terminal reconnect failure must cancel the parked older loop too; if the
-	// replacement attach overwrote the registration, the older loop is never
-	// canceled, wakes from the backoff, and announces a second EventFailed.
-	sleep := newStartupSleepRecorder(true)
-	defer sleep.wake()
+	// replacement attaches. The replacement then retires its own dropped channel
+	// and, after its own backoff, makes the terminal reconnect attempt; its
+	// terminal failure must cancel the parked older loop too. If the replacement
+	// attach overwrote the registration, the older loop is never canceled, wakes
+	// from the backoff, and announces a second EventFailed.
+	originalBackoff := newStartupSleepRecorder(true)
+	defer originalBackoff.wake()
+	replacementBackoff := newStartupSleepRecorder(false)
+	var replacementPhase atomic.Bool
+	sleep := func(ctx context.Context, d time.Duration) error {
+		if replacementPhase.Load() {
+			return replacementBackoff.sleep(ctx, d)
+		}
+		return originalBackoff.sleep(ctx, d)
+	}
 	// Both loops end: the replacement's at its terminal failure, the parked older
 	// one when the terminal failure cancels it. Waiting for both makes
 	// "the older supervisor stood down" an observation rather than a sleep.
@@ -1788,7 +1797,7 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 		BackoffBase:     time.Millisecond,
 		BackoffMax:      time.Millisecond,
 		superviseExited: exited.hook,
-		sleep:           sleep.sleep,
+		sleep:           sleep,
 	})
 
 	ch1, err := m.Ensure(context.Background(), "alpha")
@@ -1800,7 +1809,8 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	// Drop the first channel: its supervisor clears the slot, releases the host
 	// lock, and parks in the blocking backoff sleep.
 	ch1.markLost()
-	sleep.waitParked(t, "the original supervisor")
+	originalBackoff.waitParked(t, "the original supervisor")
+	replacementPhase.Store(true)
 
 	// Attach a replacement while the older supervisor is parked. This replaces the
 	// host's supervisor registration.
@@ -1813,27 +1823,19 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	}
 	waitForEventCount(t, log, 2, "the replacement attach", startupKind(EventAttached))
 
-	// The replacement now fails terminally: its supervisor retires the dropped
-	// replacement, and the next reconnect attempt finds the protocol mismatch.
+	// The replacement now fails terminally: its supervisor retires its dropped
+	// channel, takes its own backoff, and makes the reconnect attempt that finds
+	// the protocol mismatch.
 	mr.setMismatch(true)
 	ch2.markLost()
-	testwait.Until(t, "the replacement supervisor to retire its channel", func() bool {
-		return m.currentChannel(host.Name) == nil
-	})
-	hostGate := m.hostLock(host.Name)
-	more := m.reconnectOnce(context.Background(), host, hostGate)
-	m.releaseHostLock(host.Name)
-	if more {
-		t.Fatal("reconnectOnce asked for another attempt after the terminal protocol mismatch")
-	}
 	testwait.Until(t, "the replacement's terminal failure", func() bool {
-		return log.count(startupKind(EventFailed)) >= 1
+		return log.count(startupKind(EventFailed)) == 1
 	})
 
-	// Let the parked older supervisor wake. Cancelled by the replacement's
-	// terminal failure, it stands down; with a leaked cancellation it re-attaches
+	// Release the parked older supervisor. Cancelled by the replacement's
+	// terminal failure, it stands down; with a leaked cancellation it reconnects
 	// and announces a second EventFailed.
-	sleep.wake()
+	originalBackoff.wake()
 	exited.wait(t)
 	got := log.count(startupKind(EventFailed))
 	if got != 1 {
@@ -3482,11 +3484,24 @@ func TestReconnectAuthMarkerIsRetryable(t *testing.T) {
 			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
 			setAuth := tc.install(t, fr)
 			log := &startupEventLog{}
+			// The first backoff returns so the retryable failure can be announced;
+			// the second parks until Close, proving the loop chose to retry rather
+			// than exiting after that failure.
+			var firstBackoff atomic.Bool
+			firstSleep := newStartupSleepRecorder(false)
+			secondBackoff := newStartupSleepRecorder(true)
+			defer secondBackoff.wake()
+			sleep := func(ctx context.Context, d time.Duration) error {
+				if firstBackoff.CompareAndSwap(false, true) {
+					return firstSleep.sleep(ctx, d)
+				}
+				return secondBackoff.sleep(ctx, d)
+			}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{
 				OnEvent:     log.record,
 				BackoffBase: time.Millisecond,
 				BackoffMax:  time.Millisecond,
-				sleep:       newStartupSleepRecorder(false).sleep,
+				sleep:       sleep,
 			})
 			ch, err := m.Ensure(context.Background(), "alpha")
 			if err != nil {
@@ -3495,6 +3510,7 @@ func TestReconnectAuthMarkerIsRetryable(t *testing.T) {
 			setAuth()
 			ch.markLost()
 			waitForEventCount(t, log, 2, "the ambiguous auth marker to retry through backoff", startupState(StateReconnecting))
+			secondBackoff.waitParked(t, "the supervisor after the ambiguous auth retry")
 			log.requireNone(t, "the ambiguous auth marker stopped the reconnect loop instead of retrying", startupKind(EventFailed))
 			if err := m.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
