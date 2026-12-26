@@ -718,6 +718,9 @@ func TestAPlanRunsNoCommandOfItsOwn(t *testing.T) {
 // strace stands behind a crash, a full disk and a slow disk on a real machine,
 // and follows a process only alone. Who starts the run hears that before it.
 func TestTwoFaultsThatNeedOneTracerAreRefused(t *testing.T) {
+	if os.Getenv("DST_BIN") == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
 	if _, err := exec.LookPath("strace"); err != nil {
 		t.Skip("without strace none of these faults can be played")
 	}

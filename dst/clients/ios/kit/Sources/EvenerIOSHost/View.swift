@@ -250,7 +250,7 @@ extension Phone {
                 shown.text = text.isEmpty ? preview ?? "" : text
                 shown.status = "failed"
             }
-        case .question, .attachments, .run, .time, .metrics: return nil
+        case .question, .attachments, .run, .metrics: return nil
         }
         return shown
     }
