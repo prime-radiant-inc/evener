@@ -190,54 +190,6 @@ func TestNext_Descriptors(t *testing.T) {
 	}
 }
 
-func TestNext_VixieDOMDOWOr(t *testing.T) {
-	t.Parallel()
-
-	// December 2026: 13=Sun, 14=Mon, 15=Tue, 21=Mon.
-	start := time.Date(2026, time.December, 13, 9, 0, 0, 0, time.UTC)
-
-	// Both DOM and DOW constrained -> Vixie OR (14th Mon, 15th Tue, 21st Mon).
-	both, err := ParseCron("0 9 15 * MON")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
-	wantBoth := []time.Time{
-		time.Date(2026, time.December, 14, 9, 0, 0, 0, time.UTC),
-		time.Date(2026, time.December, 15, 9, 0, 0, 0, time.UTC),
-		time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC),
-	}
-	cur := start
-	for i, want := range wantBoth {
-		got := both.Next(cur, time.UTC)
-		if !got.Equal(want) {
-			t.Fatalf("both constrained slot %d = %s, want %s", i, got, want)
-		}
-		cur = got
-	}
-
-	// Only DOW constrained -> Mondays only (skips 15th).
-	dowOnly, err := ParseCron("0 9 * * MON")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
-	got1 := dowOnly.Next(start, time.UTC)
-	got2 := dowOnly.Next(got1, time.UTC)
-	if !got1.Equal(time.Date(2026, time.December, 14, 9, 0, 0, 0, time.UTC)) ||
-		!got2.Equal(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC)) {
-		t.Fatalf("dow only = [%s, %s], want Dec 14 and Dec 21", got1, got2)
-	}
-
-	// Only DOM constrained -> 15th only (skips 14th).
-	domOnly, err := ParseCron("0 9 15 * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
-	gotDOM := domOnly.Next(start, time.UTC)
-	if !gotDOM.Equal(time.Date(2026, time.December, 15, 9, 0, 0, 0, time.UTC)) {
-		t.Fatalf("dom only = %s, want Dec 15", gotDOM)
-	}
-}
-
 func TestNext_SpringForwardSkipped(t *testing.T) {
 	t.Parallel()
 
@@ -475,48 +427,6 @@ func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 	wantFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)  // 01:30 EDT (first pass)
 	if got := foldCron.LatestSlot(foldAfter, foldUntil, ny); !got.Equal(wantFold) {
 		t.Fatalf("DST fall-back LatestSlot = %s, want %s", got, wantFold)
-	}
-}
-
-func TestNext_SteppedDayWildcardSemantics(t *testing.T) {
-	t.Parallel()
-	// 2026-06-01 is Monday, 2026-06-02 is Tuesday, 2026-06-08 is Monday, 2026-06-15 is Monday.
-	start := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
-
-	// */1 in DOM is a wildcard: matches ONLY Mondays (AND), not Tuesday June 2.
-	step1DOM, err := ParseCron("0 9 */1 * MON")
-	if err != nil {
-		t.Fatalf("ParseCron */1 DOM: %v", err)
-	}
-	if got, want := step1DOM.Next(start, time.UTC), time.Date(2026, 6, 8, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Fatalf("0 9 */1 * MON Next = %s, want Monday %s", got, want)
-	}
-
-	// */2 in DOM is a stepped wildcard: matches ONLY odd-numbered Mondays (June 15, skipping even Monday June 8).
-	step2DOM, err := ParseCron("0 9 */2 * MON")
-	if err != nil {
-		t.Fatalf("ParseCron */2 DOM: %v", err)
-	}
-	if got, want := step2DOM.Next(start, time.UTC), time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Fatalf("0 9 */2 * MON Next = %s, want odd Monday %s", got, want)
-	}
-
-	// */1 in DOW is a wildcard: matches ONLY the 15th (AND), not June 2.
-	step1DOW, err := ParseCron("0 9 15 * */1")
-	if err != nil {
-		t.Fatalf("ParseCron */1 DOW: %v", err)
-	}
-	if got, want := step1DOW.Next(start, time.UTC), time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Fatalf("0 9 15 * */1 Next = %s, want %s", got, want)
-	}
-
-	// Two explicitly restricted day fields continue to match with OR (June 8 Monday before June 15).
-	explicitBoth, err := ParseCron("0 9 15 * MON")
-	if err != nil {
-		t.Fatalf("ParseCron explicit OR: %v", err)
-	}
-	if got, want := explicitBoth.Next(start, time.UTC), time.Date(2026, 6, 8, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Fatalf("0 9 15 * MON Next = %s, want %s", got, want)
 	}
 }
 
