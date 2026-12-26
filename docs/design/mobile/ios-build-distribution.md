@@ -32,10 +32,10 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 reads, and the `changes` job compares a change with those lists
 (`ios/scripts/ci-lanes.py`). A pull request skips each lane that reads none of
 it. A merge group runs every lane if any lane reads some of it, and otherwise
-none. Either way both skip `kit`, `archive` and `simulator` if one run in the last
-7 days passed all three on exactly the files they read. A later failure on the
-same files does not withdraw that pass. Re-running all jobs tests again, and a
-push to `main` always does, which is also when a new runner image gets noticed.
+none. Either way both skip `kit`, `archive` and `simulator` if a push to `main` in the
+last 7 days passed all three on exactly the files they read. Re-running all jobs
+tests again, and a push to `main` always does, which is also when a new runner
+image gets noticed.
 `main` does not require this workflow, so the merge queue does not wait
 for it: the pull request's run is the one to read before merging, and a lane
 skipped wrongly there shows on `main`. A path under `ios/` that no list holds
@@ -48,15 +48,15 @@ name.
 
 The `pairing` lane builds the hub from all of the repository's Go source, so it
 runs whenever a change that starts the workflow also holds a path outside
-`ios/` that no list names. If an earlier pass spares the `kit` lane, `pairing`
-runs the tests which that pass compiled. A change to hub code alone does not start
-the workflow. If it breaks pairing, that shows on the next change that runs the
-lane.
+`ios/` that no list names. When `EvenerKit` and `test-kit.sh` match a push to
+`main` that saved `kit`, `pairing` runs the tests which that push compiled. A
+change to hub code alone does not start the workflow. If it breaks pairing,
+that shows on the next change that runs the lane.
 
-A push to main builds every lane from scratch and saves what the archive and
-simulator lanes compiled. On a pull request and in a merge group those two
-start from the newest saved build and compile what differs, then run all of
-their checks. A dispatched run builds from scratch
+A push to main builds every lane from scratch and saves what the `kit`,
+`archive` and `simulator` lanes compiled. On a pull request and in a merge group
+`archive` and `simulator` start from the newest saved build and compile what
+differs, then run all of their checks. A dispatched run builds from scratch
 ([Saved iPhone Builds](../../developing-evener/testing.md#saved-iphone-builds)).
 Each lane prints how long its compile took apart from how long its tests took.
 The simulator starts only after the build: the two at once take longer on a

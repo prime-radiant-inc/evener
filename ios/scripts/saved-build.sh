@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hand what one run compiled to the runs after it.
+# Hand what a push to main compiled to the runs after it.
 set -euo pipefail
 
 usage() {
@@ -10,7 +10,8 @@ Usage: ios/scripts/saved-build.sh pack KIND
 pack writes what this job compiled to ios/build/saved-build.tar and prints
 name=NAME for $GITHUB_OUTPUT, the name to upload it under as an artifact.
 restore puts the newest one that a push to main uploaded where the build looks
-for it, or says there is none. For the kit it takes the one of run $PASSED_RUN.
+for it, or says there is none. For the kit the name also carries the hash of
+EvenerKit and test-kit.sh, so it is restored only on those exact files.
 
 KIND is one of:
   simulator  Xcode's compile cache for the Debug app and its tests
@@ -39,7 +40,12 @@ tar="$(command -v gtar || command -v tar)"
 xcode="$(xcodebuild -version | awk '/^Build version/ { print $3 }')"
 name="ios-build-$kind-${ImageVersion:?}-xcode-${xcode:?}"
 cache=ios/build/CompilationCache
-[[ "$kind" != kit ]] || cache=ios/Packages/EvenerKit/.build
+if [[ "$kind" == kit ]]; then
+  cache=ios/Packages/EvenerKit/.build
+  entries="$(git ls-tree -r HEAD -- ios/Packages/EvenerKit ios/scripts/test-kit.sh)"
+  [[ -n "$entries" ]]
+  name="$name-$(git hash-object --stdin <<<"$entries")"
+fi
 
 if [[ "$command" == pack ]]; then
   "$tar" -cf ios/build/saved-build.tar -C "${cache%/*}" "${cache##*/}"
@@ -53,22 +59,19 @@ fi
 # whatever commit the tag names: only a commit that main holds ran main's code.
 artifact=""
 actions="repos/${GITHUB_REPOSITORY:?}/actions"
-# The changes job made sure that $PASSED_RUN is this repository's own run.
-runs="${PASSED_RUN:-}"
-[[ "$kind" == kit ]] || runs="$(gh api "$actions/workflows/ios-swift.yml/runs?branch=main&event=push&per_page=10" \
+runs="$(gh api "$actions/workflows/ios-swift.yml/runs?branch=main&event=push&per_page=10" \
   --jq '.workflow_runs[] | select(.event == "push" and .head_branch == "main") | "\(.id) \(.head_sha)"')"
 while read -r run commit; do
-  [[ -n "$run" ]] || continue
+  [[ -n "$run" && -n "$commit" ]] || continue
   artifact="$(gh api "$actions/runs/$run/artifacts?name=$name" \
     --jq '[.artifacts[] | select(.expired | not)][0].id // empty')"
   [[ -n "$artifact" ]] || continue
-  [[ "$kind" != kit ]] || break
-  place="$(gh api "repos/$GITHUB_REPOSITORY/compare/refs/heads/main...$commit?per_page=1" --jq .status)"
+  place="$(gh api "repos/$GITHUB_REPOSITORY/compare/refs/heads/main...$commit?per_page=1" --jq .status 2>/dev/null || true)"
   [[ "$place" != identical && "$place" != behind ]] || break
   artifact=""
 done <<<"$runs"
 if [[ -z "$artifact" ]]; then
-  echo "Nothing has saved $name lately. Building from scratch."
+  echo "No push to main has saved $name lately. Building from scratch."
   exit 0
 fi
 
