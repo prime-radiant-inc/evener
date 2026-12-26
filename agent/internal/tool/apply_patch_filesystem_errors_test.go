@@ -89,9 +89,7 @@ func TestApplyPatchFilesystemErrors(t *testing.T) {
 				tc.skip(t)
 			}
 			dir := t.TempDir()
-			if tc.setup != nil {
-				tc.setup(t, dir)
-			}
+			tc.setup(t, dir)
 			if _, _, err := ApplyPatch(t.Context(), testMutator(dir), tc.patch); err == nil {
 				t.Fatalf("expected error for patch:\n%s", tc.patch)
 			}
