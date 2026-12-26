@@ -25,8 +25,13 @@ struct LaunchDefaultsView: View {
                 ForEach(projectFiles) { file in
                     DisclosureGroup(file.title(in: project)) {
                         LabeledContent("Trust", value: file.status.trust)
-                        Text(verbatim: file.status.preview).font(.body.monospaced()).readingCodeSize().textSelection(.enabled)
-                        if file.status.trust != "trusted" {
+                        if !file.isReadable {
+                            Text("This file can't be read as settings, so it isn't used. Fix or remove it.")
+                        }
+                        if !file.status.preview.isEmpty {
+                            Text(verbatim: file.status.preview).font(.body.monospaced()).readingCodeSize().textSelection(.enabled)
+                        }
+                        if file.canTrust {
                             Button("Trust this configuration") {
                                 Task { await operation.perform {
                                     let result = try await settings.call(.evenerLaunchTrustRepo, LaunchConfigTrustRepoParams(
@@ -97,11 +102,13 @@ struct LaunchDefaultsView: View {
 
 }
 
-/// A configuration file in the project that needs approval before it is used.
+/// A configuration file in the project that needs review or repair before it is used.
 struct ProjectConfigFile: Identifiable {
     let name: String
     let status: RepoLaunchConfigStatus
     var id: String { status.path }
+    var isReadable: Bool { !status.hash.isEmpty }
+    var canTrust: Bool { isReadable && status.trust != "trusted" }
 
     /// The file's path in the project, or its whole path when it lies outside.
     func title(in project: String) -> String {
@@ -112,9 +119,9 @@ struct ProjectConfigFile: Identifiable {
     static func present(in resolved: LaunchConfigResolved) -> [ProjectConfigFile] {
         let own: [(String, RepoLaunchConfigStatus?)] =
             [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]
-        // The hash in an approval tells the MCP files apart.
+        // Keep every present file, including unreadable ones with an empty hash.
         return (own + resolved.namedMcp.map { ("mcp.json", $0) }).compactMap { name, status in
-            guard let status, !status.hash.isEmpty else { return nil }
+            guard let status, status.trust != "absent" else { return nil }
             return ProjectConfigFile(name: name, status: status)
         }
     }

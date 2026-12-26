@@ -261,7 +261,6 @@ describe("the project's other files", () => {
     hash: `hash of ${name}`,
     preview: `text of ${name}`,
   });
-  const section = (name: string) => document.querySelector<HTMLElement>(`[data-file="${name}"]`);
 
   test("shows only the files the project has", async () => {
     const fake = connectFakeClient();
@@ -271,9 +270,9 @@ describe("the project's other files", () => {
       mcp: file("mcp.json", "untrusted"),
     }));
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
-    await screen.findByText("text of mcp.json");
-    expect(section("mcp.json")?.dataset.state).toBe("untrusted");
-    expect(section("launch.local.toml")).toBeNull();
+    const mcpRegion = await screen.findByRole("region", { name: ".evener/mcp.json" });
+    expect(within(mcpRegion).getByRole("button", { name: /trust this file/i })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: ".evener/launch.local.toml" })).toBeNull();
   });
 
   test("reviews each named MCP file by its own path, without approving mcp.json", async () => {
@@ -294,10 +293,9 @@ describe("the project's other files", () => {
       return resolvedWithRepo(undefined);
     });
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
-    expect(await screen.findByText(".evener/mcp.json")).toBeTruthy();
-    expect(screen.getByText("tools/first.json")).toBeTruthy();
-    const second = screen.getByText("/elsewhere/second.json").closest("section");
-    if (!second) throw new Error("the second named file has no section");
+    expect(await screen.findByRole("region", { name: ".evener/mcp.json" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "tools/first.json" })).toBeTruthy();
+    const second = screen.getByRole("region", { name: "/elsewhere/second.json" });
     await userEvent.setup().click(within(second).getByRole("button", { name: /trust this file/i }));
     expect(approved).toEqual([{ cwd: "/repo", hash: "hash of /elsewhere/second.json", file: "mcp.json" }]);
   });
@@ -321,12 +319,13 @@ describe("the project's other files", () => {
       local: { path: "/repo/.evener/launch.local.toml", trust: "untrusted", preview: "sandbox = [" },
     }));
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
-    await screen.findByText("sandbox = [");
+    await screen.findByRole("region", { name: ".evener/launch.local.toml" });
     expect(screen.queryByRole("button", { name: /trust this file/i })).toBeNull();
   });
 
   test.each(["launch.local.toml", "mcp.json"])("approving %s names that file and its hash", async (name) => {
     const fake = connectFakeClient();
+    const other = name === "mcp.json" ? "launch.local.toml" : "mcp.json";
     const trusted = new Set<string>();
     const answer = () => ({
       ...resolvedWithRepo({ path: ".evener/launch.toml", trust: "absent" }),
@@ -340,11 +339,20 @@ describe("the project's other files", () => {
       return answer();
     });
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
-    await screen.findByText(`text of ${name}`);
-    const target = section(name);
-    if (!target) throw new Error(`no section for ${name}`);
+    const target = await screen.findByRole("region", { name: `.evener/${name}` });
     await userEvent.setup().click(within(target).getByRole("button", { name: /trust this file/i }));
-    await waitFor(() => expect(section(name)?.dataset.state).toBe("trusted"));
-    expect([...document.querySelectorAll<HTMLElement>("[data-file][data-state=untrusted]")]).toHaveLength(1);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: `.evener/${name}` })).queryByRole("button", {
+          name: /trust this file/i,
+        }),
+      ).toBeNull(),
+    );
+    expect(
+      within(screen.getByRole("region", { name: `.evener/${other}` })).getByRole("button", {
+        name: /trust this file/i,
+      }),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /trust this file/i })).toHaveLength(1);
   });
 });

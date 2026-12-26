@@ -17,6 +17,21 @@ struct ProjectConfigFileTests {
         #expect(files.map { $0.title(in: "/repo") } == [".evener/mcp.json", "tools/first.json", "/elsewhere/second.json"])
     }
 
+    @Test func unreadableFilesRemainVisibleWithoutTrustApprovalAndAbsentFilesAreHidden() {
+        let resolved = LaunchConfigResolved(
+            effective: LaunchConfigLayer(), layers: [:], provenance: [:],
+            repo: RepoLaunchConfigStatus(path: "/repo/.evener/launch.toml", hash: "", trust: "absent", preview: ""),
+            local: RepoLaunchConfigStatus(path: "/repo/.evener/launch.local.toml", hash: "", trust: "untrusted", preview: "sandbox = ["),
+            mcp: status("/repo/.evener/mcp.json", hash: "mcp-hash"),
+            namedMcp: [RepoLaunchConfigStatus(path: "/repo/tools/trusted.json", hash: "trusted-hash", trust: "trusted", preview: "{}")])
+
+        let files = ProjectConfigFile.present(in: resolved)
+
+        #expect(files.map { $0.title(in: "/repo") } == [".evener/launch.local.toml", ".evener/mcp.json", "tools/trusted.json"])
+        #expect(files.map(\.isReadable) == [false, true, true])
+        #expect(files.map(\.canTrust) == [false, true, false])
+    }
+
     private func status(_ path: String, hash: String) -> RepoLaunchConfigStatus {
         RepoLaunchConfigStatus(path: path, hash: hash, trust: "untrusted", preview: "{}")
     }
