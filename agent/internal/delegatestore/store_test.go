@@ -359,6 +359,7 @@ func TestStoreAppendFaults(t *testing.T) {
 		events          []Event
 		wantErrContains string
 		wantErrIs       []error
+		wantRefused     bool
 		after           func(t *testing.T, store *Store, path string)
 	}{
 		{
@@ -449,8 +450,9 @@ func TestStoreAppendFaults(t *testing.T) {
 				store.ops.write = func(*os.File, []byte) (int, error) { return 0, writeFailure }
 				store.ops.truncate = func(*os.File, int64) error { return rollbackFailure }
 			},
-			events:    []Event{createdEvent("dlg_alpha", "")},
-			wantErrIs: []error{writeFailure, rollbackFailure},
+			events:      []Event{createdEvent("dlg_alpha", "")},
+			wantErrIs:   []error{writeFailure, rollbackFailure},
+			wantRefused: true,
 		},
 		{
 			name: "rollback sync failure",
@@ -459,8 +461,9 @@ func TestStoreAppendFaults(t *testing.T) {
 				store.ops.write = func(*os.File, []byte) (int, error) { return 0, writeFailure }
 				store.ops.sync = func(*os.File) error { return rollbackFailure }
 			},
-			events:    []Event{createdEvent("dlg_alpha", "")},
-			wantErrIs: []error{writeFailure, rollbackFailure},
+			events:      []Event{createdEvent("dlg_alpha", "")},
+			wantErrIs:   []error{writeFailure, rollbackFailure},
+			wantRefused: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -488,6 +491,9 @@ func TestStoreAppendFaults(t *testing.T) {
 			}
 			if store.seq != 0 {
 				t.Fatalf("store seq after fault = %d, want 0", store.seq)
+			}
+			if got := store.refused != nil; got != tc.wantRefused {
+				t.Fatalf("refused batch latched = %t, want %t", got, tc.wantRefused)
 			}
 			if got := stateJSON(t, state); got != "{}" {
 				t.Fatalf("caller state after fault = %s, want {}", got)
