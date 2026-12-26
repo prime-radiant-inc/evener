@@ -35,10 +35,7 @@ func TestResumeUsesRetainedCurrentSessionAndReservesAliases(t *testing.T) {
 				t.Fatal(err)
 			}
 			aliases := []string{"a-stable", "z-current"}
-			finish := locks.BeginForceStop(aliases)
-			if _, err := locks.PersistForceStop(aliases, "z-current", daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
+			finish := beginForceStopRecoveryForTest(t, locks, aliases, "z-current")
 			if err := locks.ConfirmForceStop("z-current"); err != nil {
 				t.Fatal(err)
 			}
@@ -137,10 +134,7 @@ func TestResumeMissingMarkerUsesDurableRecoveryTarget(t *testing.T) {
 				if multiple {
 					target = "z-current"
 				}
-				finish := locks.BeginForceStop(aliases)
-				if _, err := locks.PersistForceStop(aliases, target, daemonprocess.Target{}); err != nil {
-					t.Fatal(err)
-				}
+				finish := beginForceStopRecoveryForTest(t, locks, aliases, target)
 				if err := locks.ConfirmForceStop(target); err != nil {
 					t.Fatal(err)
 				}
@@ -299,15 +293,7 @@ func TestResumeIgnoresOnlyVerifiedExitedTranscriptClaims(t *testing.T) {
 			cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: hubcore.NewResumeLocks()}
 			// A previous force-stop and Resume obligation is already cleared. A later
 			// daemon clear keeps the workspace alias but advances its current transcript.
-			finish := cfg.ResumeLocks.BeginForceStop([]string{"stable", "old"})
-			if _, err := cfg.ResumeLocks.PersistForceStop([]string{"stable", "old"}, "old", daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
-			if err := cfg.ResumeLocks.ExplicitResumeCompleted("stable", cfg.ResumeLocks.RecoveryState("stable").Epoch); err != nil {
-				t.Fatal(err)
-			}
-			cfg.ResumeLocks.RecordResolvedSession("stable", "old", cfg.ResumeLocks.RecoveryState("stable").Epoch)
+			completedRecoveryForTest(t, cfg.ResumeLocks, []string{"stable", "old"}, "stable", "old", "old")
 			writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: 101, SessionID: "old", ThreadID: "old", WorkspaceRef: "local:stable"})
 			writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: 102, SessionID: "current", ThreadID: "current", WorkspaceRef: "local:stable"})
 			cfg.DaemonProcesses = forceStopControllerFunc(func(target daemonprocess.Target) (daemonprocess.Process, error) {
@@ -345,10 +331,7 @@ func TestResumeUsesDurableTargetWhenAllRetainedClaimsExited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finish := locks.BeginForceStop([]string{"stable", "current"})
-	if _, err := locks.PersistForceStop([]string{"stable", "current"}, "current", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, locks, []string{"stable", "current"}, "current")
 	if err := locks.ConfirmForceStop("current"); err != nil {
 		t.Fatal(err)
 	}
@@ -386,22 +369,10 @@ func TestCompletedResumeMappingDefersToCurrentIdentity(t *testing.T) {
 	for _, newerRecovery := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fresh marker", true: "newer recovery"}[newerRecovery], func(t *testing.T) {
 			locks := hubcore.NewResumeLocks()
-			finish := locks.BeginForceStop([]string{"stable", "B"})
-			if _, err := locks.PersistForceStop([]string{"stable", "B"}, "B", daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
-			epoch := locks.RecoveryState("stable").Epoch
-			if err := locks.ExplicitResumeCompleted("stable", epoch); err != nil {
-				t.Fatal(err)
-			}
-			locks.RecordResolvedSession("stable", "B", epoch)
+			completedRecoveryForTest(t, locks, []string{"stable", "B"}, "stable", "B", "B")
 			cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
 			if newerRecovery {
-				finish := locks.BeginForceStop([]string{"B", "C"})
-				if _, err := locks.PersistForceStop([]string{"B", "C"}, "C", daemonprocess.Target{}); err != nil {
-					t.Fatal(err)
-				}
+				finish := beginForceStopRecoveryForTest(t, locks, []string{"B", "C"}, "C")
 				finish.Finish(true)
 			} else {
 				writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: 101, ThreadID: "B", SessionID: "C"})
@@ -767,29 +738,11 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 func TestResumeCompletedChainPreservesConnectionAdmission(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	for _, pair := range [][2]string{{"A", "B"}, {"B", "C"}} {
-		finish := locks.BeginForceStop([]string{pair[0], pair[1]})
-		if _, err := locks.PersistForceStop([]string{pair[0], pair[1]}, pair[1], daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
-		epoch := locks.RecoveryState(pair[0]).Epoch
-		if err := locks.ExplicitResumeCompleted(pair[0], epoch); err != nil {
-			t.Fatal(err)
-		}
-		locks.RecordResolvedSession(pair[0], pair[1], epoch)
+		completedRecoveryForTest(t, locks, []string{pair[0], pair[1]}, pair[0], pair[1], pair[1])
 	}
 	cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks}
 	stale := admitSessionConnection(t.Context(), cfg)
-	finish := locks.BeginForceStop([]string{"C"})
-	if _, err := locks.PersistForceStop([]string{"C"}, "C", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
-	epoch := locks.RecoveryState("C").Epoch
-	if err := locks.ExplicitResumeCompleted("C", epoch); err != nil {
-		t.Fatal(err)
-	}
-	locks.RecordResolvedSession("C", "C", epoch)
+	completedRecoveryForTest(t, locks, []string{"C"}, "C", "C", "C")
 	launches := 0
 	cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		launches++
@@ -1022,16 +975,7 @@ func TestRepeatedRecoveryReclaimsSupersededMarkersAndRetainsPendingGroups(t *tes
 
 func TestFailedForceStopPreservesCompletedRoutingAfterMarkerRemoval(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
-	finish := locks.BeginForceStop([]string{"stable", "current"})
-	if _, err := locks.PersistForceStop([]string{"stable", "current"}, "current", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
-	epoch := locks.RecoveryState("stable").Epoch
-	if err := locks.ExplicitResumeCompleted("stable", epoch); err != nil {
-		t.Fatal(err)
-	}
-	locks.RecordResolvedSession("stable", "current", epoch)
+	completedRecoveryForTest(t, locks, []string{"stable", "current"}, "stable", "current", "current")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
