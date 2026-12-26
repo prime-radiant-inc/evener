@@ -84,7 +84,7 @@ func (s *Store) loadLocked() ([]Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("delegatestore: read %s: %w", s.path, err)
 	}
-	return decodeLog(raw, false)
+	return decodeLog(raw)
 }
 
 // CheckRetirementReady validates that the primary log is strictly readable and
@@ -215,7 +215,7 @@ func (s *Store) initializeOrRecover() error {
 		committed = raw[:lastNewline+1]
 		recoverOffset = int64(lastNewline + 1)
 	}
-	events, err := decodeLog(committed, false)
+	events, err := decodeLog(committed)
 	if err != nil {
 		return err
 	}
@@ -339,6 +339,7 @@ func defaultFileOps() fileOps {
 }
 
 // decodeLog decodes a whole, in-memory version-header-plus-batch-lines log.
+// A log must end with a newline; an unterminated trailing batch is rejected.
 // It has exactly one caller-facing shape: Store.Load/Store.Open's own
 // buffer, never a context or an event ceiling — ScanEvents (read_events.go)
 // is the actual context-aware, bounded read path, and does its own inline,
@@ -347,19 +348,12 @@ func defaultFileOps() fileOps {
 // buffered, already-read log with no cancellation point or event-count
 // boundary to enforce, so bounding parameters here would carry dead
 // branches nothing exercises.
-func decodeLog(raw []byte, tolerateUnterminatedTail bool) ([]Event, error) {
+func decodeLog(raw []byte) ([]Event, error) {
 	if len(raw) == 0 {
 		return nil, errors.New("delegatestore: missing version header")
 	}
 	if raw[len(raw)-1] != '\n' {
-		if !tolerateUnterminatedTail {
-			return nil, errors.New("delegatestore: unterminated trailing batch")
-		}
-		lastNewline := bytes.LastIndexByte(raw, '\n')
-		if lastNewline < 0 {
-			return nil, errors.New("delegatestore: unterminated version header")
-		}
-		raw = raw[:lastNewline+1]
+		return nil, errors.New("delegatestore: unterminated trailing batch")
 	}
 	lines := bytes.Split(raw, []byte{'\n'})
 	lines = lines[:len(lines)-1]
