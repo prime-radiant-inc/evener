@@ -2,6 +2,7 @@ package evener_test
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -9,11 +10,10 @@ import (
 )
 
 // The release workflow's publishing jobs run only on a push to main or on a
-// version tag. A pull request build reports them as "skipping", so CI green on
-// a PR proves nothing about them, and a mistake there is discovered by a
-// broken release. These two tests are the whole successor to the deleted
-// workflow_test.go: they pin only the shape whose absence CI structurally
-// cannot see.
+// Release Tag workflow_run on main. A pull request build reports them as
+// "skipping", so CI green on a PR proves nothing about them, and a mistake
+// there is discovered by a broken release. These tests pin only the shape
+// whose absence CI structurally cannot see.
 
 // A job that shells out to git or gh needs the repository on disk: git refuses
 // to run outside a work tree ("fatal: not in a git directory", exit 128) and
@@ -40,7 +40,10 @@ func TestBinariesWorkflowJobsRunningGitOrGhCheckOutTheRepo(t *testing.T) {
 }
 
 // The snapshot channel is the default install path (install.sh's "snapshot"
-// version), and it is republished by this job alone.
+// version), and it is republished by this job alone. Because workflow_run tag
+// releases also execute with github.ref == 'refs/heads/main', snapshot must
+// additionally gate on prepare's snapshot mode so a tagged release never
+// overwrites the snapshot channel.
 func TestBinariesWorkflowSnapshotJobRefreshesTheChannel(t *testing.T) {
 	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
 
@@ -48,11 +51,12 @@ func TestBinariesWorkflowSnapshotJobRefreshesTheChannel(t *testing.T) {
 	if !ok {
 		t.Fatal("binaries workflow is missing the snapshot job")
 	}
-	if job.If != "github.ref == 'refs/heads/main'" {
-		t.Errorf("snapshot job condition = %q, want the exact main-branch guard", job.If)
+	wantIf := "github.ref == 'refs/heads/main' && needs.prepare.outputs.mode == 'snapshot'"
+	if job.If != wantIf {
+		t.Errorf("snapshot job condition = %q, want %q", job.If, wantIf)
 	}
-	if !workflowNeeds(job.Needs, "sign-macos") {
-		t.Errorf("snapshot job needs = %#v, want sign-macos (it publishes signed artifacts)", job.Needs)
+	if !workflowNeeds(job.Needs, "prepare") || !workflowNeeds(job.Needs, "sign-macos") {
+		t.Errorf("snapshot job needs = %#v, want prepare and sign-macos (it publishes signed snapshot artifacts)", job.Needs)
 	}
 	if job.Permissions["contents"] != "write" {
 		t.Errorf("snapshot contents permission = %q, want write", job.Permissions["contents"])
@@ -69,6 +73,9 @@ func TestBinariesWorkflowSnapshotJobRefreshesTheChannel(t *testing.T) {
 	if workflowRuns(job.Steps, "refs/tags/snapshot") || workflowRuns(job.Steps, "git tag -f") {
 		t.Error("snapshot job must not create or move a git tag; the channel resolves through the release's version.txt asset")
 	}
+	if !workflowRuns(job.Steps, `git fetch --depth=1 --no-tags origin "refs/heads/main"`) {
+		t.Error("snapshot job must fetch refs/heads/main explicitly so a tag named main cannot shadow the branch")
+	}
 	if !workflowRuns(job.Steps, `echo "$GITHUB_SHA" > dist/version.txt`) {
 		t.Error("snapshot job does not stamp the built commit into version.txt")
 	}
@@ -80,18 +87,48 @@ func TestBinariesWorkflowSnapshotJobRefreshesTheChannel(t *testing.T) {
 func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
 
+	if !reflect.DeepEqual(workflow.On.Push.Branches, []string{"main"}) || len(workflow.On.Push.Tags) != 0 {
+		t.Errorf("binaries push trigger = %+v, want branches [\"main\"] and no direct tag push trigger", workflow.On.Push)
+	}
+	if !reflect.DeepEqual(workflow.On.WorkflowRun.Workflows, []string{releaseTagWorkflowName}) || !reflect.DeepEqual(workflow.On.WorkflowRun.Types, []string{"completed"}) {
+		t.Errorf("binaries workflow_run trigger = %+v, want workflows [%q] types [\"completed\"]", workflow.On.WorkflowRun, releaseTagWorkflowName)
+	}
+
+	prepare, ok := workflow.Jobs["prepare"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the prepare job")
+	}
+	if !workflowRuns(prepare.Steps, verifyCommitOnMain+" --tag") {
+		t.Error("prepare job does not verify release tags against origin/main")
+	}
+	if workflowRuns(prepare.Steps, "checkout_ref=$GITHUB_REF") {
+		t.Error("prepare job sets checkout_ref=$GITHUB_REF, which makes actions/checkout fetch the live branch tip instead of pinning GITHUB_SHA")
+	}
+
+	build, ok := workflow.Jobs["build"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the build job")
+	}
+	if !workflowNeeds(build.Needs, "prepare") {
+		t.Errorf("build needs = %#v, want prepare", build.Needs)
+	}
+	if !workflowRuns(build.Steps, `test "$actual" = "$EXPECTED_SHA"`) {
+		t.Error("build job does not verify checked-out HEAD against prepare's verified commit SHA")
+	}
+
 	job, ok := workflow.Jobs["sign-macos"]
 	if !ok {
 		t.Fatal("binaries workflow is missing the sign-macos job")
 	}
-	if job.If != "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')" {
-		t.Errorf("sign-macos condition = %q, want the exact main-or-version-tag guard", job.If)
+	wantSignIf := "github.ref == 'refs/heads/main' && (needs.prepare.outputs.mode == 'snapshot' || needs.prepare.outputs.mode == 'release')"
+	if job.If != wantSignIf {
+		t.Errorf("sign-macos condition = %q, want %q", job.If, wantSignIf)
 	}
 	if job.RunsOn != "xcode-27" {
 		t.Errorf("sign-macos runner = %q, want xcode-27", job.RunsOn)
 	}
-	if !workflowNeeds(job.Needs, "build") {
-		t.Errorf("sign-macos needs = %#v, want build", job.Needs)
+	if !workflowNeeds(job.Needs, "prepare") || !workflowNeeds(job.Needs, "build") {
+		t.Errorf("sign-macos needs = %#v, want prepare and build", job.Needs)
 	}
 	if !workflowUsesPrefix(job.Steps, "actions/download-artifact@") {
 		t.Error("sign-macos does not download unsigned artifacts")
@@ -114,6 +151,24 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	if !workflowRuns(job.Steps, "shasum -a 256 evener_*.tar.gz") {
 		t.Error("sign-macos does not regenerate checksums after repacking")
 	}
+
+	releaseJob, ok := workflow.Jobs["release"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the release job")
+	}
+	wantReleaseIf := "github.ref == 'refs/heads/main' && needs.prepare.outputs.mode == 'release'"
+	if releaseJob.If != wantReleaseIf {
+		t.Errorf("release job condition = %q, want %q", releaseJob.If, wantReleaseIf)
+	}
+	if !workflowNeeds(releaseJob.Needs, "prepare") || !workflowNeeds(releaseJob.Needs, "sign-macos") {
+		t.Errorf("release job needs = %#v, want prepare and sign-macos", releaseJob.Needs)
+	}
+	if workflowRuns(releaseJob.Steps, "GITHUB_REF_NAME") {
+		t.Error("release job uses GITHUB_REF_NAME, which is 'main' under workflow_run rather than the verified release tag")
+	}
+	if !workflowRuns(releaseJob.Steps, `gh release create "$RELEASE_TAG"`) || !workflowRuns(releaseJob.Steps, "--verify-tag") {
+		t.Error("release job does not publish an existing verified tag with --verify-tag")
+	}
 }
 
 type githubActionsWorkflow struct {
@@ -127,8 +182,10 @@ type githubActionsWorkflow struct {
 }
 
 type githubActionsTriggers struct {
-	Push        githubActionsPushTrigger `yaml:"push"`
-	PullRequest githubActionsPushTrigger `yaml:"pull_request"`
+	Push             githubActionsPushTrigger        `yaml:"push"`
+	PullRequest      githubActionsPushTrigger        `yaml:"pull_request"`
+	WorkflowRun      githubActionsWorkflowRunTrigger `yaml:"workflow_run"`
+	WorkflowDispatch yaml.Node                       `yaml:"workflow_dispatch"`
 }
 
 type githubActionsPushTrigger struct {
@@ -137,9 +194,15 @@ type githubActionsPushTrigger struct {
 	Paths    []string `yaml:"paths"`
 }
 
+type githubActionsWorkflowRunTrigger struct {
+	Workflows []string `yaml:"workflows"`
+	Types     []string `yaml:"types"`
+}
+
 type githubActionsJob struct {
 	If          string             `yaml:"if"`
 	Environment any                `yaml:"environment"`
+	Env         map[string]string  `yaml:"env"`
 	Needs       any                `yaml:"needs"`
 	RunsOn      string             `yaml:"runs-on"`
 	Permissions map[string]string  `yaml:"permissions"`

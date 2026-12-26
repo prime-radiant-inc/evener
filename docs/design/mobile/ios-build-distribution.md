@@ -92,15 +92,23 @@ the original artifact and Apple receipt without uploading another build.
 
 The release workflows read the Apple signing certificates, provisioning
 profiles and App Store Connect key from the `apple-release` GitHub Environment,
-which admits only `main` and `v*` tags. That policy covers only the
-Environment's own secrets, so store Apple credentials nowhere else. Every job
-that reads them (TestFlight's archive and recovery jobs, and macOS signing in
-the [binaries workflow](../../../.github/workflows/binaries.yml)) declares that
-Environment. Before signing or uploading, the archive and macOS signing jobs
-run `scripts/ops/verify-commit-on-main.sh` on the commit they build, and the
-recovery job runs it on the original run's commit when that run was a tag push.
-A branch dispatch of the binaries workflow still builds unsigned artifacts and
-skips signing.
+which admits `main` alone. Store Apple credentials only in that Environment,
+never as repository secrets, and never admit tag refs to `apple-release`
+(a tag push runs workflow YAML from the tagged commit rather than `main`).
+Pushing a `v*` tag runs the secretless
+[release-tag workflow](../../../.github/workflows/release-tag.yml), whose
+completion triggers the
+[binaries workflow](../../../.github/workflows/binaries.yml) and
+[TestFlight workflow](../../../.github/workflows/ios-testflight.yml) on `main`
+through `workflow_run`. Before entering `apple-release` or checking out the
+tagged revision, a secretless pre-job on `main` runs
+`scripts/ops/verify-commit-on-main.sh --tag` to verify that `origin`'s tag
+resolves to that exact commit and that the commit is reachable from
+`origin/main`. Every job that reads Apple credentials (TestFlight's archive and
+recovery jobs, and macOS signing in the binaries workflow) declares
+`apple-release` and re-runs `scripts/ops/verify-commit-on-main.sh` before any
+step receives credentials. A branch dispatch of the binaries workflow still
+builds unsigned artifacts and skips signing.
 
 Apple associates uploads with an existing record using the app's bundle ID
 and version. [Apple's build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)

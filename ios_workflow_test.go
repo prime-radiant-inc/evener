@@ -11,37 +11,47 @@ import (
 )
 
 // TestFlight uploads are expensive and land in a real Apple distribution
-// channel, so they ship only from version tags on main rather than on every
-// commit that touches the mobile trees. A pull request reports this workflow as
-// "skipping", so CI green on a PR proves nothing about these conditions, and
-// no mutable ref — the `snapshot` channel binaries.yml refreshes on every
-// green main build — may be mistaken for a release. These tests pin the
-// trigger shape and the exact job guards, which the rest of CI structurally
-// cannot see.
+// channel, so they ship only from numeric version tags on main (arriving via
+// Release Tag workflow_run so the workflow executes from main rather than the
+// tag commit) or an explicit manual dispatch from main. A pull request reports
+// this workflow as "skipping", so CI green on a PR proves nothing about these
+// conditions, and no mutable ref — the `snapshot` channel binaries.yml
+// refreshes on every green main build — may be mistaken for a release. These
+// tests pin the trigger shape and the exact job guards, which the rest of CI
+// structurally cannot see.
 
 const (
 	iosWorkflowPath = ".github/workflows/ios-testflight.yml"
 
-	// A tag push archives; a manual dispatch archives only from main with no
-	// recovery id. The tag clause is gated on the push event so a
-	// workflow_dispatch that names a `v...` tag as its ref does not archive.
-	iosArchiveGuard = "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == '' && github.ref == 'refs/heads/main')"
+	iosVerifyReleaseGuard = "(github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == '' && github.ref == 'refs/heads/main')"
+
+	iosArchiveGuard = "github.ref == 'refs/heads/main' && needs.verify-release.outputs.should_archive == 'true' && ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == ''))"
 
 	iosVerifyUploadGuard = "github.event_name == 'workflow_dispatch' && inputs.recovery_run_id != '' && github.ref == 'refs/heads/main'"
 )
 
-func TestIOSWorkflowTriggersOnlyOnVersionTags(t *testing.T) {
+func TestIOSWorkflowTriggersOnlyViaMainReleaseTagOrDispatch(t *testing.T) {
 	workflow := readWorkflow(t, iosWorkflowPath)
 
 	push := workflow.On.Push
-	if !reflect.DeepEqual(push.Tags, []string{"v[0-9]*"}) {
-		t.Errorf("ios-testflight push tags = %#v, want exactly [\"v[0-9]*\"] so no non-version tag can build", push.Tags)
+	if len(push.Tags) != 0 {
+		t.Errorf("ios-testflight push tags = %#v, want none (tag pushes must go through %s + workflow_run on main)", push.Tags, releaseTagWorkflowPath)
 	}
 	if len(push.Branches) != 0 {
 		t.Errorf("ios-testflight push branches = %#v, want none (branch pushes must not build)", push.Branches)
 	}
 	if len(push.Paths) != 0 {
-		t.Errorf("ios-testflight push paths = %#v, want none (a tag push ignores path filters)", push.Paths)
+		t.Errorf("ios-testflight push paths = %#v, want none", push.Paths)
+	}
+	if !reflect.DeepEqual(workflow.On.WorkflowRun.Workflows, []string{releaseTagWorkflowName}) || !reflect.DeepEqual(workflow.On.WorkflowRun.Types, []string{"completed"}) {
+		t.Errorf("ios-testflight workflow_run = %+v, want workflows [%q] types [\"completed\"]", workflow.On.WorkflowRun, releaseTagWorkflowName)
+	}
+	verifyJob, ok := workflow.Jobs["verify-release"]
+	if !ok {
+		t.Fatal("ios-testflight workflow is missing the verify-release job")
+	}
+	if !workflowRuns(verifyJob.Steps, `^v[0-9]`) {
+		t.Error("verify-release does not filter workflow_run tags to v[0-9]*")
 	}
 }
 
@@ -52,6 +62,7 @@ func TestIOSWorkflowJobGuards(t *testing.T) {
 		job  string
 		cond string
 	}{
+		{"verify-release", iosVerifyReleaseGuard},
 		{"archive-and-upload", iosArchiveGuard},
 		{"verify-upload", iosVerifyUploadGuard},
 	} {
@@ -63,20 +74,28 @@ func TestIOSWorkflowJobGuards(t *testing.T) {
 			t.Errorf("%s condition = %q, want %q", want.job, job.If, want.cond)
 		}
 	}
+
+	archive := workflow.Jobs["archive-and-upload"]
+	if !workflowNeeds(archive.Needs, "verify-release") {
+		t.Errorf("archive-and-upload needs = %#v, want verify-release", archive.Needs)
+	}
+	if workflowRuns(archive.Steps, "GITHUB_REF_NAME") {
+		t.Error("archive-and-upload reads GITHUB_REF_NAME, which is 'main' under workflow_run rather than the release tag")
+	}
 }
 
-func TestIOSWorkflowRecoveryHandlesTagPushRuns(t *testing.T) {
+func TestIOSWorkflowRecoveryHandlesTagRuns(t *testing.T) {
 	workflow := readWorkflow(t, iosWorkflowPath)
 
 	job, ok := workflow.Jobs["verify-upload"]
 	if !ok {
 		t.Fatal("ios-testflight workflow is missing the verify-upload job")
 	}
-	if !workflowRuns(job.Steps, `run["event"] == "push"`) {
-		t.Error("verify-upload cannot recover a tag-push run, which is now the primary upload lane")
+	if !workflowRuns(job.Steps, `run["event"] == "workflow_run"`) {
+		t.Error("verify-upload cannot recover a workflow_run release-tag build, which is the primary upload lane")
 	}
-	if !workflowRuns(job.Steps, "head_branch.match?") {
-		t.Error("verify-upload accepts any push run, including the pre-change main-branch lane")
+	if !workflowRuns(job.Steps, `run["event"] == "push"`) || !workflowRuns(job.Steps, "head_branch.match?") {
+		t.Error("verify-upload no longer validates historical v[0-9]* tag-push runs properly")
 	}
 }
 

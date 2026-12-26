@@ -1,14 +1,15 @@
 name: iOS TestFlight
 
 on:
-  # TestFlight builds ship only from a tag on main. The mutable `snapshot`
-  # channel that binaries.yml refreshes on every green main build is not a
-  # release and does not match `v[0-9]*`. The pattern admits any tag starting
-  # with `v` and a digit (`v1.2.3`, but also `v1.2.3-rc1` and `v1hotfix`); the
-  # archive job requires the tag's commit to be on main and its name to be a
-  # numeric marketing version.
-  push:
-    tags: ["v[0-9]*"]
+  # TestFlight builds ship only from a numeric version tag on main or a manual
+  # dispatch from main. Tag pushes run release-tag.yml without secrets and
+  # arrive here via workflow_run on main, so the apple-release Environment
+  # admits main alone. The mutable `snapshot` channel that binaries.yml
+  # refreshes on every green main build never triggers Release Tag or matches
+  # `v[0-9]*`.
+  workflow_run:
+    workflows: ["Release Tag"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       build_number:
@@ -42,16 +43,75 @@ env:
   IOS_BUNDLE_IDENTIFIER: com.primeradiant.evener.native
 
 jobs:
+  # Verify the tagged or dispatched commit from main's trusted checkout before
+  # entering the apple-release Environment or checking out the tagged revision.
+  verify-release:
+    if: (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == '' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      should_archive: ${{ steps.verify.outputs.should_archive }}
+      checkout_sha: ${{ steps.verify.outputs.checkout_sha }}
+      release_tag: ${{ steps.verify.outputs.release_tag }}
+    steps:
+      - name: Check out main verification script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify release target is on main
+        id: verify
+        env:
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
+            if [[ ! "$WORKFLOW_RUN_BRANCH" =~ ^v[0-9] ]]; then
+              echo "Tag $WORKFLOW_RUN_BRANCH does not match v[0-9]*; skipping TestFlight archive"
+              echo "should_archive=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            scripts/ops/verify-commit-on-main.sh --tag "$WORKFLOW_RUN_BRANCH" "$WORKFLOW_RUN_SHA"
+            {
+              echo "should_archive=true"
+              echo "checkout_sha=$WORKFLOW_RUN_SHA"
+              echo "release_tag=$WORKFLOW_RUN_BRANCH"
+            } >> "$GITHUB_OUTPUT"
+          else
+            scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
+            {
+              echo "should_archive=true"
+              echo "checkout_sha=$GITHUB_SHA"
+              echo "release_tag="
+            } >> "$GITHUB_OUTPUT"
+          fi
+
   archive-and-upload:
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == '' && github.ref == 'refs/heads/main')
+    needs: verify-release
+    if: github.ref == 'refs/heads/main' && needs.verify-release.outputs.should_archive == 'true' && ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == ''))
     runs-on: xcode-27
     environment: apple-release
     timeout-minutes: 90
     steps:
-      - name: Check out source
+      - name: Check out verified source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify-release.outputs.checkout_sha }}
       - name: Verify this commit is on main
-        run: scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
+        env:
+          RELEASE_TAG: ${{ needs.verify-release.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.verify-release.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$TARGET_SHA" || {
+            echo "Checked-out HEAD ($actual) does not match verified commit ($TARGET_SHA)" >&2
+            exit 1
+          }
+          if [[ -n "$RELEASE_TAG" ]]; then
+            scripts/ops/verify-commit-on-main.sh --tag "$RELEASE_TAG" "$TARGET_SHA"
+          else
+            scripts/ops/verify-commit-on-main.sh "$TARGET_SHA"
+          fi
       - name: Select and verify Xcode
         run: |
           sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app"
@@ -73,6 +133,7 @@ jobs:
       - name: Resolve Apple build number
         working-directory: ios
         env:
+          RELEASE_TAG: ${{ needs.verify-release.outputs.release_tag }}
           IOS_BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
           IOS_MARKETING_VERSION_INPUT: ${{ inputs.marketing_version }}
           IOS_BUILD_NUMBER_OUTPUT: ${{ github.workspace }}/ios/build/next-build-number.txt
@@ -81,10 +142,10 @@ jobs:
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+          if [[ -n "$RELEASE_TAG" ]]; then
             # A release tag names the marketing version. The v prefix is the
             # repository's, not Apple's.
-            version="${GITHUB_REF_NAME#v}"
+            version="${RELEASE_TAG#v}"
           else
             version="$IOS_MARKETING_VERSION_INPUT"
             if [[ -z "$version" ]]; then
@@ -99,7 +160,7 @@ jobs:
           if [[ -n "$IOS_BUILD_NUMBER_INPUT" ]]; then
             build_number="$IOS_BUILD_NUMBER_INPUT"
           else
-            # A tag push and a manual archive without a number both take the
+            # A tag release and a manual archive without a number both take the
             # next build number from App Store Connect for this version.
             IOS_MARKETING_VERSION="$version" bundle exec fastlane ios next_build_number
             build_number="$(cat "$IOS_BUILD_NUMBER_OUTPUT")"
@@ -297,6 +358,8 @@ jobs:
     steps:
       - name: Check out verification lane
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify this commit is on main
+        run: scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
       - name: Set up Ruby and cached gems
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
@@ -323,25 +386,26 @@ jobs:
         working-directory: ios
         run: |
           set -euo pipefail
-          # A recovery run may be a manual dispatch from main or a version-tag
-          # push (the only other way this workflow starts). A tag push leaves
-          # head_branch null; a branch push names its branch, so the pre-change
-          # main-push lane cannot pass as a tag release.
-          tag_push="$(ruby -rjson -e '
+          # A recovery run may be a tag-triggered workflow_run on main, a manual
+          # dispatch from main, or a legacy version-tag push run still within
+          # artifact retention. Every recovered build's source commit must also
+          # be reachable from origin/main.
+          source_sha="$(ruby -rjson -e '
             run = JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/recovery-run.json"))
             abort "Recovery requires a run of this workflow" unless run["path"] == ".github/workflows/ios-testflight.yml"
-            dispatch = run["event"] == "workflow_dispatch" && run["head_branch"] == "main"
             head_branch = run["head_branch"]
+            dispatch = run["event"] == "workflow_dispatch" && head_branch == "main"
+            tag_workflow_run = run["event"] == "workflow_run" && head_branch == "main"
             tag_push = run["event"] == "push" && (head_branch.nil? || head_branch.match?(/\Av[0-9]/))
-            abort "Recovery requires a manual dispatch from main or a version-tag push run" unless dispatch || tag_push
-            abort "Artifact source does not match the original run" unless File.read("build/source-revision.txt").strip == run.fetch("head_sha")
-            puts(tag_push ? "true" : "false")
+            abort "Recovery requires a manual dispatch from main or a release-tag run" unless dispatch || tag_workflow_run || tag_push
+            source = File.read("build/source-revision.txt").strip
+            abort "Artifact source revision is not a commit sha" unless source.match?(/\A[0-9a-f]{40}\z/)
+            if dispatch || tag_push
+              abort "Artifact source does not match the original run" unless source == run.fetch("head_sha")
+            end
+            puts source
           ')"
-          if [ "$tag_push" = "true" ]; then
-            head_sha="$(ruby -rjson -e 'puts JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/recovery-run.json"))["head_sha"]')"
-            [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Recovery run has no valid commit sha" >&2; exit 1; }
-            "$GITHUB_WORKSPACE/scripts/ops/verify-commit-on-main.sh" "$head_sha"
-          fi
+          "$GITHUB_WORKSPACE/scripts/ops/verify-commit-on-main.sh" "$source_sha"
           shasum -a 256 -c build/artifact-sha256.txt
           bundle exec ruby -rfastlane_core/ipa_file_analyser -e '
             info = FastlaneCore::IpaFileAnalyser.fetch_info_plist_file("build/Evener.ipa")

@@ -1,0 +1,25 @@
+name: Release Tag
+
+# Pushing a v* tag runs workflow YAML from the tagged commit rather than main,
+# so this workflow stays secretless and never checks out the repository. Its
+# completion wakes binaries.yml and ios-testflight.yml on main through
+# workflow_run, where main's own verify-commit-on-main.sh validates the tag and
+# commit before entering the main-only apple-release Environment.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  tag:
+    name: Record release tag push
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Record tag event
+        env:
+          TAG_REF: ${{ github.ref }}
+          TAG_SHA: ${{ github.sha }}
+        run: |
+          printf 'Release tag push: %s (%s)\n' "$TAG_REF" "$TAG_SHA"
