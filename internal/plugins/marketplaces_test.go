@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,46 +13,6 @@ import (
 
 	"primeradiant.com/evener/gittest"
 )
-
-// makeMarketplaceRepo builds a git repo containing a .claude-plugin/marketplace.json
-// naming one plugin, and returns its path.
-func makeMarketplaceRepo(t *testing.T, name string) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "mkt-"+name)
-	mj := `{"name":"` + name + `","owner":{"name":"o"},"plugins":[` +
-		`{"name":"widget","description":"a widget","source":"./plugins/widget"}]}`
-	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"), []byte(mj), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	makeGitRepo(t, dir, "README.md", "mkt") // also commits marketplace.json via `git add .`
-	return dir
-}
-
-// skipWithoutGit skips the test when git is unavailable on PATH.
-func skipWithoutGit(t *testing.T) {
-	t.Helper()
-	if !gitAvailable() {
-		t.Skip("git not available")
-	}
-}
-
-// newManagerCtx returns a Manager over a fresh temp dir plus a background context.
-func newManagerCtx(t *testing.T) (*Manager, context.Context) {
-	t.Helper()
-	return NewManager(t.TempDir()), context.Background()
-}
-
-// mustAddMarketplace registers a marketplace or fails the test with the
-// package-standard AddMarketplace fatal.
-func mustAddMarketplace(ctx context.Context, t *testing.T, m *Manager, name string, src Source) {
-	t.Helper()
-	if _, err := m.AddMarketplace(ctx, name, src); err != nil {
-		t.Fatalf("AddMarketplace: %v", err)
-	}
-}
 
 func TestAddListRemoveMarketplace(t *testing.T) {
 	skipWithoutGit(t)
@@ -454,39 +413,6 @@ func TestRefreshMarketplace_FailedRecloneLeavesCloneUntouched(t *testing.T) {
 	}
 }
 
-// makeMarketplaceRepoWithPlugin builds a git repo whose marketplace.json is
-// named name and lists one installable plugin at ./plugins/<plugin>.
-func makeMarketplaceRepoWithPlugin(t *testing.T, name, plugin string) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "mkt-"+name+"-"+plugin)
-	mj := `{"name":"` + name + `","owner":{"name":"o"},"plugins":[{"name":"` + plugin + `","source":"./plugins/` + plugin + `"}]}`
-	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"), []byte(mj), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	writePlugin(t, filepath.Join(dir, "plugins", plugin), plugin, nil)
-	makeGitRepo(t, dir, "README.md", "mkt")
-	return dir
-}
-
-// makeDirectoryMarketplace builds a directory-source marketplace (no git)
-// named name with one installable plugin.
-func makeDirectoryMarketplace(t *testing.T, name, plugin string) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "dir-"+name)
-	mj := `{"name":"` + name + `","owner":{"name":"o"},"plugins":[{"name":"` + plugin + `","source":"./plugins/` + plugin + `"}]}`
-	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"), []byte(mj), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	writePlugin(t, filepath.Join(dir, "plugins", plugin), plugin, nil)
-	return dir
-}
-
 func TestEditMarketplace_RenameMovesCloneAndRekeysRegistry(t *testing.T) {
 	skipWithoutGit(t)
 	mktRepo, name := makeInstallableMarketplace(t)
@@ -531,10 +457,7 @@ func TestEditMarketplace_RenameMovesCloneAndRekeysRegistry(t *testing.T) {
 	if _, ok := list[name]; ok {
 		t.Fatal("the old name is still registered")
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entries, ok := reg.Plugins[registryKey("widget", "acme2")]
 	if !ok || len(entries) != 1 {
 		t.Fatalf("registry not re-keyed: %v", reg.Plugins)
@@ -753,8 +676,7 @@ func TestAddMarketplace_AFailedFetchRegistersNothingAndLeavesNoStaging(t *testin
 func TestAddMarketplace_AClonePlacementThatFailsRegistersNothing(t *testing.T) {
 	skipWithoutGit(t)
 	repo := makeMarketplaceRepo(t, "acme")
-	m, ctx := newManagerCtx(t)
-	m.Stderr = io.Discard
+	m, ctx := newQuietManager(t)
 	origRename := marketplaceRename
 	t.Cleanup(func() { marketplaceRename = origRename }) // package-wide seam: keep this test serial.
 	marketplaceRename = func(string, string) error { return errors.New("rename refused") }
@@ -786,8 +708,7 @@ func TestMarketplaceOperations_RefuseAMarketplacesFileTheyCannotRead(t *testing.
 		{"RefreshMarketplace", func(ctx context.Context, m *Manager) error { return m.RefreshMarketplace(ctx, "acme") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			m, ctx := newManagerCtx(t)
-			m.Stderr = io.Discard
+			m, ctx := newQuietManager(t)
 			// A directory where the file belongs: reading it fails, and the
 			// failure is not "absent".
 			if err := os.MkdirAll(m.marketplacesFile(), 0o755); err != nil {
@@ -2295,25 +2216,6 @@ func TestEditMarketplace_MarketplacesSaveFailureRestoresTheStore(t *testing.T) {
 	}
 }
 
-// readStoreFile reads one of the store's JSON files, for the tests that assert
-// a failed edit left it byte-identical.
-// readStoreFileIfAny reads one of the store's JSON files, or "" when the store
-// has not written it yet, for the tests that assert a refused edit left it as
-// it was.
-func readStoreFileIfAny(path string) string {
-	body, _ := os.ReadFile(path)
-	return string(body)
-}
-
-func readStoreFile(t *testing.T, path string) string {
-	t.Helper()
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(body)
-}
-
 func TestEditMarketplace_PreservesALeftoverPluginCache(t *testing.T) {
 	skipWithoutGit(t)
 	mktRepo, name := makeInstallableMarketplace(t)
@@ -2330,10 +2232,7 @@ func TestEditMarketplace_PreservesALeftoverPluginCache(t *testing.T) {
 	}
 
 	before := snapshotMigrationTree(t, leftover)
-	regBefore, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	regBefore := mustLoadRegistry(t, m)
 	selected := installedAt(t, regBefore, "widget@"+name)
 	if _, err := m.EditMarketplace(ctx, name, "beta", nil); err != nil {
 		t.Fatal(err)
@@ -2365,10 +2264,7 @@ func TestEditMarketplace_RenameChecksLeftoversUnderTheNewName(t *testing.T) {
 			}
 		},
 		"registry entry": func(t *testing.T, m *Manager) {
-			reg, err := m.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			reg := mustLoadRegistry(t, m)
 			reg.Plugins[registryKey("widget", "beta")] = []InstallEntry{{
 				InstallPath: filepath.Join(m.cacheDir(), "beta", "widget", "deadsha"),
 				Source:      Source{Kind: SourceDirectory, Path: filepath.Join(m.cacheDir(), "beta")},
@@ -2581,10 +2477,7 @@ func TestEditMarketplace_TreatsOnlyAMissingPathAsAbsent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		regBefore, err := m.loadRegistry()
-		if err != nil {
-			t.Fatal(err)
-		}
+		regBefore := mustLoadRegistry(t, m)
 		if _, err := m.EditMarketplace(ctx, "acme", "beta", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -2709,21 +2602,6 @@ func TestEditMarketplace_RefusesADirectorySourceInsideItsOwnClone(t *testing.T) 
 			t.Fatalf("List = %+v after a refused edit", items)
 		}
 	}
-}
-
-// plantCatalog writes a parseable marketplace at dir, so a source the store's
-// containment rule let through would really be registered: a refusal the tests
-// below assert is the rule's, not a missing marketplace.json's.
-func plantCatalog(t *testing.T, dir string) string {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mj := `{"name":"acme","owner":{"name":"o"},"plugins":[]}`
-	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"), []byte(mj), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 // An add is the other way a doomed source gets recorded: the marketplaces dir

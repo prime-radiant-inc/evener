@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,239 +12,6 @@ import (
 	"testing"
 	"time"
 )
-
-// plantLegacyMarketplace records a git-backed marketplace under name as an
-// older evener would have written it, whatever the store refuses about the
-// name today: a clone at <marketplaces>/<name> holding a catalog, plugin
-// materialized under cache/<name>/<plugin>/<sha>, and the registry entry
-// <plugin>@<name> pointing at it. It returns that install path.
-//
-// Its own saveMarketplaces/saveRegistry calls run outside any lockStore
-// session, so they mark m.pendingStoreChanged the way a real mutation would;
-// this fixture clears that flag before returning so the caller's own next
-// lockStore session reports only what it itself changed.
-func plantLegacyMarketplace(t *testing.T, m *Manager, name, plugin string) string {
-	t.Helper()
-	mk, err := m.loadMarketplaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	clone := plantCatalog(t, m.marketplaceDir(name))
-	mk[name] = MarketplaceRef{
-		Source:          Source{Kind: SourceURL, URL: "https://example.invalid/" + plugin + ".git"},
-		InstallLocation: clone,
-		LastUpdated:     time.Date(2031, 4, 1, 0, 0, 0, 0, time.UTC),
-	}
-	if err := m.saveMarketplaces(mk); err != nil {
-		t.Fatal(err)
-	}
-	installPath := m.pluginCacheDir(name, plugin, "sha1")
-	writePlugin(t, installPath, plugin, nil)
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg.Plugins[registryKey(plugin, name)] = []InstallEntry{{
-		InstallPath: installPath,
-		Version:     "1.0.0",
-		Enabled:     true,
-		Source:      Source{Kind: SourceGitHub, Repo: "o/" + plugin},
-	}}
-	if err := m.saveRegistry(reg); err != nil {
-		t.Fatal(err)
-	}
-	m.pendingStoreChanged = StoreChanged{}
-	return installPath
-}
-
-// plantLegacyDirectoryMarketplace records a directory-source marketplace under
-// name as an older evener would have, with plugin referenced in place inside
-// it. The install entry's own source is what decides whether a sweep upgrades
-// it at all, so the caller gives that.
-func plantLegacyDirectoryMarketplace(t *testing.T, m *Manager, name, plugin string, src Source) {
-	t.Helper()
-	dir := makeDirectoryMarketplace(t, "acme", plugin)
-	if err := m.saveMarketplaces(Marketplaces{name: {
-		Source:          Source{Kind: SourceDirectory, Path: dir},
-		InstallLocation: dir,
-		LastUpdated:     time.Date(2031, 4, 1, 0, 0, 0, 0, time.UTC),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.saveRegistry(Registry{Version: 2, Plugins: map[string][]InstallEntry{
-		registryKey(plugin, name): {{
-			InstallPath: filepath.Join(dir, "plugins", plugin),
-			Version:     "1.0.0",
-			Enabled:     true,
-			AutoUpgrade: true,
-			Source:      src,
-		}},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// plantOneSource records every one of names as naming the source the first of
-// them names, which is what makes them aliases of the one marketplace rather
-// than separate marketplaces deriving the one pair of directories.
-// plantLegacyMarketplace names each source after the plugin it plants, so
-// aliases planted with a plugin apiece arrive naming a marketplace apiece.
-func plantOneSource(t *testing.T, m *Manager, names ...string) {
-	t.Helper()
-	mk, err := m.loadMarketplaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names[1:] {
-		ref, ok := mk[name]
-		if !ok {
-			t.Fatalf("%s is not recorded: %v", name, mk)
-		}
-		ref.Source = mk[names[0]].Source
-		mk[name] = ref
-	}
-	if err := m.saveMarketplaces(mk); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// mustBeTheMigratedStore is what a sweep over a plantLegacyDirectoryMarketplace
-// store recorded as "foo@bar" has to leave behind: the marketplace under its
-// migrated name, and widget keyed under that.
-func mustBeTheMigratedStore(t *testing.T, m *Manager) {
-	t.Helper()
-	mk, err := m.loadMarketplaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := mk["foo-bar"]; !ok || len(mk) != 1 {
-		t.Fatalf("%s holds %v, want foo-bar alone", marketplacesFileName, mk)
-	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := reg.Plugins[registryKey("widget", "foo-bar")]; !ok || len(reg.Plugins) != 1 {
-		t.Fatalf("registry keys = %v, want widget@foo-bar alone", reg.Plugins)
-	}
-}
-
-// installedAt is the one entry the registry holds under key, or a failure
-// naming what it holds instead.
-func installedAt(t *testing.T, reg Registry, key string) InstallEntry {
-	t.Helper()
-	entries, ok := reg.Plugins[key]
-	if !ok || len(entries) != 1 {
-		t.Fatalf("registry has no single entry under %s: %v", key, reg.Plugins)
-	}
-	return entries[0]
-}
-
-// keyedInstalls is the registry as one sorted picture: every plugin against
-// the key it is under and the path it is installed at, marked where that path
-// is not on disk. A migration decides key and path together, so a test that
-// compares the whole picture says what the store came out as, rather than the
-// first thing about it that was wrong.
-func keyedInstalls(reg Registry) []string {
-	var keyed []string
-	for key, entries := range reg.Plugins {
-		for _, entry := range entries {
-			line := key + " installed at " + entry.InstallPath
-			if _, err := os.Stat(entry.InstallPath); err != nil {
-				line += ", which is not there"
-			}
-			keyed = append(keyed, line)
-		}
-	}
-	slices.Sort(keyed)
-	return keyed
-}
-
-func mustExist(t *testing.T, path string) {
-	t.Helper()
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("%s: %v", path, err)
-	}
-}
-
-func mustNotExist(t *testing.T, path string) {
-	t.Helper()
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s is there (stat: %v)", path, err)
-	}
-}
-
-// renameMarkerFile is where the migration keeps the marker naming the rename
-// it has in flight. The tests name the file and write its JSON themselves,
-// because it is what one run leaves for the next: the evener that reads it is
-// never the one that wrote it.
-func renameMarkerFile(m *Manager) string {
-	return filepath.Join(m.Root, "marketplace-rename.json")
-}
-
-// plantRenameMarker leaves the marker a rename writes before it moves
-// anything, which is what a run that exited mid-rename leaves behind.
-func plantRenameMarker(t *testing.T, m *Manager, from, to string) {
-	t.Helper()
-	body := fmt.Sprintf("{\n  \"from\": %q,\n  \"to\": %q\n}\n", from, to)
-	if err := os.WriteFile(renameMarkerFile(m), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// plantMergeMarker leaves the marker a merge writes before it moves any keys,
-// which is what a run that exited mid-merge leaves behind.
-func plantMergeMarker(t *testing.T, m *Manager, from, to string) {
-	t.Helper()
-	body := fmt.Sprintf("{\n  \"from\": %q,\n  \"to\": %q,\n  \"merge\": true\n}\n", from, to)
-	if err := os.WriteFile(renameMarkerFile(m), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// plantInterruptedMerge leaves the store where an interrupted merge stopped:
-// the longer alias "a/./b" renamed to "a-b", taking the one clone and the one
-// cache both records derive, with both store files recording that, the other
-// record still under its alias, and the merge's marker left on disk for the
-// next lock holder. The two records install a plugin apiece (widget, gadget),
-// which is what the merge folds together.
-func plantInterruptedMerge(t *testing.T, m *Manager, duplicate string) {
-	t.Helper()
-	plantLegacyMarketplace(t, m, "a/./b", "widget")
-	plantLegacyMarketplace(t, m, duplicate, "gadget")
-	plantOneSource(t, m, "a/./b", duplicate)
-	if err := os.Rename(m.marketplaceDir(duplicate), m.marketplaceDir("a-b")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(filepath.Join(m.cacheDir(), duplicate), filepath.Join(m.cacheDir(), "a-b")); err != nil {
-		t.Fatal(err)
-	}
-	mk, err := m.loadMarketplaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := mk["a/./b"]
-	ref.InstallLocation = m.marketplaceDir("a-b")
-	delete(mk, "a/./b")
-	mk["a-b"] = ref
-	if err := m.saveMarketplaces(mk); err != nil {
-		t.Fatal(err)
-	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, moved := range []struct{ recorded, plugin string }{{"a/./b", "widget"}, {duplicate, "gadget"}} {
-		entry := installedAt(t, reg, registryKey(moved.plugin, moved.recorded))
-		entry.InstallPath = m.pluginCacheDir("a-b", moved.plugin, "sha1")
-		delete(reg.Plugins, registryKey(moved.plugin, moved.recorded))
-		reg.Plugins[registryKey(moved.plugin, "a-b")] = []InstallEntry{entry}
-	}
-	if err := m.saveRegistry(reg); err != nil {
-		t.Fatal(err)
-	}
-	plantMergeMarker(t, m, duplicate, "a-b")
-}
 
 // The name a refused one is renamed to follows one rule, so a user can tell
 // from the old name what the new one will be: separators split it and the
@@ -288,8 +54,7 @@ func TestMigratedMarketplaceName(t *testing.T) {
 // Longest-name ownership distinguishes widget@foo@bar from bar's own keys.
 // Only the clone moves. Logical registry keys change, but cache paths stay.
 func TestMarketplaceNameMigration_RenamesAnAtNamedMarketplaceBesideItsSuffix(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 	gadget := plantLegacyMarketplace(t, m, "bar", "gadget")
 
@@ -313,10 +78,7 @@ func TestMarketplaceNameMigration_RenamesAnAtNamedMarketplaceBesideItsSuffix(t *
 	mustExist(t, filepath.Join(m.marketplaceDir("foo-bar"), ".claude-plugin", "marketplace.json"))
 	mustNotExist(t, m.marketplaceDir("foo@bar"))
 
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@foo-bar and gadget@bar", reg.Plugins)
 	}
@@ -336,24 +98,19 @@ func TestMarketplaceNameMigration_RenamesAnAtNamedMarketplaceBesideItsSuffix(t *
 // returns: a refused name sends it through the lock, and both the map it
 // hands back and the file on disk are the migrated ones.
 func TestListMarketplaces_MigratesARefusedName(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 
 	mk, err := m.ListMarketplaces(context.Background())
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	if _, ok := mk["foo-bar"]; !ok || len(mk) != 1 {
-		t.Fatalf("ListMarketplaces = %v, want foo-bar alone", mk)
-	}
+	onlyMarketplace(t, mk, "foo-bar")
 	onDisk, err := m.loadMarketplaces()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := onDisk["foo-bar"]; !ok || len(onDisk) != 1 {
-		t.Fatalf("%s holds %v, want foo-bar alone", marketplacesFileName, onDisk)
-	}
+	onlyMarketplace(t, onDisk, "foo-bar")
 }
 
 // A marker on disk names a rename or merge a run left in flight, and finishing
@@ -366,8 +123,7 @@ func TestListMarketplaces_MigratesARefusedName(t *testing.T) {
 // marker the recovery finishes. The store then holds nothing to migrate and the
 // listing is lock-free again.
 func TestListMarketplaces_RecoversAPendingMarkerOnAValidStore(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 	if _, err := m.ListMarketplaces(context.Background()); err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
@@ -389,9 +145,7 @@ func TestListMarketplaces_RecoversAPendingMarkerOnAValidStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	if _, ok := mk["foo-bar"]; !ok || len(mk) != 1 {
-		t.Fatalf("ListMarketplaces = %v, want foo-bar alone", mk)
-	}
+	onlyMarketplace(t, mk, "foo-bar")
 	mustNotExist(t, renameMarkerFile(m))
 	if locks != 1 {
 		t.Fatalf("the listing took the store lock %d times, want 1 for the marker it had to recover", locks)
@@ -411,8 +165,7 @@ func TestListMarketplaces_RecoversAPendingMarkerOnAValidStore(t *testing.T) {
 // "widget@foo" from "bar". So the listing runs behind the same barrier the
 // marketplace listing does, and what it hands back is the migrated store's.
 func TestList_MigratesARefusedName(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 
 	items, err := m.List(context.Background())
@@ -450,8 +203,7 @@ func TestList_MigratesARefusedName(t *testing.T) {
 func TestMarketplaceNameMigration_MovesAScratchNamedClone(t *testing.T) {
 	for _, scratch := range []string{stagingCloneName, asideCloneName} {
 		t.Run(scratch, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			plantLegacyMarketplace(t, m, scratch, "widget")
 			want := strings.TrimPrefix(scratch, ".")
 
@@ -459,19 +211,13 @@ func TestMarketplaceNameMigration_MovesAScratchNamedClone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ListMarketplaces: %v", err)
 			}
-			ref, ok := mk[want]
-			if !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want %s alone", mk, want)
-			}
+			ref := onlyMarketplace(t, mk, want)
 			if ref.InstallLocation != m.marketplaceDir(want) {
 				t.Fatalf("InstallLocation = %q, want %q", ref.InstallLocation, m.marketplaceDir(want))
 			}
 			mustExist(t, filepath.Join(m.marketplaceDir(want), ".claude-plugin", "marketplace.json"))
 			mustNotExist(t, m.marketplaceDir(scratch))
-			reg, err := m.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			reg := mustLoadRegistry(t, m)
 			entry := installedAt(t, reg, registryKey("widget", want))
 			if entry.InstallPath != m.pluginCacheDir(scratch, "widget", "sha1") {
 				t.Fatalf("InstallPath = %q, want original cache/%s", entry.InstallPath, scratch)
@@ -487,8 +233,7 @@ func TestMarketplaceNameMigration_MovesAScratchNamedClone(t *testing.T) {
 // nothing, leaving whatever the bogus paths name exactly where it was.
 func TestMarketplaceNameMigration_MovesNothingForATraversingName(t *testing.T) {
 	const recorded = "../../escape"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	outside := filepath.Join(filepath.Dir(m.Root), "escape")
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
@@ -521,20 +266,14 @@ func TestMarketplaceNameMigration_MovesNothingForATraversingName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["escape"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want escape alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "escape")
 	if ref.InstallLocation != "" {
 		t.Fatalf("InstallLocation = %q, want the unfetched entry left unfetched", ref.InstallLocation)
 	}
 	mustExist(t, filepath.Join(outside, "keepme"))
 	mustNotExist(t, m.marketplaceDir("escape"))
 	mustNotExist(t, filepath.Join(m.cacheDir(), "escape"))
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if got := installedAt(t, reg, registryKey("widget", "escape")); got != planted {
 		t.Fatalf("entry = %+v, want it re-keyed and otherwise as planted: %+v", got, planted)
 	}
@@ -551,8 +290,7 @@ func TestMarketplaceNameMigration_MovesNothingForATraversingName(t *testing.T) {
 // swapping over a directory the store never made.
 func TestMarketplaceNameMigration_UnfetchesAGitBackedTraversingName(t *testing.T) {
 	const recorded = "../../escape"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	outside := plantCatalog(t, m.marketplaceDir(recorded))
 	if err := os.WriteFile(filepath.Join(outside, "keepme"), []byte("not the store's"), 0o644); err != nil {
 		t.Fatal(err)
@@ -569,10 +307,7 @@ func TestMarketplaceNameMigration_UnfetchesAGitBackedTraversingName(t *testing.T
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["escape"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want escape alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "escape")
 	if ref.InstallLocation != "" {
 		t.Fatalf("InstallLocation = %q, want the entry left unfetched", ref.InstallLocation)
 	}
@@ -598,8 +333,7 @@ func TestMarketplaceNameMigration_UnfetchesAGitBackedTraversingName(t *testing.T
 // recorded name derives.
 func TestMarketplaceNameMigration_KeepsADirectorySourcesPathForATraversingName(t *testing.T) {
 	const recorded = "../../escape"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	dir := makeDirectoryMarketplace(t, "escape", "widget")
 	if err := m.saveMarketplaces(Marketplaces{recorded: {
 		Source:          Source{Kind: SourceDirectory, Path: dir},
@@ -613,10 +347,7 @@ func TestMarketplaceNameMigration_KeepsADirectorySourcesPathForATraversingName(t
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["escape"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want escape alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "escape")
 	if ref.InstallLocation != dir {
 		t.Fatalf("InstallLocation = %q, want the source path %q", ref.InstallLocation, dir)
 	}
@@ -626,18 +357,14 @@ func TestMarketplaceNameMigration_KeepsADirectorySourcesPathForATraversingName(t
 // A nested clone moves to a valid namespace, while its published cache stays
 // at the path existing sessions selected.
 func TestMarketplaceNameMigration_MovesANestedCloneButPreservesCache(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	nested := plantLegacyMarketplace(t, m, "a/b", "widget")
 
 	mk, err := m.ListMarketplaces(context.Background())
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want %q", ref.InstallLocation, want)
 	}
@@ -645,10 +372,7 @@ func TestMarketplaceNameMigration_MovesANestedCloneButPreservesCache(t *testing.
 	mustNotExist(t, filepath.Join(m.marketplacesDir(), "a", "b"))
 	mustExist(t, nested)
 
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entry := installedAt(t, reg, registryKey("widget", "a-b"))
 	if want := m.pluginCacheDir("a/b", "widget", "sha1"); entry.InstallPath != want {
 		t.Fatalf("InstallPath = %q, want %q", entry.InstallPath, want)
@@ -659,8 +383,7 @@ func TestMarketplaceNameMigration_MovesANestedCloneButPreservesCache(t *testing.
 // A valid parent owns the nested clone. Migration leaves that clone and all
 // published caches alone, then records the child under a valid logical name.
 func TestMarketplaceNameMigration_LeavesAnotherMarketplacesNestedDirs(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	pluginB := plantLegacyMarketplace(t, m, "a", "b")
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	marker := filepath.Join(m.marketplaceDir("a"), "b", "keepme")
@@ -703,10 +426,7 @@ func TestMarketplaceNameMigration_LeavesAnotherMarketplacesNestedDirs(t *testing
 	}
 	mustNotExist(t, m.marketplaceDir("a-b"))
 
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if got, want := installedAt(t, reg, registryKey("widget", "a-b")).InstallPath, m.pluginCacheDir("a/b", "widget", "sha1"); got != want {
 		t.Fatalf("widget's InstallPath = %q, want its own plugin cache at %q", got, want)
 	}
@@ -719,18 +439,14 @@ func TestMarketplaceNameMigration_LeavesAnotherMarketplacesNestedDirs(t *testing
 // A blocked name's plugin caches remain useful at their original nested
 // paths. GC retains them even though that layout predates the valid name.
 func TestMarketplaceNameMigration_PreservesTheOwnPluginCachesOfABlockedName(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	pluginP := plantLegacyMarketplace(t, m, "a", "p")
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 
 	if _, err := m.ListMarketplaces(context.Background()); err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	want := []string{
 		"p@a installed at " + pluginP,
 		"widget@a-b installed at " + m.pluginCacheDir("a/b", "widget", "sha1"),
@@ -760,8 +476,7 @@ func TestMarketplaceNameMigration_PreservesTheOwnPluginCachesOfABlockedName(t *t
 // its plugins pointing at moved paths, so the migration takes a numbered name
 // and moves nothing.
 func TestMarketplaceNameMigration_LeavesTheDirsADotNameAliases(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	widget := plantLegacyMarketplace(t, m, "x", "widget")
 	recorded, err := m.loadMarketplaces()
 	if err != nil {
@@ -798,10 +513,7 @@ func TestMarketplaceNameMigration_LeavesTheDirsADotNameAliases(t *testing.T) {
 	mustNotExist(t, m.marketplaceDir("x-2"))
 	mustNotExist(t, filepath.Join(m.cacheDir(), "x-2"))
 
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if got := installedAt(t, reg, registryKey("widget", "x")).InstallPath; got != widget {
 		t.Fatalf("widget's InstallPath = %q, want it untouched at %q", got, widget)
 	}
@@ -814,8 +526,7 @@ func TestMarketplaceNameMigration_LeavesTheDirsADotNameAliases(t *testing.T) {
 // pointing where the files no longer are — and it already sits at the depth Gc
 // reads, so both keys go on naming it where it is.
 func TestMarketplaceNameMigration_LeavesAPluginCacheAnotherRecordInstallsIn(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	widget := plantLegacyMarketplace(t, m, "x", "widget")
 	recorded, err := m.loadMarketplaces()
 	if err != nil {
@@ -829,10 +540,7 @@ func TestMarketplaceNameMigration_LeavesAPluginCacheAnotherRecordInstallsIn(t *t
 	if err := m.saveMarketplaces(recorded); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	// The one install both records hold: "./x" derives x's own cache, so an
 	// older evener materialized its widget at exactly x's widget.
 	reg.Plugins[registryKey("widget", "./x")] = []InstallEntry{{
@@ -848,9 +556,7 @@ func TestMarketplaceNameMigration_LeavesAPluginCacheAnotherRecordInstallsIn(t *t
 	if _, err := m.ListMarketplaces(context.Background()); err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	if reg, err = m.loadRegistry(); err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	want := []string{
 		"widget@x installed at " + widget,
 		"widget@x-2 installed at " + widget,
@@ -864,8 +570,7 @@ func TestMarketplaceNameMigration_LeavesAPluginCacheAnotherRecordInstallsIn(t *t
 // Both refused names get valid logical records and separately moved clones.
 // Their nested published caches stay at their original paths.
 func TestMarketplaceNameMigration_MovesBothOfANestedRefusedPair(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a@b", "widget")
 	plantLegacyMarketplace(t, m, "a@b/c", "gadget")
 
@@ -873,10 +578,7 @@ func TestMarketplaceNameMigration_MovesBothOfANestedRefusedPair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@a-b and gadget@a-b-c alone", reg.Plugins)
 	}
@@ -932,10 +634,7 @@ func TestMarketplaceNameMigration_SuffixesADerivedNameThatIsTaken(t *testing.T) 
 			}
 		},
 		"a registry entry": func(t *testing.T, m *Manager) {
-			reg, err := m.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			reg := mustLoadRegistry(t, m)
 			reg.Plugins[registryKey("gadget", "foo-bar")] = []InstallEntry{{
 				InstallPath: filepath.Join(m.cacheDir(), "foo-bar", "gadget", "deadsha"),
 				Source:      Source{Kind: SourceGitHub, Repo: "o/gadget"},
@@ -947,8 +646,7 @@ func TestMarketplaceNameMigration_SuffixesADerivedNameThatIsTaken(t *testing.T) 
 	}
 	for what, occupy := range occupants {
 		t.Run(what, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			plantLegacyMarketplace(t, m, "foo@bar", "widget")
 			occupy(t, m)
 
@@ -962,10 +660,7 @@ func TestMarketplaceNameMigration_SuffixesADerivedNameThatIsTaken(t *testing.T) 
 			if _, ok := mk["foo@bar"]; ok {
 				t.Fatalf("foo@bar is still recorded: %v", mk)
 			}
-			reg, err := m.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			reg := mustLoadRegistry(t, m)
 			entry := installedAt(t, reg, registryKey("widget", "foo-bar-2"))
 			if entry.InstallPath != m.pluginCacheDir("foo@bar", "widget", "sha1") {
 				t.Fatalf("InstallPath = %q, want original cache/foo@bar", entry.InstallPath)
@@ -980,8 +675,7 @@ func TestMarketplaceNameMigration_SuffixesADerivedNameThatIsTaken(t *testing.T) 
 // Longer names go first: once z@foo@bar's keys end in "@z-foo-bar", the keys
 // left ending in "@foo@bar" are foo@bar's own.
 func TestMarketplaceNameMigration_MigratesLongerNamesFirst(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 	plantLegacyMarketplace(t, m, "z@foo@bar", "gizmo")
 
@@ -994,10 +688,7 @@ func TestMarketplaceNameMigration_MigratesLongerNamesFirst(t *testing.T) {
 			t.Fatalf("%s not registered: %v", name, mk)
 		}
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@foo-bar and gizmo@z-foo-bar", reg.Plugins)
 	}
@@ -1017,8 +708,7 @@ func TestMarketplaceNameMigration_MigratesLongerNamesFirst(t *testing.T) {
 // descendant goes before its ancestor, and each record comes out holding the
 // directory its own name derived.
 func TestMarketplaceNameMigration_MigratesADescendantBeforeItsAncestor(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	plantLegacyMarketplace(t, m, "a/b/..", "gadget")
 	marker := filepath.Join(m.marketplacesDir(), "a", "keepme")
@@ -1030,10 +720,7 @@ func TestMarketplaceNameMigration_MigratesADescendantBeforeItsAncestor(t *testin
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	// Every plugin under the record whose cache holds its files: the clone
 	// that moved out from under the parent took its own with it, and the
 	// parent's plugins stayed in the parent.
@@ -1068,8 +755,7 @@ func TestMarketplaceNameMigration_MigratesADescendantBeforeItsAncestor(t *testin
 // in, and nothing of its own to move — so the order answers both relations,
 // and each record comes out holding its own keys.
 func TestMarketplaceNameMigration_ReKeysAnOutOfStoreNameBeforeItsSuffix(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	gadget := plantLegacyMarketplace(t, m, "../..@a/b", "gadget")
 
@@ -1077,10 +763,7 @@ func TestMarketplaceNameMigration_ReKeysAnOutOfStoreNameBeforeItsSuffix(t *testi
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	want := []string{
 		"gadget@..-a-b installed at " + gadget,
 		"widget@a-b installed at " + m.pluginCacheDir("a/b", "widget", "sha1"),
@@ -1103,8 +786,7 @@ func TestMarketplaceNameMigration_ReKeysAnOutOfStoreNameBeforeItsSuffix(t *testi
 // "@a/b" too, so it re-keys before "a/b" does. Each record comes out with its
 // own keys, its own clone and its own plugin cache.
 func TestMarketplaceNameMigration_OrdersADescendantAndAnAtSuffixTogether(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	plantLegacyMarketplace(t, m, "a/b/..", "gadget")
 	plantLegacyMarketplace(t, m, "x@a/b", "gizmo")
@@ -1113,10 +795,7 @@ func TestMarketplaceNameMigration_OrdersADescendantAndAnAtSuffixTogether(t *test
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	want := []string{
 		"gadget@a-b-2 installed at " + m.pluginCacheDir("a/b/..", "gadget", "sha1"),
 		"gizmo@x-a-b installed at " + m.pluginCacheDir("x@a/b", "gizmo", "sha1"),
@@ -1150,8 +829,7 @@ func TestMarketplaceNameMigration_OrdersADescendantAndAnAtSuffixTogether(t *test
 // is above it — so the directory relation binds nothing here, the keys decide,
 // and each record comes out holding its own.
 func TestMarketplaceNameMigration_BindsTheDirectoryOrderToDirectoriesTheStoreHolds(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	widget := plantLegacyMarketplace(t, m, "a/..", "widget")
 	gadget := plantLegacyMarketplace(t, m, "../..@a/..", "gadget")
 
@@ -1163,10 +841,7 @@ func TestMarketplaceNameMigration_BindsTheDirectoryOrderToDirectoriesTheStoreHol
 		"gadget@..-a installed at " + gadget,
 		"widget@a installed at " + widget,
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if keyed := keyedInstalls(reg); !slices.Equal(keyed, want) {
 		t.Fatalf("registry:\n%s\nwant:\n%s", strings.Join(keyed, "\n"), strings.Join(want, "\n"))
 	}
@@ -1184,8 +859,7 @@ func TestMarketplaceNameMigration_BindsTheDirectoryOrderToDirectoriesTheStoreHol
 // that needs nothing is not written: neither the lockless listing nor a lock
 // holder rewrites either file.
 func TestMarketplaceNameMigration_ASecondLoadChangesNothing(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 	if _, err := m.ListMarketplaces(context.Background()); err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
@@ -1242,8 +916,7 @@ func TestMarketplaceNameMigration_AFailedSaveLeavesTheStoreAsFound(t *testing.T)
 	}
 	for what, inject := range failures {
 		t.Run(what, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			widget := plantLegacyMarketplace(t, m, "foo@bar", "widget")
 			before := map[string]string{
 				m.marketplacesFile(): readStoreFile(t, m.marketplacesFile()),
@@ -1274,9 +947,7 @@ func TestMarketplaceNameMigration_AFailedSaveLeavesTheStoreAsFound(t *testing.T)
 			if err != nil {
 				t.Fatalf("ListMarketplaces once the store can be written: %v", err)
 			}
-			if _, ok := mk["foo-bar"]; !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want foo-bar alone", mk)
-			}
+			onlyMarketplace(t, mk, "foo-bar")
 		})
 	}
 }
@@ -1301,8 +972,7 @@ func TestMarketplaceNameMigration_RunsUnderEveryStoreLock(t *testing.T) {
 	}
 	for _, op := range ops {
 		t.Run(op.what, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			dir := makeDirectoryMarketplace(t, "acme", "widget")
 			if err := m.saveMarketplaces(Marketplaces{stagingCloneName: {
 				Source:          Source{Kind: SourceDirectory, Path: dir},
@@ -1335,8 +1005,7 @@ func TestMarketplaceNameMigration_RunsUnderEveryStoreLock(t *testing.T) {
 // listing would have named this install; asking for it finds nothing because
 // the registry the upgrade reads is the migrated one.
 func TestUpgrade_ReadsTheRegistryTheMigrationLeft(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "foo@bar", "widget")
 	plantLegacyMarketplace(t, m, "bar", "gadget")
 
@@ -1344,10 +1013,7 @@ func TestUpgrade_ReadsTheRegistryTheMigrationLeft(t *testing.T) {
 	if !errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("Upgrade = %v, want ErrNotInstalled", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entry := installedAt(t, reg, registryKey("widget", "foo-bar"))
 	if entry.InstallPath != m.pluginCacheDir("foo@bar", "widget", "sha1") {
 		t.Fatalf("InstallPath = %q, want original cache/foo@bar", entry.InstallPath)
@@ -1404,20 +1070,14 @@ func TestMarketplaceNameMigration_MovesInsideASymlinkedMarketplacesDir(t *testin
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want %q", ref.InstallLocation, want)
 	}
 	mustExist(t, filepath.Join(elsewhere, "a-b", ".claude-plugin", "marketplace.json"))
 	mustNotExist(t, filepath.Join(elsewhere, "a", "b"))
 
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entry := installedAt(t, reg, registryKey("widget", "a-b"))
 	if want := m.pluginCacheDir("a/b", "widget", "sha1"); entry.InstallPath != want {
 		t.Fatalf("widget InstallPath = %q, want %q", entry.InstallPath, want)
@@ -1447,10 +1107,7 @@ func TestMarketplaceNameMigration_CompletesTheRenameItsMarkerNames(t *testing.T)
 	writeRegistry := func(t *testing.T, m *Manager) {
 		t.Helper()
 		moveCache(t, m)
-		reg, err := m.loadRegistry()
-		if err != nil {
-			t.Fatal(err)
-		}
+		reg := mustLoadRegistry(t, m)
 		entry := installedAt(t, reg, registryKey("widget", recorded))
 		entry.InstallPath = m.pluginCacheDir("a-b", "widget", "sha1")
 		delete(reg.Plugins, registryKey("widget", recorded))
@@ -1485,8 +1142,7 @@ func TestMarketplaceNameMigration_CompletesTheRenameItsMarkerNames(t *testing.T)
 	}
 	for _, point := range points {
 		t.Run(point.what, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			plantLegacyMarketplace(t, m, recorded, "widget")
 			plantRenameMarker(t, m, recorded, "a-b")
 			point.crash(t, m)
@@ -1501,18 +1157,12 @@ func TestMarketplaceNameMigration_CompletesTheRenameItsMarkerNames(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref, ok := mk["a-b"]
-			if !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want a-b alone", mk)
-			}
+			ref := onlyMarketplace(t, mk, "a-b")
 			if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 				t.Fatalf("InstallLocation = %q, want the clone the rename moved to %q", ref.InstallLocation, want)
 			}
 			mustExist(t, filepath.Join(m.marketplaceDir("a-b"), ".claude-plugin", "marketplace.json"))
-			reg, err := m.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			reg := mustLoadRegistry(t, m)
 			if len(reg.Plugins) != 1 {
 				t.Fatalf("registry keys = %v, want widget@a-b alone", reg.Plugins)
 			}
@@ -1546,8 +1196,7 @@ func TestMarketplaceNameMigration_CompletesTheRenameItsMarkerNames(t *testing.T)
 // even lost directories to a rename, so the numbered name is what it takes,
 // as a rename onto residue always has.
 func TestMarketplaceNameMigration_LeavesResidueForANeverFetchedName(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	leftover := plantCatalog(t, m.marketplaceDir("a-b"))
 	if err := os.WriteFile(filepath.Join(leftover, "keepme"), []byte("a removed marketplace's"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1563,10 +1212,7 @@ func TestMarketplaceNameMigration_LeavesResidueForANeverFetchedName(t *testing.T
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b-2"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b-2 alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b-2")
 	if ref.InstallLocation != "" {
 		t.Fatalf("InstallLocation = %q, want the entry left unfetched", ref.InstallLocation)
 	}
@@ -1592,19 +1238,13 @@ func TestMarketplaceNameMigration_MergesARefusedAliasIntoOneRecord(t *testing.T)
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want %q", ref.InstallLocation, want)
 	}
 	mustExist(t, filepath.Join(m.marketplaceDir("a-b"), ".claude-plugin", "marketplace.json"))
 
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@a-b and gadget@a-b alone", reg.Plugins)
 	}
@@ -1636,8 +1276,7 @@ func TestMarketplaceNameMigration_MergesARefusedAliasIntoOneRecord(t *testing.T)
 // moved the directories re-keyed — because that is the install the moved
 // cache really holds.
 func TestMarketplaceNameMigration_MergeKeepsTheEntryTheFirstRenameLeft(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/./b", "widget")
 	mk, err := m.loadMarketplaces()
 	if err != nil {
@@ -1653,10 +1292,7 @@ func TestMarketplaceNameMigration_MergeKeepsTheEntryTheFirstRenameLeft(t *testin
 	}
 	duplicate := m.pluginCacheDir("a/b", "widget", "sha2")
 	writePlugin(t, duplicate, "widget", nil)
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	reg.Plugins[registryKey("widget", "a/b")] = []InstallEntry{{
 		InstallPath: duplicate,
 		Version:     "2.0.0",
@@ -1670,10 +1306,7 @@ func TestMarketplaceNameMigration_MergeKeepsTheEntryTheFirstRenameLeft(t *testin
 	if _, err := m.ListMarketplaces(context.Background()); err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err = m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 1 {
 		t.Fatalf("registry keys = %v, want widget@a-b alone", reg.Plugins)
 	}
@@ -1712,10 +1345,7 @@ func TestMarketplaceNameMigration_DoesNotAbsorbAStrangersRecord(t *testing.T) {
 	if err := m.saveMarketplaces(mk); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	installed := installedAt(t, reg, registryKey("widget", "a-b"))
 
 	mk, err = m.ListMarketplaces(context.Background())
@@ -1742,10 +1372,7 @@ func TestMarketplaceNameMigration_DoesNotAbsorbAStrangersRecord(t *testing.T) {
 		t.Fatalf("InstallLocation = %q, want the entry left unfetched", ref.InstallLocation)
 	}
 
-	reg, err = m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 1 {
 		t.Fatalf("registry keys = %v, want widget@a-b alone", reg.Plugins)
 	}
@@ -1844,10 +1471,7 @@ func TestMarketplaceNameMigration_KeepsTwoSourcesDerivingOnePair(t *testing.T) {
 	if len(mk) != 2 {
 		t.Fatalf("marketplaces = %v, want a-b and a-b-2, one record each", mk)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	for _, kept := range []struct{ name, dir, plugin string }{{"a-b", x, "widget"}, {"a-b-2", y, "gadget"}} {
 		ref, ok := mk[kept.name]
 		if !ok {
@@ -1906,17 +1530,11 @@ func TestMarketplaceNameMigration_MergesTwoAliasesOfOneDirectorySource(t *testin
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if ref.Source != source {
 		t.Fatalf("a-b's source = %+v, want the one both records named: %+v", ref.Source, source)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@a-b and gadget@a-b alone", reg.Plugins)
 	}
@@ -1936,24 +1554,15 @@ func TestMarketplaceNameMigration_MergesTwoAliasesOfOneDirectorySource(t *testin
 // with them: the rename it named is undone, so there is nothing for the next
 // lock holder to finish.
 func TestMarketplaceNameMigration_AFailedSaveRemovesTheMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	widget := plantLegacyMarketplace(t, m, "a/b", "widget")
 	before := map[string]string{
 		m.marketplacesFile(): readStoreFile(t, m.marketplacesFile()),
 		m.registryPath():     readStoreFile(t, m.registryPath()),
 	}
-	orig := marketplaceAtomicWriteFile
-	t.Cleanup(func() { marketplaceAtomicWriteFile = orig })
-	marketplaceAtomicWriteFile = func(path string, data []byte, perm os.FileMode) error {
-		if filepath.Base(path) == marketplacesFileName {
-			return errors.New("boom")
-		}
-		return orig(path, data, perm)
-	}
+	stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
 
 	_, err := m.ListMarketplaces(context.Background())
-	marketplaceAtomicWriteFile = orig
 	if err == nil {
 		t.Fatal("expected the save to fail")
 	}
@@ -1975,20 +1584,11 @@ func TestMarketplaceNameMigration_AFailedSaveRemovesTheMarker(t *testing.T) {
 // the same rename, and refuse the whole store once something else takes the
 // destination.
 func TestMarketplaceNameMigration_AFailedMoveThatRollsBackRemovesTheMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	widget := plantLegacyMarketplace(t, m, "a/b", "widget")
-	orig := marketplaceRename
-	t.Cleanup(func() { marketplaceRename = orig })
-	marketplaceRename = func(from, to string) error {
-		if to == m.marketplaceDir("a-b") {
-			return errors.New("boom")
-		}
-		return orig(from, to)
-	}
+	stubMarketplaceRenameError(t, errors.New("boom"), func(_, to string) bool { return to == m.marketplaceDir("a-b") })
 
 	_, err := m.ListMarketplaces(context.Background())
-	marketplaceRename = orig
 	if err == nil {
 		t.Fatal("expected the clone move to fail")
 	}
@@ -2002,8 +1602,7 @@ func TestMarketplaceNameMigration_AFailedMoveThatRollsBackRemovesTheMarker(t *te
 // A cache-move refusal cannot break automatic migration: there must be no
 // cache-move attempt in the first place. The clone still takes the new name.
 func TestMarketplaceNameMigration_NeverAttemptsAPublishedCacheMove(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	path := plantLegacyMarketplace(t, m, "a/b", "widget")
 	before := snapshotMigrationTree(t, path)
 	attempts := 0
@@ -2036,8 +1635,7 @@ func TestMarketplaceNameMigration_NeverAttemptsAPublishedCacheMove(t *testing.T)
 // its directories are already gone with the first, and re-keying it to a cache
 // path nobody created leaves its installs pointing at nothing.
 func TestMarketplaceNameMigration_AliasesThroughASymlinkAreOneMarketplace(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	if err := os.Symlink(m.marketplaceDir("a"), m.marketplaceDir("alias")); err != nil {
 		t.Fatal(err)
@@ -2058,10 +1656,7 @@ func TestMarketplaceNameMigration_AliasesThroughASymlinkAreOneMarketplace(t *tes
 	if len(mk) != 1 {
 		t.Fatalf("marketplaces = %v, want the one the alias merged into", mk)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) == 0 {
 		t.Fatal("registry has no plugin entries")
 	}
@@ -2081,8 +1676,7 @@ func TestMarketplaceNameMigration_AliasesThroughASymlinkAreOneMarketplace(t *tes
 // or the second source's rename overwrites the first family's entry and a later
 // true alias of the first is split into a third record.
 func TestMarketplaceNameMigration_TwoSourcesDerivingOnePairKeepTheirOwnAliases(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	dirX := makeDirectoryMarketplace(t, "acme", "widget")
 	dirY := makeDirectoryMarketplace(t, "acme", "gadget")
 	srcX := Source{Kind: SourceDirectory, Path: dirX}
@@ -2131,10 +1725,7 @@ func TestMarketplaceNameMigration_TwoSourcesDerivingOnePairKeepTheirOwnAliases(t
 	if len(mk) != 2 || held[dirX] == "" || held[dirY] == "" {
 		t.Fatalf("marketplaces = %v, want one record per source", mk)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	for _, plugin := range []string{"widget", "sprocket"} {
 		if _, ok := reg.Plugins[registryKey(plugin, held[dirX])]; !ok {
 			t.Fatalf("registry keys = %v, want %s under %q, its own source's record", reg.Plugins, plugin, held[dirX])
@@ -2151,8 +1742,7 @@ func TestMarketplaceNameMigration_TwoSourcesDerivingOnePairKeepTheirOwnAliases(t
 // clones stay siblings, and the outer cache's move would carry the inner one's
 // files away just as the clone's would.
 func TestMarketplaceNameMigration_OrdersByACacheNestedThroughASymlink(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -2187,8 +1777,7 @@ func TestMarketplaceNameMigration_OrdersByACacheNestedThroughASymlink(t *testing
 // the disk rather than compare the strings: otherwise a refused name's rename
 // moves the owner's live cache and leaves its record pointing at nothing.
 func TestMarketplaceNameMigration_ACacheSymlinkDoesNotLetARenameTakeAnotherKeysPluginDir(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	widget := plantLegacyMarketplace(t, m, "a", "widget")
 	// A refused name whose cache reaches a's through a symlink.
 	if err := os.Symlink(filepath.Join(m.cacheDir(), "a"), filepath.Join(m.cacheDir(), "alias@")); err != nil {
@@ -2206,10 +1795,7 @@ func TestMarketplaceNameMigration_ACacheSymlinkDoesNotLetARenameTakeAnotherKeysP
 	if err := m.saveMarketplaces(mk); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	reg.Plugins[registryKey("widget", "alias@")] = []InstallEntry{{
 		InstallPath: filepath.Join(m.cacheDir(), "alias@", "widget", "sha1"),
 		Version:     "1.0.0",
@@ -2225,10 +1811,7 @@ func TestMarketplaceNameMigration_ACacheSymlinkDoesNotLetARenameTakeAnotherKeysP
 	}
 	// The owner's install is still where its record says it is.
 	mustExist(t, widget)
-	reg, err = m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	for key, entries := range reg.Plugins {
 		for _, entry := range entries {
 			if _, err := os.Stat(entry.InstallPath); err != nil {
@@ -2242,8 +1825,7 @@ func TestMarketplaceNameMigration_ACacheSymlinkDoesNotLetARenameTakeAnotherKeysP
 // base can be legal on its own and still overflow once "-2" is added, and the
 // probe for that candidate fails the whole migration.
 func TestMarketplaceNameMigration_ADerivedNameTooLongOnceNumberedFallsBack(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -2285,8 +1867,7 @@ func TestMarketplaceNameMigration_ADerivedNameTooLongOnceNumberedFallsBack(t *te
 // and then its directories really are in the store and have to move. Judging the
 // whole name by its total length would strand them under a path nothing derives.
 func TestMarketplaceNameMigration_ALongNameOfLegalComponentsMovesItsDirectories(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	name := strings.Repeat("c", 200) + "/" + strings.Repeat("d", 200)
 	plantLegacyMarketplace(t, m, name, "widget")
 
@@ -2297,10 +1878,7 @@ func TestMarketplaceNameMigration_ALongNameOfLegalComponentsMovesItsDirectories(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, ok := mk["marketplace"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want marketplace alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "marketplace")
 	if want := m.marketplaceDir("marketplace"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want the clone moved to %q", ref.InstallLocation, want)
 	}
@@ -2311,8 +1889,7 @@ func TestMarketplaceNameMigration_ALongNameOfLegalComponentsMovesItsDirectories(
 // A failed marketplace save followed by a failed clone rollback leaves the
 // journal marker in place, with the original published cache untouched.
 func TestMarketplaceNameMigration_AFailedCloneRollbackKeepsTheMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	orig, write := marketplaceRename, marketplaceAtomicWriteFile
 	t.Cleanup(func() { marketplaceRename, marketplaceAtomicWriteFile = orig, write })
@@ -2360,18 +1937,11 @@ func TestMarketplaceNameMigration_AFailedCloneRollbackKeepsTheMarker(t *testing.
 // lock. A marker left here makes every later lock holder retry the same
 // destination, and refuse the whole store once that destination is taken.
 func TestMarketplaceNameMigration_ARecoveryThatRollsBackRemovesTheMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	plantRenameMarker(t, m, "a/b", "a-b")
 	orig := marketplaceAtomicWriteFile
-	t.Cleanup(func() { marketplaceAtomicWriteFile = orig })
-	marketplaceAtomicWriteFile = func(path string, data []byte, perm os.FileMode) error {
-		if filepath.Base(path) == marketplacesFileName {
-			return errors.New("boom")
-		}
-		return orig(path, data, perm)
-	}
+	stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
 
 	err := m.migrateStore(context.Background())
 	if err == nil {
@@ -2398,9 +1968,7 @@ func TestMarketplaceNameMigration_ARecoveryThatRollsBackRemovesTheMarker(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := mk["a-b"]; !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	onlyMarketplace(t, mk, "a-b")
 }
 
 // The other side of the same decision: the marker exists because an earlier run
@@ -2411,8 +1979,7 @@ func TestMarketplaceNameMigration_ARecoveryThatRollsBackRemovesTheMarker(t *test
 // and point its installs at a cache nothing created.
 func TestMarketplaceNameMigration_ARecoveryOfAnAlreadyMovedRenameKeepsTheMarker(t *testing.T) {
 	const recorded = "a/b"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, recorded, "widget")
 	// The earlier run moved both directories before it stopped.
 	if err := os.Rename(m.marketplaceDir(recorded), m.marketplaceDir("a-b")); err != nil {
@@ -2423,13 +1990,7 @@ func TestMarketplaceNameMigration_ARecoveryOfAnAlreadyMovedRenameKeepsTheMarker(
 	}
 	plantRenameMarker(t, m, recorded, "a-b")
 	orig := marketplaceAtomicWriteFile
-	t.Cleanup(func() { marketplaceAtomicWriteFile = orig })
-	marketplaceAtomicWriteFile = func(path string, data []byte, perm os.FileMode) error {
-		if filepath.Base(path) == marketplacesFileName {
-			return errors.New("boom")
-		}
-		return orig(path, data, perm)
-	}
+	stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
 
 	if err := m.migrateStore(context.Background()); err == nil {
 		t.Fatal("expected the recovery's marketplaces write to fail")
@@ -2447,18 +2008,12 @@ func TestMarketplaceNameMigration_ARecoveryOfAnAlreadyMovedRenameKeepsTheMarker(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want the clone at %q", ref.InstallLocation, want)
 	}
 	mustExist(t, filepath.Join(m.marketplaceDir("a-b"), ".claude-plugin", "marketplace.json"))
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entry := installedAt(t, reg, registryKey("widget", "a-b"))
 	if want := m.pluginCacheDir("a-b", "widget", "sha1"); entry.InstallPath != want {
 		t.Fatalf("widget's InstallPath = %q, want %q", entry.InstallPath, want)
@@ -2472,17 +2027,11 @@ func TestMarketplaceNameMigration_ARecoveryOfAnAlreadyMovedRenameKeepsTheMarker(
 // stays, the error says where it is, and the next lock holder finishes the
 // rename from whatever the failure left.
 func TestMarketplaceNameMigration_AFailedRestoreKeepsTheMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	origWrite, origSave := marketplaceAtomicWriteFile, installSaveRegistry
 	t.Cleanup(func() { marketplaceAtomicWriteFile, installSaveRegistry = origWrite, origSave })
-	marketplaceAtomicWriteFile = func(path string, data []byte, perm os.FileMode) error {
-		if filepath.Base(path) == marketplacesFileName {
-			return errors.New("boom")
-		}
-		return origWrite(path, data, perm)
-	}
+	stubMarketplaceWriteFailingFile(t, marketplacesFileName, errors.New("boom"))
 	// The registry is saved twice: once for the rename, once to put it back.
 	// Only the second fails, so what the failure leaves on disk keys this
 	// marketplace's plugins under the new name.
@@ -2512,19 +2061,13 @@ func TestMarketplaceNameMigration_AFailedRestoreKeepsTheMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMarketplaces once the store can be written: %v", err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want the clone the rename moved to %q", ref.InstallLocation, want)
 	}
 	mustExist(t, filepath.Join(m.marketplaceDir("a-b"), ".claude-plugin", "marketplace.json"))
 	mustNotExist(t, renameMarkerFile(m))
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entry := installedAt(t, reg, registryKey("widget", "a-b"))
 	if want := m.pluginCacheDir("a/b", "widget", "sha1"); entry.InstallPath != want {
 		t.Fatalf("widget's InstallPath = %q, want %q", entry.InstallPath, want)
@@ -2587,8 +2130,7 @@ func TestMarketplaceNameMigration_KeepsANeverFetchedDuplicatesRecord(t *testing.
 // migrated is written before the marker, so a process that stops mid-rename
 // still leaves the family for the next run.
 func TestMarketplaceNameMigration_MarksTheRenameThatMovesNothing(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a", "b")
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	var written []string
@@ -2620,8 +2162,7 @@ func TestMarketplaceNameMigration_MarksTheRenameThatMovesNothing(t *testing.T) {
 // directories keeps every one of them — instead of reading those keys as
 // residue and taking a numbered name that orphans them.
 func TestMarketplaceNameMigration_CompletesARenameUnderAnotherMarketplacesDirs(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	pluginB := plantLegacyMarketplace(t, m, "a", "b")
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	plantRenameMarker(t, m, "a/b", "a-b")
@@ -2635,10 +2176,7 @@ func TestMarketplaceNameMigration_CompletesARenameUnderAnotherMarketplacesDirs(t
 	if err := os.Rename(filepath.Join(m.cacheDir(), "a", "b", "widget"), filepath.Join(m.cacheDir(), "a-b", "widget")); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	entry := installedAt(t, reg, registryKey("widget", "a/b"))
 	entry.InstallPath = widget
 	delete(reg.Plugins, registryKey("widget", "a/b"))
@@ -2670,10 +2208,7 @@ func TestMarketplaceNameMigration_CompletesARenameUnderAnotherMarketplacesDirs(t
 		t.Fatalf("a's InstallLocation = %q, want %q", mk["a"].InstallLocation, want)
 	}
 
-	reg, err = m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@a-b and b@a", reg.Plugins)
 	}
@@ -2691,8 +2226,7 @@ func TestMarketplaceNameMigration_CompletesARenameUnderAnotherMarketplacesDirs(t
 // each directory already under the new name and records the paths the stopped
 // run never wrote.
 func TestMarketplaceNameMigration_CompletesThePluginCacheMovesItsMarkerNames(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	pluginP := plantLegacyMarketplace(t, m, "a", "p")
 	plantLegacyMarketplace(t, m, "a/b", "widget")
 	// Where the run stopped: widget's cache moved under the new name, and
@@ -2709,10 +2243,7 @@ func TestMarketplaceNameMigration_CompletesThePluginCacheMovesItsMarkerNames(t *
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	want := []string{
 		"p@a installed at " + pluginP,
 		"widget@a-b installed at " + m.pluginCacheDir("a-b", "widget", "sha1"),
@@ -2733,8 +2264,7 @@ func TestMarketplaceNameMigration_CompletesThePluginCacheMovesItsMarkerNames(t *
 // A failed save leaves blocked-name plugin caches and metadata as found.
 // Retrying rekeys them without moving or replacing their published paths.
 func TestMarketplaceNameMigration_AFailedSavePutsThePluginCachesBack(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	pluginP := plantLegacyMarketplace(t, m, "a", "p")
 	widget := plantLegacyMarketplace(t, m, "a/b", "widget")
 	before := map[string]string{
@@ -2770,10 +2300,7 @@ func TestMarketplaceNameMigration_AFailedSavePutsThePluginCachesBack(t *testing.
 	if _, ok := mk["a-b"]; !ok || len(mk) != 2 {
 		t.Fatalf("marketplaces = %v, want a and a-b", mk)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if got, want := installedAt(t, reg, registryKey("widget", "a-b")).InstallPath, m.pluginCacheDir("a/b", "widget", "sha1"); got != want {
 		t.Fatalf("widget's InstallPath = %q, want %q", got, want)
 	}
@@ -2787,8 +2314,7 @@ func TestMarketplaceNameMigration_AFailedSavePutsThePluginCachesBack(t *testing.
 // naming both names and the marker the user can delete to abandon the rename.
 func TestMarketplaceNameMigration_RefusesAMarkerWhoseDestinationIsTaken(t *testing.T) {
 	const recorded = "a/b"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, recorded, "widget")
 	plantRenameMarker(t, m, recorded, "a-b")
 	// Where the run stopped: the clone and the cache moved, neither store
@@ -2864,10 +2390,7 @@ func TestMarketplaceNameMigration_WarnsAboutAMarkerItCannotRemove(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want the clone the rename moved to %q", ref.InstallLocation, want)
 	}
@@ -2921,10 +2444,7 @@ func TestMarketplaceNameMigration_DropsAMarkerThatNamesNoRename(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ListMarketplaces: %v", err)
 			}
-			ref, ok := mk["a-b"]
-			if !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want a-b alone", mk)
-			}
+			ref := onlyMarketplace(t, mk, "a-b")
 			if want := m.marketplaceDir("a-b"); ref.InstallLocation != want {
 				t.Fatalf("InstallLocation = %q, want the clone the migration moved to %q", ref.InstallLocation, want)
 			}
@@ -2947,8 +2467,7 @@ func TestMarketplaceNameMigration_DropsAMarkerThatNamesNoRename(t *testing.T) {
 // than claiming another marketplace's working tree and installs as its own.
 func TestMarketplaceNameMigration_LeavesResidueThatNoMarkerNames(t *testing.T) {
 	const recorded = "a/b"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, recorded, "widget")
 	if err := os.RemoveAll(m.marketplaceDir(recorded)); err != nil {
 		t.Fatal(err)
@@ -2962,10 +2481,7 @@ func TestMarketplaceNameMigration_LeavesResidueThatNoMarkerNames(t *testing.T) {
 	}
 	ghostPath := m.pluginCacheDir("a-b", "ghost", "sha9")
 	writePlugin(t, ghostPath, "ghost", nil)
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	ghost := InstallEntry{
 		InstallPath: ghostPath,
 		Version:     "1.0.0",
@@ -2981,20 +2497,14 @@ func TestMarketplaceNameMigration_LeavesResidueThatNoMarkerNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b-2"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b-2 alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b-2")
 	if ref.InstallLocation == residue {
 		t.Fatalf("InstallLocation = %q, want the residue's clone left to the marketplace that made it", ref.InstallLocation)
 	}
 	mustExist(t, filepath.Join(residue, "keepme"))
 	mustExist(t, filepath.Join(residue, ".claude-plugin", "marketplace.json"))
 
-	reg, err = m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want ghost@a-b and widget@a-b-2", reg.Plugins)
 	}
@@ -3013,8 +2523,7 @@ func TestMarketplaceNameMigration_LeavesResidueThatNoMarkerNames(t *testing.T) {
 // stale key under the derived name is a removed marketplace's and the entry
 // takes the numbered name, still referenced in place.
 func TestMarketplaceNameMigration_ADirectorySourceClaimsNoResidue(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyDirectoryMarketplace(t, m, "a/b", "widget", Source{Kind: SourceGitHub, Repo: "o/widget"})
 	mk, err := m.loadMarketplaces()
 	if err != nil {
@@ -3023,10 +2532,7 @@ func TestMarketplaceNameMigration_ADirectorySourceClaimsNoResidue(t *testing.T) 
 	source := mk["a/b"].InstallLocation
 	ghostPath := m.pluginCacheDir("a-b", "ghost", "sha9")
 	writePlugin(t, ghostPath, "ghost", nil)
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	ghost := InstallEntry{
 		InstallPath: ghostPath,
 		Version:     "1.0.0",
@@ -3042,18 +2548,12 @@ func TestMarketplaceNameMigration_ADirectorySourceClaimsNoResidue(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b-2"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b-2 alone", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b-2")
 	if ref.InstallLocation != source {
 		t.Fatalf("InstallLocation = %q, want the directory source's own path %q", ref.InstallLocation, source)
 	}
 
-	reg, err = m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg = mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want ghost@a-b and widget@a-b-2", reg.Plugins)
 	}
@@ -3068,8 +2568,7 @@ func TestMarketplaceNameMigration_ADirectorySourceClaimsNoResidue(t *testing.T) 
 // A fresh merge is logical and retryable through its exact-source family.
 // It must not write the older physical-move marker at either registry save.
 func TestMarketplaceNameMigration_MarksTheMergeItMakes(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a/./b", "widget")
 	plantLegacyMarketplace(t, m, "a/b", "gadget")
 	plantOneSource(t, m, "a/./b", "a/b")
@@ -3107,26 +2606,19 @@ func TestMarketplaceNameMigration_MarksTheMergeItMakes(t *testing.T) {
 // them.
 func TestMarketplaceNameMigration_CompletesAMergeItsMarkerNames(t *testing.T) {
 	const duplicate = "a/b"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantInterruptedMerge(t, m, duplicate)
 
 	mk, err := m.ListMarketplaces(context.Background())
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	got, ok := mk["a-b"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b alone, the duplicate merged away", mk)
-	}
+	got := onlyMarketplace(t, mk, "a-b")
 	if want := m.marketplaceDir("a-b"); got.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want the clone at %q", got.InstallLocation, want)
 	}
 	mustNotExist(t, renameMarkerFile(m))
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@a-b and gadget@a-b alone", reg.Plugins)
 	}
@@ -3158,8 +2650,7 @@ func TestMarketplaceNameMigration_CompletesAMergeItsMarkerNames(t *testing.T) {
 // both names and the marker, and leaves the store as it found it.
 func TestMarketplaceNameMigration_RefusesAMergeMarkerWithNoDestination(t *testing.T) {
 	const duplicate = "a/b"
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, duplicate, "widget")
 	plantMergeMarker(t, m, duplicate, "a-b")
 	before := map[string]string{
@@ -3210,17 +2701,11 @@ func TestMarketplaceNameMigration_MergesAnAliasIntoTheNameItsRenameTook(t *testi
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	ref, ok := mk["a-b-2"]
-	if !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a-b-2 alone, both aliases in the one record", mk)
-	}
+	ref := onlyMarketplace(t, mk, "a-b-2")
 	if want := m.marketplaceDir("a-b-2"); ref.InstallLocation != want {
 		t.Fatalf("InstallLocation = %q, want the clone the rename moved to %q", ref.InstallLocation, want)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	if len(reg.Plugins) != 2 {
 		t.Fatalf("registry keys = %v, want widget@a-b-2 and gadget@a-b-2 alone", reg.Plugins)
 	}
@@ -3247,8 +2732,7 @@ func TestMarketplaceNameMigration_MergesAnAliasIntoTheNameItsRenameTook(t *testi
 // rename against the directories that rename moved, so no two marketplaces
 // share a slot.
 func TestMarketplaceNameMigration_MergesAnAliasPastASameBaseStranger(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "./a@b", "widget")
 	plantLegacyMarketplace(t, m, "a@b/", "gadget")
 	plantLegacyMarketplace(t, m, `a\b/`, "other")
@@ -3259,10 +2743,7 @@ func TestMarketplaceNameMigration_MergesAnAliasPastASameBaseStranger(t *testing.
 	if err != nil {
 		t.Fatalf("ListMarketplaces: %v", err)
 	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := mustLoadRegistry(t, m)
 	// Every plugin under the record whose cache holds its files: the family's
 	// three under the name its first rename took, the stranger's under its
 	// own. A record of its own for the last alias would key its plugin under
@@ -3303,8 +2784,7 @@ func TestMarketplaceNameMigration_MergesAnAliasPastASameBaseStranger(t *testing.
 // operation could derive it. It is stale, dropped with a warning, and the store
 // it names is left alone.
 func TestMarketplaceNameMigration_DropsAMarkerWhoseDestinationCannotBeADirectory(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	plantLegacyMarketplace(t, m, "a", "widget")
 	plantRenameMarker(t, m, "a", strings.Repeat("b", 300))
 
@@ -3316,9 +2796,7 @@ func TestMarketplaceNameMigration_DropsAMarkerWhoseDestinationCannotBeADirectory
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := mk["a"]; !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want a untouched", mk)
-	}
+	onlyMarketplace(t, mk, "a")
 }
 
 // The empty name is a recorded name a key ends in: "widget@" is widget in the
@@ -3326,8 +2804,7 @@ func TestMarketplaceNameMigration_DropsAMarkerWhoseDestinationCannotBeADirectory
 // have to move with it, or the plugin is left under a name no operation asks
 // for and cannot be installed, upgraded or removed.
 func TestMarketplaceNameMigration_AnEmptyNameMovesItsKeys(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -3356,13 +2833,8 @@ func TestMarketplaceNameMigration_AnEmptyNameMovesItsKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := mk["marketplace"]; !ok || len(mk) != 1 {
-		t.Fatalf("marketplaces = %v, want marketplace alone", mk)
-	}
-	reg, err := m.loadRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
+	onlyMarketplace(t, mk, "marketplace")
+	reg := mustLoadRegistry(t, m)
 	if _, ok := reg.Plugins[registryKey("widget", "marketplace")]; !ok {
 		t.Fatalf("registry keys = %v, want widget under the name its marketplace migrated to", reg.Plugins)
 	}
@@ -3372,8 +2844,7 @@ func TestMarketplaceNameMigration_AnEmptyNameMovesItsKeys(t *testing.T) {
 // uses: a key belongs to the longest recorded name it ends in, so a shorter
 // name's rename must not move a cache that a longer name's key names.
 func TestPluginCacheMoves_LeavesACacheKeyALongerNameOwns(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	install := filepath.Join(m.cacheDir(), "z", "plug@y", "sha1")
 	if err := os.MkdirAll(install, 0o755); err != nil {
 		t.Fatal(err)
@@ -3393,8 +2864,7 @@ func TestPluginCacheMoves_LeavesACacheKeyALongerNameOwns(t *testing.T) {
 // recorded name is not this merge's to restore, and resurrecting it leaves a
 // stale duplicate beside the entry the merge moved.
 func TestMergeIntoMigrated_DoesNotResurrectAKeyALongerNameOwns(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -3438,8 +2908,7 @@ func TestMergeIntoMigrated_DoesNotResurrectAKeyALongerNameOwns(t *testing.T) {
 // may build a path from: joining ".." onto the cache would move the cache root
 // itself, and everything under it.
 func TestPluginCacheMoves_SkipsAKeyWhosePluginIsNotAComponent(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	if err := os.MkdirAll(filepath.Join(m.cacheDir(), "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -3462,8 +2931,7 @@ func TestPluginCacheMoves_SkipsAKeyWhosePluginIsNotAComponent(t *testing.T) {
 // and the fetch that clones the parent clears and refills the directory it
 // clones into: the nested marketplace's clone is destroyed with it.
 func TestMarketplaceNameMigration_AnUnfetchedParentOwnsNoDirectory(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	planted := time.Date(2031, 4, 1, 0, 0, 0, 0, time.UTC)
 	if err := m.saveMarketplaces(Marketplaces{
 		"a": {Source: Source{Kind: SourceURL, URL: "https://example.invalid/a.git"}, LastUpdated: planted},
@@ -3529,8 +2997,7 @@ func TestListings_ObserveTheCallersCancellation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			plantLegacyMarketplace(t, m, "foo@bar", "widget")
 			release, err := acquireLock(context.Background(), m.lockPath(), time.Second)
 			if err != nil {
@@ -3574,8 +3041,7 @@ func TestUpdateSweeps_SweepTheKeysTheMigrationLeft(t *testing.T) {
 	for _, sweep := range sweeps {
 		for _, tc := range cases {
 			t.Run(sweep.name+"/"+tc.name, func(t *testing.T) {
-				m := NewManager(t.TempDir())
-				m.Stderr = io.Discard
+				m, _ := newQuietManager(t)
 				plantLegacyDirectoryMarketplace(t, m, "foo@bar", "widget", tc.src)
 				if err := sweep.run(m); err != nil {
 					t.Fatalf("%s: %v", sweep.name, err)
@@ -3603,8 +3069,7 @@ func TestMarketplaceNameMigration_FallbackWhenNameUnrepresentable(t *testing.T) 
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
@@ -3624,9 +3089,7 @@ func TestMarketplaceNameMigration_FallbackWhenNameUnrepresentable(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := mk["marketplace"]; !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want marketplace alone", mk)
-			}
+			onlyMarketplace(t, mk, "marketplace")
 			// Every later operation must work on the migrated store too.
 			if _, err := m.ListMarketplaces(context.Background()); err != nil {
 				t.Fatalf("ListMarketplaces: %v", err)
@@ -3681,9 +3144,7 @@ func TestMarketplaceNameMigration_ALaterAliasMergesIntoTheMigratedRecord(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := mk[tc.migrated]; !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want %s alone", mk, tc.migrated)
-			}
+			onlyMarketplace(t, mk, tc.migrated)
 
 			second := NewManager(root)
 			second.Stderr = io.Discard
@@ -3702,10 +3163,7 @@ func TestMarketplaceNameMigration_ALaterAliasMergesIntoTheMigratedRecord(t *test
 			gadget := second.pluginCacheDir(tc.laterAlias, "gadget", "sha1")
 			writePlugin(t, gadget, "gadget", nil)
 			tree := snapshotMigrationTree(t, gadget)
-			reg, err := second.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			reg := mustLoadRegistry(t, second)
 			reg.Plugins[registryKey("gadget", tc.laterAlias)] = []InstallEntry{{
 				InstallPath: second.pluginCacheDir(tc.laterAlias, "gadget", "sha1"),
 				Version:     "1.0.0",
@@ -3723,13 +3181,8 @@ func TestMarketplaceNameMigration_ALaterAliasMergesIntoTheMigratedRecord(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := mk[tc.migrated]; !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want %s alone: the later alias has to merge, not take a numbered name", mk, tc.migrated)
-			}
-			reg, err = second.loadRegistry()
-			if err != nil {
-				t.Fatal(err)
-			}
+			onlyMarketplace(t, mk, tc.migrated)
+			reg = mustLoadRegistry(t, second)
 			assertMigrationTree(t, tree)
 			for key, entries := range reg.Plugins {
 				for _, entry := range entries {
@@ -3754,8 +3207,7 @@ func TestMarketplaceNameMigration_ARecoveryKeepsOnlyTheLocationTheEntryRecorded(
 		{"entry-recorded", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewManager(t.TempDir())
-			m.Stderr = io.Discard
+			m, _ := newQuietManager(t)
 			for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
@@ -3781,10 +3233,7 @@ func TestMarketplaceNameMigration_ARecoveryKeepsOnlyTheLocationTheEntryRecorded(
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, ok := mk["a-b"]
-			if !ok || len(mk) != 1 {
-				t.Fatalf("marketplaces = %v, want a-b alone", mk)
-			}
+			got := onlyMarketplace(t, mk, "a-b")
 			want := ""
 			if tc.recorded {
 				want = m.marketplaceDir("a-b")

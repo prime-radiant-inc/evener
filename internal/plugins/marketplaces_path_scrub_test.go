@@ -19,126 +19,6 @@ import (
 // asserts the caller's wire error carries none of it. The path only reaches
 // m.Stderr (discarded here), never the returned error (#1700).
 
-// newQuietManager builds a Manager over a fresh temp store with Stderr
-// discarded, plus the background context its caller drives calls with.
-func newQuietManager(t *testing.T) (*Manager, context.Context) {
-	t.Helper()
-	m, ctx := newManagerCtx(t)
-	m.Stderr = io.Discard
-	return m, ctx
-}
-
-// stubMarketplaceWriteError fails every store atomic write with err and
-// restores the primitive when the test ends.
-func stubMarketplaceWriteError(t *testing.T, err error) {
-	t.Helper()
-	orig := marketplaceAtomicWriteFile
-	t.Cleanup(func() { marketplaceAtomicWriteFile = orig })
-	marketplaceAtomicWriteFile = func(string, []byte, os.FileMode) error { return err }
-}
-
-// stubMarketplaceWritePathError fails every store atomic write with a real
-// *fs.PathError naming path - what atomicWriteFile itself returns.
-func stubMarketplaceWritePathError(t *testing.T, path string) {
-	t.Helper()
-	stubMarketplaceWriteError(t, &fs.PathError{Op: "write", Path: path, Err: errors.New("permission denied")})
-}
-
-// stubMarketplaceWritePathErrorFor fails the store atomic write only when it
-// targets path, letting every other write through.
-func stubMarketplaceWritePathErrorFor(t *testing.T, path string) {
-	t.Helper()
-	orig := marketplaceAtomicWriteFile
-	t.Cleanup(func() { marketplaceAtomicWriteFile = orig })
-	marketplaceAtomicWriteFile = func(p string, b []byte, mode os.FileMode) error {
-		if p == path {
-			return &fs.PathError{Op: "write", Path: path, Err: errors.New("permission denied")}
-		}
-		return orig(p, b, mode)
-	}
-}
-
-// stubMarketplaceWriteFailingFile fails the store atomic write whose target's
-// base name is file, letting every other write through.
-func stubMarketplaceWriteFailingFile(t *testing.T, file string, err error) {
-	t.Helper()
-	orig := marketplaceAtomicWriteFile
-	t.Cleanup(func() { marketplaceAtomicWriteFile = orig })
-	marketplaceAtomicWriteFile = func(p string, data []byte, perm os.FileMode) error {
-		if filepath.Base(p) == file {
-			return err
-		}
-		return orig(p, data, perm)
-	}
-}
-
-// stubMarketplaceRemovePathError fails the recursive remove of exactly path
-// with a real *fs.PathError naming it, letting every other remove through.
-func stubMarketplaceRemovePathError(t *testing.T, path string) {
-	t.Helper()
-	orig := marketplaceRemoveAll
-	t.Cleanup(func() { marketplaceRemoveAll = orig })
-	marketplaceRemoveAll = func(p string) error {
-		if p == path {
-			return &fs.PathError{Op: "remove", Path: path, Err: errors.New("permission denied")}
-		}
-		return orig(p)
-	}
-}
-
-// stubMarketplaceRenamePathError fails the rename pair matches names with a
-// real *fs.PathError naming path, letting every other rename through.
-func stubMarketplaceRenamePathError(t *testing.T, path string, matches func(from, to string) bool) {
-	t.Helper()
-	stubMarketplaceRenameError(t, &fs.PathError{Op: "rename", Path: path, Err: errors.New("permission denied")}, matches)
-}
-
-// stubMarketplaceRenameError fails the rename matches names with err, letting
-// every other rename through, and restores the primitive when the test ends.
-func stubMarketplaceRenameError(t *testing.T, err error, matches func(from, to string) bool) {
-	t.Helper()
-	orig := marketplaceRename
-	t.Cleanup(func() { marketplaceRename = orig })
-	marketplaceRename = func(from, to string) error {
-		if matches(from, to) {
-			return err
-		}
-		return orig(from, to)
-	}
-}
-
-// stubInstallSavePathError fails every registry save with a real *fs.PathError
-// naming path.
-func stubInstallSavePathError(t *testing.T, path string) {
-	stubInstallSaveError(t, &fs.PathError{Op: "write", Path: path, Err: errors.New("permission denied")})
-}
-
-// stubInstallSaveError fails every registry save with err and restores the
-// primitive when the test ends.
-func stubInstallSaveError(t *testing.T, err error) {
-	t.Helper()
-	orig := installSaveRegistry
-	t.Cleanup(func() { installSaveRegistry = orig })
-	installSaveRegistry = func(string, Registry) error { return err }
-}
-
-// stubRegistrySaveFailingSecondWrite lets a caller's first registry save (the
-// rekeyed one saveRename writes) land and fails the restore write that follows
-// with a *fs.PathError naming its own path.
-func stubRegistrySaveFailingSecondWrite(t *testing.T) {
-	t.Helper()
-	orig := installSaveRegistry
-	t.Cleanup(func() { installSaveRegistry = orig })
-	calls := 0
-	installSaveRegistry = func(p string, reg Registry) error {
-		calls++
-		if calls == 1 {
-			return orig(p, reg)
-		}
-		return &fs.PathError{Op: "write", Path: p, Err: errors.New("permission denied")}
-	}
-}
-
 // A retry after the litter above finds no entry for "market-a" in
 // known_marketplaces.json (the unregister save already landed), so it reads
 // as a plain lookup miss - ErrMarketplaceNotFound, exactly as a name that was
@@ -210,8 +90,7 @@ func TestRemoveMarketplace_LookupMissTouchesNothingOnDisk(t *testing.T) {
 // request still has to read as context.Canceled even though the lock error it
 // came from named the lock file's absolute path (#1854).
 func TestEditMarketplaceCancellationKeepsIdentity(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -228,8 +107,7 @@ func TestEditMarketplaceCancellationKeepsIdentity(t *testing.T) {
 // hub's log": the client has to be told to fix the store root, not to retry,
 // and that reason carries no path (#1854).
 func TestEditMarketplaceStoreRootFailureKeepsItsReason(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	m.Root = ""
 
 	_, err := m.EditMarketplace(context.Background(), "acme", "", &Source{Kind: SourceURL, URL: "https://example.invalid/repo.git"})
@@ -258,8 +136,7 @@ func TestEditFailureIdentityPreservesLockContention(t *testing.T) {
 // the migration joins saveFailed's error with its rollback and marker
 // failures, and passing that composite through would leak the siblings' paths.
 func TestEditFailedScrubsACompositeHoldingAPathFreeCause(t *testing.T) {
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
+	m, _ := newQuietManager(t)
 	joined := errors.Join(
 		&pathFreeError{fmt.Errorf("marketplace %q: saving %s failed; see the hub's log for detail", "a/b", marketplacesFileName)},
 		fmt.Errorf("restoring marketplace clone %s: boom", m.marketplaceDir("beta")),
@@ -296,9 +173,7 @@ func TestEditFailedScrubsACompositeUnderANonCanonicalRoot(t *testing.T) {
 func TestEditMarketplaceUnsupportedSourceKindKeepsItsReason(t *testing.T) {
 	skipWithoutGit(t)
 	dir := makeDirectoryMarketplace(t, "acme", "widget")
-	m := NewManager(t.TempDir())
-	m.Stderr = io.Discard
-	ctx := context.Background()
+	m, ctx := newQuietManager(t)
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceDirectory, Path: dir})
 
 	_, err := m.EditMarketplace(ctx, "acme", "", &Source{Kind: "bogus", URL: "https://example.invalid/repo.git"})
@@ -788,8 +663,7 @@ func TestMarketplaceErrorsNameNoPath(t *testing.T) {
 					t.Fatal(err)
 				}
 				makeGitRepo(t, dir, "README.md", "mkt")
-				m := NewManager(t.TempDir())
-				m.Stderr = io.Discard
+				m, _ := newQuietManager(t)
 				return m, func() error {
 					_, err := m.AddMarketplace(context.Background(), "", Source{Kind: SourceURL, URL: dir})
 					return err
