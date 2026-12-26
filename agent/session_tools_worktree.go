@@ -605,6 +605,11 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				}
 				return ret, nil
 			case "prune":
+				// The operation ignores `name`; accepting it here would sweep every lane
+				// while the caller believes one lane was named.
+				if name, _ := args["name"].(string); strings.TrimSpace(name) != "" {
+					return nil, errors.New("manage_worktree prune: name is not accepted; prune covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true")
+				}
 				orphanedDays, _ := args["orphaned_delegate_days"].(float64)
 				if orphanedDays > 0 && orphanedDays < minOrphanedDelegateDays {
 					return nil, fmt.Errorf("orphaned_delegate_days %.6g is below the supported minimum %.6g days: a live tree's activity evidence refreshes at most once a minute, so a shorter threshold could release a lane under a running delegate", orphanedDays, minOrphanedDelegateDays)
