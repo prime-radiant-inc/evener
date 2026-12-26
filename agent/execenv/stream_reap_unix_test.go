@@ -30,13 +30,14 @@ import (
 // Not parallel: each test signals and reaps a real process group.
 
 // redirectingHeartbeatScript backgrounds a child that appends a byte to
-// heartbeat every 20ms. The child redirects its own stdout and stderr (so it
-// holds no inherited output pipe) and ignores SIGTERM (so only a group SIGKILL
-// can end it): if it is alive after the job ended, no teardown reached it.
+// heartbeat every 20ms and records its pid in heartbeat+".pid". The child
+// redirects its own stdout and stderr (so it holds no inherited output pipe)
+// and ignores SIGTERM (so only a group SIGKILL can end it): if it is alive
+// after the job ended, no teardown reached it.
 func redirectingHeartbeatScript(heartbeat string) string {
 	return fmt.Sprintf(
-		"(trap '' TERM; while true; do printf x >> %q; sleep 0.02; done) >/dev/null 2>&1 &",
-		heartbeat)
+		"(trap '' TERM; while true; do printf x >> %q; sleep 0.02; done) >/dev/null 2>&1 & echo $! > %q;",
+		heartbeat, heartbeat+".pid")
 }
 
 func awaitHeartbeat(t *testing.T, heartbeat string) {
@@ -45,26 +46,6 @@ func awaitHeartbeat(t *testing.T, heartbeat string) {
 		info, statErr := os.Stat(heartbeat)
 		return statErr == nil && info.Size() > 0
 	})
-}
-
-// assertHeartbeatStopped fails the test if the heartbeat child is still
-// writing: a dead process gets no further chance to write, a live one gets
-// every chance to prove it is still alive.
-func assertHeartbeatStopped(t *testing.T, heartbeat string) {
-	t.Helper()
-	settledInfo, statErr := os.Stat(heartbeat)
-	if statErr != nil {
-		t.Fatalf("stat heartbeat: %v", statErr)
-	}
-	settled := settledInfo.Size()
-	time.Sleep(300 * time.Millisecond)
-	afterInfo, statErr := os.Stat(heartbeat)
-	if statErr != nil {
-		t.Fatalf("stat heartbeat after settle: %v", statErr)
-	}
-	if afterInfo.Size() > settled {
-		t.Fatalf("redirecting background child kept writing after the job ended (size %d -> %d): the process group was not reaped", settled, afterInfo.Size())
-	}
 }
 
 func reapStreamTestEnv(t *testing.T, dir string) *LocalExecutionEnvironment {
@@ -111,7 +92,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 		t.Fatal("Wait did not return after Signal")
 	}
 
-	assertHeartbeatStopped(t, heartbeat)
+	waitForBackgroundChildGone(t, heartbeat+".pid")
 }
 
 // TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit lets
@@ -147,7 +128,7 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 		t.Fatal("Wait did not return after the leader exited")
 	}
 
-	assertHeartbeatStopped(t, heartbeat)
+	waitForBackgroundChildGone(t, heartbeat+".pid")
 }
 
 // TestStreamCommandWaitReturnsWithSetsidPipeHolder proves that a descendant

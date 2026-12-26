@@ -246,6 +246,32 @@ func pipeChildRunning(pid int) bool {
 	return stat != "" && !strings.HasPrefix(stat, "Z")
 }
 
+// waitForBackgroundChildGone polls the pid file a fixture's background
+// command wrote until that process is gone (a zombie cannot write either), so
+// a test asserting a background writer stopped waits for the writer's actual
+// death rather than sleeping a fixed settle window.
+func waitForBackgroundChildGone(t *testing.T, pidPath string) {
+	t.Helper()
+	var pid int
+	testwait.UntilSeen(t, "background child to be gone", func() (bool, string) {
+		if pid == 0 {
+			raw, err := os.ReadFile(pidPath)
+			if err != nil {
+				return false, err.Error()
+			}
+			parsed, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || parsed <= 0 {
+				return false, "pid " + strconv.Quote(string(raw))
+			}
+			pid = parsed
+		}
+		if pipeChildRunning(pid) {
+			return false, "pid " + strconv.Itoa(pid) + " still running"
+		}
+		return true, ""
+	})
+}
+
 func assertGrandchildReaped(t *testing.T, handle *PipeHandle, reader *bufio.Reader, childPID int, reason string) {
 	t.Helper()
 	_, _ = io.Copy(io.Discard, reader)
