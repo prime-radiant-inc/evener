@@ -657,6 +657,19 @@ func TestStoreRefusesClosedAndUnbackedOperations(t *testing.T) {
 			call:            func(store *Store) error { _, err := store.Load(); return err },
 			wantErrContains: "no file",
 		},
+		{
+			name: "load with no file handle at a readable log",
+			store: func(t *testing.T) *Store {
+				t.Helper()
+				open, path := openStore(t)
+				if err := open.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				return &Store{path: path}
+			},
+			call:            func(store *Store) error { _, err := store.Load(); return err },
+			wantErrContains: "no file",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.call(tc.store(t))
