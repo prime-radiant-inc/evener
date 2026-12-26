@@ -181,6 +181,10 @@ export interface ToolRendererDescriptor {
   // reason as openBesidePath: the descriptor declares WHAT it targets,
   // ToolCallItem owns the control that opens it.
   openTranscriptRef?(item: ItemModel): string | undefined;
+  // openTranscriptIsPeerSession marks when openTranscriptRef names a peer
+  // session rather than a delegate child, so ToolCallItem suppresses self and
+  // foreign-hub navigation links.
+  openTranscriptIsPeerSession?(item: ItemModel): boolean;
   // openTranscriptInline moves the "open transcript" control from the END of
   // the summary to INLINE, right after the target text inside it - the one
   // case today is delegate_send, whose summary names the delegate target
