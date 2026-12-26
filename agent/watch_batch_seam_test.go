@@ -3,6 +3,8 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -336,62 +338,43 @@ func TestPersistPendingWatchSendPersistsEachEvictionOnce(t *testing.T) {
 	}
 }
 
-// TestRecordWatchSendsWakesOwnerWhenStableVerificationFailsAfterGroupLanded
-// pins that recordWatchSendsAndKickErr kicks the owner for a send whose pending
-// event is already journaled even though the stable enqueue verification failed
-// afterwards: the frame owes the owner a wake, and the failure coexists with
-// it instead of dropping the send as "already handled".
-//
-// The verification failure steals the live enqueue receipt at the completion
-// boundary, so CompleteWatchEnqueue reports a stale lease after the group
-// write landed.
-func TestRecordWatchSendsWakesOwnerWhenStableVerificationFailsAfterGroupLanded(t *testing.T) {
+// A stable watch reads its journal back after appending a frame. When that read
+// fails the frame is already durable, so the owner is still woken and the frame
+// stays pending in memory and on disk.
+func TestStableWatchFireWakesOwnerWhenReadingTheJournalBackFails(t *testing.T) {
 	fixture := newStableWatchRuntimeFixture(t, nil)
 	jm := fixture.sourceJM
-	cfg := fixture.onlyWatchConfig(t)
-	build := func(target string) watchSendDelivery {
-		jm.mu.Lock()
-		defer jm.mu.Unlock()
-		return jm.watchSendSnapshot(cfg, target, "test", events.SessionEvent{SessionID: jm.sessionID})
-	}
-	for i := range defaultWatchSendPendingCap {
-		if _, _, ok, err := jm.recordWatchSend(build(fmt.Sprintf("target_%d", i))); err != nil || !ok {
-			t.Fatalf("fill send %d: ok=%v err=%v", i, ok, err)
-		}
-	}
+	journal := filepath.Join(jm.dir, "jobs.jsonl")
+	aside := journal + ".aside"
 
-	// The completion boundary is the second hook call (admission is the first).
-	origBoundary := jm.watchReceiptBoundary
-	var boundaries int
+	// The first boundary admits the enqueue before the append; the second
+	// completes it between the append and the read.
+	boundaries := 0
 	jm.watchReceiptBoundary = func() {
 		boundaries++
-		if origBoundary != nil {
-			origBoundary()
-		}
 		if boundaries == 2 {
-			fixture.controller.mu.Lock()
-			for token := range fixture.controller.watchEnqueues {
-				delete(fixture.controller.watchEnqueues, token)
+			if err := os.Rename(journal, aside); err != nil {
+				t.Fatalf("move the journal aside: %v", err)
 			}
-			fixture.controller.mu.Unlock()
 		}
 	}
-	t.Cleanup(func() { jm.watchReceiptBoundary = origBoundary })
-
-	var kicks int
+	var diagnostics, kicks int
+	jm.enqueue = func(jobNotification) { diagnostics++ }
 	jm.wake = func() { kicks++ }
-	if err := jm.recordWatchSendsAndKickErr([]watchSendDelivery{build("target_overflow")}); err == nil {
-		t.Fatal("recordWatchSendsAndKickErr after a failed verification returned no error")
+	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "hello"})
+	if err := os.Rename(aside, journal); err != nil {
+		t.Fatalf("restore the journal: %v", err)
+	}
+
+	if diagnostics != 1 {
+		t.Fatalf("failed journal read queued %d diagnostics, want 1", diagnostics)
 	}
 	if kicks != 1 {
-		t.Fatalf("journaled send with failed verification produced %d kicks, want 1 (recorded with no tokens must wake the owner)", kicks)
+		t.Fatalf("journaled frame kicked the owner %d times, want 1", kicks)
 	}
-	// The frame the kick covers is journaled and in the runtime map.
-	folded := loadWatchSendRecord(t, jm).Pending
-	if len(folded) != defaultWatchSendPendingCap {
-		t.Fatalf("durable pending entries = %d, want %d (newcomer journaled, evicted key retired)", len(folded), defaultWatchSendPendingCap)
-	}
-	if len(cfg.pending) != defaultWatchSendPendingCap {
-		t.Fatalf("runtime pending entries = %d, want %d (matches the journal)", len(cfg.pending), defaultWatchSendPendingCap)
+	held := fixture.requireOnePending(t).state
+	durable := loadWatchSendRecord(t, jm).Pending
+	if len(durable) != 1 || durable[held.Key] == nil || durable[held.Key].DeliveryID != held.DeliveryID {
+		t.Fatalf("durable pending frames = %#v, want only delivery %s", durable, held.DeliveryID)
 	}
 }
