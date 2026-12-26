@@ -109,6 +109,7 @@ func SeatbeltPolicy(rp ResolvedPolicy, sessionTmp string, canon Canonicalizer) (
 
 	readKeys := readRootKeys(rp, sessionTmp, ps)
 	read := buildAllowRule("file-read*", readKeys)
+	links := linkSpellings(rp, ps)
 	write := buildAllowRule("file-write*", writeRootKeys(rp, sessionTmp, ps))
 	network := networkSection(rp, readKeys)
 	denials := denySection(rp, ps)
@@ -117,6 +118,9 @@ func SeatbeltPolicy(rp ResolvedPolicy, sessionTmp string, canon Canonicalizer) (
 	sections := []string{base}
 	if read != "" {
 		sections = append(sections, "; read grants\n"+read)
+	}
+	if links != "" {
+		sections = append(sections, "; link spellings\n"+links)
 	}
 	if write != "" {
 		sections = append(sections, "; write grants\n"+write)
@@ -194,6 +198,23 @@ func readRootKeys(rp ResolvedPolicy, sessionTmp string, ps *paramSet) []string {
 // masked) target readable through the link. The literal param is therefore a
 // SPELLING alias, never extra reach — the read-side counterpart of the firmlink
 // alias defineBothSpellings emits, for the same reason.
+// linkSpellings lets each SpawnedLinks path resolve inside the sandbox: every
+// link on its literal spelling, the path itself when it is one, is readable as
+// metadata and as nothing else. Its target is reached only through a read root
+// that already admits it, so a host link repointed between spawns leads
+// somewhere ungranted.
+func linkSpellings(rp ResolvedPolicy, ps *paramSet) string {
+	var grants []string
+	for i, link := range rp.SpawnedLinks {
+		for j, spelling := range ps.symlinksOnSpelling(link.Path) {
+			key := fmt.Sprintf("SPAWNED_LINK_%d_%d", i, j)
+			ps.params = append(ps.params, DirParam{Key: key, Path: spelling})
+			grants = append(grants, "(allow file-read-metadata (literal (param "+quoteParam(key)+")))")
+		}
+	}
+	return strings.Join(grants, "\n")
+}
+
 func (ps *paramSet) defineRead(key, root string) []string {
 	keys := []string{ps.define(key, root)}
 	if literal := filepath.Clean(root); ps.canon(root) != literal {

@@ -233,9 +233,11 @@ An individual filesystem call already in progress may still block until it retur
   tools, so a wrapper script named `go` elsewhere grants nothing beside itself.
   It runs nothing and follows no version manager's shim: the probe works before
   any sandbox exists, and `PATH` may name a program a project supplies. When
-  `PATH` reaches `go` through a link outside the toolchain, that one link is
-  granted beside it, because the link's path is what a spawned command runs.
-  The root passes through the
+  `PATH` reaches `go` through a link outside the toolchain, the sandbox creates
+  that link's path as a link to the toolchain's own `go`, from the pair the
+  resolver verified at session start. It never reads the host's link, which a
+  task could repoint, so the link leads to the admitted file or nowhere. The
+  root passes through the
   same shared-tree guard as the developer-toolchain directories, the grant
   reaches the spawned layer only, and it adds nothing to any write surface.
 

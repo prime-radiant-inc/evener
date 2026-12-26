@@ -1351,41 +1351,30 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderDevShm(t *testing.T) {
 	}
 }
 
-// TestBuildBwrapArgvKeepsALinkedReadRootALink: a read root that is a link whose
-// target another granted root exposes keeps its spelling as a link. A bind over
-// the link's path would put the target file there, and a program reached
-// through the link (the go on PATH) locates its toolchain by where the link
-// ends, not by the link.
-func TestBuildBwrapArgvKeepsALinkedReadRootALink(t *testing.T) {
+// TestBuildBwrapArgvLinksASpawnedLinkToItsTarget: a link the sandbox must present
+// is created from the admitted target the resolver recorded. The host's own link
+// is never read or bound: a project that repoints it between spawns must not
+// change what the sandbox exposes, and a bind over the link's path would put the
+// target file there and leave go looking for its toolchain beside the link.
+func TestBuildBwrapArgvLinksASpawnedLinkToItsTarget(t *testing.T) {
 	base := t.TempDir()
 	toolchain := filepath.Join(base, "sdk", "go")
-	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	link := filepath.Join(base, "local-bin", "go")
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(toolchain, "bin", "go"), link); err != nil {
-		t.Fatal(err)
-	}
 
 	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
-	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, toolchain, link)
+	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, toolchain)
+	rp.SpawnedLinks = []PathLink{{Path: link, Target: filepath.Join(toolchain, "bin", "go")}}
 	args := buildBwrapArgv(rp, "", cwd)
 
 	if !hasSeq(args, "--symlink", filepath.Join(toolchain, "bin", "go"), link) {
-		t.Errorf("a linked read root must keep its spelling as a link to the granted target: %v", args)
+		t.Errorf("a spawned link must be created from its admitted target: %v", args)
 	}
 	if hasSeq(args, "--ro-bind", link, link) {
-		t.Errorf("a linked read root must not be bound over its own path: %v", args)
+		t.Errorf("a spawned link's path must not be bound: %v", args)
 	}
 }
 
-// TestBuildBwrapArgvBindsALinkedDirectoryRoot: a read root that is a link to a
+// TestBuildBwrapArgvBindsALinkedDirectoryRoot// TestBuildBwrapArgvBindsALinkedDirectoryRoot: a read root that is a link to a
 // DIRECTORY keeps the bind it always had. On a merged-usr host /bin, /sbin and
 // /lib are links into /usr, and recreating those as links changed every
 // restricted sandbox on such a host. Only a link to a single file is recreated.

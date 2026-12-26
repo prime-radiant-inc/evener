@@ -112,6 +112,15 @@ type AccessScope struct {
 	WriteRoots []string
 }
 
+// PathLink is a path a spawned process names that the sandbox presents as a
+// symbolic link to Target, a file an admitted read root exposes. The host's own
+// link is never read: a link in a place the session can write can be repointed
+// between spawns, and the sandbox must keep leading to the admitted file.
+type PathLink struct {
+	Path   string
+	Target string
+}
+
 // ResolvedPolicy is the fully-resolved, backend-independent enforcement contract
 // for a session: the exact grants (per-layer read/write roots), denials
 // (MaskedPaths, git ProtectedPaths), network decision, cache strategy, and the
@@ -144,6 +153,10 @@ type ResolvedPolicy struct {
 	FileTool AccessScope
 	// Spawned is the kernel-wrapped process layer's grants (M3/M6 satisfy).
 	Spawned AccessScope
+	// SpawnedLinks are the links the sandbox presents to a spawned process
+	// (PathLink). Restricted mode only: its filesystem is built from admitted
+	// roots, and a program PATH names through a link needs that link to exist.
+	SpawnedLinks []PathLink
 
 	// MaskedPaths are absolute paths denied in BOTH layers (the secrets +
 	// pseudo-fs denylist). Enforcement treats each as a subtree prefix (masking
@@ -416,6 +429,30 @@ var defaultSystemReadRoots = []string{
 // the session's own worktree.
 var sharedTempRoots = []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
 
+// goToolchainLinks names the Go toolchain's launcher for restricted mode: the
+// link PATH uses when it lies outside the toolchain, paired with the toolchain's
+// own go, which an admitted read root exposes. The sandbox makes the link from
+// that pair and never reads the host's, so a link a task repoints between
+// spawns leads nowhere new. A spelling an admitted tree already exposes needs
+// nothing: the host's own link is there and its target is granted or not.
+func goToolchainLinks(host HostFacts, granted []string, worktree string) []PathLink {
+	target := filepath.Join(host.GoRoot, "bin", "go")
+	if host.GoRoot == "" || host.GoLinkPath == "" || host.GoLinkPath == target {
+		return nil
+	}
+	if !slices.Contains(granted, host.GoRoot) && !identifier.PathUnder(host.GoRoot, worktree) {
+		return nil // the toolchain itself was not admitted
+	}
+	if isUnderAnyRoot(host.GoLinkPath, granted) {
+		return nil
+	}
+	link := guardedHostRoots([]string{host.GoLinkPath}, host.Home, worktree)
+	if len(link) != 1 {
+		return nil
+	}
+	return []PathLink{{Path: link[0], Target: target}}
+}
+
 // guardedHostRoots filters host-derived grant candidates (the developer-toolchain
 // directories, the Go toolchain root, the global git config files) through
 // RootGuard, refusing any that
@@ -564,6 +601,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		resolveHost:         host,
 	}
 	rp.FileTool, rp.Spawned = scopesFor(policy, host, layout, worktree)
+	if policy.Mode == ModeRestricted {
+		rp.SpawnedLinks = goToolchainLinks(host, rp.Spawned.ReadRoots, worktree)
+	}
 	rp.configMasks = configMasks
 	// The masks' state is recorded before admission judges them, so a mask
 	// that changes in between differs from this record and is judged again
@@ -595,6 +635,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	rp.FileTool.WriteRoots = filterMasked(rp.FileTool.WriteRoots, rp)
 	rp.Spawned.ReadRoots = filterMasked(rp.Spawned.ReadRoots, wholeMask)
 	rp.Spawned.WriteRoots = filterMasked(rp.Spawned.WriteRoots, rp)
+	rp.SpawnedLinks = slices.DeleteFunc(rp.SpawnedLinks, func(l PathLink) bool {
+		return len(filterMasked([]string{l.Path}, wholeMask)) == 0
+	})
 	// Caches are overlaid, and a missing root is created on the host, so a
 	// cache root must never be a masked path either (#4542 review).
 	rp.CacheRoots = filterMasked(rp.CacheRoots, wholeMask)
@@ -1087,8 +1130,7 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// execute), the host's developer-toolchain directories (macOS ships git and
 		// friends as xcrun shims that exec the real binary out of the active
 		// developer directory — ruled 2026-08-06), the Go toolchain root
-		// (HostFacts.GoRoot) with the link PATH reaches it through
-		// (HostFacts.GoLinkPath), the user's global git config
+		// (HostFacts.GoRoot), the user's global git config
 		// FILES (git fatals on a present-but-unreadable ~/.gitconfig, so without
 		// them git was unusable in this mode on any host with a global config —
 		// read-only and file-exact, ruled 2026-08-07), the session's hook/MCP-server
@@ -1105,7 +1147,12 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// ReadRoots entry re-binds it (#6208). A masked root still stays masked in
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
-		goRoot := guardedHostRoots([]string{host.GoRoot, host.GoLinkPath}, host.Home, worktree)
+		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
+		if len(goRoot) == 1 && identifier.PathUnder(goRoot[0], worktree) {
+			// Admitted with the worktree. Naming it again would grant whatever
+			// a task replaces it with.
+			goRoot = nil
+		}
 		gitConfig := guardedHostRoots(slices.Concat(host.GitGlobalConfigPaths, host.GitSystemConfigPaths), host.Home, worktree)
 		readSpawn := dedupeRoots(slices.Concat(readFile, layout.ReadGrantPaths, defaultSystemReadRoots, devRoots, goRoot, gitConfig, policy.InfraReadRoots))
 		writeSpawn := dedupeRoots(slices.Concat(writeFile, layout.WritablePaths))

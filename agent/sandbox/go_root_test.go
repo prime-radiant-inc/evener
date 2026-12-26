@@ -137,8 +137,9 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 }
 
 // TestRestrictedGrantsGoLinkToSpawnedOnly: when PATH reaches go through a link
-// outside the toolchain, the link is granted beside the toolchain, again to the
-// spawned layer alone, because that is the spelling a spawned command runs.
+// outside the toolchain, the sandbox presents that link's path as a link to the
+// toolchain's own go. The pair names the admitted file, so a host link repointed
+// between spawns leads nowhere new, and the link is never a read root of its own.
 func TestRestrictedGrantsGoLinkToSpawnedOnly(t *testing.T) {
 	t.Parallel()
 	root := goRootDir(t)
@@ -154,13 +155,41 @@ func TestRestrictedGrantsGoLinkToSpawnedOnly(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Resolve(restricted): %v", err)
 			}
-			if !slices.Contains(rp.Spawned.ReadRoots, link) {
-				t.Errorf("restricted spawned read roots must include the go link %q, got %v", link, rp.Spawned.ReadRoots)
+			want := []PathLink{{Path: link, Target: filepath.Join(root, "bin", "go")}}
+			if !slices.Equal(rp.SpawnedLinks, want) {
+				t.Errorf("restricted spawned links = %+v, want %+v", rp.SpawnedLinks, want)
 			}
-			if slices.Contains(rp.FileTool.ReadRoots, link) {
-				t.Errorf("the go link %q must NOT reach the file-tool layer: %v", link, rp.FileTool.ReadRoots)
+			if slices.Contains(rp.Spawned.ReadRoots, link) || slices.Contains(rp.FileTool.ReadRoots, link) {
+				t.Errorf("the go link %q must not be a read root: spawned %v, file tool %v", link, rp.Spawned.ReadRoots, rp.FileTool.ReadRoots)
 			}
 		})
+	}
+}
+
+// TestGoToolchainInsideTheWorktreeAddsNoRoot: a toolchain the checkout ships is
+// admitted with the worktree. Naming it again as a root would grant whatever
+// replaces it, so only a launcher link outside the worktree is still recorded.
+func TestGoToolchainInsideTheWorktreeAddsNoRoot(t *testing.T) {
+	t.Parallel()
+	cwd := writableMainRepo(t)
+	toolchain := filepath.Join(cwd, "vendor", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cwd, "vendor")) })
+	link := goLink(t, filepath.Join(toolchain, "bin", "go"), t.TempDir())
+
+	host := darwinSeatbeltHost()
+	host.GoRoot, host.GoLinkPath = toolchain, link
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	if slices.Contains(rp.Spawned.ReadRoots, toolchain) {
+		t.Errorf("a toolchain inside the worktree must not be a read root of its own: %v", rp.Spawned.ReadRoots)
+	}
+	if want := []PathLink{{Path: link, Target: filepath.Join(toolchain, "bin", "go")}}; !slices.Equal(rp.SpawnedLinks, want) {
+		t.Errorf("spawned links = %+v, want %+v", rp.SpawnedLinks, want)
 	}
 }
 
