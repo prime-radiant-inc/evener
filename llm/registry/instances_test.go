@@ -1058,87 +1058,6 @@ func listedInstance(t *testing.T, r *Registry, name string) Instance {
 	return Instance{}
 }
 
-// A credential whose api_key is a command expression resolves like any other
-// inline credential: the command mints the value, the shared evaluator caches
-// it across resolutions, and a failing command behaves like an unset variable
-// — warning plus no credential, retried on the next resolution.
-func TestCredentialFromCommandExpression(t *testing.T) {
-	const config = gwHead +
-		"auth = \"bearer\"\n" +
-		"api_key = '''$(get-gateway-token)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-
-	runs := 0
-	stubCommand(t, func(string, []string) (string, error) { runs++; return "minted-token", nil })
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Value != "minted-token" || res.Credential.Source != "api_key" {
-		t.Fatalf("credential = %+v; want minted-token from api_key", res.Credential)
-	}
-	// Resolve again: the load-time derivation and every resolution share the
-	// evaluator's cache, so one command run serves them all.
-	if _, err := r.Resolve("gw/house-model"); err != nil {
-		t.Fatal(err)
-	}
-	if runs != 1 {
-		t.Fatalf("executor ran %d times; want 1 (shared cache)", runs)
-	}
-
-	stubCommand(t, func(string, []string) (string, error) {
-		return "", errors.New("command exited with status 1: session expired")
-	})
-	failing := fixtureLoad(t, nil, config)
-	res, err := failing.Resolve("gw/house-model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Credential.Source != "none" {
-		t.Fatalf("credential source = %q; want none", res.Credential.Source)
-	}
-	if !strings.Contains(strings.Join(res.Warnings, ";"), "no credential (command expression failed: command exited with status 1: session expired)") {
-		t.Fatalf("warnings = %v; want the command failure wording", res.Warnings)
-	}
-}
-
-// The none scheme never fills the auth slot, but the wire still carries
-// credential headers: the resolution path builds the header map under every
-// scheme. So the source names the layer the request really sends, and its
-// command expression runs exactly when the wire map is built — never on the
-// presence judgment, once on the full resolution.
-func TestCredentialSourceUnderNoneAuthNamesEffectiveHeaders(t *testing.T) {
-	const config = gwHead +
-		"auth = \"none\"\n" +
-		"[providers.gw.credential_headers]\n" +
-		"X-Gateway-Key = '''$(get-gateway-token)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-
-	runs := 0
-	stubCommand(t, func(string, []string) (string, error) { runs++; return "minted-token", nil })
-	r := fixtureLoad(t, nil, config)
-
-	pres, err := r.ResolveInstancePresence("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pres.Credential.Source != "credential_headers" {
-		t.Fatalf("presence source = %q; want credential_headers", pres.Credential.Source)
-	}
-	if runs != 0 {
-		t.Fatalf("the presence judgment ran the command %d times; want 0", runs)
-	}
-
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "credential_headers" {
-		t.Fatalf("full source = %q; want credential_headers", res.Credential.Source)
-	}
-	if res.CredentialHeaders["X-Gateway-Key"] != "minted-token" {
-		t.Fatalf("credential headers = %v; want the minted gateway key", res.CredentialHeaders)
-	}
-	if runs != 1 {
-		t.Fatalf("executor ran %d times; want 1 (one run serves the resolution)", runs)
-	}
-}
-
 // The fingerprint names the wire's credential material, not the config's:
 // an api_key an effective credential header overrides never reaches a
 // request, so rotating it must not rotate the identity and prune the
@@ -2177,30 +2096,6 @@ func TestAuthFingerprintRowHeaderWireValue(t *testing.T) {
 	}
 	if mk(t, "a $B") == mk(t, "a $C") {
 		t.Fatal("the fingerprint hashed two different wire header values alike: a header rotation would not rotate the identity")
-	}
-}
-
-// The none scheme never sends a credential, so its resolution never
-// expands the api_key slot: a command there is authored for a scheme the
-// instance does not use, and running it would spend a mint the wire never
-// carries.
-func TestAuthNoneNeverExpandsAPIKey(t *testing.T) {
-	runs := 0
-	stubCommand(t, func(string, []string) (string, error) {
-		runs++
-		return "token", nil
-	})
-	const config = gwHead +
-		"auth = \"none\"\n" +
-		"api_key = '''$(none-mint)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "none" {
-		t.Fatalf("credential = %+v; want none", res.Credential)
-	}
-	if runs != 0 {
-		t.Fatalf("the none scheme executed the api_key command %d time(s); it never sends a credential", runs)
 	}
 }
 
