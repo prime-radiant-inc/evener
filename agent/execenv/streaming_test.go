@@ -309,13 +309,13 @@ func TestCommandInAMissingDirectoryReportsTheFailedStart(t *testing.T) {
 	env := NewLocalExecutionEnvironment(dir)
 	t.Cleanup(env.Cleanup)
 
-	h, err := env.StreamCommand(context.Background(), "true", missing, nil, io.Discard)
+	h, err := env.StreamCommand(context.Background(), "exit 0", missing, nil, io.Discard)
 	if err == nil || h != nil {
 		t.Errorf("StreamCommand = (%v, %v), want no handle and an error", h, err)
 	}
-	result, err := env.ExecArgv(context.Background(), "true", nil, 0, missing, nil)
+	result, err := env.ExecCommand(context.Background(), "exit 0", 0, missing, nil)
 	if err == nil || result.ExitCode != 127 {
-		t.Errorf("ExecArgv = (exit %d, %v), want exit 127 and an error", result.ExitCode, err)
+		t.Errorf("ExecCommand = (exit %d, %v), want exit 127 and an error", result.ExitCode, err)
 	}
 }
 
