@@ -996,43 +996,13 @@ func (s *RemoteHubSource) hostSubClient(t *testing.T) *appwire.Client {
 // host-level notifications that carry no thread route, and a cancelled context
 // removes the consumer so a departed reader cannot wedge the shared drain.
 func TestRemoteHubSourceSubscribeHostNotificationsDeliversAndUnregisters(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil || msg.Request.Method != appwire.MethodInitialize {
-				continue
-			}
-			data, _ := json.Marshal(appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"})
-			if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-				return
-			}
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatalf("initialize scripted remote: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = client.Close()
-		<-done
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id: "host",
+		handle: func(string, json.RawMessage) scriptedReply {
+			return scriptedReply{result: appwire.EmptyResponse{}}
+		},
 	})
-
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
+	source := remote.source
 
 	subCtx, stopSub := context.WithCancel(context.Background())
 	notifications, err := source.SubscribeHostNotifications(subCtx)
@@ -1040,7 +1010,7 @@ func TestRemoteHubSourceSubscribeHostNotificationsDeliversAndUnregisters(t *test
 		t.Fatalf("SubscribeHostNotifications: %v", err)
 	}
 
-	if err := server.Send(ctx, appwire.NotificationMessage(appwire.NotifyEvenerAuthUpdated, map[string]string{"provider": "openai"})); err != nil {
+	if err := remote.push(appwire.NotifyEvenerAuthUpdated, map[string]string{"provider": "openai"}); err != nil {
 		t.Fatalf("send notification: %v", err)
 	}
 	select {

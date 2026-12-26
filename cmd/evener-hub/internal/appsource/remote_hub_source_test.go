@@ -5,153 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/appitempaging"
 )
-
-type remoteCall struct {
-	method string
-	params json.RawMessage
-}
-
-type scriptedReply struct {
-	result    any
-	wireErr   *appwire.WireError
-	closeConn bool
-}
-
-// wireCalls drops the initialize handshake so a test can count request methods.
-func wireCalls(calls []remoteCall) []remoteCall {
-	out := make([]remoteCall, 0, len(calls))
-	for _, call := range calls {
-		if call.method != appwire.MethodInitialize {
-			out = append(out, call)
-		}
-	}
-	return out
-}
-
-// newScriptedClient builds an initialized AppWire client backed by an in-memory
-// StreamTransport whose server side answers canned responses and records every
-// request. No SSH, no network, no host. It is the shared body behind
-// newScriptedRemote and the probe tests that need to swap clients.
-func newScriptedClient(t *testing.T, handle func(method string, params json.RawMessage) scriptedReply) (*appwire.Client, func() []remoteCall) {
-	t.Helper()
-	return newScriptedClientForFeatures(t, appwire.FeatureSet{}, handle)
-}
-
-func newScriptedClientForFeatures(t *testing.T, features appwire.FeatureSet, handle func(method string, params json.RawMessage) scriptedReply) (*appwire.Client, func() []remoteCall) {
-	t.Helper()
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	var mu sync.Mutex
-	var calls []remoteCall
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			mu.Lock()
-			calls = append(calls, remoteCall{method: msg.Request.Method, params: msg.Request.Params})
-			mu.Unlock()
-			if msg.Request.Method == appwire.MethodInitialize {
-				data, _ := json.Marshal(appwire.InitializeResponse{
-					ProtocolVersion: appwire.ProtocolVersion,
-					SourceID:        "local",
-					Features:        features,
-				})
-				if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
-				continue
-			}
-			reply := handle(msg.Request.Method, msg.Request.Params)
-			if reply.closeConn {
-				_ = server.Close()
-				return
-			}
-			if reply.wireErr != nil {
-				if err := server.Send(ctx, appwire.ErrorMessage(msg.Request.ID, *reply.wireErr)); err != nil {
-					return
-				}
-				continue
-			}
-			data, err := json.Marshal(reply.result)
-			if err != nil {
-				return
-			}
-			if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-				return
-			}
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		cancel()
-		t.Fatalf("initialize scripted remote: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = client.Close()
-		_ = server.Close()
-		<-done
-	})
-
-	return client, func() []remoteCall {
-		mu.Lock()
-		defer mu.Unlock()
-		out := make([]remoteCall, len(calls))
-		copy(out, calls)
-		return out
-	}
-}
-
-// newScriptedRemote wires a RemoteHubSource to an in-memory StreamTransport
-// whose server side answers canned responses. No SSH, no network, no host.
-func newScriptedRemote(t *testing.T, id string, handle func(method string, params json.RawMessage) scriptedReply) (*RemoteHubSource, func() []remoteCall) {
-	t.Helper()
-	return newScriptedRemoteWithFeatures(t, id, appwire.FeatureSet{}, handle)
-}
-
-func newScriptedRemoteWithFeatures(t *testing.T, id string, features appwire.FeatureSet, handle func(method string, params json.RawMessage) scriptedReply) (*RemoteHubSource, func() []remoteCall) {
-	t.Helper()
-	client, calls := newScriptedClientForFeatures(t, features, handle)
-	source := NewRemoteHubSource(id, nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-	return source, calls
-}
-
-// lastMethodCall returns the params of the most recent call of method, failing
-// the test when none was recorded.
-func lastMethodCall(t *testing.T, calls []remoteCall, method string) json.RawMessage {
-	t.Helper()
-	for _, call := range slices.Backward(calls) {
-		if call.method == method {
-			return call.params
-		}
-	}
-	t.Fatalf("no %s call recorded; calls = %+v", method, calls)
-	return nil
-}
 
 func TestRemoteHubSourceListThreads(t *testing.T) {
 	quiet := int64(2500)
@@ -733,6 +594,104 @@ func TestRemoteHubSourceReadThreadTranslatesNestedDiagnostics(t *testing.T) {
 	}
 	if got := diagnostics.Delegates[0].TranscriptRef; got != "host:child" {
 		t.Fatalf("delegate transcriptRef = %q, want host:child", got)
+	}
+}
+
+// TestRemoteHubReadThreadTranslatesNestedDiagnostics keeps the thread
+// diagnostics expectations for direct snapshots and replacement identities as
+// rows: nested session refs move into the controller namespace, opaque handles
+// stay untouched, and bare IDs are never rewritten.
+func TestRemoteHubReadThreadTranslatesNestedDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		thread            appwire.Thread
+		params            appwire.ThreadReadParams
+		wantJobs          []string
+		wantDelegateRef   string
+		wantDelegateChild string
+	}{
+		{
+			name: "entry diagnostics",
+			thread: appwire.Thread{
+				ID:     "t4",
+				Source: "local",
+				Evener: appwire.EvenerThread{
+					Ref: "local:t4",
+					Diagnostics: &appwire.EvenerDiagnostics{
+						Jobs: []appwire.EvenerJobInfo{
+							{JobID: "j1", TranscriptRef: "local:child"},
+							{JobID: "j2", TranscriptRef: "job:job_abc"},
+						},
+						Delegates: []appwire.EvenerDelegateInfo{
+							{DelegateID: "d1", TranscriptRef: "local:child"},
+						},
+					},
+				},
+			},
+			params:          appwire.ThreadReadParams{Ref: "host:t4"},
+			wantJobs:        []string{"host:child", "job:job_abc"},
+			wantDelegateRef: "host:child",
+		},
+		{
+			name: "replacement identity diagnostics",
+			thread: appwire.Thread{
+				ID:     "S",
+				Source: "local",
+				Evener: appwire.EvenerThread{
+					Ref:       testRemoteRef,
+					ParentRef: "local:P",
+					Diagnostics: &appwire.EvenerDiagnostics{
+						Jobs: []appwire.EvenerJobInfo{
+							{JobID: "dlg_job", JobType: "delegate", TranscriptRef: "local:child"},
+							{JobID: "job_a", JobType: "shell", TranscriptRef: "job:job_a"},
+						},
+						Delegates: []appwire.EvenerDelegateInfo{
+							{DelegateID: "dlg_1", OwnerSessionID: "child", ChildSessionID: "child", TranscriptRef: "local:child"},
+						},
+					},
+				},
+			},
+			params:            appwire.ThreadReadParams{Ref: testControllerRef, ThreadID: testThreadID},
+			wantJobs:          []string{"host:child", "job:job_a"},
+			wantDelegateRef:   "host:child",
+			wantDelegateChild: "child",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+				if method != appwire.MethodThreadRead {
+					t.Errorf("method = %q, want %q", method, appwire.MethodThreadRead)
+				}
+				return scriptedReply{result: appwire.ThreadReadResponse{Thread: tc.thread}}
+			})
+			resp, err := source.ReadThread(context.Background(), tc.params)
+			if err != nil {
+				t.Fatalf("ReadThread: %v", err)
+			}
+			diagnostics := resp.Thread.Evener.Diagnostics
+			if diagnostics == nil {
+				t.Fatal("ReadThread dropped the thread diagnostics")
+			}
+			if len(diagnostics.Jobs) != len(tc.wantJobs) {
+				t.Fatalf("jobs = %+v, want %d", diagnostics.Jobs, len(tc.wantJobs))
+			}
+			for index, want := range tc.wantJobs {
+				if got := diagnostics.Jobs[index].TranscriptRef; got != want {
+					t.Errorf("job %d transcriptRef = %q, want %q", index, got, want)
+				}
+			}
+			if len(diagnostics.Delegates) != 1 {
+				t.Fatalf("delegates = %+v, want 1", diagnostics.Delegates)
+			}
+			if got := diagnostics.Delegates[0].TranscriptRef; got != tc.wantDelegateRef {
+				t.Errorf("delegate transcriptRef = %q, want %q", got, tc.wantDelegateRef)
+			}
+			if tc.wantDelegateChild != "" {
+				if got := diagnostics.Delegates[0].ChildSessionID; got != tc.wantDelegateChild {
+					t.Errorf("delegate childSessionId = %q, want bare id %q", got, tc.wantDelegateChild)
+				}
+			}
+		})
 	}
 }
 

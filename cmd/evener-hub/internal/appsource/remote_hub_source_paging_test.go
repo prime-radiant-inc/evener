@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -404,68 +403,29 @@ func TestRemoteHubSourceReusesIdentityWhileTranscriptDoesNotShrink(t *testing.T)
 	}
 }
 
-// newConcurrentScriptedRemote answers each request on its own goroutine, unlike
-// newScriptedRemote whose single receive loop serializes requests at the
-// transport. It reports whether two non-initialize requests were ever in flight
-// at the same time, so a caller can assert that the source serialized them.
-// No SSH, no network, no host.
+// newConcurrentScriptedRemote answers each request on its own goroutine
+// through the shared scripted harness. It reports whether two non-initialize
+// requests were ever in flight at the same time, so a caller can assert that
+// the source serialized them. No SSH, no network, no host.
 func newConcurrentScriptedRemote(t *testing.T, result any) (*RemoteHubSource, func() bool) {
 	t.Helper()
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
 	var inFlight atomic.Int64
 	var overlapped atomic.Bool
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id:         "host",
+		concurrent: true,
+		handleCtx: func(context.Context, string, json.RawMessage) scriptedReply {
+			if inFlight.Add(1) > 1 {
+				overlapped.Store(true)
 			}
-			if msg.Request == nil {
-				continue
-			}
-			request := *msg.Request
-			go func() {
-				if request.Method == appwire.MethodInitialize {
-					data, _ := json.Marshal(appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"})
-					_ = server.Send(ctx, appwire.ResponseMessage(request.ID, json.RawMessage(data)))
-					return
-				}
-				if inFlight.Add(1) > 1 {
-					overlapped.Store(true)
-				}
-				// Hold the request open long enough that a second unsynchronized
-				// request for the same thread would definitely overlap it.
-				time.Sleep(50 * time.Millisecond)
-				inFlight.Add(-1)
-				data, err := json.Marshal(result)
-				if err != nil {
-					return
-				}
-				_ = server.Send(ctx, appwire.ResponseMessage(request.ID, json.RawMessage(data)))
-			}()
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		cancel()
-		t.Fatalf("initialize scripted remote: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = client.Close()
-		<-done
+			// Hold the request open long enough that a second unsynchronized
+			// request for the same thread would definitely overlap it.
+			time.Sleep(50 * time.Millisecond)
+			inFlight.Add(-1)
+			return scriptedReply{result: result}
+		},
 	})
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-	return source, overlapped.Load
+	return remote.source, overlapped.Load
 }
 
 // Concurrent item pages for the same remote thread must not interleave: the
@@ -2165,6 +2125,46 @@ func TestRemoteHubSourceCursorlessBeforeKeepsUnrelatedUnknownField(t *testing.T)
 	}
 	if !strings.Contains(wireErr.Message, `unknown field "not_before"`) {
 		t.Fatalf("unrelated unknown field: message = %q, want the remote's own message", wireErr.Message)
+	}
+}
+
+// remoteCursorlessBeforeRefusal rewrites only the two older-hub shapes that
+// predate before: a missing cursor/before refusal and the exact unknown-field
+// refusal for before. Every other invalid-params refusal passes through.
+func TestRemoteHubSourceCursorlessBeforeRemoteRefusals(t *testing.T) {
+	const cursorlessRefusal = "before without a cursor is not supported for a thread on another host"
+	for _, tc := range []struct {
+		name          string
+		remoteMessage string
+		wantMessage   string
+	}{
+		{"missing before field", "cursor or before is required for thread/turns/list", cursorlessRefusal},
+		{"strict decode unknown before", `json: unknown field "before"`, cursorlessRefusal},
+		{"unrelated invalid params", "invalid ref: host:missing", "invalid ref: host:missing"},
+		{"unrelated unknown field", `json: unknown field "not_before"`, `json: unknown field "not_before"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+				if method == appwire.MethodThreadTurnsList {
+					return scriptedReply{wireErr: &appwire.WireError{
+						Code:    appwire.CodeInvalidParams,
+						Message: tc.remoteMessage,
+					}}
+				}
+				return scriptedReply{result: appwire.ThreadTurnsListResponse{}}
+			})
+			before := appwire.ThreadItemPosition{Entry: 7}
+			_, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
+				Ref: "host:t1", ItemsView: "fragment", Before: &before,
+			})
+			var wireErr appwire.WireError
+			if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+				t.Fatalf("%s: error = %T %v, want invalid params", tc.name, err, err)
+			}
+			if !strings.Contains(wireErr.Message, tc.wantMessage) {
+				t.Fatalf("%s: message = %q, want it to contain %q", tc.name, wireErr.Message, tc.wantMessage)
+			}
+		})
 	}
 }
 

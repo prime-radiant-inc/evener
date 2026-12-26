@@ -1040,6 +1040,48 @@ func TestRemoteHubCallCallerContextStaysRaw(t *testing.T) {
 	})
 }
 
+// TestRemoteHubCallerContextStaysRaw covers the mutation and plain call paths
+// with one table: a caller deadline reaching the request must stay raw rather
+// than become SessionUnavailable, and a client acquisition that ends with the
+// caller's deadline must stay raw too.
+func TestRemoteHubCallerContextStaysRaw(t *testing.T) {
+	for _, entry := range []struct {
+		name   string
+		invoke func(context.Context, *RemoteHubSource) error
+	}{
+		{"StartTurn", func(ctx context.Context, s *RemoteHubSource) error {
+			_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-deadline"})
+			return err
+		}},
+		{"StartThread", func(ctx context.Context, s *RemoteHubSource) error {
+			_, err := s.StartThread(ctx, appwire.ThreadStartParams{})
+			return err
+		}},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			t.Run("request deadline", func(t *testing.T) {
+				source, _ := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
+					return scriptedReply{park: true}
+				})
+				deadlineCtx, deadlineCancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer deadlineCancel()
+				err := entry.invoke(deadlineCtx, source)
+				assertRawContextError(t, err, context.DeadlineExceeded)
+			})
+			t.Run("client acquisition deadline", func(t *testing.T) {
+				deadlineCtx, deadlineCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+				defer deadlineCancel()
+				source := NewRemoteHubSource("host", nil, func(ctx context.Context, _ string) (*appwire.Client, error) {
+					<-ctx.Done()
+					return nil, errors.New("attach failed")
+				})
+				err := entry.invoke(deadlineCtx, source)
+				assertRawContextError(t, err, context.DeadlineExceeded)
+			})
+		})
+	}
+}
+
 // TestRemoteHubThreadDiagnosticsTranslateNestedRefs asserts fromRemoteThread
 // rewrites the session-valued refs nested in a thread's diagnostics — a
 // delegate's and a delegate job's transcriptRef — while leaving an opaque
@@ -1196,6 +1238,73 @@ func TestRemoteHubMutationPreservesWireErrorRegardlessOfDataShape(t *testing.T) 
 					original = fmt.Errorf("forward turn: %w", original)
 				}
 				got := source.remoteHubMutationCallError("forwarded-id", original)
+				if !reflect.DeepEqual(got, original) {
+					t.Fatalf("delivered refusal changed: got %#v, want %#v", got, original)
+				}
+			})
+		}
+	}
+}
+
+// TestRemoteHubPreservesWireErrorRegardlessOfDataShape keeps the delivered
+// refusal shapes for both forwarded admin mutations and forwarded thread
+// mutations as one table. A delivered refusal stays the same error regardless
+// of how a decoder retained its data.
+func TestRemoteHubPreservesWireErrorRegardlessOfDataShape(t *testing.T) {
+	adminData := appwire.ErrorData{
+		EvenerErrorInfo:  appwire.ErrorSessionUnavailable,
+		MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+		RetryDisposition: appwire.RetryDispositionNone,
+		Cause:            "remote-refusal",
+	}
+	for _, tc := range []struct {
+		name string
+		data any
+		call func(*RemoteHubSource, error) error
+	}{
+		{"admin typed", adminData, func(s *RemoteHubSource, err error) error {
+			return s.remoteHubAdminMutationCallError(err)
+		}},
+		{"admin decoded", map[string]any{
+			"evenerErrorInfo":  "sessionUnavailable",
+			"mutationOutcome":  "notAccepted",
+			"retryDisposition": "none",
+			"cause":            "remote-refusal",
+		}, func(s *RemoteHubSource, err error) error {
+			return s.remoteHubAdminMutationCallError(err)
+		}},
+		{"admin typed extension", appwire.HostFieldErrorData{ErrorData: adminData, Field: "host"}, func(s *RemoteHubSource, err error) error {
+			return s.remoteHubAdminMutationCallError(err)
+		}},
+		{"mutation typed", appwire.ErrorData{
+			EvenerErrorInfo:  appwire.ErrorSessionUnavailable,
+			ClientMutationID: "original-id",
+			MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+			RetryDisposition: appwire.RetryDispositionNone,
+		}, func(s *RemoteHubSource, err error) error {
+			return s.remoteHubMutationCallError("forwarded-id", err)
+		}},
+		{"mutation decoded", map[string]any{
+			"evenerErrorInfo":  "sessionUnavailable",
+			"clientMutationId": "original-id",
+			"mutationOutcome":  "notAccepted",
+			"retryDisposition": "none",
+		}, func(s *RemoteHubSource, err error) error {
+			return s.remoteHubMutationCallError("forwarded-id", err)
+		}},
+	} {
+		for _, wrapped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/wrapped=%t", tc.name, wrapped), func(t *testing.T) {
+				source := &RemoteHubSource{id: "host"}
+				var original error = appwire.WireError{
+					Code:    appwire.CodeUnavailable,
+					Message: "remote refused the mutation",
+					Data:    tc.data,
+				}
+				if wrapped {
+					original = fmt.Errorf("forward mutation: %w", original)
+				}
+				got := tc.call(source, original)
 				if !reflect.DeepEqual(got, original) {
 					t.Fatalf("delivered refusal changed: got %#v, want %#v", got, original)
 				}
