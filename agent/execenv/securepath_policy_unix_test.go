@@ -84,6 +84,29 @@ func TestFileToolsMakeNoFolderThroughALink(t *testing.T) {
 	}
 }
 
+// A link inside the workspace is refused under every spelling of the workspace,
+// even one that leads back to the workspace itself.
+func TestFileToolsRefuseALinkBackToTheWorkspace(t *testing.T) {
+	t.Parallel()
+	s, home, worktree := newSB(t, sandbox.ModeWorkspaceWrite)
+	if err := os.WriteFile(filepath.Join(worktree, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(worktree, filepath.Join(worktree, "self")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{worktree, filepath.Join(home, "link", "project")} {
+		if _, err := s.readFile("read_file", filepath.Join(root, "file")); err != nil {
+			t.Errorf("read of a plain file = %v", err)
+		}
+		_, err := s.readFile("read_file", filepath.Join(root, "self", "file"))
+		wantDenial(t, "read through the link", err, sandbox.DenialSymlink)
+	}
+}
+
 // Approving one path lets a write leave the workspace. It doesn't open a masked
 // or protected path.
 func TestGrantedWriteKeepsMaskedAndProtectedPathsClosed(t *testing.T) {
