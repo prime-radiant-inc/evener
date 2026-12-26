@@ -323,38 +323,26 @@ func TestServeWebSocketRefusalAdvisoryStaysOneShot(t *testing.T) {
 	}
 }
 
-// TestServeWebSocketReaderReplyOnFullOutboundBufferEndsConnection collects the
-// reader-reply and ping paths that share the full-outbound-buffer teardown:
-// a reader-generated frame that cannot enter the completely full buffer
-// cancels the connection and existing teardown runs.
+// TestServeWebSocketReaderReplyOnFullOutboundBufferEndsConnection pins the
+// full-outbound-buffer teardown: a reader-generated frame that cannot enter
+// the completely full buffer cancels the connection and existing teardown runs.
 func TestServeWebSocketReaderReplyOnFullOutboundBufferEndsConnection(t *testing.T) {
-	cases := []struct {
-		name     string
-		exitWait string
-	}{
-		{"ping reader reply", "worker to exit after output refusal"},
-		{"reader reply on full output", "worker to exit after the reader reply could not be enqueued"},
+	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
+	gate := &gatedSendTransport{blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
+		gate.webSocketTransport = inner
+		return gate
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
-			gate := &gatedSendTransport{blocked: make(chan struct{}, 1), release: make(chan struct{})}
-			server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
-				gate.webSocketTransport = inner
-				return gate
-			}
-			httpServer := serveWebSocketHTTP(t, server)
-			transport := dialRawAppWire(t, httpServer)
-			initializeRaw(t, transport)
-			conn := parkSendLoopWithFullBuffer(t, server, gate)
-			t.Cleanup(func() { close(gate.release) })
+	httpServer := serveWebSocketHTTP(t, server)
+	transport := dialRawAppWire(t, httpServer)
+	initializeRaw(t, transport)
+	conn := parkSendLoopWithFullBuffer(t, server, gate)
+	t.Cleanup(func() { close(gate.release) })
 
-			_ = collectFrames(transport)
-			sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
-			waitFor(t, tc.exitWait, conn.workerExited)
-			waitUnregistered(t, server)
-		})
-	}
+	_ = collectFrames(transport)
+	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
+	waitFor(t, "worker to exit after output refusal", conn.workerExited)
+	waitUnregistered(t, server)
 }
 
 // TestRefusalNeverWaitsOnFullOutboundBuffer pins the shared nonblocking reply
