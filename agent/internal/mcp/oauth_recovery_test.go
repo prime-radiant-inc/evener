@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -621,6 +623,174 @@ func TestManager_DispatchedRefreshTimeoutDoesNotSpuriouslyRedialOrDemote(t *test
 
 func TestManager_ReusedToken401FallbackDoesNotLockOutValidOnDiskToken(t *testing.T) {
 	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		serverName string
+		reply      string
+		signInID   string
+		rotate     []string
+		rejectLast bool
+		checkAuths bool
+	}{
+		{
+			name:       "rotation during final reused-token 401 does not bind cached reauth to unpresented token",
+			serverName: "rot",
+			reply:      "ok-rot",
+			signInID:   "signin-1",
+			rotate:     []string{"t1-access", "t2-access", "t3-access", "t4-access", "t5-access"},
+			checkAuths: true,
+		},
+		{
+			name:       "four-token concurrent rotation without refresh leaves valid T4 usable on next manager call",
+			serverName: "rot4",
+			reply:      "ok-rot4",
+			signInID:   "signin-4",
+			rotate:     []string{"t1-access", "t2-access", "t3-access", "t4-access"},
+			rejectLast: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fixedNow := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
+			futureExpiry := fixedNow.Add(time.Hour)
+			acceptedToken := tc.rotate[len(tc.rotate)-1]
+
+			oauthSrv := newManagerOAuthServer(t)
+			var (
+				mu            sync.Mutex
+				store         *mcpauth.Store
+				endpoint      string
+				failToolCalls bool
+				rotated       = make(map[string]bool, len(tc.rotate))
+				lastRejected  bool
+				seenToolAuths []string
+			)
+
+			mcpSrv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer(tc.serverName, tc.reply, nil), func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					authz := r.Header.Get("Authorization")
+					body, _ := readBodyAndRestore(r)
+					isToolCall := r.Method == http.MethodPost && bytes.Contains(body, []byte(`"tools/call"`))
+					mu.Lock()
+					shouldFail := failToolCalls
+					st := store
+					ep := endpoint
+					mu.Unlock()
+
+					if isToolCall {
+						mu.Lock()
+						seenToolAuths = append(seenToolAuths, authz)
+						mu.Unlock()
+						mu.Lock()
+						accessToken, _ := strings.CutPrefix(authz, "Bearer ")
+						rotateIdx := slices.Index(tc.rotate, accessToken)
+						last := len(tc.rotate) - 1
+						switch {
+						case shouldFail && rotateIdx >= 0 && rotateIdx < last && !rotated[accessToken]:
+							rotated[accessToken] = true
+							nextAccess, nextRefresh := tc.rotate[rotateIdx+1], fmt.Sprintf("r%d-refresh", rotateIdx+2)
+							mu.Unlock()
+							rec := managerTokenRecord(oauthSrv.srv.URL, ep, nextAccess, nextRefresh)
+							rec.SignInID = tc.signInID
+							rec.Expiry = &futureExpiry
+							saveManagerAuthToken(t, st, rec)
+						case shouldFail && tc.rejectLast && rotateIdx == last && !lastRejected:
+							lastRejected = true
+							mu.Unlock()
+						case shouldFail && rotateIdx == last:
+							mu.Unlock()
+							next.ServeHTTP(w, r)
+							return
+						default:
+							mu.Unlock()
+						}
+						if shouldFail {
+							managerAuthChallenge(w, http.StatusUnauthorized, oauthSrv.prmURL(), "files:read")
+							return
+						}
+					} else if authz == "" {
+						managerAuthChallenge(w, http.StatusUnauthorized, oauthSrv.prmURL(), "files:read")
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+
+			ep := managerCanonicalEndpoint(t, mcpSrv.URL)
+			oauthSrv.serveMetadata(ep)
+			st, auth := newManagerAuth(t, oauthSrv.srv, mcpSrv)
+			auth.Now = func() time.Time { return fixedNow }
+			mu.Lock()
+			store = st
+			endpoint = ep
+			mu.Unlock()
+
+			t1 := managerTokenRecord(oauthSrv.srv.URL, ep, "t1-access", "r1-refresh")
+			t1.SignInID = tc.signInID
+			t1.Expiry = &futureExpiry
+			saveManagerAuthToken(t, st, t1)
+
+			cfg := mcpconfig.ServerConfig{
+				Name: tc.serverName,
+				Type: "http",
+				URL:  mcpSrv.URL,
+				OAuth: &mcpauth.Config{
+					ClientID: managerAuthClientID,
+				},
+			}
+			mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+			if len(outcomes) != 0 {
+				t.Fatalf("NewManager outcomes = %+v, want empty", outcomes)
+			}
+			defer mgr.Close()
+
+			reg := tool.NewRegistry()
+			if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
+				t.Fatalf("RegisterTools = %+v, want empty", regOutcomes)
+			}
+			toolName := tc.serverName + "__echo"
+			if out, err := managerDirectToolCall(ctx, t, reg, toolName); err != nil || out != tc.reply {
+				t.Fatalf("warm tool call = (%q, %v), want (%q, nil)", out, err, tc.reply)
+			}
+
+			mu.Lock()
+			failToolCalls = true
+			seenToolAuths = nil
+			mu.Unlock()
+
+			_, err := managerDirectToolCall(ctx, t, reg, toolName)
+			authErr, ok := errors.AsType[*mcpauth.AuthError](err)
+			if !ok || authErr.Kind != mcpauth.ErrKindReauthRequired {
+				t.Fatalf("first rotated tool call err = %v, want *mcpauth.AuthError(reauth_required)", err)
+			}
+			if got := oauthSrv.countPath("/token"); got != 0 {
+				t.Fatalf("/token requests = %d, want 0", got)
+			}
+			stored, found, loadErr := st.LoadToken(oauthSrv.srv.URL, ep)
+			if loadErr != nil || !found || stored.State != mcpauth.TokenStateOK || stored.AccessToken != acceptedToken {
+				t.Fatalf("on-disk token = (%+v, found=%v, err=%v), want %q ok", stored, found, loadErr, acceptedToken)
+			}
+
+			out, err := managerDirectToolCall(ctx, t, reg, toolName)
+			if err != nil || out != tc.reply {
+				t.Fatalf("second tool call after rotation = (%q, %v), want (%q, nil)", out, err, tc.reply)
+			}
+			if tc.checkAuths {
+				mu.Lock()
+				gotAuths := append([]string(nil), seenToolAuths...)
+				mu.Unlock()
+				if len(gotAuths) == 0 || gotAuths[len(gotAuths)-1] != "Bearer "+acceptedToken {
+					t.Fatalf("tool call authorizations = %v, want final Bearer %s", gotAuths, acceptedToken)
+				}
+			}
+			servers := mgr.Servers()
+			if len(servers) != 1 || servers[0].Status != "connected" {
+				t.Fatalf("manager servers after recovery = %+v, want connected", servers)
+			}
+		})
+	}
 
 	t.Run("rotation during final reused-token 401 does not bind cached reauth to unpresented token", func(t *testing.T) {
 		t.Parallel()
