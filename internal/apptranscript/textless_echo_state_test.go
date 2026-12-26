@@ -185,3 +185,68 @@ func TestGroupingEchoFixPropagatesOpenerTurnID(t *testing.T) {
 		t.Fatalf("grouping agentMessage count for %q = %d, want 1 (echo suppressed via opener-ID propagation); items: %+v", "the answer", got, allTurnsItems(turns))
 	}
 }
+
+func TestTextlessAssistantEchoState(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		project func(t *testing.T, entries []transcript.Entry) []appwire.ThreadItem
+		want    int
+	}{
+		{
+			name: "same_turn_suppresses_echo",
+			project: func(t *testing.T, entries []transcript.Entry) []appwire.ThreadItem {
+				t.Helper()
+				reg := NewToolCallRegistry()
+				var allItems []appwire.ThreadItem
+				for i, entry := range entries {
+					items, _ := ProjectTurnParts("turn_1", i+1, entry.Turn, reg, nil, nil)
+					allItems = append(allItems, items...)
+				}
+				return allItems
+			},
+			want: 1,
+		},
+		{
+			name: "cross_turn_keeps_message",
+			project: func(t *testing.T, entries []transcript.Entry) []appwire.ThreadItem {
+				t.Helper()
+				reg := NewToolCallRegistry()
+				turnIDs := []string{"turn_1", "turn_1", "turn_2", "turn_2"}
+				var allItems []appwire.ThreadItem
+				for i, entry := range entries {
+					items, _ := ProjectTurnParts(turnIDs[i], i+1, entry.Turn, reg, nil, nil)
+					allItems = append(allItems, items...)
+				}
+				return allItems
+			},
+			want: 2,
+		},
+		{
+			name: "grouping_propagates_opener_turn_id",
+			project: func(t *testing.T, entries []transcript.Entry) []appwire.ThreadItem {
+				t.Helper()
+				entries[0].Turn.StableTurnID = "turn_a"
+				entries[2].Turn.StableTurnID = "turn_b"
+				reg := NewToolCallRegistry()
+				projector := func(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+					items, _ := ProjectTurnParts(turnID, turnIndex, turn, reg, nil, nil)
+					return items
+				}
+				turns, err := itemTurnsFromEntries(transcript.Header{}, entries, projector)
+				if err != nil {
+					t.Fatalf("itemTurnsFromEntries: %v", err)
+				}
+				FlushUnpairedCommunicates(&turns, reg)
+				return allTurnsItems(turns)
+			},
+			want: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := tc.project(t, textlessAssistantEchoesAssistantTextFixture())
+			if got := countAgentMessagesWithText(items, "the answer"); got != tc.want {
+				t.Fatalf("agentMessage count for %q = %d, want %d; items: %+v", "the answer", got, tc.want, items)
+			}
+		})
+	}
+}

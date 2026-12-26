@@ -283,3 +283,110 @@ func TestMergeThreadItemsKeepsFilesWhenIncomingEmpty(t *testing.T) {
 		t.Fatalf("merged files = %+v, want the later attachment", merged.Files)
 	}
 }
+
+func TestProjectTurnTextOmitsSystemNotificationParts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     schema.TurnKind
+		content  []llm.ContentPart
+		wantType string
+		wantText string
+	}{
+		{
+			name: "user_input",
+			kind: schema.TurnUserInput,
+			content: []llm.ContentPart{
+				{Kind: llm.ContentText, Text: "What is in this picture?"},
+				{Kind: llm.ContentImage, Image: &llm.ImageData{MediaType: "image/png", Data: []byte{0x89, 0x50, 0x4e, 0x47}}},
+				flaggedNotificationPart(),
+			},
+			wantType: "userMessage",
+			wantText: "What is in this picture?",
+		},
+		{
+			name: "steering",
+			kind: schema.TurnSteering,
+			content: []llm.ContentPart{
+				{Kind: llm.ContentText, Text: "Please continue with the screenshot."},
+				flaggedNotificationPart(),
+			},
+			wantType: "steering",
+			wantText: "Please continue with the screenshot.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := schema.Turn{
+				Kind:    tc.kind,
+				Message: llm.Message{Role: llm.RoleUser, Content: tc.content},
+			}
+			items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
+			if len(items) != 1 {
+				t.Fatalf("items=%+v, want 1 %s item", items, tc.wantType)
+			}
+			if items[0].Type != tc.wantType {
+				t.Fatalf("item type=%q, want %q", items[0].Type, tc.wantType)
+			}
+			if items[0].Text != tc.wantText {
+				t.Fatalf("%s text=%q, want %q (flagged machinery part must not surface)", tc.wantType, items[0].Text, tc.wantText)
+			}
+		})
+	}
+}
+
+func TestUserFacingTextForTurnKeepsVerbatimMachineryPaste(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content []llm.ContentPart
+	}{
+		{
+			name: "with_image",
+			content: []llm.ContentPart{
+				{Kind: llm.ContentImage, Image: &llm.ImageData{MediaType: "image/png", Data: []byte{0x89, 0x50, 0x4e, 0x47}}},
+				{Kind: llm.ContentText, Text: notificationNote},
+			},
+		},
+		{
+			name:    "without_image",
+			content: []llm.ContentPart{{Kind: llm.ContentText, Text: notificationNote}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := llm.Message{Role: llm.RoleUser, Content: tc.content}
+			if got := UserFacingTextForTurn(msg, false); got != notificationNote {
+				t.Fatalf("UserFacingTextForTurn on a verbatim paste = %q, want the user's own block %q", got, notificationNote)
+			}
+		})
+	}
+}
+
+func TestProjectTurnCarriesFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     schema.TurnKind
+		wantType string
+	}{
+		{name: "user_input", kind: schema.TurnUserInput, wantType: "userMessage"},
+		{name: "steering", kind: schema.TurnSteering, wantType: "steering"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := schema.Turn{
+				Kind:    tc.kind,
+				Message: llm.Message{Role: llm.RoleUser, Content: fileOnlyTurnContent()},
+				Files:   turnFiles(),
+			}
+			items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
+			if len(items) != 1 || items[0].Type != tc.wantType {
+				t.Fatalf("items=%+v, want 1 %s item", items, tc.wantType)
+			}
+			if items[0].Text != "" {
+				t.Errorf("%s item text = %q, want empty for a file-only turn", tc.wantType, items[0].Text)
+			}
+			if len(items[0].Files) != 1 || items[0].Files[0].Name != "report.csv" || items[0].Files[0].Marker != 1 {
+				t.Fatalf("%s item files = %+v, want the recorded upload", tc.wantType, items[0].Files)
+			}
+			if items[0].Files[0].Path != "/state/scratch/uploads/report.csv" {
+				t.Errorf("%s item file path = %q, want the recorded path", tc.wantType, items[0].Files[0].Path)
+			}
+		})
+	}
+}

@@ -303,3 +303,87 @@ func TestNewFormatRulesApplyOnlyThroughProjectEntryParts(t *testing.T) {
 		t.Fatalf("ProjectTurnParts applied the new-format rules:\n got %+v\nwant %+v", newFormat, legacy)
 	}
 }
+
+func TestNewFormatAssistantProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		format     int
+		turnID     string
+		entryIndex int
+		wantParts  []int
+		want       []struct{ typ, id, text string }
+	}{
+		{
+			name:       "identity",
+			format:     schema.TurnFormatIdentity,
+			turnID:     "t_1",
+			entryIndex: 3,
+			wantParts:  []int{0, 2, 3, 5},
+			want: []struct{ typ, id, text string }{
+				{"agentMessage", "item_assistant_3_0", "ab"},
+				{"reasoning", "item_reasoning_3_2", "think"},
+				{"agentMessage", "item_assistant_3_3", "c"},
+				{"commandExecution", "item_tool_3_5", ""},
+			},
+		},
+		{
+			name:       "legacy",
+			format:     0,
+			turnID:     "turn_3",
+			entryIndex: 3,
+			wantParts:  []int{0, 1, 2, 3, 5},
+			want: []struct{ typ, id, text string }{
+				{"agentMessage", "item_assistant_3_0", "a"},
+				{"agentMessage", "item_assistant_3_1", "b"},
+				{"reasoning", "item_reasoning_3_2", "think"},
+				{"agentMessage", "item_assistant_3_3", "c"},
+				{"commandExecution", "item_tool_3_5", ""},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := newFormatAssistantEntry(tc.format)
+			items, parts := ProjectEntryParts(tc.turnID, tc.entryIndex, entry, NewToolCallRegistry(), nil, nil)
+			if !reflect.DeepEqual(parts, tc.wantParts) {
+				t.Fatalf("parts = %v, want %v", parts, tc.wantParts)
+			}
+			if len(items) != len(tc.want) {
+				t.Fatalf("items = %+v, want %d items", items, len(tc.want))
+			}
+			for i, w := range tc.want {
+				got := items[i]
+				if got.Type != w.typ || got.ID != w.id || got.Text != w.text {
+					t.Fatalf("item %d = {%s %s %q}, want {%s %s %q}", i, got.Type, got.ID, got.Text, w.typ, w.id, w.text)
+				}
+			}
+			if tc.format == 0 {
+				todayItems, todayParts := ProjectTurnParts(tc.turnID, tc.entryIndex, newFormatAssistantEntry(0), NewToolCallRegistry(), nil, nil)
+				if !reflect.DeepEqual(items, todayItems) || !reflect.DeepEqual(parts, todayParts) {
+					t.Fatalf("ProjectEntryParts of a legacy entry differs from ProjectTurnParts")
+				}
+				for i, got := range items {
+					if got.RoundID != "" {
+						t.Fatalf("item %d RoundID = %q, want \"\"", i, got.RoundID)
+					}
+				}
+				return
+			}
+			for i, got := range items {
+				if got.RoundID != "r_1" {
+					t.Fatalf("item %d RoundID = %q, want r_1", i, got.RoundID)
+				}
+				if got.TurnID != tc.turnID {
+					t.Fatalf("item %d TurnID = %q, want %q", i, got.TurnID, tc.turnID)
+				}
+			}
+			for i, stamped := range []bool{true, false, true, true} {
+				if (items[i].StartedAt != nil) != stamped {
+					t.Fatalf("item %d StartedAt = %v, want set %v", i, items[i].StartedAt, stamped)
+				}
+			}
+			if items[3].CallID != "c2" || items[3].ToolName != "read_file" {
+				t.Fatalf("tool item = %+v, want the read_file call c2", items[3])
+			}
+		})
+	}
+}

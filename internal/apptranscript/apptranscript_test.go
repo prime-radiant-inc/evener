@@ -2024,3 +2024,320 @@ func TestDisplayHTMLResultProjectsOnlySnapshotMetadata(t *testing.T) {
 		t.Fatalf("items = %+v", done)
 	}
 }
+
+func TestPreludeTurnProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		header        transcript.Header
+		wantNil       bool
+		wantText      string
+		wantEventKind appwire.ThreadItemEventKind
+	}{
+		{name: "empty_header", header: transcript.Header{}, wantNil: true},
+		{
+			name:          "header_system_prompt",
+			header:        transcript.Header{SystemPrompt: "You are Evener."},
+			wantText:      "You are Evener.",
+			wantEventKind: appwire.ThreadItemEventKindSystemPrompt,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := PreludeTurn(tc.header, "")
+			if tc.wantNil {
+				if turn != nil {
+					t.Fatalf("prelude = %+v, want nil", turn)
+				}
+				return
+			}
+			if turn == nil || len(turn.Items) != 1 {
+				t.Fatalf("prelude = %+v, want only system prompt", turn)
+			}
+			if turn.Items[0].Text != tc.wantText || turn.Items[0].EventKind != tc.wantEventKind {
+				t.Fatalf("item = %+v, want text %q eventKind %q", turn.Items[0], tc.wantText, tc.wantEventKind)
+			}
+		})
+	}
+}
+
+func TestProjectTurnSteeringMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		turn       schema.Turn
+		turnID     string
+		turnIndex  int
+		wantSource string
+		wantKind   string
+	}{
+		{
+			name: "user_source",
+			turn: schema.Turn{
+				Kind:           schema.TurnSteering,
+				Message:        llm.User("focus on the tests"),
+				Timestamp:      time.Unix(1_700_000_000, 0).UTC(),
+				SteeringSource: "user",
+			},
+			turnID:     "turn_1",
+			turnIndex:  1,
+			wantSource: "user",
+		},
+		{
+			name: "system_source",
+			turn: schema.Turn{
+				Kind:      schema.TurnSteering,
+				Message:   llm.User("<SYSTEM-REMINDER>nudge</SYSTEM-REMINDER>"),
+				Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+			},
+			turnID:     "turn_2",
+			turnIndex:  2,
+			wantSource: "",
+		},
+		{
+			name: "tasks_done_kind",
+			turn: func() schema.Turn {
+				turn := schema.NewTurn(schema.TurnSteering, llm.User("done"))
+				turn.SteeringKind = events.SteeringKindTasksDone
+				return turn
+			}(),
+			turnID:    "turn_0",
+			turnIndex: 0,
+			wantKind:  string(events.SteeringKindTasksDone),
+		},
+		{
+			name: "interrupted_direct_kind",
+			turn: func() schema.Turn {
+				turn := schema.NewTurn(schema.TurnSteering, llm.User("<SYSTEM-REMINDER>The user interrupted the previous turn before it completed.</SYSTEM-REMINDER>"))
+				turn.SteeringKind = events.SteeringKindInterrupted
+				return turn
+			}(),
+			turnID:    "turn_0",
+			turnIndex: 0,
+			wantKind:  string(events.SteeringKindInterrupted),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, _ := ProjectTurnParts(tc.turnID, tc.turnIndex, tc.turn, NewToolCallRegistry(), nil, nil)
+			if len(items) != 1 || items[0].Type != "steering" {
+				t.Fatalf("items = %+v, want one steering item", items)
+			}
+			if items[0].Source != tc.wantSource {
+				t.Fatalf("item.Source = %q, want %q", items[0].Source, tc.wantSource)
+			}
+			if items[0].SteeringKind != tc.wantKind {
+				t.Fatalf("SteeringKind = %q, want %q", items[0].SteeringKind, tc.wantKind)
+			}
+		})
+	}
+}
+
+func TestProjectTurnMapsThinking(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		parts             []llm.ContentPart
+		wantReasoningText string
+		wantNonEmpty      bool
+	}{
+		{
+			name: "thinking_text",
+			parts: []llm.ContentPart{
+				{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "Let me plan this out."}},
+				{Kind: llm.ContentText, Text: "The answer is 42."},
+			},
+			wantReasoningText: "Let me plan this out.",
+		},
+		{
+			name: "redacted_thinking",
+			parts: []llm.ContentPart{
+				{Kind: llm.ContentRedThinking, Thinking: &llm.ThinkingData{Redacted: true}},
+				{Kind: llm.ContentText, Text: "The answer is 42."},
+			},
+			wantNonEmpty: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
+				Kind:    schema.TurnAssistant,
+				Message: llm.Message{Content: tc.parts},
+			}, NewToolCallRegistry(), nil, nil)
+			if len(items) != 2 {
+				t.Fatalf("items = %+v, want 2 items", items)
+			}
+			if items[0].Type != "reasoning" || (tc.wantNonEmpty && items[0].Text == "") || (!tc.wantNonEmpty && items[0].Text != tc.wantReasoningText) {
+				t.Fatalf("reasoning item = %+v, want text %q nonEmpty=%v", items[0], tc.wantReasoningText, tc.wantNonEmpty)
+			}
+			if items[1].Type != "agentMessage" || items[1].Text != "The answer is 42." {
+				t.Fatalf("agent message item = %+v", items[1])
+			}
+		})
+	}
+}
+
+func TestProjectTurnRendersMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		turn          schema.Turn
+		wantNil       bool
+		wantText      string
+		wantEventKind appwire.ThreadItemEventKind
+	}{
+		{
+			name: "model_switch",
+			turn: schema.Turn{
+				Kind:    schema.TurnModelSwitch,
+				Message: llm.System("Switched model: openai/gpt-5.4 → anthropic/claude-opus-4-6"),
+			},
+			wantText:      "Switched model: openai/gpt-5.4 → anthropic/claude-opus-4-6",
+			wantEventKind: appwire.ThreadItemEventKindModelSwitch,
+		},
+		{
+			name:    "model_switch_blank",
+			turn:    schema.Turn{Kind: schema.TurnModelSwitch, Message: llm.System("   ")},
+			wantNil: true,
+		},
+		{
+			name: "environment",
+			turn: schema.Turn{
+				Kind:    schema.TurnEnvironment,
+				Message: llm.User("<environment_context>\ncwd: \"/tmp\"\n</environment_context>"),
+			},
+			wantText:      "<environment_context>\ncwd: \"/tmp\"\n</environment_context>",
+			wantEventKind: appwire.ThreadItemEventKindEnvironment,
+		},
+		{
+			name:    "environment_blank",
+			turn:    schema.Turn{Kind: schema.TurnEnvironment, Message: llm.User("   ")},
+			wantNil: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := ProjectTurnParts("turn_9", 9, tc.turn, NewToolCallRegistry(), nil, nil)
+			if tc.wantNil {
+				if out != nil {
+					t.Fatalf("items = %+v, want nil for blank marker text", out)
+				}
+				return
+			}
+			if len(out) != 1 {
+				t.Fatalf("items = %+v, want exactly one", out)
+			}
+			item := out[0]
+			if item.Type != "systemMessage" || item.TurnID != "turn_9" || item.TranscriptEntryIndex != 9 {
+				t.Fatalf("item = %+v, want systemMessage at turn_9/9", item)
+			}
+			if item.Text != tc.wantText || item.Status != appwire.TurnStatusCompleted || item.EventKind != tc.wantEventKind {
+				t.Fatalf("item = %+v, want text %q status completed eventKind %q", item, tc.wantText, tc.wantEventKind)
+			}
+		})
+	}
+}
+
+func TestProjectTurnCommunicateEcho(t *testing.T) {
+	mkAssistantTurn := func(text, communicate string) schema.Turn {
+		return schema.Turn{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentText, Text: text},
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+						ID:        "c1",
+						Name:      "communicate",
+						Arguments: json.RawMessage(`{"message":` + mustJSON(communicate) + `}`),
+					}},
+				},
+			},
+		}
+	}
+	mkResultTurn := func(callID string) schema.Turn {
+		return schema.Turn{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{Content: []llm.ContentPart{{
+				Kind: llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{
+					ToolCallID: callID,
+					Name:       "communicate",
+					IsError:    false,
+				},
+			}}},
+		}
+	}
+	for _, tc := range []struct {
+		name                          string
+		assistantText, communicate    string
+		assistantTurnID, resultTurnID string
+		want                          []string
+	}{
+		{name: "same_turn_echo_suppressed", assistantText: "Done.", communicate: "Done.", assistantTurnID: "t1", resultTurnID: "t1", want: []string{"Done."}},
+		{name: "distinct_keeps_both", assistantText: "Working...", communicate: "All set.", assistantTurnID: "t3", resultTurnID: "t3", want: []string{"Working...", "All set."}},
+		{name: "cross_turn_echo_kept", assistantText: "Done.", communicate: "Done.", assistantTurnID: "t5", resultTurnID: "t6", want: []string{"Done.", "Done."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewToolCallRegistry()
+			items, _ := ProjectTurnParts(tc.assistantTurnID, 0, mkAssistantTurn(tc.assistantText, tc.communicate), reg, nil, nil)
+			result, _ := ProjectTurnParts(tc.resultTurnID, 1, mkResultTurn("c1"), reg, nil, nil)
+			items = append(items, result...)
+			var got []string
+			for _, it := range items {
+				if it.Type == "agentMessage" {
+					got = append(got, it.Text)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("agentMessages = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProjectTurnCallArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		callID       string
+		toolName     string
+		arguments    []byte
+		rawArguments string
+		wantArgs     string
+		wantDesc     string
+	}{
+		{
+			name:         "rejected_raw_arguments",
+			callID:       "call_rejected",
+			toolName:     "shell",
+			arguments:    []byte(`{}`),
+			rawArguments: `{command: "ls", }`,
+			wantArgs:     `{command: "ls", }`,
+			wantDesc:     "",
+		},
+		{
+			name:      "well_formed_call",
+			callID:    "call_ok",
+			toolName:  "read_file",
+			arguments: []byte(`{"path":"README.md","intent":"inspect docs"}`),
+			wantArgs:  `{"path":"README.md","intent":"inspect docs"}`,
+			wantDesc:  "inspect docs",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
+				Kind: schema.TurnAssistant,
+				Message: llm.Message{Content: []llm.ContentPart{{
+					Kind: llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{
+						ID:           tc.callID,
+						Name:         tc.toolName,
+						Arguments:    tc.arguments,
+						RawArguments: tc.rawArguments,
+					},
+				}}},
+			}, NewToolCallRegistry(), nil, nil)
+			if len(items) != 1 {
+				t.Fatalf("items = %+v, want 1 item", items)
+			}
+			if items[0].ArgumentsJSON != tc.wantArgs {
+				t.Fatalf("ArgumentsJSON = %q, want %q", items[0].ArgumentsJSON, tc.wantArgs)
+			}
+			if items[0].Description != tc.wantDesc {
+				t.Fatalf("Description = %q, want %q", items[0].Description, tc.wantDesc)
+			}
+		})
+	}
+}

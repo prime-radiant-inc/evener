@@ -231,3 +231,52 @@ func keysFor(turn appwire.Turn) []string {
 	}
 	return keys
 }
+
+func TestFileProjectionLogicalTurnKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		entries  []transcript.Entry
+		wantIDs  []string
+		wantKeys [][]string
+	}{
+		{
+			name:    "stable_ids",
+			entries: logicalTurnFixture(),
+			wantIDs: []string{"turn_m1", "turn_m2"},
+			wantKeys: [][]string{
+				{itemKey("turn_m1", 0, 0), itemKey("turn_m1", 0, 1)},
+				{itemKey("turn_m2", 1, 0), itemKey("turn_m2", 1, 1), itemKey("turn_m2", 1, 2)},
+			},
+		},
+		{
+			name: "without_stable_ids",
+			entries: []transcript.Entry{
+				userEntry(1, "first question"),
+				assistantTextEntry(2, "first answer"),
+				userEntry(3, "second question"),
+				assistantTextEntry(4, "second answer"),
+			},
+			wantIDs: []string{"turn_1", "turn_3"},
+			wantKeys: [][]string{
+				{itemKey("turn_1", 0, 0), itemKey("turn_1", 0, 1)},
+				{itemKey("turn_3", 1, 0), itemKey("turn_3", 1, 1)},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeEntries(t, tc.entries...)
+			turns := requireItemTurnsFromFile(t, path, testMaxLineBytes, sequentialTestProjector())
+			if got := turnIDs(turns); !reflect.DeepEqual(got, tc.wantIDs) {
+				t.Fatalf("file projection turn ids = %v, want %v", got, tc.wantIDs)
+			}
+			if len(turns) != len(tc.wantKeys) {
+				t.Fatalf("file projection produced %d turns, want %d", len(turns), len(tc.wantKeys))
+			}
+			for i, turn := range turns {
+				if got := keysFor(turn); !reflect.DeepEqual(got, tc.wantKeys[i]) {
+					t.Fatalf("turn %d keys = %v, want %v", i, got, tc.wantKeys[i])
+				}
+			}
+		})
+	}
+}

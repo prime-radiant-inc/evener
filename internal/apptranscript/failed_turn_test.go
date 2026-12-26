@@ -161,3 +161,78 @@ func TestItemTurnsFromFileStampsFailedTurnStatus(t *testing.T) {
 		t.Errorf("Error.Cause = %+v", failed.Error.Cause)
 	}
 }
+
+func TestProjectTurnFailureMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		turn             schema.Turn
+		turnID           string
+		entryIndex       int
+		checkIdentity    bool
+		wantError        string
+		wantText         string
+		wantTextNonEmpty bool
+	}{
+		{
+			name: "with_diagnostic",
+			turn: schema.Turn{
+				Kind:    schema.TurnFailure,
+				Message: llm.System("provider error: access denied"),
+				Error: &schema.TurnFailureInfo{
+					Message: "provider error: access denied",
+					Source:  "provider",
+					Title:   "Access denied",
+					Hint:    "check the API key",
+					Cause:   &schema.TurnFailureCause{Kind: "provider", Provider: "openai", Model: "gpt-5.2", Status: 403},
+				},
+			},
+			turnID:        "turn_4",
+			entryIndex:    4,
+			checkIdentity: true,
+			wantError:     "provider error: access denied",
+			wantText:      "provider error: access denied",
+		},
+		{
+			name:       "without_diagnostic",
+			turn:       schema.Turn{Kind: schema.TurnFailure, Message: llm.System("something broke")},
+			turnID:     "turn_1",
+			entryIndex: 1,
+			wantError:  "something broke",
+		},
+		{
+			name:             "no_text",
+			turn:             schema.Turn{Kind: schema.TurnFailure},
+			turnID:           "turn_1",
+			entryIndex:       1,
+			wantTextNonEmpty: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := ProjectTurnParts(tc.turnID, tc.entryIndex, tc.turn, NewToolCallRegistry(), nil, nil)
+			if len(out) != 1 {
+				t.Fatalf("items = %+v, want exactly one", out)
+			}
+			item := out[0]
+			if item.Status != appwire.TurnStatusFailed {
+				t.Errorf("Status = %q, want %q", item.Status, appwire.TurnStatusFailed)
+			}
+			if tc.checkIdentity {
+				if item.Type != "systemMessage" || item.TurnID != tc.turnID || item.TranscriptEntryIndex != tc.entryIndex {
+					t.Errorf("item = %+v, want systemMessage at %s/%d", item, tc.turnID, tc.entryIndex)
+				}
+				if item.EventKind != appwire.ThreadItemEventKindError {
+					t.Errorf("EventKind = %q, want %q", item.EventKind, appwire.ThreadItemEventKindError)
+				}
+			}
+			if tc.wantError != "" && item.Error != tc.wantError {
+				t.Errorf("Error = %q, want %q", item.Error, tc.wantError)
+			}
+			if tc.wantText != "" && item.Text != tc.wantText {
+				t.Errorf("Text = %q, want %q", item.Text, tc.wantText)
+			}
+			if tc.wantTextNonEmpty && item.Text == "" {
+				t.Error("Text is empty; a textless failure must still say the turn failed")
+			}
+		})
+	}
+}
