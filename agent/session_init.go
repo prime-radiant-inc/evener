@@ -1034,6 +1034,11 @@ type RestoreSessionConfig struct {
 	// session keeps its saved files; one that is also here is the user's own.
 	UserMCPConfigFiles []string
 
+	// ProjectMCPConfigFiles are MCP config files that only the project's launch
+	// settings name for this launch. Saved files matching one of these require
+	// project MCP approval even when an older snapshot omitted them.
+	ProjectMCPConfigFiles []string
+
 	// ForceRealIO carries through to the restored Session's SessionConfig.
 	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
 	// same exported escape valve for a black-box/live test in another
@@ -1203,7 +1208,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
 	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
 	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
-	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles)
+	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles, restoreCfg.ProjectMCPConfigFiles)
 	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
 		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
 	}

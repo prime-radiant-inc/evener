@@ -1,7 +1,16 @@
 // The sessions a visitor to evener.org finds in the demo: one fictional project
 // with an agent waiting on an answer, one working on another host and two that
 // have finished. Everything here is scripted; no model, shell or file is involved.
-import type { SessionActivity, ThreadItem, ThreadReadResponse, Turn } from "@evener/appwire-client";
+import type {
+  InputItem,
+  MutationReceipt,
+  QueueState,
+  SessionActivity,
+  ThreadItem,
+  ThreadReadResponse,
+  Turn,
+  TurnCancelQueuedResponse,
+} from "@evener/appwire-client";
 import {
   createFixtureHub,
   type FixtureClient,
@@ -225,8 +234,7 @@ function threadFor({ summary, items, startedMinutesAgo, tookMinutes }: DemoSessi
           shutdown: false,
           changeModel: false,
           changeVisionModel: false,
-          // Steer reaches a working session here; nothing holds a message for later.
-          queue: false,
+          queue: true,
           goal: false,
           sharedNotes: false,
           rename: false,
@@ -320,12 +328,41 @@ interface Playback {
 /** The turn each session is working on, so Steer can join it and Stop can end it. */
 type Playing = Map<string, Playback>;
 
+interface DemoQueueEntry {
+  id: string;
+  clientMutationId: string;
+  text: string;
+}
+
+interface DemoQueue {
+  revision: number;
+  entries: DemoQueueEntry[];
+}
+
+type DemoQueues = Map<string, DemoQueue>;
+
+function queueSnapshot(queue: DemoQueue): QueueState {
+  return {
+    revision: queue.revision,
+    depth: queue.entries.length,
+    ids: queue.entries.map((entry) => entry.id),
+    clientMutationIds: queue.entries.map((entry) => entry.clientMutationId),
+    texts: queue.entries.map((entry) => entry.text),
+    preview: queue.entries.map((entry) => entry.text),
+  };
+}
+
+function inputText(input: InputItem[] | undefined): string {
+  return (input ?? []).map((item) => item.text ?? "").join("\n");
+}
+
 function startPlayback(
   hub: FixtureHub,
   playing: Playing,
   ref: string,
   turn: Playback["turn"],
   opening: ThreadItem[],
+  onCompleted?: (ref: string) => void,
 ): Playback {
   const push = (status: Turn["status"]) =>
     hub.updateTurn(ref, {
@@ -351,6 +388,7 @@ function startPlayback(
       playback.items = playback.items.map((item) => (item.status === "inProgress" ? { ...item, status } : item));
       push(status);
       hub.updateSession(ref, { state: "idle" });
+      if (status === "completed") onCompleted?.(ref);
     },
   };
   playing.set(ref, playback);
@@ -379,7 +417,12 @@ function play(playback: Playback, steps: ThreadItem[]): void {
 const NO_MODEL =
   "This is a scripted demo, so no model read that. In your own Evener, this is where the agent would pick up your message and get to work.";
 
-function respond(hub: FixtureHub, playing: Playing, input: FixtureInput): ReturnType<FixtureWorld["respond"]> {
+function respond(
+  hub: FixtureHub,
+  playing: Playing,
+  input: FixtureInput,
+  onCompleted: (ref: string) => void,
+): ReturnType<FixtureWorld["respond"]> {
   const { ref, text, clientMutationId } = input;
   const running = playing.get(ref);
   const turnId = running?.turn.id ?? input.turnId;
@@ -400,7 +443,7 @@ function respond(hub: FixtureHub, playing: Playing, input: FixtureInput): Return
   }
   if (ref === WAITING && QUESTION.options.some(({ label }) => text.includes(label))) {
     play(
-      startPlayback(hub, playing, ref, { id: turnId, startedAt }, [sent]),
+      startPlayback(hub, playing, ref, { id: turnId, startedAt }, [sent], onCompleted),
       answeredSteps(!text.includes(ASSUME_PACIFIC)),
     );
     return { status: "inProgress", items: [sent] };
@@ -421,7 +464,114 @@ const activity = (ref: string): SessionActivity | undefined =>
 export function createDemoClient(): FixtureClient {
   const all = sessions();
   const playing: Playing = new Map();
+  const queues: DemoQueues = new Map();
+  const appliedQueueMutations = new Map<string, MutationReceipt>();
+  const appliedCancels = new Map<string, TurnCancelQueuedResponse>();
   const threads = new Map(all.map((session) => [session.summary.ref, threadFor(session)]));
+  let queueSerial = 0;
+
+  const queueFor = (ref: string): DemoQueue => {
+    let queue = queues.get(ref);
+    if (!queue) {
+      queue = { revision: 0, entries: [] };
+      queues.set(ref, queue);
+    }
+    return queue;
+  };
+  const requireThread = (ref: string, expectedInstanceId: string) => {
+    const record = threads.get(ref);
+    if (!record) throw new Error(`Unknown fixture thread: ${ref}`);
+    if (expectedInstanceId !== record.thread.evener.instanceId) throw new Error("Fixture instance mismatch");
+    return record.thread;
+  };
+  const makeReceipt = (
+    ref: string,
+    clientMutationId: string,
+    extra: Partial<Pick<MutationReceipt, "turnId" | "queueEntryIds" | "consumedClientMutationIds">> = {},
+  ): MutationReceipt => {
+    const thread = threads.get(ref)?.thread;
+    if (!thread) throw new Error(`Unknown fixture thread: ${ref}`);
+    return {
+      clientMutationId,
+      disposition: "applied",
+      projectionState: "reflected",
+      threadId: thread.id,
+      instanceId: thread.evener.instanceId,
+      ...extra,
+    };
+  };
+  const publishQueue = (ref: string, consumedClientMutationIds?: string[]) => {
+    const thread = threads.get(ref)?.thread;
+    if (!thread) return;
+    const snapshot = queueSnapshot(queueFor(ref));
+    thread.evener.queue = snapshot;
+    hub.client.emitNotification({
+      method: "thread/queueChanged",
+      params: {
+        threadId: thread.id,
+        ref,
+        queue: snapshot,
+        ...(consumedClientMutationIds?.length ? { consumedClientMutationIds } : {}),
+      },
+    });
+  };
+  const deliverQueued = (ref: string, entries: Array<{ clientMutationId: string; text: string }>): string => {
+    const running = playing.get(ref);
+    const startedAt = Date.now();
+    if (running) {
+      for (const entry of entries) {
+        const stepId = `demo-queued-step-${++queueSerial}`;
+        running.show({
+          id: `${stepId}-user`,
+          type: "userMessage",
+          turnId: running.turn.id,
+          text: entry.text,
+          clientMutationId: entry.clientMutationId,
+          startedAt,
+        });
+        running.show({
+          ...says(NO_MODEL),
+          id: `${stepId}-reply`,
+          turnId: running.turn.id,
+          startedAt,
+        });
+      }
+      return running.turn.id;
+    }
+    const turnId = `demo-queued-turn-${++queueSerial}`;
+    const items: ThreadItem[] = entries.flatMap((entry, index) => [
+      {
+        id: `${turnId}-user-${index}`,
+        type: "userMessage",
+        turnId,
+        text: entry.text,
+        clientMutationId: entry.clientMutationId,
+        startedAt,
+      },
+      { ...says(NO_MODEL), id: `${turnId}-reply-${index}`, turnId, startedAt },
+    ]);
+    hub.updateTurn(ref, {
+      id: turnId,
+      itemsView: "full",
+      startedAt,
+      completedAt: startedAt,
+      status: "completed",
+      items,
+    });
+    return turnId;
+  };
+  const drainOnComplete = (ref: string) => {
+    const queue = queueFor(ref);
+    if (queue.entries.length === 0) return;
+    const drained = queue.entries.splice(0, queue.entries.length);
+    queue.revision += 1;
+    publishQueue(
+      ref,
+      drained.map((entry) => entry.clientMutationId),
+    );
+    deliverQueued(ref, drained);
+  };
+
   const hub = createFixtureHub({
     serverName: "Evener demo",
     version: "demo",
@@ -442,13 +592,112 @@ export function createDemoClient(): FixtureClient {
     tasks: [],
     model: { provider: "demo", model: "scripted" },
     activity,
-    respond: (hub, input) => respond(hub, playing, input),
+    respond: (hub, input) => respond(hub, playing, input, drainOnComplete),
     interrupt: (_hub, ref) => playing.get(ref)?.settle("interrupted"),
     unsupported: "This part of Evener isn't in the demo.",
   });
+
+  hub.client.on("turn/queue", (params) => {
+    const previous = appliedQueueMutations.get(params.clientMutationId);
+    if (previous) return { receipt: { ...previous, disposition: "replayed" } };
+    requireThread(params.ref, params.expectedInstanceId);
+    if ((params.input ?? []).some((item) => item.type !== "text")) {
+      throw new Error("Attachments aren't supported in the demo queue.");
+    }
+    const text = inputText(params.input);
+    const running = playing.get(params.ref);
+    if (!running) {
+      const turnId = deliverQueued(params.ref, [{ clientMutationId: params.clientMutationId, text }]);
+      const receipt = makeReceipt(params.ref, params.clientMutationId, { turnId });
+      appliedQueueMutations.set(params.clientMutationId, receipt);
+      return { receipt };
+    }
+    const queue = queueFor(params.ref);
+    const entry: DemoQueueEntry = {
+      id: `demo-queue-${++queueSerial}`,
+      clientMutationId: params.clientMutationId,
+      text,
+    };
+    queue.entries.push(entry);
+    queue.revision += 1;
+    publishQueue(params.ref);
+    if (running.timers.length === 0) {
+      running.timers.push(setTimeout(() => running.settle("completed"), STEP_MS));
+    }
+    const receipt = makeReceipt(params.ref, params.clientMutationId, { queueEntryIds: [entry.id] });
+    appliedQueueMutations.set(params.clientMutationId, receipt);
+    return { receipt };
+  });
+
+  hub.client.on("turn/cancelQueued", (params) => {
+    const previous = appliedCancels.get(params.clientMutationId);
+    if (previous) return { ...previous, receipt: { ...previous.receipt, disposition: "replayed" } };
+    requireThread(params.ref, params.expectedInstanceId);
+    const queue = queueFor(params.ref);
+    const entry = queue.entries[params.index];
+    if (!entry || entry.id !== params.expectedEntryId) {
+      throw new Error("Queued message no longer exists");
+    }
+    queue.entries.splice(params.index, 1);
+    queue.revision += 1;
+    publishQueue(params.ref);
+    const response: TurnCancelQueuedResponse = {
+      removedText: entry.text,
+      receipt: makeReceipt(params.ref, params.clientMutationId),
+    };
+    appliedCancels.set(params.clientMutationId, response);
+    return response;
+  });
+
+  hub.client.on("turn/promoteQueuedAsSteer", (params) => {
+    const previous = appliedQueueMutations.get(params.clientMutationId);
+    if (previous) return { receipt: { ...previous, disposition: "replayed" } };
+    requireThread(params.ref, params.expectedInstanceId);
+    const queue = queueFor(params.ref);
+    const entry = queue.entries[params.index];
+    if (!entry || entry.id !== params.expectedEntryId) {
+      throw new Error("Queued message no longer exists");
+    }
+    queue.entries.splice(params.index, 1);
+    queue.revision += 1;
+    publishQueue(params.ref, [entry.clientMutationId]);
+    const turnId = deliverQueued(params.ref, [entry]);
+    const receipt = makeReceipt(params.ref, params.clientMutationId, {
+      turnId,
+      consumedClientMutationIds: [entry.clientMutationId],
+    });
+    appliedQueueMutations.set(params.clientMutationId, receipt);
+    return { receipt };
+  });
+
+  hub.client.on("turn/drainAsSteer", (params) => {
+    const previous = appliedQueueMutations.get(params.clientMutationId);
+    if (previous) return { receipt: { ...previous, disposition: "replayed" } };
+    requireThread(params.ref, params.expectedInstanceId);
+    const queue = queueFor(params.ref);
+    if (params.expectedQueueRevision !== queue.revision) {
+      throw new Error("Queue revision mismatch");
+    }
+    const drained = queue.entries.splice(0, queue.entries.length);
+    const extraText = inputText(params.input);
+    const consumedClientMutationIds = drained.map((entry) => entry.clientMutationId);
+    if (drained.length > 0) {
+      queue.revision += 1;
+      publishQueue(params.ref, consumedClientMutationIds);
+    }
+    const items = [...drained, ...(extraText ? [{ clientMutationId: params.clientMutationId, text: extraText }] : [])];
+    const turnId = items.length > 0 ? deliverQueued(params.ref, items) : playing.get(params.ref)?.turn.id;
+    const receipt = makeReceipt(params.ref, params.clientMutationId, {
+      ...(turnId ? { turnId } : {}),
+      ...(consumedClientMutationIds.length > 0 ? { consumedClientMutationIds } : {}),
+    });
+    appliedQueueMutations.set(params.clientMutationId, receipt);
+    return { receipt };
+  });
+
   for (const [ref, { thread }] of threads) {
     const working = thread.turns?.find((turn) => turn.status === "inProgress");
-    if (working) startPlayback(hub, playing, ref, working, working.items ?? []);
+    if (working) startPlayback(hub, playing, ref, working, working.items ?? [], drainOnComplete);
   }
   return hub.client;
 }

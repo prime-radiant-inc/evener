@@ -46,7 +46,7 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 
 Order, later wins: user `launch.toml`, trusted repository `launch.toml`, trusted `launch.local.toml`, this launch's overrides. An untrusted file contributes nothing, not even a stricter sandbox.
 
-The user approves each project file in **Project settings** with **Trust this file**. Approval covers the file's settings, so changing one outside Settings needs a new approval; changing only comments or formatting does not. Plugin directories and prompt files a settings file points to are not covered. An `mcp_configs` file inside the project needs its own approval, covering its exact content, in the same place as `mcp.json`, unless the user's own settings also name it; one outside the project loads without approval. Saving project overrides in Settings approves the saved file. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
+The user approves each project file in **Project settings** with **Trust this file**. Approval covers the file's settings, so changing one outside Settings needs a new approval; changing only comments or formatting does not. Plugin directories and prompt files a settings file points to are not covered. Every `mcp_configs` file named by a project launch file needs its own approval, covering its exact content, in the same place as `mcp.json`, unless the user's own settings or launch overrides also name it. Saving project overrides in Settings approves the saved file, and refuses to overwrite an unapproved `launch.local.toml` on disk until the user approves or deletes it. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
 
 | Value | Rule |
 | --- | --- |
@@ -111,7 +111,7 @@ A project `launch.local.toml` with `reasoning_effort = "high"` changes only the 
 
 ## Paths in launch files
 
-Paths in a project's `launch.toml` and `launch.local.toml` can be absolute, or relative to the working directory without leading out of it; `~/` is refused. Paths in the user layer must be absolute. Invalid entries are dropped with a diagnostic.
+Paths in a project's `launch.toml` must be relative to the working directory without leading out of it or escaping through a symlink. Paths in `launch.local.toml` can be absolute, or relative under the same containment rule. `~/` is refused in both. Paths in the user layer must be absolute. Invalid entries are dropped with a diagnostic.
 
 ## Commit provenance
 
@@ -122,6 +122,6 @@ Paths in a project's `launch.toml` and `launch.local.toml` can be absolute, or r
 - Provider file edits in the hub are noticed about every five seconds. An invalid edit keeps the last good configuration and blocks writes. A file invalid at hub startup leaves only implicit instances until repaired.
 - Credential command expressions are cached, not rerun for each token.
 - A settings page updating does not change a running session. `--resume-with` creates a new session that can pick new plugins; ordinary resume does not reload them.
-- Project and plugin MCP configs refuse command expressions, including files in the project that only its launch files name; user and explicit MCP files allow them.
+- Project and plugin MCP configs refuse command expressions, including files that only a project's launch files name; user and explicit MCP files allow them.
 
 Provider merge rules and credential resolution order are in `use_skill(skill_name="operating-evener", doc="references/provider-config.md")`. API clients can use `evener/launch/schema` and `evener/launch/resolve`.

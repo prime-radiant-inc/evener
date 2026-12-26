@@ -142,7 +142,13 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
         {status.phase === "resolved" && <ResolvedStatus repo={status.repo} trusting={trusting} onTrust={handleTrust} />}
         {status.phase === "resolved" &&
           status.others.map(({ file, purpose, status: other }) => (
-            <section key={other.path} className={CLASS.status} data-file={file} data-state={other.trust}>
+            <section
+              key={other.path}
+              aria-label={pathInProject(other.path, cwd)}
+              className={CLASS.status}
+              data-file={file}
+              data-state={other.trust}
+            >
               <p className={CLASS.help}>
                 <code>{pathInProject(other.path, cwd)}</code>: {purpose}
               </p>
