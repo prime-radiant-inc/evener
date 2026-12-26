@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
-	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -40,10 +39,7 @@ func resumeOnlyRecoveryConfig(t *testing.T) hubcore.WebConfig {
 // turn/start must now admit.
 func stageResumeOnlyFence(t *testing.T, cfg hubcore.WebConfig, id string) {
 	t.Helper()
-	finish := cfg.ResumeLocks.BeginForceStop([]string{id})
-	if _, err := cfg.ResumeLocks.PersistForceStop([]string{id}, id, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, cfg.ResumeLocks, []string{id}, id)
 	finish.Finish(true)
 	state := cfg.ResumeLocks.RecoveryState(id)
 	if !state.ResumeRequired || state.Stopping != 0 {
@@ -293,10 +289,7 @@ func TestTurnStartDispatchesThroughResumeOnlyFence(t *testing.T) {
 // end-to-end test below needs it; the admission-only tests above do not.
 func stageResumeOnlyFenceConfirmedExit(t *testing.T, locks *hubcore.ResumeLocks, id string) {
 	t.Helper()
-	finish := locks.BeginForceStop([]string{id})
-	if _, err := locks.PersistForceStop([]string{id}, id, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, locks, []string{id}, id)
 	finish.Finish(true)
 	if err := locks.ConfirmForceStop(id); err != nil {
 		t.Fatal(err)
