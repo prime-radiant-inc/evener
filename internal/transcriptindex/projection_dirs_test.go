@@ -146,140 +146,122 @@ func assertSupersededEmptied(t testing.TB, dir string) {
 	}
 }
 
-// A rebuild that commits a new build reclaims the sidecars of superseded
-// projections: a sidecar no one has used for far longer than any reader could
-// hold one is emptied of its builds and pointer, so an install stops paying
-// for every projection it has ever run.
-func TestASuccessfulRebuildReclaimsASupersededSidecar(t *testing.T) {
-	path := writeFixture(t, fixture{name: "prune", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-	var superseded string
-	asBinaryWithSchema("older-binary", func() {
-		superseded = DirFor(path)
-		catchUp(t, openIndex(t, path, superseded))
-	})
-	current := DirFor(path)
-	if superseded == current {
-		t.Fatalf("both projections share the sidecar %q", current)
-	}
-	ageSidecar(t, superseded)
+func TestARebuildReclaimsAgedSupersededSidecars(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fixture   fixture
+		setup     func(t *testing.T, path string) string
+		checkLive bool
+	}{
+		{
+			name:    "superseded projection",
+			fixture: fixture{name: "prune", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}},
+			setup: func(t *testing.T, path string) string {
+				var superseded string
+				asBinaryWithSchema("older-binary", func() {
+					superseded = DirFor(path)
+					catchUp(t, openIndex(t, path, superseded))
+				})
+				if superseded == DirFor(path) {
+					t.Fatalf("both projections share the sidecar %q", DirFor(path))
+				}
+				return superseded
+			},
+			checkLive: true,
+		},
+		{
+			name:    "legacy sidecar",
+			fixture: fixture{name: "legacy-prune", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}},
+			setup: func(t *testing.T, path string) string {
+				legacy := path + sidecarSuffix
+				asBinaryWithSchema("pre-per-projection", func() {
+					catchUp(t, openIndex(t, path, legacy))
+				})
+				return legacy
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeFixture(t, tc.fixture)
+			superseded := tc.setup(t, path)
+			ageSidecar(t, superseded)
 
-	hub := openIndex(t, path, current)
-	catchUp(t, hub)
-	if err := hub.Rebuild(hub.meta.Length); err != nil {
-		t.Fatal(err)
-	}
+			hub := openIndex(t, path, DirFor(path))
+			catchUp(t, hub)
+			if err := hub.Rebuild(hub.meta.Length); err != nil {
+				t.Fatal(err)
+			}
 
-	assertSupersededEmptied(t, superseded)
-	// The rebuild's own projection is untouched and still serves.
-	if _, err := os.Stat(filepath.Join(current, currentFileName)); err != nil {
-		t.Fatalf("the live sidecar lost its pointer: %v", err)
-	}
-	assertAllWindows(t, hub, path)
-}
-
-// The unsuffixed ".index" directory is the sidecar every daemon built before
-// per-projection sidecars wrote; an upgraded install carries one per session.
-// A rebuild reclaims it once it is old enough, which is the population that
-// actually costs disk space on a real install.
-func TestASuccessfulRebuildReclaimsTheLegacySidecar(t *testing.T) {
-	path := writeFixture(t, fixture{name: "legacy-prune", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-	legacy := path + sidecarSuffix
-	asBinaryWithSchema("pre-per-projection", func() {
-		catchUp(t, openIndex(t, path, legacy))
-	})
-	ageSidecar(t, legacy)
-
-	hub := openIndex(t, path, DirFor(path))
-	catchUp(t, hub)
-	if err := hub.Rebuild(hub.meta.Length); err != nil {
-		t.Fatal(err)
-	}
-
-	assertSupersededEmptied(t, legacy)
-	assertAllWindows(t, hub, path)
-}
-
-// Nothing used recently is reclaimed. The grace period is what keeps a
-// projection another binary is still running from losing its sidecar, so a
-// fresh one must survive a rebuild untouched.
-func TestARecentlyUsedSupersededSidecarIsKept(t *testing.T) {
-	path := writeFixture(t, fixture{name: "fresh-superseded", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-	var superseded string
-	asBinaryWithSchema("older-binary", func() {
-		superseded = DirFor(path)
-		catchUp(t, openIndex(t, path, superseded))
-	})
-	before := sidecarContents(t, superseded)
-
-	hub := openIndex(t, path, DirFor(path))
-	catchUp(t, hub)
-	if err := hub.Rebuild(hub.meta.Length); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := sidecarContents(t, superseded); !slices.Equal(got, before) {
-		t.Fatalf("a just-built superseded sidecar holds %v, want its %v kept", got, before)
+			assertSupersededEmptied(t, superseded)
+			if tc.checkLive {
+				if _, err := os.Stat(filepath.Join(DirFor(path), currentFileName)); err != nil {
+					t.Fatalf("the live sidecar lost its pointer: %v", err)
+				}
+			}
+			assertAllWindows(t, hub, path)
+		})
 	}
 }
 
-// The projection binary that owns the sidecar is still running it. Its reads
-// stamp the sidecar as used, so the split stays even after the grace period:
-// the old sidecar is not reclaimed while anything is still reading it, which is
-// the failure this whole feature would otherwise create.
-func TestASupersededSidecarStillBeingReadIsKept(t *testing.T) {
-	path := writeFixture(t, everything())
-	var superseded string
-	asBinaryWithSchema("older-binary", func() {
-		superseded = DirFor(path)
-		catchUp(t, openIndex(t, path, superseded))
-	})
-	ageSidecar(t, superseded)
-	before := sidecarContents(t, superseded)
+func TestARebuildKeepsSupersededSidecarsStillInUse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fixture fixture
+		age     bool
+		before  func(t *testing.T, path, superseded string)
+	}{
+		{
+			name:    "recently used",
+			fixture: fixture{name: "fresh-superseded", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}},
+		},
+		{
+			name:    "being read",
+			fixture: everything(),
+			age:     true,
+			before: func(t *testing.T, path, superseded string) {
+				asBinaryWithSchema("older-binary", func() {
+					assertAllWindows(t, openIndex(t, path, superseded), path)
+				})
+			},
+		},
+		{
+			name:    "writer holds lock",
+			fixture: fixture{name: "held-superseded", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}},
+			age:     true,
+			before: func(t *testing.T, _, superseded string) {
+				release, err := HoldSidecarLockForTest(superseded)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(release)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeFixture(t, tc.fixture)
+			var superseded string
+			asBinaryWithSchema("older-binary", func() {
+				superseded = DirFor(path)
+				catchUp(t, openIndex(t, path, superseded))
+			})
+			if tc.age {
+				ageSidecar(t, superseded)
+			}
+			before := sidecarContents(t, superseded)
+			if tc.before != nil {
+				tc.before(t, path, superseded)
+			}
 
-	// The older binary keeps serving from its own sidecar, aged out from its
-	// last build but very much in use.
-	asBinaryWithSchema("older-binary", func() {
-		assertAllWindows(t, openIndex(t, path, superseded), path)
-	})
+			hub := openIndex(t, path, DirFor(path))
+			catchUp(t, hub)
+			if err := hub.Rebuild(hub.meta.Length); err != nil {
+				t.Fatal(err)
+			}
 
-	hub := openIndex(t, path, DirFor(path))
-	catchUp(t, hub)
-	if err := hub.Rebuild(hub.meta.Length); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := sidecarContents(t, superseded); !slices.Equal(got, before) {
-		t.Fatalf("a sidecar in use was reclaimed, holding %v, want its %v kept", got, before)
-	}
-}
-
-// A writer holds its sidecar's exclusive lock while it rebuilds or extends.
-// The pruner probes that lock without waiting and leaves the sidecar alone, so
-// two rebuilds cannot delete each other's live files.
-func TestAPrunerSkipsASidecarAWriterHolds(t *testing.T) {
-	path := writeFixture(t, fixture{name: "held-superseded", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-	var superseded string
-	asBinaryWithSchema("older-binary", func() {
-		superseded = DirFor(path)
-		catchUp(t, openIndex(t, path, superseded))
-	})
-	ageSidecar(t, superseded)
-	before := sidecarContents(t, superseded)
-
-	release, err := HoldSidecarLockForTest(superseded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-
-	hub := openIndex(t, path, DirFor(path))
-	catchUp(t, hub)
-	if err := hub.Rebuild(hub.meta.Length); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := sidecarContents(t, superseded); !slices.Equal(got, before) {
-		t.Fatalf("a held superseded sidecar holds %v, want its %v kept", got, before)
+			if got := sidecarContents(t, superseded); !slices.Equal(got, before) {
+				t.Fatalf("a superseded sidecar still in use holds %v, want its %v kept", got, before)
+			}
+		})
 	}
 }
 

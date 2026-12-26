@@ -184,7 +184,7 @@ func TestReplacedTranscribedFrameStillCountsAsDelivered(t *testing.T) {
 	// what marks it transcribed with a settle still owed.
 	fireCommunicate(jm, "first")
 	drainAndAccept(t, s)
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) == 0 {
 		t.Fatal("setup: no pending frame")
 	}
@@ -354,7 +354,7 @@ func TestSendWatchBackstopNoticeRidesTheFrame(t *testing.T) {
 		t.Helper()
 		communicateWith(jm, nil)
 		now = now.Add(10 * time.Second)
-		pending := jm.pendingWatchSendDeliveries(nil)
+		pending := jm.pendingWatchSendDeliveries()
 		if len(pending) != 1 {
 			t.Fatalf("pending frames = %d, want 1", len(pending))
 		}
@@ -394,7 +394,7 @@ func TestSendWatchBackstopExpiresDeliveriesOutsideTheWindow(t *testing.T) {
 		t.Helper()
 		communicateWith(jm, nil)
 		now = now.Add(10 * time.Second)
-		pending := jm.pendingWatchSendDeliveries(nil)
+		pending := jm.pendingWatchSendDeliveries()
 		if len(pending) != 1 {
 			t.Fatalf("pending frames = %d, want 1", len(pending))
 		}
@@ -498,7 +498,7 @@ func TestSendWatchBackstopCountsDeliveredFramesAcrossCoalescing(t *testing.T) {
 	})
 	deliverPending := func() string {
 		t.Helper()
-		pending := jm.pendingWatchSendDeliveries(nil)
+		pending := jm.pendingWatchSendDeliveries()
 		if len(pending) != 1 {
 			t.Fatalf("pending frames = %d, want 1", len(pending))
 		}
@@ -587,7 +587,7 @@ func TestSendWatchBackstopNoticeRidesOnePendingFramePerBatch(t *testing.T) {
 			t.Fatalf("observation %d: ok=%v err=%v", i, ok, err)
 		}
 	}
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 5 {
 		t.Fatalf("pending frames = %d, want 5", len(pending))
 	}

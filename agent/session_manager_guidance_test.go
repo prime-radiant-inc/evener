@@ -76,7 +76,7 @@ func TestManagerRequestAllBranches(t *testing.T) {
 					} else {
 						return
 					}
-					compiled := compileProjectionSchema(t, params)
+					compiled := compileToolParameters(t, params)
 					validate := func(raw string) error {
 						var args map[string]any
 						if err := json.Unmarshal([]byte(raw), &args); err != nil {

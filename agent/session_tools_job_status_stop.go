@@ -155,7 +155,7 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 	if _, pre, lookupErr := s.nestedOrLocalJobManager(target); lookupErr == nil && pre != nil {
 		previousStatus = pre.Status
 	}
-	rec, err := stopNestedOrLocalForJobStop(s, target)
+	rec, err := s.stopNestedOrLocal(target)
 	if err != nil {
 		return "", errors.Join(childStopErr, err)
 	}
@@ -289,10 +289,6 @@ func delegateStopJobResult(result delegateStopResult, completed bool, requestedB
 		Outcome:        outcome,
 		RequestedBy:    requestedBy,
 	}
-}
-
-var stopNestedOrLocalForJobStop = func(s *Session, jobID string) (*jobstore.JobRecord, error) {
-	return s.stopNestedOrLocal(jobID)
 }
 
 type jobStatusResult struct {

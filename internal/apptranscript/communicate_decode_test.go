@@ -110,26 +110,6 @@ func retiredNormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {
 	return normalized
 }
 
-func TestNormalizeCommunicateArgumentsMatchesRetiredNormalization(t *testing.T) {
-	t.Parallel()
-	forEachCommunicateShape(t, func(raw string) {
-		want := retiredNormalizeCommunicateArguments(json.RawMessage(raw))
-		if got := NormalizeCommunicateArguments(json.RawMessage(raw)); !bytes.Equal(got, want) {
-			t.Fatalf("NormalizeCommunicateArguments(%q) = %q, want %q", raw, got, want)
-		}
-	})
-}
-
-func TestCommunicateMessageFromArgumentsMatchesNormalizedExtraction(t *testing.T) {
-	t.Parallel()
-	forEachCommunicateShape(t, func(raw string) {
-		want := CommunicateMessageFromArguments(retiredNormalizeCommunicateArguments(json.RawMessage(raw)))
-		if got := communicateMessageFromArguments(json.RawMessage(raw)); got != want {
-			t.Fatalf("communicateMessageFromArguments(%q) = %q, want %q", raw, got, want)
-		}
-	})
-}
-
 // normalizedCommunicateArgumentsWithoutMessage is the retired implementation:
 // the key-shape check followed by
 // CommunicateMessageFromArguments(NormalizeCommunicateArguments(raw)). It is
@@ -149,12 +129,47 @@ func normalizedCommunicateArgumentsWithoutMessage(raw json.RawMessage) bool {
 	return CommunicateMessageFromArguments(retiredNormalizeCommunicateArguments(raw)) == ""
 }
 
-func TestCommunicateArgumentsWithoutMessageMatchesNormalizedExtraction(t *testing.T) {
+// TestCommunicateDecodeReadersMatchRetiredCompositions checks each one-decode
+// communicate reader against the retired composition it replaces over the same
+// shape corpus and deterministic generator.
+func TestCommunicateDecodeReadersMatchRetiredCompositions(t *testing.T) {
 	t.Parallel()
-	forEachCommunicateShape(t, func(raw string) {
-		want := normalizedCommunicateArgumentsWithoutMessage(json.RawMessage(raw))
-		if got := CommunicateArgumentsWithoutMessage(json.RawMessage(raw)); got != want {
-			t.Fatalf("CommunicateArgumentsWithoutMessage(%q) = %v, want %v", raw, got, want)
-		}
-	})
+	tests := []struct {
+		name  string
+		check func(t *testing.T, raw string)
+	}{
+		{
+			name: "normalize matches retired normalization",
+			check: func(t *testing.T, raw string) {
+				want := retiredNormalizeCommunicateArguments(json.RawMessage(raw))
+				if got := NormalizeCommunicateArguments(json.RawMessage(raw)); !bytes.Equal(got, want) {
+					t.Fatalf("NormalizeCommunicateArguments(%q) = %q, want %q", raw, got, want)
+				}
+			},
+		},
+		{
+			name: "message matches normalized extraction",
+			check: func(t *testing.T, raw string) {
+				want := CommunicateMessageFromArguments(retiredNormalizeCommunicateArguments(json.RawMessage(raw)))
+				if got := communicateMessageFromArguments(json.RawMessage(raw)); got != want {
+					t.Fatalf("communicateMessageFromArguments(%q) = %q, want %q", raw, got, want)
+				}
+			},
+		},
+		{
+			name: "without message matches normalized extraction",
+			check: func(t *testing.T, raw string) {
+				want := normalizedCommunicateArgumentsWithoutMessage(json.RawMessage(raw))
+				if got := CommunicateArgumentsWithoutMessage(json.RawMessage(raw)); got != want {
+					t.Fatalf("CommunicateArgumentsWithoutMessage(%q) = %v, want %v", raw, got, want)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			forEachCommunicateShape(t, func(raw string) { tt.check(t, raw) })
+		})
+	}
 }

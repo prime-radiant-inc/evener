@@ -14,47 +14,50 @@ func commTestHeader() transcript.Header {
 	return transcript.Header{SessionID: "th_pendingflush", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
 }
 
-// TestAdoptedHandleRepairsStaleBuilderBeforeFlush: a handle that never itself
-// scanned a communicate call must not read its own (stale, empty) builder
-// state when another handle wrote the pending call — it must adopt the
-// covered records and repair before pendingFlush runs (roborev finding on PR
-// #2303, round 4: "stale builder after adopt"). Covers both directions: b
-// picks up a's pending flush, and later stops showing it once a pairs the
-// call.
-func TestAdoptedHandleRepairsStaleBuilderBeforeFlush(t *testing.T) {
-	fx := fixture{header: commTestHeader(), lines: []fixtureLine{
-		entryLine(user("talk")),
-		entryLine(call1("a1")),
-	}}
-	path, lines := writeHeaderOnly(t, fx)
-	dir := t.TempDir()
-	a := openIndex(t, path, dir)
-	b := openIndex(t, path, dir)
+// A handle that never scanned a pending communicate call projects it after
+// adopting another handle's records, whether it adopts through a window read or
+// an explicit CatchUp, and drops it once the call is paired.
+func TestAdoptedHandleReadsAndCatchesUpPendingCommunicate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		callID  string
+		catchUp bool
+	}{
+		{name: "repairs on read", callID: "a1"},
+		{name: "adopts on catch-up", callID: "m1", catchUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := fixture{header: commTestHeader(), lines: []fixtureLine{
+				entryLine(user("talk")),
+				entryLine(call1(tc.callID)),
+			}}
+			path, lines := writeHeaderOnly(t, fx)
+			dir := t.TempDir()
+			a := openIndex(t, path, dir)
+			b := openIndex(t, path, dir)
 
-	appendBytes(t, path, joinLines(lines))
-	catchUp(t, a)
+			appendBytes(t, path, joinLines(lines))
+			catchUp(t, a)
 
-	// b has never scanned the pending call itself; Latest must still surface
-	// the flushed message using the records a wrote, not b's own (empty)
-	// builder.
-	want := referenceCandidates(t, path)
-	window, err := b.Latest(40)
-	if err != nil {
-		t.Fatal(err)
+			read := func(label string) {
+				if tc.catchUp {
+					catchUp(t, b)
+				}
+				want := referenceCandidates(t, path)
+				window, err := b.Latest(40)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertWindow(t, label, window, want, len(want), 40)
+			}
+			read("b's read adopts a's pending flush")
+
+			appendBytes(t, path, encodeEntry(t, 3, results(result(tc.callID, "communicate", "delivered"))))
+			catchUp(t, a)
+			read("b's read adopts a's pairing")
+		})
 	}
-	assertWindow(t, "b sees a's pending flush", window, want, len(want), 40)
-
-	// a pairs the call; b must stop showing the now-resolved flush (the
-	// inverse direction: a stale builder that still holds a resolved
-	// communicate must not re-emit it).
-	appendBytes(t, path, encodeEntry(t, 3, results(result("a1", "communicate", "delivered"))))
-	catchUp(t, a)
-	want = referenceCandidates(t, path)
-	window, err = b.Latest(40)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertWindow(t, "b sees a's pairing", window, want, len(want), 40)
 }
 
 // call1 is an assistant entry issuing a single deferred communicate call

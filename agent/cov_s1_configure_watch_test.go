@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -36,10 +37,15 @@ func TestS1Cov_clearWatchByID_NoActiveWatch(t *testing.T) {
 func TestS1Cov_configureWatch_RegisterAppendFailure(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	// The registry append prefers the batch seam; drop to the singular seam so
-	// failAppendN (which wraps appendEvent) can inject the failure.
-	jm.appendEvents = nil
-	failAppendN(jm, jobstore.EventWatchRegistered, 1)
+	appendEvents := jm.appendEvents
+	jm.appendEvents = func(events []jobstore.Event) error {
+		for _, event := range events {
+			if event.Kind == jobstore.EventWatchRegistered {
+				return errors.New("injected watch-registered append failure")
+			}
+		}
+		return appendEvents(events)
+	}
 	if _, err := jm.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"job.notification"}}); err == nil {
 		t.Fatal("configureWatch must surface the watch-registered append failure")
 	}

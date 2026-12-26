@@ -3,7 +3,8 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -298,16 +299,13 @@ func TestPersistPendingWatchSendEvictsBeforeStableVerification(t *testing.T) {
 	}
 }
 
-// TestPersistPendingWatchSendWithoutBatchSeamCommitsDurablePrefix pins the
-// fallback fixed for roborev on head 68a473c: without the AppendBatch seam
-// (jm.appendEvents == nil) a co-generated pending + eviction group has no
-// atomic write, so persistPendingWatchSend keeps the pre-batch sequential
-// protocol — pending write then commit, per-eviction applied-prefix commit.
-// When the eviction write fails after the pending event is already durable,
-// the return carries persisted=true (not a ghost ok=false that never commits
-// the durable prefix): the newcomer is in both the journal and the runtime
-// map, and the evicted key — whose terminal event never landed — stays put.
-func TestPersistPendingWatchSendWithoutBatchSeamCommitsDurablePrefix(t *testing.T) {
+// TestPersistPendingWatchSendPersistsEachEvictionOnce guards the batch path
+// against persisting an eviction's terminal events twice: once in the group
+// write and again in a per-eviction loop. A duplicated EventWatchSendEvicted
+// collapses invisibly in the durable fold (a map keyed by watch), so this
+// counts the raw journal records instead: exactly one eviction event per
+// overflow.
+func TestPersistPendingWatchSendPersistsEachEvictionOnce(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	installWatchBelowValidation(t, jm, watchArgs{
@@ -316,208 +314,67 @@ func TestPersistPendingWatchSendWithoutBatchSeamCommitsDurablePrefix(t *testing.
 		Send:   &watchSendArgs{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
-
 	build := func(target string) watchSendDelivery {
 		jm.mu.Lock()
 		defer jm.mu.Unlock()
 		return jm.watchSendSnapshot(cfg, target, "test", events.SessionEvent{SessionID: jm.sessionID})
 	}
-
-	// Fill the pending map to the cap through the durable path.
 	for i := range defaultWatchSendPendingCap {
 		if _, _, ok, err := jm.recordWatchSend(build(fmt.Sprintf("target_%d", i))); err != nil || !ok {
 			t.Fatalf("fill send %d: ok=%v err=%v", i, ok, err)
 		}
 	}
-	if len(cfg.pending) != defaultWatchSendPendingCap {
-		t.Fatalf("pending entries = %d, want %d", len(cfg.pending), defaultWatchSendPendingCap)
+	if _, _, ok, err := jm.recordWatchSend(build("target_overflow")); err != nil || !ok {
+		t.Fatalf("overflow send: ok=%v err=%v", ok, err)
 	}
-	oldestKey := cfg.pendingOrder[0]
-
-	// Drop to the singular seam (the registry fallback test
-	// TestS1Cov_configureWatch_RegisterAppendFailure uses the same shape so
-	// failAppendN can inject the failure), then fail the eviction terminal
-	// write: the pending event lands, the eviction does not.
-	jm.appendEvents = nil
-	failAppendN(jm, jobstore.EventWatchSendEvicted, 1)
-	before := len(loadJobStoreEvents(t, jm))
-
-	state, _, ok, err := jm.recordWatchSend(build("target_overflow"))
-	if err == nil || !ok {
-		t.Fatalf("overflow with failed eviction write: ok=%v err=%v, want persisted=true + the eviction failure", ok, err)
+	evicted := 0
+	for _, event := range loadJobStoreEvents(t, jm) {
+		if event.Kind == jobstore.EventWatchSendEvicted {
+			evicted++
+		}
 	}
-
-	// The pending event is durable and committed to the runtime map...
-	folded := loadWatchSendRecord(t, jm).Pending
-	if folded[state.Key] == nil {
-		t.Fatal("overflow send missing from durable pending fold after failed eviction write")
-	}
-	if got := len(loadJobStoreEvents(t, jm)); got != before+1 {
-		t.Fatalf("journal events after failed eviction write = %d, want %d (pending only, no eviction terminal)", got, before+1)
-	}
-	jm.mu.Lock()
-	_, newcomerHeld := cfg.pending[state.Key]
-	_, evictedHeld := cfg.pending[oldestKey]
-	jm.mu.Unlock()
-	if !newcomerHeld {
-		t.Fatal("overflow send missing from runtime pending map after failed eviction write")
-	}
-	// ...and the evicted key — whose terminal event never landed — is still
-	// held in both, so the journal and the runtime map agree.
-	if folded[oldestKey] == nil {
-		t.Fatal("evicted oldest key missing from durable pending fold although its eviction never landed")
-	}
-	if !evictedHeld {
-		t.Fatal("evicted oldest key missing from runtime pending map although its eviction never landed")
+	if evicted != 1 {
+		t.Fatalf("persisted %d EventWatchSendEvicted records, want exactly 1 (no double-persist)", evicted)
 	}
 }
 
-// TestRecordWatchSendsWakesOwnerOnDurablePrefix pins the roborev fix on head
-// 3541703: recordWatchSend returns ok=true alongside the failure when a
-// durable prefix already landed (persisted=true), and recordWatchSends must
-// treat that as recorded — token for caller-targeted sends, kick otherwise —
-// instead of dropping it as "already handled". Without the fix the journaled
-// pending frame stalls until unrelated activity wakes the owner.
-//
-// The fault injection reuses the nil-seam prefix-commit shape: without the
-// AppendBatch seam the pending event lands, the eviction write fails, and the
-// return carries persisted=true + the eviction failure.
-func TestRecordWatchSendsWakesOwnerOnDurablePrefix(t *testing.T) {
-	t.Parallel()
-	buildJM := func(t *testing.T, sendTo string) (*jobManager, *watchConfig, func(string) watchSendDelivery) {
-		t.Helper()
-		jm := newTestJM(t)
-		installWatchBelowValidation(t, jm, watchArgs{
-			Target: "caller",
-			Events: []string{"assistant.message"},
-			Send:   &watchSendArgs{To: sendTo},
-		})
-		cfg := onlyWatchConfigForTest(t, jm)
-		build := func(target string) watchSendDelivery {
-			jm.mu.Lock()
-			defer jm.mu.Unlock()
-			return jm.watchSendSnapshot(cfg, target, "test", events.SessionEvent{SessionID: jm.sessionID})
-		}
-		for i := range defaultWatchSendPendingCap {
-			if _, _, ok, err := jm.recordWatchSend(build(fmt.Sprintf("target_%d", i))); err != nil || !ok {
-				t.Fatalf("fill send %d: ok=%v err=%v", i, ok, err)
+// A stable watch reads its journal back after appending a frame. When that read
+// fails the frame is already durable, so the owner is still woken and the frame
+// stays pending in memory and on disk.
+func TestStableWatchFireWakesOwnerWhenReadingTheJournalBackFails(t *testing.T) {
+	fixture := newStableWatchRuntimeFixture(t, nil)
+	jm := fixture.sourceJM
+	journal := filepath.Join(jm.dir, "jobs.jsonl")
+	aside := journal + ".aside"
+
+	// The first boundary admits the enqueue before the append; the second
+	// completes it between the append and the read.
+	boundaries := 0
+	jm.watchReceiptBoundary = func() {
+		boundaries++
+		if boundaries == 2 {
+			if err := os.Rename(journal, aside); err != nil {
+				t.Fatalf("move the journal aside: %v", err)
 			}
 		}
-		return jm, cfg, build
 	}
-	failEvictionWrite := func(t *testing.T, jm *jobManager) {
-		t.Helper()
-		jm.appendEvents = nil
-		failAppendN(jm, jobstore.EventWatchSendEvicted, 1)
+	var diagnostics, kicks int
+	jm.enqueue = func(jobNotification) { diagnostics++ }
+	jm.wake = func() { kicks++ }
+	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "hello"})
+	if err := os.Rename(aside, journal); err != nil {
+		t.Fatalf("restore the journal: %v", err)
 	}
 
-	// Caller-targeted send: the durable prefix must surface as a wake token.
-	t.Run("caller token", func(t *testing.T) {
-		t.Parallel()
-		jm, cfg, build := buildJM(t, "caller")
-		failEvictionWrite(t, jm)
-		var queued []jobNotification
-		jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
-		tokens, recorded, _ := jm.recordWatchSends([]watchSendDelivery{build("target_overflow")})
-		if !recorded {
-			t.Fatal("recordWatchSends on a durable prefix: recorded=false, want true (the pending frame is journaled and owes the owner a wake)")
-		}
-		if len(tokens) != 1 {
-			t.Fatalf("recordWatchSends on a durable caller prefix: %d tokens, want 1 caller wake token", len(tokens))
-		}
-		if tokens[0].WatchSend == nil {
-			t.Fatal("caller wake token carries no watch-send token")
-		}
-		if got := tokens[0].WatchSend.Key; cfg.pending[got] == nil {
-			t.Fatal("caller wake token keys a send missing from the runtime pending map")
-		}
-		if folded := loadWatchSendRecord(t, jm).Pending; folded[tokens[0].WatchSend.Key] == nil {
-			t.Fatal("caller wake token keys a send missing from the durable pending fold")
-		}
-		// The wake token returns to the caller unqueued; the eviction failure
-		// itself already queued exactly one diagnostic at the persist site —
-		// the two coexist, which is the point of the fix.
-		if len(queued) != 1 {
-			t.Fatalf("recordWatchSends queued %d notifications itself, want 1 (the persist-site failure diagnostic)", len(queued))
-		}
-		if queued[0].WatchSend != nil {
-			t.Fatal("persist-site queue carried the wake token; tokens must return to the caller for one wake")
-		}
-		if !strings.Contains(queued[0].Reason, "pending state failed") {
-			t.Fatalf("queued diagnostic reason = %q, want the persist-site failure", queued[0].Reason)
-		}
-	})
-
-	// Delegate-targeted send: no caller token exists, so recorded=true is what
-	// still owes the owner a kick via recordWatchSendsAndKick.
-	t.Run("delegate kick", func(t *testing.T) {
-		t.Parallel()
-		jm, cfg, build := buildJM(t, "dlg_obs")
-		failEvictionWrite(t, jm)
-		var kicks int
-		jm.wake = func() { kicks++ }
-		// newTestJM leaves jm.enqueue nil, so the batch helper's token queue
-		// reports nothing queued: a recorded delegate send with no caller
-		// token must wake the owner via kick.
-		jm.recordWatchSendsAndKick([]watchSendDelivery{build("target_overflow")})
-		if kicks != 1 {
-			t.Fatalf("durable delegate prefix produced %d kicks, want 1 (recorded with no tokens must wake the owner)", kicks)
-		}
-		// And the frame the kick covers is really there: journaled and in
-		// the runtime map.
-		folded := loadWatchSendRecord(t, jm).Pending
-		if len(folded) != defaultWatchSendPendingCap+1 {
-			t.Fatalf("durable pending entries = %d, want %d (newcomer journaled, evicted key retained)", len(folded), defaultWatchSendPendingCap+1)
-		}
-		if len(cfg.pending) != defaultWatchSendPendingCap+1 {
-			t.Fatalf("runtime pending entries = %d, want %d (matches the journal)", len(cfg.pending), defaultWatchSendPendingCap+1)
-		}
-	})
-}
-
-// TestPersistPendingWatchSendPersistsEachEvictionOnce guards the batch path
-// against persisting an eviction's terminal events twice: once in the group
-// write and again in a per-eviction loop. A duplicated EventWatchSendEvicted
-// collapses invisibly in the durable fold (a map keyed by watch), so this
-// counts the raw journal records instead — exactly one eviction event per
-// overflow, on both the batch seam and the nil-seam sequential protocol.
-func TestPersistPendingWatchSendPersistsEachEvictionOnce(t *testing.T) {
-	t.Parallel()
-	for _, seam := range []string{"batch", "sequential"} {
-		t.Run(seam, func(t *testing.T) {
-			t.Parallel()
-			jm := newTestJM(t)
-			installWatchBelowValidation(t, jm, watchArgs{
-				Target: "caller",
-				Events: []string{"assistant.message"},
-				Send:   &watchSendArgs{To: "dlg_obs"},
-			})
-			cfg := onlyWatchConfigForTest(t, jm)
-			build := func(target string) watchSendDelivery {
-				jm.mu.Lock()
-				defer jm.mu.Unlock()
-				return jm.watchSendSnapshot(cfg, target, "test", events.SessionEvent{SessionID: jm.sessionID})
-			}
-			for i := range defaultWatchSendPendingCap {
-				if _, _, ok, err := jm.recordWatchSend(build(fmt.Sprintf("target_%d", i))); err != nil || !ok {
-					t.Fatalf("fill send %d: ok=%v err=%v", i, ok, err)
-				}
-			}
-			if seam == "sequential" {
-				jm.appendEvents = nil
-			}
-			if _, _, ok, err := jm.recordWatchSend(build("target_overflow")); err != nil || !ok {
-				t.Fatalf("overflow send: ok=%v err=%v", ok, err)
-			}
-			evicted := 0
-			for _, event := range loadJobStoreEvents(t, jm) {
-				if event.Kind == jobstore.EventWatchSendEvicted {
-					evicted++
-				}
-			}
-			if evicted != 1 {
-				t.Fatalf("%s seam persisted %d EventWatchSendEvicted records, want exactly 1 (no double-persist)", seam, evicted)
-			}
-		})
+	if diagnostics != 1 {
+		t.Fatalf("failed journal read queued %d diagnostics, want 1", diagnostics)
+	}
+	if kicks != 1 {
+		t.Fatalf("journaled frame kicked the owner %d times, want 1", kicks)
+	}
+	held := fixture.requireOnePending(t).state
+	durable := loadWatchSendRecord(t, jm).Pending
+	if len(durable) != 1 || durable[held.Key] == nil || durable[held.Key].DeliveryID != held.DeliveryID {
+		t.Fatalf("durable pending frames = %#v, want only delivery %s", durable, held.DeliveryID)
 	}
 }

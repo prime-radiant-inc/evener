@@ -530,18 +530,13 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 	if err := jm.appendWatchRegistryEvents(nil); err != nil {
 		t.Fatalf("append empty registry events: %v", err)
 	}
-	jm.appendEvents = nil
 	if err := jm.appendWatchRegistryEvents([]jobstore.Event{registered, cleared}); err != nil {
-		t.Fatalf("append registry fallback: %v", err)
+		t.Fatalf("append registry events: %v", err)
 	}
-	jm.appendEvents = originalAppendEvents
-	originalAppend := jm.appendEvent
-	jm.appendEvents = nil
-	jm.appendEvent = func(jobstore.Event) error { return errors.New("registry append failed") }
+	jm.appendEvents = func([]jobstore.Event) error { return errors.New("registry append failed") }
 	if err := jm.appendWatchRegistryEvents([]jobstore.Event{registered}); err == nil {
-		t.Fatal("registry fallback append failure succeeded")
+		t.Fatal("registry append failure succeeded")
 	}
-	jm.appendEvent = originalAppend
 	jm.appendEvents = originalAppendEvents
 	terminal := watchSendTerminalSnapshot{cfg: progressCfg, events: []jobstore.Event{cleared}}
 	targets := []watchConfigTerminalSnapshot{

@@ -206,7 +206,7 @@ func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T)
 	}
 	defer restored.Close()
 	var restoredFrames []string
-	for _, delivery := range restored.jobManager.pendingWatchSendDeliveries(nil) {
+	for _, delivery := range restored.jobManager.pendingWatchSendDeliveries() {
 		restoredFrames = append(restoredFrames, delivery.state.DeliveryID)
 	}
 	if !reflect.DeepEqual(restoredFrames, []string{"delivery_shell"}) {
