@@ -178,6 +178,7 @@ func TestExecuteReport(t *testing.T) {
 		name   string
 		dryRun bool
 		broken bool
+		chdir  bool
 		check  func(t *testing.T, code int, stdout, stderr string)
 	}{
 		{
@@ -206,7 +207,8 @@ func TestExecuteReport(t *testing.T) {
 			},
 		},
 		{
-			name: "duplicate source paths are visited once",
+			name:  "duplicate source paths are visited once",
+			chdir: true,
 			check: func(t *testing.T, code int, stdout, _ string) {
 				if code != 0 {
 					t.Fatalf("execute code = %d, want 0", code)
@@ -237,6 +239,10 @@ func TestExecuteReport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			opts := options{dryRun: tc.dryRun, home: home, configBase: home, stateBase: home, cwd: home}
+			if tc.chdir {
+				t.Chdir(home)
+				opts.cwd = "."
+			}
 			if tc.broken {
 				conflict := filepath.Join(home, "file")
 				writeTestFile(t, conflict, []byte("x"))
