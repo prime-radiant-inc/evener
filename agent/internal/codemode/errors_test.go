@@ -229,57 +229,6 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 func TestFormatCellError_TemplateLiteralEscapingHint(t *testing.T) {
 	t.Parallel()
 
-	t.Run("unterminated template literal gets escaping hint", func(t *testing.T) {
-		t.Parallel()
-		got := FormatCellError(CellErrorContext{
-			Code:         "const s = `hello ${world`;",
-			ErrorCode:    codemodewire.ErrCodeSyntax,
-			ErrorMessage: "SyntaxError: unterminated template literal",
-		})
-		if !strings.Contains(got, "String.raw") {
-			t.Fatalf("expected String.raw hint, got:\n%s", got)
-		}
-	})
-
-	t.Run("ReferenceError on interpolation line inside template literal gets escaping hint", func(t *testing.T) {
-		t.Parallel()
-		code := "const src = `\nprintln(s\"diff=${got.diff(want)}\")\n`;"
-		got := FormatCellError(CellErrorContext{
-			Code:         code,
-			ErrorCode:    codemodewire.ErrCodeRuntime,
-			ErrorMessage: "ReferenceError: 'got' is not defined\n    at <anonymous> (cell:2:18)",
-		})
-		if !strings.Contains(got, "String.raw") {
-			t.Fatalf("expected String.raw hint on ${...} ReferenceError, got:\n%s", got)
-		}
-	})
-
-	t.Run("TypeError on double-backtick line gets escaping hint", func(t *testing.T) {
-		t.Parallel()
-		code := "const doc = `\nstate machine (``initial_state``)\n`;"
-		got := FormatCellError(CellErrorContext{
-			Code:         code,
-			ErrorCode:    codemodewire.ErrCodeRuntime,
-			ErrorMessage: "TypeError: not a function\n    at <anonymous> (cell:2:17)",
-		})
-		if !strings.Contains(got, "String.raw") {
-			t.Fatalf("expected String.raw hint on backtick TypeError, got:\n%s", got)
-		}
-	})
-
-	t.Run("ordinary ReferenceError without template literal omits template hint", func(t *testing.T) {
-		t.Parallel()
-		code := "const x = unknownVar + 1;\nreturn x;"
-		got := FormatCellError(CellErrorContext{
-			Code:         code,
-			ErrorCode:    codemodewire.ErrCodeRuntime,
-			ErrorMessage: "ReferenceError: 'unknownVar' is not defined\n    at <anonymous> (cell:1:11)",
-		})
-		if strings.Contains(got, "String.raw") {
-			t.Fatalf("unexpected template-literal hint on ordinary ReferenceError:\n%s", got)
-		}
-	})
-
 	cases := []struct {
 		name    string
 		code    string
