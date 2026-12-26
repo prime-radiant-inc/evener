@@ -302,6 +302,73 @@ func TestPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *testing.T
 	}
 }
 
+func TestPastIndex_DeletedSessionEvictedAfterRacedRebuild(t *testing.T) {
+	const id = "02wMz5Txv1C3Hut0M8GCeB"
+	cases := []struct {
+		name       string
+		arm        func(*PastIndex, func())
+		cachedFail string
+	}{
+		{
+			name:       "swap races find probe",
+			arm:        func(idx *PastIndex, hook func()) { idx.afterFindProbe = hook },
+			cachedFail: "the deleted session stayed cached after the raced Rebuild swap",
+		},
+		{
+			name:       "rebuild swaps before probe",
+			arm:        func(idx *PastIndex, hook func()) { idx.afterFindCacheMiss = hook },
+			cachedFail: "the deleted session stayed cached after the Rebuild swap",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, proj := newPastTestProject(t)
+			writeMeta(t, proj, schema.SessionMeta{ID: id, UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
+			idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
+
+			paused := make(chan struct{})
+			release := make(chan struct{})
+			idx.SetBeforeRebuildSwapForTest(func() {
+				close(paused)
+				<-release
+			})
+			defer idx.SetBeforeRebuildSwapForTest(nil)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = idx.RebuildContext(context.Background())
+			}()
+			<-paused // the scan saw the session and is paused before its swap
+
+			var once sync.Once
+			tc.arm(idx, func() {
+				once.Do(func() {
+					if err := os.Remove(sessionMetaPath(proj, id)); err != nil {
+						t.Errorf("remove meta: %v", err)
+					}
+					close(release)
+					<-done
+				})
+			})
+			defer func() {
+				idx.afterFindProbe = nil
+				idx.afterFindCacheMiss = nil
+			}()
+
+			if got, ok := idx.Find(id); ok {
+				t.Fatalf("Find returned a session deleted before the Rebuild swap: %+v", got)
+			}
+			if _, ok := idx.findCached(id); ok {
+				t.Fatal(tc.cachedFail)
+			}
+			if got, ok := idx.Find(id); ok {
+				t.Fatalf("a later cached Find returned the evicted session: %+v", got)
+			}
+		})
+	}
+}
+
 // TestPastIndex_IndeterminateProbeMissDoesNotEvict pins the Medium: a
 // probe that cannot read a project (unlistable sessions dir) is not proof of
 // deletion, so Find must not evict a valid cached row for it — it returns the
@@ -1075,6 +1142,39 @@ func TestPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
 	got := idx.Search("cheap model", 50, 0)
 	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv47YP64RR3B9YJ" {
 		t.Fatalf("Search cheap model: got %v", got)
+	}
+}
+
+func TestPastIndex_SearchGeneratedNameAcrossBackends(t *testing.T) {
+	const id = "02wMz5Txv47YP64RR3B9YJ"
+	cases := []struct {
+		name   string
+		sqlite bool
+	}{
+		{"memory", false},
+		{"sqlite FTS", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, proj := newPastTestProject(t)
+			writeMeta(t, proj, schema.SessionMeta{
+				ID:             id,
+				Name:           "Launch Config Cheap Model",
+				OriginalPrompt: "unrelated original prompt",
+				UpdatedAt:      time.Now(),
+			})
+			stateGlob := filepath.Join(root, "projects", "*")
+			var idx *PastIndex
+			if tc.sqlite {
+				idx = newRebuiltPastIndexWithDB(t, stateGlob, filepath.Join(root, ".evener", "index.db"))
+			} else {
+				idx = newRebuiltPastIndex(t, stateGlob)
+			}
+			got := idx.Search("cheap model", 50, 0)
+			if len(got) != 1 || got[0].Row().ID != id {
+				t.Fatalf("Search cheap model: got %v", got)
+			}
+		})
 	}
 }
 
