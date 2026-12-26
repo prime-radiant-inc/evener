@@ -44,7 +44,7 @@ func TestConfineKeepsTheCommandEnvironmentOffTheLauncher(t *testing.T) {
 	t.Run("bwrap", func(t *testing.T) {
 		for _, trusted := range []bool{false, true} {
 			rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
-			w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+			w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 			if err != nil {
 				t.Fatalf("NewWrapper: %v", err)
 			}
@@ -68,12 +68,12 @@ func TestConfineKeepsTheCommandEnvironmentOffTheLauncher(t *testing.T) {
 		rp.Backend = BackendSeatbelt
 		sessionTmp := t.TempDir()
 		realWrap := wrapSeatbelt
-		wrapSeatbelt = func(argv []string, stubPolicy ResolvedPolicy, stubTmp, _ string) ([]string, error) {
-			text, params := SeatbeltPolicy(stubPolicy, stubTmp, nil)
+		wrapSeatbelt = func(argv []string, stubPolicy ResolvedPolicy, stubDirs SessionDirs, _ string) ([]string, error) {
+			text, params := SeatbeltPolicy(stubPolicy, stubDirs, nil)
 			return seatbeltArgs("/usr/bin/sandbox-exec", text, params, argv), nil
 		}
 		t.Cleanup(func() { wrapSeatbelt = realWrap })
-		w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", sessionTmp)
+		w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", SessionDirs{Scratch: sessionTmp})
 		if err != nil {
 			t.Fatalf("NewWrapper: %v", err)
 		}

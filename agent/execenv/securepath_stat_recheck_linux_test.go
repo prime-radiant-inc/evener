@@ -240,7 +240,7 @@ func TestSandboxWriteRecheckCaseFoldedLeavesAndMkdirConfinement(t *testing.T) {
 		MaskedPaths: []string{maskedSub},
 	}
 	pol.Git.ProtectedPaths = []string{gitConfigWorktree, gitHooks}
-	s := newSandboxFS(pol, "")
+	s := newSandboxFS(pol)
 	t.Cleanup(s.close)
 
 	// Symlinked-root-ancestor mkdir bypass is denied even without canonicalRecheckRequired.

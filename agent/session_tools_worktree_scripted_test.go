@@ -539,6 +539,10 @@ func (g *scriptedWorktreeGit) add(lockReason, name, path, baseSHA string) (strin
 	if err := os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
 		return "", err
 	}
+	// The entry points back at its worktree, as git writes it.
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.Join(path, ".git")+"\n"), 0o644); err != nil {
+		return "", err
+	}
 	g.branches[name] = baseSHA
 	g.entries[path] = &scriptedWorktreeEntry{path: path, branch: name, head: baseSHA, lockReason: lockReason, managed: true}
 	return "", nil

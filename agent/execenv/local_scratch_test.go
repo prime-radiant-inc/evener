@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // TestEnsureSessionScratchOpensNamedScratchOnce pins the eager named-scratch
@@ -33,7 +35,7 @@ func TestEnsureSessionScratchOpensNamedScratchOnce(t *testing.T) {
 	if !created {
 		t.Fatal("first EnsureSessionScratch did not report a newly provisioned scratch")
 	}
-	want := filepath.Join(canonicalBase, "evener-scratch-EAGERROOT", "EAGERSESS")
+	want := sandbox.SessionScratchDirPath(canonicalBase, "EAGERROOT", "EAGERSESS")
 	if dir != want {
 		t.Fatalf("EnsureSessionScratch = %q, want the named scratch %q", dir, want)
 	}
@@ -61,7 +63,7 @@ func TestEnsureSessionScratchOpensNamedScratchOnce(t *testing.T) {
 // TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack pins the
 // failure contract: a contended named scratch returns the error without
 // latching the unsandboxed failure flag and without minting a disposable
-// evener-sandbox-* directory, so a retry once the contention clears succeeds
+// disposable directory, so a retry once the contention clears succeeds
 // in the session's own directory.
 func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T) {
 	t.Parallel()
@@ -109,17 +111,13 @@ func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T
 	if provisioned != nil {
 		t.Errorf("a transient named-scratch failure left a provisioned scratch: %q", provisioned.Dir)
 	}
-	entries, err := os.ReadDir(canonicalBase)
+	user := sandbox.UserTempDir(canonicalBase)
+	entries, err := os.ReadDir(user)
 	if err != nil {
-		t.Fatalf("ReadDir(%q): %v", canonicalBase, err)
+		t.Fatalf("ReadDir(%q): %v", user, err)
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "evener-sandbox-") {
-			t.Fatalf("a transient named-scratch failure minted a disposable scratch %q", entry.Name())
-		}
-	}
-	if len(entries) != 1 || entries[0].Name() != "evener-scratch-CONTENDROOT" {
-		t.Fatalf("scratch base holds %v, want only the contender's tree", entries)
+	if len(entries) != 1 || entries[0].Name() != "scratch" {
+		t.Fatalf("per-user directory holds %v, want only named scratch and no disposable one", entries)
 	}
 
 	// Clearing the contention lets the retry land in the same session directory.
@@ -136,7 +134,7 @@ func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T
 	if !created {
 		t.Error("retry after contention cleared did not report a newly provisioned scratch")
 	}
-	want := filepath.Join(canonicalBase, "evener-scratch-CONTENDROOT", "CONTENDSESS")
+	want := sandbox.SessionScratchDirPath(canonicalBase, "CONTENDROOT", "CONTENDSESS")
 	if dir != want {
 		t.Errorf("retry scratch = %q, want %q", dir, want)
 	}
@@ -144,7 +142,7 @@ func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T
 
 // TestEnsureSessionScratchUnnamedMintsDisposable pins the unnamed/test shape:
 // an environment with no scratch identity still provisions a disposable
-// evener-sandbox-* directory eagerly, which is what stateless tests and
+// directory eagerly, which is what stateless tests and
 // library embeddings rely on.
 func TestEnsureSessionScratchUnnamedMintsDisposable(t *testing.T) {
 	t.Parallel()
@@ -167,10 +165,33 @@ func TestEnsureSessionScratchUnnamedMintsDisposable(t *testing.T) {
 	if !created {
 		t.Fatal("unnamed EnsureSessionScratch did not report a newly provisioned scratch")
 	}
-	if filepath.Dir(dir) != canonicalBase || !strings.HasPrefix(filepath.Base(dir), "evener-sandbox-") {
+	if filepath.Dir(dir) != filepath.Join(sandbox.UserTempDir(canonicalBase), "disposable") {
 		t.Fatalf("unnamed scratch = %q, want a disposable directory in %q", dir, canonicalBase)
 	}
 	if _, createdAgain, err := env.EnsureSessionScratch(); err != nil || createdAgain {
 		t.Fatalf("second unnamed EnsureSessionScratch: created=%v err=%v", createdAgain, err)
+	}
+}
+
+// A workspace that contains the temp dir still gets its scratch there.
+func TestScratchInsideWorkspace(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := NewLocalExecutionEnvironment(base)
+	env.sandboxTmpBase = base
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
+
+	dir, _, err := env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("EnsureSessionScratch: %v", err)
+	}
+	if !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		t.Fatalf("scratch = %q, want a path under the workspace's temp base %q", dir, base)
 	}
 }

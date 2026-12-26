@@ -30,7 +30,7 @@ import (
 // OPENAI_BASE_URL / provider key envs) explicitly.
 //
 // Both throwaway roots live inside a private host temp that also collects the
-// session scratch and temp containers the sessions under test retain at close.
+// session scratch and temp directories the sessions under test retain at close.
 // The self-exec helper children inherit it (sandboxtest.RootVar), so the roots
 // their own TestMain creates land inside it too: several are killed by a signal
 // or leave through os.Exit on purpose and never reach their own cleanup.

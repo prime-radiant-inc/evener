@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -602,6 +603,47 @@ func TestSessionDeleteRemovesTheTreeInTheDaemonsTempDir(t *testing.T) {
 	}
 	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
 		t.Errorf("the delete left the tree %s in the daemon's temp dir: %v", tree, err)
+	}
+}
+
+// A delegate can keep its scratch in another base than its root. Deleting the
+// root removes its tree from the bases its delegates recorded too.
+func TestSessionDeleteRemovesTheTreeInADelegatesTempDir(t *testing.T) {
+	hubTmp, rootTmp, delegateTmp := testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
+	root := t.TempDir()
+	project, err := identifier.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root, "projects", project.ID)
+	rootID, childID := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
+	now := time.Now()
+	for _, meta := range []schema.SessionMeta{
+		{ID: rootID, ScratchTempDir: rootTmp},
+		{ID: childID, ScratchTempDir: delegateTmp, ParentSessionID: rootID},
+	} {
+		meta.CreatedAt, meta.UpdatedAt = now, now
+		meta.EnvInfo = schema.EnvironmentInfo{WorkingDir: project.CanonicalPath}
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	var trees []string
+	for _, base := range []string{rootTmp, delegateTmp} {
+		t.Setenv("TMPDIR", base)
+		trees = append(trees, mintEndedScratchTree(t, rootID, childID))
+	}
+	t.Setenv("TMPDIR", hubTmp)
+
+	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
+	if resp := mustDeleteSession(t, web, rootID); !slices.Contains(resp.Deleted, rootID) {
+		t.Fatalf("session should have been deleted: %+v", resp)
+	}
+	for _, tree := range trees {
+		if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+			t.Errorf("the delete left the tree %s: %v", tree, err)
+		}
 	}
 }
 

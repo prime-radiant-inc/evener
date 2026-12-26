@@ -654,7 +654,7 @@ describe("bindServedPath", () => {
   });
 
   it("falls back to the scratch directory after the working directory and artifacts", () => {
-    const scratchDir = "/tmp/evener-scratch-s1/s1";
+    const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
     expect(bindServedPath(`${scratchDir}/shot.png`, cwd, { artifactsDir, scratchDir })).toMatchObject({
       path: "shot.png",
       cwd: scratchDir,
@@ -667,7 +667,7 @@ describe("bindServedPath", () => {
   });
 
   it("serves nothing outside every root, or when a root is not advertised", () => {
-    const scratchDir = "/tmp/evener-scratch-s1/s1";
+    const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
     expect(bindServedPath("/etc/passwd", cwd, { artifactsDir, scratchDir })).toBeUndefined();
     expect(bindServedPath(`${artifactsDir}/report.md`, cwd, {})).toBeUndefined();
     expect(bindServedPath(`${artifactsDir}/report.md`, cwd)).toBeUndefined();
@@ -676,7 +676,7 @@ describe("bindServedPath", () => {
 });
 
 describe("scratch-rooted references", () => {
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
 
   it("binds an absolute scratch path relative to the scratch directory", () => {
     expect(bindScratchPath(`${scratchDir}/shot-1.png`, scratchDir)).toEqual({
@@ -691,7 +691,7 @@ describe("scratch-rooted references", () => {
   it("refuses a path outside the scratch directory, a traversal, and a missing root", () => {
     for (const value of [
       "/etc/passwd",
-      "/tmp/evener-scratch-s2/s2/shot.png",
+      "/tmp/evener-1000/scratch/s2/s2/shot.png",
       `${scratchDir}/../s2/shot.png`,
       `${scratchDir}/../../etc/passwd`,
       `${scratchDir}/`,
@@ -704,7 +704,7 @@ describe("scratch-rooted references", () => {
 
 describe("worktree and scratch code-span paths", () => {
   const worktreeCwd = "/home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix";
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
   const artifactsDir = "/state/projects/p/sessions/s1/artifacts";
 
   it("binds relative and absolute code spans inside a worktree", () => {
@@ -762,7 +762,7 @@ describe("worktree and scratch code-span paths", () => {
     ).toEqual([
       {
         start: 14,
-        end: 57,
+        end: 62,
         reference: {
           path: "logs/server.log.1",
           cwd: scratchDir,
@@ -788,7 +788,7 @@ describe("rebindFileReference on an artifacts reference", () => {
 
 describe("resolveFileLink", () => {
   const artifactsDir = "/state/projects/p/sessions/s1/artifacts";
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
 
   it("binds a plain markdown path against the working directory", () => {
     expect(resolveFileLink("docs/plan.md", cwd, { artifactsDir })).toMatchObject({ path: "docs/plan.md", cwd });
@@ -836,7 +836,7 @@ describe("resolveFileLink", () => {
 });
 
 describe("attached-root references", () => {
-  const upload = "/tmp/evener-scratch-a/s1/uploads/big.png";
+  const upload = "/tmp/evener-1000/scratch/a/s1/uploads/big.png";
 
   it("binds a staged upload's absolute path with its attachment display name", () => {
     expect(bindAttachedFilePath(upload, "big.png", { forceFile: true })).toEqual({

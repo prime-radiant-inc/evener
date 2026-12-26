@@ -6,52 +6,6 @@ import (
 	"testing"
 )
 
-// TestCreateFileIfAbsent_Success covers the happy path of createFileIfAbsent.
-func TestCreateFileIfAbsent_Success(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "testfile")
-	if err := createFileIfAbsent(path, "content\n"); err != nil {
-		t.Fatalf("createFileIfAbsent: %v", err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "content\n" {
-		t.Fatalf("content = %q, want %q", got, "content\n")
-	}
-}
-
-// TestCreateFileIfAbsent_AlreadyExists covers the EEXIST path (line 116-118):
-// linking onto an existing file returns nil (success).
-func TestCreateFileIfAbsent_AlreadyExists(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "existing")
-	if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := createFileIfAbsent(path, "newcontent"); err != nil {
-		t.Fatalf("createFileIfAbsent on existing file should succeed: %v", err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "original" {
-		t.Fatalf("content = %q, want original unchanged", got)
-	}
-}
-
-// TestCreateFileIfAbsent_TempCreateError covers the error when the
-// temp directory does not exist (line 99-100).
-func TestCreateFileIfAbsent_TempCreateError(t *testing.T) {
-	// Parent directory does not exist → CreateTemp fails.
-	path := filepath.Join(t.TempDir(), "nonexistent_dir", "testfile")
-	if err := createFileIfAbsent(path, "content"); err == nil {
-		t.Fatal("expected error for missing parent directory")
-	}
-}
-
 // TestAcquireScratchLease_Success covers the happy path.
 func TestAcquireScratchLease_Success(t *testing.T) {
 	dir := t.TempDir()

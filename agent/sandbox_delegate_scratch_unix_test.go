@@ -30,7 +30,7 @@ func TestDiscardRestoredCandidateKeepsItsNamedSandboxScratch(t *testing.T) {
 	if err := local.EnableSandbox(sbxResolve(t, facts, lane, sandbox.ModeWorkspaceWrite)); err != nil {
 		t.Fatalf("EnableSandbox: %v", err)
 	}
-	tmp := local.Wrapper.SessionTmp()
+	tmp := local.Wrapper.ScratchDir()
 	child.ownsEnv = true
 	child.discardRestoredCandidate()
 	// The scratch is named after the session, so it is kept for a later restore

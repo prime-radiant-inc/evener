@@ -135,7 +135,7 @@ func TestStartRefusalAppliesOnlyToTheUnwrappedArgvRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	wrapper, err := sandbox.NewWrapper(policy, "/usr/bin/bwrap", "/session/tmp")
+	wrapper, err := sandbox.NewWrapper(policy, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: "/session/tmp"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

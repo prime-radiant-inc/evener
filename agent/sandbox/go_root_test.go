@@ -495,3 +495,92 @@ func TestProbeGoRootNamesAToolchainBuiltForEitherDarwinArchitecture(t *testing.T
 		})
 	}
 }
+
+// TestARestrictedSessionsToolchainIsNotGrantedToSandboxesInsideItsWorkspace: a
+// sandbox for a folder or repository inside a restricted session's workspace gets
+// no read root for a toolchain the session can write, however far it is derived.
+// One outside the workspace is granted to each of them.
+func TestARestrictedSessionsToolchainIsNotGrantedToSandboxesInsideItsWorkspace(t *testing.T) {
+	t.Parallel()
+	workspace := testfs.CanonicalTempDir(t)
+	folder := filepath.Join(workspace, "folder")
+	deeper := filepath.Join(folder, "deeper")
+	inside, outside := filepath.Join(workspace, "sdk", "go"), goRootDir(t)
+	for _, dir := range []string{deeper, filepath.Join(inside, "bin")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for toolchain, granted := range map[string]bool{inside: false, outside: true} {
+		for name, host := range goRootHosts(toolchain) {
+			rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{folder, deeper} {
+				own, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				child, err := rp.AcceptDerived(own)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := namesToolchain(child.Spawned.ReadRoots, toolchain); got != granted {
+					t.Errorf("%s: toolchain %s granted in %s = %v, want %v", name, toolchain, dir, got, granted)
+				}
+				rp = child
+			}
+		}
+	}
+}
+
+// TestSandboxesRefuseAToolchainThatMovedAfterTheSessionStarted: the toolchain is
+// recorded like every read root, so a sandbox derived once its path leads
+// elsewhere is refused.
+func TestSandboxesRefuseAToolchainThatMovedAfterTheSessionStarted(t *testing.T) {
+	t.Parallel()
+	for name, host := range goRootHosts(goRootDir(t)) {
+		cwd := mainRepo(t)
+		rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := host.GoRoot + "-" + name
+		if err := os.Rename(host.GoRoot, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, host.GoRoot); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rp.ReRoot(cwd); err == nil {
+			t.Errorf("%s: a sandbox was derived with the toolchain at another place", name)
+		}
+		if err := os.Remove(host.GoRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(moved, host.GoRoot); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestRestrictedKeepsAMaskedToolchainHidden: a toolchain in a masked place is
+// not granted, and a mask inside a granted one stays.
+func TestRestrictedKeepsAMaskedToolchainHidden(t *testing.T) {
+	t.Parallel()
+	for name, host := range goRootHosts(goRootDir(t)) {
+		for masked, granted := range map[string]bool{filepath.Dir(host.GoRoot): false, filepath.Join(host.GoRoot, "private"): true} {
+			rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, DenylistAdd: []string{masked}}, host, mainRepo(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := namesToolchain(rp.Spawned.ReadRoots, host.GoRoot); got != granted {
+				t.Errorf("%s: toolchain granted with %s masked = %v, want %v", name, masked, got, granted)
+			}
+			if !slices.Contains(rp.MaskedPaths, masked) {
+				t.Errorf("%s: %s is not masked", name, masked)
+			}
+		}
+	}
+}

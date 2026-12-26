@@ -84,7 +84,7 @@ func TestRelocatedProviderFilesAreMasked(t *testing.T) {
 		host := probedBwrapHost(t, map[string]string{"EVENER_PROVIDERS_CONFIG": providers})
 		assertSecret(t, host, cwd, providers, sibling)
 		assertReadable(t, host, cwd, neighbour, other)
-		args := buildBwrapArgv(mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd), "", cwd)
+		args := buildBwrapArgv(mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd), SessionDirs{}, cwd)
 		for _, path := range []string{providers, sibling} {
 			if !hasSeq(args, "--ro-bind", "/dev/null", path) {
 				t.Errorf("bwrap must mask %q: %v", path, args)

@@ -1,7 +1,10 @@
 package execenv
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -138,7 +141,7 @@ func TestWithWorkingDirectoryReRootDepthInheritance(t *testing.T) {
 func TestWithWorkingDirectoryReRootsWrapper(t *testing.T) {
 	laneA, laneB, home := twoLanes(t)
 	rp := resolvedAt(t, home, laneA, sandbox.ModeWorkspaceWrite)
-	w, err := sandbox.NewWrapper(*rp, "/usr/bin/bwrap", t.TempDir())
+	w, err := sandbox.NewWrapper(*rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -167,7 +170,7 @@ func TestWithWorkingDirectoryReRootsWrapper(t *testing.T) {
 func TestWithWorkingDirectoryReRootRefusesUnsatisfiable(t *testing.T) {
 	laneA, _, home := twoLanes(t)
 	rp := resolvedAt(t, home, laneA, sandbox.ModeRestricted)
-	w, err := sandbox.NewWrapper(*rp, "/usr/bin/bwrap", t.TempDir())
+	w, err := sandbox.NewWrapper(*rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -218,7 +221,7 @@ func TestEnableSandboxProvisionsAndRetainsSessionTmp(t *testing.T) {
 	if env.Wrapper == nil {
 		t.Fatal("EnableSandbox must build a bwrap kernel wrapper")
 	}
-	tmp := env.Wrapper.SessionTmp()
+	tmp := env.Wrapper.ScratchDir()
 	if tmp == "" {
 		t.Fatal("wrapper must carry a session tmp")
 	}
@@ -255,7 +258,7 @@ func TestDisposeSandboxScratch(t *testing.T) {
 	if err := owner.EnableSandbox(resolvedAt(t, home, laneA, sandbox.ModeWorkspaceWrite)); err != nil {
 		t.Fatalf("owner EnableSandbox: %v", err)
 	}
-	ownerTmp := owner.Wrapper.SessionTmp()
+	ownerTmp := owner.Wrapper.ScratchDir()
 	if _, err := os.Stat(ownerTmp); err != nil {
 		t.Fatalf("owner session tmp must exist after EnableSandbox: %v", err)
 	}
@@ -265,14 +268,14 @@ func TestDisposeSandboxScratch(t *testing.T) {
 	if err := fresh.EnableSandbox(resolvedAt(t, home, laneB, sandbox.ModeWorkspaceWrite)); err != nil {
 		t.Fatalf("fresh EnableSandbox: %v", err)
 	}
-	freshTmp := fresh.Wrapper.SessionTmp()
+	freshTmp := fresh.Wrapper.ScratchDir()
 
 	fresh.DisposeSandboxScratch()
 	if _, err := os.Stat(freshTmp); !os.IsNotExist(err) {
 		t.Fatalf("DisposeSandboxScratch must remove the env's own scratch, stat err = %v", err)
 	}
-	if fresh.ownedSessionTmp != nil {
-		t.Error("DisposeSandboxScratch must clear ownedSessionTmp")
+	if fresh.ownedScratch != nil {
+		t.Error("DisposeSandboxScratch must clear ownedScratch")
 	}
 	if _, err := os.Stat(ownerTmp); err != nil {
 		t.Fatalf("disposing one env's scratch must NOT remove another's: %v", err)
@@ -288,7 +291,64 @@ func TestEnableSandboxOffIsNoOp(t *testing.T) {
 	if err := env.EnableSandbox(nil); err != nil {
 		t.Fatalf("EnableSandbox(nil): %v", err)
 	}
-	if env.Wrapper != nil || env.ownedSessionTmp != nil {
+	if env.Wrapper != nil || env.ownedScratch != nil {
 		t.Errorf("off EnableSandbox must not provision a wrapper or tmp")
+	}
+}
+
+// TestWithWorkingDirectoryRefusedReRootRefusesEveryUse: a re-root into another
+// repository is refused, and the refused environment runs no command, confines
+// every spawn to a refusal, writes and reads no file, and cannot be re-enabled.
+func TestWithWorkingDirectoryRefusedReRootRefusesEveryUse(t *testing.T) {
+	laneA, _, home := twoLanes(t)
+	otherLane, _, _ := twoLanes(t)
+	rp := resolvedAt(t, home, laneA, sandbox.ModeWorkspaceWrite)
+	env := NewLocalExecutionEnvironment(laneA)
+	env.Sandbox = rp
+
+	child := env.WithWorkingDirectory(otherLane)
+	if _, ok := errors.AsType[*sandbox.RefusalError](child.SandboxReRootError()); !ok {
+		t.Fatalf("a re-root into another repository must be refused: %v", child.SandboxReRootError())
+	}
+	if _, err := child.ExecCommand(context.Background(), "true", 0, "", nil); err == nil {
+		t.Error("a refused environment ran a command")
+	}
+	if h, err := child.SpawnPipeArgv(context.Background(), "true", nil, nil); err == nil {
+		h.Kill()
+		_, _ = h.Wait()
+		t.Error("a refused environment spawned a pipe worker")
+	}
+	if err := child.KernelWrapper().Confirm(context.Background()); err == nil {
+		t.Error("a refused environment's spawn wrapper confirmed")
+	}
+	if err := child.KernelWrapper().Confine(exec.Command("true"), otherLane); err == nil {
+		t.Error("a refused environment's spawn wrapper confined a command")
+	}
+	target := filepath.Join(otherLane, "written")
+	_, err := child.WriteFile(target, "x")
+	requireStoredRefusal(t, "write_file", err)
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("a refused environment left a file behind: %v", err)
+	}
+	_, err = child.ReadFile(filepath.Join(otherLane, ".git"), nil, nil)
+	requireStoredRefusal(t, "read_file", err)
+	_, err = child.EditFile(filepath.Join(otherLane, ".git"), "a", "b", false)
+	requireStoredRefusal(t, "edit_file", err)
+	_, err = child.ListDirectory(otherLane, 1)
+	requireStoredRefusal(t, "list_dir", err)
+	_, err = child.Glob(context.Background(), "*", otherLane)
+	requireStoredRefusal(t, "glob", err)
+	_, err = child.Grep(context.Background(), "x", otherLane, "", false, 10, "content")
+	requireStoredRefusal(t, "grep", err)
+	if err := child.EnableSandbox(resolvedAt(t, home, otherLane, sandbox.ModeWorkspaceWrite)); err == nil {
+		t.Error("EnableSandbox cleared an earlier refusal")
+	}
+}
+
+// requireStoredRefusal fails unless err is the environment's stored refusal.
+func requireStoredRefusal(t *testing.T, op string, err error) {
+	t.Helper()
+	if _, ok := errors.AsType[*sandbox.RefusalError](err); !ok {
+		t.Errorf("%s in a refused environment: want the stored refusal, got %T %v", op, err, err)
 	}
 }

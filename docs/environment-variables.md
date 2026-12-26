@@ -19,7 +19,7 @@ None of these are secrets.
 | Variable | Purpose |
 | --- | --- |
 | `EVENER_ALLOWED_DECISIONS` | Allowed `communicate.output.decision` values for workflow routing, as a JSON array or comma-separated list. Not tool approval modes. |
-| `EVENER_HOST_TEMP_BASES` | OS path list of absolute directories that replaces `/tmp` and `/var/tmp` as the bases for session temp directories and the startup scratch cleanup. Each must be a world-writable sticky directory. Empty or malformed is refused. |
+| `EVENER_HOST_TEMP_BASES` | OS path list of absolute directories that replaces the system temp directory, `/tmp` and `/var/tmp` as the places for session temp directories, for the scratch of a sandboxed session that can write the system temp directory, and for the startup cleanup of both. Each must be a world-writable sticky directory. Empty or malformed is refused. |
 | `EVENER_HUB_LISTEN_ADDR` | Hub listen address, `host:port`. Overrides `addr` in `hub.toml`. |
 | `EVENER_HUB_URL` | Hub origin, HTTP(S), for development tooling that connects as a client. |
 | `EVENER_LAUNCH_CONFIG_ROOT` | Folder holding `launch.toml` and per-project launch settings. |
@@ -114,9 +114,9 @@ Keys are secrets.
 | `GOMAXPROCS` | Processors an Evener process runs its Go code on. Unset or empty limits a session daemon (`evener serve`) to 4; an exported value is honored. The limit of 4 does not reach commands the agent runs; an exported value is inherited like any other variable. |
 | `CARGO_HOME`, `RUSTUP_HOME`, `NVM_DIR`, `PYENV_ROOT` | Toolchain paths inherited by core command environments. |
 | `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Detecting a headless or graphical login. |
-| `TMPDIR` | Temporary directory, depending on the session. |
+| `TMPDIR` | Temporary directory. Evener keeps its files under it, and gives agent commands their own (below). |
 
-Evener gives agent commands `EVENER_SCRATCH_DIR` for private session files. With the sandbox off, `TMPDIR` can be readable and writable by everyone on the machine, so don't put secrets there. Detached jobs don't keep session scratch. See [Sandboxing](sandboxing.md).
+Every session gives agent commands two directories, sandboxed or not. `EVENER_SCRATCH_DIR` is private and kept until the session is archived or deleted. `TMPDIR` is removed when the session ends, and other users on the machine can read it, so secrets belong in scratch. Both are in `evener-<uid>` under the system temp directory; where that directory is private, as on macOS, `TMPDIR` is under `/tmp`. A sandboxed session that can write that directory gets both under `/tmp` or `/var/tmp` instead. If an agent's command starts `evener` inside a sandbox, that session's scratch can be inside the first session's `TMPDIR`; `evener` then warns that it is deleted with it. Detached jobs don't get the scratch directory. See [Sandboxing](sandboxing.md).
 
 ## Credential references aren't shell exports
 

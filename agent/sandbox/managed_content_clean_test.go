@@ -30,7 +30,7 @@ func TestBwrapCleanManagedRootSkipsWalkButUserSkillsStillWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--ro-bind", cache, cache) {
 		t.Errorf("clean managed root must stay granted: %v", args)
 	}
@@ -62,7 +62,7 @@ func TestBwrapUnverifiedManagedRootKeepsWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--ro-bind", cache, cache) || !hasSeq(args, "--tmpfs", cacheGit) {
 		t.Errorf("unverified managed root must keep its grant and walk: %v", args)
 	}
@@ -99,7 +99,7 @@ func TestSeatbeltCleanManagedRootSkipsLinkedTargetWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+		text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 		if !strings.Contains(text, `regex #"`+gitBelowRootRegex(cache)+`"`) {
 			t.Errorf("Seatbelt must keep its path-free .git name rule for a clean managed root:\n%s", text)
 		}
@@ -124,7 +124,7 @@ func TestSeatbeltCleanManagedRootSkipsLinkedTargetWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, unverifiedParams := SeatbeltPolicy(unverified, "/evener-session-tmp", identityCanon)
+	_, unverifiedParams := SeatbeltPolicy(unverified, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 	foundCache := false
 	foundSkill := false
 	for _, p := range unverifiedParams {
@@ -218,7 +218,7 @@ func TestProbeResolveSeatbeltWithASymlinkedManagedRoot(t *testing.T) {
 	if rp.ManagedWalkExempt(resolve(filepath.Join(configBase, "evener", "skills"))) {
 		t.Fatal("user-skills root was exempted")
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", resolve)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, resolve)
 	for _, p := range params {
 		if p.Path == resolve(cacheTarget) {
 			t.Errorf("symlinked managed root was still walked: %s", p.Path)

@@ -24,8 +24,8 @@ func restoreWithSandbox(t *testing.T, mode string, prober sandbox.Prober) (*exec
 	c.Register(&fakeAdapter{name: "openai"})
 
 	meta := schema.SessionMeta{
-		// Unpersisted sessions of one process share a state root, and each
-		// removes its own work dir when it closes.
+		// Unpersisted sessions in one process share a state root, and each
+		// removes its work dir there on close, so parallel tests need their own ID.
 		ID:        identifier.MustNewSessionID(),
 		ProfileID: "openai",
 		Model:     "gpt-5.2",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# report-tmp-debris.sh — size the per-session scratch this repo's tooling leaves
-# in /tmp (kata gmpr, kata td3g). Reports only; never deletes anything.
+# report-tmp-debris.sh — size the scratch and temp that sessions and tooling
+# leave in /tmp (kata gmpr, kata td3g). Reports only; never deletes anything.
 #
 # Why this exists: when the repo volume hits its disk floor, the biggest single
 # pocket of reclaimable space has not been anything git can see. Measured
@@ -26,7 +26,14 @@
 # caller can point this at a throwaway tree instead of the real /tmp.
 # /tmp is scanned rather than $TMPDIR because that is where the
 # debris is: on macOS $TMPDIR is a per-user /var/folders path, and the entries
-# this reports were created against an explicit /tmp path.
+# this reports were created against an explicit /tmp path. Session scratch on
+# macOS is under $TMPDIR: point EVENER_TMP_DEBRIS_ROOT there to size it.
+#
+# A per-user evener-<uid>/ directory is reported session by session:
+# scratch/<root session>, tmp/<session> and disposable/<random>. A scratch tree
+# is kept until its root session is archived or deleted, so archive the session
+# in the hub rather than removing its tree; a temp directory goes when its
+# session ends.
 set -uo pipefail
 
 # How many entries the human report lists. The rest are summarised in one line.
@@ -70,6 +77,18 @@ human_kb() {
 entries=()
 for entry in "$root"/evener*; do
 	[ -e "$entry" ] || continue # unmatched glob stays literal
+	if [[ -d $entry && ${entry##*/} =~ ^evener-[0-9]+$ ]]; then
+		if [ ! -r "$entry" ]; then
+			echo "report-tmp-debris: cannot look inside another user's $entry" >&2
+			continue
+		fi
+		# It holds every session's directories, live ones included, so list
+		# each of those and never the directory as a whole.
+		for sub in "$entry"/scratch/* "$entry"/tmp/*/ "$entry"/disposable/{*,.*.reclaiming}; do
+			[ -e "$sub" ] && entries+=("${sub%/}")
+		done
+		continue
+	fi
 	entries+=("$entry")
 done
 
@@ -122,7 +141,7 @@ for row in "${sized[@]}"; do
 	# not move when something writes deeper inside it.
 	recent=""
 	[ -n "$(find "$path" -maxdepth 0 -mtime -1 2>/dev/null)" ] && recent="  RECENT"
-	printf '  %-44s %8s  mtime %s%s\n' "$(basename "$path")" "$(human_kb "$kb")" "$mtime" "$recent"
+	printf '  %-44s %8s  mtime %s%s\n' "${path#"$root"/}" "$(human_kb "$kb")" "$mtime" "$recent"
 done
 if [ "${#sized[@]}" -gt "$MAX_LISTED" ]; then
 	rest_kb=0
@@ -157,6 +176,10 @@ if [ -n "$repo_root" ]; then
 fi
 
 cat <<MSG
+An evener-<uid>/scratch/ entry belongs to a session: archive the session in the
+hub instead of removing it here. An evener-<uid>/tmp/ entry can belong to a
+running session, and goes when that session ends.
+
 Nothing here was deleted, and nothing in this repo deletes it: a scratch
 checkout can hold a never-pushed experiment, and RECENT means a session may
 still be writing there. Review each entry, then remove it by hand — the bulk

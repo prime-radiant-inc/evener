@@ -468,12 +468,8 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	// scratch owner, not this session's own id.
 	scratchDirSessionID := ""
 	// The base recorded is the one the session's scratch was actually allocated
-	// in — allocation refuses a temp base inside the session's workspace and
-	// falls back to the user cache dir, and a hub that searched the refused
-	// base first would find a retained old tree there instead of the session's
-	// current scratch — or this process's temp dir while no scratch exists yet,
-	// which the archive removal path still needs to find a tree an earlier run
-	// recorded.
+	// in, or this process's temp dir while no scratch exists yet, which the
+	// archive removal path still needs to find a tree an earlier run recorded.
 	scratchTempDir := sandbox.ProcessScratchTempDir()
 	// This runs under s.mu, so it reads s.env directly rather than through
 	// currentEnv.

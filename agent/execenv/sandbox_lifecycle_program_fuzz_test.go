@@ -3,10 +3,13 @@
 package execenv
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,9 +61,21 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	worktree := filepath.Join(home, "worktree")
 	lane := filepath.Join(home, "lane")
 	tmpBase := filepath.Join(base, "sandbox-tmp")
-	for _, dir := range []string{filepath.Join(worktree, ".git"), filepath.Join(lane, ".git"), tmpBase} {
+	// lane is a linked worktree of worktree's repository.
+	common := filepath.Join(worktree, ".git")
+	entry := filepath.Join(common, "worktrees", "lane")
+	for _, dir := range []string{filepath.Join(common, "objects"), filepath.Join(common, "refs"), entry, lane, tmpBase} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("make sandbox fixture %q: %v", dir, err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(common, "HEAD"):  "ref: refs/heads/main\n",
+		filepath.Join(entry, "gitdir"): filepath.Join(lane, ".git") + "\n",
+		filepath.Join(lane, ".git"):    "gitdir: " + entry + "\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write sandbox fixture %q: %v", path, err)
 		}
 	}
 
@@ -75,10 +90,10 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 		if err := env.EnableSandbox(policy); err != nil {
 			t.Fatalf("EnableSandbox(%s): %v", mode, err)
 		}
-		if env.Sandbox != policy || env.Wrapper == nil || env.ownedSessionTmp == nil {
-			t.Fatalf("EnableSandbox(%s) state Sandbox=%p policy=%p Wrapper=%v tmp=%v", mode, env.Sandbox, policy, env.Wrapper != nil, env.ownedSessionTmp != nil)
+		if env.Sandbox != policy || env.Wrapper == nil || env.ownedScratch == nil {
+			t.Fatalf("EnableSandbox(%s) state Sandbox=%p policy=%p Wrapper=%v tmp=%v", mode, env.Sandbox, policy, env.Wrapper != nil, env.ownedScratch != nil)
 		}
-		sandboxLifecycleAssertWithin(t, tmpBase, env.ownedSessionTmp.Dir)
+		sandboxLifecycleAssertWithin(t, tmpBase, env.ownedScratch.Dir)
 		// sandbox() acquires the layer before returning it, and a layer closes
 		// only on the release that drains it. Every observation below therefore
 		// releases what it took; a deferred release would instead hold one
@@ -104,8 +119,8 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 		grantEnv.Cleanup()
 
 		child := env.WithWorkingDirectory(lane)
-		if child.SandboxReRootError() != nil || child.Sandbox == nil || child.Wrapper == nil || child.ownedSessionTmp != nil {
-			t.Fatalf("sandbox child re-root failed for %s: err=%v sandbox=%v wrapper=%v owned=%v", mode, child.SandboxReRootError(), child.Sandbox != nil, child.Wrapper != nil, child.ownedSessionTmp != nil)
+		if child.SandboxReRootError() != nil || child.Sandbox == nil || child.Wrapper == nil || child.ownedScratch != nil {
+			t.Fatalf("sandbox child re-root failed for %s: err=%v sandbox=%v wrapper=%v owned=%v", mode, child.SandboxReRootError(), child.Sandbox != nil, child.Wrapper != nil, child.ownedScratch != nil)
 		}
 		if child.Sandbox.Git.WorktreeRoot != lane || child.Wrapper.Policy().Git.WorktreeRoot != lane || child.sandboxTmpBase != tmpBase {
 			t.Fatalf("sandbox child did not re-root to lane %q: policy=%q wrapper=%q tmpBase=%q", lane, child.Sandbox.Git.WorktreeRoot, child.Wrapper.Policy().Git.WorktreeRoot, child.sandboxTmpBase)
@@ -127,12 +142,12 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 		oldFS.release()
 		trace.Modes = append(trace.Modes, mode.String())
 		trace.Worktrees = append(trace.Worktrees, sandboxLifecycleRelative(base, env.Sandbox.Git.WorktreeRoot))
-		ownedScratch := env.ownedSessionTmp.Dir
+		ownedScratch := env.ownedScratch.Dir
 		env.Cleanup()
 		if _, err := os.Stat(ownedScratch); err != nil {
 			t.Fatalf("Cleanup(%s) did not retain the owned scratch for manual cleanup: %v", mode, err)
 		}
-		if err := env.ownedSessionTmp.Cleanup(); err != nil {
+		if err := env.ownedScratch.Cleanup(); err != nil {
 			t.Fatalf("manual Cleanup(%s): %v", mode, err)
 		}
 	}
@@ -140,15 +155,15 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	// A nil/off policy must stay inert and never create a scratch directory.
 	off := NewLocalExecutionEnvironment(worktree)
 	off.sandboxTmpBase = tmpBase
-	if err := off.EnableSandbox(nil); err != nil || off.Sandbox != nil || off.Wrapper != nil || off.ownedSessionTmp != nil {
-		t.Fatalf("EnableSandbox(nil) state err=%v sandbox=%v wrapper=%v tmp=%v", err, off.Sandbox, off.Wrapper, off.ownedSessionTmp)
+	if err := off.EnableSandbox(nil); err != nil || off.Sandbox != nil || off.Wrapper != nil || off.ownedScratch != nil {
+		t.Fatalf("EnableSandbox(nil) state err=%v sandbox=%v wrapper=%v tmp=%v", err, off.Sandbox, off.Wrapper, off.ownedScratch)
 	}
 	offPolicy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeOff}, host, worktree)
 	if err != nil {
 		t.Fatalf("resolve off: %v", err)
 	}
-	if err := off.EnableSandbox(&offPolicy); err != nil || off.Sandbox != &offPolicy || off.Wrapper != nil || off.ownedSessionTmp != nil {
-		t.Fatalf("EnableSandbox(off) state err=%v sandbox=%v wrapper=%v tmp=%v", err, off.Sandbox, off.Wrapper, off.ownedSessionTmp)
+	if err := off.EnableSandbox(&offPolicy); err != nil || off.Sandbox != &offPolicy || off.Wrapper != nil || off.ownedScratch != nil {
+		t.Fatalf("EnableSandbox(off) state err=%v sandbox=%v wrapper=%v tmp=%v", err, off.Sandbox, off.Wrapper, off.ownedScratch)
 	}
 	off.Cleanup()
 
@@ -159,16 +174,16 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	missingBinary := sandboxLifecyclePolicy(t, sandbox.ModeRestricted, missingBinaryHost, worktree)
 	missingEnv := NewLocalExecutionEnvironment(worktree)
 	missingEnv.sandboxTmpBase = tmpBase
-	if err := missingEnv.EnableSandbox(missingBinary); err == nil || missingEnv.Sandbox != nil || missingEnv.Wrapper != nil || missingEnv.ownedSessionTmp != nil {
-		t.Fatalf("missing backend binary state err=%v sandbox=%v wrapper=%v tmp=%v", err, missingEnv.Sandbox, missingEnv.Wrapper, missingEnv.ownedSessionTmp)
+	if err := missingEnv.EnableSandbox(missingBinary); err == nil || missingEnv.Sandbox != nil || missingEnv.Wrapper != nil || missingEnv.ownedScratch != nil {
+		t.Fatalf("missing backend binary state err=%v sandbox=%v wrapper=%v tmp=%v", err, missingEnv.Sandbox, missingEnv.Wrapper, missingEnv.ownedScratch)
 	}
 	relativeBinaryHost := host
 	relativeBinaryHost.BwrapPath = "relative-bwrap"
 	relativeBinary := sandboxLifecyclePolicy(t, sandbox.ModeRestricted, relativeBinaryHost, worktree)
 	relativeEnv := NewLocalExecutionEnvironment(worktree)
 	relativeEnv.sandboxTmpBase = tmpBase
-	if err := relativeEnv.EnableSandbox(relativeBinary); err == nil || relativeEnv.Sandbox != nil || relativeEnv.Wrapper != nil || relativeEnv.ownedSessionTmp != nil {
-		t.Fatalf("relative backend binary state err=%v sandbox=%v wrapper=%v tmp=%v", err, relativeEnv.Sandbox, relativeEnv.Wrapper, relativeEnv.ownedSessionTmp)
+	if err := relativeEnv.EnableSandbox(relativeBinary); err == nil || relativeEnv.Sandbox != nil || relativeEnv.Wrapper != nil || relativeEnv.ownedScratch != nil {
+		t.Fatalf("relative backend binary state err=%v sandbox=%v wrapper=%v tmp=%v", err, relativeEnv.Sandbox, relativeEnv.Wrapper, relativeEnv.ownedScratch)
 	}
 
 	// Re-provisioning retains an owned scratch before creating its replacement;
@@ -178,12 +193,12 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	if err := reprovision.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err != nil {
 		t.Fatalf("first reprovision EnableSandbox: %v", err)
 	}
-	firstScratch := reprovision.ownedSessionTmp.Dir
+	firstScratch := reprovision.ownedScratch.Dir
 	if err := reprovision.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err != nil {
 		t.Fatalf("second reprovision EnableSandbox: %v", err)
 	}
-	if reprovision.ownedSessionTmp == nil || reprovision.ownedSessionTmp.Dir == firstScratch {
-		t.Fatalf("reprovision did not replace scratch: first=%q current=%v", firstScratch, reprovision.ownedSessionTmp)
+	if reprovision.ownedScratch == nil || reprovision.ownedScratch.Dir == firstScratch {
+		t.Fatalf("reprovision did not replace scratch: first=%q current=%v", firstScratch, reprovision.ownedScratch)
 	}
 	if _, err := os.Stat(firstScratch); err != nil {
 		t.Fatalf("reprovision did not retain old scratch %q for manual cleanup: %v", firstScratch, err)
@@ -193,12 +208,37 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	}
 	reprovision.Cleanup()
 
-	missingWorkspace := filepath.Join(base, "missing-workspace")
-	tmpFailure := NewLocalExecutionEnvironment(missingWorkspace)
-	tmpFailure.sandboxTmpBase = tmpBase
-	if err := tmpFailure.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err == nil || tmpFailure.Sandbox != nil || tmpFailure.Wrapper != nil || tmpFailure.ownedSessionTmp != nil {
-		t.Fatalf("invalid workspace state err=%v sandbox=%v wrapper=%v tmp=%v", err, tmpFailure.Sandbox, tmpFailure.Wrapper, tmpFailure.ownedSessionTmp)
+	unusableBase := filepath.Join(base, "not-a-directory")
+	if err := os.WriteFile(unusableBase, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
+	// Scratch skips an unusable base for the next one. When no base serves, the
+	// environment stays unsandboxed and nothing is left behind.
+	processTemp := os.Getenv("TMPDIR")
+	t.Setenv("TMPDIR", unusableBase)
+	restoreBases := sandbox.SetWorldTempBasesForTesting(nil)
+	before := sandboxLifecycleTree(t, base)
+	tmpFailure := NewLocalExecutionEnvironment(worktree)
+	tmpFailure.sandboxTmpBase = unusableBase
+	if err := tmpFailure.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err == nil || tmpFailure.Sandbox != nil || tmpFailure.Wrapper != nil || tmpFailure.ownedScratch != nil {
+		t.Fatalf("no usable scratch base state err=%v sandbox=%v wrapper=%v tmp=%v", err, tmpFailure.Sandbox, tmpFailure.Wrapper, tmpFailure.ownedScratch)
+	}
+	if after := sandboxLifecycleTree(t, base); !slices.Equal(after, before) {
+		t.Fatalf("a refused sandbox left something behind: %v, before %v", after, before)
+	}
+	nextBase := filepath.Join(base, "next-base")
+	if err := errors.Join(os.Mkdir(nextBase, 0o700), os.Chmod(nextBase, 0o777|os.ModeSticky)); err != nil {
+		t.Fatal(err)
+	}
+	sandbox.SetWorldTempBasesForTesting([]string{nextBase})
+	if err := tmpFailure.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err != nil {
+		t.Fatalf("EnableSandbox with a second usable base: %v", err)
+	}
+	sandboxLifecycleAssertWithin(t, nextBase, tmpFailure.ownedScratch.Dir)
+	sandboxLifecycleAssertWithin(t, nextBase, tmpFailure.Wrapper.TmpDir())
+	tmpFailure.DisposeSandboxScratch()
+	restoreBases()
+	t.Setenv("TMPDIR", processTemp)
 
 	// DisposeSandboxScratch owns both its cached fd layer and its fixture-local
 	// scratch without waiting for or signalling any process.
@@ -208,14 +248,14 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	if err := disposable.EnableSandbox(policy); err != nil {
 		t.Fatalf("EnableSandbox disposable: %v", err)
 	}
-	disposePath := disposable.ownedSessionTmp.Dir
+	disposePath := disposable.ownedScratch.Dir
 	built := disposable.sandbox()
 	if built == nil {
 		t.Fatal("EnableSandbox disposable did not build a file-tool layer to dispose")
 	}
 	built.release()
 	disposable.DisposeSandboxScratch()
-	if disposable.ownedSessionTmp != nil || disposable.sbfs != nil {
+	if disposable.ownedScratch != nil || disposable.sbfs != nil {
 		t.Fatal("DisposeSandboxScratch retained owned state")
 	}
 	if _, err := os.Stat(disposePath); !os.IsNotExist(err) {
@@ -226,7 +266,7 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	// must fail closed as a unit rather than carrying one half of the sandbox.
 	divergent := NewLocalExecutionEnvironment(worktree)
 	divergent.Sandbox = sandboxLifecyclePolicy(t, sandbox.ModeWorkspaceWrite, host, worktree)
-	literal, err := sandbox.NewWrapper(sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite, Backend: sandbox.BackendBwrap}, "/fixture/bwrap", filepath.Join(tmpBase, "literal"))
+	literal, err := sandbox.NewWrapper(sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite, Backend: sandbox.BackendBwrap}, "/fixture/bwrap", sandbox.SessionDirs{Scratch: filepath.Join(tmpBase, "literal")})
 	if err != nil {
 		t.Fatalf("NewWrapper literal: %v", err)
 	}
@@ -255,7 +295,7 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	if err := wrapped.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeWorkspaceWrite, host, worktree)); err != nil {
 		t.Fatalf("EnableSandbox wrapped: %v", err)
 	}
-	scratch := wrapped.ownedSessionTmp.Dir
+	scratch := wrapped.ownedScratch.Dir
 	sandboxLifecycleAssertWithin(t, tmpBase, scratch)
 	fd, err := os.CreateTemp(base, "descriptor")
 	if err != nil {
@@ -271,17 +311,18 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	if err := wrapCommandForSandbox(cmd, wrapped.Wrapper, worktree); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	defer sandbox.ReleaseChildEnv(cmd)
-	if cmd.Path != "/fixture/bwrap" || len(cmd.Args) == 0 || cmd.Args[0] != "/fixture/bwrap" || len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == fd {
+	defer func() { _ = sandbox.Admit(context.Background(), cmd) }()
+	if cmd.Path != "/fixture/bwrap" || len(cmd.Args) == 0 || cmd.Args[0] != "/fixture/bwrap" || slices.Contains(cmd.ExtraFiles, fd) {
 		t.Fatalf("wrapped command = path=%q args=%v extra=%v", cmd.Path, cmd.Args, cmd.ExtraFiles)
 	}
 	child := sandboxtest.ConfinedChildEnv(t, cmd)
 	_, agentSock := child["SSH_AUTH_SOCK"]
 	_, awsKey := child["AWS_ACCESS_KEY_ID"]
-	if agentSock || awsKey || child["TMPDIR"] != scratch {
+	tmp := wrapped.Wrapper.TmpDir()
+	if agentSock || awsKey || child["EVENER_SCRATCH_DIR"] != scratch || child["TMPDIR"] != tmp {
 		t.Fatalf("wrapped command environment did not enforce sandbox floor: %v", child)
 	}
-	trace.WrapperArgv = sandboxLifecycleNormalizedArgv(base, scratch, cmd.Args)
+	trace.WrapperArgv = sandboxLifecycleNormalizedArgv(base, scratch, tmp, cmd.Args)
 	escaped := ShellEscapeArgs("plain", "", "semi;"+string(program), "quote'x")
 	if !strings.Contains(escaped, "''") || !strings.Contains(escaped, "'semi;") || !strings.Contains(escaped, `'\''`) {
 		t.Fatalf("ShellEscapeArgs did not preserve shell boundaries: %q", escaped)
@@ -301,6 +342,19 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 		t.Fatalf("sandbox lifecycle trace escaped fixture: %#v", trace)
 	}
 	return trace
+}
+
+// sandboxLifecycleTree lists every path under base.
+func sandboxLifecycleTree(t *testing.T, base string) []string {
+	t.Helper()
+	var paths []string
+	if err := filepath.WalkDir(base, func(path string, _ os.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }
 
 func sandboxLifecyclePolicy(t *testing.T, mode sandbox.Mode, host sandbox.HostFacts, worktree string) *sandbox.ResolvedPolicy {
@@ -336,10 +390,11 @@ func sandboxLifecycleRelativeSlice(base string, values []string) []string {
 	return result
 }
 
-func sandboxLifecycleNormalizedArgv(base, scratch string, values []string) []string {
+func sandboxLifecycleNormalizedArgv(base, scratch, tmp string, values []string) []string {
 	result := make([]string, len(values))
 	for i, value := range values {
-		value = strings.ReplaceAll(value, scratch, "$SESSION_TMP")
+		value = strings.ReplaceAll(value, scratch, "$SCRATCH")
+		value = strings.ReplaceAll(value, tmp, "$SESSION_TMP")
 		result[i] = strings.ReplaceAll(value, base, "$ROOT")
 	}
 	return result

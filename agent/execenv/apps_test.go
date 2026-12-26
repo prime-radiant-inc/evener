@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestCommandEnvironmentSessionApps(t *testing.T) {
@@ -42,7 +43,7 @@ func TestCommandEnvironmentSessionApps(t *testing.T) {
 
 func TestSessionApps(t *testing.T) {
 	state := t.TempDir()
-	root := t.TempDir()
+	root := testfs.CanonicalTempDir(t)
 	for _, writable := range []bool{true, false} {
 		e := NewLocalExecutionEnvironment(root)
 		scope := sandbox.AccessScope{Read: sandbox.ReadWorktreeOnly, ReadRoots: []string{root}}
@@ -90,7 +91,7 @@ func TestSessionApps(t *testing.T) {
 		}
 		p := *e.Sandbox
 		p.Backend = sandbox.BackendBwrap
-		w, err := sandbox.NewWrapper(p, "/usr/bin/bwrap", "")
+		w, err := sandbox.NewWrapper(p, "/usr/bin/bwrap", sandbox.SessionDirs{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,10 +108,11 @@ func TestSessionApps(t *testing.T) {
 			}
 			return false
 		}
-		if !hasBind("--ro-bind") || hasBind("--bind") != writable {
+		// A writable directory is bound writable alone; a read-only one read-only.
+		if hasBind("--ro-bind") == writable || hasBind("--bind") != writable {
 			t.Fatalf("incorrect apps bind: %v", args)
 		}
-		_, params := sandbox.SeatbeltPolicy(p, "", func(s string) string { return s })
+		_, params := sandbox.SeatbeltPolicy(p, sandbox.SessionDirs{}, func(s string) string { return s })
 		read, write := false, false
 		for _, p := range params {
 			if p.Path == dir {

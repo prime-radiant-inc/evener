@@ -71,7 +71,7 @@ func TestSpawnPolicyWalkCount(t *testing.T) {
 		}
 		sessionTmp := t.TempDir()
 		for range 2 {
-			buildBwrapArgv(rp, sessionTmp, cwd)
+			buildBwrapArgv(rp, SessionDirs{Scratch: sessionTmp}, cwd)
 		}
 
 		host := seatbeltHost()
@@ -84,7 +84,7 @@ func TestSpawnPolicyWalkCount(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			SeatbeltPolicy(rp2, "/evener-session-tmp", identityCanon)
+			SeatbeltPolicy(rp2, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 		}
 
 		cacheCount, skillsCount := count(cache), count(skills)

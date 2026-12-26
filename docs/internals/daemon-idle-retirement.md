@@ -10,8 +10,9 @@ The mechanism is daemon-owned. The daemon runs its own idle timer; the Hub
 observes and recovers, and never signals a process to retire it. Detached
 external processes (shell jobs, delegates' worktrees) keep their existing
 independent lifetime — retirement does not sweep them away. Session scratch is
-kept across retirement, with its regenerable caches pruned, and the resumed
-session reopens it. It is deleted when the hub archives or deletes the session.
+kept across retirement and the resumed session reopens it; the temp directory,
+with the redirected caches in it, goes. Scratch is deleted when the hub archives
+or deletes the session.
 
 ## Configuration
 

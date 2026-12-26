@@ -24,7 +24,7 @@ func netEnv(t *testing.T, netOn bool) *execenv.LocalExecutionEnvironment {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", t.TempDir())
+	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -27,19 +28,18 @@ const (
 // never executed.
 func syntheticBwrapWrapper(t *testing.T) *sandbox.Wrapper {
 	t.Helper()
-	root := t.TempDir()
+	root := testfs.CanonicalTempDir(t)
 	scope := sandbox.AccessScope{Read: sandbox.ReadAnywhere, WriteRoots: []string{root}}
 	policy := sandbox.ResolvedPolicy{
 		Mode:          sandbox.ModeWorkspaceWrite,
 		Network:       true,
 		Backend:       sandbox.BackendBwrap,
 		CacheStrategy: sandbox.CacheSessionPrivate,
-		SessionTmp:    true,
 		FileTool:      scope,
 		Spawned:       scope,
 		Git:           sandbox.GitLayout{Kind: sandbox.NonGit, WorktreeRoot: root},
 	}
-	wrapper, err := sandbox.NewWrapper(policy, syntheticBwrapPath, t.TempDir())
+	wrapper, err := sandbox.NewWrapper(policy, syntheticBwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -121,8 +121,8 @@ func TestConfinedStdioServerEnvironmentRidesThePrivateFd(t *testing.T) {
 	if !ok || command.Command == nil {
 		t.Fatalf("got %T, want a command transport", transport)
 	}
-	defer releaseChildEnvChannel(transport)
 	cmd := command.Command
+	defer func() { _ = sandbox.Admit(context.Background(), cmd) }()
 
 	if cmd.Path != syntheticBwrapPath || cmd.Args[0] != syntheticBwrapPath {
 		t.Errorf("server must be spawned under bwrap: path=%q args[0]=%q", cmd.Path, cmd.Args[0])
@@ -131,8 +131,8 @@ func TestConfinedStdioServerEnvironmentRidesThePrivateFd(t *testing.T) {
 	if sep < 0 || !slices.Equal(cmd.Args[sep+1:], []string{syntheticServerCommand, "--probe"}) {
 		t.Errorf("original command must follow --: %v", cmd.Args)
 	}
-	if len(cmd.ExtraFiles) != 1 {
-		t.Errorf("confined launcher must gain exactly one private env fd, got %d", len(cmd.ExtraFiles))
+	if len(cmd.ExtraFiles) == 0 {
+		t.Error("confined launcher must gain its private env fd")
 	}
 	for _, name := range []string{"AMBIENT_PLAIN", "CONFIGURED", "MCP_SERVER_TOKEN"} {
 		if _, present := envValue(cmd.Env, name); present {
@@ -176,10 +176,12 @@ func TestNewManagerWithSandboxWrapperConfinesItsOwnDial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer releaseChildEnvChannel(transport)
 	command, ok := transport.(*mcpsdk.CommandTransport)
 	if !ok || command.Command == nil || command.Command.Path != syntheticBwrapPath {
 		t.Fatalf("manager-built dial = %#v, want a command run under the wrapper's bwrap", transport)
+	}
+	if err := sandbox.Admit(ctx, command.Command); err != nil {
+		t.Errorf("releasing the never-started command: %v", err)
 	}
 }
 

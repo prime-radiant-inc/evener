@@ -18,8 +18,7 @@ import (
 func twoLinkedLanes(t *testing.T) (string, string, string) {
 	t.Helper()
 	main := identifier.ResolveClean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	laneA := main + "-a"
 	laneB := main + "-b"
 	gittest.Run(t, main, "worktree", "add", "-q", laneA)
@@ -152,6 +151,37 @@ func TestControlPolicyGrantsRegistry(t *testing.T) {
 	}
 }
 
+// A worktree about to be added outside the main checkout is granted to commands
+// and file tools at the path it had then, and never when it holds evener's state.
+func TestControlPolicyGrantsAWorktreeDirectory(t *testing.T) {
+	outside := identifier.ResolveClean(t.TempDir())
+	facts := bwrapFacts(t.TempDir())
+	facts.SessionStateDir = filepath.Join(outside, "holds", "state")
+	main := materializeWorkspace(t, MainCheckout)
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, main)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+
+	lane := filepath.Join(outside, "lane")
+	ctrl, err := rp.ControlPolicy(main, lane)
+	if err != nil {
+		t.Fatalf("control policy: %v", err)
+	}
+	if !slices.Contains(ctrl.Spawned.WriteRoots, lane) || !slices.Contains(ctrl.FileTool.WriteRoots, lane) {
+		t.Errorf("the worktree is not granted: spawned %v, file tools %v", ctrl.Spawned.WriteRoots, ctrl.FileTool.WriteRoots)
+	}
+	if at, recorded := ctrl.FileToolRootAt(lane); !recorded || at != lane {
+		t.Errorf("the granted worktree is recorded at %q (%v), want %q", at, recorded, lane)
+	}
+
+	_, err = rp.ControlPolicy(main, filepath.Join(outside, "holds"))
+	if _, refused := errors.AsType[*RefusalError](err); !refused {
+		t.Errorf("granting a directory that holds evener's state: %v, want a refusal", err)
+	}
+}
+
 // A read-only session's control env must stay read-only: ControlPolicy must not
 // widen it to write the main repo or the registry (read-only cannot create a
 // worktree).
@@ -241,6 +271,8 @@ func newFuzzReRootFixture(t testing.TB) fuzzReRootFixture {
 	commonDir := filepath.Join(fixture.main, ".git")
 	for _, dir := range []string{
 		commonDir,
+		filepath.Join(commonDir, "objects"),
+		filepath.Join(commonDir, "refs"),
 		filepath.Join(commonDir, "worktrees", "lane-a"),
 		filepath.Join(commonDir, "worktrees", "lane-b"),
 		fixture.laneA,
@@ -262,6 +294,13 @@ func newFuzzReRootFixture(t testing.TB) fuzzReRootFixture {
 		if err := os.WriteFile(filepath.Join(lane.path, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
 			t.Fatalf("write linked-worktree pointer for %q: %v", lane.path, err)
 		}
+		// The entry points back at its worktree, as git writes it.
+		if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.Join(lane.path, ".git")+"\n"), 0o644); err != nil {
+			t.Fatalf("write linked-worktree back-pointer for %q: %v", lane.path, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(commonDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatalf("write HEAD: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(fixture.malformed, ".git"), []byte("gitdir: "+filepath.Join(root, "not-a-git-layout")+"\n"), 0o644); err != nil {
 		t.Fatalf("write malformed-worktree pointer: %v", err)
@@ -406,7 +445,7 @@ func TestHandBuiltEnforcedPolicyRefusesToMove(t *testing.T) {
 	if _, err := handBuilt.ControlPolicy("/main"); err == nil {
 		t.Error("ControlPolicy accepted a policy with no retained request")
 	}
-	wrapper, err := NewWrapper(ResolvedPolicy{Mode: ModeRestricted, Backend: BackendBwrap}, "/usr/bin/bwrap", "/tmp/s")
+	wrapper, err := NewWrapper(ResolvedPolicy{Mode: ModeRestricted, Backend: BackendBwrap}, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/s"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -444,11 +483,14 @@ func TestReRootAndControlPolicyRefuseAnUnclassifiableTarget(t *testing.T) {
 	t.Parallel()
 	dir := clean(t.TempDir())
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), dir)
-	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), "/tmp/s")
+	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), SessionDirs{Scratch: "/tmp/s"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
-	bad := clean(t.TempDir())
+	bad := filepath.Join(dir, "bad")
+	if err := os.Mkdir(bad, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(bad, ".git"), []byte("gitdir: /nonexistent/not-a-worktree\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -461,16 +503,20 @@ func TestReRootAndControlPolicyRefuseAnUnclassifiableTarget(t *testing.T) {
 	}
 }
 
-// TestWrapperReRootAndWithPolicyKeepBinaryAndScratch: a re-rooted or re-policied
-// wrapper confines to the new policy but keeps the probed binary and the
-// session's scratch directory; a nil wrapper stays nil; a non-enforcing policy
-// is refused.
-func TestWrapperReRootAndWithPolicyKeepBinaryAndScratch(t *testing.T) {
+// TestWrapperReRootAndWithPolicyKeepBinaryAndSessionDirs: a re-rooted or
+// re-policied wrapper confines to the new policy but keeps the probed binary and
+// the session's scratch and temp directories; a nil wrapper stays nil; a
+// non-enforcing policy is refused.
+func TestWrapperReRootAndWithPolicyKeepBinaryAndSessionDirs(t *testing.T) {
 	t.Parallel()
-	laneA, laneB := clean(t.TempDir()), clean(t.TempDir())
+	laneA := clean(t.TempDir())
+	laneB := filepath.Join(laneA, "lane")
+	if err := os.Mkdir(laneB, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), laneA)
-	const scratch = "/tmp/evener-session"
-	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), scratch)
+	scratch, tmp := canonicalTempDir(t), canonicalTempDir(t)
+	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), SessionDirs{Scratch: scratch, Tmp: tmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -479,15 +525,15 @@ func TestWrapperReRootAndWithPolicyKeepBinaryAndScratch(t *testing.T) {
 	if err != nil || rerooted == nil {
 		t.Fatalf("Wrapper.ReRoot = (%v, %v)", rerooted, err)
 	}
-	if rerooted.Policy().Git.WorktreeRoot != laneB || rerooted.SessionTmp() != scratch {
-		t.Errorf("re-rooted wrapper = root %q scratch %q, want %q %q", rerooted.Policy().Git.WorktreeRoot, rerooted.SessionTmp(), laneB, scratch)
+	if rerooted.Policy().Git.WorktreeRoot != laneB || rerooted.ScratchDir() != scratch || rerooted.TmpDir() != tmp {
+		t.Errorf("re-rooted wrapper = root %q scratch %q temp %q, want %q %q %q", rerooted.Policy().Git.WorktreeRoot, rerooted.ScratchDir(), rerooted.TmpDir(), laneB, scratch, tmp)
 	}
 	if argv := rerooted.Wrap([]string{"/bin/true"}, laneB); argv[0] != rp.HostBinaryPath() {
 		t.Errorf("re-rooted wrapper launches %q, want %q", argv[0], rp.HostBinaryPath())
 	}
 
 	swapped, err := wrapper.WithPolicy(rp)
-	if err != nil || swapped == nil || swapped.SessionTmp() != scratch {
+	if err != nil || swapped == nil || swapped.ScratchDir() != scratch || swapped.TmpDir() != tmp {
 		t.Fatalf("Wrapper.WithPolicy = (%v, %v)", swapped, err)
 	}
 	if _, err := wrapper.WithPolicy(ResolvedPolicy{Backend: BackendNone}); err == nil {

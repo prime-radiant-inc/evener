@@ -251,8 +251,9 @@ func assertResolution(t TestingT, tc ContractCase, rp sandbox.ResolvedPolicy, cw
 	if got := rootGrants(rp.Spawned.WriteRoots, cwd); got != tc.WantWorktreeWrite {
 		t.Errorf("case %s: Spawned worktree-writable = %v, want %v (roots: %v)", tc.Name, got, tc.WantWorktreeWrite, rp.Spawned.WriteRoots)
 	}
-	if !rp.SessionTmp {
-		t.Errorf("case %s: enforced policy must provision a session tmp", tc.Name)
+	dirs := sandbox.SessionDirs{Scratch: "/session-scratch", Tmp: "/session-tmp"}
+	if env := sandbox.ApplyEnvFloor(nil, rp, dirs, cwd); !slices.Contains(env, "TMPDIR="+dirs.Tmp) {
+		t.Errorf("case %s: an enforced spawn must get the session's temp directory as TMPDIR, got %v", tc.Name, env)
 	}
 
 	// Denylist floor: an enforced policy masks the pseudo-fs floor AND every

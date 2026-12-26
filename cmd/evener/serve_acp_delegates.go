@@ -564,6 +564,12 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 			if meta, err := schema.LoadSessionMeta(d.stateDir, child.ParentSessionID); err == nil {
 				parentMemoryProjectID = meta.Config.MemoryProjectID
 			}
+			var scratchTempDir string
+			if resume {
+				if meta, err := schema.LoadSessionMeta(d.stateDir, child.ChildSessionID); err == nil {
+					scratchTempDir = meta.ScratchTempDir
+				}
+			}
 			childFullHost, fullErr = openACPFullHost(acpFullHostOptions{
 				ctx:             context.Background(),
 				profile:         profile,
@@ -576,6 +582,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 				isChild:         true,
 				resumed:         resume,
 				treeRootID:      child.JobTreeRootSessionID,
+				scratchTempDir:  scratchTempDir,
 				launch:          d.fullLaunchCfg.forChild(),
 				emit:            d.childEmitter(child.ChildSessionID),
 				diagOut:         d.diagnosticOut,

@@ -2,10 +2,14 @@
 
 package execenv
 
-import "golang.org/x/sys/unix"
+import (
+	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/agent/sandbox"
+)
 
 var securePathCapabilityProbe = func() error {
-	fd, err := openAbsNoSymlinks("/", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	fd, err := sandbox.OpenNoSymlinks("/", unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}

@@ -36,7 +36,7 @@ func TestHubStateRootIsMaskedWhereverItLives(t *testing.T) {
 			t.Errorf("%v: the hub token must be masked for file tools and spawned processes: read=%v masked=%v writeMasked=%v",
 				mode, rp.FileToolCanRead(token), rp.Masks(token), rp.MasksWrite(token))
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		if !hasSeq(args, "--ro-bind", "/dev/null", token) {
 			t.Errorf("%v: bwrap must mask the exact hub token path: %v", mode, args)
 		}
@@ -50,8 +50,7 @@ func TestHubStateRootMaskPreservesManagedWorktrees(t *testing.T) {
 	requireGit(t)
 	stateRoot := clean(t.TempDir())
 	main := clean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	worktree := filepath.Join(stateRoot, "projects", "p", "worktrees", "wt")
 	if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
 		t.Fatal(err)

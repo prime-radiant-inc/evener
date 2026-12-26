@@ -137,7 +137,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		return nil
 	}
 	mainRoot := project.CanonicalPath
-	controlEnv := local.WithWorkingDirectory(mainRoot)
+	controlEnv := local.WithControlPolicy(mainRoot)
 	defer func() { _ = controlEnv.DisposeSessionScratch() }()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
 	if meta.WorktreeManaged {
@@ -332,7 +332,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("could not resolve managed worktree state: %v", err)})
 		return
 	}
-	controlEnv := local.WithWorkingDirectory(project.CanonicalPath)
+	controlEnv := local.WithControlPolicy(project.CanonicalPath)
 	defer func() { _ = controlEnv.DisposeSessionScratch() }()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
 	lane, ok := s.managedWorktreesFor(run, recordsRoot, project).laneHolding(activeRoot)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,19 +54,9 @@ func normalize(s, root, home string) string {
 	return strings.ReplaceAll(s, home, "<home>")
 }
 
-// scratchLineForTest renders the scratch line a session with UNCONFINED file
-// tools must produce: $EVENER_SCRATCH_DIR alone where a world-usable temp
-// container exists to be TMPDIR, and both variables where the container cannot
-// exist at all (Windows keeps the scratch). Deriving it from the same condition
-// the renderer uses keeps these snapshots true on every platform the package
-// builds for, rather than pinning the POSIX answer everywhere.
-func scratchLineForTest(t *testing.T, path string) string {
-	t.Helper()
-	label := "$EVENER_SCRATCH_DIR"
-	if !sandbox.SessionTmpSupported {
-		label += ", $TMPDIR"
-	}
-	return "Scratch (" + label + "): " + path
+// scratchLineForTest is the scratch line for a session whose scratch is path.
+func scratchLineForTest(path string) string {
+	return "Scratch ($EVENER_SCRATCH_DIR): " + path
 }
 
 // TestCapabilityPreambleWorkspaceWrite pins the rendered preamble for a
@@ -83,7 +74,7 @@ func TestCapabilityPreambleWorkspaceWrite(t *testing.T) {
 		"Writable roots: <root>; git metadata: 8 paths",
 		"Masked paths: " + maskedCountString(policy),
 		"PATH: login shell ($SHELL -lc)",
-		"Scratch ($EVENER_SCRATCH_DIR, $TMPDIR): /scratch/s1",
+		scratchLineForTest("/scratch/s1"),
 		"Cache: overlay",
 		"Go cache: GOCACHE=/scratch/s1/gocache GOMODCACHE=/scratch/s1/gomodcache",
 		"go: telemetry writes denied (harmless stderr noise)",
@@ -110,7 +101,7 @@ func TestCapabilityPreambleRestricted(t *testing.T) {
 		"Writable roots: <root>; git metadata: 8 paths",
 		"Masked paths: " + maskedCountString(policy),
 		"PATH: login shell ($SHELL -lc)",
-		"Scratch ($EVENER_SCRATCH_DIR, $TMPDIR): /scratch/s1",
+		scratchLineForTest("/scratch/s1"),
 		"Cache: session-private",
 		"Go cache: GOCACHE=/scratch/s1/gocache GOMODCACHE=/scratch/s1/gomodcache",
 		"go: telemetry writes denied (harmless stderr noise)",
@@ -149,7 +140,7 @@ func TestCapabilityPreambleRestrictedSeatbelt(t *testing.T) {
 		"Writable roots: <root>; git metadata: 8 paths",
 		"Masked paths: " + maskedCountString(&policy),
 		"PATH: login shell ($SHELL -lc)",
-		"Scratch ($EVENER_SCRATCH_DIR, $TMPDIR): /scratch/s1",
+		scratchLineForTest("/scratch/s1"),
 		"Cache: session-private",
 		"Go cache: GOCACHE=/scratch/s1/gocache GOMODCACHE=/scratch/s1/gomodcache",
 		"go: telemetry writes denied (harmless stderr noise)",
@@ -214,7 +205,7 @@ func TestCapabilityPreambleUnsandboxed(t *testing.T) {
 
 	want := strings.Join([]string{
 		"PATH: inherited process environment",
-		scratchLineForTest(t, "/scratch/s1"),
+		scratchLineForTest("/scratch/s1"),
 		"Go cache: GOCACHE=/scratch/s1/gocache GOMODCACHE=/scratch/s1/gomodcache",
 		"git config read: `git config --list` exit 0",
 		"On PATH: go=yes node=yes rg=no",
@@ -224,21 +215,70 @@ func TestCapabilityPreambleUnsandboxed(t *testing.T) {
 	}
 }
 
-// TestCapabilityPreambleWriteBlockedKeepsTmpDir: a write-blocked OFF policy has
-// no OS sandbox — so `policy` stays nil here, exactly as capabilityFactsFromEnv
-// leaves it — but it still confines the file tools, and that shape keeps TMPDIR on
-// the session scratch so a mktemp-then-write_file workflow stays inside the file
-// tools' only writable root. The preamble must keep naming both variables there:
-// only the UNCONFINED unsandboxed shape above changed (#495).
-func TestCapabilityPreambleWriteBlockedKeepsTmpDir(t *testing.T) {
+// TMPDIR is a directory of its own in every session shape, so the scratch line
+// never names it, and the sandbox line, where there is one, names both.
+func TestPromptKeepsScratchAndTempApart(t *testing.T) {
 	t.Parallel()
-	got := strings.Join(capabilityPreambleLines(capabilityFacts{
-		scratchDir:       "/scratch/s1",
-		fileToolConfined: true,
-		probe:            probedFacts(),
-	}), "\n")
-	if !strings.Contains(got, "Scratch ($EVENER_SCRATCH_DIR, $TMPDIR): /scratch/s1") {
-		t.Errorf("a file-tool-confined session keeps TMPDIR on the scratch and must say so, got:\n%s", got)
+	for _, tc := range []struct {
+		name     string
+		policy   func(t *testing.T, root string) *sandbox.ResolvedPolicy
+		confined bool
+	}{
+		{name: "sandboxed", confined: true, policy: func(t *testing.T, root string) *sandbox.ResolvedPolicy {
+			host := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
+			rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}, host, root)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			return &rp
+		}},
+		{name: "write-blocked", confined: true, policy: func(*testing.T, string) *sandbox.ResolvedPolicy {
+			return &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}
+		}},
+		{name: "unsandboxed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			env := execenv.NewLocalExecutionEnvironment(root)
+			t.Cleanup(func() { env.Cleanup(); _ = env.DisposeSessionScratch() })
+			if tc.policy != nil {
+				if err := env.EnableSandbox(tc.policy(t, root)); err != nil {
+					t.Fatalf("EnableSandbox: %v", err)
+				}
+			} else if _, err := env.ExecCommand(context.Background(), "true", 5000, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			scratch := env.SessionScratchDir()
+			if scratch == "" {
+				t.Fatal("fixture: the session has no scratch")
+			}
+			var named int
+			for _, line := range capabilityPreambleLines(capabilityFactsFromEnv(env, probedFacts())) {
+				if !strings.Contains(line, scratch) {
+					continue
+				}
+				named++
+				if !strings.Contains(line, "$EVENER_SCRATCH_DIR") || strings.Contains(line, "TMPDIR") {
+					t.Errorf("scratch line = %q, want it to name $EVENER_SCRATCH_DIR only", line)
+				}
+			}
+			if named != 1 {
+				t.Errorf("preamble lines naming the scratch = %d, want 1", named)
+			}
+			line := sandboxPromptLine(env)
+			if !tc.confined {
+				if line != "" {
+					t.Errorf("an unconfined session got a sandbox line: %q", line)
+				}
+				return
+			}
+			for _, name := range []string{"$EVENER_SCRATCH_DIR", "$TMPDIR"} {
+				if !strings.Contains(line, name) {
+					t.Errorf("sandbox line does not name %s: %q", name, line)
+				}
+			}
+		})
 	}
 }
 
@@ -257,7 +297,7 @@ func TestCapabilityPreambleUnprobed(t *testing.T) {
 		"Writable roots: <root>; git metadata: 8 paths",
 		"Masked paths: " + maskedCountString(policy),
 		"PATH: login shell ($SHELL -lc)",
-		"Scratch ($EVENER_SCRATCH_DIR, $TMPDIR): /scratch/s1",
+		scratchLineForTest("/scratch/s1"),
 		"Cache: session-private",
 		"Go cache: unprobed",
 		"git config read: unprobed",
@@ -283,7 +323,7 @@ func TestCapabilityPreambleGoAbsent(t *testing.T) {
 
 	want := strings.Join([]string{
 		"PATH: inherited process environment",
-		scratchLineForTest(t, "/scratch/s1"),
+		scratchLineForTest("/scratch/s1"),
 		"git config read: `git config --list` exit 0",
 		"On PATH: go=no node=yes rg=no",
 	}, "\n")
@@ -346,7 +386,7 @@ func TestCapabilityPreambleGitProbeFailsAloneKeepsToolFacts(t *testing.T) {
 
 	want := strings.Join([]string{
 		"PATH: inherited process environment",
-		scratchLineForTest(t, "/scratch/s1"),
+		scratchLineForTest("/scratch/s1"),
 		"Go cache: GOCACHE=/scratch/s1/gocache GOMODCACHE=/scratch/s1/gomodcache",
 		"git config read: unprobed",
 		"On PATH: go=yes node=yes rg=no",

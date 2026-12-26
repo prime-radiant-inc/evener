@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,18 +16,24 @@ import (
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // childEnvChannel decodes the private child-env fd the sandbox attaches to a
-// confined launcher: the file is the launcher's only extra fd, and its payload
+// confined launcher: the extra fd bwrap's --args names, whose payload
 // is bwrap's NUL-separated --args records. It parses the records itself rather
 // than reusing the production encoder, so the test proves the wire format.
 func childEnvChannel(t *testing.T, cmd *exec.Cmd) (map[string]string, []string) {
 	t.Helper()
-	if len(cmd.ExtraFiles) != 1 {
-		t.Fatalf("confined launcher must gain exactly one private env fd, got %d", len(cmd.ExtraFiles))
+	i := slices.Index(cmd.Args, "--args")
+	if i < 0 || i+1 >= len(cmd.Args) {
+		t.Fatalf("confined launcher must read its child env from a private fd: %v", cmd.Args)
 	}
-	f := cmd.ExtraFiles[0]
+	fd, err := strconv.Atoi(cmd.Args[i+1])
+	if err != nil || fd < 3 || fd-3 >= len(cmd.ExtraFiles) {
+		t.Fatalf("child-env fd %q is not one the launcher inherits (%d extra files)", cmd.Args[i+1], len(cmd.ExtraFiles))
+	}
+	f := cmd.ExtraFiles[fd-3]
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		t.Fatalf("seek private env fd: %v", err)
 	}
@@ -144,7 +151,7 @@ func confinedNpmFixture(t *testing.T) string {
 // inherited from the launcher. cfg.Env itself still never joins cmd.Env.
 func TestMCPStdioServerDeliversTheFlooredConfigDelta(t *testing.T) {
 	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	fixture := confinedNpmFixture(t)
 	// HOME lives beside the fixture, outside /tmp: a home under /tmp would have
 	// its ~/.npm cache root hidden by bwrap's private mount, so the launcher's
@@ -176,7 +183,7 @@ func TestMCPStdioServerDeliversTheFlooredConfigDelta(t *testing.T) {
 	// environment resolves npm's cache to the served ~/.npm, so nothing asks the
 	// floor to redirect it until cfg.Env's userconfig moves npm's effective
 	// cache to the unserved directory.
-	launcherFloor := sandbox.ApplyEnvFloor([]string{"HOME=" + home}, rp, sessionTmp, worktree)
+	launcherFloor := sandbox.ApplyEnvFloor([]string{"HOME=" + home}, rp, sandbox.SessionDirs{Scratch: "/session-scratch", Tmp: sessionTmp}, worktree)
 	for _, kv := range launcherFloor {
 		if strings.HasPrefix(kv, "npm_config_cache=") {
 			t.Fatalf("test premise: the launcher's floor already redirects npm_config_cache, so the assignment under test is not derived from cfg.Env: %v", launcherFloor)
@@ -202,8 +209,8 @@ func TestMCPStdioServerDeliversTheFlooredConfigDelta(t *testing.T) {
 
 	// The derived redirect must reach the CONFINED server.
 	child := sandboxtest.ConfinedChildEnv(t, ct.Command)
-	if got, ok := child["npm_config_cache"]; !ok || got != filepath.Join(sessionTmp, "npm") {
-		t.Errorf("npm_config_cache reached the confined server as %q (present=%v), want the derived session-scratch redirect %q", got, ok, filepath.Join(sessionTmp, "npm"))
+	if got, ok := child["npm_config_cache"]; !ok || got != filepath.Join(sessionTmp, ".evener-cache", "npm") {
+		t.Errorf("npm_config_cache reached the confined server as %q (present=%v), want the derived session-temp redirect %q", got, ok, filepath.Join(sessionTmp, ".evener-cache", "npm"))
 	}
 	// A surviving cfg.Env entry still rides the same channel.
 	if got, ok := child["npm_config_userconfig"]; !ok || got != userConfig {
@@ -237,7 +244,7 @@ func resolveWrapper(t *testing.T, facts sandbox.HostFacts, cwd, sessionTmp strin
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -503,8 +510,7 @@ func TestMCPStdioServerDeniesNetworkExceptionUnderNetOff(t *testing.T) {
 	if !slices.Contains(ct.Command.Args, "--unshare-pid") {
 		t.Errorf("a denied stdio server must still be kernel-confined: %v", ct.Command.Args)
 	}
-	// fd hygiene: the only extra fd is the private child-env channel, which the
-	// launcher consumes at startup.
+	// Its configured env still rides the private child-env fd.
 	if _, ok := bwrapSetenvValue(t, ct.Command, "EXTRA"); !ok {
 		t.Errorf("the confined server must still receive its configured env over the private fd")
 	}
@@ -548,7 +554,7 @@ func TestMCPStdioServerFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	writeFile(filepath.Join(worktree, ".npmrc"), "cache="+rootCache+"\n")
 
 	home := t.TempDir()
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	rp, w := resolveWrapper(t, sandbox.HostFacts{
 		OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true,
 		OverlaySupported: true,
@@ -583,8 +589,8 @@ func TestMCPStdioServerFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 		t.Fatalf("MCP server workdir = %q, want the worktree root %q", workdir, worktree)
 	}
 	got := sandboxtest.ConfinedChildEnv(t, ct.Command)["npm_config_cache"]
-	if want := filepath.Join(sessionTmp, "npm"); got != want {
-		t.Fatalf("npm_config_cache = %q, want the session scratch %q", got, want)
+	if want := filepath.Join(sessionTmp, ".evener-cache", "npm"); got != want {
+		t.Fatalf("npm_config_cache = %q, want the session temp %q", got, want)
 	}
 }
 
@@ -633,6 +639,26 @@ func TestInitialConnectReleasesParentChildEnvFd(t *testing.T) {
 	defer mgr.Close()
 	if len(outcomes) != 1 || outcomes[0].Stage != "connect" {
 		t.Fatalf("NewManager: %+v", outcomes)
+	}
+	assertChildEnvFdReleased(t, ct, f)
+}
+
+// TestConnectCancelledAfterDialReleasesParentChildEnvFd covers a connect
+// whose context has ended by the time its server's command is built: the
+// command never starts, and the fds confinement attached to it are released
+// all the same.
+func TestConnectCancelledAfterDialReleasesParentChildEnvFd(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ct, f := childEnvCommand(t)
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "s", Type: "stdio"}},
+		[]func(context.Context) (mcpsdk.Transport, error){staticDial(ct)})
+	defer mgr.Close()
+	if len(outcomes) != 1 || outcomes[0].Stage != "connect" {
+		t.Fatalf("NewManager: %+v", outcomes)
+	}
+	if ct.Command.Process != nil {
+		t.Error("a connect whose context ended started its server")
 	}
 	assertChildEnvFdReleased(t, ct, f)
 }
