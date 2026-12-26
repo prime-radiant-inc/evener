@@ -30,7 +30,7 @@ func homeRepository(t *testing.T, base string, facts HostFacts) (string, HostFac
 			t.Fatal(err)
 		}
 	}
-	gittest.Run(t, home, "init", "-q")
+	newRepository(t, home)
 	gittest.Run(t, home, "add", "proj", "other")
 	gittest.Run(t, home, "commit", "-q", "-m", "init")
 	facts.Home, facts.SessionStateDir, facts.EvenerStateRoots = home, state, []string{state}
@@ -42,6 +42,17 @@ func narrowTestFacts(goos string) HostFacts {
 		return HostFacts{OS: "darwin", SandboxExecPath: "/usr/bin/sandbox-exec"}
 	}
 	return bwrapFacts("")
+}
+
+// forEachSystem runs check with facts, a repository's, on a host of each system.
+func forEachSystem(t *testing.T, facts HostFacts, check func(t *testing.T, facts HostFacts)) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			host := narrowTestFacts(goos)
+			host.Home, host.SessionStateDir, host.EvenerStateRoots = facts.Home, facts.SessionStateDir, facts.EvenerStateRoots
+			check(t, host)
+		})
+	}
 }
 
 // A session in a folder of a repository that holds evener's state gets that folder
@@ -146,19 +157,19 @@ func linkedGitDirRepository(t *testing.T, base string, facts HostFacts) (string,
 // mode and by either spelling, whether the session starts there or moves there.
 func TestAFolderInTheGitDirIsNotNarrowedTo(t *testing.T) {
 	requireGit(t)
-	for _, goos := range []string{"linux", "darwin"} {
-		for name, repository := range map[string]func(*testing.T, string, HostFacts) (string, HostFacts){
-			"git dir": func(t *testing.T, base string, facts HostFacts) (string, HostFacts) {
-				home, facts := homeRepository(t, base, facts)
-				gittest.Run(t, home, "worktree", "add", "-q", filepath.Join(base, "lane"))
-				return home, facts
-			},
-			"linked git dir": linkedGitDirRepository,
-		} {
-			t.Run(goos+"/"+name, func(t *testing.T) {
-				home, facts := repository(t, clean(t.TempDir()), narrowTestFacts(goos))
+	for name, repository := range map[string]func(*testing.T, string, HostFacts) (string, HostFacts){
+		"git dir": func(t *testing.T, base string, facts HostFacts) (string, HostFacts) {
+			home, facts := homeRepository(t, base, facts)
+			gittest.Run(t, home, "worktree", "add", "-q", filepath.Join(base, "lane"))
+			return home, facts
+		},
+		"linked git dir": linkedGitDirRepository,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, facts := repository(t, clean(t.TempDir()), HostFacts{})
+			forEachSystem(t, facts, func(t *testing.T, facts HostFacts) {
 				started := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite}, facts, filepath.Join(home, "other"))
-				for _, gitDir := range []string{filepath.Join(home, ".git"), clean(filepath.Join(home, ".git"))} {
+				for _, gitDir := range slices.Compact([]string{filepath.Join(home, ".git"), clean(filepath.Join(home, ".git"))}) {
 					for _, folder := range []string{"", "hooks", "worktrees", "worktrees/lane"} {
 						cwd := filepath.Join(gitDir, folder)
 						for _, mode := range []Mode{ModeWorkspaceWrite, ModeRestricted} {
@@ -172,7 +183,7 @@ func TestAFolderInTheGitDirIsNotNarrowedTo(t *testing.T) {
 					}
 				}
 			})
-		}
+		})
 	}
 }
 
@@ -245,9 +256,9 @@ func TestAFolderHoldingGitDataIsNotNarrowedTo(t *testing.T) {
 			return home, facts
 		}, both},
 	} {
-		for _, goos := range []string{"linux", "darwin"} {
-			t.Run(goos+"/"+name, func(t *testing.T) {
-				home, facts := tc.repository(t, clean(t.TempDir()), narrowTestFacts(goos))
+		t.Run(name, func(t *testing.T) {
+			home, facts := tc.repository(t, clean(t.TempDir()), HostFacts{})
+			forEachSystem(t, facts, func(t *testing.T, facts HostFacts) {
 				for _, mode := range both {
 					_, err := Resolve(SandboxPolicy{Mode: mode}, facts, filepath.Join(home, "proj"))
 					if refused := err != nil; refused != slices.Contains(tc.refused, mode) {
@@ -256,7 +267,7 @@ func TestAFolderHoldingGitDataIsNotNarrowedTo(t *testing.T) {
 					mustResolve(t, SandboxPolicy{Mode: mode}, facts, filepath.Join(home, "other"))
 				}
 			})
-		}
+		})
 	}
 }
 

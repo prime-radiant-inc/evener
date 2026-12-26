@@ -402,7 +402,7 @@ func TestSubmoduleCostsAFixedNumberOfMounts(t *testing.T) {
 	measure := func(facts HostFacts, submodules int) int {
 		cwd := materializeWorkspace(t, MainCheckout)
 		for i := range submodules {
-			gittest.Run(t, cwd, "init", "-q", "--bare", filepath.Join(".git", "modules", "sub"+strconv.Itoa(i)))
+			newGitDir(t, filepath.Join(cwd, ".git", "modules", "sub"+strconv.Itoa(i)))
 		}
 		net := true
 		rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)

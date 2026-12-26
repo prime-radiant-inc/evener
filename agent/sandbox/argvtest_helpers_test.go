@@ -23,12 +23,11 @@ func materializeWorkspace(t *testing.T, kind WorkspaceKind) string {
 		return identifier.ResolveClean(t.TempDir())
 	case MainCheckout:
 		root := identifier.ResolveClean(t.TempDir())
-		gittest.Run(t, root, "init", "-q")
+		newRepository(t, root)
 		return root
 	case LinkedWorktree:
 		main := identifier.ResolveClean(t.TempDir())
-		gittest.Run(t, main, "init", "-q")
-		gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+		newRepository(t, main)
 		wt := main + "-wt"
 		gittest.Run(t, main, "worktree", "add", "-q", wt)
 		return identifier.ResolveClean(wt)

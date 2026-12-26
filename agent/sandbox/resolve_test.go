@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -119,12 +120,61 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// repositoryFiles holds what git writes for a repository with one empty commit,
+// without the sample hooks and the logs, which git makes when it needs them.
+var repositoryFiles struct {
+	once  sync.Once
+	files fstest.MapFS
+}
+
+// newRepository makes dir a repository with one empty commit. Git makes the first
+// one and the rest are copies, since most tests here need one.
+func newRepository(t *testing.T, dir string) {
+	t.Helper()
+	newGitDir(t, filepath.Join(dir, ".git"))
+}
+
+// newGitDir makes the git dir of such a repository at gitDir.
+func newGitDir(t *testing.T, gitDir string) {
+	t.Helper()
+	requireGit(t)
+	repositoryFiles.once.Do(func() {
+		made := t.TempDir()
+		gittest.Run(t, made, "init", "-q")
+		gittest.Run(t, made, "commit", "-q", "--allow-empty", "-m", "init")
+		git, files := os.DirFS(filepath.Join(made, ".git")), fstest.MapFS{}
+		if err := fs.WalkDir(git, ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || strings.HasSuffix(name, ".sample") {
+				return err
+			}
+			if name == "logs" {
+				return fs.SkipDir
+			}
+			file := &fstest.MapFile{Mode: d.Type() | 0o755}
+			if !d.IsDir() {
+				file.Mode = 0o644
+				file.Data, err = fs.ReadFile(git, name)
+			}
+			files[name] = file
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		repositoryFiles.files = files
+	})
+	if repositoryFiles.files == nil {
+		t.Fatal("the repository to copy could not be made")
+	}
+	if err := os.CopyFS(gitDir, repositoryFiles.files); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func linkedWorktreeRepo(t *testing.T) string {
 	t.Helper()
 	requireGit(t)
 	main := clean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	wt := filepath.Join(filepath.Dir(main), "wt")
 	gittest.Run(t, main, "worktree", "add", "-q", wt)
 	return clean(wt)

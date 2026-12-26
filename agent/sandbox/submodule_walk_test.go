@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -19,7 +18,7 @@ func submoduleWrapper(t *testing.T, facts HostFacts, submodules ...string) (*Wra
 	t.Helper()
 	cwd := materializeWorkspace(t, MainCheckout)
 	for _, name := range submodules {
-		gittest.Run(t, cwd, "init", "-q", "--bare", filepath.Join(".git", "modules", name))
+		newGitDir(t, filepath.Join(cwd, ".git", "modules", name))
 	}
 	net := true
 	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)

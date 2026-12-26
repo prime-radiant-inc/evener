@@ -438,8 +438,7 @@ func materializeWorktreeHubIn(t *testing.T, n int, base string) (hub string, wor
 		t.Fatal(err)
 	}
 	hub = identifier.ResolveClean(hub)
-	gittest.Run(t, hub, "init", "-q")
-	gittest.Run(t, hub, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, hub)
 	for i := range n {
 		wt := hub + "-wt-" + strconv.Itoa(i)
 		gittest.Run(t, hub, "worktree", "add", "-q", wt)

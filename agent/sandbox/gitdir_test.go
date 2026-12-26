@@ -111,8 +111,7 @@ func TestClassifyLinkedWorktree(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
 	main := clean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	wt := filepath.Join(filepath.Dir(main), "linked-wt")
 	gittest.Run(t, main, "worktree", "add", "-q", wt)
 	wt = clean(wt)
@@ -286,8 +285,7 @@ func TestClassifyMainCheckoutProtectsPerWorktreeConfig(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
 	main := clean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	wt := main + "-wt"
 	gittest.Run(t, main, "worktree", "add", "-q", wt)
 	// Force a real per-worktree config.worktree carrying a hooksPath redirect.

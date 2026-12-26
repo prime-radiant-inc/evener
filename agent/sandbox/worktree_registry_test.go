@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,17 +20,27 @@ import (
 func TestBwrapSpawnDoesNotScaleWithWorktrees(t *testing.T) {
 	t.Parallel()
 	type cost struct{ args, checks, walked, opened int }
-	measure := func(t *testing.T, mode Mode, n int, inside, linked, worktreeConfig bool) cost {
+	type repository struct {
+		hub   string
+		lanes []string
+	}
+	build := func(t *testing.T, n int, inside, worktreeConfig bool) repository {
 		hub, lanes := materializeWorktrees(t, n, inside)
 		if worktreeConfig {
 			gittest.Run(t, hub, "config", "extensions.worktreeConfig", "true")
 			for _, lane := range lanes {
-				gittest.Run(t, lane, "config", "--worktree", "probe.value", "x")
+				config := filepath.Join(hub, ".git", "worktrees", filepath.Base(lane), "config.worktree")
+				if err := os.WriteFile(config, []byte("[probe]\n\tvalue = x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
-		cwd := hub
+		return repository{hub, lanes}
+	}
+	measure := func(t *testing.T, mode Mode, r repository, linked bool) cost {
+		n, cwd := len(r.lanes), r.hub
 		if linked {
-			cwd = lanes[0]
+			cwd = r.lanes[0]
 		}
 		net := true
 		rp, err := Resolve(SandboxPolicy{Mode: mode, Network: &net}, bwrapFacts(t.TempDir()), cwd)
@@ -47,18 +58,17 @@ func TestBwrapSpawnDoesNotScaleWithWorktrees(t *testing.T) {
 		}
 		return cost{args: len(argv), checks: len(mountChecks(argv, ids)), walked: walkedNames(rp), opened: len(ids)}
 	}
-	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-		for name, linked := range map[string]bool{"main checkout": false, "linked worktree": true} {
-			for place, inside := range worktreePlaces {
-				t.Run(mode.String()+"/"+name+"/"+place, func(t *testing.T) {
-					for _, worktreeConfig := range []bool{false, true} {
-						small := measure(t, mode, 2, inside, linked, worktreeConfig)
-						large := measure(t, mode, 9, inside, linked, worktreeConfig)
-						if small != large {
-							t.Errorf("worktree config %v: 2 worktrees cost %+v, 9 cost %+v", worktreeConfig, small, large)
+	for place, inside := range worktreePlaces {
+		for _, worktreeConfig := range []bool{false, true} {
+			few, many := build(t, 2, inside, worktreeConfig), build(t, 9, inside, worktreeConfig)
+			for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+				for name, linked := range map[string]bool{"main checkout": false, "linked worktree": true} {
+					t.Run(fmt.Sprintf("%s/%s/%s/worktree config %v", mode, name, place, worktreeConfig), func(t *testing.T) {
+						if small, large := measure(t, mode, few, linked), measure(t, mode, many, linked); small != large {
+							t.Errorf("2 worktrees cost %+v, 9 cost %+v", small, large)
 						}
-					}
-				})
+					})
+				}
 			}
 		}
 	}

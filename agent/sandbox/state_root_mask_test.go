@@ -50,8 +50,7 @@ func TestHubStateRootMaskPreservesManagedWorktrees(t *testing.T) {
 	requireGit(t)
 	stateRoot := clean(t.TempDir())
 	main := clean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	worktree := filepath.Join(stateRoot, "projects", "p", "worktrees", "wt")
 	if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
 		t.Fatal(err)

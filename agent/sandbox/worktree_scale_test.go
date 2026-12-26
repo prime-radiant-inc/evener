@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,7 +30,8 @@ func walkedNames(rp ResolvedPolicy) int {
 var worktreePlaces = map[string]bool{"outside the checkout": false, "inside the checkout": true}
 
 // materializeWorktrees creates a main checkout with n linked worktrees, all in one
-// directory inside or outside it.
+// directory inside or outside it. Git makes the first; the others are copies of what
+// it wrote, since a git command for each would be most of these tests' time.
 func materializeWorktrees(t *testing.T, n int, inside bool) (hub string, lanes []string) {
 	t.Helper()
 	hub, _ = materializeWorktreeHub(t, 0)
@@ -37,10 +39,23 @@ func materializeWorktrees(t *testing.T, n int, inside bool) (hub string, lanes [
 	if inside {
 		dir = filepath.Join(hub, ".evener", "worktrees")
 	}
+	registry := filepath.Join(hub, ".git", "worktrees")
 	for i := range n {
-		lane := filepath.Join(dir, "lane"+strconv.Itoa(i))
-		gittest.Run(t, hub, "worktree", "add", "-q", lane)
+		name := "lane" + strconv.Itoa(i)
+		lane, entry := filepath.Join(dir, name), filepath.Join(registry, name)
 		lanes = append(lanes, lane)
+		if i == 0 {
+			gittest.Run(t, hub, "worktree", "add", "-q", lane)
+			continue
+		}
+		if err := errors.Join(
+			os.CopyFS(entry, os.DirFS(filepath.Join(registry, "lane0"))),
+			os.WriteFile(filepath.Join(entry, "gitdir"), []byte(filepath.Join(lane, ".git")+"\n"), 0o644),
+			os.Mkdir(lane, 0o755),
+			os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+entry+"\n"), 0o644),
+		); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return hub, lanes
 }

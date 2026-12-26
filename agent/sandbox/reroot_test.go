@@ -18,8 +18,7 @@ import (
 func twoLinkedLanes(t *testing.T) (string, string, string) {
 	t.Helper()
 	main := identifier.ResolveClean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	laneA := main + "-a"
 	laneB := main + "-b"
 	gittest.Run(t, main, "worktree", "add", "-q", laneA)

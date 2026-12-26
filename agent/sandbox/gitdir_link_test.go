@@ -19,8 +19,7 @@ func linkedGitCheckout(t *testing.T, base, store, target string) (wt string) {
 	if err := os.MkdirAll(wt, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gittest.Run(t, wt, "init", "-q")
-	gittest.Run(t, wt, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, wt)
 	if err := os.MkdirAll(filepath.Dir(store), 0o755); err != nil {
 		t.Fatal(err)
 	}
