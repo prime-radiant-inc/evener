@@ -100,9 +100,17 @@ func (r *Runner) stoppedUnsaved(c *Chat, entries []Entry, sent int64) bool {
 // cutOff reports whether a turn has neither come to an end of its own nor
 // given its last answer.
 func cutOff(entries []Entry, turn string) bool {
-	return !slices.ContainsFunc(entries, func(e Entry) bool {
-		return e.Turn == turn && (e.Final || e.Kind == "TURN_COMPLETION" && e.Broken != "interrupted")
-	})
+	cut := true
+	for _, e := range entries {
+		switch {
+		case e.Turn != turn:
+		case e.Final || e.Kind == "TURN_COMPLETION" && e.Broken != "interrupted":
+			return false
+		default: // a turn that the model refused is over, though the crash came before the note of its end
+			cut = e.Kind == "TURN_COMPLETION" && cut || e.Kind != "TURN_COMPLETION" && e.Kind != "TURN_FAILURE"
+		}
+	}
+	return cut
 }
 
 // runs reports whether a turn is the last one of a conversation whose daemon is

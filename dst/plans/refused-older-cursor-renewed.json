@@ -40,7 +40,6 @@
    "at": 2956,
    "do": "cut",
    "on": "ssh",
-   "chat": 2,
    "mode": "reset",
    "for": 53827
   },

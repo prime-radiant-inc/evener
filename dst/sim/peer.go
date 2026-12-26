@@ -56,7 +56,7 @@ func (r *Runner) talk(demands []demand, heard func(i int, x reply)) {
 			w.fault("harness", fmt.Sprintf("peer: %v", err))
 			return
 		}
-		r.peer = &Client{w: w, ID: "peer", Proc: p, failed: map[string]time.Duration{}}
+		r.peer = &Client{w: w, ID: "peer", Proc: p, failed: map[string]time.Duration{}, conns: map[string]*socket{}}
 	}
 	data := func(m map[string]any) string {
 		b, _ := json.Marshal(m)
@@ -70,8 +70,10 @@ func (r *Runner) talk(demands []demand, heard func(i int, x reply)) {
 	for i, d := range demands {
 		frames = append(frames, data(map[string]any{"id": i + 2, "method": d.method, "params": d.params}))
 	}
-	s := &socket{asks: map[string]ask{}}
+	peer, s := r.peer, &socket{asks: map[string]ask{}}
 	r.calls++
+	id := fmt.Sprint(w.Now(), " ", r.calls)
+	peer.conns[id] = s
 	simrt.GoOn(r.peer.Proc.Image, func() {
 		replies := make([]*reply, len(demands))
 		otherwise := unknown
@@ -79,16 +81,22 @@ func (r *Runner) talk(demands []demand, heard func(i int, x reply)) {
 			replies[i] = &x
 			w.After(0, func() { heard(i, x) })
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
 		defer func() {
 			r.calls--
+			delete(peer.conns, id)
+			if ctx.Err() != nil { // the hub never answered
+				for _, x := range s.asks {
+					w.took(x)
+				}
+			}
 			for i, x := range replies {
 				if x == nil {
 					tell(i, reply{outcome: otherwise})
 				}
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
 		ws, _, err := websocket.Dial(ctx, "ws"+w.origin()[len("http"):]+"/rpc", &websocket.DialOptions{
 			HTTPClient: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 			HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},

@@ -564,7 +564,11 @@ func (w *World) took(x ask) {
 // somebody else must notice that nothing will come from there.
 func (r *Runner) checkPatience() {
 	w := r.W
-	for _, c := range w.Clients {
+	all := slices.Clone(w.Clients)
+	if r.peer != nil {
+		all = append(all, r.peer)
+	}
+	for _, c := range all {
 		for _, s := range c.conns {
 			for _, x := range s.asks {
 				w.took(x)
@@ -783,13 +787,13 @@ func (r *Runner) checkWire() {
 // idleStops looks for a Stop that stands in the conversation as failed although
 // nothing ran any more that it could end: what the person wanted is true.
 func (r *Runner) idleStops(c *Client, rows []Row) {
-	for i, x := range r.W.Refusals {
-		if x.Client != c.ID || x.Method != "turn/interrupt" || x.Info != "turnNotRunning" || x.mutation == "" {
+	for _, x := range r.W.Refusals {
+		if x.Client != c.ID || x.Method != "turn/interrupt" || x.Info != "turnNotRunning" || x.mutation == "" || r.complained[x.mutation] {
 			continue
 		}
 		if slices.ContainsFunc(rows, func(row Row) bool { return row.State == "failed" && strings.HasSuffix(row.Key, x.mutation) }) {
 			r.W.fault("complaint", fmt.Sprintf("%s shows a Stop as failed, but nothing ran that it could end: %s", c.ID, x.Message))
-			r.W.Refusals[i].mutation = ""
+			r.complained[x.mutation] = true
 		}
 	}
 }

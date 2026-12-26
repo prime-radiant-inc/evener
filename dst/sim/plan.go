@@ -237,6 +237,7 @@ func Generate(seed uint64, kinds Kinds) Plan {
 			w.Locks, w.Any = stalls.in(1, 2<<stalls.n(8)), stalls.one(40)
 			w.For = max(w.For, int64(stalls.in(30, 900)))
 		}
+		p.Steps[i] = p.Steps[i].only()
 	}
 	return p
 }

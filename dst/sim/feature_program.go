@@ -15,7 +15,12 @@ const scripted = "program"
 // program gives whole runs to what every plan does now and then, see foreign.
 var _ = Register(&Feature{
 	Name: "program",
-	User: []Move{{45, func(g *generator, c int) (Step, bool) { return g.foreign(c), true }}},
+	User: []Move{{45, func(g *generator, c int) (Step, bool) {
+		if g.open[c] == 0 {
+			return Step{}, false
+		}
+		return g.foreign(c), true
+	}}},
 })
 
 // foreign has somebody use the installation through a program of their own that

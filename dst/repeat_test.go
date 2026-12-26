@@ -122,6 +122,19 @@ func TestRefusals(t *testing.T) {
 		"an old chat of an unknown shape":        {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say]","n":9}`)},
 		"an old chat with an unknown end":        {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say]","for":9}`)},
 		"an old chat with too little to fold":    {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say]","mode":"fold"}`)},
+		"a time that a crash does not read":      {plan: plan("web-1", `,{"at":200,"do":"crash","on":"daemon","chat":1,"n":1,"for":100}`)},
+		"a number that nobody reads":             {plan: plan("web-1", `,{"at":200,"do":"rename","on":"web-1","chat":1,"n":2,"text":"x"}`)},
+		"a chat that a cable does not know":      {plan: plan("web-1", `,{"at":200,"do":"cut","on":"ssh","chat":1,"mode":"reset","for":100}`)},
+		"a message without a name":               {plan: strings.Replace(good, "m1 [say]", "[say]", 1)},
+		"a bracket that is not closed":           {plan: strings.Replace(good, "[say]", "[run 30", 1)},
+		"a bracket with a capital":               {plan: strings.Replace(good, "[say]", "[Run 300]", 1)},
+		"work that is done no times":             {plan: strings.Replace(good, "[say]", "[x0 say]", 1)},
+		"two spaces in a message":                {plan: strings.Replace(good, "m1 [say]", "m1  [say]", 1)},
+		"a script that says nothing":             {plan: plan("web-1", `,{"at":200,"do":"script","chat":1,"text":"sing m2 [say]"}`)},
+		"a time that is over a day":              {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"reset","for":86400001}`)},
+		"a number that no machine can read":      {plan: strings.Replace(good, "[say]", "[run 99999999999999999999]", 1)},
+		"moments that pass without one to count": {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","op":1,"skip":2}}`)},
+		"any of no locks":                        {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","op":1,"any":true}}`)},
 		"less of a run that differs":             {plan: good, args: []string{"-twice", "-shrink"}},
 		"results that cannot be written":         {plan: good, args: []string{"-results", "/dev/full"}},
 		"more seeds than there are":              {plan: good, args: []string{"-n", "9223372036854775807", "-limit", "1s", "-plan", "dst/plans"}},
@@ -998,5 +1011,29 @@ func TestAMachineWithoutPowerIsSilent(t *testing.T) {
 	}
 	if len(ends) == 0 {
 		t.Error("no ssh ended at all")
+	}
+}
+
+// A failure of a write without a time is that of one call, also where the
+// program goes on at the same instant.
+func TestOneWriteFails(t *testing.T) {
+	_, out := replay(t, `{"seed":3,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},{"at":4500,"do":"fail","on":"daemon","chat":1,"n":3,"text":"transcript.jsonl$"},
+		{"at":4600,"do":"send","on":"web-1","chat":1,"text":"m2 [write] [say]"}]}`, "-v")
+	if n := len(regexp.MustCompile(`(?m) disk +\S+ fails for `).FindAll(out, -1)); n != 1 {
+		t.Errorf("%d calls failed, want 1\n%s", n, out)
+	}
+}
+
+// A turn that the model refused is over: nobody has to take it up again when
+// the daemon dies before it has noted the end.
+func TestARefusedTurnIsNotCutOff(t *testing.T) {
+	runs, out := replay(t, `{"seed":3,"clients":[{"id":"ios-1","kind":"ios"}],"steps":[
+		{"at":191,"do":"start","on":"ios-1","chat":1,"text":"m1 [many 3 133]"},{"at":4144,"do":"open","on":"ios-1","chat":1},
+		{"at":19653,"do":"send","on":"ios-1","chat":1,"text":"m10 [fail 254]"},
+		{"at":19830,"do":"send","on":"ios-1","chat":1,"text":"m12 [say]","when":{"on":"daemon","op":5,"from":"said","for":879,"locks":24,"limit":5000}},
+		{"at":20057,"do":"kill","on":"daemon","chat":1}],"uses":["pocket"],"drawn":true}`)
+	if len(runs) != 1 || len(runs[0].Problems) > 0 {
+		t.Errorf("%+v\n%s", runs, out)
 	}
 }

@@ -83,6 +83,7 @@ func (r *Runner) Check() {
 	// A timer may wake a conversation while the clients are looked at, or a
 	// client may send what it kept: a phone tries again after half a minute.
 	found, asked := len(w.Problems), len(w.Provider.Calls)
+	r.complained = map[string]bool{}
 	shown, views := r.look()
 	for range 3 {
 		if len(w.Provider.Calls) == asked && w.Provider.active == 0 || w.stopped() {
@@ -93,6 +94,7 @@ func (r *Runner) Check() {
 		w.Problems = append(w.Problems[:found], slices.DeleteFunc(early, func(p Problem) bool { return !p.heard })...)
 		r.settled()
 		found, asked = len(w.Problems), len(w.Provider.Calls)
+		clear(r.complained)
 		shown, views = r.look()
 	}
 	records := map[int]*Record{}

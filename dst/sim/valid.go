@@ -56,6 +56,54 @@ var modes = map[string][]string{
 	"found": {leftFold, leftJobs, leftSteer, leftPin, leftStar, leftShelf},
 }
 
+// reads are the fields that each step reads, beside at, do, on, chat, when and
+// hasty. In another one it would do less than its plan says.
+var reads = map[string]string{
+	"start": "text host", "send": "text mode", "open": "", "leave": "", "stop": "", "rename": "text", "archive": "", "answer": "n", "remove": "", "edit": "text",
+	"kill": "for", "term": "for", "hold": "", "crash": "text mode n for", "fail": "text mode line n for", "restart": "",
+	"cut": "mode for", "vanish": "", "stall": "for", "reload": "mode for", "hide": "mode for", "full": "n for", "slowdisk": "n for",
+	"account": "for", "approve": "", "arm": "n for", "badfile": "text mode n for", "clear": "", "compact": "", "delete": "", "deny": "", "dismiss": "for", "draft": "text", "drain": "",
+	"effort": "text", "end": "", "far-hub": "mode n for", "favorite": "n", "force": "", "fork": "text mode n for", "found": "text mode n for", "goal": "text", "model": "text", "note": "text",
+	"older": "n", "outage": "for", "overlook": "", "pause": "", "pin": "text", "power": "mode for", "press": "", "promote": "n", "reboot": "mode for", "resume": "", "retire": "",
+	"retry-pending": "", "retry-turn": "", "rot": "text mode n for", "script": "text", "shutdown": "n for", "slowfile": "text mode n for", "spoil": "text mode n for",
+	"steer-pending": "", "stop-helper": "n", "stop-in-list": "", "stop-job": "n", "storage": "mode n for", "upgrade": "text mode for", "version": "text", "visit": "mode n",
+}
+
+// aboutChat are the steps that read chat without being on a client or a daemon.
+var aboutChat = []string{"badfile", "found", "overlook", "retire", "script", "slowfile"}
+
+// only returns the step without the fields that it does not read.
+func (s Step) only() Step {
+	may := strings.Fields(reads[s.Do])
+	switch {
+	case s.On == scripted: // the program sends a request once more
+		may = append(may, "n", "for")
+	case s.On == "daemon" && (s.Do == "kill" || s.Do == "crash"): // only the hub is started again
+		may = slices.DeleteFunc(may, func(f string) bool { return f == "for" })
+	}
+	out := Step{At: s.At, Do: s.Do, On: s.On, When: s.When, Hasty: s.Hasty}
+	for _, f := range may {
+		switch f {
+		case "text":
+			out.Text = s.Text
+		case "mode":
+			out.Mode = s.Mode
+		case "line":
+			out.Line = s.Line
+		case "host":
+			out.Host = s.Host
+		case "n":
+			out.N = s.N
+		case "for":
+			out.For = s.For
+		}
+	}
+	if s.When != nil || !slices.Contains(others, s.On) || s.On == "daemon" || s.On == scripted || slices.Contains(aboutChat, s.Do) {
+		out.Chat = s.Chat
+	}
+	return out
+}
+
 // whom says what a step can be on, if that is not just a client. An empty name
 // stands for no name.
 var whom = map[string][]string{
@@ -221,11 +269,20 @@ func (s Step) check(there, ids []string) error {
 	if s.Host != "" && s.Host != farHost {
 		return fmt.Errorf("there is no machine %q", s.Host)
 	}
-	if s.Host != "" && s.Do != "start" {
-		return errors.New("only a start says on which machine")
+	if _, ok := reads[s.Do]; !ok {
+		return errors.New("dst/sim/valid.go does not say what it reads")
+	}
+	if own := s.only(); own != s {
+		return fmt.Errorf("it reads no more than %s", own)
 	}
 	if s.At < 0 || s.For < 0 || s.N < 0 || s.Chat < 0 {
 		return errors.New("a number is below 0")
+	}
+	if s.At > most || s.For > most || s.N > most {
+		return fmt.Errorf("a number is over %d, the milliseconds of a day", most)
+	}
+	if err := s.checkText(); err != nil {
+		return err
 	}
 	if s.Mode != "" && s.Do != "visit" {
 		for _, mode := range strings.Fields(s.Mode) {
@@ -238,8 +295,6 @@ func (s Step) check(there, ids []string) error {
 		}
 	}
 	switch {
-	case s.Line != "" && s.Do != "fail":
-		return errors.New("only a write that fails is found by its line")
 	case s.N == 0 && (s.Do == "slowfile" || s.Do == "storage" && s.Mode == "slow"):
 		return errors.New("it says in n how many ms it takes")
 	case s.Do == "upgrade" && s.On == farHost && s.Mode != "kill" && s.Mode != "term":
@@ -264,6 +319,9 @@ func (s Step) check(there, ids []string) error {
 	for _, d := range said {
 		if !slices.Contains(verbs, d.verb) && modelVerb(d.verb) == nil {
 			return fmt.Errorf("the model does not know [%s]", d.verb)
+		}
+		if d.big {
+			return fmt.Errorf("[%s] takes numbers up to %d", d.verb, most)
 		}
 		if d.odd != "" && d.verb != "load" { // that one takes a name
 			return fmt.Errorf("[%s] takes numbers, not %q", d.verb, d.odd)
@@ -296,8 +354,66 @@ func (s Step) check(there, ids []string) error {
 		return errors.New("when: without op nothing waits for a write, so there is no file, line, quiet, after, locks or any")
 	case w.Op == 0 && w.From != "" && w.Owed > 0:
 		return errors.New("when: without op it waits for from or for owed")
+	case w.Op > most || w.Quiet > most || w.For > most || w.Locks > most || w.Limit > most:
+		return fmt.Errorf("when: a number is over %d, the milliseconds of a day", most)
+	case w.Skip > 0 && w.From == "" && w.At == "":
+		return errors.New("when: skip lets moments of from or at pass")
+	case w.Any && w.Locks == 0:
+		return errors.New("when: any is a part of locks")
 	case w.Op < 0 || w.Quiet < 0 || w.Owed < 0 || w.Skip < 0 || w.For < 0 || w.Locks < 0 || w.Limit < 0:
 		return errors.New("when: a number is below 0")
+	}
+	return nil
+}
+
+// most is the largest number that a step can have.
+const most = 24 * 60 * 60 * 1000
+
+// spoken is a message with its name and what the model does about it, and set
+// a goal. Anything else in it would be read as something else, or by nobody.
+var (
+	spoken = regexp.MustCompile(`^[md][0-9]+` + orders)
+	aim    = regexp.MustCompile(`^g[0-9]+` + orders)
+)
+
+const orders = `(?: ?\[(?:x[1-9][0-9]{0,2} )?[a-wyz][a-z0-9-]*(?: [^\[\] ]+)*\])+$`
+
+// checkText says what is wrong with the messages of a step.
+func (s Step) checkText() error {
+	var said []string
+	form := spoken
+	switch s.Do {
+	case "start", "edit", "send", "draft":
+		said = []string{s.Text}
+	case "fork":
+		if mode, _, _ := strings.Cut(s.Mode, " "); s.Text != "" || mode == "edit" {
+			said = []string{s.Text}
+		}
+	case "goal":
+		if form = aim; s.Text != "" { // without one it takes the goal away
+			said = []string{s.Text}
+		}
+	case "found":
+		for _, text := range strings.Split(s.Text, " | ") {
+			said = append(said, strings.TrimPrefix(strings.TrimPrefix(text, claimed), waits))
+		}
+	case "script":
+		for _, text := range strings.Split(s.Text, "\n") {
+			verb, rest, _ := strings.Cut(text, " ")
+			switch {
+			case lineMethods[verb] == "":
+				return fmt.Errorf("a script cannot %q", verb)
+			case verb == "stop" && rest != "":
+				return errors.New("stop takes nothing")
+			case verb != "stop" && verb != "title":
+				said = append(said, rest)
+			}
+		}
+	}
+	for _, text := range said {
+		if !form.MatchString(text) {
+			return fmt.Errorf("%q is no message such as \"m1 [run 300] [say]\"", text)
+		}
 	}
 	return nil
 }

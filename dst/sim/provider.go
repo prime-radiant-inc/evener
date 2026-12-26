@@ -4,6 +4,7 @@ package sim
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -149,6 +150,7 @@ type directive struct {
 	n, m int
 	more []int  // the arguments behind the second
 	odd  string // the first argument that is no number
+	big  bool   // an argument is a number that no step can have
 }
 
 // arg returns an argument behind the second, or 0.
@@ -186,8 +188,10 @@ func parseScript(s string) []directive {
 			d.more = append(d.more, n)
 		}
 		for _, arg := range f[1:] {
-			if d.odd == "" && !digits.MatchString(arg) {
-				d.odd = arg
+			if n, err := strconv.Atoi(arg); !digits.MatchString(arg) {
+				d.odd = cmp.Or(d.odd, arg)
+			} else if err != nil || n > most {
+				d.big = true
 			}
 		}
 		for range times {

@@ -75,60 +75,61 @@ type Chat struct {
 
 // Runner carries out a plan.
 type Runner struct {
-	W        *World
-	Plan     Plan
-	Sent     []*Submission
-	Chats    map[int]*Chat
-	links    map[string]*kernel.Link
-	restores []*restore
-	going    map[string]int // by fault: how many steps have it go on
-	dues     []*due
-	step     *due // the step that is being carried out
-	Restarts int
-	Phases   []Phase
-	Film     *Film
-	Ends     []End
-	asked    []End                       // every Stop of a program, whether or not it was answered
-	cuts     []cut                       // when the power went
-	acting   map[string]func(end ActEnd) // actions a client has yet to finish
-	editing  map[*Client]bool            // who has a waiting message on the way back to the box
-	unsure   map[string]bool             // by marker: messages opened for editing that may still wait in the queue, as the client said
-	noise    *Noise                      // counts while the runner listens
-	answered map[string]time.Duration    // by client and batch: when a question was answered
-	picked   []pickedAnswer              // the answers that people gave
-	settling bool                        // the disturbances are over
-	leaving  *kernel.Proc                // the hub that was last asked to end
-	vanished time.Duration               // when connections last led nowhere
-	stale    []staleSend                 // messages refused because a Clear came first
-	inForm   map[string]string           // message → client whose new-session form still holds it
-	left     map[*Client]int64           // when the person last opened a conversation or left one
-	tookBy   map[string]*Client          // by marker: the client that last took it
-	files    ledger
-	spoils   []spoiled
-	without  string                // the account that some daemon may not know
-	excuses  []*regexp.Regexp      // complaints that are true because of what the plan did
-	more     map[*Client]unfolded  // how much more of the last page it opened a client has unfolded
-	retries  bool                  // the person tries once more if this does not work
-	spare    bool                  // if the client has no control for this, a program of the person does it
-	copies   map[string][]*copying // by source: copies that nobody has confirmed
-	peer     *Client               // a program that talks to the hub by itself
-	calls    int                   // requests of the peer without an answer
-	scripts  int                   // requests that the program has made up
-	versions *versions             // nil when every program is of one version
-	armed    map[*kernel.Proc]int  // how often a crash was armed
-	stopping *kernel.Proc          // the hub that a step ends, which also says when it comes back
-	turns    []turn                // what happened to processes since the step before the last
-	died     map[*kernel.Proc]int64
-	signed   map[*kernel.Proc]bool  // daemons that the hub could find
-	trying   map[*kernel.Proc]int64 // when a hub looked whether a daemon can start, which it does just before it starts one
-	hubBorn  int64                  // when the hub's program was last started
-	recitals []*recital             // what scripts asked for
-	wanted   []wanted               // which waiting messages somebody wanted back
-	downs    []turndown
-	forced   []forced
-	notes    []*note
-	gazes    map[*Client]*gaze
-	favors   []favor
+	W          *World
+	Plan       Plan
+	Sent       []*Submission
+	Chats      map[int]*Chat
+	links      map[string]*kernel.Link
+	restores   []*restore
+	going      map[string]int // by fault: how many steps have it go on
+	dues       []*due
+	step       *due // the step that is being carried out
+	Restarts   int
+	Phases     []Phase
+	Film       *Film
+	Ends       []End
+	asked      []End                       // every Stop of a program, whether or not it was answered
+	cuts       []cut                       // when the power went
+	acting     map[string]func(end ActEnd) // actions a client has yet to finish
+	editing    map[*Client]bool            // who has a waiting message on the way back to the box
+	unsure     map[string]bool             // by marker: messages opened for editing that may still wait in the queue, as the client said
+	noise      *Noise                      // counts while the runner listens
+	answered   map[string]time.Duration    // by client and batch: when a question was answered
+	picked     []pickedAnswer              // the answers that people gave
+	settling   bool                        // the disturbances are over
+	leaving    *kernel.Proc                // the hub that was last asked to end
+	vanished   time.Duration               // when connections last led nowhere
+	stale      []staleSend                 // messages refused because a Clear came first
+	inForm     map[string]string           // message → client whose new-session form still holds it
+	left       map[*Client]int64           // when the person last opened a conversation or left one
+	tookBy     map[string]*Client          // by marker: the client that last took it
+	files      ledger
+	spoils     []spoiled
+	without    string                // the account that some daemon may not know
+	complained map[string]bool       // Stops shown as failed that this look has reported, by the name of their request
+	excuses    []*regexp.Regexp      // complaints that are true because of what the plan did
+	more       map[*Client]unfolded  // how much more of the last page it opened a client has unfolded
+	retries    bool                  // the person tries once more if this does not work
+	spare      bool                  // if the client has no control for this, a program of the person does it
+	copies     map[string][]*copying // by source: copies that nobody has confirmed
+	peer       *Client               // a program that talks to the hub by itself
+	calls      int                   // requests of the peer without an answer
+	scripts    int                   // requests that the program has made up
+	versions   *versions             // nil when every program is of one version
+	armed      map[*kernel.Proc]int  // how often a crash was armed
+	stopping   *kernel.Proc          // the hub that a step ends, which also says when it comes back
+	turns      []turn                // what happened to processes since the step before the last
+	died       map[*kernel.Proc]int64
+	signed     map[*kernel.Proc]bool  // daemons that the hub could find
+	trying     map[*kernel.Proc]int64 // when a hub looked whether a daemon can start, which it does just before it starts one
+	hubBorn    int64                  // when the hub's program was last started
+	recitals   []*recital             // what scripts asked for
+	wanted     []wanted               // which waiting messages somebody wanted back
+	downs      []turndown
+	forced     []forced
+	notes      []*note
+	gazes      map[*Client]*gaze
+	favors     []favor
 }
 
 type restore struct {

@@ -274,8 +274,8 @@ func Main(evener func()) {
 	var late []string          // plans that -missed lets pass
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
 	var again, swept *Plan
-	reached := true // the last run of a sweep came to its fault
-	var cut string  // the sweep that -limit ended
+	reached := true  // the last run of a sweep came to its fault
+	var cut []string // the sweeps that did not come to their end
 	err = s.run(func() (Plan, bool) {
 		if again != nil {
 			p := *again
@@ -284,7 +284,7 @@ func Main(evener func()) {
 		}
 		if *limit > 0 && simrt.RealNow()-began > int64(*limit) {
 			if swept != nil && reached {
-				cut = fmt.Sprintf("the sweep of %s went no further than write %d when the time was over", swept.title(), swept.write())
+				cut = append(cut, fmt.Sprintf("the sweep of %s went no further than write %d when the time was over", swept.title(), swept.write()))
 			}
 			return Plan{}, false
 		}
@@ -329,7 +329,11 @@ func Main(evener func()) {
 			}
 		}
 		reached = r.Swept
-		past := *sweep && !r.Swept && r.Plan.write() > 1 // the write before was the last
+		broken := r.Died != "" || slices.ContainsFunc(r.Problems, func(x Problem) bool { return aborts(x.Kind) })
+		if *sweep && !reached && broken && r.Plan.write() > 0 {
+			cut = append(cut, fmt.Sprintf("the sweep of %s broke off at write %d; whether there are more is not known", r.Plan.title(), r.Plan.write()))
+		}
+		past := *sweep && !r.Swept && !broken && r.Plan.write() > 1 // the write before was the last
 		if past {
 			r.Problems = slices.DeleteFunc(r.Problems, func(x Problem) bool { return x.Moved })
 		}
@@ -387,8 +391,8 @@ func Main(evener func()) {
 		fmt.Printf(", %d not begun when the time was over", left-ran)
 	}
 	fmt.Println()
-	if cut != "" {
-		fmt.Println(cut)
+	for _, x := range cut {
+		fmt.Println(x)
 	}
 	for _, name := range late {
 		fmt.Printf("%s%s missed its moment, so this run says nothing about its defect. It needs a new seed: see \"A plan that missed its moment\" in dst/README.md\n", *missed, name)
