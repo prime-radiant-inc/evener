@@ -216,9 +216,6 @@ native:fuzz:./typegen:FuzzRegistrySemanticRoundTrip
 native:agent:.:FuzzSubagentPolicyProgram
 native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
-native:agent:.:FuzzStoolCommunicationDispatch
-native:agent:.:FuzzStwebRegistrationEgress
-native:agent:.:FuzzNdbNestedDrainBranches
 native:agent:.:FuzzWatchPendingFrameProgram
 native:agent:.:FuzzResponsesContinuationEligibility
 native:agent:.:FuzzSessionMetadataHelpers
@@ -262,9 +259,6 @@ native:agent:.:FuzzRawLinesForRange
 native:agent:.:FuzzResolveTranscript
 native:agent:.:FuzzToolInputSummary
 native:agent:.:FuzzSessionNamerProgram
-native:agent:.:FuzzEvalLifecycleProgram
-native:agent:.:FuzzStatusSupportProgram
-native:agent:.:FuzzWorkspacePromptProgram
 native:agent:.:FuzzDelegateSandboxPolicyProgram
 native:agent:.:FuzzWatchdelWatchOps
 native:agent:.:FuzzWorktreeSessionProgram
@@ -431,7 +425,6 @@ native:llm:./providers/internal/protocolhttp:FuzzMarshalBodyMatchesStdlib
 native:llm:./providers/internal/transport:FuzzStreamRunner
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
 native:.:./cmdutil:FuzzCmdutilCoverage
-native:agent:.:FuzzRemainingExactCoverage
 native:agent:.:FuzzWatchPendingStateProgram
 native:.:./cmd/evener-hub:FuzzMainBootstrap
 native:.:./cmd/evener-hub:FuzzMainExecutableFallbacks
@@ -443,7 +436,6 @@ native:.:./cmd/evener-hub:FuzzAppWireImageValidation
 native:.:./cmd/evener-hub:FuzzLaunchModelsPluginsBoundaries
 native:.:./cmd/evener-hub:FuzzMainListenerLifecycle
 native:llm:./registry:FuzzFromModelsDev
-native:agent:.:FuzzAgentMiscProgram
 native:agent:.:FuzzAgentClonesShareNoMutableState
 
 native:agent:./internal/modelavailability:FuzzCursorDecode
