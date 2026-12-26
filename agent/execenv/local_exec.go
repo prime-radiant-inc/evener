@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/cappedoutput"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/envvars"
 )
 
@@ -28,12 +29,9 @@ import (
 // to SIGKILL. It returns an ExecResult capturing stdout, stderr, exit code,
 // timeout status, and duration.
 func (e *LocalExecutionEnvironment) ExecCommand(ctx context.Context, command string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error) {
-	dir, env, timeoutMS, err := e.prepareCommandRun(ctx, timeoutMS, workingDir, envVars)
-	if err != nil {
-		return ExecResult{ExitCode: 127}, err
-	}
-	cmd, runEnv := e.commandRuntimeForCommand(command, dir, env)
-	return e.runCommandStdout(ctx, cmd, timeoutMS, dir, runEnv, nil)
+	return e.runCommandStdout(ctx, func(dir string, env []string) (commandRuntime, []string) {
+		return e.commandRuntimeForCommand(command, dir, env)
+	}, timeoutMS, workingDir, envVars, nil)
 }
 
 // commandRuntimeForCommand is ExecCommand's runtime choice for one command
@@ -297,39 +295,66 @@ func (e *LocalExecutionEnvironment) execPreparedCommand(ctx context.Context, cmd
 // and Stdout stays empty on the result, since the buffer nothing streamed
 // into is never read.
 func (e *LocalExecutionEnvironment) execPreparedCommandStdout(ctx context.Context, cmd commandRuntime, timeoutMS int, workingDir string, envVars map[string]string, sink io.Writer) (ExecResult, error) {
-	dir, env, timeoutMS, err := e.prepareCommandRun(ctx, timeoutMS, workingDir, envVars)
-	if err != nil {
-		return ExecResult{ExitCode: 127}, err
-	}
-	return e.runCommandStdout(ctx, cmd, timeoutMS, dir, env, sink)
+	return e.runCommandStdout(ctx, func(_ string, env []string) (commandRuntime, []string) { return cmd, env },
+		timeoutMS, workingDir, envVars, sink)
 }
 
 // prepareCommandRun settles everything a command run needs before a runtime is
-// chosen: the default timeout, the validated working directory, the sandbox
-// confirmation, and the child environment. ExecCommand builds them once so its
-// runtime choice (a PATH lookup) costs no second environment build on the shell
-// tool's critical path.
-func (e *LocalExecutionEnvironment) prepareCommandRun(ctx context.Context, timeoutMS int, workingDir string, envVars map[string]string) (string, []string, int, error) {
+// chosen: the validated working directory, the sandbox confirmation, and the
+// child environment. It builds them once so ExecCommand's runtime choice (a PATH
+// lookup) costs no second environment build on the shell tool's critical path.
+func (e *LocalExecutionEnvironment) prepareCommandRun(ctx context.Context, workingDir string, envVars map[string]string) (string, []string, error) {
+	dir, err := e.resolveCommandWorkingDir(workingDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := e.confirmSandbox(ctx); err != nil {
+		return "", nil, err
+	}
+	return dir, e.launchEnv(dir, envVars), nil
+}
+
+// confirmSandbox confirms the sandbox before a spawn (Wrapper.Confirm). When ctx
+// ends while the host check has not answered, the error is ctx's as well.
+func (e *LocalExecutionEnvironment) confirmSandbox(ctx context.Context) error {
+	err := e.Wrapper.Confirm(ctx)
+	if refusal, ok := errors.AsType[*sandbox.RefusalError](err); ok && refusal.Kind == sandbox.RefusalUnconfirmed && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return err
+}
+
+// unstartedResult is the result of a command that did not start because of err.
+// A context that ends before the command runs is reported as one that ends while
+// it does.
+func unstartedResult(start time.Time, err error) ExecResult {
+	result := ExecResult{ExitCode: 127, DurationMS: time.Since(start).Milliseconds()}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		result.ExitCode, result.TimedOut = 124, true
+	case errors.Is(err, context.Canceled):
+		result.ExitCode = 130
+	}
+	return result
+}
+
+// runCommandStdout prepares a run and runs the runtime choose picks for its
+// directory and child environment, with the environment choose returns,
+// capturing stdout and stderr (or streaming stdout to sink).
+func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, choose func(dir string, env []string) (commandRuntime, []string), timeoutMS int, workingDir string, envVars map[string]string, sink io.Writer) (ExecResult, error) {
 	if timeoutMS <= 0 {
 		timeoutMS = 10_000
 	}
-	dir, err := e.resolveCommandWorkingDir(workingDir)
-	if err != nil {
-		return "", nil, timeoutMS, err
-	}
-	if err := e.Wrapper.Confirm(ctx); err != nil {
-		return "", nil, timeoutMS, err
-	}
-	return dir, e.launchEnv(dir, envVars), timeoutMS, nil
-}
-
-// runCommandStdout runs an already-chosen runtime with a prepared directory and
-// child environment, capturing stdout and stderr (or streaming stdout to sink).
-func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd commandRuntime, timeoutMS int, dir string, env []string, sink io.Writer) (ExecResult, error) {
 	start := time.Now()
-	// The command's time covers its start, which waits for its sandbox.
+	// The command's time covers its sandbox's confirmation and its start, which
+	// waits for the sandbox.
 	ctx, cancel := context.WithDeadline(ctx, start.Add(time.Duration(timeoutMS)*time.Millisecond))
 	defer cancel()
+	dir, env, err := e.prepareCommandRun(ctx, workingDir, envVars)
+	if err != nil {
+		return unstartedResult(start, err), err
+	}
+	cmd, env := choose(dir, env)
 	stdout := cappedoutput.New(e.outputCaptureCapBytes())
 	stderr := cappedoutput.New(e.outputCaptureCapBytes())
 	config := commandRuntimeConfig{
@@ -355,16 +380,7 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 			_, _ = io.WriteString(stderr, refusal.Error()+"\n")
 			return ExecResult{ExitCode: refusal.Status, Stderr: stderr.String()}, refusal
 		}
-		// A context that ends before the command runs is reported as one that
-		// ends while it does.
-		result := ExecResult{ExitCode: 127, DurationMS: time.Since(start).Milliseconds()}
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			result.ExitCode, result.TimedOut = 124, true
-		case errors.Is(err, context.Canceled):
-			result.ExitCode = 130
-		}
-		return result, err
+		return unstartedResult(start, err), err
 	}
 	pid := cmd.PID()
 	e.runningPIDs.Store(pid, cmd)
@@ -488,7 +504,7 @@ func (e *LocalExecutionEnvironment) prepareStreamCommand(ctx context.Context, wo
 	if confirmCtx == nil {
 		confirmCtx = context.Background()
 	}
-	if err := e.Wrapper.Confirm(confirmCtx); err != nil {
+	if err := e.confirmSandbox(confirmCtx); err != nil {
 		return "", nil, err
 	}
 	return dir, e.launchEnv(dir, envVars), nil

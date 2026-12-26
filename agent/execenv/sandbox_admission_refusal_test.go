@@ -108,3 +108,56 @@ func TestAContextThatEndsDuringAdmissionIsReportedAsSuch(t *testing.T) {
 		})
 	}
 }
+
+// A command whose time runs out, or that is cancelled, while the host check
+// confirms its sandbox reports that, and does not run.
+func TestAContextThatEndsDuringConfirmationIsReportedAsSuch(t *testing.T) {
+	answer := make(chan struct{})
+	t.Cleanup(func() { close(answer) })
+	facts := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome {
+		<-answer
+		return sandbox.CheckInconclusive
+	})}
+	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: new(true)}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	env := NewLocalExecutionEnvironment(cwd)
+	env.Sandbox = &rp
+	if env.Wrapper, err = sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()}); err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+	const confirming = 100 * time.Millisecond
+	run := map[string]func(ctx context.Context, timeoutMS int) (ExecResult, error){
+		"a command line": func(ctx context.Context, timeoutMS int) (ExecResult, error) {
+			return env.ExecCommand(ctx, "echo ran", timeoutMS, "", nil)
+		},
+		"a prepared command": func(ctx context.Context, timeoutMS int) (ExecResult, error) {
+			return env.execPreparedCommand(ctx, env.commands().Argv("echo", "ran"), timeoutMS, "", nil)
+		},
+	}
+	for name, exec := range run {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			got, err := exec(ctx, int(confirming.Milliseconds()))
+			if !errors.Is(err, context.DeadlineExceeded) || got.ExitCode != 124 || !got.TimedOut || got.DurationMS < confirming.Milliseconds() || ctx.Err() != nil {
+				t.Errorf("timed out: exit %d, timed out %v after %dms, %v", got.ExitCode, got.TimedOut, got.DurationMS, err)
+			}
+			cancelled, stop := context.WithCancel(ctx)
+			time.AfterFunc(confirming, stop)
+			got, err = exec(cancelled, 30000)
+			if !errors.Is(err, context.Canceled) || got.ExitCode != 130 || got.TimedOut {
+				t.Errorf("cancelled: exit %d, timed out %v, %v", got.ExitCode, got.TimedOut, err)
+			}
+		})
+	}
+	t.Run("a streamed command", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), confirming)
+		defer cancel()
+		if _, err := env.StreamCommand(ctx, "echo ran", "", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("StreamCommand = %v, want %v", err, context.DeadlineExceeded)
+		}
+	})
+}
