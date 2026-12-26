@@ -17,16 +17,16 @@ import (
 // checkSpawn is run before every confined spawn. It holds the paths the
 // backend acts on to the ones the policy recorded:
 //
-//   - On bubblewrap, each writable root and session directory is opened by its
-//     canonical path without following links; one that now holds a link
-//     refuses the command. One that no longer exists is skipped, as the argv
-//     skips it.
+//   - Each writable root and session directory is opened by its canonical path
+//     without following links; one that now holds a link refuses the command.
+//     One that no longer exists is skipped.
 //   - On both backends, each of names (the policy's spawnNames) under a
 //     writable root is walked down from that root without following links, as
 //     far as the deepest component that exists; a link anywhere on the way
 //     refuses the command.
-//     The one exception is the worktree root's own .git when the policy was
-//     built with it as a link: it must still be that link (gitLink.intact).
+//     The exception is a link git read the repository through when the policy
+//     was built (GitLayout.links): it must still be that link. On bubblewrap
+//     only the worktree root's own .git may be one.
 //   - On bubblewrap, a read root named through a link inside a writable root
 //     must not lead elsewhere now: the sandbox shows the link as it is.
 //   - On bubblewrap, a protected git surface or worktree registry that is
@@ -56,11 +56,9 @@ func (w *Wrapper) checkSpawn(names []string) error {
 		chains[root] = chain
 		return chain, nil
 	}
-	if rp.Backend == BackendBwrap {
-		for _, root := range slices.Concat(writeRoots, w.dirs.List()) {
-			if _, err := openRoot(root); err != nil && !isMissing(err) {
-				return err
-			}
+	for _, root := range slices.Concat(writeRoots, w.dirs.List()) {
+		if _, err := openRoot(root); err != nil && !isMissing(err) {
+			return err
 		}
 	}
 	found := make(map[string]bool, len(names)) // the names that exist
@@ -76,15 +74,23 @@ func (w *Wrapper) checkSpawn(names []string) error {
 		if err != nil {
 			return err
 		}
-		if link := rp.Git.linkAt(name); link != (gitLink{}) {
-			if !link.intact() {
-				return changedGitLinkRefusal(rp, link)
-			}
-			continue
-		}
 		_, link, err := chain.stat(name)
+		if recorded := rp.Git.linkAt(name); link == "" && recorded != (gitLink{}) {
+			return changedGitLinkRefusal(rp, recorded)
+		}
 		if link != "" {
-			return linkRefusal(rp, link)
+			recorded := rp.Git.linkAt(link)
+			switch {
+			case recorded == (gitLink{}):
+				return linkRefusal(rp, link)
+			case !recorded.intact():
+				return changedGitLinkRefusal(rp, recorded)
+			case rp.Backend == BackendBwrap && !recorded.gitDir:
+				return replaceableLinkRefusal(rp, recorded)
+			case rp.Backend == BackendBwrap && link != name:
+				return linkRefusal(rp, link)
+			}
+			continue // where it leads is a name of its own
 		}
 		found[name] = err == nil
 	}
@@ -216,12 +222,12 @@ func linkRefusal(rp ResolvedPolicy, path string) error {
 	return rp.refuse(RefusalDefinitive, path+" is now a symbolic link, so the sandbox cannot be set up where the policy names it")
 }
 
-// changedGitLinkRefusal is the refusal of a command whose worktree root's .git
-// is no longer the link the policy was built from.
-func changedGitLinkRefusal(rp ResolvedPolicy, link gitLink) error {
+// replaceableLinkRefusal is the refusal of a session on bubblewrap where git
+// reads the repository through link.
+func replaceableLinkRefusal(rp ResolvedPolicy, link gitLink) error {
 	return rp.refuse(RefusalDefinitive,
-		fmt.Sprintf("%s is no longer the symbolic link to %s (the git directory %s) that this session's sandbox was built from; commands run again once that link is restored",
-			link.entry, link.target, link.gitDir))
+		fmt.Sprintf("git reads this repository through %s, a symbolic link to %s, and bubblewrap cannot keep a link in place; put a copy of what it leads to there instead of the link, or use --sandbox read-only",
+			link.entry, link.target))
 }
 
 // createSurfaceBeneath creates the protected surface rel beneath dirfd when it

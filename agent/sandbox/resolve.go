@@ -229,6 +229,10 @@ type ResolvedPolicy struct {
 	// lower is that recorded path (cacheRootAt).
 	cacheRootsAt map[string]string
 
+	// gitWritesAt records where each of Git.WritablePaths led when the policy
+	// was built. Seatbelt grants that place (spawnedWritesAt).
+	gitWritesAt map[string]string
+
 	// registries are the worktree registries (<common>/worktrees) a bubblewrap
 	// command sees read-only, but for the session's own entry: this policy's
 	// repository's and those of the policies it derives from. ControlPolicy,
@@ -689,6 +693,11 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		rp.cacheRootsAt[c] = physicalLanding(c)
 	}
 
+	rp.gitWritesAt = make(map[string]string, len(layout.WritablePaths))
+	for _, p := range layout.WritablePaths {
+		rp.gitWritesAt[p] = physicalLanding(p)
+	}
+
 	// File-tool read roots: restricted needs the grant, and the read-anywhere
 	// modes' file tools use it as an open anchor.
 	rp.FileTool.ReadRoots = dedupeRoots(slices.Concat(rp.FileTool.ReadRoots, rp.UnmaskedRoots))
@@ -813,6 +822,17 @@ func (rp ResolvedPolicy) cacheRootAt(c string) string {
 	return c
 }
 
+// spawnedWritesAt returns the canonical paths of the roots a command may write.
+func (rp ResolvedPolicy) spawnedWritesAt() []string {
+	out := slices.Clone(rp.Spawned.WriteRoots)
+	for i, r := range out {
+		if at, ok := rp.gitWritesAt[r]; ok {
+			out[i] = at
+		}
+	}
+	return out
+}
+
 // protectedNames returns every path that must not change under a writable root
 // while a command runs: each mask, each protected git surface (the temp trees
 // included), and the recorded location of each relinked read root of a
@@ -880,17 +900,42 @@ func (rp ResolvedPolicy) outsideReadOnlyRegistries(names []string) []string {
 	return names
 }
 
+// GitSurfacesHolding returns the protected git surfaces that count for a file
+// tool writing at path. A link to a folder is protected itself, but not what is
+// beneath it.
+func (rp ResolvedPolicy) GitSurfacesHolding(path string) []string {
+	surfaces := slices.Concat(rp.Git.ProtectedPaths, rp.Git.otherConfigs)
+	for _, link := range rp.Git.links {
+		beneath := false
+		for d := filepath.Dir(path); d != filepath.Dir(d) && !beneath; d = filepath.Dir(d) {
+			beneath = strings.EqualFold(d, link.entry)
+		}
+		if beneath && !link.gitDir && isRealDir(link.place) {
+			surfaces = slices.DeleteFunc(surfaces, func(p string) bool { return p == link.entry })
+		}
+	}
+	return surfaces
+}
+
 // spawnNames returns the protected names to walk before each command. The list
 // has the same length however many linked worktrees there are. On bubblewrap a
 // read-only registry stands for the names in it. On Seatbelt a worktrees
 // directory stands for the config files of every linked worktree in it: the
 // profile denies those files by one rule for the whole directory, and denies
-// the place any that is a link leads to (denySection).
+// the place any that is a link leads to (denySection), so the places other
+// worktrees' links lead to are not named. A link that is a config file in the
+// session's own entry is named beside the directory.
 func (rp ResolvedPolicy) spawnNames() []string {
 	if rp.Backend != BackendSeatbelt {
 		return append(rp.outsideReadOnlyRegistries(rp.protectedNames()), rp.readOnlyRegistries()...)
 	}
 	roots, others := worktreeConfigRoots(rp.protectedNames())
+	others = slices.DeleteFunc(others, func(p string) bool { return slices.Contains(rp.Git.otherConfigs, p) })
+	for _, link := range rp.Git.links {
+		if _, ofWorktree := worktreeConfigSurface(link.entry); ofWorktree && filepath.Dir(link.entry) == rp.Git.GitDir {
+			others = append(others, link.entry)
+		}
+	}
 	return append(others, roots...)
 }
 

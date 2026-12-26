@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
 )
 
@@ -236,6 +237,7 @@ func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFi
 	// the walk skips the file, so an oversized file is treated the same with
 	// and without ripgrep.
 	args = append(args, "--null", "--max-filesize", strconv.Itoa(grepMaxFileBytes))
+	args = append(args, ripgrepIgnoreArgs(dir)...)
 	if caseInsensitive {
 		args = append(args, "-i")
 	}
@@ -255,6 +257,16 @@ func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFi
 	// string instead of being parsed (and silently mishandled) as an option.
 	args = append(args, "--", pattern, dir)
 	return args
+}
+
+// ripgrepIgnoreArgs keeps the ignore file that hides a session directory from
+// git (sandbox.InUserTempDir) out of a search in it. The native walks read no
+// ignore file above their base.
+func ripgrepIgnoreArgs(dir string) []string {
+	if sandbox.InUserTempDir(dir) {
+		return []string{"--no-ignore-parent"}
+	}
+	return nil
 }
 
 // Grep searches path for pattern, honoring the glob filter, case
@@ -628,7 +640,7 @@ func (e *LocalExecutionEnvironment) grepRgListFiles(ctx context.Context, rg, dir
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	args := []string{"--files", "--null"}
+	args := append([]string{"--files", "--null"}, ripgrepIgnoreArgs(dir)...)
 	for _, globFilter := range globFilters {
 		if strings.TrimSpace(globFilter) != "" {
 			args = append(args, "-g", globFilter)
