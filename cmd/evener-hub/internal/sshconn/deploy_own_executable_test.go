@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
@@ -406,7 +405,7 @@ func TestDeployDisabledRefusesEveryDeployPath(t *testing.T) {
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		DeployDisabled: true,
 		DeployHelp:     help,
-		sleep:          func(context.Context, time.Duration) error { return nil },
+		sleep:          newStartupSleepRecorder(false).sleep,
 	})
 
 	// The decision ladder never picks a deploy: nothing may be installed, so a
@@ -470,7 +469,7 @@ func TestDirtyControllerOwnExecutableMismatchRefusesUnstamped(t *testing.T) {
 		controllerVersionOverride: dirtyControllerVersion,
 		OwnExecutable:             true,
 		BuildBinary:               writeStageBinary,
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 	})
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
@@ -495,4 +494,166 @@ func TestDirtyControllerOwnExecutableMismatchRefusesUnstamped(t *testing.T) {
 // protocol moved to v6 on main).
 func launchCheckJSON(version string) string {
 	return fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, version)
+}
+
+func TestDirtyControllerDeployRefusals(t *testing.T) {
+	const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	for _, tc := range []struct {
+		name        string
+		run         func(t *testing.T) (err error, builds, runs int)
+		wantErr     error
+		forbidErr   error
+		wantText    []string
+		forbidText  []string
+		wantTerm    bool
+		wantNoBuild bool
+		wantNoRuns  bool
+	}{
+		{
+			name: "build source",
+			run: func(t *testing.T) (error, int, int) {
+				m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
+					controllerVersionOverride: dirtyControllerVersion,
+					BuildSource:               "/some/evener/checkout",
+				})
+				_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+				return err, 0, 0
+			},
+			wantErr: ErrControllerDirty,
+		},
+		{
+			name: "named build binary",
+			run: func(t *testing.T) (error, int, int) {
+				builds := 0
+				m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
+					controllerVersionOverride: dirtyControllerVersion,
+					BuildBinary: func(context.Context, string, string, string) error {
+						builds++
+						return nil
+					},
+				})
+				_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+				return err, builds, 0
+			},
+			wantErr:     ErrControllerDirty,
+			wantText:    []string{"rebuild the controller from a clean checkout"},
+			wantNoBuild: true,
+		},
+		{
+			name: "own executable with build source",
+			run: func(t *testing.T) (error, int, int) {
+				fr := refusingRunner(t)
+				m := newTestManager(t, testRegistry(t, host), fr, Options{
+					controllerVersionOverride: dirtyControllerVersion,
+					OwnExecutable:             true,
+					BuildSource:               "/some/evener/checkout",
+				})
+				_, err := m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, Home: "/home/dev"}, nil, nil)
+				return err, 0, len(fr.recordedRuns())
+			},
+			wantErr:    ErrControllerDirty,
+			wantTerm:   true,
+			wantNoRuns: true,
+		},
+		{
+			name: "installer fallback",
+			run: func(t *testing.T) (error, int, int) {
+				return installerRefusal(t, host, help, "release", "true"), 0, 0
+			},
+			wantErr:    ErrDeploy,
+			wantText:   []string{help},
+			forbidText: []string{"Options."},
+		},
+		{
+			name: "Ensure terminal refusal stands the supervisor down",
+			run: func(t *testing.T) (error, int, int) {
+				const dirty = dirtyControllerVersion
+				builds := 0
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+					joined := strings.Join(argv, " ")
+					switch {
+					case strings.HasSuffix(joined, "uname -s"):
+						return []byte("Linux\n"), nil
+					case strings.HasSuffix(joined, "uname -m"):
+						return []byte("x86_64\n"), nil
+					case strings.HasSuffix(joined, "id -u"):
+						return []byte("1000\n"), nil
+					case argv[len(argv)-1] == envProbeScript:
+						return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+					case strings.Contains(joined, "launch-check"):
+						return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"` + dirty + `","launch_flags":["api-log"]}`), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %v", argv)
+					}
+				}, startFn: goodStartFn(t)}
+				ep := modelEndpoint(t, fr, dirty, "")
+				ep.stopped = true
+				m := newTestManager(t, testRegistry(t, host), fr, Options{
+					controllerVersionOverride: dirty,
+					BuildBinary: func(_ context.Context, _, _, out string) error {
+						builds++
+						return os.WriteFile(out, []byte("staged-binary"), 0o755)
+					},
+					sleep: newStartupSleepRecorder(false).sleep,
+				})
+				testDeployRecorder(t, m)
+				testRestartRecorder(t, m)
+
+				if !m.deployRequired(Preflight{
+					Host:             host.Name,
+					LaunchCheckKnown: true,
+					Protocol:         "evener-appwire-v5",
+					Version:          dirty,
+					LaunchFlags:      []string{requiredLaunchFlag},
+				}) {
+					t.Fatal("an incompatible protocol did not require deployment")
+				}
+
+				_, err := m.Ensure(context.Background(), "alpha")
+				requireNoAttach(t, fr)
+				requireNoRemoteOps(t, fr, "the refused deploy still started a hub", opRelaunch)
+				hostGate := m.hostLock(host.Name)
+				defer m.releaseHostLock(host.Name)
+				if more := m.reconnectOnce(context.Background(), host, hostGate); more {
+					t.Fatal("reconnectOnce asked for another attempt, so the supervisor would loop on the terminal refusal")
+				}
+				return err, builds, 0
+			},
+			wantErr:     ErrControllerDirty,
+			forbidErr:   ErrDeploy,
+			wantText:    []string{"dirty tree"},
+			wantTerm:    true,
+			wantNoBuild: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err, builds, runs := tc.run(t)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.forbidErr != nil && errors.Is(err, tc.forbidErr) {
+				t.Fatalf("err = %v still wraps %v, so the supervisor would retry the same refusal forever", err, tc.forbidErr)
+			}
+			if tc.wantTerm && !isTerminal(err) {
+				t.Fatalf("err = %v, want a terminal refusal", err)
+			}
+			for _, want := range tc.wantText {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %v, want it to name %q", err, want)
+				}
+			}
+			for _, forbid := range tc.forbidText {
+				if strings.Contains(err.Error(), forbid) {
+					t.Fatalf("error = %v still contains %q", err, forbid)
+				}
+			}
+			if tc.wantNoBuild && builds != 0 {
+				t.Fatalf("build attempts = %d, want 0 (a dirty controller has no deployable source build)", builds)
+			}
+			if tc.wantNoRuns && runs != 0 {
+				t.Fatalf("a refused dirty source reached the host: %d commands", runs)
+			}
+		})
+	}
 }

@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 )
@@ -45,7 +44,7 @@ func TestDirtyControllerDeployRefusalIsTerminal(t *testing.T) {
 			builds++
 			return os.WriteFile(out, []byte("staged-binary"), 0o755)
 		},
-		sleep: func(context.Context, time.Duration) error { return nil },
+		sleep: newStartupSleepRecorder(false).sleep,
 	})
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
@@ -170,7 +169,7 @@ func TestBootstrapStartStillVerifiesAnUnverifiableBuild(t *testing.T) {
 	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 	})
 
 	ch, err := m.Ensure(context.Background(), "alpha")

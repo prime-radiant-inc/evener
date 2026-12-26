@@ -1222,7 +1222,7 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 	})
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
@@ -1495,7 +1495,7 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 	opts := Options{
 		controllerVersionOverride: "newsha",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 		BuildBinary:               writeStageBinary,
 	}
 
@@ -1596,7 +1596,7 @@ func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 	// deployment refusal on a stopped endpoint-capable host.
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 		BuildBinary: func(context.Context, string, string, string) error {
 			return fmt.Errorf("%w: -deploy-binary %q targets linux/arm64, but the host needs linux/amd64; supply an evener built for linux/amd64",
 				ErrDeployArtifactUnusable, "/tmp/evener")
@@ -1649,7 +1649,7 @@ func TestEnsureWrongArtifactIsPushedOnceAndNeverStarted(t *testing.T) {
 	ep.version = "othersha"
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 		BuildBinary:               writeStageBinary,
 	})
 	testDeployRecorder(t, m)
@@ -1756,7 +1756,7 @@ func TestEnsureRestartOnlyMismatchAttachesTheServingBuild(t *testing.T) {
 	ep.stopped = true
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 		BuildBinary:               writeStageBinary,
 	})
 	m.setPendingStart(host.Name, "newsha", "", nil)
@@ -1777,5 +1777,337 @@ func TestEnsureRestartOnlyMismatchAttachesTheServingBuild(t *testing.T) {
 	requireNoRemoteOps(t, fr, "a restart-only attempt pushed a binary", opBinaryInstall)
 	if !restarted {
 		t.Fatal("no restart ran, so the pass under test was not the restart-only one")
+	}
+}
+
+// gitCheckout creates a clean evener-shaped git checkout and returns its root
+// and HEAD's short revision.
+func gitCheckout(t *testing.T) (root, short string) {
+	t.Helper()
+	root = t.TempDir()
+	writeCheckoutFile(t, root, "go.mod", "module primeradiant.com/evener\n\ngo 1.27\n")
+	if err := os.MkdirAll(filepath.Join(root, "cmd", "evener"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "init", "-q")
+	commitCheckout(t, root, "first")
+	short = gittest.Run(t, root, "rev-parse", "HEAD")[:7]
+	return root, short
+}
+
+func writeCheckoutFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	target := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitCheckout(t *testing.T, root, msg string) {
+	t.Helper()
+	gittest.Run(t, root, "add", ".")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", msg)
+}
+
+func TestVerifyBuildSourceRefusals(t *testing.T) {
+	clearBuildSHA(t)
+	const evenerMod = "module primeradiant.com/evener\n\ngo 1.27\n"
+	sourceTree := func(t *testing.T, goMod string, withCmd bool) string {
+		t.Helper()
+		dir := t.TempDir()
+		if goMod != "" {
+			writeCheckoutFile(t, dir, "go.mod", goMod)
+		}
+		if withCmd {
+			if err := os.MkdirAll(filepath.Join(dir, "cmd", "evener"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	for _, tc := range []struct {
+		name     string
+		source   func(t *testing.T) string
+		validate bool
+		wantErr  string
+		wantOK   bool
+	}{
+		{"empty source", func(*testing.T) string { return "" }, false, "no build source", false},
+		{"empty source through ValidateBuildSource", func(*testing.T) string { return "" }, true, "no build source", false},
+		{"whitespace-only source", func(*testing.T) string { return "   " }, false, "", false},
+		{"missing directory", func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }, false, "", false},
+		{"directory without go.mod through ValidateBuildSource", func(t *testing.T) string { return t.TempDir() }, true, "not the evener checkout", false},
+		{"foreign module checkout", func(t *testing.T) string { return sourceTree(t, "module example.com/other\n\ngo 1.27\n", false) }, false, "not the evener checkout", false},
+		{"evener module without cmd/evener", func(t *testing.T) string { return sourceTree(t, evenerMod, false) }, false, "cmd/evener", false},
+		{"cmd/evener is a file", func(t *testing.T) string {
+			dir := sourceTree(t, evenerMod, false)
+			writeCheckoutFile(t, dir, "cmd/evener", "")
+			return dir
+		}, false, "", false},
+		{"valid checkout", func(t *testing.T) string { return sourceTree(t, evenerMod, true) }, false, "", true},
+		{"symlinked checkout root", func(t *testing.T) string {
+			dir := sourceTree(t, evenerMod, true)
+			link := filepath.Join(t.TempDir(), "checkout")
+			if err := os.Symlink(dir, link); err != nil {
+				t.Fatal(err)
+			}
+			return link
+		}, false, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := tc.source(t)
+			verify := verifyBuildSource
+			if tc.validate {
+				verify = ValidateBuildSource
+			}
+			got, err := verify(src)
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("build source %q refused: %v", src, err)
+				}
+				if want, _ := filepath.EvalSymlinks(src); got != want {
+					t.Fatalf("build source %q resolved to %q, want canonical %q", src, got, want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("build source %q was accepted", src)
+			}
+			if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("build source %q error = %v, want it to name %q", src, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestEnsureWebBuildRefusals(t *testing.T) {
+	distFor := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		root := t.TempDir()
+		if files == nil {
+			return root
+		}
+		dist := filepath.Join(root, filepath.FromSlash(frontendDist))
+		if err := os.MkdirAll(dist, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dist, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	for _, tc := range []struct {
+		name         string
+		root         func(t *testing.T) string
+		wantNotExist bool
+		wantErr      string
+		wantOK       bool
+	}{
+		{"missing dist directory", func(t *testing.T) string { return t.TempDir() }, true, "", false},
+		{"empty dist directory", func(t *testing.T) string { return distFor(t, map[string]string{}) }, false, "", false},
+		{"placeholder-only dist", func(t *testing.T) string {
+			return distFor(t, map[string]string{distPlaceholder: "run make build-web\n"})
+		}, false, "", false},
+		{"dist without index.html", func(t *testing.T) string {
+			return distFor(t, map[string]string{".DS_Store": "junk"})
+		}, false, "index.html", false},
+		{"built dist", func(t *testing.T) string {
+			return distFor(t, map[string]string{"index.html": "<html></html>"})
+		}, false, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ensureWebBuilt(tc.root(t))
+			switch {
+			case tc.wantNotExist:
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("ensureWebBuilt = %v, want the wrapped missing-dist read failure", err)
+				}
+			case tc.wantOK:
+				if err != nil {
+					t.Fatalf("ensureWebBuilt rejected a built dist: %v", err)
+				}
+			default:
+				if err == nil {
+					t.Fatal("ensureWebBuilt accepted an unbuilt dist")
+				}
+				if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ensureWebBuilt error = %v, want it to name %q", err, tc.wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestLocalBuildRefusals(t *testing.T) {
+	clearBuildSHA(t)
+	goShim := func(t *testing.T, script, marker string) {
+		t.Helper()
+		shimDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(shimDir, "go"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shimDir+":"+os.Getenv("PATH"))
+	}
+	for _, tc := range []struct {
+		name    string
+		run     func(t *testing.T) (err error, marker string)
+		wantErr string
+	}{
+		{
+			name: "no build source",
+			run: func(t *testing.T) (error, string) {
+				err := localBuild(context.Background(), "", "linux", "amd64", filepath.Join(t.TempDir(), "evener"))
+				return err, ""
+			},
+			wantErr: "build source",
+		},
+		{
+			name: "placeholder SPA",
+			run: func(t *testing.T) (error, string) {
+				source := t.TempDir()
+				writeCheckoutFile(t, source, "go.mod", "module primeradiant.com/evener\n\ngo 1.27\n")
+				if err := os.MkdirAll(filepath.Join(source, "cmd", "evener"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeCheckoutFile(t, source, frontendDist+"/"+distPlaceholder, "run make build-web\n")
+				marker := filepath.Join(t.TempDir(), "go-ran")
+				goShim(t, "printf ran > "+marker+"\nexit 0\n", marker)
+				err := localBuild(context.Background(), source, "linux", "amd64", filepath.Join(t.TempDir(), "evener"))
+				return err, marker
+			},
+			wantErr: "build-web",
+		},
+		{
+			name: "unconfigured working directory",
+			run: func(t *testing.T) (error, string) {
+				decoy := t.TempDir()
+				writeCheckoutFile(t, decoy, "go.mod", "module primeradiant.com/evener\n\ngo 1.27\n")
+				if err := os.MkdirAll(filepath.Join(decoy, "cmd", "evener"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Chdir(decoy)
+				marker := filepath.Join(t.TempDir(), "go-ran")
+				goShim(t, "printf '%s' \"$PWD\" > "+marker+"\nexit 0\n", marker)
+				host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+				f := newPushDeployHost(t, host, Options{})
+				_, err := f.m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
+				return err, marker
+			},
+			wantErr: "build source",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err, marker := tc.run(t)
+			if err == nil {
+				t.Fatal("build refusal accepted the unusable source")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want it to name %q", err, tc.wantErr)
+			}
+			if marker != "" {
+				if got, statErr := os.ReadFile(marker); statErr == nil {
+					t.Fatalf("go build ran despite the refusal (%q): %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyBuildRevisionRefusals(t *testing.T) {
+	stamp := func(t *testing.T, sha, dirty string) {
+		t.Helper()
+		origSHA, origDirty := buildinfo.GitSHA, buildinfo.GitDirty
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
+		buildinfo.GitSHA, buildinfo.GitDirty = sha, dirty
+	}
+	refuse := func(t *testing.T, root string, wants ...string) {
+		t.Helper()
+		_, err := verifyBuildSource(root)
+		if err == nil {
+			t.Fatal("verifyBuildSource accepted a refused source")
+		}
+		for _, want := range wants {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("verifyBuildSource error = %v, want it to name %q", err, want)
+			}
+		}
+	}
+	accept := func(t *testing.T, root string) {
+		t.Helper()
+		if _, err := verifyBuildSource(root); err != nil {
+			t.Fatalf("verifyBuildSource refused a clean source: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"matching revision", func(t *testing.T) {
+			root, short := gitCheckout(t)
+			stamp(t, short, "")
+			accept(t, root)
+		}},
+		{"dirty controller", func(t *testing.T) {
+			root, short := gitCheckout(t)
+			stamp(t, short, "true")
+			refuse(t, root, "dirty", "refusing to deploy")
+			buildinfo.GitDirty = ""
+			accept(t, root)
+		}},
+		{"controller behind checkout", func(t *testing.T) {
+			root, short := gitCheckout(t)
+			stamp(t, short, "")
+			writeCheckoutFile(t, root, "README.md", "second\n")
+			commitCheckout(t, root, "second")
+			refuse(t, root, short, "refusing to deploy")
+		}},
+		{"unknown revision", func(t *testing.T) {
+			root, _ := gitCheckout(t)
+			stamp(t, "deadbee", "")
+			refuse(t, root, "does not contain")
+		}},
+		{"dirty source worktree", func(t *testing.T) {
+			root, _ := gitCheckout(t)
+			writeCheckoutFile(t, root, "tracked.txt", "one\n")
+			commitCheckout(t, root, "tracked")
+			head := gittest.Run(t, root, "rev-parse", "HEAD")[:7]
+			stamp(t, head, "")
+			accept(t, root)
+			writeCheckoutFile(t, root, "tracked.txt", "two\n")
+			refuse(t, root, "uncommitted", "refusing to deploy")
+			gittest.Run(t, root, "checkout", "--", "tracked.txt")
+			writeCheckoutFile(t, root, "untracked.go", "package extra\n")
+			if _, err := verifyBuildSource(root); err == nil {
+				t.Fatal("verifyBuildSource accepted a build source with an untracked file")
+			}
+			if err := os.Remove(filepath.Join(root, "untracked.go")); err != nil {
+				t.Fatal(err)
+			}
+			accept(t, root)
+		}},
+		{"ignored Go file", func(t *testing.T) {
+			root, _ := gitCheckout(t)
+			writeCheckoutFile(t, root, ".gitignore", "*.gen.go\n")
+			commitCheckout(t, root, "ignore generated files")
+			head := gittest.Run(t, root, "rev-parse", "HEAD")[:7]
+			stamp(t, head, "")
+			accept(t, root)
+			writeCheckoutFile(t, root, "generated.gen.go", "package extra\n")
+			if status := gittest.Run(t, root, "status", "--porcelain"); status != "" {
+				t.Fatalf("the generated file was not ignored; porcelain status = %q", status)
+			}
+			refuse(t, root, "ignored", "refusing to deploy")
+			if err := os.Remove(filepath.Join(root, "generated.gen.go")); err != nil {
+				t.Fatal(err)
+			}
+			accept(t, root)
+		}},
+	} {
+		t.Run(tc.name, tc.run)
 	}
 }
