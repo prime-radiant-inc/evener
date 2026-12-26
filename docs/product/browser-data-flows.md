@@ -378,7 +378,13 @@ for the background queue.
   host. A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
-  carries launch choices and input directly. Where supported, an unchanged
+  carries launch choices and input directly. An explicit Session spawning
+  choice in Advanced travels with the draft: Default omits `sessionSpawning`
+  from `launchOverrides`, On sends `true`, and Off sends `false` to override a
+  global On. The choice applies only to the session being started; a resumed
+  session keeps its saved state. Each new session resolves its own value from
+  the hub's current default and any per-start override, independent of its
+  parent. Where supported, an unchanged
   retry reuses the launch ID, also after a reload once left-out settings are
   entered again, and after the hub refuses a
   retry because it cannot reach the host while an earlier attempt's outcome is
@@ -544,6 +550,11 @@ for the background queue.
   scopes configuration reads and writes. Launch settings, [extensions](../../cmd/evener-hub/frontend/src/stores/extensions.ts)
   and agent instructions keep host-specific views. Change notifications,
   including forwarded host events, and reconnects refresh those views.
+  The schema-driven [launch settings form](../../cmd/evener-hub/frontend/src/panes/settings/sections/launchServer.tsx)
+  saves the global-only `sessionSpawning` Boolean default to the selected host's
+  global launch layer with `evener/launch/setLayer`; project settings render no
+  editable control for it. It is off by default and allows native Evener
+  sessions that use it to start child sessions.
   The [MCP servers section](../../cmd/evener-hub/frontend/src/panes/settings/sections/mcpOAuth.ts)
   reads the selected host's `evener/mcp/overview` through host routing and
   refreshes on launch-config changes and that host's
