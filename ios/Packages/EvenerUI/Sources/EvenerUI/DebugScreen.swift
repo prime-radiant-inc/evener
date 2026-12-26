@@ -337,17 +337,40 @@ struct DebugLaunch {
         return nil
     }
 
-    /// Returns once `condition` holds, checking again whenever something it
-    /// read changes.
+    /// Returns once `condition` holds or the task is cancelled, checking again
+    /// whenever something it read changes.
     @MainActor private static func until(_ condition: @escaping @MainActor () -> Bool) async {
-        while !condition() {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                withObservationTracking {
-                    _ = condition()
-                } onChange: {
-                    continuation.resume()
+        while !condition() && !Task.isCancelled {
+            let waiter = UntilWaiter()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    guard !Task.isCancelled && !condition() else {
+                        continuation.resume()
+                        return
+                    }
+                    waiter.continuation = continuation
+                    withObservationTracking {
+                        _ = condition()
+                    } onChange: {
+                        Task { @MainActor in
+                            waiter.resume()
+                        }
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    waiter.resume()
                 }
             }
+        }
+    }
+
+    @MainActor
+    private final class UntilWaiter {
+        var continuation: CheckedContinuation<Void, Never>?
+        func resume() {
+            continuation?.resume()
+            continuation = nil
         }
     }
 }
