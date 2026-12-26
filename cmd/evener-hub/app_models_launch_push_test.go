@@ -81,9 +81,7 @@ func TestLaunchRefreshBroadcastsAuthUpdated(t *testing.T) {
 	spawner := &countLaunchContractSpawner{modelsFn: func(call int, _ string) appwire.ModelListResponse { return changingModels(call) }}
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Spawner: spawner})
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	var resp appwire.ModelListResponse
 	if err := client.Request(context.Background(), appwire.MethodModelList, appwire.ModelListParams{}, &resp); err != nil {
 		t.Fatalf("model/list: %v", err)
@@ -111,9 +109,7 @@ func TestLaunchRefreshBroadcastsAuthUpdated(t *testing.T) {
 func TestOrdinaryAuthAndInstanceBroadcastsCarryNoCatalogReason(t *testing.T) {
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{})
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	notifyInstanceUpdated(web.appRPC, "tab-1")
 	if got := waitForAuthUpdated(t, client); got.Reason != "" || got.OriginClientId != "tab-1" {
 		t.Fatalf("instance broadcast = %+v, want the ordinary change form with no catalog reason", got)

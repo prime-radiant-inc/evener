@@ -168,11 +168,8 @@ func TestHubTOMLRefusesAnOverLongIncarnationID(t *testing.T) {
 // mirrored is pruned in that same compensation — the mirror never keeps a
 // boundary for a host the records no longer carry.
 func TestBoundaryMirrorPrunesARolledBackAdd(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	path := writeTempHubTOML(t, "")
+	dir := filepath.Dir(path)
 	ops, err := hostops.Open(hostops.StorePath(filepath.Join(dir, "state")), hostops.RetentionPolicy{})
 	if err != nil {
 		t.Fatalf("hostops.Open: %v", err)
@@ -286,11 +283,8 @@ func TestHubTOMLRepairsAPartialRecordAtBoot(t *testing.T) {
 // identity is not yet recorded — not only the file it tried to write.
 func TestHubTOMLRecordRepairLogNamesTheHost(t *testing.T) {
 	testperm.RequireUnwritableDirEnforced(t)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte("[[hosts]]\nname = \"alpha\"\nssh = \"alpha.example\"\n"), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	path := writeTempHubTOML(t, "[[hosts]]\nname = \"alpha\"\nssh = \"alpha.example\"\n")
+	dir := filepath.Dir(path)
 	cfg, err := loadWithRecords(path)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -546,11 +540,7 @@ func TestHubTOMLPresenceEpochSurvivesReloadAcrossRemoval(t *testing.T) {
 // nothing; the post-rename failure covers the compensation that restores the
 // pre-mutation contents.
 func TestHubTOMLRecordsLandInTheSameWriteAsTheHostChange(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	path := writeTempHubTOML(t, "")
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, nil, hubcore.WebConfig{}, path, nil, nil)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "keep", Address: "k.example"}}); err != nil {
@@ -660,11 +650,7 @@ func TestBoundaryMirrorFollowsEveryHubTOMLMutation(t *testing.T) {
 // the names the mutation owns and carries every other record through, so a
 // hand-added host's record is never dropped by an unrelated mutation.
 func TestHubTOMLKeepsRecordsForNamesTheWriteDoesNotOwn(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	path := writeTempHubTOML(t, "")
 	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, path, nil, nil)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "alpha", Address: "alpha.example"}}); err != nil {
 		t.Fatalf("Add(alpha): %v", err)
