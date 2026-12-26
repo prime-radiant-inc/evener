@@ -1676,6 +1676,41 @@ func TestServeMaxSubagentDepthFlagReachesTheSessionConfig(t *testing.T) {
 	}
 }
 
+// TestServeSessionSpawningFlagReachesTheSessionConfig pins the flag boundary:
+// spawning starts off, and only an explicit --session-spawning enables it on
+// the native SessionConfig.
+func TestServeSessionSpawningFlagReachesTheSessionConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"default off", nil, false},
+		{"explicit on", []string{"--session-spawning"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+			deps := defaultServeDeps()
+			deps.ensureConfigDirs = func() error { return nil }
+			deps.seedMarketplaces = func(context.Context) error { return nil }
+			var got agent.SessionConfig
+			deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+				got = cfg
+				return nil, errNoSessionToday
+			}
+
+			args := []string{"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir()}
+			args = append(args, tc.args...)
+			if err := runServeWithDeps(args, deps); !errors.Is(err, errNoSessionToday) {
+				t.Fatalf("serve error = %v, want the session-creation failure", err)
+			}
+			if got.SessionSpawning != tc.want {
+				t.Fatalf("SessionConfig.SessionSpawning = %v, want %v", got.SessionSpawning, tc.want)
+			}
+		})
+	}
+}
+
 // TestServeCompactAtPercentFlagReachesTheSessionConfig pins the flag boundary:
 // an unset flag leaves the session default, a value in range becomes the
 // config's trigger, and a value out of range stops the launch before a
