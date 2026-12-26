@@ -160,7 +160,6 @@ native:agent:./internal/toolname:FuzzToolNameTranslations
 native:agent:./mcpprobe:FuzzProbe
 native:agent:./execenv:FuzzSecurePathResolve
 native:agent:./execenv:FuzzSecureFilesystemOperationProgram
-native:agent:./execenv:FuzzProcessRuntimeProgram
 native:agent:./execenv:FuzzSandboxLifecycleProgram
 native:agent:./sandbox:FuzzReRoot
 native:agent:./sandbox:FuzzResolve
