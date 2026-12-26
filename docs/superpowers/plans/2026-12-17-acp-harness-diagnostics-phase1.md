@@ -274,7 +274,7 @@
   - `TestRun_HarnessesUnreadableRecord`: a truncated record → exit 0, `RecordError` is non-empty, other profiles still reported.
   - `TestRun_HarnessesMalformedRegistry`: a malformed `acp-harnesses.toml` → exit 1 and the output contains that file's path.
   - `TestDoctorEvenerHarnessesReturnsSummaryOnly`: the tool result for a record with stderr and a peer marker contains neither marker; passing `selector` errors.
-- [ ] **Step 2: Run** `go test -count=1 ./agent/doctor/ -run Harnesses` and `go test -count=1 ./cmd/evener-doctor/ -run Harnesses` and `go test -count=1 ./agent/ -run DoctorEvenerHarnesses` → FAIL.
+- [ ] **Step 2: Run** `go test -count=1 ./agent/doctor/ -run Harnesses` and `go test -count=1 ./cmd/evener-doctor/ -run 'Harnesses|^TestRun_CommandRejections$'` and `go test -count=1 ./agent/ -run DoctorEvenerHarnesses` → FAIL.
 - [ ] **Step 3: Implement.** Follow the `lifecycle` precedent (`cmd/evener-doctor/main.go:735`) for flags and JSON output. The tool definition text follows `docs/developing-evener/system-prompting.md`. Add a README row and an example.
 - [ ] **Step 4: Run** Step 2 → PASS.
 - [ ] **Step 5: Commit** `feat(doctor): add doctor harnesses for ACP launch diagnostics`.
