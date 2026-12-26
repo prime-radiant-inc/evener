@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -462,7 +461,7 @@ func runServeWithScratchReclaim(args []string) error {
 
 func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, string, error) {
 	return dispatchCLICommandWith(args, stdin, stdout, stderr, cliCommandRunners{
-		serve: runServeDaemon,
+		serve: runServeWithScratchReclaim,
 		launchCheck: func(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 			return launchcheck.RunLaunchCheck(args, stdout, stderr)
 		},
@@ -473,7 +472,6 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		install: runInstall,
 		plugin:  runPlugin,
 		hub: func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-			defer startQuietRelease()()
 			// The hub's attach subcommand bridges AppWire over this process's
 			// stdin/stdout, so they must be threaded through rather than dropped:
 			// nil makes it fall back to os.Stdin/os.Stdout, which breaks callers
@@ -502,14 +500,6 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		mcp:          runMCP,
 		acpMCPHelper: runACPMCPHelper,
 	})
-}
-
-// runServeDaemon is the serve subcommand of a process that exists to host one
-// session, so it may set that process's limits.
-func runServeDaemon(args []string) error {
-	limitServeProcs(runtime.GOMAXPROCS)
-	defer startQuietRelease()()
-	return runServeWithScratchReclaim(args)
 }
 
 type cliCommandRunners struct {

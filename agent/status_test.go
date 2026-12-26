@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -763,6 +764,115 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	}
 	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", detailedStatusTerminalJobsLimit+1)]; !ok {
 		t.Fatalf("newest terminal job missing from DetailedStatus jobs: %+v", ds.Jobs)
+	}
+}
+
+func TestSession_DetailedStatus_JobsServesFoldWithoutReDecodingAndPreservesLiveOnStoreFault(t *testing.T) {
+	// Not parallel: wraps the package-level jobstore.DecodeJournalEvent seam.
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5")), withDir(dir), withConfig(SessionConfig{}))
+	defer sess.Close()
+
+	startedAt := time.Now().UTC().Add(-time.Minute)
+	endedAt := startedAt.Add(time.Second)
+	const finishedJobID = "job_finished_cached"
+	if err := sess.jobManager.store.AppendBatch([]jobstore.Event{
+		{
+			Kind:             jobstore.EventJobStarted,
+			TS:               startedAt,
+			JobID:            finishedJobID,
+			Type:             jobstore.JobShell,
+			Command:          "go test ./pkg",
+			Intent:           "intent_finished_cached",
+			Task:             "task_finished_cached",
+			OwnerSessionID:   sess.ID(),
+			VisibleToSession: sess.ID(),
+			StartedAt:        &startedAt,
+		},
+		{
+			Kind:    jobstore.EventJobFinished,
+			TS:      endedAt,
+			JobID:   finishedJobID,
+			Status:  jobstore.StatusCompleted,
+			Reason:  "exit_zero",
+			EndedAt: &endedAt,
+		},
+	}); err != nil {
+		t.Fatalf("append finished job: %v", err)
+	}
+
+	liveRec, err := sess.jobManager.createShell(createShellOpts{
+		Command:     "sleep 30",
+		Description: "desc_live_running",
+		Intent:      "intent_live_running",
+	})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	committed, err := sess.jobManager.store.CommittedJournal(context.Background())
+	if err != nil {
+		t.Fatalf("CommittedJournal: %v", err)
+	}
+	journalPath := committed.Path
+	savedJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal backup: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(journalPath, savedJournal, 0o600)
+		finishRunningTestJob(t, sess.jobManager, liveRec.JobID)
+	})
+
+	// Prime the store fold before counting decodes on an unchanged journal.
+	_ = sess.DetailedStatus()
+
+	var decoded atomic.Int64
+	oldDecode := jobstore.DecodeJournalEvent
+	jobstore.DecodeJournalEvent = func(data []byte, v any) error {
+		decoded.Add(1)
+		return oldDecode(data, v)
+	}
+	t.Cleanup(func() { jobstore.DecodeJournalEvent = oldDecode })
+
+	ds := sess.DetailedStatus()
+	if got := decoded.Load(); got != 0 {
+		t.Fatalf("DetailedStatus on unchanged journal decoded %d events, want 0", got)
+	}
+	byID := make(map[string]JobStatusInfo, len(ds.Jobs))
+	for _, job := range ds.Jobs {
+		byID[job.JobID] = job
+	}
+	if got := byID[finishedJobID]; got.Command != "go test ./pkg" || got.Intent != "intent_finished_cached" || got.Task != "task_finished_cached" {
+		t.Fatalf("finished job in DetailedStatus = %+v", got)
+	}
+	if got := byID[liveRec.JobID]; got.Status != string(jobstore.StatusRunning) || got.Command != "sleep 30" || got.Intent != "intent_live_running" {
+		t.Fatalf("live job in DetailedStatus = %+v", got)
+	}
+
+	// Corrupt the on-disk journal with a newer mtime so store loading fails;
+	// DetailedStatus must still surface healthy live running jobs from memory.
+	if err := os.WriteFile(journalPath, []byte("{\n"), 0o600); err != nil {
+		t.Fatalf("corrupt journal: %v", err)
+	}
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(journalPath, future, future); err != nil {
+		t.Fatalf("chtimes journal: %v", err)
+	}
+
+	afterFault := sess.DetailedStatus()
+	foundLive := false
+	for _, job := range afterFault.Jobs {
+		if job.JobID == liveRec.JobID {
+			foundLive = true
+			if job.Status != string(jobstore.StatusRunning) || job.Command != "sleep 30" || job.Intent != "intent_live_running" {
+				t.Fatalf("live job after store fault = %+v", job)
+			}
+		}
+	}
+	if !foundLive {
+		t.Fatalf("DetailedStatus blanked live running job %q after store fault: %+v", liveRec.JobID, afterFault.Jobs)
 	}
 }
 

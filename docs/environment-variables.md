@@ -111,7 +111,6 @@ Keys are secrets.
 | `LANG`, `TERM`, `USER` | Inherited by core-only command environments. |
 | `GOCACHE`, `GOMODCACHE`, `GOPATH`, `GOENV` | Go tooling and sandbox caches. |
 | `GOGC` | Go collector target for Evener's own processes. Unset or empty means 200 (100 while a session is being restored); `off` disables collection, `100` is Go's default. |
-| `GOMAXPROCS` | Processors an Evener process runs its Go code on. Unset or empty limits a session daemon (`evener serve`) to 4; an exported value is honored. The limit of 4 does not reach commands the agent runs; an exported value is inherited like any other variable. |
 | `CARGO_HOME`, `RUSTUP_HOME`, `NVM_DIR`, `PYENV_ROOT` | Toolchain paths inherited by core command environments. |
 | `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Detecting a headless or graphical login. |
 | `TMPDIR` | Temporary directory. Evener keeps its files under it, and gives agent commands their own (below). |

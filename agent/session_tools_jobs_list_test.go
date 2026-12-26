@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,5 +328,70 @@ func TestJobListRowRendersOrientationFieldsShell(t *testing.T) {
 	}
 	if !strings.Contains(shellLine, "transcript_ref "+shellTranscriptRef(record.JobID)) {
 		t.Errorf("shell row lacks transcript_ref: %q", shellLine)
+	}
+}
+
+func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
+	// Not parallel: wraps the package-level jobstore.DecodeJournalEvent seam.
+	s := newTestSession(t)
+	base := time.Unix(1_700_000_000, 0).UTC()
+	var events []jobstore.Event
+	for i := range 10 {
+		started := base.Add(time.Duration(i) * time.Second)
+		ended := started.Add(time.Second)
+		jobID := fmt.Sprintf("job_hist_%02d", i)
+		events = append(events,
+			jobstore.Event{
+				Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+				Command: fmt.Sprintf("cmd_%02d", i), Description: fmt.Sprintf("desc_%02d", i),
+				OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
+			},
+			jobstore.Event{
+				Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID, Status: jobstore.StatusCompleted, EndedAt: &ended,
+			},
+		)
+	}
+	if err := s.jobManager.appendJobEvents(events); err != nil {
+		t.Fatal(err)
+	}
+	liveRec, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30", Description: "desc_running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, liveRec.JobID) })
+
+	dlgStarted := base.Add(20 * time.Second)
+	seedStableToolRunningDelegate(t, s, "dlg_running", "", dlgStarted)
+	seedStableToolDelegate(t, s, "dlg_completed", "", dlgStarted, dlgStarted.Add(time.Second))
+
+	if _, err := s.jobManager.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	var decoded atomic.Int64
+	oldDecode := jobstore.DecodeJournalEvent
+	jobstore.DecodeJournalEvent = func(data []byte, v any) error {
+		decoded.Add(1)
+		return oldDecode(data, v)
+	}
+	t.Cleanup(func() { jobstore.DecodeJournalEvent = oldDecode })
+
+	running := jobListState(t, s, map[string]any{"status": []any{"running"}, "limit": 10})
+	if running.Total != 2 || len(running.Items) != 2 {
+		t.Fatalf("running job_list = total %d items %#v, want 2 running items", running.Total, running.Items)
+	}
+	delegatesOnly := jobListState(t, s, map[string]any{"type": []any{"delegate"}, "limit": 10})
+	if delegatesOnly.Total != 2 || len(delegatesOnly.Items) != 2 {
+		t.Fatalf("delegate job_list = total %d items %#v, want 2 delegates", delegatesOnly.Total, delegatesOnly.Items)
+	}
+	completedShells := jobListState(t, s, map[string]any{"status": []any{"completed"}, "type": []any{"shell"}, "limit": 5})
+	if completedShells.Total != 10 || len(completedShells.Items) != 5 {
+		t.Fatalf("completed shell job_list = total %d count %d, want total 10 count 5", completedShells.Total, len(completedShells.Items))
+	}
+	if completedShells.Items[0].Command == nil || *completedShells.Items[0].Command == "" || completedShells.Items[0].Description == "" {
+		t.Fatalf("completed shell item missing command or description: %#v", completedShells.Items[0])
+	}
+	if got := decoded.Load(); got != 0 {
+		t.Fatalf("job_list on unchanged journal decoded %d events, want 0", got)
 	}
 }
