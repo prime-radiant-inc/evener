@@ -325,6 +325,7 @@ func (k *Kernel) diskFault(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr,
 			p.On.Disk.FullAfter = -1
 			k.Trace.add(p, "disk", "full")
 			if left > 0 {
+				p.On.Disk.Short()
 				a[2] = uintptr(left)
 				r, e := k.call(p, nr, a)
 				return r, e, true

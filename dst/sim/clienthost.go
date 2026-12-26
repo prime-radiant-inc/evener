@@ -316,10 +316,10 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	if r.NextTimer != nil {
 		c.timer = time.UnixMicro(int64(math.Round(*r.NextTimer*1000)) + 1)
 	}
-	for id := range r.Wake {
+	for id := range r.Wake { // they have work now, whatever timer they wait for
 		for _, o := range c.w.Clients {
-			if o.ID == id && o.Host == c.Host && o.timer.IsZero() {
-				o.timer = time.Now()
+			if now := time.Now(); o.ID == id && o.Host == c.Host && (o.timer.IsZero() || o.timer.After(now)) {
+				o.timer = now
 			}
 		}
 	}

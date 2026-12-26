@@ -84,7 +84,6 @@ type Runner struct {
 	dues     []*due
 	step     *due // the step that is being carried out
 	Restarts int
-	Did      map[string]int // how often a step was carried out
 	Phases   []Phase
 	Film     *Film
 	Ends     []End
@@ -173,12 +172,13 @@ type due struct {
 	missed string
 	came   bool
 	whole  bool // the step itself
+	of     *due // the step that counts on this
 }
 
 // due notes what a step counts on, and what it means if that never happens. The
 // caller calls came when it does.
 func (r *Runner) due(s Step, otherwise string) (came func()) {
-	x := &due{step: s, missed: otherwise}
+	x := &due{step: s, missed: otherwise, of: r.step}
 	r.dues = append(r.dues, x)
 	r.step.did(true) // from now on this says what came of it
 	return func() { x.came = true }
@@ -201,13 +201,11 @@ func (x *due) heard() func(outcome string, _ json.RawMessage) {
 
 // missed reports a step that came to nothing. That fails a plan which somebody
 // wrote or kept. With a plan that a seed has drawn it is said beside the
-// problems, if at all.
+// problems.
 func (r *Runner) missed(what string) {
-	switch p := r.Plan; {
-	case p.Name == "":
-	case p.Drawn:
+	if r.Plan.Drawn {
 		r.W.Asides = append(r.W.Asides, Problem{"missed", what, r.W.Now().Microseconds()})
-	default:
+	} else {
 		r.W.fault("missed", what)
 	}
 }
@@ -220,6 +218,19 @@ func (r *Runner) checkDues() {
 			r.missed(fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
 		}
 	}
+}
+
+// did counts the steps of each kind that were carried out, with all that they
+// count on. A kind that never was has 0.
+func (r *Runner) did() map[string]int {
+	n := map[string]int{}
+	for _, x := range r.dues {
+		if x.whole {
+			ok := x.came && !slices.ContainsFunc(r.dues, func(d *due) bool { return d.of == x && !d.came })
+			n[strings.TrimRight(x.step.Do+" "+x.step.On, " -0123456789")] += btoi(ok)
+		}
+	}
+	return n
 }
 
 // swept reports whether the step that -sweep moves came to its write. It is the
@@ -455,7 +466,6 @@ func (r *Runner) slotOf(ref string, planned int) int {
 func (r *Runner) Do(s Step) {
 	w := r.W
 	w.K.Trace.Note("plan", "step", s.String())
-	r.Did[strings.TrimRight(s.Do+" "+s.On, " -0123456789")]++
 	x, outer := &due{step: s, missed: "it found nobody, or was turned down", whole: true}, r.step
 	if !r.settling { // what brings everything back is no step of the plan
 		r.dues = append(r.dues, x)

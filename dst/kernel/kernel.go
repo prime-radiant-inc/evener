@@ -132,7 +132,7 @@ type Kernel struct {
 // Disk holds the file system faults in force.
 type Disk struct {
 	Full      bool
-	Short     func()        // called when there is no room for a write
+	Short     func()        // called when there is no room for a write, or not for all of it
 	FullAfter int64         // bytes left before Full; ignored when negative
 	SyncDelay time.Duration // how long fsync takes
 	Slowed    func()        // called when somebody waits for that

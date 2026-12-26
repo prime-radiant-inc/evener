@@ -3,11 +3,13 @@ package dst_test
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,6 +117,7 @@ type played struct {
 	Trace    string
 	Problems []struct{ Kind, Detail string }
 	Asides   []struct{ Detail string }
+	Did      map[string]int
 }
 
 // play runs a plan with some options and returns the traces of the runs, and
@@ -321,12 +324,107 @@ func TestADrawnPlanSaysTheSameFromItsFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		runs, _ := replay(t, string(searched.Plan))
-		if len(runs) != 1 || runs[0].Trace != searched.Trace || len(runs[0].Problems) > 0 {
+		if len(runs) != 1 || runs[0].Trace != searched.Trace || len(runs[0].Problems) > 0 || !slices.Equal(runs[0].Asides, searched.Asides) {
 			t.Errorf("seed %d gave %s, and its file %+v", seed, searched.Trace, runs)
 		}
 		asides += len(runs[0].Asides)
 	}
 	if asides == 0 {
 		t.Error("no step of these seeds finds nobody, so this shows nothing")
+	}
+}
+
+// Only a fault that struck counts in the tally of what a search has covered.
+func TestAStepThatFindsNobodyIsNotCounted(t *testing.T) {
+	for want, plan := range map[int]string{
+		1: `{"at":100,"do":"crash","on":"daemon","chat":1,"n":1}`,
+		0: `{"at":100,"do":"crash","on":"daemon","chat":1,"n":999999}`,
+	} {
+		runs, _ := replay(t, fmt.Sprintf(`{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+			{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [run 2500]"},%s]}`, strings.Replace(plan, "100", "3100", 1)))
+		if n, tried := runs[0].Did["crash daemon"]; !tried || n != want {
+			t.Errorf("%s was counted so: %v", plan, runs[0].Did)
+		}
+	}
+}
+
+// A tab that another one has woken runs at once, however long its own timer
+// still takes: the other tab may have told it of a message.
+func TestATabWakesTheOther(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(bin, "-plan", "dst/plans/web-message-sent-from-another-tab-out-of-sight.json", "-root", dir, "-keep")
+	cmd.Dir = ".."
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	type asked struct {
+		Op   string
+		Now  float64
+		Text string
+	}
+	requests := func(client string) (list []asked) {
+		b, err := os.ReadFile(filepath.Join(dir, "kept", "log", client+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(b)) {
+			var x asked
+			if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &x) == nil {
+				x.Text = line
+				list = append(list, x)
+			}
+		}
+		return list
+	}
+	i := slices.IndexFunc(requests("web-2"), func(x asked) bool { return strings.Contains(x.Text, "m2 [") })
+	if i < 0 {
+		t.Fatal("web-2 never sent m2")
+	}
+	sent := requests("web-2")[i].Now
+	if !slices.ContainsFunc(requests("web-1"), func(x asked) bool { return x.Op == "advance" && x.Now-sent >= 0 && x.Now-sent < 5 }) {
+		t.Error("web-1 did not run when web-2 saved a message")
+	}
+}
+
+// What -shrink leaves of a plan that guards against something still shows that.
+func TestShrinkKeepsWhatThePlanGuards(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	dir := t.TempDir()
+	// The client always throws one thing, and a second one when it shows m2.
+	host := `sh dst/clients/web/run.sh | sed -u -e '/m2 \[/s/"uncaught":\[\]/"uncaught":["second"]/' -e 's/"uncaught":\[\]/"uncaught":["first"]/'` + "\n"
+	plan := fmt.Sprintf(twoMessages, "")
+	plan = strings.Replace(plan, "{", `{"guards":"threw second",`, 1)
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "web"), 0o700), os.WriteFile(filepath.Join(dir, "web", "run.sh"), []byte(host), 0o600), os.WriteFile(filepath.Join(dir, "plan.json"), []byte(plan), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-plan", filepath.Join(dir, "plan.json"), "-hosts", dir, "-root", dir, "-shrink")
+	cmd.Dir = ".."
+	out, _ := cmd.CombinedOutput()
+	_, left, ok := strings.Cut(string(out), "\nplan ")
+	if !ok || !strings.Contains(left, "m1") || !strings.Contains(left, "m2") {
+		t.Errorf("the message that the plan is about is gone:\n%s", out)
+	}
+}
+
+// A program that dies after the disk took only a part of its write has met the
+// full disk.
+func TestAShortWriteIsAFullDisk(t *testing.T) {
+	runs, out := replay(t, `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [run 100] [say]"},{"at":3100,"do":"full","n":100,"for":60},
+		{"at":3101,"do":"crash","on":"daemon","chat":1,"mode":"before","n":3},{"at":3110,"do":"send","on":"web-1","chat":1,"text":"m2 [say]"}]}`, "-v")
+	if full, err := regexp.Match(`(?m) disk +full$`, out); !full || strings.Contains(string(out), "disk     no space") {
+		t.Fatal("this plan has to cut one write short and refuse none", err)
+	}
+	for _, x := range runs[0].Problems {
+		if x.Kind == "missed" {
+			t.Errorf("%+v", x)
+		}
 	}
 }

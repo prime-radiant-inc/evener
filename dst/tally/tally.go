@@ -68,7 +68,7 @@ type Part struct {
 	Devices   map[string]int64 `json:"devices"`  // kinds of clients
 	Mixes     map[string]*Mix  `json:"mixes"`    // runs by the kinds of clients that took part, such as "ios+web"
 	Features  map[string]int64 `json:"features"` // runs that had them
-	Steps     map[string]int64 `json:"steps"`    // what users and faults did
+	Steps     map[string]int64 `json:"steps"`    // what users and faults did; 0 if such a step was only tried
 	Known     map[string]int64 `json:"known"`    // runs that met a known case
 	Failures  []*Failure       `json:"failures"`
 }

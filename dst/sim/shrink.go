@@ -71,11 +71,11 @@ func (s *supervisor) shrink(r *Result, want *regexp.Regexp, say func(string, ...
 }
 
 // signature is what a shrunk plan must keep: how a problem reads without what
-// differs from run to run. It is the first one, or the first that matches want.
+// differs from run to run. It is the first one that makes the plan fail, or the first that matches want.
 func (r *Result) signature(want *regexp.Regexp) string {
 	for _, p := range r.Problems {
-		if p.Kind == "missed" && want == nil {
-			continue // a plan is not cut down to a step that finds nobody
+		if want == nil && (p.Kind == "missed" || !r.Plan.fails(p)) {
+			continue // a plan is not cut down to a step that finds nobody, or to what does not make it fail
 		}
 		if what := template(p.Detail); want == nil {
 			return p.Kind + ": " + what[:min(len(what), 60)]

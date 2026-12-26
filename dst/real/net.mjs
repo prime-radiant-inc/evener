@@ -6,17 +6,27 @@ import { connect, createServer } from "node:net";
 
 export class Link {
   constructor(name, slow = 0) {
-    Object.assign(this, { name, slow, refuse: false, down: false, pipes: new Set() });
+    Object.assign(this, { name, slow, refuse: false, down: false, pipes: new Set(), counts: new Set() });
+  }
+  // Calls `struck` as soon as the link holds something back, breaks a connection or refuses one.
+  onStrike(struck) {
+    this.counts.add(struck);
+  }
+  strike() {
+    for (const struck of this.counts) struck();
+    this.counts.clear();
   }
   delay() {
     return this.slow > 0 ? this.slow / 2 + (Math.random() * this.slow) / 2 : 0;
   }
   heal() {
+    if ([...this.pipes].some((p) => p.due())) this.strike();
     this.down = false;
     for (const p of this.pipes) p.pump();
   }
   // Breaks every connection. With `silent` only the browser learns at once; the hub finds out when it next writes.
   reset(silent) {
+    if (this.pipes.size > 0) this.strike();
     for (const p of [...this.pipes]) p.cut(silent);
   }
 }
@@ -45,8 +55,14 @@ class Pipe {
       else if (from.errored && !this.silent) to.resetAndDestroy();
     });
   }
+  due() {
+    return this.lanes.some(({ queue }) => queue[0]?.at <= performance.now());
+  }
   pump() {
-    if (this.link.down) return;
+    if (this.link.down) {
+      if (this.due()) this.link.strike();
+      return;
+    }
     for (const { queue } of this.lanes) {
       while (queue.length > 0 && queue[0].at <= performance.now()) queue.shift().f();
       if (queue.length > 0) setTimeout(() => this.pump(), Math.ceil(queue[0].at - performance.now()));
@@ -72,7 +88,10 @@ export class Proxy {
       browser.once("data", (first) => {
         const name = /dst\/([\w-]+)/.exec(first.toString("latin1"))?.[1];
         const link = this.links.find((l) => l.name === name) ?? this.links[0];
-        if (link.refuse) return browser.resetAndDestroy();
+        if (link.refuse) {
+          link.strike();
+          return browser.resetAndDestroy();
+        }
         browser.pause();
         const hub = this.keep(connect(this.hubPort, "127.0.0.1"));
         hub.once("error", () => browser.resetAndDestroy());

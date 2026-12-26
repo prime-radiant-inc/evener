@@ -504,7 +504,7 @@ type Result struct {
 	Asked     map[string]int `json:"asked,omitempty"`
 	Swept     bool           `json:"swept,omitempty"` // the step that -sweep moves came to its write
 	Answered  int            `json:"answered"`        // answers that the model gave to the end; none means that the plan tried nothing
-	Did       map[string]int `json:"did,omitempty"`   // how often the plan did what, to which kind of client or process
+	Did       map[string]int `json:"did,omitempty"`   // how often the plan carried out what, to which kind of client or process
 	Hits      map[int]int    `json:"hits,omitempty"`  // how often the places ran that dstbuild -marks has marked
 }
 
@@ -512,13 +512,12 @@ type Result struct {
 // fails only when that has come back, or when the plan was not carried out to its
 // checks.
 func (r *Result) bad() bool {
-	if r.Died != "" || r.Plan.Guards == "" {
-		return r.Died != "" || len(r.Problems) > 0
-	}
-	guards := regexp.MustCompile(r.Plan.Guards)
-	return slices.ContainsFunc(r.Problems, func(x Problem) bool {
-		return x.Kind == "missed" || aborts(x.Kind) || guards.MatchString(x.Kind+": "+x.Detail)
-	})
+	return r.Died != "" || slices.ContainsFunc(r.Problems, r.Plan.fails)
+}
+
+// fails reports whether a problem makes the plan fail, see bad.
+func (p Plan) fails(x Problem) bool {
+	return p.Guards == "" || x.Kind == "missed" || aborts(x.Kind) || regexp.MustCompile(p.Guards).MatchString(x.Kind+": "+x.Detail)
 }
 
 // missed reports whether nothing else is wrong with the run than that a step of
@@ -541,9 +540,10 @@ func (r *Result) print() {
 	for _, x := range r.Known {
 		fmt.Printf("  %.3fs known %s: %.1500s\n", float64(x.At)/1e6, x.Kind, x.Detail)
 	}
-	if len(r.Asides) > 0 {
-		fmt.Printf("  beside that, %d steps or clicks of this drawn plan came to nothing:\n", len(r.Asides))
+	if len(r.Asides) == 0 || len(r.Problems) == 0 {
+		return
 	}
+	fmt.Printf("  beside that, %d steps or clicks of this drawn plan came to nothing:\n", len(r.Asides))
 	for _, x := range r.Asides {
 		fmt.Printf("    %.3fs %.1500s\n", float64(x.At)/1e6, x.Detail)
 	}
@@ -609,7 +609,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Asides: w.Asides, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Swept: r.swept(), Did: r.Did, Hits: hits.All(), Phases: r.Phases, Full: w.full}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Asides: w.Asides, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Swept: r.swept(), Did: r.did(), Hits: hits.All(), Phases: r.Phases, Full: w.full}
 	// What the run was after comes first, and then the steps that came to nothing.
 	slices.SortStableFunc(out.Problems, func(a, b Problem) int { return btoi(a.Kind == "missed") - btoi(b.Kind == "missed") })
 	for _, c := range w.Provider.Calls {
@@ -701,7 +701,7 @@ func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
 	if p.uses("power") {
 		w.K.First().Volatile()
 	}
-	r := &Runner{W: w, Plan: p, Did: map[string]int{}}
+	r := &Runner{W: w, Plan: p}
 	if c.Film {
 		r.Film = newFilm(p)
 	}

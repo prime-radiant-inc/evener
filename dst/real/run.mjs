@@ -61,6 +61,11 @@ for (const name of ["calm", "gap"]) {
     process.exit(2);
   }
 }
+// The names of files are matched against patterns, stand in PATH, and are read from what strace prints.
+if (!/^[\w./ ,=~+-]+$/.test(os.tmpdir())) {
+  console.error(`TMPDIR has characters in its path that nothing here copes with: ${os.tmpdir()}`);
+  process.exit(2);
+}
 mkdirSync(out, { recursive: true });
 const began = performance.now();
 const now = () => Math.round(performance.now() - began);
@@ -200,6 +205,13 @@ async function stopHub(step, stop) {
   });
   await stop(hub.pid);
 }
+// Waits for a fault of a link to strike somebody, until the function that it returns is called.
+function strikes(step, link, otherwise) {
+  const struck = () => awaited.delete(step);
+  awaited.set(step, otherwise);
+  link.onStrike(struck);
+  return () => link.counts.delete(struck);
+}
 const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), when: step.once ?? opt["crash-when"] });
 
 // Says why a plan cannot be replayed as it is written, or "" if it can. A plan that aims a step at one write of the
@@ -293,13 +305,21 @@ const DO = {
     machine.restartHub().then((code) => (code === 0 ? awaited.delete(s) : awaited.set(s, `the command ended with ${code}`)));
   },
   cut(c, s) {
+    const over = strikes(s, c.link, "there was no connection to break, and none was refused");
     c.link.refuse = true;
     c.link.reset(s.mode === "silent");
-    later(`cut ${s.on}`, s.for, () => (c.link.refuse = false));
+    later(`cut ${s.on}`, s.for, () => {
+      c.link.refuse = false;
+      over();
+    });
   },
   stall(c, s) {
+    const over = strikes(s, c.link, "nothing was to be held back");
     c.link.down = true;
-    later(`stall ${s.on}`, s.for, () => c.link.heal());
+    later(`stall ${s.on}`, s.for, () => {
+      c.link.heal();
+      over();
+    });
   },
   async reload(c, s) {
     if (!c.running) return missed(s, "the page was closed");

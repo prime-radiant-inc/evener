@@ -44,7 +44,7 @@ export class Machine {
     this.providerPort = await freePort();
     symlinkSync(path.resolve(this.bin), this.path("bin/evener"));
     // The command that the scripted model runs to leave a trace of its execution.
-    writeFileSync(this.path("bin/mark"), `#!/bin/sh\necho "$1" >> ${this.path("work/.ran")}\n`, { mode: 0o755 });
+    writeFileSync(this.path("bin/mark"), '#!/bin/sh\necho "$1" >> "${0%/*}/../work/.ran"\n', { mode: 0o755 });
     const file = (name, text) => writeFileSync(this.path(name), text, { mode: 0o600 });
     file("home/.config/evener/hub.toml", `addr = "127.0.0.1:${this.hubPort}"\nplugin_auto_upgrade = false\n`);
     file("home/.local/state/evener/auth-token", `${TOKEN}\n`);
