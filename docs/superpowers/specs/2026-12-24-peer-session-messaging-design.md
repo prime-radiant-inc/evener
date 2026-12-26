@@ -1,6 +1,6 @@
 # Peer sessions: seeing and messaging each other over the hub
 
-**Status: approved by Jesse. See the [implementation plan](../plans/2026-12-24-peer-session-messaging.md), which records what planning settled and changed.**
+**Status: approved by Jesse.**
 
 ## Intent
 

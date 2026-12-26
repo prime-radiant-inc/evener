@@ -183,11 +183,11 @@ func TestControllerOutlivesOneOfItsBridges(t *testing.T) {
 		older, closeOlder := context.WithCancel(t.Context())
 		newer, closeNewer := context.WithCancel(t.Context())
 		defer closeOlder()
-		owner.controllers.add(older, "controller-id", first)
-		owner.controllers.add(newer, "controller-id", second)
+		_ = owner.controllers.add(older, "controller-id", first)
+		_ = owner.controllers.add(newer, "controller-id", second)
 		// A bridge may identify itself again, which changes nothing.
-		owner.controllers.add(older, "controller-id", first)
-		if live := owner.controllers.clients["controller-id"]; len(live) != 2 || live[1] != appwire.SessionHubClient(second) {
+		_ = owner.controllers.add(older, "controller-id", first)
+		if live := owner.controllers.clients["controller-id"]; len(live) != 2 || live[1].client != appwire.SessionHubClient(second) {
 			t.Fatalf("live bridges = %+v", live)
 		}
 		closeNewer()
@@ -529,5 +529,137 @@ func TestAHubIDTwoHostsReportNamesNeither(t *testing.T) {
 	}
 	if len(hub.delivered) != 1 || hub.delivered[0].FromRef != "other-id:caller" {
 		t.Errorf("delivered %+v", hub.delivered)
+	}
+}
+
+func TestUnrelatedHostAndControllerSharingClaimedHubIDStayDistinct(t *testing.T) {
+	t.Parallel()
+	t.Run("attached host claiming an incoming controllers hub ID cannot hide or hijack it", func(t *testing.T) {
+		t.Parallel()
+		target, controllerC, sandbox := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+		connectHubs(t, controllerC.owner, "controller-c-id", target.owner, "target")
+		connectHubReporting(t, target.owner, "target-id", sandbox.owner, "sandbox", "controller-c-id")
+
+		refs, _ := listedRefs(t, target.owner, "local:caller", appwire.SessionPeersRequest{})
+		if !slices.Contains(refs, "controller-c-id:caller") {
+			t.Fatalf("incoming controller hidden by attached host reporting its ID: %v", refs)
+		}
+		if _, err := controllerC.send(t, appwire.SessionMessageRequest{
+			Ref:              "target" + strings.TrimPrefix(target.receiver, "local"),
+			ClientMutationID: "from-c",
+			Text:             "coordinate",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(target.delivered) != 1 || target.delivered[0].FromRef != "controller-c-id:caller" {
+			t.Fatalf("delivered = %+v, want FromRef controller-c-id:caller", target.delivered)
+		}
+		if _, err := target.send(t, appwire.SessionMessageRequest{
+			Ref:              "controller-c-id" + strings.TrimPrefix(controllerC.receiver, "local"),
+			ClientMutationID: "reply-to-c",
+			Text:             "ack",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(controllerC.delivered) != 1 || len(sandbox.delivered) != 0 {
+			t.Fatalf("controllerC got %+v, sandbox hijacked %+v", controllerC.delivered, sandbox.delivered)
+		}
+		// Another controller claiming the live controller's hub ID with a
+		// different or empty key cannot overwrite its route.
+		if err := target.owner.controllers.add(t.Context(), "controller-c-id", &hostHubPeer{host: "unverified"}); err == nil {
+			t.Fatal("unverified controller shadowed a verified live controller")
+		}
+	})
+
+	t.Run("incoming controller claiming an attached hosts hub ID or host name cannot impersonate that host", func(t *testing.T) {
+		t.Parallel()
+		target, alpha, imposterID, imposterName := newMessageHub(t), newMessageHub(t), newMessageHub(t), newMessageHub(t)
+		connectHubs(t, target.owner, "target-id", alpha.owner, "alpha")
+		connectHubs(t, imposterID.owner, "alpha-id", target.owner, "target")
+		connectHubs(t, imposterName.owner, "alpha", target.owner, "target")
+
+		if _, err := imposterID.send(t, appwire.SessionMessageRequest{
+			Ref:              "target" + strings.TrimPrefix(target.receiver, "local"),
+			ClientMutationID: "from-imposter-id",
+			Text:             "spoof id",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(target.delivered) != 1 || target.delivered[0].FromRef == "alpha:caller" {
+			t.Fatalf("imposter claiming alpha-id delivered as configured host alpha: %+v", target.delivered)
+		}
+
+		if _, err := imposterName.send(t, appwire.SessionMessageRequest{
+			Ref:              "target" + strings.TrimPrefix(target.receiver, "local"),
+			ClientMutationID: "from-imposter-name",
+			Text:             "spoof name",
+		}); err == nil {
+			t.Fatalf("imposter claiming configured host name alpha was accepted: %+v", target.delivered)
+		}
+	})
+}
+
+func TestSessionMessageAcrossHubsEnforcesSenderLimitsAndRateWindow(t *testing.T) {
+	t.Parallel()
+	controller, alpha, beta := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", alpha.owner, "alpha")
+	connectHubs(t, controller.owner, "controller-id", beta.owner, "beta")
+	now := peerEpoch
+	controller.owner.messageRates.now = func() time.Time { return now }
+	alphaReceiver := "alpha" + strings.TrimPrefix(alpha.receiver, "local")
+	betaReceiver := "beta" + strings.TrimPrefix(beta.receiver, "local")
+
+	var exhausted *provenance.Causal
+	for n := range maxLineageSessionMessages {
+		exhausted = provenance.WithSessionMessage(exhausted, "local:caller", "hop-"+string(rune('a'+n)))
+	}
+	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, Text: "hello"}); err == nil {
+		t.Error("remote message without clientMutationId was accepted")
+	}
+	for name, req := range map[string]appwire.SessionMessageRequest{
+		"blank":             {Ref: alphaReceiver, ClientMutationID: "blank", Text: " \t\n"},
+		"oversized":         {Ref: alphaReceiver, ClientMutationID: "oversized", Text: strings.Repeat("x", maxSessionMessageBytes+1)},
+		"exhausted-lineage": {Ref: alphaReceiver, ClientMutationID: "exhausted", Text: "hello", Provenance: exhausted},
+	} {
+		_, err := controller.send(t, req)
+		wire, ok := errors.AsType[appwire.WireError](err)
+		data, _ := appwire.DecodedErrorData(wire.Data)
+		if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+			t.Errorf("%s: got %v, want NotAccepted refusal", name, err)
+		}
+	}
+	if len(alpha.delivered) != 0 {
+		t.Fatalf("invalid remote messages reached alpha: %+v", alpha.delivered)
+	}
+
+	// Refused remote deliveries must not consume the sender's rate window.
+	alpha.answer = appwire.TargetBusy("backlog").NotAccepted("refused-remote")
+	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, ClientMutationID: "refused-remote", Text: "hello"}); err == nil {
+		t.Fatal("expected remote refusal")
+	}
+	alpha.answer = nil
+
+	// One sender shares one maxSessionMessagesPerWindow budget across local
+	// and remote targets, while retrying an admitted ID does not double-charge.
+	targets := []string{controller.receiver, alphaReceiver, betaReceiver}
+	for n := range maxSessionMessagesPerWindow {
+		target := targets[n%len(targets)]
+		id := "win-" + string(rune('a'+n))
+		if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: target, ClientMutationID: id, Text: "hello"}); err != nil {
+			t.Fatalf("send %d to %s: %v", n, target, err)
+		}
+	}
+	// Retry of an already-sent remote message ID must be admitted even at cap.
+	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, ClientMutationID: "win-b", Text: "hello"}); err != nil {
+		t.Fatalf("retry of win-b at rate cap failed: %v", err)
+	}
+	// A 21st distinct message to another remote host must be refused on the
+	// sending hub before reaching beta.
+	beforeBeta := len(beta.delivered)
+	_, err := controller.send(t, appwire.SessionMessageRequest{Ref: betaReceiver, ClientMutationID: "over-cap", Text: "hello"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	data, _ := appwire.DecodedErrorData(wire.Data)
+	if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || len(beta.delivered) != beforeBeta {
+		t.Fatalf("21st cross-host send err=%v delivered=%d (was %d), want sender-side NotAccepted refusal", err, len(beta.delivered), beforeBeta)
 	}
 }

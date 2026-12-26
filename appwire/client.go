@@ -49,8 +49,9 @@ type Client struct {
 	featuresMu    sync.RWMutex
 	features      FeatureSet
 	// peerHubID is the hub at the other end, once IdentifySessionToolsPeer
-	// succeeds.
-	peerHubID atomic.Pointer[string]
+	// succeeds; peerHubKey is its verified instance public key when proven.
+	peerHubID  atomic.Pointer[string]
+	peerHubKey atomic.Pointer[string]
 	// log sinks connection-lifecycle events; nil discards them. See SetLogger.
 	log *slog.Logger
 	// closed latches the read loop's exit. failPending only fails the entries

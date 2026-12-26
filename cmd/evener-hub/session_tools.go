@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -36,6 +37,10 @@ type sessionOperations struct {
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
+
+	peerIdentityOnce sync.Once
+	peerPub          string
+	peerPriv         ed25519.PrivateKey
 }
 
 func (o *sessionOperations) canonicalItemStore() *transcriptCanonicalStore {

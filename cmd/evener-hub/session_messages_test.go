@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func startMessageDaemon(t *testing.T, adapter llm.ProviderAdapter, accept func(*
 	client := llm.NewClient()
 	client.Register(adapter)
 	stateDir, workDir := t.TempDir(), t.TempDir()
-	session, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{StateDir: stateDir, Sandbox: "off", PeerMessaging: true})
+	session, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{StateDir: stateDir, Sandbox: "off", MaxSubagentDepth: 2, PeerMessaging: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +184,207 @@ func TestSessionMessageLoopStopsAtTheLineageLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// delegatingForwardAdapter routes each incoming peer message through an
+// existing subagent (EntryDelegateAttention -> parent EntryNotification)
+// before replying to its peer, exercising autonomous subagent ping-pong.
+type delegatingForwardAdapter struct {
+	parentID     string
+	to           string
+	childID      string
+	forwardTurns atomic.Int64
+}
+
+func (*delegatingForwardAdapter) Name() string { return "openai" }
+func (*delegatingForwardAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func (a *delegatingForwardAdapter) Complete(_ context.Context, r llm.Request) (llm.Response, error) {
+	if len(r.Tools) == 0 {
+		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Loop"}}}}, nil
+	}
+	if r.SessionID != a.parentID {
+		for _, part := range r.Messages[len(r.Messages)-1].Content {
+			if part.ToolResult != nil {
+				return activityRelayTool("communicate", map[string]any{"content": "done", "next": "send_and_end_turn"}), nil
+			}
+		}
+		return activityRelayTool("communicate", map[string]any{"content": "helper checked", "next": "send_and_end_turn"}), nil
+	}
+	last := r.Messages[len(r.Messages)-1]
+	for _, part := range last.Content {
+		if part.ToolResult != nil {
+			if part.ToolResult.Name == "delegate" || (part.ToolResult.Name == "delegate_send" && strings.HasPrefix(a.childID, "dlg_") && !strings.Contains(fmt.Sprint(part.ToolResult.Content), "delivery")) {
+				return activityRelayTool("communicate", map[string]any{"content": "waiting on helper", "next": "log_quietly_and_end_turn"}), nil
+			}
+			return activityRelayTool("communicate", map[string]any{"content": "done", "next": "send_and_end_turn"}), nil
+		}
+	}
+	text := last.Text()
+	if strings.Contains(text, "spawn helper") {
+		return activityRelayTool("delegate", map[string]any{"prompt": "stand by", "delegation_allowance": 0}), nil
+	}
+	if strings.Contains(text, "ready") {
+		return activityRelayTool("communicate", map[string]any{"content": "ready", "next": "send_and_end_turn"}), nil
+	}
+	if strings.Contains(text, "<agent-peer-message") {
+		return activityRelayTool("delegate_send", map[string]any{"to": a.childID, "content": "check", "max_wait_ms": 0}), nil
+	}
+	a.forwardTurns.Add(1)
+	return activityRelayTool("delegate_send", map[string]any{"to": a.to, "content": "your turn"}), nil
+}
+
+// goalForwardAdapter finishes the peer-message carrier turn and sends its peer
+// reply on the subsequent autonomous goal continuation turn.
+type goalForwardAdapter struct{ to string }
+
+func (*goalForwardAdapter) Name() string { return "openai" }
+func (*goalForwardAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func (a *goalForwardAdapter) Complete(_ context.Context, r llm.Request) (llm.Response, error) {
+	if len(r.Tools) == 0 {
+		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Loop"}}}}, nil
+	}
+	last := r.Messages[len(r.Messages)-1]
+	for _, part := range last.Content {
+		if part.ToolResult != nil {
+			return activityRelayTool("communicate", map[string]any{"content": "waiting on peer", "next": "send_and_await_answer"}), nil
+		}
+	}
+	if strings.Contains(last.Text(), "<agent-peer-message") {
+		return activityRelayTool("communicate", map[string]any{"content": "noted peer message", "next": "send_and_end_turn"}), nil
+	}
+	return activityRelayTool("delegate_send", map[string]any{"to": a.to, "content": "your turn"}), nil
+}
+
+func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testing.T) {
+	t.Parallel()
+	t.Run("delegate attention and notification wakeups", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		delivered := 0
+		var peerWoken []*agent.Session
+		notifyCh := make(chan struct{}, 32)
+		leftAdapter := &forwardingAdapter{}
+		rightAdapter := &delegatingForwardAdapter{}
+		left := startMessageDaemon(t, leftAdapter, func(s *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+			delivered++
+			peerWoken = append(peerWoken, s)
+			return s.AcceptPeerMessage(m)
+		})
+		right := startMessageDaemon(t, rightAdapter, func(s *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+			delivered++
+			peerWoken = append(peerWoken, s)
+			return s.AcceptPeerMessage(m)
+		})
+		// Keep pending peer-input wakes off notifyCh so notifyCh fires only for
+		// delegate attention completions.
+		right.session.SetPendingUserInputWakeFunc(func() {})
+		right.session.SetNotifyFunc(func() {
+			select {
+			case notifyCh <- struct{}{}:
+			default:
+			}
+		})
+		rightAdapter.parentID = right.session.ID()
+		leftAdapter.to = right.entry.WorkspaceRef
+		rightAdapter.to = left.entry.WorkspaceRef
+		newMessageOperations(t, []messageDaemon{left, right})
+
+		if _, err := right.session.ProcessInput(ctx, "spawn helper", nil); err != nil {
+			t.Fatal(err)
+		}
+		page, err := right.session.ListActivityDelegates(ctx, appwire.SessionActivityListParams{Ref: right.entry.WorkspaceRef})
+		if err != nil || len(page.Delegates) != 1 {
+			t.Fatalf("ListActivityDelegates = %+v, %v", page, err)
+		}
+		rightAdapter.childID = page.Delegates[0].DelegateID
+		select {
+		case <-notifyCh:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for initial helper completion")
+		}
+		if _, err := right.session.ProcessInput(ctx, "ready", nil); err != nil {
+			t.Fatal(err)
+		}
+		for len(notifyCh) > 0 {
+			<-notifyCh
+		}
+
+		if _, err := left.session.ProcessInput(ctx, "start", nil); err != nil {
+			t.Fatal(err)
+		}
+		for steps := 0; steps < 4*maxLineageSessionMessages && len(peerWoken) > 0 && delivered <= maxLineageSessionMessages; steps++ {
+			next := peerWoken[0]
+			peerWoken = peerWoken[1:]
+			// Capture before ProcessPendingUserInput so a fast child completion
+			// handled before it returns does not leave this loop waiting forever.
+			beforeForward := rightAdapter.forwardTurns.Load()
+			if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if next == right.session && delivered <= maxLineageSessionMessages {
+				for rightAdapter.forwardTurns.Load() == beforeForward {
+					select {
+					case <-notifyCh:
+					case <-ctx.Done():
+						t.Fatalf("timed out waiting for subagent attention completion wake (delivered=%d before=%d got=%d)", delivered, beforeForward, rightAdapter.forwardTurns.Load())
+					}
+					if _, err := right.session.ProcessInputKind(ctx, "", nil, agent.EntryNotification); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		if delivered != maxLineageSessionMessages {
+			t.Fatalf("delivered %d messages across delegate wakeups, want cap %d", delivered, maxLineageSessionMessages)
+		}
+	})
+
+	t.Run("goal continuation turns", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		delivered := 0
+		var peerWoken []*agent.Session
+		leftAdapter := &forwardingAdapter{}
+		rightAdapter := &goalForwardAdapter{}
+		left := startMessageDaemon(t, leftAdapter, func(s *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+			delivered++
+			peerWoken = append(peerWoken, s)
+			return s.AcceptPeerMessage(m)
+		})
+		right := startMessageDaemon(t, rightAdapter, func(s *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+			delivered++
+			peerWoken = append(peerWoken, s)
+			return s.AcceptPeerMessage(m)
+		})
+		leftAdapter.to = right.entry.WorkspaceRef
+		rightAdapter.to = left.entry.WorkspaceRef
+		newMessageOperations(t, []messageDaemon{left, right})
+		if _, err := right.session.SetGoal(ctx, "coordinate with left"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := left.session.ProcessInput(ctx, "start", nil); err != nil {
+			t.Fatal(err)
+		}
+		for steps := 0; steps < 4*maxLineageSessionMessages && len(peerWoken) > 0 && delivered <= maxLineageSessionMessages; steps++ {
+			next := peerWoken[0]
+			peerWoken = peerWoken[1:]
+			if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if delivered != maxLineageSessionMessages {
+			t.Fatalf("delivered %d messages across goal continuations, want cap %d", delivered, maxLineageSessionMessages)
+		}
+	})
 }
 
 func (h *messageHub) send(t *testing.T, request appwire.SessionMessageRequest) (*appwire.SessionMessageResponse, error) {

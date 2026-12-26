@@ -66,12 +66,14 @@ bridge.
 | Session on the host | On the controller | `<controller hub ID>:<id>` |
 
 Two hubs can each be a host of the other. While a hub's own bridge to the other
-is up, it lists and names that hub once, by host name. When only the other hub's
-bridge is up, it goes by hub ID and the host is listed as unreachable. A ref
-under the hub ID works while the other hub's bridge is up. Hubs recognize each
-other by the ID each reports when a bridge opens. That ID never renames a
-configured host or changes where its messages go, and an ID that two hosts report
-matches neither. A host entry that leads back to the same hub is ignored.
+is up, it lists and names that hub once, by host name, after both bridges prove
+they belong to the same running hub instance. When only the other hub's bridge
+is up, it goes by hub ID and the host is listed as unreachable. A ref under the
+hub ID works while the other hub's bridge is up, and a transport retry spanning
+a reverse-bridge attach or detach deduplicates under the message ID. That ID
+never renames a configured host or changes where its messages go, an ID that
+two hosts report matches neither, and an unverified controller cannot take a
+configured host's name. A host entry that leads back to the same hub is ignored.
 
 The receiving hub takes the first part of a sender's ref from the connection and
 never from the message. For a controller, that part rests on the hub ID it

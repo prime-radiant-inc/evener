@@ -183,9 +183,22 @@ func (r clientMutationRecord) answers(request clientMutationRequest) bool {
 	if r.Method != request.Method {
 		return false
 	}
-	entryID := request.Preconditions.ExpectedEntryID
-	return r.PayloadHash == request.PayloadHash ||
-		r.Method == clientMutationMethodCancel && entryID != "" && r.Preconditions.ExpectedEntryID == entryID
+	if r.PayloadHash == request.PayloadHash {
+		return true
+	}
+	switch r.Method {
+	case clientMutationMethodCancel:
+		entryID := request.Preconditions.ExpectedEntryID
+		return entryID != "" && r.Preconditions.ExpectedEntryID == entryID
+	case clientMutationMethodSessionMessage:
+		if peerMessagePayloadsMatch(r.ClientMutationID, r.Payload, request.Payload) {
+			return true
+		}
+		hash, ok := canonicalPeerMessagePayloadHash(request.ClientMutationID, request.Payload)
+		return len(r.Payload) == 0 && ok && r.PayloadHash == hash
+	default:
+		return false
+	}
 }
 
 type clientMutationFailure struct {
