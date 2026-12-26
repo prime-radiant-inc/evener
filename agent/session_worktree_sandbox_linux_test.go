@@ -7,17 +7,37 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testwait"
 )
 
+// sandboxedLaneClosePassBudget outlasts the test binary's own timeout, which is
+// the one bound on a cleanup in these tests.
+const sandboxedLaneClosePassBudget = time.Hour
+
 // newSandboxedWorktreeRepo is a workspace-write session under real bwrap. The
 // state root sits under outside, in /var/tmp: beyond the main checkout and the
 // private /tmp the sandbox mounts, so the sandbox cannot write its lanes.
+//
+// A test that uses this fixture, directly or through newCheckoutLanesRepo with
+// sandboxed set, runs as a serial top-level test (no t.Parallel), because the
+// fixture changes the process-wide close pass budget. That budget reaches every
+// subtest of the test running at the same time, sandboxed or not; none of them
+// expects a cleanup to be cut off by it.
 func newSandboxedWorktreeRepo(t *testing.T) (r *wtRepo, outside string) {
 	t.Helper()
+	// A lane cleanup must finish inside the close pass's wall-clock budget,
+	// and under real bwrap each of its git commands is a sandboxed process
+	// whose cost follows the host's load: about a fifth of a second on a
+	// quiet host and several times that on a busy one, enough for a cleanup
+	// to outrun the budget and report residue it was never meant to leave.
+	// These tests prove what a cleanup does, not how fast the host is, so the
+	// budget cannot end one here. The budget itself is tested where it is the
+	// subject (session_worktree_close_test.go).
+	t.Cleanup(SetLaneClosePassBudget(sandboxedLaneClosePassBudget))
 	facts := sharedHostProber{}.Probe()
 	outside, err := os.MkdirTemp("/var/tmp", "evener-worktree-sandbox-*")
 	if err != nil {
@@ -57,7 +77,7 @@ func newSandboxedWorktreeRepo(t *testing.T) (r *wtRepo, outside string) {
 
 // REAL bwrap: the claim is what the kernel lets the lifecycle's git write.
 func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	r, outside := newSandboxedWorktreeRepo(t)
 
 	// Evener's git runs no hooks, but a checkout filter the repository
@@ -146,7 +166,7 @@ func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
 // REAL bwrap: git worktree remove deletes the registry files it can before it
 // reports the lane it cannot, so no operation may hand it such a lane.
 func TestSandboxedSessionKeepsLanesItCannotWrite(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
 	r, _ := newSandboxedWorktreeRepo(t)
 	path := r.createAndLeave(t, "boxed")
@@ -191,7 +211,7 @@ func TestSandboxedSessionKeepsLanesItCannotWrite(t *testing.T) {
 // REAL bwrap: a create that fails after git added the lane takes it back, though
 // nothing else a sandboxed session does may remove a lane outside its checkout.
 func TestSandboxedSessionRollsBackAFailedCreate(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	for _, delegate := range []bool{true, false} {
 		t.Run(fmt.Sprintf("delegate=%v", delegate), func(t *testing.T) {
 			t.Parallel()
@@ -222,7 +242,7 @@ func TestSandboxedSessionRollsBackAFailedCreate(t *testing.T) {
 // evener looks for a worktree and takes it back. Otherwise the lane would be
 // locked, with no record to remove or prune it by.
 func TestSandboxedSessionTakesBackACancelledCreate(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	for _, inCheckout := range []bool{false, true} {
 		t.Run(fmt.Sprintf("in checkout=%v", inCheckout), func(t *testing.T) {
 			t.Parallel()

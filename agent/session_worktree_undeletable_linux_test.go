@@ -94,7 +94,7 @@ func TestALaneGitCannotDeleteIsRemovedButItsFolder(t *testing.T) {
 // REAL git and bwrap: prune goes on past a lane it cannot remove, says so, and
 // finishes it once it can.
 func TestPruneGoesPastALaneItCannotRemove(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
 	for _, sandboxed := range []bool{true, false} {
 		for name, obstruct := range map[string]func(t *testing.T, lane string) (unblock func()){
