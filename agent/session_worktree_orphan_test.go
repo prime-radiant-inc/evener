@@ -3144,8 +3144,8 @@ func TestDrainSkipsChildWhoseLaneRefusedDriveValidation(t *testing.T) {
 		// The cancel cuts the generation's drain mid-wait; either outcome
 		// leaves the state this test needs — settled child, live job, no
 		// drain holding the completion notification's delivery.
-	// TRIPWIRE: the cancelled generation settles within seconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the cancelled generation settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the cancelled send never settled")
 	}
 
@@ -3175,8 +3175,8 @@ func TestDrainSkipsChildWhoseLaneRefusedDriveValidation(t *testing.T) {
 
 	// The parent's drain must give up on the child it can no longer deliver
 	// to instead of holding every future drain open.
-	// TRIPWIRE: the stamped child is skipped within seconds, far inside the drain's own grace windows; 10s only fires on a genuine hang.
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// TRIPWIRE: the stamped child is skipped within seconds, far inside the drain's own grace windows; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer drainCancel()
 	if _, err := root.DrainJobTree(drainCtx); err != nil {
 		t.Fatalf("the drain blocked on a child whose lane refused revalidation: %v", err)
