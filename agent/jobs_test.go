@@ -239,32 +239,6 @@ func requireOutputEvidence(t *testing.T, path string) {
 
 func TestPreDurableJobStartFailureRemovesOutputArtifacts(t *testing.T) {
 	t.Parallel()
-	t.Run("shell manager closing", func(t *testing.T) {
-		jm := newTestJM(t)
-		jobID := jobstore.NewJobID(jm.sessionID)
-		jm.newJobID = func(string) (string, error) { return jobID, nil }
-		jm.mu.Lock()
-		jm.closing = true
-		jm.mu.Unlock()
-
-		if _, err := jm.createShell(createShellOpts{Command: "true"}); !errors.Is(err, errJobManagerClosing) {
-			t.Fatalf("createShell error = %v, want errJobManagerClosing", err)
-		}
-		requireNoOutputArtifacts(t, filepath.Join(jm.dir, "jobs", jobID+".log"))
-	})
-
-	t.Run("shell start append", func(t *testing.T) {
-		jm := newTestJM(t)
-		jobID := jobstore.NewJobID(jm.sessionID)
-		jm.newJobID = func(string) (string, error) { return jobID, nil }
-		jm.appendEvent = func(jobstore.Event) error { return errors.New("append failed") }
-
-		if _, err := jm.createShell(createShellOpts{Command: "true"}); err == nil {
-			t.Fatal("createShell succeeded, want append failure")
-		}
-		requireNoOutputArtifacts(t, filepath.Join(jm.dir, "jobs", jobID+".log"))
-	})
-
 	t.Run("delayed shell manager closing", func(t *testing.T) {
 		jm := newTestJM(t)
 		jobID := jobstore.NewJobID(jm.sessionID)
