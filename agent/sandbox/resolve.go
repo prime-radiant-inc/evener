@@ -597,7 +597,18 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		}
 	}
 
-	layout, err := ClassifyWorkspace(cwd, host.GitCeilingDirs)
+	// Extra roots are canonicalized once, here: include-link protection uses
+	// them, the backends bind them, and the file tools open them by this path
+	// without following links.
+	extraRootsAt := make(map[string]string)
+	chosen := policy
+	chosen.ExtraWritableRoots = canonicalRoots(policy.ExtraWritableRoots, extraRootsAt)
+	chosen.ExtraReadRoots = canonicalRoots(policy.ExtraReadRoots, extraRootsAt)
+	var extraWritable []string
+	if (policy.Mode == ModeWorkspaceWrite || policy.Mode == ModeRestricted) && !policy.WriteBlocked {
+		extraWritable = chosen.ExtraWritableRoots
+	}
+	layout, err := classifyWorkspace(cwd, host.GitCeilingDirs, extraWritable)
 	if err != nil {
 		return ResolvedPolicy{}, &RefusalError{
 			Mode:   policy.Mode,
@@ -644,12 +655,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		resolveInputs:       policy,
 		resolveHost:         host,
 	}
-	// Extra roots are canonicalized once, here: the backends bind them and the
-	// file tools open them by this path without following links.
-	chosen := policy
-	rp.extraRootsAt = make(map[string]string)
-	chosen.ExtraWritableRoots = canonicalRoots(policy.ExtraWritableRoots, rp.extraRootsAt)
-	chosen.ExtraReadRoots = canonicalRoots(policy.ExtraReadRoots, rp.extraRootsAt)
+	rp.extraRootsAt = extraRootsAt
 	rp.FileTool, rp.Spawned = scopesFor(chosen, host, layout, worktree)
 	rp.configMasks = configMasks
 	// The masks' state is recorded before admission judges them, so a mask
@@ -831,6 +837,25 @@ func (rp ResolvedPolicy) spawnedWritesAt() []string {
 		}
 	}
 	return out
+}
+
+// linkedGitWriteTargets returns the recorded targets of git metadata entries
+// in Spawned.WriteRoots that resolved through a symlink to a different path.
+func (rp ResolvedPolicy) linkedGitWriteTargets() []string {
+	var out []string
+	for _, r := range rp.Spawned.WriteRoots {
+		if at, ok := rp.gitWritesAt[r]; ok && at != r {
+			out = append(out, at)
+		}
+	}
+	return dedupeRoots(out)
+}
+
+// guardedLinkedGitReadTargets returns linked git metadata targets that pass
+// the shared-tree guard, so a repository-controlled symlink cannot expand
+// Seatbelt's restricted read scope to /, $HOME, the worktree, or a temp root.
+func (rp ResolvedPolicy) guardedLinkedGitReadTargets() []string {
+	return guardedHostRoots(rp.linkedGitWriteTargets(), rp.resolveHost.Home, rp.Git.WorktreeRoot)
 }
 
 // protectedNames returns every path that must not change under a writable root

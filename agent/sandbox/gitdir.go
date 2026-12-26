@@ -263,11 +263,15 @@ var worktreeConfigLeaves = []string{"config.worktree", "config"}
 // include.path directives add, which read the repository's config files. A caller
 // that needs only a directory's worktree identity uses classifyWorkspaceLayout.
 func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
+	return classifyWorkspace(cwd, ceilings, nil)
+}
+
+func classifyWorkspace(cwd string, ceilings, extraWritable []string) (GitLayout, error) {
 	layout, err := classifyWorkspaceLayout(cwd, ceilings)
 	if err != nil || layout.Kind == NonGit {
 		return layout, err
 	}
-	return withIncludeProtections(layout)
+	return withIncludeProtections(layout, extraWritable...)
 }
 
 // classifyWorkspaceLayout resolves cwd's git layout structurally from its .git
@@ -703,24 +707,31 @@ const gitConfigIncludeMaxDepth = 10
 // An include whose target cannot be resolved to a concrete file yet could reach a
 // writable region (a glob path) fails closed with an error the resolver turns into
 // a *RefusalError.
-func withIncludeProtections(l GitLayout) (GitLayout, error) {
+func withIncludeProtections(l GitLayout, extraWritable ...string) (GitLayout, error) {
 	writable := append([]string{l.WorktreeRoot}, l.WritablePaths...)
 	if !l.OutsideRefused {
 		// Bubblewrap binds the whole common dir (commonDirWriteGrant).
 		writable = append(writable, l.CommonDir)
 	}
-	seen := map[string]bool{}
+	ownWritable := slices.Concat(writable, extraWritable)
+	ownSeen, othersSeen := map[string]bool{}, map[string]bool{}
 	inWritable := func(p string) bool { return isUnderAnyRoot(p, writable) }
 	var own, others []string
 	for _, p := range l.ProtectedPaths {
 		if base := filepath.Base(p); base != "config" && base != "config.worktree" {
 			continue // only config files carry include directives (skip hooks dir, .git pointer)
 		}
-		found, err := scanConfigIncludes(p, writable, seen, 0)
+		_, ofWorktree := worktreeConfigSurface(p)
+		isOwn := !ofWorktree || filepath.Dir(p) == l.GitDir
+		scanRoots, scanSeen := writable, othersSeen
+		if isOwn {
+			scanRoots, scanSeen = ownWritable, ownSeen
+		}
+		found, err := scanConfigIncludes(p, scanRoots, scanSeen, 0)
 		if err != nil {
 			return GitLayout{}, err
 		}
-		if _, ofWorktree := worktreeConfigSurface(p); !ofWorktree || filepath.Dir(p) == l.GitDir {
+		if isOwn {
 			own = append(own, found...)
 			continue
 		}
@@ -753,9 +764,16 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	// Every link on the way decides which file git reads, so each place counts.
 	var out []string
 	places, spelled := physicalPlaces(configFile), filepath.Clean(configFile)
-	inWritable := func(p string) bool { return isUnderAnyRoot(p, writable) }
+	inWritable := func(p string) bool {
+		return isUnderAnyRoot(p, writable) || isUnderAnyRoot(onDiskSpelling(p), writable)
+	}
 	if slices.ContainsFunc(places, inWritable) {
-		out = append(out, places...)
+		landing := places[len(places)-1]
+		for _, p := range places {
+			if p == landing || inWritable(p) {
+				out = append(out, p)
+			}
+		}
 	}
 	if inWritable(spelled) {
 		out = append(out, spelled)
