@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"golang.org/x/net/html"
@@ -340,14 +342,21 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		return nil, fmt.Errorf("HTTP %d %s", resp.StatusCode, resp.Status)
 	}
 
-	// Read body with size limit.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes))
+	// Read body with size limit, keeping one extra byte to detect overflow.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading response body: %w", err)
+	}
+	bodyTruncated := len(body) > webFetchMaxBytes
+	if bodyTruncated {
+		body = body[:webFetchMaxBytes]
 	}
 
 	contentType := resp.Header.Get("Content-Type")
 	rawExt := extFromContentType(contentType)
+	if rawExt != ".pdf" && bytes.HasPrefix(body, []byte("%PDF-")) {
+		rawExt = ".pdf"
+	}
 	isHTML := rawExt == ".html"
 	sizeBytes := len(body)
 
@@ -362,6 +371,21 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 	rawPath := filepath.Join(fetchDir, rawName)
 	if err := rt.writeFile(rawPath, body, 0o644); err != nil {
 		return nil, fmt.Errorf("writing raw file: %w", err)
+	}
+
+	// PDFs are binary: retain the raw file and return a pointer instead of
+	// feeding raw bytes to the text summarizer.
+	if rawExt == ".pdf" {
+		return map[string]any{
+			"fallback":          "raw",
+			"fallback_reason":   "binary_content",
+			"raw_file":          rawPath,
+			"url":               rawURL,
+			"content_type":      contentType,
+			"size_bytes":        sizeBytes,
+			"truncated":         bodyTruncated,
+			"content_untrusted": true,
+		}, nil
 	}
 
 	// Convert to markdown if HTML; otherwise use raw content for the cheap model.
@@ -385,20 +409,23 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 
 	// Truncate content for the fast model, retaining the complete converted
 	// content for the bounded raw fallback below.
+	contentChars := utf8.RuneCountInString(readableContent)
 	modelContent := runetrim.Cut(readableContent, webFetchMaxContent)
+	truncated := bodyTruncated || modelContent != readableContent
 
 	// ToolsOnly sessions carry no Evener auxiliary LLM provider; return the
 	// bounded converted content directly to the external harness's own model.
 	if s.cfg.ToolsOnly {
 		return webFetchRawFallbackResult(webFetchFallback{
-			reason:      "tools_only_raw_content",
-			content:     readableContent,
-			contentType: contentType,
-			sizeBytes:   sizeBytes,
-			rawPath:     rawPath,
-			mdPath:      mdPath,
-			rawURL:      rawURL,
-			question:    question,
+			reason:        "tools_only_raw_content",
+			content:       readableContent,
+			contentType:   contentType,
+			sizeBytes:     sizeBytes,
+			rawPath:       rawPath,
+			mdPath:        mdPath,
+			rawURL:        rawURL,
+			question:      question,
+			bodyTruncated: bodyTruncated,
 		}), nil
 	}
 
@@ -420,25 +447,28 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 				fallbackReason = "tools_forbidden"
 			}
 			return webFetchRawFallbackResult(webFetchFallback{
-				reason:      fallbackReason,
-				content:     readableContent,
-				contentType: contentType,
-				sizeBytes:   sizeBytes,
-				rawPath:     rawPath,
-				mdPath:      mdPath,
-				rawURL:      rawURL,
-				question:    question,
+				reason:        fallbackReason,
+				content:       readableContent,
+				contentType:   contentType,
+				sizeBytes:     sizeBytes,
+				rawPath:       rawPath,
+				mdPath:        mdPath,
+				rawURL:        rawURL,
+				question:      question,
+				bodyTruncated: bodyTruncated,
 			}), nil
 		}
 		return nil, fmt.Errorf("cheap model call failed: %w", err)
 	}
 
 	result := map[string]any{
-		"answer":       cheapResp.Text(),
-		"raw_file":     rawPath,
-		"url":          rawURL,
-		"content_type": contentType,
-		"size_bytes":   sizeBytes,
+		"answer":        cheapResp.Text(),
+		"raw_file":      rawPath,
+		"url":           rawURL,
+		"content_type":  contentType,
+		"size_bytes":    sizeBytes,
+		"content_chars": contentChars,
+		"truncated":     truncated,
 	}
 	if mdPath != "" {
 		result["markdown_file"] = mdPath
@@ -450,14 +480,15 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 // webFetchFallback describes the bounded raw-content result returned when the
 // fast summarizer cannot produce an answer.
 type webFetchFallback struct {
-	reason      string
-	content     string
-	contentType string
-	sizeBytes   int
-	rawPath     string
-	mdPath      string
-	rawURL      string
-	question    string
+	reason        string
+	content       string
+	contentType   string
+	sizeBytes     int
+	rawPath       string
+	mdPath        string
+	rawURL        string
+	question      string
+	bodyTruncated bool
 }
 
 // webFetchRawFallbackResult emits the converted page itself, bounded for the
@@ -466,6 +497,7 @@ type webFetchFallback struct {
 // converted.
 func webFetchRawFallbackResult(f webFetchFallback) map[string]any {
 	fallbackContent, truncated := truncateWebFetchContent(f.content, webFetchRawFallbackMaxContent)
+	truncated = truncated || f.bodyTruncated
 	result := map[string]any{
 		"fallback":          "raw",
 		"fallback_reason":   f.reason,
@@ -473,6 +505,8 @@ func webFetchRawFallbackResult(f webFetchFallback) map[string]any {
 		"content_source":    "raw",
 		"content_truncated": truncated,
 		"content_limit":     webFetchRawFallbackMaxContent,
+		"content_chars":     utf8.RuneCountInString(f.content),
+		"truncated":         truncated,
 		"content_untrusted": true,
 		"raw_file":          f.rawPath,
 		"url":               f.rawURL,
@@ -513,6 +547,8 @@ func extFromContentType(ct string) string {
 		return ".txt"
 	case strings.Contains(ct, "text/xml"), strings.Contains(ct, "application/xml"):
 		return ".xml"
+	case strings.Contains(ct, "application/pdf"):
+		return ".pdf"
 	default:
 		return ".bin"
 	}

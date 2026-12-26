@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/llm"
 )
 
@@ -98,6 +100,8 @@ func TestExtFromContentType(t *testing.T) {
 		{"text/plain", ".txt"},
 		{"text/xml", ".xml"},
 		{"application/xml", ".xml"},
+		{"application/pdf", ".pdf"},
+		{"application/pdf; charset=binary", ".pdf"},
 		{"application/octet-stream", ".bin"},
 		{"", ".bin"},
 	}
@@ -867,8 +871,19 @@ func TestWebFetch_ModelContentTruncationNeverSplitsRune(t *testing.T) {
 	}
 	t.Cleanup(sess.Close)
 
-	if _, err := sess.webFetch(context.Background(), page.URL, "q"); err != nil {
+	result, err := sess.webFetch(context.Background(), page.URL, "q")
+	if err != nil {
 		t.Fatalf("webFetch: %v", err)
+	}
+	m, ok := result.(map[string]any)
+	if !ok {
+		t.Fatalf("webFetch result type = %T, want map[string]any", result)
+	}
+	if m["truncated"] != true {
+		t.Fatalf("truncated = %#v, want true", m["truncated"])
+	}
+	if got, want := m["content_chars"], len([]rune(body)); got != want {
+		t.Fatalf("content_chars = %#v, want %d", got, want)
 	}
 	if len(captured) == 0 {
 		t.Fatal("cheap model was never called")
@@ -877,6 +892,140 @@ func TestWebFetch_ModelContentTruncationNeverSplitsRune(t *testing.T) {
 		if !utf8.ValidString(msg.Text()) {
 			t.Fatalf("cheap-model request contains invalid UTF-8: the content cap split a rune")
 		}
+	}
+}
+
+func TestWebFetch_PDFReturnsRawFileWithoutSummary(t *testing.T) {
+	pdfBody := []byte("%PDF-1.4\n% binary fixture\n")
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(pdfBody)
+	}))
+	t.Cleanup(page.Close)
+
+	var calls int
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(req llm.Request) (llm.Response, error) {
+		calls++
+		return agenttest.FinalResponse("must not summarize binary"), nil
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, NewOpenAIProfile("test-model"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	result, err := sess.webFetch(context.Background(), page.URL, "Read the equations")
+	if err != nil {
+		t.Fatalf("webFetch: %v", err)
+	}
+	m, ok := result.(map[string]any)
+	if !ok {
+		t.Fatalf("webFetch result type = %T, want map[string]any", result)
+	}
+	if calls != 0 {
+		t.Fatalf("cheap model called %d times for PDF, want 0", calls)
+	}
+	if m["fallback"] != "raw" || m["fallback_reason"] != "binary_content" {
+		t.Fatalf("PDF fallback = %#v/%#v, want raw/binary_content", m["fallback"], m["fallback_reason"])
+	}
+	rawPath, _ := m["raw_file"].(string)
+	if !strings.HasSuffix(rawPath, "raw.pdf") {
+		t.Fatalf("raw_file = %q, want a raw.pdf path", rawPath)
+	}
+	gotRaw, err := os.ReadFile(rawPath)
+	if err != nil || !slices.Equal(gotRaw, pdfBody) {
+		t.Fatalf("raw.pdf = %q (err=%v), want original bytes", gotRaw, err)
+	}
+}
+
+func TestWebFetch_PDFMagicBytesAndBodyTruncation(t *testing.T) {
+	pdfBody := append([]byte("%PDF-1.4\n"), bytes.Repeat([]byte("A"), webFetchMaxBytes+100)...)
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(pdfBody)
+	}))
+	t.Cleanup(page.Close)
+
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(req llm.Request) (llm.Response, error) {
+		t.Fatal("cheap model must not be called for a PDF")
+		return agenttest.FinalResponse(""), nil
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, NewOpenAIProfile("test-model"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	result, err := sess.webFetch(context.Background(), page.URL, "Read the formulas")
+	if err != nil {
+		t.Fatalf("webFetch: %v", err)
+	}
+	m, ok := result.(map[string]any)
+	if !ok {
+		t.Fatalf("webFetch result type = %T, want map[string]any", result)
+	}
+	if m["fallback_reason"] != "binary_content" {
+		t.Fatalf("fallback_reason = %#v, want binary_content", m["fallback_reason"])
+	}
+	if m["truncated"] != true {
+		t.Fatalf("truncated = %#v, want true for a body over webFetchMaxBytes", m["truncated"])
+	}
+	rawPath, _ := m["raw_file"].(string)
+	if !strings.HasSuffix(rawPath, "raw.pdf") {
+		t.Fatalf("raw_file = %q, want a raw.pdf path from PDF magic bytes", rawPath)
+	}
+	info, err := os.Stat(rawPath)
+	if err != nil || info.Size() != int64(webFetchMaxBytes) {
+		t.Fatalf("raw.pdf size = %v (err=%v), want %d", info, err, webFetchMaxBytes)
+	}
+}
+
+func TestWebFetch_BridgeReturnsObjectFields(t *testing.T) {
+	longBody := strings.Repeat("a", webFetchMaxContent+50)
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, longBody)
+	}))
+	t.Cleanup(page.Close)
+
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(req llm.Request) (llm.Response, error) {
+		return agenttest.FinalResponse("summary"), nil
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, NewOpenAIProfile("test-model"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	host := sess.newCodeBridgeHost(context.Background(), "outer-wf", "cell-wf", nil)
+	args, _ := json.Marshal(map[string]any{"url": page.URL, "question": "q", "intent": "read"})
+	res := host.ExecTool(context.Background(), codemode.BridgeToolRequest{
+		CallID: "wf-bridge", Name: "web_fetch", Args: args,
+	})
+	if !res.OK {
+		t.Fatalf("web_fetch bridge failed: code=%q msg=%q", res.ErrorCode, res.ErrorMessage)
+	}
+	m, ok := res.Value.(map[string]any)
+	if !ok {
+		t.Fatalf("bridge Value type = %T, want map[string]any", res.Value)
+	}
+	if _, hasAnswer := m["answer"]; !hasAnswer || m["raw_file"] == nil || m["truncated"] != true {
+		t.Fatalf("bridge Value = %#v, want top-level answer/raw_file/truncated fields", m)
+	}
+	if res.ArtifactRef != "" {
+		t.Fatalf("web_fetch bridge ArtifactRef = %q, want empty (raw_file already retained)", res.ArtifactRef)
 	}
 }
 

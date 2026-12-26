@@ -598,7 +598,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	var artifactRef string
 	if !hasJobTranscriptRef(res.StructuredValue) {
 		artifactRef = s.retainToolArtifact(&res)
-		if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
+		if canonical != "web_fetch" && artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
 			if ref, err := s.putArtifact(res.RecoverableOutput); err == nil {
 				artifactRef = ref
 			}

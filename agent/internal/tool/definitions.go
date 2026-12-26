@@ -836,7 +836,7 @@ Paths resolve from cwd (use absolute paths outside cwd). Use scripting for bulk 
 func DefWebFetch() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "web_fetch",
-		Description: "Fetch a URL as markdown and answer a question.",
+		Description: "Fetch a URL as markdown and answer a question; returns raw_file/markdown_file and truncation metadata; PDFs return raw_file without summarization.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
