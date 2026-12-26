@@ -303,6 +303,8 @@ test("session spawning Default omits the override and explicit Off sends false o
     field: "session_spawning",
     wireField: "sessionSpawning",
     label: "Session spawning",
+    description:
+      "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.",
     group: "Agent",
     kind: "boolean",
     perLaunch: true,
@@ -313,8 +315,12 @@ test("session spawning Default omits the override and explicit Off sends false o
   const fake = readyClient((f) => f.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] })));
   renderSpawn(fake);
   await settled();
-  await user.click(screen.getByText("Advanced"));
-  const select = screen.getByLabelText("Session spawning") as HTMLSelectElement;
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const select = await waitFor(() => {
+    const control = document.querySelector<HTMLSelectElement>('[data-launch-field="sessionSpawning"] select');
+    if (!control) throw new Error("session spawning control was not rendered");
+    return control;
+  });
   await user.selectOptions(select, "false");
   expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({
     sessionSpawning: false,

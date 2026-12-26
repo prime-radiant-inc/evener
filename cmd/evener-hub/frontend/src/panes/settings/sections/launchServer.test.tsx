@@ -119,6 +119,8 @@ describe("save", () => {
           field: "session_spawning",
           wireField: "sessionSpawning",
           label: "Session spawning",
+          description:
+            "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.",
           group: "Agent",
           kind: "boolean",
           perLaunch: true,
@@ -135,8 +137,12 @@ describe("save", () => {
       saved.push(params);
       return RESOLVED;
     });
-    render(<LaunchServerSection sectionId="launch-evener" />);
-    const select = (await screen.findByLabelText("Session spawning")) as HTMLSelectElement;
+    const { container } = render(<LaunchServerSection sectionId="launch-evener" />);
+    const select = await waitFor(() => {
+      const control = container.querySelector<HTMLSelectElement>("#launch-field-session_spawning");
+      if (!control) throw new Error("session spawning control was not rendered");
+      return control;
+    });
     expect(select.value).toBe("");
     const user = userEvent.setup();
     await user.selectOptions(select, "false");

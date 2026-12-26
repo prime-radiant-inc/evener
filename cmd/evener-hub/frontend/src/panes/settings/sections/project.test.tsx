@@ -140,18 +140,23 @@ describe("3-state loaded contract", () => {
           field: "session_spawning",
           wireField: "sessionSpawning",
           label: "Session spawning",
+          description:
+            "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.",
           group: "Agent",
           kind: "boolean",
           perLaunch: true,
           defaultableLayers: ["global"],
+          driverSupport: { evener: true },
+          builtinDefaultBool: false,
         },
       ],
     }));
     fake.on("evener/launch/getLayer", () => ({}));
     fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
-    render(<ProjectSection sectionId="project" />);
-    await screen.findByLabelText("Agent");
-    expect(screen.queryByLabelText("Session spawning")).toBeNull();
+    const { container } = render(<ProjectSection sectionId="project" />);
+    await waitFor(() => expect(container.querySelector("#launch-field-agent")).not.toBeNull());
+    expect(container.querySelector("#launch-field-agent")).toBeInstanceOf(HTMLInputElement);
+    expect(container.querySelector("#launch-field-session_spawning")).toBeNull();
   });
 });
 
