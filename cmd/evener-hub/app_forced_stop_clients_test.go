@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -383,11 +384,18 @@ func TestReadingAnotherSessionDoesNotLiftForcedStopFenceOrPing(t *testing.T) {
 	// Because client never re-read s1 or s2 after their forced stops, mutations
 	// on both s1 and s2 must remain fenced.
 	for _, s := range []*crashedSession{s1, s2} {
-		if err := client.Request(t.Context(), appwire.MethodTurnSteer, s.steer("stale-after-unrelated-read"), nil); err == nil {
-			t.Fatalf("unrelated thread/read lifted forced-stop steer fence on %s", s.ref)
+		var steerErr, renameErr appwire.WireError
+		if err := client.Request(t.Context(), appwire.MethodTurnSteer, s.steer("stale-after-unrelated-read"), nil); !errors.As(err, &steerErr) || steerErr.Code != appwire.CodeUnavailable {
+			t.Fatalf("unrelated thread/read lifted forced-stop steer fence on %s: %v", s.ref, err)
 		}
-		if err := client.Request(t.Context(), appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: s.ref, Name: "renamed"}, nil); err == nil {
-			t.Fatalf("unrelated thread/read lifted forced-stop rename fence on %s", s.ref)
+		if err := client.Request(t.Context(), appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: s.ref, Name: "renamed"}, nil); !errors.As(err, &renameErr) || renameErr.Code != appwire.CodeUnavailable {
+			t.Fatalf("unrelated thread/read lifted forced-stop rename fence on %s: %v", s.ref, err)
+		}
+		s.mu.Lock()
+		renames := s.renames
+		s.mu.Unlock()
+		if renames != 0 {
+			t.Fatalf("fenced rename reached daemon on %s (%d times)", s.ref, renames)
 		}
 	}
 
@@ -414,8 +422,27 @@ func TestReadingAnotherSessionDoesNotLiftForcedStopFenceOrPing(t *testing.T) {
 	if err := client.Request(t.Context(), appwire.MethodTurnSteer, s1.steer("fresh-s1"), nil); err != nil {
 		t.Fatalf("steer s1 after reading s1: %v", err)
 	}
-	if err := client.Request(t.Context(), appwire.MethodTurnSteer, s2.steer("still-stale-s2"), nil); err == nil {
-		t.Fatalf("reading s1 lifted forced-stop steer fence on s2")
+	if err := client.Request(t.Context(), appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: s1.ref, Name: "renamed-s1"}, nil); err != nil {
+		t.Fatalf("rename s1 after reading s1: %v", err)
+	}
+	s1.mu.Lock()
+	s1Renames := s1.renames
+	s1.mu.Unlock()
+	if s1Renames != 1 {
+		t.Fatalf("rename s1 reached daemon %d times, want 1", s1Renames)
+	}
+	var s2SteerErr, s2RenameErr appwire.WireError
+	if err := client.Request(t.Context(), appwire.MethodTurnSteer, s2.steer("still-stale-s2"), nil); !errors.As(err, &s2SteerErr) || s2SteerErr.Code != appwire.CodeUnavailable {
+		t.Fatalf("reading s1 lifted forced-stop steer fence on s2: %v", err)
+	}
+	if err := client.Request(t.Context(), appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: s2.ref, Name: "still-stale-s2"}, nil); !errors.As(err, &s2RenameErr) || s2RenameErr.Code != appwire.CodeUnavailable {
+		t.Fatalf("reading s1 lifted forced-stop rename fence on s2: %v", err)
+	}
+	s2.mu.Lock()
+	s2RenamesBefore := s2.renames
+	s2.mu.Unlock()
+	if s2RenamesBefore != 0 {
+		t.Fatalf("fenced rename reached daemon on s2 (%d times)", s2RenamesBefore)
 	}
 
 	// Once s2 itself is read, s2's controls return too.
@@ -424,5 +451,14 @@ func TestReadingAnotherSessionDoesNotLiftForcedStopFenceOrPing(t *testing.T) {
 	}
 	if err := client.Request(t.Context(), appwire.MethodTurnSteer, s2.steer("fresh-s2"), nil); err != nil {
 		t.Fatalf("steer s2 after reading s2: %v", err)
+	}
+	if err := client.Request(t.Context(), appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: s2.ref, Name: "renamed-s2"}, nil); err != nil {
+		t.Fatalf("rename s2 after reading s2: %v", err)
+	}
+	s2.mu.Lock()
+	s2RenamesAfter := s2.renames
+	s2.mu.Unlock()
+	if s2RenamesAfter != 1 {
+		t.Fatalf("rename s2 reached daemon %d times, want 1", s2RenamesAfter)
 	}
 }

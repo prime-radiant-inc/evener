@@ -630,10 +630,19 @@ func admitConnectionRequest(ctx context.Context) context.Context {
 	return ctx
 }
 
+type staleSessionConnectionError struct {
+	sessionRecoveryAdmissionError
+	required uint64
+}
+
+func (err staleSessionConnectionError) Unwrap() error { return err.sessionRecoveryAdmissionError }
+
 func sessionConnectionAliases(cfg hubcore.WebConfig, targetID string) []string {
 	aliases := cfg.ResumeLocks.RecoveryAliases(targetID)
-	if current := currentSessionID(cfg, "", targetID); current != "" && current != targetID {
-		aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(current)...)
+	if cfg.Past != nil {
+		if served := cfg.Past.RefSession(targetID); served != "" && served != targetID {
+			aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(served)...)
+		}
 	}
 	if resolved := cfg.ResumeLocks.ResolvedSessionID(targetID); resolved != "" && resolved != targetID {
 		aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(resolved)...)
@@ -653,69 +662,29 @@ func renewSessionConnection(ctx context.Context, cfg hubcore.WebConfig, ref, thr
 	if !ok || connection.state == nil || cfg.ResumeLocks == nil {
 		return ctx
 	}
+	targetID := deletionThreadID(ref, threadID)
 	if ref != "" {
 		parsed, err := appwire.ParseRef(ref)
 		if err != nil || parsed.SourceID != appwire.LocalSourceID {
 			return ctx
 		}
-		threadID = parsed.ThreadID
+		targetID = strings.TrimSpace(parsed.ThreadID)
 	}
-	targetID := strings.TrimSpace(threadID)
 	if targetID == "" {
 		return ctx
 	}
-	aliases := sessionConnectionAliases(cfg, targetID)
-	var required uint64
-	for _, alias := range aliases {
-		if seq := cfg.ResumeLocks.RecoveryState(alias).LastRecoverySequence; seq > required {
-			required = seq
-		}
+	err := sessionConnectionRecoveryError(ctx, cfg, ref, threadID)
+	if err == nil {
+		return ctx
 	}
-	if cfg.ResumeLocks.RecoverySequence() > connection.connectedAt {
-		seen := make(map[string]bool)
-		curr := targetID
-		for curr != "" && !seen[curr] {
-			seen[curr] = true
-			child, found, err := ownershipEntry(ctx, cfg, curr)
-			if err != nil {
-				break
-			}
-			row := child.Row()
-			if !found || (!row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == curr)) {
-				break
-			}
-			parent := row.ParentSessionID
-			if parent == "" {
-				break
-			}
-			owned, err := agent.SessionOwnsDelegate(ctx, child.StateDir, parent, curr)
-			if err != nil || !owned {
-				break
-			}
-			state := cfg.ResumeLocks.RecoveryState(parent)
-			if state.Stopping > 0 || (state.ResumeRequired && !state.ExitConfirmed) {
-				return ctx
-			}
-			if state.LastRecoverySequence > required {
-				required = state.LastRecoverySequence
-			}
-			curr = parent
-		}
-	}
-	needsRenewal := false
-	for _, alias := range aliases {
-		if connection.sequenceFor(alias) < required {
-			needsRenewal = true
-			break
-		}
-	}
-	if !needsRenewal {
+	stale, isStale := errors.AsType[staleSessionConnectionError](err)
+	if !isStale {
 		return ctx
 	}
 	if err := appserver.ConfirmPeer(ctx); err != nil {
 		return ctx
 	}
-	connection.state.renew(aliases, required)
+	connection.state.renew(sessionConnectionAliases(cfg, targetID), stale.required)
 	return withConnectionRecovery(ctx, connection.state)
 }
 
@@ -724,14 +693,22 @@ func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, 
 	if cfg.ResumeLocks == nil {
 		return nil
 	}
+	var required uint64
+	isStale := false
 	stale := func() error {
-		return sessionRecoveryAdmissionError{appwire.Unavailable("session recovery requires Resume on a fresh connection before submitting another action")}
+		return staleSessionConnectionError{
+			sessionRecoveryAdmissionError: sessionRecoveryAdmissionError{appwire.Unavailable("session recovery requires Resume on a fresh connection before submitting another action")},
+			required:                      required,
+		}
 	}
 	targetID := deletionThreadID(ref, threadID)
-	if ok && sessionRecoveryState(cfg, ref, threadID).LastRecoverySequence > connection.sequenceFor(targetID) {
-		return stale()
+	if ok {
+		if seq := sessionRecoveryState(cfg, ref, threadID).LastRecoverySequence; seq > connection.sequenceFor(targetID) {
+			isStale = true
+			required = seq
+		}
 	}
-	if (!ok || cfg.ResumeLocks.RecoverySequence() <= connection.connectedAt) && !cfg.ResumeLocks.HasUnconfirmedRecovery() {
+	if !isStale && (!ok || cfg.ResumeLocks.RecoverySequence() <= connection.connectedAt) && !cfg.ResumeLocks.HasUnconfirmedRecovery() {
 		return nil
 	}
 	if ref != "" {
@@ -752,31 +729,41 @@ func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, 
 		seen[threadID] = true
 		child, found, err := ownershipEntry(ctx, cfg, threadID)
 		if err != nil {
+			if isStale {
+				return stale()
+			}
 			return err
 		}
 		row := child.Row()
 		if !found || (!row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == threadID)) {
-			return nil
+			break
 		}
 		parent := row.ParentSessionID
 		if parent == "" {
-			return nil
+			break
 		}
 		owned, err := agent.SessionOwnsDelegate(ctx, child.StateDir, parent, threadID)
 		if err != nil {
+			if isStale {
+				return stale()
+			}
 			return err
 		}
 		if !owned {
-			return nil
+			break
 		}
 		state := cfg.ResumeLocks.RecoveryState(parent)
 		if state.Stopping > 0 || (state.ResumeRequired && !state.ExitConfirmed) {
 			return sessionRecoveryAdmissionError{appwire.Unavailable("delegate owner exit is unconfirmed; recover the owner before submitting another action")}
 		}
 		if ok && state.LastRecoverySequence > max(connection.sequenceFor(targetID), connection.sequenceFor(parent)) {
-			return stale()
+			isStale = true
+			required = max(required, state.LastRecoverySequence)
 		}
 		threadID = parent
+	}
+	if isStale {
+		return stale()
 	}
 	return nil
 }
