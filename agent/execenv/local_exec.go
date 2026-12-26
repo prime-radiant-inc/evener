@@ -557,7 +557,6 @@ func (e *LocalExecutionEnvironment) startStreamCommand(ctx context.Context, cmd 
 			return
 		default:
 		}
-		streamBeforeSignalOnce(func() { doneOnce.Do(func() { close(done) }) })
 		signalOnce.Do(func() {
 			select {
 			case <-done:
@@ -572,7 +571,6 @@ func (e *LocalExecutionEnvironment) startStreamCommand(ctx context.Context, cmd 
 				case <-done:
 					return
 				case <-timer.C:
-					streamAfterTimer(func() { doneOnce.Do(func() { close(done) }) })
 					select {
 					case <-done:
 						return
@@ -781,19 +779,14 @@ func injectLocalVenvPath(env []string, roots []string) []string {
 		binDir = "Scripts"
 	}
 
-	seenDirs := map[string]struct{}{}
 	var prefixDirs []string
 	for _, root := range uniqueRoots {
-		candidates := venvCandidateDirs(root, binDir)
-		for _, cand := range candidates {
+		for _, venv := range []string{".venv", "venv"} {
+			cand := filepath.Join(root, venv, binDir)
 			info, err := os.Stat(cand)
 			if err != nil || !info.IsDir() {
 				continue
 			}
-			if _, ok := seenDirs[cand]; ok {
-				continue
-			}
-			seenDirs[cand] = struct{}{}
 			prefixDirs = append(prefixDirs, cand)
 		}
 	}

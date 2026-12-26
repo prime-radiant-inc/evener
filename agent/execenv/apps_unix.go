@@ -62,7 +62,7 @@ func (e *LocalExecutionEnvironment) installAppsDir(f *os.File) error {
 			}
 		}
 		if e.Wrapper != nil {
-			w, err := applyWrapperPolicy(e.Wrapper, p)
+			w, err := e.Wrapper.WithPolicy(p)
 			if err != nil {
 				return err
 			}

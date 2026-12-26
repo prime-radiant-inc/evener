@@ -91,6 +91,9 @@ func TestFileToolsApplyMasksWhereTheSystemReportsNoPath(t *testing.T) {
 			if got, err := s.readFile("read_file", filepath.Join(open, "file")); err != nil || string(got) != "content" {
 				t.Errorf("read of the open file = %q, %v, want its content", got, err)
 			}
+			if err := s.writeFile("write_file", filepath.Join(open, "file"), []byte("content"), 0o644); err != nil {
+				t.Errorf("write to the open file = %v", err)
+			}
 			if _, err := s.stat("stat", open, true); err != nil {
 				t.Errorf("stat of the open folder = %v", err)
 			}
