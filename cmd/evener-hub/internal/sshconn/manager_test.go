@@ -42,6 +42,59 @@ func newSleeplessTestManager(t *testing.T, host hostreg.Host, fr *fakeRunner) *M
 	})
 }
 
+// waitForEventCount waits until log has recorded at least n events matching
+// match. startupEventLog.waitFor returns the first match without consuming it,
+// so repeated transitions need the count.
+func waitForEventCount(t *testing.T, log *startupEventLog, n int, what string, match func(Event) bool) {
+	t.Helper()
+	testwait.Until(t, what, func() bool { return log.count(match) >= n })
+}
+
+// protocolMismatchRunner answers the launch check and reconnect handshake with
+// the older AppWire protocol once mismatch is set, and counts bridge starts.
+type protocolMismatchRunner struct {
+	mu       sync.Mutex
+	mismatch bool
+	starts   int
+	runner   *fakeRunner
+}
+
+func newProtocolMismatchRunner() *protocolMismatchRunner {
+	r := &protocolMismatchRunner{}
+	canned := cannedRun(nil)
+	r.runner = &fakeRunner{
+		runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			r.mu.Lock()
+			refuse := r.mismatch
+			r.mu.Unlock()
+			if refuse && classifyRemote(argv) == opLaunchCheck {
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"dev","launch_flags":["api-log"]}`), nil
+			}
+			return canned(ctx, argv, stdin)
+		},
+		startFn: func(context.Context, []string, io.Writer) (Stdio, error) {
+			r.mu.Lock()
+			r.starts++
+			refuse := r.mismatch
+			r.mu.Unlock()
+			return protocolMismatchBridge(refuse), nil
+		},
+	}
+	return r
+}
+
+func (r *protocolMismatchRunner) setMismatch(v bool) {
+	r.mu.Lock()
+	r.mismatch = v
+	r.mu.Unlock()
+}
+
+func (r *protocolMismatchRunner) startCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.starts
+}
+
 func goodStartFn(t *testing.T) func(context.Context, []string, io.Writer) (Stdio, error) {
 	return func(context.Context, []string, io.Writer) (Stdio, error) {
 		return newFakeBridge(appwire.ProtocolVersion).stdio, nil
@@ -4073,5 +4126,517 @@ func TestNextBackoffSaturatesInsteadOfOverflowing(t *testing.T) {
 		if tc.limit > 0 && got > tc.limit {
 			t.Fatalf("nextBackoff(%v, %v) = %v, want at most the limit", tc.delay, tc.limit, got)
 		}
+	}
+}
+
+func TestEnsureProtocolMismatchReachesDeployPath(t *testing.T) {
+	const mismatchContract = `{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`
+	newDeployManager := func(t *testing.T) (*Manager, *fakeRunner) {
+		t.Helper()
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
+			func(call int) ([]byte, error) {
+				if call == 0 {
+					return []byte(mismatchContract), nil
+				}
+				return launchContract("newsha"), nil
+			},
+			nil,
+		)
+		ep.stopped = true
+		ep.version = "newsha"
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: "newsha",
+			BuildBinary:               writeStageBinary,
+			sleep:                     newStartupSleepRecorder(false).sleep,
+		})
+		testDeployRecorder(t, m)
+		testRestartRecorder(t, m)
+		return m, fr
+	}
+
+	rows := []struct {
+		name        string
+		setup       func(t *testing.T) (*Manager, *fakeRunner)
+		wantErr     error
+		wantVersion string
+		wantStarts  int
+	}{
+		{
+			name: "protocol mismatch without deploy refuses terminally",
+			setup: func(t *testing.T) (*Manager, *fakeRunner) {
+				t.Helper()
+				host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+				override := map[remoteOp][]byte{
+					opLaunchCheck: []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"dev","launch_flags":["api-log"]}`),
+				}
+				fr := &fakeRunner{runFn: cannedRun(override), startFn: goodStartFn(t)}
+				requireProtocolUpgrade(t, fr)
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				testDeployRecorder(t, m)
+				testRestartRecorder(t, m)
+				return m, fr
+			},
+			wantErr:    ErrProtocolIncompatible,
+			wantStarts: 1,
+		},
+		{
+			name:        "protocol mismatch deploys and upgrades the host",
+			setup:       newDeployManager,
+			wantVersion: "newsha",
+		},
+		{
+			name: "unfiltered older protocol without deploy refuses terminally",
+			setup: func(t *testing.T) (*Manager, *fakeRunner) {
+				t.Helper()
+				host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+				canned := cannedRun(nil)
+				fr := &fakeRunner{
+					runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+						if classifyRemote(argv) == opLaunchCheck {
+							return []byte(mismatchContract), nil
+						}
+						return canned(ctx, argv, stdin)
+					},
+					startFn: goodStartFn(t),
+				}
+				requireProtocolUpgrade(t, fr)
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				testDeployRecorder(t, m)
+				testRestartRecorder(t, m)
+				return m, fr
+			},
+			wantErr:    ErrProtocolIncompatible,
+			wantStarts: 1,
+		},
+		{
+			name:        "unfiltered older protocol deploys and upgrades the host",
+			setup:       newDeployManager,
+			wantVersion: "newsha",
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			m, fr := tc.setup(t)
+			ch, err := m.Ensure(context.Background(), "alpha")
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if got := len(fr.recordedStarts()); got != tc.wantStarts {
+					t.Fatalf("Start calls = %d, want %d", got, tc.wantStarts)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Ensure: %v (a protocol-mismatched host must be upgradable over ssh)", err)
+			}
+			if got := ch.Preflight().Version; got != tc.wantVersion {
+				t.Fatalf("channel version = %q, want %q", got, tc.wantVersion)
+			}
+		})
+	}
+}
+
+func TestEnsureReplacesUnusableChannel(t *testing.T) {
+	rows := []struct {
+		name string
+		run  func(t *testing.T, m *Manager, fr *fakeRunner, host hostreg.Host)
+	}{
+		{
+			name: "link lost before publish",
+			run: func(t *testing.T, m *Manager, fr *fakeRunner, host hostreg.Host) {
+				t.Helper()
+				dead := &Channel{done: make(chan struct{}), lost: make(chan struct{})}
+				dead.markLost()
+				m.publishChannel("alpha", dead, host)
+				if m.Attached("alpha") {
+					t.Fatal("link-lost channel reported attached")
+				}
+				ch, err := m.Ensure(context.Background(), "alpha")
+				if err != nil {
+					t.Fatalf("Ensure: %v", err)
+				}
+				if ch == dead {
+					t.Fatal("Ensure reused a link-lost channel")
+				}
+				if ch.isLost() {
+					t.Fatal("Ensure returned a channel that had already lost its link")
+				}
+				if got := len(fr.recordedStarts()); got != 1 {
+					t.Fatalf("Start calls = %d, want 1 (reattach)", got)
+				}
+			},
+		},
+		{
+			name: "marked lost after Ensure",
+			run: func(t *testing.T, m *Manager, fr *fakeRunner, host hostreg.Host) {
+				t.Helper()
+				ch1, err := m.Ensure(context.Background(), "alpha")
+				if err != nil {
+					t.Fatalf("Ensure 1: %v", err)
+				}
+				ch1.markLost()
+				ch2, err := m.Ensure(context.Background(), "alpha")
+				if err != nil {
+					t.Fatalf("Ensure 2: %v", err)
+				}
+				if ch2 == ch1 {
+					t.Fatal("Ensure returned the lost channel")
+				}
+				if ch2.isClosed() || ch2.isLost() {
+					t.Fatal("replacement channel is not usable")
+				}
+				waitClosed(t, ch1)
+			},
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{
+				BackoffBase: time.Millisecond,
+				BackoffMax:  time.Millisecond,
+				sleep:       newStartupSleepRecorder(false).sleep,
+				jitter:      startupIdentityJitter,
+			})
+			tc.run(t, m, fr, host)
+		})
+	}
+}
+
+func TestReconnectAuthMarkerIsRetryable(t *testing.T) {
+	const authMarker = "bob@alpha.example: Permission denied (publickey).\n"
+	rows := []struct {
+		name    string
+		install func(t *testing.T, fr *fakeRunner) (setAuth func())
+	}{
+		{
+			name: "preflight",
+			install: func(t *testing.T, fr *fakeRunner) func() {
+				t.Helper()
+				var authFail atomic.Bool
+				canned := cannedRun(nil)
+				sshExit := exitStatus(t, 255)
+				fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if authFail.Load() {
+						return []byte(authMarker), &RunError{Stderr: []byte(authMarker), Err: sshExit}
+					}
+					return canned(ctx, argv, stdin)
+				}
+				return func() { authFail.Store(true) }
+			},
+		},
+		{
+			name: "started attach exits 255",
+			install: func(t *testing.T, fr *fakeRunner) func() {
+				t.Helper()
+				var startCalls atomic.Int32
+				fr.startFn = func(_ context.Context, _ []string, stderr io.Writer) (Stdio, error) {
+					if startCalls.Add(1) == 1 {
+						return newFakeBridge(appwire.ProtocolVersion).stdio, nil
+					}
+					_, _ = stderr.Write([]byte(authMarker))
+					b := newFakeBridge(appwire.ProtocolVersion)
+					b.stdio.waitErr = exitStatus(t, 255)
+					b.stdio.drop()
+					return b.stdio, nil
+				}
+				return func() {}
+			},
+		},
+		{
+			name: "failed start",
+			install: func(t *testing.T, fr *fakeRunner) func() {
+				t.Helper()
+				var startCalls atomic.Int32
+				fr.startFn = func(_ context.Context, _ []string, stderr io.Writer) (Stdio, error) {
+					if startCalls.Add(1) == 1 {
+						return newFakeBridge(appwire.ProtocolVersion).stdio, nil
+					}
+					_, _ = stderr.Write([]byte(authMarker))
+					return nil, errors.New("fork/exec ssh: no such file or directory")
+				}
+				return func() {}
+			},
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+			setAuth := tc.install(t, fr)
+			log := &startupEventLog{}
+			var sleeps atomic.Int32
+			retried := make(chan struct{})
+			var retriedOnce sync.Once
+			m := newTestManager(t, testRegistry(t, host), fr, Options{
+				OnEvent:     log.record,
+				BackoffBase: time.Millisecond,
+				BackoffMax:  time.Millisecond,
+				sleep: func(ctx context.Context, _ time.Duration) error {
+					if sleeps.Add(1) >= 2 {
+						retriedOnce.Do(func() { close(retried) })
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				},
+				jitter: startupIdentityJitter,
+			})
+			ch, err := m.Ensure(context.Background(), "alpha")
+			if err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			setAuth()
+			ch.markLost()
+			select {
+			case <-retried:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the ambiguous auth marker stopped the reconnect loop instead of retrying")
+			}
+			log.requireNone(t, "the ambiguous auth marker stopped the reconnect loop instead of retrying", startupKind(EventFailed))
+			if err := m.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemotePermissionDeniedIsNotAuthFailure(t *testing.T) {
+	rows := []struct {
+		name  string
+		runFn func(t *testing.T) func(context.Context, []string, io.Reader) ([]byte, error)
+	}{
+		{
+			name: "remote program stdout",
+			runFn: func(t *testing.T) func(context.Context, []string, io.Reader) ([]byte, error) {
+				t.Helper()
+				return func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if strings.HasSuffix(strings.Join(argv, " "), "uname -s") {
+						denied := "Permission denied\n"
+						return []byte(denied), &RunError{Stdout: []byte(denied), Err: errors.New("exit status 1")}
+					}
+					return cannedRun(nil)(ctx, argv, stdin)
+				}
+			},
+		},
+		{
+			name: "remote command stderr",
+			runFn: func(t *testing.T) func(context.Context, []string, io.Reader) ([]byte, error) {
+				t.Helper()
+				remoteExit := exitStatus(t, 1)
+				return func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if classifyRemote(argv) == opLaunchCheck {
+						return nil, &RunError{
+							Stderr: []byte("evener: Permission denied (publickey).\n"),
+							Err:    remoteExit,
+						}
+					}
+					return cannedRun(nil)(ctx, argv, stdin)
+				}
+			},
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+			fr := &fakeRunner{runFn: tc.runFn(t), startFn: goodStartFn(t)}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{})
+			_, err := m.Ensure(context.Background(), "alpha")
+			if errors.Is(err, ErrSSHAuth) {
+				t.Fatalf("a remote program's denied message was read as an ssh auth refusal: %v", err)
+			}
+			if !errors.Is(err, ErrSSHStart) {
+				t.Fatalf("err = %v, want retryable ErrSSHStart", err)
+			}
+		})
+	}
+}
+
+func TestInitialAttemptIsBounded(t *testing.T) {
+	rows := []struct {
+		name          string
+		callerTimeout time.Duration
+		waitTimeout   time.Duration
+		timeoutMsg    string
+	}{
+		{
+			name:        "deadline-less context",
+			waitTimeout: 5 * time.Second,
+			timeoutMsg:  "Ensure never gave up: the initial preflight is unbounded",
+		},
+		{
+			name:          "long caller deadline",
+			callerTimeout: 30 * time.Second,
+			waitTimeout:   3 * time.Second,
+			timeoutMsg:    "a long caller deadline held the attempt: the cap is not applied",
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+			fr := &fakeRunner{
+				runFn: func(ctx context.Context, _ []string, _ io.Reader) ([]byte, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+				startFn: goodStartFn(t),
+			}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{attemptTimeout: 20 * time.Millisecond})
+			ctx := context.Background()
+			if tc.callerTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(context.Background(), tc.callerTimeout)
+				defer cancel()
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.Ensure(ctx, "alpha")
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("Ensure succeeded against a hung host")
+				}
+			case <-time.After(tc.waitTimeout):
+				t.Fatal(tc.timeoutMsg)
+			}
+		})
+	}
+}
+
+func TestIfAttachedAccessorsReturnOnlyALiveChannel(t *testing.T) {
+	rows := []struct {
+		name string
+		kind string
+	}{
+		{name: "ClientIfAttached", kind: "client"},
+		{name: "PreflightIfAttached", kind: "preflight"},
+		{name: "ChannelIfAttached", kind: "channel"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{
+				BackoffBase: time.Hour,
+				BackoffMax:  time.Hour,
+				jitter:      startupIdentityJitter,
+			})
+			switch tc.kind {
+			case "client":
+				if client, ok := m.ClientIfAttached("alpha"); ok || client != nil {
+					t.Fatalf("ClientIfAttached(unattached) = %v, %v; want nil, false", client, ok)
+				}
+				if client, ok := m.ClientIfAttached("ghost"); ok || client != nil {
+					t.Fatalf("ClientIfAttached(unknown host) = %v, %v; want nil, false", client, ok)
+				}
+			case "preflight":
+				if pf, ok := m.PreflightIfAttached("alpha"); ok {
+					t.Fatalf("PreflightIfAttached(unattached) = %+v, true; want zero, false", pf)
+				}
+				if pf, ok := m.PreflightIfAttached("ghost"); ok {
+					t.Fatalf("PreflightIfAttached(unknown host) = %+v, true; want zero, false", pf)
+				}
+			case "channel":
+				if ch, ok := m.ChannelIfAttached("alpha"); ok || ch != nil {
+					t.Fatalf("ChannelIfAttached(unattached) = %v, %v; want nil, false", ch, ok)
+				}
+				if ch, ok := m.ChannelIfAttached("ghost"); ok || ch != nil {
+					t.Fatalf("ChannelIfAttached(unknown host) = %v, %v; want nil, false", ch, ok)
+				}
+			}
+			if runs, starts := len(fr.recordedRuns()), len(fr.recordedStarts()); runs != 0 || starts != 0 {
+				t.Fatalf("%s attached a dormant host: %d runs, %d starts", tc.name, runs, starts)
+			}
+
+			ch, err := m.Ensure(context.Background(), "alpha")
+			if err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			switch tc.kind {
+			case "client":
+				client, ok := m.ClientIfAttached("alpha")
+				if !ok || client == nil {
+					t.Fatalf("ClientIfAttached(attached) = %v, %v; want the live client, true", client, ok)
+				}
+				if client != ch.Client() {
+					t.Fatal("ClientIfAttached returned a client other than the installed channel's")
+				}
+				if client, ok := m.ClientIfAttached("  alpha  "); !ok || client != ch.Client() {
+					t.Fatalf("ClientIfAttached did not normalize the name: %v, %v", client, ok)
+				}
+			case "preflight":
+				pf, ok := m.PreflightIfAttached("alpha")
+				if !ok {
+					t.Fatalf("PreflightIfAttached(attached) = %+v, false; want the live preflight, true", pf)
+				}
+				if !reflect.DeepEqual(pf, ch.Preflight()) {
+					t.Fatalf("PreflightIfAttached = %+v; want the installed channel's %+v", pf, ch.Preflight())
+				}
+				if pf, ok := m.PreflightIfAttached("  alpha  "); !ok || !reflect.DeepEqual(pf, ch.Preflight()) {
+					t.Fatalf("PreflightIfAttached did not normalize the name: %+v, %v", pf, ok)
+				}
+			case "channel":
+				got, ok := m.ChannelIfAttached("alpha")
+				if !ok || got != ch {
+					t.Fatalf("ChannelIfAttached(attached) = %v, %v; want the installed channel", got, ok)
+				}
+				if got.Client() != ch.Client() {
+					t.Fatal("ChannelIfAttached returned a channel whose client is not the installed one")
+				}
+				if got.Handshake().ProtocolVersion != appwire.ProtocolVersion {
+					t.Fatalf("ChannelIfAttached Handshake().ProtocolVersion = %q, want %q", got.Handshake().ProtocolVersion, appwire.ProtocolVersion)
+				}
+				if !reflect.DeepEqual(got.Handshake(), ch.Handshake()) {
+					t.Fatalf("ChannelIfAttached Handshake() = %+v; want the installed channel's %+v", got.Handshake(), ch.Handshake())
+				}
+				if padded, ok := m.ChannelIfAttached("  alpha  "); !ok || padded != ch || !reflect.DeepEqual(padded.Handshake(), ch.Handshake()) {
+					t.Fatalf("ChannelIfAttached did not normalize the name: %v, %v", padded, ok)
+				}
+				if client, ok := m.ClientIfAttached("alpha"); !ok || client != got.Client() {
+					t.Fatalf("ClientIfAttached disagrees with ChannelIfAttached: %v, %v", client, ok)
+				}
+				if pf, ok := m.PreflightIfAttached("alpha"); !ok || !reflect.DeepEqual(pf, got.Preflight()) {
+					t.Fatalf("PreflightIfAttached disagrees with ChannelIfAttached: %+v, %v", pf, ok)
+				}
+			}
+
+			ch.markLost()
+			switch tc.kind {
+			case "client":
+				if client, ok := m.ClientIfAttached("alpha"); ok || client != nil {
+					t.Fatalf("ClientIfAttached(a dropped channel) = %v, %v; want nil, false", client, ok)
+				}
+			case "preflight":
+				if pf, ok := m.PreflightIfAttached("alpha"); ok {
+					t.Fatalf("PreflightIfAttached(a dropped channel) = %+v, true; want zero, false", pf)
+				}
+			case "channel":
+				if got, ok := m.ChannelIfAttached("alpha"); ok || got != nil {
+					t.Fatalf("ChannelIfAttached(a dropped channel) = %v, %v; want nil, false", got, ok)
+				}
+			}
+			if err := m.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			switch tc.kind {
+			case "client":
+				if client, ok := m.ClientIfAttached("alpha"); ok || client != nil {
+					t.Fatalf("ClientIfAttached(a closed manager) = %v, %v; want nil, false", client, ok)
+				}
+			case "preflight":
+				if pf, ok := m.PreflightIfAttached("alpha"); ok {
+					t.Fatalf("PreflightIfAttached(a closed manager) = %+v, true; want zero, false", pf)
+				}
+			case "channel":
+				if got, ok := m.ChannelIfAttached("alpha"); ok || got != nil {
+					t.Fatalf("ChannelIfAttached(a closed manager) = %v, %v; want nil, false", got, ok)
+				}
+			}
+		})
 	}
 }

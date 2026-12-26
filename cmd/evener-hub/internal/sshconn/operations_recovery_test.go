@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -773,6 +774,109 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		})
 		if !installed || !errors.Is(err, ErrHostProtocolNewer) {
 			t.Fatalf("DeployForOperationWithSpec = %v (installed=%t), want ErrHostProtocolNewer after install", err, installed)
+		}
+	})
+
+	t.Run("installer share bindir layouts", func(t *testing.T) {
+		const (
+			aliasConfigured = "/usr/local/bin/evener"
+			aliasServing    = "/Users/jesse/.local/bin/evener"
+			aliasBacking    = "/Users/jesse/.local/share/evener/bin/evener"
+			regularConfig   = "/var/opt/evener/bin/evener"
+			regularPhysical = "/private/var/opt/evener/bin/evener"
+		)
+		rows := []struct {
+			name            string
+			configuredPath  string
+			symlinkAlias    bool
+			initialLinks    map[string]string
+			sharedBacking   string
+			physicalRegular string
+			wantShareBindir string
+			wantPreservedTo string
+		}{
+			{
+				name:            "cross-prefix symlink alias preserves shared backing",
+				configuredPath:  aliasConfigured,
+				symlinkAlias:    true,
+				initialLinks:    map[string]string{aliasConfigured: aliasBacking, aliasServing: aliasBacking},
+				sharedBacking:   aliasBacking,
+				wantShareBindir: "/Users/jesse/.local/share/evener/bin",
+				wantPreservedTo: "/Users/jesse/.local/share/evener/bin/evener",
+			},
+			{
+				name:            "regular executable under symlinked parent keeps standard share bindir",
+				configuredPath:  regularConfig,
+				physicalRegular: regularPhysical,
+				wantShareBindir: "/var/opt/evener/share/evener/bin",
+			},
+		}
+		for _, tc := range rows {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: tc.configuredPath}
+				reg := testRegistry(t, host)
+				host, _ = reg.Get(host.Name)
+				links := make(map[string]string, len(tc.initialLinks))
+				maps.Copy(links, tc.initialLinks)
+				installed := false
+				var gotShareBindir string
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if stdin != nil {
+						_, _ = io.Copy(io.Discard, stdin)
+					}
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+						installed = true
+						for field := range strings.FieldsSeq(remote) {
+							if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
+								gotShareBindir = strings.Trim(v, "'\"")
+							}
+						}
+						if tc.symlinkAlias && gotShareBindir != "" {
+							// Model install.sh's `ln -s "$share_bindir/evener" "$bindir/evener"`.
+							links[tc.configuredPath] = gotShareBindir + "/evener"
+						}
+						return nil, nil
+					case strings.Contains(remote, "launch-check"):
+						if !installed {
+							return launchContract("aaaaaaa"), nil
+						}
+						return launchContract("bbbbbbb"), nil
+					case strings.Contains(remote, "evener_resolve_alias"), classifyRemote(argv) == opResolveExec:
+						if tc.symlinkAlias {
+							for p, target := range links {
+								if strings.Contains(remote, p) {
+									return []byte(target + "\n"), nil
+								}
+							}
+							return []byte(tc.sharedBacking + "\n"), nil
+						}
+						if strings.Contains(remote, "evener_resolve_alias") {
+							return nil, &RunError{Err: exitStatus(t, 1)}
+						}
+						return []byte(tc.physicalRegular + "\n"), nil
+					default:
+						return nil, nil
+					}
+				}}
+				m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
+				_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
+					TargetPath:      tc.configuredPath,
+					ExpectedVersion: "bbbbbbb",
+					AllowChannelTip: true,
+					Channel:         "snapshot",
+				})
+				if err != nil || !installed || after.Version != "bbbbbbb" {
+					t.Fatalf("DeployForOperationWithSpec = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
+				}
+				if gotShareBindir != tc.wantShareBindir {
+					t.Fatalf("EVENER_SHARE_BINDIR = %q, want %q", gotShareBindir, tc.wantShareBindir)
+				}
+				if tc.symlinkAlias && links[tc.configuredPath] != tc.wantPreservedTo {
+					t.Fatalf("alias target = %q, want preserved %q", links[tc.configuredPath], tc.wantPreservedTo)
+				}
+			})
 		}
 	})
 
