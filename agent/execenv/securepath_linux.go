@@ -4,10 +4,11 @@ package execenv
 
 import "golang.org/x/sys/unix"
 
-// canonicalRecheckRequired is false on Linux: ext4/xfs/btrfs are case-sensitive
-// and RESOLVE_NO_SYMLINKS makes lexical path cleaning match kernel resolution, so
-// the pre-open textual denylist check is already authoritative. The fd re-check is
-// pure defense-in-depth here and may be skipped if /proc is unavailable.
+// canonicalRecheckRequired is false on Linux: ext4/xfs/btrfs are case-sensitive,
+// so a path with its links resolved is spelled as the kernel would report it. The
+// file tools judge that resolved path as well as the requested one (realPathIn),
+// which leaves the fd re-check as a second layer: a path the kernel can't report
+// (/proc unavailable, or a path over PATH_MAX) is not a refusal.
 const canonicalRecheckRequired = false
 
 // secureStatLeafFlags open a stat's leaf beneath its admitted parent fd

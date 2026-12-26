@@ -234,7 +234,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		return res, err
 	}
 	defer func() { _ = unix.Close(baseFd) }()
-	basePath := browseBasePath(baseFd, canonical)
+	basePath := s.openedReadPath(baseFd, canonical)
 
 	budget := newGlobBudget("grep")
 	fsys := cancelFS{ctx: ctx, fsys: &secureDirFS{baseFd: baseFd, basePath: basePath, fs: s, budget: budget, ctx: ctx}}
