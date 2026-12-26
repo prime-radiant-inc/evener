@@ -2,6 +2,11 @@ package hub
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,4 +88,43 @@ func writeUserFileSet(t *testing.T, root string) {
 	writeRelFile(t, root, "mcp.json", `{"mcpServers":{"local":{"command":"run"}}}`)
 	writeRelFile(t, root, filepath.Join("skills", "review", "SKILL.md"), "skill body\n")
 	writeRelFile(t, root, filepath.Join("commands", "hello.md"), "command body\n")
+}
+
+// twoHubServiceAccountJSON builds a real service-account document: the
+// credentialJson writer parses its key exactly the way Google's signer will, so
+// the fixture's key must be a usable RSA key.
+func twoHubServiceAccountJSON(t *testing.T) (doc, privateKeyPEM string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal private key: %v", err)
+	}
+	privateKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	body, err := json.Marshal(map[string]string{
+		"type":           "service_account",
+		"project_id":     "twohub-e2e",
+		"private_key_id": twoHubGoogleKey,
+		"private_key":    privateKeyPEM,
+		"client_email":   twoHubGoogleMail,
+		"client_id":      "109876543210987654321",
+		"token_uri":      "https://oauth2.googleapis.com/token",
+	})
+	if err != nil {
+		t.Fatalf("encode service account: %v", err)
+	}
+	return string(body), privateKeyPEM
+}
+
+// assertNoSecrets fails t when what carries any of the fixture's secrets.
+func assertNoSecrets(t *testing.T, what, text string, secrets map[string]string) {
+	t.Helper()
+	for name, secret := range secrets {
+		if strings.Contains(text, secret) {
+			t.Fatalf("%s carries the %s", what, name)
+		}
+	}
 }

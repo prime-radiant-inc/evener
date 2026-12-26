@@ -179,3 +179,34 @@ func wantStaleEntry(t *testing.T, err error) appwire.StaleEntryErrorData {
 	}
 	return data
 }
+
+// wantBusy fails the test unless err is a busy refusal of the expected holder
+// class, and returns its wire data.
+func wantBusy(t *testing.T, err error, kind hostops.HolderKind, operationID string) {
+	t.Helper()
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("err = %T (%v), want an appwire.WireError", err, err)
+	}
+	if wire.Code != appwire.CodeConflict {
+		t.Fatalf("busy code = %d, want the conflict class %d", wire.Code, appwire.CodeConflict)
+	}
+	switch kind {
+	case hostops.HolderOperation:
+		data, ok := wire.Data.(appwire.HostBusyOperationErrorData)
+		if !ok {
+			t.Fatalf("busy data = %T, want HostBusyOperationErrorData", wire.Data)
+		}
+		if data.EvenerErrorInfo != appwire.ErrorHostBusyOperation || data.OperationID != operationID {
+			t.Fatalf("busy data = %+v, want %q naming %q", data, appwire.ErrorHostBusyOperation, operationID)
+		}
+	default:
+		data, ok := wire.Data.(appwire.ErrorData)
+		if !ok {
+			t.Fatalf("busy data = %T, want ErrorData", wire.Data)
+		}
+		if data.EvenerErrorInfo != appwire.ErrorHostBusyTransient {
+			t.Fatalf("busy discriminator = %q, want %q", data.EvenerErrorInfo, appwire.ErrorHostBusyTransient)
+		}
+	}
+}
