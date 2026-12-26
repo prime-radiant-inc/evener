@@ -216,8 +216,7 @@ func (s *session) compact() {
 // TestRoundsAreCountedPerSession: --rounds N ends EACH session's Nth round,
 // not the Nth round the fake has served across all of them.
 func TestRoundsAreCountedPerSession(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 3, "")
 
 	first := newSession(t, baseURL, "first")
@@ -257,13 +256,8 @@ func TestRoundsAreCountedPerSession(t *testing.T) {
 // PreviousToolCallID). That is what makes `grep call_fakellm_3 fakellm.log`
 // return one session's run and nothing else.
 func TestConcurrentRoundLinesNameTheirSession(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	logged := captureLog(t)
+	ctx := sessionContext(t)
 	// --rounds 3 so each session's third round is an "ending the turn" line as
 	// well: that line has to name its session too.
 	baseURL := startDriver(t, 0, 3, "")
@@ -327,13 +321,8 @@ func TestConcurrentRoundLinesNameTheirSession(t *testing.T) {
 // re-mint it -- otherwise grepping the log for it returns one turn rather than
 // the run, which is the thing the operator was told to watch.
 func TestASessionsNameOutlivesItsTurns(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	logged := captureLog(t)
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 2, "")
 
 	s := newSession(t, baseURL, "long-lived")
@@ -372,13 +361,8 @@ func TestASessionsNameOutlivesItsTurns(t *testing.T) {
 // EACH session's first round with the background job, not just the first
 // session's.
 func TestBackgroundJobModeAppliesToEverySession(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	logged := captureLog(t)
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 20, "release-the-job")
 
 	for _, name := range []string{"first", "second"} {
@@ -419,8 +403,7 @@ func TestBackgroundJobModeAppliesToEverySession(t *testing.T) {
 // begin on a multiple of N and a count that only ever grows cannot pass by
 // coincidence.
 func TestTurnsAreCountedFromTheirOwnStart(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 3, "")
 
 	s := newSession(t, baseURL, "stopped")
@@ -453,13 +436,8 @@ func TestTurnsAreCountedFromTheirOwnStart(t *testing.T) {
 // and only discards the transcript -- so this test cancels for real, with a
 // real hold.
 func TestACancelledRoundLeavesTheNextTurnItsOwnCount(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	logged := captureLog(t)
+	ctx := sessionContext(t)
 	const hold = 300 * time.Millisecond
 	baseURL := startDriver(t, hold, 3, "")
 
@@ -488,7 +466,7 @@ func TestACancelledRoundLeavesTheNextTurnItsOwnCount(t *testing.T) {
 		defer close(requestDone)
 		_, _ = s.try(requestCtx)
 	}()
-	waitForLog(t, &logged, fmt.Sprintf("session %s round 3: holding", first.id))
+	waitForLog(t, logged, fmt.Sprintf("session %s round 3: holding", first.id))
 	cancelRequest()
 	<-requestDone
 	s.messages = recorded
@@ -525,8 +503,7 @@ func TestACancelledRoundLeavesTheNextTurnItsOwnCount(t *testing.T) {
 // will never record while that session carries on; the test puts it in that
 // state directly rather than racing for one of them.
 func TestAnAbandonedRoundDoesNotEndTheTurnThatReplacedIt(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := sessionContext(t)
 	// Installed before the driver exists: its goroutines read the hold hook,
 	// and startDriver's cleanup joins them before this one puts it back.
 	holds := controlHolds(t)
@@ -677,8 +654,7 @@ func sessionContext(t *testing.T) context.Context {
 // this -- compaction folds them into a user-role checkpoint, and the count
 // rewinds (measured against a live hub: 15 before, 4 after).
 func TestARoundCountSurvivesCompaction(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 5, "")
 
 	s := newSession(t, baseURL, "compacted")
@@ -704,8 +680,7 @@ func TestARoundCountSurvivesCompaction(t *testing.T) {
 // background job -- the release file is already there, so a second job would
 // complete at once and wake the session again, forever.
 func TestTheNotificationTurnEndsWithoutANewJob(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 20, "release-the-job")
 
 	s := newSession(t, baseURL, "waker")
@@ -734,8 +709,7 @@ func TestTheNotificationTurnEndsWithoutANewJob(t *testing.T) {
 // its call (internal/appprojector), so a fake that reuses one makes a
 // fakellm-backed assertion measure the collision instead of the code.
 func TestToolCallIDsAreUnique(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := sessionContext(t)
 	baseURL := startDriver(t, 0, 20, "")
 
 	seen := map[string]string{}
@@ -781,13 +755,8 @@ func (b *syncBuffer) String() string {
 // promise is that each session stays in flight for hold x rounds; that is
 // only true if the holds overlap.
 func TestASessionsHoldDoesNotBlockAnother(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	logged := captureLog(t)
+	ctx := sessionContext(t)
 	// A hold far longer than the deadline below: the second session's round
 	// can only be logged inside it if the two holds overlap.
 	const hold = 30 * time.Second
@@ -819,79 +788,6 @@ func TestASessionsHoldDoesNotBlockAnother(t *testing.T) {
 	}
 	cancelRequests()
 	wg.Wait()
-}
-
-// TestSessionAffinityHeaderNamesRound1: when affinity headers are present, they
-// should be used to name the session starting from round 1. This is the key
-// improvement over tool-call-id minting: the name comes from the client on
-// every request, not just from round 2 on.
-func TestSessionAffinityHeaderNamesRound1(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	baseURL := startDriver(t, 0, 2, "")
-
-	// Session with affinity header
-	s := newSession(t, baseURL, "with-affinity")
-	s.affinityHeaderID = "sess-affinity-123"
-
-	// First round should be logged with the affinity header name, not a tool-call id.
-	s.round(ctx)
-
-	text := logged.String()
-	want := "session sess-affinity-123 round 1"
-	if !strings.Contains(text, want) {
-		t.Errorf("round 1 not named by affinity header: %q not in log:\n%s", want, text)
-	}
-
-	// Verify the affinity header name persists to round 2
-	s.round(ctx)
-	text = logged.String() // refresh the logged text after round 2 completes
-	want = "session sess-affinity-123 round 2"
-	if !strings.Contains(text, want) {
-		t.Errorf("round 2 not named by affinity header: %q not in log:\n%s", want, text)
-	}
-}
-
-// TestToolCallIDFallbackWhenNoAffinityHeader: when no affinity headers are
-// present, the system should fall back to the existing tool-call-id naming
-// scheme. This preserves backward compatibility for instances without
-// session_affinity_headers configured.
-func TestToolCallIDFallbackWhenNoAffinityHeader(t *testing.T) {
-	var logged syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	baseURL := startDriver(t, 0, 2, "")
-
-	// Session without affinity header (affinityHeaderID remains empty)
-	s := newSession(t, baseURL, "no-affinity")
-
-	// First round: no affinity header, so should use tool-call id
-	call := s.round(ctx)
-	toolCallID := call.id
-
-	text := logged.String()
-	// The session should be named by its tool-call id
-	want := fmt.Sprintf("session %s round 1", toolCallID)
-	if !strings.Contains(text, want) {
-		t.Errorf("round 1 not named by tool-call id: %q not in log:\n%s", want, text)
-	}
-
-	// Verify it persists to round 2
-	s.round(ctx)
-	text = logged.String() // refresh the logged text after round 2 completes
-	want = fmt.Sprintf("session %s round 2", toolCallID)
-	if !strings.Contains(text, want) {
-		t.Errorf("round 2 not named by tool-call id: %q not in log:\n%s", want, text)
-	}
 }
 
 // TestSessionNaming checks that an affinity header names both of a session's
