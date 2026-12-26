@@ -2216,7 +2216,7 @@ func TestAuthenticator_ExpiredNewerCredentialRefreshGuards(t *testing.T) {
 			t2Access:          "expired-t2-token",
 			t2Refresh:         "valid-r2-refresh",
 			t2Expiry:          expiredAt,
-			expectedAuths:     []string{"Bearer stale-t1-token", "Bearer stale-t1-token", "Bearer fresh-t3-token"},
+			expectedAuths:     []string{"", "Bearer stale-t1-token", "Bearer stale-t1-token", "Bearer fresh-t3-token"},
 		},
 		{
 			name:         "newer unexpired credential rejected with 401 refreshes before marking reauth_required",
@@ -2304,9 +2304,7 @@ func TestAuthenticator_ExpiredNewerCredentialRefreshGuards(t *testing.T) {
 			}
 			var auths []string
 			for _, request := range mcpReqs {
-				if auth := request.Header.Get("Authorization"); auth != "" {
-					auths = append(auths, auth)
-				}
+				auths = append(auths, request.Header.Get("Authorization"))
 			}
 			if res.err != nil {
 				t.Fatalf("GET with newer T2 on disk: %v", res.err)
