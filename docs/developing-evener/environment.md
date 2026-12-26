@@ -130,7 +130,7 @@ process environments.
 | `HOME` | Home directory fallback for state/config paths and path expansion. |
 | `LANG` | Inherited by core-only command environments. |
 | `NVM_DIR` | Inherited by core-only command environments. |
-| `PATH` | Executable search path for local commands and child processes; a session/daemon env overrides it with the resolved login-shell PATH when available, else the inherited process PATH. |
+| `PATH` | Executable search path for local commands and child processes; a session/daemon env overrides it with the resolved login-shell PATH when available, else the inherited process PATH. The execution environment finds a program it runs without a shell, such as `git`, through the absolute entries only and skips empty and relative ones; in a sandbox a program found this way also gets a `PATH` without them. Shell commands keep the shell's own lookup. |
 | `PYENV_ROOT` | Inherited by core-only command environments. |
 | `RUSTUP_HOME` | Inherited by core-only command environments. |
 | `SHELL` | Inherited by core-only command environments. |

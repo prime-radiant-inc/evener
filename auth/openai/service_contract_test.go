@@ -217,8 +217,8 @@ func TestNeedsRefreshTreatsZeroExpiryAsStale(t *testing.T) {
 // statusFromRecord's needsLogin contract directly against every combination
 // of expiry and refresh-token presence, including the zero-expiry and
 // no-refresh-token shapes that AuthRecord.Validate would refuse on a real
-// LoadAuth (so TestStatusExpiredAccessToken* in service_test.go cover the
-// production-reachable half through the real Status() path instead):
+// LoadAuth (so TestStatusReportsAuthSourceAndExpiry in service_test.go covers
+// the production-reachable half through the real Status() path instead):
 // needsLogin fires only when the access token is expired AND no refresh
 // token would recover it (issue #2468).
 func TestStatusFromRecordNeedsLoginRequiresBothExpiredAndNoRefreshToken(t *testing.T) {

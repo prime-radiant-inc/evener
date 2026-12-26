@@ -17,17 +17,9 @@ import (
 // materializes the full history will make a second request and report an
 // exhausted snapshot, which is the legacy behavior this test prevents.
 func TestFlagDayLocalDaemonDefaultReadUsesOneBoundedNativePage(t *testing.T) {
-	const (
-		threadRef   = "local:thread"
-		incarnation = "native-flag-day"
-	)
+	const threadRef = "local:thread"
 	items := flagDayPositionedItems(10, 49, "item")
-	nativeCursor, err := appitempaging.EncodeCursor(appitempaging.CursorIdentity{
-		ThreadRef: threadRef, Incarnation: incarnation, ProjectionVersion: 1,
-	}, *items[0].Position)
-	if err != nil {
-		t.Fatalf("encode native cursor: %v", err)
-	}
+	nativeCursor := inverseCursor(t, flagDayNativeIdentity, *items[0].Position)
 
 	type request struct {
 		method string
@@ -119,7 +111,7 @@ func TestFlagDayLocalDaemonItemOnlyPreservesBoundedAppendAndRewriteIdentity(t *t
 	params := appwire.ThreadReadParams{Ref: "local:thread", IncludeTurns: true, ItemLimit: 40}
 
 	firstItems := flagDayPositionedItems(10, 49, "item")
-	firstCursor := flagDayCursor(t, *firstItems[0].Position)
+	firstCursor := inverseCursor(t, flagDayNativeIdentity, *firstItems[0].Position)
 	first, err := source.ItemCandidatesFromRead(t.Context(), params, flagDayItemResponse(firstItems, firstCursor))
 	if err != nil {
 		t.Fatalf("initial bounded item read: %v", err)
@@ -133,7 +125,7 @@ func TestFlagDayLocalDaemonItemOnlyPreservesBoundedAppendAndRewriteIdentity(t *t
 	}
 
 	appendedItems := flagDayPositionedItems(11, 50, "item")
-	appended, err := source.ItemCandidatesFromRead(t.Context(), params, flagDayItemResponse(appendedItems, flagDayCursor(t, *appendedItems[0].Position)))
+	appended, err := source.ItemCandidatesFromRead(t.Context(), params, flagDayItemResponse(appendedItems, inverseCursor(t, flagDayNativeIdentity, *appendedItems[0].Position)))
 	if err != nil {
 		t.Fatalf("bounded append: %v", err)
 	}
@@ -147,7 +139,7 @@ func TestFlagDayLocalDaemonItemOnlyPreservesBoundedAppendAndRewriteIdentity(t *t
 	rewrittenItems := flagDayPositionedItems(11, 50, "item")
 	rewrittenItems[20].TranscriptKey = "rewritten-key"
 	rewrittenItems[20].ID = "rewritten-id"
-	rewritten, err := source.ItemCandidatesFromRead(t.Context(), params, flagDayItemResponse(rewrittenItems, flagDayCursor(t, *rewrittenItems[0].Position)))
+	rewritten, err := source.ItemCandidatesFromRead(t.Context(), params, flagDayItemResponse(rewrittenItems, inverseCursor(t, flagDayNativeIdentity, *rewrittenItems[0].Position)))
 	if err != nil {
 		t.Fatalf("bounded rewrite: %v", err)
 	}
@@ -198,13 +190,4 @@ func flagDayPositionedItems(first, last uint64, prefix string) []appwire.ThreadI
 	return items
 }
 
-func flagDayCursor(t *testing.T, position appwire.ThreadItemPosition) string {
-	t.Helper()
-	cursor, err := appitempaging.EncodeCursor(appitempaging.CursorIdentity{
-		ThreadRef: "local:thread", Incarnation: "native-flag-day", ProjectionVersion: 1,
-	}, position)
-	if err != nil {
-		t.Fatalf("encode native cursor at %+v: %v", position, err)
-	}
-	return cursor
-}
+var flagDayNativeIdentity = appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "native-flag-day", ProjectionVersion: 1}

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -268,4 +271,83 @@ func TestRunGitRunsUnderTheTestProcessGitConfig(t *testing.T) {
 		}
 		return res.Stdout, err
 	})
+}
+
+// RunGit finds git through the absolute entries of PATH, wherever an empty or
+// relative entry sits. With no absolute entry to use, git does not start.
+func TestRunGitUsesOnlyAbsolutePathEntries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git fixtures are POSIX scripts")
+	}
+	root := realTempDir(t)
+	tools := realTempDir(t)
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecFixture(t, filepath.Join(root, "git"), "#!/bin/sh\nprintf root\n")
+	writeExecFixture(t, filepath.Join(root, "bin", "git"), "#!/bin/sh\nprintf bin\n")
+	writeExecFixture(t, filepath.Join(tools, "git"), "#!/bin/sh\nprintf tools\n")
+	t.Chdir(root)
+
+	sep := string(os.PathListSeparator)
+	for name, entry := range map[string]string{"empty": "", "dot": ".", "named": "bin"} {
+		t.Run(name+" entry before an absolute one", func(t *testing.T) {
+			t.Setenv("PATH", entry+sep+tools)
+			res, err := RunGit(t.Context(), NewLocalExecutionEnvironment(root), root, 5000, "version")
+			if err != nil || res.Stdout != "tools" {
+				t.Fatalf("RunGit = %q, %v, want the git in the absolute entry", res.Stdout, err)
+			}
+		})
+		t.Run(name+" entry alone", func(t *testing.T) {
+			t.Setenv("PATH", entry+sep+entry)
+			res, err := RunGit(t.Context(), NewLocalExecutionEnvironment(root), root, 5000, "version")
+			if !errors.Is(err, exec.ErrDot) || res.Stdout != "" {
+				t.Fatalf("RunGit = %q, %v, want exec.ErrDot and no output", res.Stdout, err)
+			}
+		})
+	}
+}
+
+// Only an executable file is a program, so the search passes over anything else
+// of that name.
+func TestRunGitPassesOverEntriesThatHoldNoProgram(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git fixtures are POSIX scripts")
+	}
+	directory, plain, tools := realTempDir(t), realTempDir(t), realTempDir(t)
+	if err := os.Mkdir(filepath.Join(directory, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "git"), []byte("#!/bin/sh\nprintf plain\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeExecFixture(t, filepath.Join(tools, "git"), "#!/bin/sh\nprintf tools\n")
+	for name, first := range map[string]string{"directory": directory, "file that isn't executable": plain} {
+		t.Run(name, func(t *testing.T) {
+			// Only the login shell's PATH holds git, so os/exec's own search
+			// of this process's PATH can't stand in for a missed one.
+			t.Setenv("PATH", t.TempDir())
+			env := NewLocalExecutionEnvironment(tools)
+			env.LoginPATH = first + string(os.PathListSeparator) + tools
+			res, err := RunGit(t.Context(), env, tools, 5000, "version")
+			if err != nil || res.Stdout != "tools" {
+				t.Fatalf("RunGit = %q, %v, want the executable git", res.Stdout, err)
+			}
+		})
+	}
+}
+
+func TestExecArgvRunsAProgramNamedByPathFromTheWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixtures are POSIX scripts")
+	}
+	root, tools := realTempDir(t), realTempDir(t)
+	writeExecFixture(t, filepath.Join(root, "build.sh"), "#!/bin/sh\nprintf root\n")
+	writeExecFixture(t, filepath.Join(tools, "build.sh"), "#!/bin/sh\nprintf tools\n")
+	env := NewLocalExecutionEnvironment(root)
+	t.Cleanup(env.Cleanup)
+	res, err := env.ExecArgv(t.Context(), "./build.sh", nil, 0, "", map[string]string{"PATH": tools})
+	if err != nil || res.Stdout != "root" {
+		t.Fatalf("ExecArgv = %q, %v, want the program in the working directory", res.Stdout, err)
+	}
 }

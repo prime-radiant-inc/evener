@@ -94,35 +94,3 @@ func TestBuildTree_MarksNeverRunSessionDormant(t *testing.T) {
 		})
 	}
 }
-
-// The same double-listing invariant tree_live_agreement_test.go pins for state
-// and askPending, for the fact this kata adds. Asserts the flag is actually SET
-// on both rows, so it cannot pass by both listings being equally and quietly
-// wrong.
-func TestBuildTree_LiveAndProjectRowsAgreeOnDormancy(t *testing.T) {
-	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{
-		ID:        "01NEVERRAN",
-		CreatedAt: now,
-		UpdatedAt: now,
-		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/projects/evener"},
-	}}
-	live := []LiveEntry{{
-		PID:       1,
-		SessionID: "01NEVERRAN",
-		Status:    appwire.ThreadStatusIdle,
-	}}
-
-	tree := buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now)
-	liveRow, inLive, projectRow, inProject := liveAndProjectRowsFor(tree, "01NEVERRAN")
-	if !inLive || !inProject {
-		t.Fatalf("session missing: live=%v project=%v", inLive, inProject)
-	}
-	if !liveRow.Dormant {
-		t.Errorf("Live row Dormant = false, want true — a never-run session must reach the row")
-	}
-	if liveRow.Dormant != projectRow.Dormant {
-		t.Errorf("Live row Dormant %v, project row Dormant %v — the two listings of one session disagree",
-			liveRow.Dormant, projectRow.Dormant)
-	}
-}

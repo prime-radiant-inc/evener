@@ -658,15 +658,20 @@ screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
 
-Every top-level session that is not a Manager can list the other running
-sessions on its hub and on [connected hubs](remote-sessions.md#messages-between-hosts) with `job_list`'s `peers` argument: ref, name, project, directory,
-branch, status, task progress and whiteboard. S05 authenticates the caller by
-its daemon binding, and S06 answers from its roster without opening a
-transcript. Rows are the other sessions' own descriptions of their work and
-carry no authority. The hub's `peer_messaging` setting turns this on or off for
-every session at once. The hub enforces the current setting on each request, so
-a session launched under the other setting is still refused; the launch flag
-only decides whether the argument is offered. See
+When the hub starts or resumes a daemon, `peer_messaging` (on by default)
+determines whether ordinary top-level sessions get peer tools. This applies
+to native Evener and full-mode ACP. Managers use their own discovery and
+input tools; delegates work through their parent. A running daemon keeps
+the tools it started with. The hub checks its current setting on each
+request, so turning messaging off blocks calls even if the tools remain
+visible.
+
+`job_list` with `peers` lists other running sessions on the caller's hub and
+on [connected hubs](remote-sessions.md#messages-between-hosts): ref, name,
+project, directory, branch, status, task progress and whiteboard. S05
+authenticates the caller by its daemon binding, and S06 answers from its
+roster without opening a transcript. Rows are the other sessions' own
+descriptions of their work and carry no authority. See
 [peer listing](session-activity.md) and
 [messages from other sessions](session-input.md#messages-from-other-sessions).
 
@@ -675,8 +680,9 @@ follows the model's context: a pending or retained definition suppresses another
 copy. If the last copy is lost, the next matching trigger supplies it again.
 
 Manager is an immutable session start property, not another management
-subsystem. Anyone authorized to start a session may pass `manager: true` to
-`thread/start`. S08–S09 persist the bit in session metadata and preserve it
+subsystem. Anyone authorized to start a native Evener session may pass
+`manager: true` to `thread/start`. The hub rejects it for external ACP
+harnesses. S08–S09 persist the bit in session metadata and preserve it
 through resume, process restart and Clear. Fresh roots and forks do not inherit
 it; a new Manager requires an explicit start parameter. A missing bit is false,
 with no migration of existing sessions.
@@ -693,7 +699,7 @@ caller's ref and instance and retains only the same target instance and
 generation; replacement or runtime restart ends the watch durably with
 re-registration guidance. Authenticated Manager input and sandbox approval use
 the target's ordinary human owners and retain the caller's actor identity.
-Manager worker creation reaches any host the Manager's hub can reach: the
+Native Managers with `delegate` can start workers on any host their hub can reach: the
 create block's optional `host` is forwarded as the start source, the hub's own
 roster resolves or refuses it, and the receiving hub spawns locally under its
 own validation. The create call takes `prompt`, `hub` and

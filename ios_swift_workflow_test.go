@@ -207,12 +207,13 @@ func TestIOSChangesJobReadsTheWholeChange(t *testing.T) {
 
 	all := slices.Sorted(maps.Keys(readIOSLaneLists(t).Lanes))
 	for _, c := range []struct {
-		name, branch, queueBase string
-		want                    []string
+		name, event, branch, queueBase string
+		want                           []string
 	}{
-		{"pull request", "merge", "", []string{"distribution"}},
-		{"merge group that affects some lanes", "queue", base, nil},
-		{"merge group that affects none", "queue-docs", base, all},
+		{"pull request", "pull_request", "merge", "", []string{"distribution"}},
+		{"merge group that affects some lanes", "merge_group", "queue", base, nil},
+		{"merge group that affects none", "merge_group", "queue-docs", base, all},
+		{"push to main runs every lane", "push", "main", "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -220,7 +221,7 @@ func TestIOSChangesJobReadsTheWholeChange(t *testing.T) {
 			gittest.Run(t, dir, "clone", "-q", "--depth=2", "--branch", c.branch, "file://"+origin, repo)
 			cmd := exec.Command("bash", "-e", "-c", step.Run)
 			cmd.Dir = repo
-			cmd.Env = append(gittest.Env(), "QUEUE_BASE="+c.queueBase, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output)
+			cmd.Env = append(gittest.Env(), "GITHUB_EVENT_NAME="+c.event, "QUEUE_BASE="+c.queueBase, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("the lanes step: %v\n%s", err, out)
 			}
@@ -230,6 +231,9 @@ func TestIOSChangesJobReadsTheWholeChange(t *testing.T) {
 			}
 			if got := parseSkippedIOSLanes(t, string(data)); !slices.Equal(got, c.want) {
 				t.Errorf("skipped %v, want %v", got, c.want)
+			}
+			if !strings.Contains(string(data), "\nkit-reads<<END\n") {
+				t.Errorf("missing kit-reads output in:\n%s", data)
 			}
 		})
 	}
@@ -332,18 +336,24 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 	}
 }
 
-// Kit, archive and simulator are skipped as passed only if a run that no fork
-// controls passed all three on the same files. A push to main has no skip list
-// to add to, so it never skips them and leaves no record.
+// Kit, archive and simulator are skipped as passed only if a push to main
+// whose commit refs/heads/main holds passed all three on the same files. A
+// pull request, merge group, other branch, or tag named main can upload an
+// artifact under the same name and must never skip lanes. A push to main
+// computes the key to record after all three pass and skips nothing itself.
 func TestIOSLanesPassedOnTheSameFilesAreSkipped(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
 	}
 	jobs := readWorkflow(t, iosSwiftWorkflowPath).Jobs
+	changesOutputs := readCacheWorkflow(t, iosSwiftWorkflowPath)["changes"].Outputs
+	if _, ok := changesOutputs["passed-run"]; ok {
+		t.Errorf("changes still exposes passed-run output: %v", changesOutputs)
+	}
 	var passed githubActionStep
 	for id, condition := range map[string]string{
-		"lanes":  "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
-		"passed": "steps.lanes.outputs.skip",
+		"lanes":  "github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'",
+		"passed": "steps.lanes.outputs.kit-reads",
 	} {
 		i := slices.IndexFunc(jobs["changes"].Steps, func(step githubActionStep) bool { return step.ID == id })
 		if i < 0 || jobs["changes"].Steps[i].If != condition {
@@ -357,7 +367,7 @@ func TestIOSLanesPassedOnTheSameFilesAreSkipped(t *testing.T) {
 		t.Errorf("KIT_READS = %q, want %q", passed.Env["KIT_READS"], want)
 	}
 	record := jobs["qualification"].Steps[len(jobs["qualification"].Steps)-1]
-	if want := "${{ !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}"; record.If != want {
+	if want := "${{ github.event_name == 'push' && !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}"; record.If != want {
 		t.Errorf("the pass is recorded if %q, want %q", record.If, want)
 	}
 	if want := "${{ needs.changes.outputs.key }}"; record.With["name"] != want {
@@ -384,19 +394,35 @@ func TestIOSLanesPassedOnTheSameFilesAreSkipped(t *testing.T) {
 set -euo pipefail
 [ "$3" = --jq ]
 case "$2" in
-  */actions/artifacts\?name=*) jq --arg name "${2#*=}" '.artifacts |= map(select(.name == $name))' <<<"$ANSWER" | jq -r "$4" ;;
-  */actions/runs/7) jq -n --arg event "$EVENT" '{event: $event}' | jq -r "$4" ;;
-  *) exit 1 ;;
+  */workflows/ios-swift.yml/runs\?*) answer='{"workflow_runs":[
+    {"id":11,"event":"push","head_branch":"main","head_sha":"gone"},
+    {"id":10,"event":"merge_group","head_branch":"gh-readonly-queue/main/pr-1","head_sha":"q1"},
+    {"id":9,"event":"pull_request","head_branch":"main","head_sha":"c9"},
+    {"id":8,"event":"push","head_branch":"other","head_sha":"c8"},
+    {"id":4,"event":"push","head_branch":"main","head_sha":"tagged"},
+    {"id":3,"event":"push","head_branch":"main","head_sha":"c3"},
+    {"id":2,"event":"push","head_branch":"main","head_sha":"c2"},
+    {"id":1,"event":"push","head_branch":"main","head_sha":"c1"}]}' ;;
+  */compare/refs/heads/main...gone\?*) exit 1 ;;
+  */compare/refs/heads/main...tagged\?*) answer='{"status":"diverged"}' ;;
+  */compare/refs/heads/main...q1\?*|*/compare/refs/heads/main...c8\?*|*/compare/refs/heads/main...c9\?*) answer='{"status":"ahead"}' ;;
+  */compare/refs/heads/main...c3\?*) answer='{"status":"identical"}' ;;
+  */compare/refs/heads/main...c[12]\?*) answer='{"status":"behind"}' ;;
+  */runs/*/artifacts\?name=*)
+    run="${2#*/runs/}"; run="${run%%/*}"; name="${2#*=}"
+    answer="$(jq --argjson run "$run" --arg name "$name" '{artifacts: [.artifacts[] | select(.run == $run and .name == $name)]}' <<<"$ANSWER")" ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
 esac
+jq -r "$4" <<<"$answer"
 `), 0o755)
 	gittest.Run(t, repo, "init", "-q", "-b", "main")
-	run := func(kitReads, artifacts, event, attempt string) (key string, skipped []string, err error) {
+	run := func(kitReads, skipIn, callerEvent, artifacts, attempt string) (key string, skipped []string, err error) {
 		t.Helper()
 		output := filepath.Join(t.TempDir(), "output")
 		cmd := exec.Command("bash", "-e", "-c", passed.Run)
 		cmd.Dir = repo
-		cmd.Env = append(gittest.Env(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), `SKIP=["distribution"]`,
-			"KIT_READS="+kitReads, `ANSWER={"artifacts":[`+artifacts+`]}`, "EVENT="+event, "GITHUB_RUN_ATTEMPT="+attempt,
+		cmd.Env = append(gittest.Env(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SKIP="+skipIn,
+			"GITHUB_EVENT_NAME="+callerEvent, "KIT_READS="+kitReads, `ANSWER={"artifacts":[`+artifacts+`]}`, "GITHUB_RUN_ATTEMPT="+attempt,
 			"GITHUB_REPOSITORY=owner/repo", "GITHUB_OUTPUT="+output, "GITHUB_STEP_SUMMARY="+output+".md")
 		log, err := cmd.CombinedOutput()
 		if err != nil {
@@ -404,12 +430,8 @@ esac
 		}
 		data, _ := os.ReadFile(output)
 		first, rest, _ := strings.Cut(string(data), "\n")
-		if rest != "" {
-			passedRun, skip, _ := strings.Cut(rest, "\n")
-			if passedRun != "run=7" {
-				t.Errorf("pairing would take the kit's tests of %q, want run=7", passedRun)
-			}
-			skipped = parseSkippedIOSLanes(t, skip)
+		if strings.TrimSpace(rest) != "" {
+			skipped = parseSkippedIOSLanes(t, strings.TrimSpace(rest))
 		}
 		return strings.TrimPrefix(first, "key="), skipped, err
 	}
@@ -422,7 +444,7 @@ esac
 		writeTestFile(t, full, []byte(path), 0o644)
 		gittest.Run(t, repo, "add", "-A")
 		gittest.Run(t, repo, "commit", "-q", "-m", "change")
-		key, _, err := run(kitReads, "", "", "1")
+		key, _, err := run(kitReads, `["distribution"]`, "pull_request", "", "1")
 		if err != nil || key == "" {
 			t.Fatalf("key = %q, %v", key, err)
 		}
@@ -433,29 +455,42 @@ esac
 	if got := change("cmd/evener-hub/main.go"); got != key {
 		t.Error("a file that none of the lanes reads changes the key")
 	}
-	artifact := func(name, head, expired string) string {
-		return `{"name":"` + name + `","expired":` + expired + `,"workflow_run":{"id":7,"repository_id":1,"head_repository_id":` + head + `}}`
+	artifact := func(runID, name, expired string) string {
+		return `{"id":` + runID + `,"run":` + runID + `,"name":"` + name + `","expired":` + expired + `}`
 	}
-	own, three := artifact(key, "1", "false"), []string{"archive", "distribution", "kit", "simulator"}
+	mainBehind := artifact("2", key, "false")
+	mainIdentical := artifact("3", key, "false")
+	prArtifact := artifact("9", key, "false")
+	mgArtifact := artifact("10", key, "false")
+	otherBranch := artifact("8", key, "false")
+	tagNamedMain := artifact("4", key, "false")
+	four := []string{"archive", "distribution", "kit", "simulator"}
+	three := []string{"archive", "kit", "simulator"}
 	for _, c := range []struct {
-		name, artifacts, event, attempt string
-		want                            []string
+		name, skipIn, callerEvent, artifacts, attempt string
+		want                                          []string
 	}{
-		{"nothing recorded", "", "pull_request", "1", nil},
-		{"a pull request's pass on the same files", own, "pull_request", "1", three},
-		{"a merge group's", own, "merge_group", "1", three},
-		{"a fork's artifact", artifact(key, "2", "false"), "pull_request", "1", nil},
-		{"one from a run for a fork's review", own, "pull_request_review", "1", nil},
-		{"an expired one", artifact(key, "1", "true"), "pull_request", "1", nil},
-		{"a pass on other files", artifact("ios-passed-0", "1", "false"), "pull_request", "1", nil},
-		{"all jobs run again", own, "pull_request", "2", nil},
+		{"nothing recorded", `["distribution"]`, "pull_request", "", "1", nil},
+		{"a push to main behind tip", `["distribution"]`, "pull_request", mainBehind, "1", four},
+		{"a push to main at tip", `["distribution"]`, "pull_request", mainIdentical, "1", four},
+		{"merge group accepts verified main push", `[]`, "merge_group", mainBehind, "1", three},
+		{"merge group rejects pull_request artifact", `[]`, "merge_group", prArtifact, "1", nil},
+		{"pull_request rejects pull_request artifact", `["distribution"]`, "pull_request", prArtifact, "1", nil},
+		{"merge group rejects unmerged merge_group artifact", `[]`, "merge_group", mgArtifact, "1", nil},
+		{"rejects push to another branch", `["distribution"]`, "pull_request", otherBranch, "1", nil},
+		{"rejects push of a tag named main", `[]`, "merge_group", tagNamedMain, "1", nil},
+		{"skips tag named main to find verified main push behind it", `[]`, "merge_group", artifact("11", key, "false") + "," + tagNamedMain + "," + mainBehind, "1", three},
+		{"an expired main artifact", `["distribution"]`, "pull_request", artifact("2", key, "true"), "1", nil},
+		{"a pass on other files", `["distribution"]`, "pull_request", artifact("2", "ios-passed-0", "false"), "1", nil},
+		{"all jobs run again", `["distribution"]`, "pull_request", mainBehind, "2", nil},
+		{"push to main records key without skipping lanes", `[]`, "push", mainBehind, "1", nil},
 	} {
-		got, skipped, err := run(kitReads, c.artifacts, c.event, c.attempt)
+		got, skipped, err := run(kitReads, c.skipIn, c.callerEvent, c.artifacts, c.attempt)
 		if err != nil || got != key || !slices.Equal(skipped, c.want) {
 			t.Errorf("%s: skipped %v with key %q, %v, want %v with key %q", c.name, skipped, got, err, c.want, key)
 		}
 	}
-	if got, skipped, err := run("", own, "pull_request", "1"); err == nil || got != "" || skipped != nil {
+	if got, skipped, err := run("", `["distribution"]`, "pull_request", mainBehind, "1"); err == nil || got != "" || skipped != nil {
 		t.Errorf("without the kit's list the step gives key %q and skips %v, %v", got, skipped, err)
 	}
 	for _, path := range []string{iosSwiftWorkflowPath, "agent/testdata/toolwire/new.json", "ios/App/New.swift", "ios/NewDirectory/New.swift"} {
@@ -468,11 +503,13 @@ esac
 }
 
 // A lane may start from a saved build only if losing it costs time alone. Only
-// a push to main may save one, except for the kit, whose tests pairing takes
-// from the run that passed on the same files. A push and a dispatch start from
-// none, so either shows what a saved build may have hidden.
+// a push to main may save one. A push and a dispatch start from none, so
+// either shows what a saved build may have hidden.
 func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
 	for lane, job := range readCacheWorkflow(t, iosSwiftWorkflowPath) {
+		if _, ok := job.Env["PASSED_RUN"]; ok {
+			t.Errorf("%s: still carries PASSED_RUN in env %v", lane, job.Env)
+		}
 		for _, step := range job.Steps {
 			var condition string
 			switch {
@@ -484,9 +521,6 @@ func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
 			case strings.Contains(step.Run, "saved-build.sh pack"):
 				condition = "env.SAVES == 'true'"
 				saves := "${{ github.event_name == 'push' "
-				if lane == "kit" {
-					saves = "${{ needs.changes.outputs.key != '' }}"
-				}
 				if !strings.HasPrefix(job.Env["SAVES"], saves) {
 					t.Errorf("%s: saves when %s", lane, job.Env["SAVES"])
 				}
@@ -512,14 +546,18 @@ var savedBuildStubs = map[string]string{
 set -euo pipefail
 case "$2" in
   */workflows/ios-swift.yml/runs\?*) answer='{"workflow_runs":[
+    {"id":11,"event":"push","head_branch":"main","head_sha":"gone"},
     {"id":9,"event":"pull_request","head_branch":"main","head_sha":"c9"},
     {"id":8,"event":"push","head_branch":"other","head_sha":"c8"},
     {"id":4,"event":"push","head_branch":"main","head_sha":"tagged"},
     {"id":3,"event":"push","head_branch":"main","head_sha":"c3"},
     {"id":2,"event":"push","head_branch":"main","head_sha":"c2"},
     {"id":1,"event":"push","head_branch":"main","head_sha":"c1"}]}' ;;
+  */compare/refs/heads/main...gone\?*) exit 1 ;;
   */compare/refs/heads/main...tagged\?*) answer='{"status":"diverged"}' ;;
-  */compare/refs/heads/main...c?\?*) answer='{"status":"behind"}' ;;
+  */compare/refs/heads/main...c[89]\?*) answer='{"status":"ahead"}' ;;
+  */compare/refs/heads/main...c3\?*) answer='{"status":"identical"}' ;;
+  */compare/refs/heads/main...c[12]\?*) answer='{"status":"behind"}' ;;
   */runs/*/artifacts\?name=*)
     run="${2#*/runs/}"; id="${run%%/*}-${2#*=}"; answer='{"artifacts":[{"id":"gone","expired":true}]}'
     [ ! -e "$ARTIFACTS/$id.zip" ] || answer='{"artifacts":[{"id":"'"$id"'","expired":false}]}' ;;
@@ -573,10 +611,12 @@ chmod +x "$3"
 
 // runSavedBuildLane runs a lane's shipped steps in a checkout and on a runner
 // of their own: those that save a build when saveAs names the run to save as,
-// and otherwise those that start from one, for the kit's tests that of
-// passedRun. It returns what the build found in its compile cache, or which
-// build's kit tests ran, and whether the restore failed.
-func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build string) (found string, restored error) {
+// and otherwise those that start from one. extraKitSource adds or changes a
+// tracked file under EvenerKit before committing the checkout, and passedRun
+// sets PASSED_RUN in the runner environment to prove restore ignores it. It
+// returns what the build found in its compile cache, or which build's kit
+// tests ran, and whether the restore failed.
+func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build string, extraKitSource ...string) (found string, restored error) {
 	t.Helper()
 	root, bin, runner := t.TempDir(), t.TempDir(), t.TempDir()
 	for _, name := range []string{"saved-build.sh", "archive-release.sh", "test-ci-simulator.sh", "test-kit.sh", "test-live.sh"} {
@@ -585,15 +625,24 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 	for _, name := range []string{"ios/Packages/EvenerKit/Package.swift", "scripts/lib/e2e-lib.sh"} {
 		copyRepositoryFile(t, ".", root, name, 0o644)
 	}
+	for _, content := range extraKitSource {
+		writeTestFile(t, filepath.Join(root, "ios", "Packages", "EvenerKit", "Sources", "Extra.swift"), []byte(content), 0o644)
+	}
 	writeTestFile(t, filepath.Join(root, "ios", "scripts", "check-distribution-bundles.sh"), []byte("#!/bin/sh\n"), 0o755)
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "checkout")
 	for name, stub := range savedBuildStubs {
 		writeTestFile(t, filepath.Join(bin, name), []byte(stub), 0o755)
 	}
 	output := filepath.Join(runner, "output")
 	jobs := readCacheWorkflow(t, iosSwiftWorkflowPath)
 	job := jobs[lane]
-	passed := strings.ReplaceAll(job.Env["PASSED_RUN"], "${{ needs.changes.outputs.passed-run }}", jobs["changes"].Outputs["passed-run"])
-	passed = strings.ReplaceAll(passed, "${{ steps.passed.outputs.run }}", passedRun)
+	passed := passedRun
+	if job.Env["PASSED_RUN"] != "" {
+		passed = strings.ReplaceAll(job.Env["PASSED_RUN"], "${{ needs.changes.outputs.passed-run }}", jobs["changes"].Outputs["passed-run"])
+		passed = strings.ReplaceAll(passed, "${{ steps.passed.outputs.run }}", passedRun)
+	}
 	expand := func(value string) string {
 		packed, _ := os.ReadFile(output)
 		name, _ := strings.CutPrefix(strings.TrimSpace(string(packed)), "name=")
@@ -603,7 +652,8 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 	execute := func(step cacheWorkflowStep) error {
 		cmd := exec.Command("bash", "-e", "-c", expand(step.Run))
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		cmd.Env = append(gittest.Env(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"GITHUB_ACTIONS="+os.Getenv("GITHUB_ACTIONS"),
 			"SAVED_BUILD="+job.Env["SAVED_BUILD"], "PASSED_RUN="+passed,
 			"ImageVersion=image", "GITHUB_REPOSITORY=owner/repo", "GITHUB_RUN_ID=1",
 			"GITHUB_OUTPUT="+output, "ARTIFACTS="+artifacts, "BUILD="+build, "FOUND="+filepath.Join(runner, "found"))
@@ -711,30 +761,69 @@ func TestIOSSavedBuildReachesTheNextBuild(t *testing.T) {
 	}
 }
 
-// Pairing runs the kit's tests as the run that passed on the same files
-// compiled them, and otherwise compiles them itself.
+// Pairing runs the kit's tests only when a push to main whose commit
+// refs/heads/main holds compiled the exact same EvenerKit tree, rejecting
+// pull_request, non-main branch, and tag-named-main runs, and otherwise
+// compiles them itself.
 func TestIOSPairingRunsThePassedKitTests(t *testing.T) {
 	for _, tool := range []string{"jq", "unzip", "perl", "pgrep"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not installed: %v", tool, err)
 		}
 	}
+
+	// Only untrusted runs saved a kit artifact (PR run 9, other-branch push 8,
+	// tag-named-main push 4): even if PASSED_RUN points straight at them,
+	// pairing must reject every one and compile from scratch.
+	untrustedOnly := t.TempDir()
+	for run, build := range map[string]string{"9": "pull-request", "8": "branch", "4": "tag"} {
+		runSavedBuildLane(t, "kit", untrustedOnly, run, "", build)
+	}
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, passedRun := range []string{"", "9", "8", "4"} {
+		if ran, err := runSavedBuildLane(t, "pairing", untrustedOnly, "", passedRun, "next"); err != nil || ran != "next" {
+			t.Errorf("untrusted runs with PASSED_RUN=%q: pairing ran %q (%v), want fresh build %q", passedRun, ran, err, "next")
+		}
+	}
+
+	// Verified main push runs (run 2 behind tip, run 1 older) alongside
+	// untrusted runs (9, 8, 4): pairing takes the newest verified main push on
+	// matching EvenerKit files and compiles from scratch when EvenerKit changes.
 	artifacts := t.TempDir()
-	for run, build := range map[string]string{"5": "passed", "2": "main", "9": "broken"} {
+	for run, build := range map[string]string{"11": "gone", "9": "pull-request", "8": "branch", "4": "tag", "2": "main-newest", "1": "main-older"} {
 		runSavedBuildLane(t, "kit", artifacts, run, "", build)
 	}
-	writeTestFile(t, filepath.Join(artifacts, "6-ios-build-kit-image-xcode-1A1.zip"), []byte("damaged"), 0o644)
-	for _, c := range []struct{ name, actions, passedRun, want string }{
-		{"the run that passed", "true", "5", "passed"},
-		{"no run passed", "true", "", "next"},
-		{"it saved nothing", "true", "4", "next"},
-		{"its artifact is damaged", "true", "6", "next"},
-		{"its tests do not load", "true", "9", "next"},
-		{"a developer's Mac, where they can be old", "", "5", "next"},
-	} {
-		t.Setenv("GITHUB_ACTIONS", c.actions)
-		if ran, _ := runSavedBuildLane(t, "pairing", artifacts, "", c.passedRun, "next"); ran != c.want {
-			t.Errorf("%s: pairing ran the tests of build %q, want %q", c.name, ran, c.want)
-		}
+	if ran, err := runSavedBuildLane(t, "pairing", artifacts, "", "9", "next"); err != nil || ran != "main-newest" {
+		t.Errorf("matching EvenerKit tree: pairing ran %q (%v), want %q", ran, err, "main-newest")
+	}
+	if ran, err := runSavedBuildLane(t, "pairing", artifacts, "", "", "next", "public let changed = true\n"); err != nil || ran != "next" {
+		t.Errorf("modified EvenerKit tree: pairing ran %q (%v), want fresh build %q", ran, err, "next")
+	}
+
+	// Run 3 (identical to refs/heads/main tip) saved a broken kit build that
+	// fails to load: pairing falls back to compiling from scratch.
+	brokenArtifacts := t.TempDir()
+	runSavedBuildLane(t, "kit", brokenArtifacts, "3", "", "broken")
+	if ran, _ := runSavedBuildLane(t, "pairing", brokenArtifacts, "", "", "next"); ran != "next" {
+		t.Errorf("broken kit tests: pairing ran %q, want %q", ran, "next")
+	}
+
+	// Damaged zip on main run 3: restore fails without failing the lane, and
+	// pairing compiles from scratch.
+	damagedArtifacts := t.TempDir()
+	runSavedBuildLane(t, "kit", damagedArtifacts, "3", "", "main-tip")
+	saved, err := filepath.Glob(filepath.Join(damagedArtifacts, "3-*.zip"))
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("run 3 saved %v, %v, want one kit artifact", saved, err)
+	}
+	writeTestFile(t, saved[0], []byte("damaged"), 0o644)
+	if ran, err := runSavedBuildLane(t, "pairing", damagedArtifacts, "", "", "next"); err == nil || ran != "next" {
+		t.Errorf("damaged kit artifact: pairing ran %q, restore err %v, want fresh build %q after restore error", ran, err, "next")
+	}
+
+	// A developer's Mac (GITHUB_ACTIONS unset) never trusts a pre-existing .build.
+	t.Setenv("GITHUB_ACTIONS", "")
+	if ran, _ := runSavedBuildLane(t, "pairing", artifacts, "", "", "next"); ran != "next" {
+		t.Errorf("developer Mac: pairing ran %q, want %q", ran, "next")
 	}
 }

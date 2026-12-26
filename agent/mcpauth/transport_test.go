@@ -123,6 +123,17 @@ func newTransportOAuthServer(t *testing.T) (*oauthTestServer, *oauthScript) {
 	return server, script
 }
 
+// newHeldScriptedOAuthServer starts a scripted OAuth test server that holds
+// one selected request until Release is called. Cleanup releases the request
+// before the TLS server closes.
+func newHeldScriptedOAuthServer(t *testing.T, script *oauthScript, holdPath string, holdAt int) (*oauthTestServer, *oauthRequestHold) {
+	t.Helper()
+	held := newOAuthRequestHold(holdPath, holdAt)
+	server := startTLSOAuthTestServer(t, script, held)
+	t.Cleanup(held.Release)
+	return server, held
+}
+
 func transportScriptMetadata(script *oauthScript, server *oauthTestServer, endpoint, issuer string) {
 	script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read", "files:write"}, issuer))
 	script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(issuer))
@@ -466,87 +477,6 @@ func TestAuthenticator_ColdConnectAttachesStoredToken(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown-length body is buffered and replayed on retry", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		server, script := newTransportOAuthServer(t)
-		endpoint := server.URL + "/mcp"
-		cfg := transportTestConfig()
-		transportScriptMetadata(script, server, endpoint, server.URL)
-		script.handle("/mcp",
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportOKResponse(),
-		)
-		seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
-
-		client := transportNewClient(t, store, server.Client, endpoint, cfg)
-		payload := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
-		request, err := http.NewRequest(http.MethodPost, endpoint, io.NopCloser(strings.NewReader(payload)))
-		if err != nil {
-			t.Fatalf("NewRequest: %v", err)
-		}
-		if request.GetBody != nil {
-			t.Fatal("test request unexpectedly has GetBody")
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatalf("POST: %v", err)
-		}
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
-		}
-		transportReadAllAndClose(t, response)
-
-		mcpRequests := server.RequestsAt("/mcp")
-		if len(mcpRequests) != 2 {
-			t.Fatalf("/mcp request count = %d, want 2", len(mcpRequests))
-		}
-		if got := mcpRequests[0].Header.Get("Authorization"); got != "" {
-			t.Fatalf("first request Authorization = %q, want empty", got)
-		}
-		if got := mcpRequests[1].Header.Get("Authorization"); got != "Bearer "+transportTestAccessToken {
-			t.Fatalf("retried request Authorization = %q, want stored bearer", got)
-		}
-		for i, request := range mcpRequests {
-			if got := string(request.Body); got != payload {
-				t.Fatalf("/mcp request %d body = %q, want %q", i, got, payload)
-			}
-		}
-	})
-
-	t.Run("oversized unknown-length body is not retried", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		server, script := newTransportOAuthServer(t)
-		endpoint := server.URL + "/mcp"
-		cfg := transportTestConfig()
-		transportScriptMetadata(script, server, endpoint, server.URL)
-		script.handle("/mcp",
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportOKResponse(),
-		)
-		seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
-
-		payload := bytes.Repeat([]byte("x"), maxReplayRequestBodyBytes+1)
-		client := transportNewClient(t, store, server.Client, endpoint, cfg)
-		request, err := http.NewRequest(http.MethodPost, endpoint, io.NopCloser(bytes.NewReader(payload)))
-		if err != nil {
-			t.Fatalf("NewRequest: %v", err)
-		}
-		response, err := client.Do(request)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		requireAuthErrorKind(t, err)
-		mcpRequests := server.RequestsAt("/mcp")
-		if len(mcpRequests) != 1 {
-			t.Fatalf("/mcp request count = %d, want 1 (no retry)", len(mcpRequests))
-		}
-		if got := len(mcpRequests[0].Body); got != len(payload) {
-			t.Fatalf("received body length = %d, want %d", got, len(payload))
-		}
-	})
-
 	t.Run("replayable GetBody is preserved on outgoing requests", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
@@ -605,6 +535,90 @@ func TestAuthenticator_ColdConnectAttachesStoredToken(t *testing.T) {
 			t.Fatalf("observed /mcp attempts = %d, want 2", observedAttempts)
 		}
 	})
+}
+
+func TestAuthenticator_ColdConnectUnknownLengthRequestBody(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		payload       func() []byte
+		wantReplay    bool
+		wantFirstAuth string
+		wantRetryAuth string
+	}{
+		{
+			name:          "unknown-length body is buffered and replayed on retry",
+			payload:       func() []byte { return []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`) },
+			wantReplay:    true,
+			wantFirstAuth: "",
+			wantRetryAuth: "Bearer stored-access-token",
+		},
+		{
+			name:    "oversized unknown-length body is not retried",
+			payload: func() []byte { return bytes.Repeat([]byte("x"), maxReplayRequestBodyBytes+1) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTransportTestEnv(t)
+			store, server, script, endpoint, cfg := env.store, env.server, env.script, env.endpoint, env.cfg
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+			)
+			seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
+
+			client := transportNewClient(t, store, server.Client, endpoint, cfg)
+			payload := tc.payload()
+			request, err := http.NewRequest(http.MethodPost, endpoint, io.NopCloser(bytes.NewReader(payload)))
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			if tc.wantReplay && request.GetBody != nil {
+				t.Fatal("test request unexpectedly has GetBody")
+			}
+			response, err := client.Do(request)
+			if tc.wantReplay {
+				if err != nil {
+					t.Fatalf("POST: %v", err)
+				}
+				if response.StatusCode != http.StatusOK {
+					t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
+				}
+				transportReadAllAndClose(t, response)
+
+				mcpRequests := server.RequestsAt("/mcp")
+				if len(mcpRequests) != 2 {
+					t.Fatalf("/mcp request count = %d, want 2", len(mcpRequests))
+				}
+				if got := mcpRequests[0].Header.Get("Authorization"); got != tc.wantFirstAuth {
+					t.Fatalf("first request Authorization = %q, want %q", got, tc.wantFirstAuth)
+				}
+				if got := mcpRequests[1].Header.Get("Authorization"); got != tc.wantRetryAuth {
+					t.Fatalf("retried request Authorization = %q, want %q", got, tc.wantRetryAuth)
+				}
+				for i, request := range mcpRequests {
+					if got := string(request.Body); got != string(payload) {
+						t.Fatalf("/mcp request %d body = %q, want %q", i, got, string(payload))
+					}
+				}
+				return
+			}
+			if response != nil {
+				_ = response.Body.Close()
+			}
+			requireAuthErrorKind(t, err)
+			mcpRequests := server.RequestsAt("/mcp")
+			if len(mcpRequests) != 1 {
+				t.Fatalf("/mcp request count = %d, want 1 (no retry)", len(mcpRequests))
+			}
+			if got := len(mcpRequests[0].Body); got != len(payload) {
+				t.Fatalf("received body length = %d, want %d", got, len(payload))
+			}
+		})
+	}
 }
 
 type closeTrackingRoundTripper struct {
@@ -980,206 +994,226 @@ func TestAuthenticator_InsufficientScopeNoRetry(t *testing.T) {
 	})
 }
 
-func TestAuthenticator_GETAndDELETERefreshAndTypedError(t *testing.T) {
+func TestAuthenticator_GETAndDELETERetryErrorTypes(t *testing.T) {
 	t.Parallel()
 
-	t.Run("second 401 is typed not plain status text", func(t *testing.T) {
-		t.Parallel()
-		env := newTransportTestEnv(t)
-		env.script.handle("/mcp",
-			transportChallengeResponse(env.server.URL+"/prm", "", "files:read"),
-			transportChallengeResponse(env.server.URL+"/prm", "", "files:read"),
-			transportChallengeResponse(env.server.URL+"/prm", "", "files:read"),
-		)
-		env.script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
-		seedTransportToken(t, env.store, env.server.URL, env.endpoint, transportTestAccessToken, transportTestRefreshToken)
-
-		client := transportNewClient(t, env.store, env.server.Client, env.endpoint, env.cfg)
-		response, err := client.Get(env.endpoint)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired, ErrKindNeedsAuth)
-		if got := len(env.server.RequestsAt("/mcp")); got != 3 {
-			t.Fatalf("/mcp request count = %d, want 3 (bounded)", got)
-		}
-		if got := len(env.server.RequestsAt("/token")); got != 1 {
-			t.Fatalf("/token request count = %d, want 1", got)
-		}
-		record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
-		if record.State != TokenStateReauthRequired {
-			t.Fatalf("stored token state = %q, want %q", record.State, TokenStateReauthRequired)
-		}
-
-		followUp, err := client.Get(env.endpoint)
-		if followUp != nil {
-			_ = followUp.Body.Close()
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		if got := len(env.server.RequestsAt("/token")); got != 1 {
-			t.Fatalf("/token request count after follow-up = %d, want 1", got)
-		}
-		if got := len(env.server.RequestsAt("/mcp")); got != 3 {
-			t.Fatalf("/mcp request count after cleared-client follow-up = %d, want 3 (fenced without hitting wire)", got)
-		}
-
-		// A fresh client seeing the persisted reauth_required record sends one
-		// cold request and fails without retrying or refreshing.
-		freshClient := transportNewClient(t, env.store, env.server.Client, env.endpoint, env.cfg)
-		freshResp, err := freshClient.Get(env.endpoint)
-		if freshResp != nil {
-			_ = freshResp.Body.Close()
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		if got := len(env.server.RequestsAt("/token")); got != 1 {
-			t.Fatalf("/token request count after fresh client = %d, want 1", got)
-		}
-		if got := len(env.server.RequestsAt("/mcp")); got != 4 {
-			t.Fatalf("/mcp request count after fresh client = %d, want 4 (no retry)", got)
-		}
-	})
-
-	t.Run("second 403 is typed insufficient scope without retry", func(t *testing.T) {
-		t.Parallel()
-		env := newTransportTestEnv(t)
-		env.script.handle("/mcp",
-			transportChallengeResponse(env.server.URL+"/prm", "", "files:read"),
-			transportChallengeResponse(env.server.URL+"/prm", "", "files:read"),
-			transportForbiddenResponse(env.server.URL+"/prm", "insufficient_scope", "files:admin"),
-		)
-		env.script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
-		seedTransportToken(t, env.store, env.server.URL, env.endpoint, transportTestAccessToken, transportTestRefreshToken)
-
-		client := transportNewClient(t, env.store, env.server.Client, env.endpoint, env.cfg)
-		response, err := client.Get(env.endpoint)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		authErr := requireAuthErrorKind(t, err, ErrKindInsufficientScope)
-		if !slices.Equal(authErr.Scopes, []string{"files:admin"}) {
-			t.Fatalf("error scopes = %v, want [files:admin]", authErr.Scopes)
-		}
-		if got := len(env.server.RequestsAt("/mcp")); got != 3 {
-			t.Fatalf("/mcp request count = %d, want 3 (bounded)", got)
-		}
-		if got := len(env.server.RequestsAt("/token")); got != 1 {
-			t.Fatalf("/token request count = %d, want 1", got)
-		}
-		record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
-		if !slices.Equal(record.PendingRequiredScopes, []string{"files:admin"}) {
-			t.Fatalf("pending scopes = %v, want [files:admin]", record.PendingRequiredScopes)
-		}
-		challenge := transportMustLoadChallenge(t, env.store, env.endpoint)
-		if !slices.Equal(challenge.Scopes, []string{"files:read"}) {
-			t.Fatalf("challenge scopes = %v, want preserved [files:read]", challenge.Scopes)
-		}
-		if !slices.Equal(challenge.RequiredScopes, []string{"files:admin"}) {
-			t.Fatalf("challenge required scopes = %v, want [files:admin]", challenge.RequiredScopes)
-		}
-	})
-
-	t.Run("failed responses are closed before retries and on terminal error", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		server, script := newTransportOAuthServer(t)
-		endpoint := server.URL + "/mcp"
-		cfg := transportTestConfig()
-		transportScriptMetadata(script, server, endpoint, server.URL)
-		script.handle("/mcp",
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-		)
-		script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
-		seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
-
-		baseClient := server.Client
-		tracking := &transportTrackingTransport{base: baseClient.Transport}
-		httpClient := &http.Client{Transport: tracking}
-		auth := NewAuthenticator(store, httpClient)
-		client, err := auth.NewHTTPClient(httpClient, endpoint, cfg, ClientOptions{})
-		if err != nil {
-			t.Fatalf("NewHTTPClient: %v", err)
-		}
-		response, err := client.Get(endpoint)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		requireAuthErrorKind(t, err)
-
-		entries := tracking.snapshot()
-		mcpEntries := make([]transportTrackedEntry, 0, 3)
-		for _, entry := range entries {
-			if entry.path == "/mcp" {
-				mcpEntries = append(mcpEntries, entry)
-			}
-		}
-		if len(mcpEntries) != 3 {
-			t.Fatalf("/mcp tracked responses = %d, want 3", len(mcpEntries))
-		}
-		for i, entry := range mcpEntries {
-			if !entry.body.closed() {
-				t.Fatalf("/mcp response %d body was not closed", i)
-			}
-		}
-		for _, entry := range entries {
-			if !entry.body.closed() {
-				t.Fatalf("response body for %s was not closed", entry.path)
-			}
-		}
-	})
-
-	t.Run("successful request closes failed body and leaves final body open", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		server, script := newTransportOAuthServer(t)
-		endpoint := server.URL + "/mcp"
-		cfg := transportTestConfig()
-		transportScriptMetadata(script, server, endpoint, server.URL)
-		script.handle("/mcp",
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportOKResponse(),
-		)
-		seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
-
-		baseClient := server.Client
-		tracking := &transportTrackingTransport{base: baseClient.Transport}
-		httpClient := &http.Client{Transport: tracking}
-		auth := NewAuthenticator(store, httpClient)
-		client, err := auth.NewHTTPClient(httpClient, endpoint, cfg, ClientOptions{})
-		if err != nil {
-			t.Fatalf("NewHTTPClient: %v", err)
-		}
-		response, err := client.Get(endpoint)
-		if err != nil {
-			t.Fatalf("GET: %v", err)
-		}
-		mcpEntries := func() []transportTrackedEntry {
-			var found []transportTrackedEntry
-			for _, entry := range tracking.snapshot() {
-				if entry.path == "/mcp" {
-					found = append(found, entry)
+	cases := []struct {
+		name         string
+		mcpResponses func(serverURL string) []oauthScriptResponse
+		wantKinds    []AuthErrorKind
+		verify       func(t *testing.T, env transportTestEnv, client *http.Client, authErr *AuthError)
+	}{
+		{
+			name: "second 401 is typed not plain status text",
+			mcpResponses: func(serverURL string) []oauthScriptResponse {
+				return []oauthScriptResponse{
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
 				}
+			},
+			wantKinds: []AuthErrorKind{ErrKindReauthRequired, ErrKindNeedsAuth},
+			verify: func(t *testing.T, env transportTestEnv, client *http.Client, _ *AuthError) {
+				if got := len(env.server.RequestsAt("/mcp")); got != 3 {
+					t.Fatalf("/mcp request count = %d, want 3 (bounded)", got)
+				}
+				if got := len(env.server.RequestsAt("/token")); got != 1 {
+					t.Fatalf("/token request count = %d, want 1", got)
+				}
+				record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+				if record.State != TokenStateReauthRequired {
+					t.Fatalf("stored token state = %q, want %q", record.State, TokenStateReauthRequired)
+				}
+
+				followUp, err := client.Get(env.endpoint)
+				if followUp != nil {
+					_ = followUp.Body.Close()
+				}
+				requireAuthErrorKind(t, err, ErrKindReauthRequired)
+				if got := len(env.server.RequestsAt("/token")); got != 1 {
+					t.Fatalf("/token request count after follow-up = %d, want 1", got)
+				}
+				if got := len(env.server.RequestsAt("/mcp")); got != 3 {
+					t.Fatalf("/mcp request count after cleared-client follow-up = %d, want 3 (fenced without hitting wire)", got)
+				}
+
+				// A fresh client seeing the persisted reauth_required record sends one
+				// cold request and fails without retrying or refreshing.
+				freshClient := transportNewClient(t, env.store, env.server.Client, env.endpoint, env.cfg)
+				freshResp, err := freshClient.Get(env.endpoint)
+				if freshResp != nil {
+					_ = freshResp.Body.Close()
+				}
+				requireAuthErrorKind(t, err, ErrKindReauthRequired)
+				if got := len(env.server.RequestsAt("/token")); got != 1 {
+					t.Fatalf("/token request count after fresh client = %d, want 1", got)
+				}
+				if got := len(env.server.RequestsAt("/mcp")); got != 4 {
+					t.Fatalf("/mcp request count after fresh client = %d, want 4 (no retry)", got)
+				}
+			},
+		},
+		{
+			name: "second 403 is typed insufficient scope without retry",
+			mcpResponses: func(serverURL string) []oauthScriptResponse {
+				return []oauthScriptResponse{
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportForbiddenResponse(serverURL+"/prm", "insufficient_scope", "files:admin"),
+				}
+			},
+			wantKinds: []AuthErrorKind{ErrKindInsufficientScope},
+			verify: func(t *testing.T, env transportTestEnv, _ *http.Client, authErr *AuthError) {
+				if !slices.Equal(authErr.Scopes, []string{"files:admin"}) {
+					t.Fatalf("error scopes = %v, want [files:admin]", authErr.Scopes)
+				}
+				if got := len(env.server.RequestsAt("/mcp")); got != 3 {
+					t.Fatalf("/mcp request count = %d, want 3 (bounded)", got)
+				}
+				if got := len(env.server.RequestsAt("/token")); got != 1 {
+					t.Fatalf("/token request count = %d, want 1", got)
+				}
+				record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+				if !slices.Equal(record.PendingRequiredScopes, []string{"files:admin"}) {
+					t.Fatalf("pending scopes = %v, want [files:admin]", record.PendingRequiredScopes)
+				}
+				challenge := transportMustLoadChallenge(t, env.store, env.endpoint)
+				if !slices.Equal(challenge.Scopes, []string{"files:read"}) {
+					t.Fatalf("challenge scopes = %v, want preserved [files:read]", challenge.Scopes)
+				}
+				if !slices.Equal(challenge.RequiredScopes, []string{"files:admin"}) {
+					t.Fatalf("challenge required scopes = %v, want [files:admin]", challenge.RequiredScopes)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTransportTestEnv(t)
+			env.script.handle("/mcp", tc.mcpResponses(env.server.URL)...)
+			env.script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
+			seedTransportToken(t, env.store, env.server.URL, env.endpoint, transportTestAccessToken, transportTestRefreshToken)
+
+			client := transportNewClient(t, env.store, env.server.Client, env.endpoint, env.cfg)
+			response, err := client.Get(env.endpoint)
+			if response != nil {
+				_ = response.Body.Close()
 			}
-			return found
-		}()
-		if len(mcpEntries) != 2 {
-			_ = response.Body.Close()
-			t.Fatalf("/mcp tracked responses = %d, want 2", len(mcpEntries))
-		}
-		if !mcpEntries[0].body.closed() {
-			_ = response.Body.Close()
-			t.Fatal("failed 401 response body was not closed before retry")
-		}
-		if mcpEntries[1].body.closed() {
-			_ = response.Body.Close()
-			t.Fatal("final successful response body was closed before the caller")
-		}
-		transportReadAllAndClose(t, response)
-		if !mcpEntries[1].body.closed() {
-			t.Fatal("final response body was not closed by the caller")
-		}
-	})
+			authErr := requireAuthErrorKind(t, err, tc.wantKinds...)
+			tc.verify(t, env, client, authErr)
+		})
+	}
+}
+
+func TestAuthenticator_GETAndDELETEFailedResponseBodyLifecycle(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		scriptToken  bool
+		mcpResponses func(serverURL string) []oauthScriptResponse
+		verify       func(t *testing.T, env transportTestEnv, tracking *transportTrackingTransport, response *http.Response, err error)
+	}{
+		{
+			name:        "failed responses are closed before retries and on terminal error",
+			scriptToken: true,
+			mcpResponses: func(serverURL string) []oauthScriptResponse {
+				return []oauthScriptResponse{
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+				}
+			},
+			verify: func(t *testing.T, env transportTestEnv, tracking *transportTrackingTransport, response *http.Response, err error) {
+				if response != nil {
+					_ = response.Body.Close()
+				}
+				requireAuthErrorKind(t, err)
+
+				entries := tracking.snapshot()
+				mcpEntries := make([]transportTrackedEntry, 0, 3)
+				for _, entry := range entries {
+					if entry.path == "/mcp" {
+						mcpEntries = append(mcpEntries, entry)
+					}
+				}
+				if len(mcpEntries) != 3 {
+					t.Fatalf("/mcp tracked responses = %d, want 3", len(mcpEntries))
+				}
+				for i, entry := range mcpEntries {
+					if !entry.body.closed() {
+						t.Fatalf("/mcp response %d body was not closed", i)
+					}
+				}
+				for _, entry := range entries {
+					if !entry.body.closed() {
+						t.Fatalf("response body for %s was not closed", entry.path)
+					}
+				}
+			},
+		},
+		{
+			name: "successful request closes failed body and leaves final body open",
+			mcpResponses: func(serverURL string) []oauthScriptResponse {
+				return []oauthScriptResponse{
+					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
+					transportOKResponse(),
+				}
+			},
+			verify: func(t *testing.T, _ transportTestEnv, tracking *transportTrackingTransport, response *http.Response, err error) {
+				if err != nil {
+					t.Fatalf("GET: %v", err)
+				}
+				mcpEntries := func() []transportTrackedEntry {
+					var found []transportTrackedEntry
+					for _, entry := range tracking.snapshot() {
+						if entry.path == "/mcp" {
+							found = append(found, entry)
+						}
+					}
+					return found
+				}()
+				if len(mcpEntries) != 2 {
+					_ = response.Body.Close()
+					t.Fatalf("/mcp tracked responses = %d, want 2", len(mcpEntries))
+				}
+				if !mcpEntries[0].body.closed() {
+					_ = response.Body.Close()
+					t.Fatal("failed 401 response body was not closed before retry")
+				}
+				if mcpEntries[1].body.closed() {
+					_ = response.Body.Close()
+					t.Fatal("final successful response body was closed before the caller")
+				}
+				transportReadAllAndClose(t, response)
+				if !mcpEntries[1].body.closed() {
+					t.Fatal("final response body was not closed by the caller")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTransportTestEnv(t)
+			env.script.handle("/mcp", tc.mcpResponses(env.server.URL)...)
+			if tc.scriptToken {
+				env.script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
+			}
+			seedTransportToken(t, env.store, env.server.URL, env.endpoint, transportTestAccessToken, transportTestRefreshToken)
+
+			tracking := &transportTrackingTransport{base: env.server.Client.Transport}
+			httpClient := &http.Client{Transport: tracking}
+			auth := NewAuthenticator(env.store, httpClient)
+			client, err := auth.NewHTTPClient(httpClient, env.endpoint, env.cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			response, err := client.Get(env.endpoint)
+			tc.verify(t, env, tracking, response, err)
+		})
+	}
 }
 
 func TestAuthenticator_RedirectPolicy(t *testing.T) {
@@ -1521,95 +1555,22 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 		oldRefresh = "stale-refresh-token"
 		newRefresh = "fresh-refresh-token"
 	)
-	bReceived := make(chan struct{})
-	releaseB := make(chan struct{})
-	var releaseBOnce sync.Once
-	closeReleaseB := func() { releaseBOnce.Do(func() { close(releaseB) }) }
-
-	var (
-		mu               sync.Mutex
-		serverURL        string
-		started          bool
-		oldTokenRequests int
-		newTokenRequests int
-		tokenCalls       int
-	)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/mcp" {
-			authorization := r.Header.Get("Authorization")
-			mu.Lock()
-			baseURL := serverURL
-			raceStarted := started
-			if !raceStarted {
-				mu.Unlock()
-				if authorization == "Bearer "+oldAccess {
-					writeTransportJSON(w, http.StatusOK, map[string]any{"ok": true})
-					return
-				}
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(baseURL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if authorization == "Bearer "+oldAccess {
-				oldTokenRequests++
-				n := oldTokenRequests
-				mu.Unlock()
-				if n == 1 {
-					close(bReceived)
-					select {
-					case <-releaseB:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(baseURL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if authorization == "Bearer "+newAccess {
-				newTokenRequests++
-				mu.Unlock()
-				writeTransportJSON(w, http.StatusOK, map[string]any{"ok": true})
-				return
-			}
-			mu.Unlock()
-			w.Header().Set("WWW-Authenticate", transportChallengeHeader(baseURL+"/prm", "", "files:read"))
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		mu.Lock()
-		baseURL := serverURL
-		switch r.URL.Path {
-		case "/prm":
-			mu.Unlock()
-			writeTransportJSON(w, http.StatusOK, flowTestProtectedResource(baseURL+"/mcp", []string{"files:read", "files:write"}, baseURL))
-		case "/.well-known/oauth-authorization-server":
-			mu.Unlock()
-			metadata := oauthAuthServerMetadata(baseURL)
-			metadata["authorization_endpoint"] = baseURL + "/authorize"
-			metadata["token_endpoint"] = baseURL + "/token"
-			writeTransportJSON(w, http.StatusOK, metadata)
-		case "/token":
-			tokenCalls++
-			mu.Unlock()
-			writeTransportJSON(w, http.StatusOK, flowTestTokenSuccess(newAccess, newRefresh, "files:read files:write"))
-		default:
-			mu.Unlock()
-			http.NotFound(w, r)
-		}
-	})
-	server := httptest.NewTLSServer(handler)
-	t.Cleanup(server.Close)
-	t.Cleanup(closeReleaseB)
-	mu.Lock()
-	serverURL = server.URL
-	mu.Unlock()
-
+	script := newOAuthScript()
+	server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
 	endpoint := server.URL + "/mcp"
 	cfg := transportTestConfig()
+	transportScriptMetadata(script, server, endpoint, server.URL)
+	script.handleJSON("/token", flowTestTokenSuccess(newAccess, newRefresh, "files:read files:write"))
+	script.handle("/mcp",
+		transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+		transportOKResponse(),
+		transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+		transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+		transportOKResponse(),
+	)
 	seedTransportToken(t, store, server.URL, endpoint, oldAccess, oldRefresh)
-	auth := NewAuthenticator(store, server.Client())
-	client, err := auth.NewHTTPClient(server.Client(), endpoint, cfg, ClientOptions{})
+	auth := NewAuthenticator(store, server.Client)
+	client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 	if err != nil {
 		t.Fatalf("NewHTTPClient: %v", err)
 	}
@@ -1621,10 +1582,12 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 		t.Fatalf("warm-up status = %d, want %d", warm.StatusCode, http.StatusOK)
 	}
 	transportReadAllAndClose(t, warm)
-
-	mu.Lock()
-	started = true
-	mu.Unlock()
+	mcpReqs := server.RequestsAt("/mcp")
+	if len(mcpReqs) != 2 || mcpReqs[1].Header.Get("Authorization") != "Bearer "+oldAccess {
+		t.Fatalf("warm-up /mcp requests = %+v, want anonymous challenge then Bearer %s", mcpReqs, oldAccess)
+	}
+	mcpBefore := len(mcpReqs)
+	tokenBefore := len(server.RequestsAt("/token"))
 
 	type getResult struct {
 		status int
@@ -1647,7 +1610,7 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 	}
 
 	secondResult := sendGet()
-	testwait.Receive(t, "the second stale-token request to reach the server", bReceived)
+	testwait.Receive(t, "the second stale-token request to reach the server", held.Held())
 	firstResult := sendGet()
 	first := testwait.Receive(t, "the first concurrent GET to return", firstResult)
 	if first.err != nil {
@@ -1657,7 +1620,7 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 		t.Fatalf("first concurrent GET status = %d, want %d", first.status, http.StatusOK)
 	}
 
-	closeReleaseB()
+	held.Release()
 	second := testwait.Receive(t, "the second concurrent GET to return", secondResult)
 	if second.err != nil {
 		t.Fatalf("second concurrent GET: %v", second.err)
@@ -1666,11 +1629,18 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 		t.Fatalf("second concurrent GET status = %d, want %d", second.status, http.StatusOK)
 	}
 
-	mu.Lock()
-	gotTokenCalls := tokenCalls
-	gotOldRequests := oldTokenRequests
-	gotNewRequests := newTokenRequests
-	mu.Unlock()
+	gotTokenCalls := len(server.RequestsAt("/token")) - tokenBefore
+	mcpReqs = server.RequestsAt("/mcp")[mcpBefore:]
+	gotOldRequests := 0
+	gotNewRequests := 0
+	for _, request := range mcpReqs {
+		switch request.Header.Get("Authorization") {
+		case "Bearer " + oldAccess:
+			gotOldRequests++
+		case "Bearer " + newAccess:
+			gotNewRequests++
+		}
+	}
 	if gotTokenCalls != 1 {
 		t.Fatalf("/token request count = %d, want 1", gotTokenCalls)
 	}
@@ -2210,270 +2180,164 @@ func TestAuthenticator_RecordChallengePreservesAndMergesScopes(t *testing.T) {
 	})
 }
 
-func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
+func TestAuthenticator_ExpiredNewerCredentialRefreshGuards(t *testing.T) {
 	t.Parallel()
 
-	t.Run("stale T1 with expired T2 on disk refreshes T2 instead of poisoning it", func(t *testing.T) {
-		t.Parallel()
-		env := newTransportTestEnv(t)
-		store, server, script, endpoint, cfg := env.store, env.server, env.script, env.endpoint, env.cfg
-		script.handle("/mcp",
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportOKResponse(),
-			transportOKResponse(),
-		)
-		script.handleJSON("/token", flowTestTokenSuccess("fresh-t3-token", "fresh-r3-refresh", "files:read files:write"))
-		seedTransportToken(t, store, server.URL, endpoint, "stale-t1-token", "old-r1-refresh")
-
-		client := transportNewClientWithNow(t, store, server.Client, endpoint, cfg, transportTestNow)
-		transportWarmUp(t, client, endpoint)
-
-		// Simulate another process having rotated T1 -> T2 earlier, after which T2 expired.
-		expiredAt := transportTestNow.Add(-time.Minute)
-		expiredT2 := seedTransportToken(t, store, server.URL, endpoint, "expired-t2-token", "valid-r2-refresh")
-		expiredT2.Expiry = &expiredAt
-		saveStoreTestToken(t, store, expiredT2)
-		server.ResetRequests()
-
-		resp, err := client.Get(endpoint)
-		if err != nil {
-			t.Fatalf("GET with stale T1 and expired T2: %v", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d, want 200", resp.StatusCode)
-		}
-		transportReadAllAndClose(t, resp)
-
-		mcpReqs := server.RequestsAt("/mcp")
-		if len(mcpReqs) != 1 {
-			t.Fatalf("/mcp requests = %d, want 1 (proactively refreshed T3 without sending stale T1 or expired T2)", len(mcpReqs))
-		}
-		if got := mcpReqs[0].Header.Get("Authorization"); got != "Bearer fresh-t3-token" {
-			t.Fatalf("/mcp Authorization = %q, want refreshed T3 (never stale T1 or expired T2)", got)
-		}
-		tokenReqs := server.RequestsAt("/token")
-		if len(tokenReqs) != 1 {
-			t.Fatalf("/token requests = %d, want 1", len(tokenReqs))
-		}
-		stored := transportMustLoadToken(t, store, server.URL, endpoint)
-		if stored.State != TokenStateOK || stored.AccessToken != "fresh-t3-token" {
-			t.Fatalf("stored token = %+v, want ok with fresh-t3-token", stored)
-		}
-	})
-
-	t.Run("in-flight stale T1 401 with expired T2 on disk refreshes T2 instead of poisoning it", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		cfg := transportTestConfig()
-
-		inFlight := make(chan struct{})
-		release401 := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		unblock := func() { releaseOnce.Do(func() { close(release401) }) }
-		t.Cleanup(unblock)
-
-		var (
-			srvURL, endpoint string
-			mu               sync.Mutex
-			callNum          int
-			seenAuths        []string
-		)
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/prm":
-				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read", "files:write"}, srvURL))
-			case "/.well-known/oauth-authorization-server":
-				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(srvURL, srvURL))
-			case "/token":
-				_ = json.NewEncoder(w).Encode(flowTestTokenSuccess("fresh-t3-token", "fresh-r3-refresh", "files:read files:write"))
-			case "/mcp":
-				mu.Lock()
-				callNum++
-				n := callNum
-				if authHeader := r.Header.Get("Authorization"); authHeader != "" {
-					seenAuths = append(seenAuths, authHeader)
+	expiredAt := transportTestNow.Add(-time.Minute)
+	futureExpiry := transportTestNow.Add(time.Hour)
+	now := transportTestNow
+	cases := []struct {
+		name              string
+		authNow           *time.Time
+		seedSignIn        string
+		tokenAccess       string
+		tokenRefresh      string
+		mcpResponses      func(server *oauthTestServer) []oauthScriptResponse
+		waitMessage       string
+		includeWarmupAuth bool
+		t2Access          string
+		t2Refresh         string
+		t2Expiry          time.Time
+		expectedAuths     []string
+		wantStoredAccess  string
+	}{
+		{
+			name:         "in-flight stale T1 401 with expired T2 on disk refreshes T2 instead of poisoning it",
+			seedSignIn:   "signin-inflight-exp-t2",
+			tokenAccess:  "fresh-t3-token",
+			tokenRefresh: "fresh-r3-refresh",
+			mcpResponses: func(server *oauthTestServer) []oauthScriptResponse {
+				return []oauthScriptResponse{
+					transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+					transportOKResponse(),
+					transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+					transportOKResponse(),
+					{Status: http.StatusInternalServerError},
 				}
-				mu.Unlock()
-				switch n {
-				case 1:
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-				case 2, 4:
-					w.WriteHeader(http.StatusOK)
-				case 3:
-					heldOnce.Do(func() { close(inFlight) })
-					<-release401
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, error="invalid_token", scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-				default:
-					w.WriteHeader(http.StatusInternalServerError)
+			},
+			waitMessage:       "the in-flight stale T1 to reach /mcp",
+			includeWarmupAuth: true,
+			t2Access:          "expired-t2-token",
+			t2Refresh:         "valid-r2-refresh",
+			t2Expiry:          expiredAt,
+			expectedAuths:     []string{"", "Bearer stale-t1-token", "Bearer stale-t1-token", "Bearer fresh-t3-token"},
+		},
+		{
+			name:         "newer unexpired credential rejected with 401 refreshes before marking reauth_required",
+			authNow:      &now,
+			tokenAccess:  "refreshed-t3-token",
+			tokenRefresh: "refreshed-r3-token",
+			mcpResponses: func(server *oauthTestServer) []oauthScriptResponse {
+				return []oauthScriptResponse{
+					transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+					transportOKResponse(),
+					transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+					transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+					transportOKResponse(),
 				}
-			default:
-				w.WriteHeader(http.StatusNotFound)
+			},
+			t2Access:         "revoked-t2-token",
+			t2Refresh:        "valid-r2-refresh",
+			t2Expiry:         futureExpiry,
+			expectedAuths:    []string{"Bearer stale-t1-token", "Bearer revoked-t2-token", "Bearer refreshed-t3-token"},
+			wantStoredAccess: "refreshed-t3-token",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			script := newOAuthScript()
+			server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+			endpoint := server.URL + "/mcp"
+			transportScriptMetadata(script, server, endpoint, server.URL)
+			script.handleJSON("/token", flowTestTokenSuccess(tc.tokenAccess, tc.tokenRefresh, "files:read files:write"))
+			script.handle("/mcp", tc.mcpResponses(server)...)
+
+			rec := seedTransportToken(t, store, server.URL, endpoint, "stale-t1-token", "old-r1-refresh")
+			if tc.seedSignIn != "" {
+				rec.SignInID = tc.seedSignIn
+				saveStoreTestToken(t, store, rec)
 			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
 
-		rec := seedTransportToken(t, store, srvURL, endpoint, "stale-t1-token", "old-r1-refresh")
-		rec.SignInID = "signin-inflight-exp-t2"
-		saveStoreTestToken(t, store, rec)
-
-		client := transportNewClient(t, store, srv.Client(), endpoint, cfg)
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET = (%v, %v), want 200 OK", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
-
-		errCh := make(chan error, 1)
-		go func() {
-			resp, callErr := client.Get(endpoint)
-			if resp != nil {
-				closeResponse(resp)
+			auth := NewAuthenticator(store, server.Client)
+			if tc.authNow != nil {
+				auth.Now = func() time.Time { return *tc.authNow }
 			}
-			errCh <- callErr
-		}()
-		testwait.Receive(t, "the in-flight stale T1 to reach /mcp", inFlight)
-		expiredAt := transportTestNow.Add(-time.Minute)
-		expiredT2 := rec
-		expiredT2.AccessToken = "expired-t2-token"
-		expiredT2.RefreshToken = "valid-r2-refresh"
-		expiredT2.Expiry = &expiredAt
-		saveStoreTestToken(t, store, expiredT2)
-		unblock()
+			client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+			mcpBefore := len(server.RequestsAt("/mcp"))
+			tokenBefore := len(server.RequestsAt("/token"))
 
-		if err := <-errCh; err != nil {
-			t.Fatalf("in-flight stale T1 with expired T2 failed: %v", err)
-		}
-		mu.Lock()
-		got := slices.Clone(seenAuths)
-		mu.Unlock()
-		if !slices.Equal(got, []string{"Bearer stale-t1-token", "Bearer stale-t1-token", "Bearer fresh-t3-token"}) {
-			t.Fatalf("seen Authorization headers = %v, want stale T1 then refreshed T3 (never expired T2)", got)
-		}
-	})
+			type getResult struct {
+				status int
+				err    error
+			}
+			resCh := make(chan getResult, 1)
+			go func() {
+				resp, reqErr := client.Get(endpoint)
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+					closeResponse(resp)
+				}
+				resCh <- getResult{status: status, err: reqErr}
+			}()
+			if tc.waitMessage != "" {
+				testwait.Receive(t, tc.waitMessage, held.Held())
+			} else {
+				<-held.Held()
+			}
 
-	t.Run("newer unexpired credential rejected with 401 refreshes before marking reauth_required", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		oauthServer, script := newTransportOAuthServer(t)
-		cfg := transportTestConfig()
-		script.handleJSON("/token", flowTestTokenSuccess("refreshed-t3-token", "refreshed-r3-token", "files:read files:write"))
+			t2 := rec
+			t2.AccessToken = tc.t2Access
+			t2.RefreshToken = tc.t2Refresh
+			expiry := tc.t2Expiry
+			t2.Expiry = &expiry
+			saveStoreTestToken(t, store, t2)
+			held.Release()
 
-		requestHeld := make(chan struct{})
-		release401 := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		unblock := func() { releaseOnce.Do(func() { close(release401) }) }
-		t.Cleanup(unblock)
-
-		var (
-			mu        sync.Mutex
-			callNum   int
-			seenAuths []string
-		)
-		mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" {
-				http.NotFound(w, r)
+			res := <-resCh
+			mcpReqs := server.RequestsAt("/mcp")
+			if !tc.includeWarmupAuth {
+				mcpReqs = mcpReqs[mcpBefore:]
+			}
+			var auths []string
+			for _, request := range mcpReqs {
+				auths = append(auths, request.Header.Get("Authorization"))
+			}
+			if res.err != nil {
+				t.Fatalf("GET with newer T2 on disk: %v", res.err)
+			}
+			if tc.wantStoredAccess != "" && res.status != http.StatusOK {
+				t.Fatalf("status = %d, want 200 after refreshing T2", res.status)
+			}
+			if !slices.Equal(auths, tc.expectedAuths) {
+				t.Fatalf("/mcp Authorizations = %v, want %v", auths, tc.expectedAuths)
+			}
+			if tc.wantStoredAccess == "" {
 				return
 			}
-			mu.Lock()
-			callNum++
-			n := callNum
-			if n >= 3 {
-				seenAuths = append(seenAuths, r.Header.Get("Authorization"))
+			if tokenReqs := len(server.RequestsAt("/token")) - tokenBefore; tokenReqs != 1 {
+				t.Fatalf("/token requests = %d, want 1", tokenReqs)
 			}
-			mu.Unlock()
-			switch n {
-			case 1:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case 2:
-				w.WriteHeader(http.StatusOK)
-			case 3:
-				heldOnce.Do(func() { close(requestHeld) })
-				<-release401
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "invalid_token", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case 4:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "invalid_token", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			default:
-				w.WriteHeader(http.StatusOK)
+			stored, found, loadErr := store.LoadToken(server.URL, endpoint)
+			if loadErr != nil || !found {
+				t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, loadErr)
 			}
-		}))
-		t.Cleanup(mcpSrv.Close)
-
-		endpoint := mcpSrv.URL + "/mcp"
-		transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-		combinedClient := newMultiTLSClient(t, oauthServer.Client, mcpSrv)
-		seedTransportToken(t, store, oauthServer.URL, endpoint, "stale-t1-token", "old-r1-refresh")
-
-		auth := NewAuthenticator(store, combinedClient)
-		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
-		if err != nil {
-			t.Fatalf("NewHTTPClient: %v", err)
-		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
-		oauthServer.ResetRequests()
-
-		type getResult struct {
-			status int
-			err    error
-		}
-		resCh := make(chan getResult, 1)
-		go func() {
-			resp, reqErr := client.Get(endpoint)
-			status := 0
-			if resp != nil {
-				status = resp.StatusCode
-				closeResponse(resp)
+			if stored.State != TokenStateOK || stored.AccessToken != tc.wantStoredAccess {
+				t.Fatalf("stored token = %+v, want ok with %s", stored, tc.wantStoredAccess)
 			}
-			resCh <- getResult{status: status, err: reqErr}
-		}()
-		<-requestHeld
+		})
+	}
+}
 
-		// While T1 is in flight, another process writes an unexpired-looking T2
-		// (e.g., server clock skew or early revocation) that the server rejects with 401.
-		futureExpiry := transportTestNow.Add(time.Hour)
-		unexpiredT2 := seedTransportToken(t, store, oauthServer.URL, endpoint, "revoked-t2-token", "valid-r2-refresh")
-		unexpiredT2.Expiry = &futureExpiry
-		saveStoreTestToken(t, store, unexpiredT2)
-		unblock()
-
-		res := <-resCh
-		if res.err != nil {
-			t.Fatalf("GET after rejected newer T2: %v", res.err)
-		}
-		if res.status != http.StatusOK {
-			t.Fatalf("status = %d, want 200 after refreshing T2", res.status)
-		}
-
-		mu.Lock()
-		gotAuths := slices.Clone(seenAuths)
-		mu.Unlock()
-		wantAuth := []string{"Bearer stale-t1-token", "Bearer revoked-t2-token", "Bearer refreshed-t3-token"}
-		if !slices.Equal(gotAuths, wantAuth) {
-			t.Fatalf("/mcp Authorizations = %v, want %v", gotAuths, wantAuth)
-		}
-		if tokenReqs := oauthServer.RequestsAt("/token"); len(tokenReqs) != 1 {
-			t.Fatalf("/token requests = %d, want 1", len(tokenReqs))
-		}
-		stored, found, loadErr := store.LoadToken(oauthServer.URL, endpoint)
-		if loadErr != nil || !found {
-			t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, loadErr)
-		}
-		if stored.State != TokenStateOK || stored.AccessToken != "refreshed-t3-token" {
-			t.Fatalf("stored token = %+v, want ok with refreshed-t3-token", stored)
-		}
-	})
+func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
+	t.Parallel()
 
 	t.Run("cold connect with expired ok token refreshes without sending expired bearer", func(t *testing.T) {
 		t.Parallel()
@@ -2574,4 +2438,155 @@ func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
 			t.Fatalf("on-disk token = %+v, want t4-access left ok (never marked reauth_required without attempted refresh)", stored)
 		}
 	})
+}
+
+func TestAuthenticator_WarmRoundTripRefreshesExpiredToken(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name                 string
+		method               string
+		payload              []byte
+		seedAccess           string
+		seedRefresh          string
+		seedSignIn           string
+		seedExpiry           time.Duration
+		advanceClock         bool
+		rotateExpired        bool
+		rotateExpiredAccess  string
+		rotateExpiredRefresh string
+		refreshedAccess      string
+		refreshedRefresh     string
+		checkStored          bool
+	}{
+		{
+			name:                 "GET after another process rotates to an expired record refreshes instead of reusing it",
+			method:               http.MethodGet,
+			seedAccess:           "stale-t1-token",
+			seedRefresh:          "old-r1-refresh",
+			rotateExpired:        true,
+			rotateExpiredAccess:  "expired-t2-token",
+			rotateExpiredRefresh: "valid-r2-refresh",
+			refreshedAccess:      "fresh-t3-token",
+			refreshedRefresh:     "fresh-r3-refresh",
+			checkStored:          true,
+		},
+		{
+			name:                 "non-replayable POST after another process rotates to an expired record proactively refreshes it",
+			method:               http.MethodPost,
+			payload:              bytes.Repeat([]byte("z"), maxReplayRequestBodyBytes+32),
+			seedAccess:           "warm-t1-token",
+			seedRefresh:          "warm-r1-refresh",
+			seedSignIn:           "signin-warm-rot-exp",
+			rotateExpired:        true,
+			rotateExpiredAccess:  "rotated-expired-t2",
+			rotateExpiredRefresh: "rotated-r2-refresh",
+			refreshedAccess:      "proactive-t3-token",
+			refreshedRefresh:     "proactive-r3-refresh",
+		},
+		{
+			name:             "non-replayable POST after expiry passes proactively refreshes before dispatch",
+			method:           http.MethodPost,
+			payload:          bytes.Repeat([]byte("a"), maxReplayRequestBodyBytes+32),
+			seedAccess:       "proactive-old-token",
+			seedRefresh:      "proactive-refresh",
+			seedSignIn:       "signin-proactive-1",
+			seedExpiry:       time.Hour,
+			advanceClock:     true,
+			refreshedAccess:  "proactive-fresh-token",
+			refreshedRefresh: "proactive-rotated-refresh",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTransportTestEnv(t)
+			store, server, script, endpoint, cfg := env.store, env.server, env.script, env.endpoint, env.cfg
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportOKResponse(),
+			)
+			script.handleJSON("/token", flowTestTokenSuccess(tc.refreshedAccess, tc.refreshedRefresh, "files:read files:write"))
+			rec := seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+			if tc.seedSignIn != "" {
+				rec.SignInID = tc.seedSignIn
+			}
+			rec.SignInGeneration = 1
+			if tc.seedExpiry != 0 {
+				expiry := transportTestNow.Add(tc.seedExpiry)
+				rec.Expiry = &expiry
+			}
+			saveStoreTestToken(t, store, rec)
+
+			var clockMu sync.Mutex
+			currentNow := transportTestNow
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time {
+				clockMu.Lock()
+				defer clockMu.Unlock()
+				return currentNow
+			}
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+
+			if tc.rotateExpired {
+				expiredAt := transportTestNow.Add(-time.Minute)
+				rotated := rec
+				rotated.AccessToken = tc.rotateExpiredAccess
+				rotated.RefreshToken = tc.rotateExpiredRefresh
+				rotated.Expiry = &expiredAt
+				saveStoreTestToken(t, store, rotated)
+			}
+			if tc.advanceClock {
+				clockMu.Lock()
+				currentNow = transportTestNow.Add(2 * time.Hour)
+				clockMu.Unlock()
+			}
+			server.ResetRequests()
+
+			var req *http.Request
+			if tc.payload != nil {
+				req, err = http.NewRequest(tc.method, endpoint, io.NopCloser(bytes.NewReader(tc.payload)))
+				if err == nil {
+					req.GetBody = nil
+				}
+			} else {
+				req, err = http.NewRequest(tc.method, endpoint, nil)
+			}
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("%s with expired token: %v", tc.method, err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				closeResponse(resp)
+				t.Fatalf("%s status = %d, want 200", tc.method, resp.StatusCode)
+			}
+			transportReadAllAndClose(t, resp)
+
+			mcpReqs := server.RequestsAt("/mcp")
+			if len(mcpReqs) != 1 {
+				t.Fatalf("/mcp requests = %d, want 1", len(mcpReqs))
+			}
+			wantAuth := "Bearer " + tc.refreshedAccess
+			if got := mcpReqs[0].Header.Get("Authorization"); got != wantAuth {
+				t.Fatalf("/mcp Authorization = %q, want %q", got, wantAuth)
+			}
+			if tokenReqs := server.RequestsAt("/token"); len(tokenReqs) != 1 {
+				t.Fatalf("/token requests = %d, want 1", len(tokenReqs))
+			}
+			if tc.checkStored {
+				stored := transportMustLoadToken(t, store, server.URL, endpoint)
+				if stored.State != TokenStateOK || stored.AccessToken != tc.refreshedAccess {
+					t.Fatalf("stored token = %+v, want ok with %s", stored, tc.refreshedAccess)
+				}
+			}
+		})
+	}
 }

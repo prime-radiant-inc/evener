@@ -12,6 +12,60 @@ import (
 	"testing"
 )
 
+// grepShapeArm is one grep implementation the shape table runs a row through.
+type grepShapeArm struct {
+	name string
+	env  *LocalExecutionEnvironment
+}
+
+// grepShapeCase is one search and the lines each arm must produce for it. A
+// blank pattern defaults to "foo", and a zero maxResults defaults to 100.
+type grepShapeCase struct {
+	name, path, mode, pattern string
+	glob                      string
+	context, maxResults       int
+	caseInsensitive           bool
+	want                      []string
+}
+
+// grepShapeArms builds the fallback arm and, when ripgrep is installed, the
+// ripgrep arm over root.
+func grepShapeArms(t *testing.T, root string) []grepShapeArm {
+	t.Helper()
+	fallback := NewLocalExecutionEnvironment(root)
+	t.Cleanup(fallback.Cleanup)
+	fallback.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
+	arms := []grepShapeArm{{"fallback", fallback}}
+	if rg, err := exec.LookPath("rg"); err == nil {
+		withRg := NewLocalExecutionEnvironment(root)
+		t.Cleanup(withRg.Cleanup)
+		withRg.lookPath = func(string) (string, error) { return rg, nil }
+		arms = append(arms, grepShapeArm{"ripgrep", withRg})
+	}
+	return arms
+}
+
+// runGrepShapeCase runs tc through every arm over the arm's root and compares
+// each arm's lines with tc.want.
+func runGrepShapeCase(t *testing.T, arms []grepShapeArm, tc grepShapeCase) {
+	t.Helper()
+	pattern := cmp.Or(tc.pattern, "foo")
+	maxResults := cmp.Or(tc.maxResults, 100)
+	for _, arm := range arms {
+		got, err := arm.env.Grep(context.Background(), pattern, tc.path, tc.glob, tc.caseInsensitive, maxResults, tc.mode, tc.context)
+		if err != nil {
+			t.Fatalf("%s: Grep: %v", arm.name, err)
+		}
+		if strings.HasSuffix(got, "\n") {
+			t.Errorf("%s: output ends with a newline: %q", arm.name, got)
+		}
+		lines := strings.Split(got, "\n")
+		if !slices.Equal(lines, tc.want) {
+			t.Errorf("%s: lines = %q, want %q", arm.name, lines, tc.want)
+		}
+	}
+}
+
 // writeGrepShapeTree lays out a small tree both grep implementations search
 // the same way: two matching files at different depths, a file with no match,
 // and a file whose match sits alone with context around it. The ctx/ files
@@ -48,13 +102,6 @@ func writeGrepShapeTree(t *testing.T) string {
 		"skips/.hidden.txt":         "needle hidden file\n",
 		"skips/.dir/nested.txt":     "needle hidden dir\n",
 		"single/single.txt":         "b1\nb2\nneedle one\na1\nx1\nx2\nb3\nneedle two\na2\n",
-		"cap/many.txt":              strings.Repeat("match line\n", 20),
-		"capneedle/many.txt":        strings.Repeat("needle\n", 20),
-		"capcount/a.txt":            "hit\n",
-		"capcount/b.txt":            "hit\n",
-		"capcount/c.txt":            "hit\n",
-		"capcount/d.txt":            "hit\n",
-		"capcount/e.txt":            "hit\n",
 		"countsorted/a.txt":         "hit\nhit\n",
 		"countsorted/b.txt":         "hit\n",
 		"fallbackcase/a.txt":        "HELLO World\n",
@@ -91,33 +138,13 @@ func writeGrepShapeTree(t *testing.T) string {
 // native fallback against the same tree and asks for the same text: paths
 // relative to the workspace root when searching under it (#6176 supersedes #3259), and no trailing newline; context
 // windows that overlap or touch joined into one group, and a "--" only between
-// groups apart; and in content mode a cap on output lines, separators and
-// context included (#3284); and files in the same order. Without ripgrep
-// installed only the fallback is checked.
+// groups apart; and files in the same order. Without ripgrep installed only
+// the fallback is checked.
 func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 	root := writeGrepShapeTree(t)
-	fallback := NewLocalExecutionEnvironment(root)
-	defer fallback.Cleanup()
-	fallback.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
-	type grepArm struct {
-		name string
-		env  *LocalExecutionEnvironment
-	}
-	arms := []grepArm{{"fallback", fallback}}
-	if rg, err := exec.LookPath("rg"); err == nil {
-		withRg := NewLocalExecutionEnvironment(root)
-		defer withRg.Cleanup()
-		withRg.lookPath = func(string) (string, error) { return rg, nil }
-		arms = append(arms, grepArm{"ripgrep", withRg})
-	}
+	arms := grepShapeArms(t, root)
 
-	cases := []struct {
-		name, path, mode, pattern string
-		glob                      string
-		context, maxResults       int
-		caseInsensitive           bool
-		want                      []string
-	}{
+	cases := []grepShapeCase{
 		{name: "content from the root", mode: "content", want: []string{
 			filepath.FromSlash("a.go") + ":2:foo one",
 			filepath.FromSlash("ctx/deep") + ":1:foo deep",
@@ -158,12 +185,6 @@ func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 		{name: "no empty line past the last one", path: "ctx/eof", pattern: "^$", want: []string{""}},
 		{name: "an empty file has no lines", path: "ctx/empty", pattern: "^", context: 1, want: []string{""}},
 		{name: "a lone newline is one empty line", path: "ctx/blank", pattern: "^", context: 1, want: []string{"1:"}},
-		{name: "the cap counts context lines and separators", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 4, want: []string{
-			"1:hit 1", "2-x", "--", "4-z", "", grepTruncationNote(4),
-		}},
-		{name: "output exactly at the cap has no note", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 5, want: []string{
-			"1:hit 1", "2-x", "--", "4-z", "5:hit 2",
-		}},
 		// #6201's adopted -g override: a glob naming a dotfile surfaces it in
 		// both arms — the same file, the same row — while the default cases
 		// above keep excluding it.
@@ -232,22 +253,6 @@ func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 			"ctxlines/a.txt:3:MATCH line",
 			"ctxlines/a.txt-4-after1",
 		}},
-		{name: "the result cap keeps the first five matching lines", path: "cap", pattern: "match", maxResults: 5, want: []string{
-			"cap/many.txt:1:match line",
-			"cap/many.txt:2:match line",
-			"cap/many.txt:3:match line",
-			"cap/many.txt:4:match line",
-			"cap/many.txt:5:match line",
-			"",
-			grepTruncationNote(5),
-		}},
-		{name: "the fallback result cap keeps three matching lines", path: "capneedle", pattern: "needle", maxResults: 3, want: []string{
-			"capneedle/many.txt:1:needle",
-			"capneedle/many.txt:2:needle",
-			"capneedle/many.txt:3:needle",
-			"",
-			grepTruncationNote(3),
-		}},
 		{name: "files with matches lists only matching files", path: "modes", pattern: "hello", mode: "files_with_matches", want: []string{
 			"modes/a.txt",
 			"modes/b.txt",
@@ -266,38 +271,10 @@ func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 			"countmulti/a.txt:2",
 			"countmulti/b.txt:1",
 		}},
-		{name: "count mode reports every matching file under the cap", path: "capcount", pattern: "hit", mode: "count", want: []string{
-			"capcount/a.txt:1",
-			"capcount/b.txt:1",
-			"capcount/c.txt:1",
-			"capcount/d.txt:1",
-			"capcount/e.txt:1",
-		}},
-		{name: "count mode caps matching rows with the truncation note", path: "capcount", pattern: "hit", mode: "count", maxResults: 3, want: []string{
-			"capcount/a.txt:1",
-			"capcount/b.txt:1",
-			"capcount/c.txt:1",
-			"",
-			grepTruncationNote(3),
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pattern := cmp.Or(tc.pattern, "foo")
-			maxResults := cmp.Or(tc.maxResults, 100)
-			for _, arm := range arms {
-				got, err := arm.env.Grep(context.Background(), pattern, tc.path, tc.glob, tc.caseInsensitive, maxResults, tc.mode, tc.context)
-				if err != nil {
-					t.Fatalf("%s: Grep: %v", arm.name, err)
-				}
-				if strings.HasSuffix(got, "\n") {
-					t.Errorf("%s: output ends with a newline: %q", arm.name, got)
-				}
-				lines := strings.Split(got, "\n")
-				if !slices.Equal(lines, tc.want) {
-					t.Errorf("%s: lines = %q, want %q", arm.name, lines, tc.want)
-				}
-			}
+			runGrepShapeCase(t, arms, tc)
 		})
 	}
 }

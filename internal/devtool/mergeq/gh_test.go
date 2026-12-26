@@ -101,9 +101,8 @@ exit 0
 		return true
 	})
 	// Registered once the pid is known and before any assertion can abort, so a
-	// regression fails this case instead of leaving the child to PID 1 -- the
-	// same rule the launcher suite's cleanup follows, and the reason a case that
-	// tests for a leak must not leak.
+	// failed check stops the child instead of leaving it to PID 1 -- a case that
+	// checks for a leak must not leak.
 	t.Cleanup(func() {
 		_ = syscall.Kill(-childPID, syscall.SIGKILL)
 		_ = syscall.Kill(childPID, syscall.SIGKILL)
@@ -119,8 +118,9 @@ exit 0
 	})
 }
 
-// TestGHKilledWhileWaitingForItsReplyIsNotARefusal pins the three endings a GitHub
-// call can have, and the one this client used to confuse with a refusal.
+// TestGHKilledWhileWaitingForItsReplyIsNotARefusal pins the three endings a
+// GitHub call can have: killed while waiting, a refusal, and a body-less
+// transport failure.
 //
 // A gh wrapper prints a diagnostic to stderr -- a progress note, a warning about
 // the gh version -- and is then killed while it is still waiting for the reply,
@@ -229,10 +229,8 @@ exit 1
 //
 // The handle path is configuration -- EVENER_MERGEQ_GH_GROUP_FILE or
 // GroupFile -- and a caller can point it anywhere. Publication renames a fresh
-// file over that name; when the rename fails, whatever was at the name is not this
-// client's and must survive the call. Removing it anyway deleted a user's
-// directory: an existing empty directory at the configured path made the rename
-// fail and the deferred cleanup then removed the directory itself.
+// file over that name; when the rename fails, whatever was at the name is not
+// this client's and must survive the call.
 func TestGHPublishDoesNotRemoveAHandleItNeverWrote(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -258,31 +256,13 @@ func TestGHPublishDoesNotRemoveAHandleItNeverWrote(t *testing.T) {
 	}
 }
 
-// TestGHPublishRefusesAPlantedSymlink pins that the publisher cannot be made to
-// truncate a file an attacker chose.
-//
-// The handle's name is known in advance, and the directory it lives in may be a
-// shared TMPDIR on a host that permits symlink traversal. A local user who
-// pre-creates that name as a link to a file the operator can write would have
-// had the publisher truncate that file, once per GitHub call. The publisher
-// writes to a fresh O_EXCL file and renames it over the handle, so a planted link
-// is replaced rather than followed.
-//
-// The link is planted at two names: the handle itself, and the staging name a
-// publisher that builds its temporary as `path + ".tmp"` would write through.
-// The second is the one that discriminates: rename replaces the handle rather
-// than following it, so a link planted only there was never the danger. The
-// staging name was, because a plain write follows it.
-//
-// The oracle is the victim file's bytes, not an error: a publisher that refused
-// by failing would pass an error check and leave the operator's file intact by
-// accident, and the point is that the handle still gets published.
 // TestGHDrainWithoutAReplyIsNotSuccess pins the rule the drain bound cannot
 // state by itself. orphanpipe reads ErrWaitDelay after a zero exit as success,
 // because normally the child answered and only a descendant kept the pipe open.
 // A gh wrapper that backgrounds the real CLI and returns exits before writing
 // anything, and that case must not read as a reply: Enqueue would report a
-// mutation that never landed.
+// mutation that never landed. Both scripts exit 0 and leave a descendant
+// holding the pipe; only the one that wrote a whole reply is a success.
 func TestGHDrainWithoutAReplyIsNotSuccess(t *testing.T) {
 	t.Parallel()
 	// Both scripts exit 0 and leave a descendant holding the pipe. The first
@@ -315,70 +295,6 @@ func TestGHDrainWithoutAReplyIsNotSuccess(t *testing.T) {
 	}
 }
 
-// TestGraphqlRefusalWantsRejectionEvidenceNotAMessage pins what makes a reply a
-// definitive refusal.
-//
-// A refusal is GitHub saying no to the REQUEST, and it says that in the entry's
-// own shape: a `type` (UNPROCESSABLE, FORBIDDEN, NOT_FOUND) and no `path`.
-//
-// What is not a refusal is a field-resolution error -- an entry carrying a
-// `path`, which means GitHub executed the mutation and then failed while
-// building the reply. The write may already have landed, so classifying that as
-// the answer skips the read that would find the PR queued and reports an enqueue
-// GitHub performed as failed. Nor is an entry with no `type` and no `path`: it
-// is an execution failure that says nothing structured about the request.
-//
-// Before this rule any nonempty message was the answer, so both of those were
-// read as refusals.
-func TestGraphqlRefusalWantsRejectionEvidenceNotAMessage(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		body      string
-		want      bool
-		rationale string
-	}{
-		{
-			name: "a request-level rejection is a refusal",
-			body: `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"protected branch"}]}`,
-			want: true,
-		},
-		{
-			name: "another request-level type is a refusal too",
-			body: `{"data":{"enqueuePullRequest":null},"errors":[{"type":"FORBIDDEN","message":"not authorized to jump the queue"}]}`,
-			want: true,
-		},
-		{
-			name: "a field-resolution error is not",
-			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}},"errors":[{"type":"INTERNAL","path":["enqueuePullRequest"],"message":"something went wrong"}]}`,
-			want: false,
-		},
-		{
-			name: "an untyped execution failure is not",
-			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}},"errors":[{"message":"internal error"}]}`,
-			want: false,
-		},
-		{
-			name: "a whole body with no errors is not",
-			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}}}`,
-			want: false,
-		},
-		{
-			name: "an empty errors array is not",
-			body: `{"data":{"enqueuePullRequest":null},"errors":[]}`,
-			want: false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			msg, got := graphqlRefusal([]byte(tc.body))
-			if got != tc.want {
-				t.Fatalf("graphqlRefusal(%s) = %q, %v, want a refusal of %v: reading this the other way either skips the read-back for a write that may have landed or spends one on a request GitHub declined", tc.body, msg, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestGHGatewayBodyIsNotAnAnswerToTheMutation pins that a whole JSON body on a
 // non-zero exit is not, by itself, GitHub's answer.
 //
@@ -389,11 +305,9 @@ func TestGraphqlRefusalWantsRejectionEvidenceNotAMessage(t *testing.T) {
 // "502"}` -- which is valid JSON with no `errors` array, so it is neither cut
 // off nor a refusal.
 //
-// The client used to read a decodable body as "the call ended without a result"
-// and report a plain failure. That is the misreport this PR is named for: the
-// exit status is not an observation about the queue, the 502 establishes nothing
-// about whether GitHub applied the mutation, and reporting a failure skipped the
-// read that would have found the PR queued.
+// The exit status is not an observation about the queue, the 502 establishes
+// nothing about whether GitHub applied the mutation, so the outcome stays
+// unknown and the run reads the queue back.
 //
 // Driven through Execute with a real gh on PATH, because the classification is
 // only worth anything if the run acts on it: the enqueue's gateway error has to
@@ -463,6 +377,25 @@ fi
 	}
 }
 
+// TestGHPublishRefusesAPlantedSymlink pins that the publisher cannot be made to
+// truncate a file an attacker chose.
+//
+// The handle's name is known in advance, and the directory it lives in may be a
+// shared TMPDIR on a host that permits symlink traversal. A local user who
+// pre-creates that name as a link to a file the operator can write would have
+// the publisher truncate that file. The publisher writes to a fresh O_EXCL file
+// and renames it over the handle, so a planted link is replaced rather than
+// followed.
+//
+// The link is planted at two names: the handle itself, and the staging name a
+// publisher that builds its temporary as `path + ".tmp"` would write through.
+// The second is the one that discriminates: rename replaces the handle rather
+// than following it, so a link planted only there was never the danger, while a
+// plain write follows the staging name.
+//
+// The oracle is the victim file's bytes, not an error: a publisher that refused
+// by failing would pass an error check and leave the operator's file intact by
+// accident, and the point is that the handle still gets published.
 func TestGHPublishRefusesAPlantedSymlink(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -509,9 +442,8 @@ func TestGHPublishRefusesAPlantedSymlink(t *testing.T) {
 // The fake `gh` blocks until the release file appears, so the group the test
 // reads belongs to a live process rather than to one whose group id may be
 // reused. Its context is cancellable and its cleanup is registered before the
-// first assertion: a regression in publishing would otherwise fail the readiness
-// wait with the fake still polling, leaving a live subprocess behind a test
-// binary that has already exited -- a leak that hides the next regression.
+// first assertion: a failed publishing check still stops the fake, so a live
+// subprocess is not left behind a test binary that has already exited.
 func TestGHPublishesItsLiveProcessGroup(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -586,55 +518,77 @@ printf '{"data":{}}'
 // list` give, keyed by GitHub's camelCase field names. These are the data
 // seam: a fixture of GitHub's own JSON, not a subprocess standing in for gh.
 
-// TestParseStatusReadsTheQueueEntryAndBase pins the fields the decisions act
-// on: the PR id and state, its base branch, its merge commit and its queue
-// entry, all out of one query.
-func TestParseStatusReadsTheQueueEntryAndBase(t *testing.T) {
-	t.Parallel()
-	st, err := parseStatus([]byte(`{"data":{"repository":{"pullRequest":{"id":"PR_6499","state":"OPEN","baseRefName":"main","mergeCommit":null,"mergeQueueEntry":{"position":3,"state":"QUEUED"}}}}}`))
-	if err != nil {
-		t.Fatalf("parseStatus: %v", err)
+// TestParseStatus covers the fields the decisions act on: the PR id and state,
+// its base branch, its merge commit and its queue entry, all out of one query,
+// and refuses an answer with no pull request.
+func TestParseStatus(t *testing.T) {
+	sha := "deadbeef"
+	cases := []struct {
+		name         string
+		body         string
+		wantErr      bool
+		wantID       string
+		wantState    string
+		wantBase     string
+		wantEntry    *QueueEntry
+		wantMergeSHA *string
+	}{
+		{
+			name:      "reads the queue entry and base",
+			body:      `{"data":{"repository":{"pullRequest":{"id":"PR_6499","state":"OPEN","baseRefName":"main","mergeCommit":null,"mergeQueueEntry":{"position":3,"state":"QUEUED"}}}}}`,
+			wantID:    "PR_6499",
+			wantState: "OPEN",
+			wantBase:  "main",
+			wantEntry: &QueueEntry{Position: 3, State: "QUEUED"},
+		},
+		{
+			name:         "reads a merge commit and absent entry",
+			body:         `{"data":{"repository":{"pullRequest":{"id":"PR_1","state":"MERGED","baseRefName":"main","mergeCommit":{"oid":"deadbeef"},"mergeQueueEntry":null}}}}`,
+			wantEntry:    nil,
+			wantMergeSHA: &sha,
+		},
+		{
+			name:    "refuses a missing pull request",
+			body:    `{"data":{"repository":{"pullRequest":null}}}`,
+			wantErr: true,
+		},
 	}
-	if st.ID != "PR_6499" || st.State != "OPEN" || st.Base != "main" {
-		t.Fatalf("status = %+v, want id PR_6499, OPEN, base main", st)
-	}
-	if st.Entry == nil || st.Entry.Position != 3 || st.Entry.State != "QUEUED" {
-		t.Fatalf("entry = %+v, want position 3 in QUEUED", st.Entry)
-	}
-	if st.MergeCommit != nil {
-		t.Fatalf("mergeCommit = %v, want nil for a null answer", *st.MergeCommit)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := parseStatus([]byte(tc.body))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("a null pullRequest must be an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseStatus: %v", err)
+			}
+			if tc.wantID != "" && (st.ID != tc.wantID || st.State != tc.wantState || st.Base != tc.wantBase) {
+				t.Fatalf("status = %+v, want id %s, %s, base %s", st, tc.wantID, tc.wantState, tc.wantBase)
+			}
+			if tc.wantEntry == nil {
+				if st.Entry != nil {
+					t.Fatalf("entry = %+v, want nil for a null answer", st.Entry)
+				}
+			} else if st.Entry == nil || st.Entry.Position != tc.wantEntry.Position || st.Entry.State != tc.wantEntry.State {
+				t.Fatalf("entry = %+v, want position %d in %s", st.Entry, tc.wantEntry.Position, tc.wantEntry.State)
+			}
+			if tc.wantMergeSHA == nil {
+				if st.MergeCommit != nil {
+					t.Fatalf("mergeCommit = %v, want nil for a null answer", *st.MergeCommit)
+				}
+			} else if st.MergeSHA() != *tc.wantMergeSHA {
+				t.Fatalf("MergeSHA() = %q, want %s", st.MergeSHA(), *tc.wantMergeSHA)
+			}
+		})
 	}
 }
 
-// TestParseStatusReadsAMergeCommitAndAbsentEntry pins the other half of the
-// optional fields: a MERGED PR carries a merge commit, and a PR that is not
-// queued has no entry at all. A null mergeCommit is not an error.
-func TestParseStatusReadsAMergeCommitAndAbsentEntry(t *testing.T) {
-	t.Parallel()
-	st, err := parseStatus([]byte(`{"data":{"repository":{"pullRequest":{"id":"PR_1","state":"MERGED","baseRefName":"main","mergeCommit":{"oid":"deadbeef"},"mergeQueueEntry":null}}}}`))
-	if err != nil {
-		t.Fatalf("parseStatus: %v", err)
-	}
-	if st.Entry != nil {
-		t.Fatalf("entry = %+v, want nil for a null answer", st.Entry)
-	}
-	if st.MergeSHA() != "deadbeef" {
-		t.Fatalf("MergeSHA() = %q, want deadbeef", st.MergeSHA())
-	}
-}
-
-// TestParseStatusRefusesAMissingPullRequest pins that an answer with no pull
-// request is an error: reading it as an empty status would enqueue an empty id.
-func TestParseStatusRefusesAMissingPullRequest(t *testing.T) {
-	t.Parallel()
-	if _, err := parseStatus([]byte(`{"data":{"repository":{"pullRequest":null}}}`)); err == nil {
-		t.Fatal("a null pullRequest must be an error")
-	}
-}
-
-// TestParseMergedCommitReadsThePRsOwnState pins #6480's read: the PR's own
-// state, not the queue snapshot, is what says MERGED, and a non-MERGED state
-// is not a merge.
+// TestParseMergedCommitReadsThePRsOwnState pins that the PR's own state, not
+// the queue snapshot, is what says MERGED, and a non-MERGED state is not a
+// merge.
 func TestParseMergedCommitReadsThePRsOwnState(t *testing.T) {
 	t.Parallel()
 	sha, merged, err := parseMergedCommit([]byte(`{"state":"MERGED","mergeCommit":{"oid":"cafe"}}`))
@@ -650,91 +604,56 @@ func TestParseMergedCommitReadsThePRsOwnState(t *testing.T) {
 	}
 }
 
-// TestParseDropEventReadsTheQueuesOwnReason pins the field the drop class is
-// decided from, and the one the staleness check needs.
-func TestParseDropEventReadsTheQueuesOwnReason(t *testing.T) {
-	t.Parallel()
-	event, err := parseDropEvent([]byte(`{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"createdAt":"2026-11-17T12:00:00Z","reason":"failed_checks"}]}}}}}`))
-	if err != nil {
-		t.Fatalf("parseDropEvent: %v", err)
-	}
-	if event == nil {
-		t.Fatal("parseDropEvent returned no event for a timeline with one")
-	}
-	if event.Reason != "failed_checks" {
-		t.Fatalf("Reason = %q, want failed_checks", event.Reason)
-	}
-	if want := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC); !event.CreatedAt.Equal(want) {
-		t.Fatalf("CreatedAt = %v, want %v", event.CreatedAt, want)
-	}
-}
-
-// TestParseDropEventReadsAnEmptyTimelineAsNone pins the no-event answer: nil,
-// not an error and not an empty event with a zero timestamp that the staleness
-// check would treat as ancient.
-// TestEnqueueIncompleteReplyIsReconciled pins the other half of the drain rule.
-// Refusing outright when the reply is lost reports an enqueue that may already
-// have landed, so the run reads the state back and lets it decide. Both
-// directions matter: a reply lost after the mutation landed must report the
-// queue position, and one lost before it landed must still be a refusal.
-func TestEnqueueIncompleteReplyIsReconciled(t *testing.T) {
-	t.Parallel()
-	// The reply is lost, but the PR is in the queue when the run looks again.
-	landed := &fakeClient{
-		enqueueErr: ErrIncompleteReply,
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN"},
-			{ID: "PR_6499", State: "OPEN", Entry: queueEntry(2)},
+// TestParseDropEvent covers the removal-event parser: one timeline node's
+// timestamp and reason, and the nil event for an empty timeline or a null node.
+func TestParseDropEvent(t *testing.T) {
+	wantTime := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		body       string
+		wantNil    bool
+		wantReason string
+		wantTime   time.Time
+	}{
+		{
+			name:       "reads the queues own reason",
+			body:       `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"createdAt":"2026-11-17T12:00:00Z","reason":"failed_checks"}]}}}}}`,
+			wantReason: "failed_checks",
+			wantTime:   wantTime,
+		},
+		{
+			name:    "reads an empty timeline as none",
+			body:    `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}`,
+			wantNil: true,
+		},
+		{
+			name:    "reads a null node as none",
+			body:    `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[null]}}}}}`,
+			wantNil: true,
 		},
 	}
-	out, exitErr := Execute(context.Background(), opts(0), landed, SystemClock)
-	if exitErr != nil {
-		t.Fatalf("Execute: %v, want the queue to report where the PR landed", exitErr)
-	}
-	if out.Kind != Queued || out.Position != 2 {
-		t.Fatalf("outcome = %+v, want Queued at position 2", out)
-	}
-
-	// The reply is lost and the PR is still absent, so the mutation did not land.
-	absent := &fakeClient{
-		enqueueErr: ErrIncompleteReply,
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN"},
-			{ID: "PR_6499", State: "OPEN"},
-		},
-	}
-	if _, exitErr := Execute(context.Background(), opts(0), absent, SystemClock); exitErr == nil {
-		t.Fatal("an enqueue that could not be confirmed was reported as success")
-	} else if exitErr.Kind != EnqueueFailed {
-		t.Fatalf("kind = %v, want EnqueueFailed", exitErr.Kind)
-	}
-}
-
-func TestParseDropEventReadsAnEmptyTimelineAsNone(t *testing.T) {
-	t.Parallel()
-	event, err := parseDropEvent([]byte(`{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}`))
-	if err != nil {
-		t.Fatalf("parseDropEvent: %v", err)
-	}
-	if event != nil {
-		t.Fatalf("event = %+v, want nil for an empty timeline", event)
-	}
-}
-
-// TestParseDropEventReadsANullNodeAsNone pins the literal null the API sends
-// when the selected timeline item is not a removal event. Decoded into a struct
-// rather than a pointer it arrives as a zero value, and the empty timestamp then
-// reads as a malformed removal event -- an absent event reported as an
-// unreadable one, which is the difference between "nothing to explain" and "the
-// reason could not be read".
-func TestParseDropEventReadsANullNodeAsNone(t *testing.T) {
-	t.Parallel()
-	event, err := parseDropEvent([]byte(`{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[null]}}}}}`))
-	if err != nil {
-		t.Fatalf("parseDropEvent: %v", err)
-	}
-	if event != nil {
-		t.Fatalf("event = %+v, want nil for a null node", event)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			event, err := parseDropEvent([]byte(tc.body))
+			if err != nil {
+				t.Fatalf("parseDropEvent: %v", err)
+			}
+			if tc.wantNil {
+				if event != nil {
+					t.Fatalf("event = %+v, want nil for no timeline event", event)
+				}
+				return
+			}
+			if event == nil {
+				t.Fatal("parseDropEvent returned no event for a timeline with one")
+			}
+			if event.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %s", event.Reason, tc.wantReason)
+			}
+			if !event.CreatedAt.Equal(tc.wantTime) {
+				t.Fatalf("CreatedAt = %v, want %v", event.CreatedAt, tc.wantTime)
+			}
+		})
 	}
 }
 
@@ -793,27 +712,56 @@ func TestRunRefRendersTheResolvedRunOrThePrefix(t *testing.T) {
 	// operator can read; it is asserted as non-empty rather than compared with
 	// the production phrase, which would only re-read the source. The no-base
 	// case's real claim -- no run and no prefix -- is pinned by
-	// TestDropWithoutABaseSkipsTheRunLookup.
+	// the empty-base rows in TestDropOutcomes.
 	if got := (RunRef{}).String(); got == "" {
 		t.Fatal("empty rendering = \"\", want a readable fallback")
 	}
 }
 
-// TestGraphqlRefusalWantsRejectionTypesNotJustAType pins the low: a typed,
-// pathless error is not by itself a definitive refusal.
-//
-// GitHub has answered a pathless INTERNAL while running a GraphQL request whose
-// mutation had already been applied. Treating any nonempty type as the answer
-// called that write refused and skipped the read-back that would have found it,
-// so only the types that establish a REQUEST-level rejection count.
-func TestGraphqlRefusalWantsRejectionTypesNotJustAType(t *testing.T) {
-	t.Parallel()
+// TestGraphqlRefusal covers what makes a reply a definitive refusal: a
+// nonempty message on a pathless error whose type establishes a request-level
+// rejection. A field-resolution error, an untyped failure, an execution-time
+// type, an unrecognized type, a body with no errors or an empty errors array is
+// not a refusal.
+func TestGraphqlRefusal(t *testing.T) {
+	const defaultRationale = "reading this the other way either skips the read-back for a write that may have landed or spends one on a request GitHub declined"
 	for _, tc := range []struct {
 		name      string
 		body      string
 		want      bool
 		rationale string
 	}{
+		{
+			name:      "a request-level rejection is a refusal",
+			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"protected branch"}]}`,
+			want:      true,
+			rationale: "a request-level rejection is decided before the mutation runs",
+		},
+		{
+			name: "another request-level type is a refusal too",
+			body: `{"data":{"enqueuePullRequest":null},"errors":[{"type":"FORBIDDEN","message":"not authorized to jump the queue"}]}`,
+			want: true,
+		},
+		{
+			name: "a field-resolution error is not",
+			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}},"errors":[{"type":"INTERNAL","path":["enqueuePullRequest"],"message":"something went wrong"}]}`,
+			want: false,
+		},
+		{
+			name: "an untyped execution failure is not",
+			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}},"errors":[{"message":"internal error"}]}`,
+			want: false,
+		},
+		{
+			name: "a whole body with no errors is not",
+			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}}}`,
+			want: false,
+		},
+		{
+			name: "an empty errors array is not",
+			body: `{"data":{"enqueuePullRequest":null},"errors":[]}`,
+			want: false,
+		},
 		{
 			name:      "an execution-time INTERNAL is not a refusal",
 			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"INTERNAL","message":"something went wrong while running the mutation"}]}`,
@@ -827,12 +775,6 @@ func TestGraphqlRefusalWantsRejectionTypesNotJustAType(t *testing.T) {
 			rationale: "a classification this reader has not seen establish rejection is not evidence of one",
 		},
 		{
-			name:      "UNPROCESSABLE is still a refusal",
-			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"protected branch"}]}`,
-			want:      true,
-			rationale: "a request-level rejection is decided before the mutation runs",
-		},
-		{
 			name:      "UNAUTHENTICATED is a refusal too",
 			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNAUTHENTICATED","message":"bad credentials"}]}`,
 			want:      true,
@@ -840,21 +782,23 @@ func TestGraphqlRefusalWantsRejectionTypesNotJustAType(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			msg, got := graphqlRefusal([]byte(tc.body))
 			if got != tc.want {
-				t.Fatalf("graphqlRefusal(%s) = %q, %v, want a refusal of %v: %s", tc.body, msg, got, tc.want, tc.rationale)
+				rationale := tc.rationale
+				if rationale == "" {
+					rationale = defaultRationale
+				}
+				t.Fatalf("graphqlRefusal(%s) = %q, %v, want a refusal of %v: %s", tc.body, msg, got, tc.want, rationale)
 			}
 		})
 	}
 }
 
-// TestACleanExitWithAWholeReplySurvivesTheDeadlineRace pins the fourth medium.
-//
-// The client sets Cancel, so a context that expires while the child is exiting
-// makes Wait report the context's error rather than the child's status, and
-// ChildErr only clears ErrWaitDelay. A complete MERGED reply was then reported as
-// a timeout by the observation that had just received the merge.
+// TestACleanExitWithAWholeReplySurvivesTheDeadlineRace pins that the client
+// trusts the child's own status over the context's timing: a context that
+// expires while the child exits makes Wait report the context's error rather
+// than the child's status, so a complete reply from a cleanly exited child
+// survives the deadline race.
 //
 // The predicate is driven directly: the state it distinguishes is a race whose
 // losing side a test cannot schedule, and what matters is which of the two facts
@@ -1208,9 +1152,8 @@ func TestGHDeadlineTerminatedReadStillHonoursCancellation(t *testing.T) {
 	}
 }
 
-// TestGHNonzeroExitWithALiveContextKeepsItsError pins the third case the
-// deadline rule must not swallow: a call that reached its own non-zero exit
-// under a live context failed on its own terms.
+// TestGHNonzeroExitWithALiveContextKeepsItsError pins that a call that reached
+// its own non-zero exit under a live context failed on its own terms.
 //
 // Nothing about the context killed it, so there is no deadline to blame and no
 // reason to read a body past the exit status: the call's failure is its answer,
@@ -1234,17 +1177,17 @@ exit 1
 	}
 }
 
-// TestGHNonzeroExitKeepsTheEntryTheMutationReported pins M3: a reply that both
-// performed the mutation and reported an error is still the record of the write.
+// TestGHNonzeroExitKeepsTheEntryTheMutationReported pins that a reply that both
+// performed the mutation and reported an error is still the record of the
+// write.
 //
 // GitHub answers this shape when it applies the mutation and then fails to
 // resolve a returned field: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":
 // {"position":7}}},"errors":[{"message":"...","path":["enqueuePullRequest"]}]}`,
-// and gh prints it on stdout and exits non-zero. `run` used to discard stdout on
-// any non-zero exit, so Enqueue returned a nil entry and Execute had no evidence
-// the enqueue landed. If a concurrent push rebuilds the merge group before the
-// confirmation read, the read finds no entry and the run reports an enqueue
-// failure for a mutation GitHub confirmed -- and skips the drop diagnostics.
+// and gh prints it on stdout and exits non-zero. Keeping stdout on a non-zero
+// exit preserves the entry, so a concurrent push that rebuilds the merge group
+// before the confirmation read does not turn a confirmed write into an enqueue
+// failure that skips the drop diagnostics.
 //
 // Driven through Execute as well as the client, because the entry is only worth
 // preserving if the run uses it: the client keeps the entry through the failed

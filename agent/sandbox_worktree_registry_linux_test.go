@@ -35,7 +35,7 @@ func (r *wtRepo) requireLock(t *testing.T, path string, want bool) {
 const commitInLane = "echo change > lane-file && git add lane-file && git commit -qm change"
 
 func TestSandboxedSessionManagesWorktrees(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	r, _ := newSandboxedWorktreeRepo(t)
 	main := r.s.currentEnv()
 	res, err := r.create(t, map[string]any{"name": "lane"})
@@ -77,7 +77,7 @@ func TestSandboxedSessionManagesWorktrees(t *testing.T) {
 // Every step works in both writable modes, from the main checkout and from a
 // linked worktree, and a removed worktree leaves nothing in git's registry.
 func TestSandboxedWorktreeLifecycle(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
 	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
 		for _, linked := range []bool{false, true} {
@@ -156,7 +156,7 @@ func TestSandboxedWorktreeLifecycle(t *testing.T) {
 }
 
 func TestSandboxedDelegateCommitsInItsWorktreeAndTheParentMerges(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	r, _ := newSandboxedWorktreeRepo(t)
 	id, lane, _ := r.seedStableIsolationLane(t)
 	r.requireLock(t, lane, true)
@@ -176,7 +176,7 @@ func TestSandboxedDelegateCommitsInItsWorktreeAndTheParentMerges(t *testing.T) {
 }
 
 func TestSandboxedSessionReleasesAndRetakesDelegateWorktrees(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	for name, release := range map[string]func(r *wtRepo, id, lane string){
 		"close": func(r *wtRepo, _, _ string) { r.s.disposeDelegateLanesAtClose(context.Background()) },
 		"close out of time": func(r *wtRepo, id, lane string) {
@@ -199,7 +199,7 @@ func TestSandboxedSessionReleasesAndRetakesDelegateWorktrees(t *testing.T) {
 }
 
 func TestSandboxedSessionRetakesItsWorktreeWhenItStartsAgain(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	r, _ := newSandboxedWorktreeRepo(t)
 	lane := r.addManagedWorktreeFixture(t, "lane")
 	r.requireLock(t, lane, false)
@@ -221,7 +221,7 @@ func TestSandboxedSessionRetakesItsWorktreeWhenItStartsAgain(t *testing.T) {
 // tried in a sandboxed command leaves the entry, which evener's prune clears from
 // a sandboxed session or any other.
 func TestSweepClearsWhatASandboxedWorktreeRemovalLeft(t *testing.T) {
-	t.Parallel()
+	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	for _, sandboxed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("sandboxed=%v", sandboxed), func(t *testing.T) {
 			t.Parallel()

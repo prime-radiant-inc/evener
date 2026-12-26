@@ -283,8 +283,10 @@ Folder listings and file reads come from the session’s host and need a
 connection. The phone does not download the working directory for offline use.
 
 Tap a file to read its current contents. The same reader opens paths in
-replies, delivered attachments and recorded tool calls. Markdown can switch
-between rendered text and source. Tap an image to zoom. **Share file** and
+replies, delivered attachments and recorded tool calls. Text and Markdown links
+appear immediately. File paths become tappable as the reply streams, without
+moving the text. Markdown can switch between rendered text and source.
+Tap an image to zoom. **Share file** and
 **Save file** export the full file even when its preview is truncated. An
 unfolded Duo can keep the file beside its source. Back on a narrow screen
 returns to the folder, search results or message you opened it from.
@@ -728,7 +730,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |
-| `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
+| `overview.note`, `overview.note.count`, `overview.note.link`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
 | `overview.info.name`, `.goal`, `.model`, `.effort`, `.pin`, `.context`, `.directory`, `.technical` | Session info controls and facts |
 | `overview.copy` | Copy in the long-press menu of a fact, of the agent's note or, at accessibility sizes, of the line that names a file in a patch's preview |
 | `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |

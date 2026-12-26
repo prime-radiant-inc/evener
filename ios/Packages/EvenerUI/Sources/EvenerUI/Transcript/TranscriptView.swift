@@ -762,6 +762,8 @@ private struct TranscriptList: View {
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.markdownLinks) private var links
+    @Environment(\.markdownFileScan) private var fileScan
+    @State private var passageResult: MarkdownFileScan.Result?
     /// A passage Find shows inside an open action group stands past it.
     private let column = MarkColumn()
 
@@ -826,11 +828,17 @@ private struct TranscriptList: View {
         // Code is one piece while Find is open too.
         let restsByLine = !measuresInline && inline != nil || selectedIndex.map { blocks[$0].isCode } == true
         let layout = passageLayout(of: selected, standsApart: standsApart, measured: restsByLine ? measured : nil)
+        let split = selectedIndex.flatMap { index in
+            let block = blocks[index]
+            return measuresInline && (standsApart || block.searchText.count > 480)
+                ? splitStyle(for: block, finding: find != nil) : nil
+        }
         let runs = division.divide(blocks, at: selectedIndex)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(runs.above) { block in row(displayed(block), words: words) }
             if let selected, let index = selectedIndex {
                 matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
+                           splitStyle: split?.scan?.allowsSplit(using: passageResult) == false ? nil : split?.style,
                            inline: inline, useExactAnchor: standsApart, navigating: measuresInline)
             } else if let block = runs.match {
                 row(block, words: words)
@@ -873,6 +881,10 @@ private struct TranscriptList: View {
         }
         .onChange(of: bodyFont.pointSize) { if standsApart { measuredInline = nil } }
         .onChange(of: comfortableSpacing) { if standsApart { measuredInline = nil } }
+        .task(id: split?.scan?.key) {
+            guard let scan = split?.scan, let result = await scan.run(), !Task.isCancelled else { return }
+            passageResult = result
+        }
         .task(id: layout) {
             guard let layout, layout.standsApart || layout.resting != nil else { return }
             await Task.yield()
@@ -909,7 +921,7 @@ private struct TranscriptList: View {
 
     @ViewBuilder private func matchedRow(
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
-        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
+        splitStyle: PassageStyle?, inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -923,8 +935,7 @@ private struct TranscriptList: View {
                 .id(match.anchor)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
-        } else if navigating, (useExactAnchor || block.searchText.count > 480),
-                  let splitStyle = splitStyle(for: block, finding: finding),
+        } else if let splitStyle,
                   let parts = match.surroundingText(in: block.searchText) {
             let before = String(parts.before) + (useExactAnchor ? match.before : "")
             let after = (useExactAnchor ? match.after : "") + String(parts.after)
@@ -1005,18 +1016,18 @@ private struct TranscriptList: View {
         }
     }
 
-    private func splitStyle(for block: TranscriptBlock, finding: Bool) -> PassageStyle? {
+    private func splitStyle(for block: TranscriptBlock, finding: Bool) -> (style: PassageStyle, scan: MarkdownFileScan?)? {
         switch block.content {
         case .prose(let reply):
             switch reply.row?.content {
-            case .paragraph(let text): return canSplit(text) ? .prose : nil
-            default: return finding ? .prose : nil
+            case .paragraph(let text): return canSplit(text) ? (.prose, fileScan(text)) : nil
+            default: return finding ? (.prose, nil) : nil
             }
         case .row(let row, _):
             guard case .user(let message) = row.content, message.files.isEmpty, !message.steered else { return nil }
             let rendered = MarkdownLinks.inline(message.text)
             guard rendered.characters.elementsEqual(message.text), canSplit(rendered) else { return nil }
-            return .message
+            return (.message, fileScan(rendered))
         default:
             return nil
         }

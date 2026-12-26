@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,89 +18,6 @@ import (
 )
 
 var errExternalEdge = errors.New("external edge")
-
-type edgeConnector struct{ stage string }
-
-func (c edgeConnector) Connect(context.Context) (driver.Conn, error) {
-	return &edgeConn{stage: c.stage}, nil
-}
-func (c edgeConnector) Driver() driver.Driver { return edgeDriver{} }
-
-type edgeDriver struct{}
-
-func (edgeDriver) Open(string) (driver.Conn, error) { return &edgeConn{}, nil }
-
-type edgeConn struct {
-	stage string
-	execs int
-}
-
-func (c *edgeConn) Prepare(string) (driver.Stmt, error) {
-	if c.stage == "prepare" {
-		return nil, errExternalEdge
-	}
-	return edgeStmt{stage: c.stage}, nil
-}
-func (c *edgeConn) Close() error {
-	if c.stage == "close" {
-		return errExternalEdge
-	}
-	return nil
-}
-func (c *edgeConn) Begin() (driver.Tx, error) {
-	if c.stage == "begin" {
-		return nil, errExternalEdge
-	}
-	return edgeTx{stage: c.stage}, nil
-}
-func (c *edgeConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
-	c.execs++
-	if c.stage == "exec" || (c.stage == "tx-exec" && c.execs == 2) {
-		return nil, errExternalEdge
-	}
-	return driver.RowsAffected(1), nil
-}
-func (c *edgeConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
-	if c.stage == "query" {
-		return nil, errExternalEdge
-	}
-	return &edgeRows{stage: c.stage}, nil
-}
-
-type edgeTx struct{ stage string }
-
-func (t edgeTx) Commit() error {
-	if t.stage == "commit" {
-		return errExternalEdge
-	}
-	return nil
-}
-func (edgeTx) Rollback() error { return nil }
-
-type edgeStmt struct{ stage string }
-
-func (edgeStmt) Close() error  { return nil }
-func (edgeStmt) NumInput() int { return -1 }
-func (edgeStmt) Exec([]driver.Value) (driver.Result, error) {
-	return driver.RowsAffected(1), nil
-}
-func (s edgeStmt) ExecContext(context.Context, []driver.NamedValue) (driver.Result, error) {
-	if s.stage == "stmt-exec" {
-		return nil, errExternalEdge
-	}
-	return edgeInsertResult(s), nil
-}
-func (edgeStmt) Query([]driver.Value) (driver.Rows, error) { return &edgeRows{}, nil }
-
-type edgeInsertResult struct{ stage string }
-
-func (edgeInsertResult) RowsAffected() (int64, error) { return 1, nil }
-func (r edgeInsertResult) LastInsertId() (int64, error) {
-	if r.stage == "last-insert-id" {
-		return 0, errExternalEdge
-	}
-	return 1, nil
-}
 
 type edgeRows struct {
 	stage string
@@ -127,12 +46,54 @@ func (r *edgeRows) Next(dest []driver.Value) error {
 	return nil
 }
 
-func edgeOpen(stage string) func(string, string) (*sql.DB, error) {
-	return func(string, string) (*sql.DB, error) {
-		if stage == "open" {
+func edgeHooks(stage string) testSQLHooks {
+	switch stage {
+	case "exec":
+		return testSQLHooks{exec: func(driver.Conn, context.Context, string, []driver.NamedValue) (driver.Result, error) {
 			return nil, errExternalEdge
-		}
-		return sql.OpenDB(edgeConnector{stage: stage}), nil
+		}}
+	case "tx-exec":
+		return testSQLHooks{exec: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+			if query == `DELETE FROM past_sessions_fts` {
+				return nil, errExternalEdge
+			}
+			return testSQLExecContext(ctx, conn, query, args)
+		}}
+	case "begin":
+		return testSQLHooks{beginBefore: func() error { return errExternalEdge }}
+	case "prepare":
+		return testSQLHooks{prepare: func(string) error { return errExternalEdge }}
+	case "stmt-exec":
+		return testSQLHooks{stmtExec: func() error { return errExternalEdge }}
+	case "last-insert-id":
+		return testSQLHooks{lastInsertID: func(driver.Result) (int64, error) { return 0, errExternalEdge }}
+	case "commit":
+		return testSQLHooks{commitBefore: func() error { return errExternalEdge }}
+	case "close":
+		return testSQLHooks{closeBefore: func() error { return errExternalEdge }}
+	case "query":
+		return testSQLHooks{query: func(driver.Conn, context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+			return nil, errExternalEdge
+		}}
+	case "scan", "rows":
+		return testSQLHooks{query: func(driver.Conn, context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+			return &edgeRows{stage: stage}, nil
+		}}
+	}
+	return testSQLHooks{}
+}
+
+// edgeOpen returns an openDB hook for one injected SQL failure stage. The open
+// stage fails the store's open hook itself; every other stage wraps the real
+// SQLite driver through the shared test driver.
+func edgeOpen(stage string) func(string, string) (*sql.DB, error) {
+	if stage == "open" {
+		return func(string, string) (*sql.DB, error) { return nil, errExternalEdge }
+	}
+	name := "hubcore-edge-" + stage
+	registerTestSQLDriver(name, edgeHooks(stage))
+	return func(_, dsn string) (*sql.DB, error) {
+		return sql.Open(name, dsn)
 	}
 }
 
@@ -145,12 +106,12 @@ func TestPersistenceExternalErrors(t *testing.T) {
 	}
 
 	for _, stage := range []string{"open", "exec"} {
-		a := closeOnCleanup(t, NewArchiveStore("x").SetFs(afero.NewMemMapFs()))
+		a := closeOnCleanup(t, NewArchiveStore(filepath.Join(t.TempDir(), "index.db")))
 		a.openDB = edgeOpen(stage)
 		if err := a.openOnly(); !errors.Is(err, errExternalEdge) {
 			t.Fatalf("archive %s: %v", stage, err)
 		}
-		f := closeOnCleanup(t, NewFavoriteStore("x").SetFs(afero.NewMemMapFs()))
+		f := closeOnCleanup(t, NewFavoriteStore(filepath.Join(t.TempDir(), "index.db")))
 		f.openDB = edgeOpen(stage)
 		if err := f.openOnly(); !errors.Is(err, errExternalEdge) {
 			t.Fatalf("favorite %s: %v", stage, err)
@@ -158,16 +119,16 @@ func TestPersistenceExternalErrors(t *testing.T) {
 	}
 
 	for _, stage := range []string{"rows"} {
-		fs := afero.NewMemMapFs()
-		if err := afero.WriteFile(fs, "x", nil, 0o600); err != nil {
+		dbPath := filepath.Join(t.TempDir(), "index.db")
+		if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		a := closeOnCleanup(t, NewArchiveStore("x").SetFs(fs))
+		a := closeOnCleanup(t, NewArchiveStore(dbPath))
 		a.openDB = edgeOpen(stage)
 		if _, err := a.Decisions(); !errors.Is(err, errExternalEdge) {
 			t.Fatalf("archive rows: %v", err)
 		}
-		f := closeOnCleanup(t, NewFavoriteStore("x").SetFs(fs))
+		f := closeOnCleanup(t, NewFavoriteStore(dbPath))
 		f.openDB = edgeOpen(stage)
 		if _, err := f.Favorites(); !errors.Is(err, errExternalEdge) {
 			t.Fatalf("favorite rows: %v", err)
@@ -194,7 +155,7 @@ func (s *FavoriteStore) openOnly() error {
 func TestPastIndexSQLLifecycleErrors(t *testing.T) {
 	entry := NewPastEntryFromMeta(schema.SessionMeta{ID: "id"}, "")
 	for _, stage := range []string{"open", "exec", "begin", "tx-exec", "prepare", "stmt-exec", "last-insert-id", "commit", "close"} {
-		i := closeOnCleanup(t, NewPastIndexWithDB("", "x").SetFs(afero.NewMemMapFs()))
+		i := closeOnCleanup(t, NewPastIndexWithDB("", filepath.Join(t.TempDir(), "past.db")))
 		i.openDB = edgeOpen(stage)
 		if err := i.rebuildFTS(context.Background(), []PastEntry{entry}, map[string]string{"id": ""}); !errors.Is(err, errExternalEdge) {
 			t.Fatalf("%s: %v", stage, err)
@@ -202,7 +163,7 @@ func TestPastIndexSQLLifecycleErrors(t *testing.T) {
 	}
 
 	for _, stage := range []string{"open", "query", "scan", "rows"} {
-		i := closeOnCleanup(t, NewPastIndexWithDB("", "x"))
+		i := closeOnCleanup(t, NewPastIndexWithDB("", filepath.Join(t.TempDir(), "past.db")))
 		i.openDB = edgeOpen(stage)
 		i.fts = true
 		if got, ok := i.searchFTS("term"); ok || got != nil {

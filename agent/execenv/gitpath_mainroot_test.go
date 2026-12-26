@@ -148,6 +148,64 @@ func TestResolveMainRepoRoot_Submodule(t *testing.T) {
 	}
 }
 
+// newSubmodule builds a repository holding one submodule, sub, and returns both
+// working trees.
+func newSubmodule(t *testing.T) (super, sub string) {
+	t.Helper()
+	base := realTempDir(t)
+	super = filepath.Join(base, "super")
+	for _, name := range []string{"lib", "super"} {
+		gittest.Run(t, base, "init", "-q", name)
+		gittest.Run(t, filepath.Join(base, name), "commit", "-q", "--allow-empty", "-m", "seed")
+	}
+	gittest.Run(t, super, "submodule", "add", "-q", "../lib", "sub")
+	return super, filepath.Join(super, "sub")
+}
+
+// A submodule's checkout root is accepted only when it holds the directory
+// asked about. Real git reports core.worktree as the root wherever it points.
+func TestResolveMainRepoRoot_SubmoduleRootHoldsWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	super, sub := newSubmodule(t)
+	other := filepath.Join(filepath.Dir(super), "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, sub, "config", "core.worktree", other)
+	if top := gittest.Run(t, sub, "rev-parse", "--show-toplevel"); top != other {
+		t.Fatalf("git reports root %q, want %q for this layout", top, other)
+	}
+	if got := ResolveMainRepoRoot(NewLocalExecutionEnvironment(sub), sub); got != "" {
+		t.Fatalf("root = %q, want none", got)
+	}
+}
+
+// The root taken from a shared Git directory is accepted only when it holds the
+// checkout. With the superproject's .git a symlink, real git reports a
+// submodule's directory under the link's target, which has no checkout.
+func TestResolveMainRepoRoot_SharedGitDirectoryRootHoldsCheckout(t *testing.T) {
+	t.Parallel()
+	super, sub := newSubmodule(t)
+	// The recorded worktree is relative to the Git directory, which moves.
+	gittest.Run(t, sub, "config", "core.worktree", sub)
+	store := filepath.Join(filepath.Dir(super), "store")
+	if err := os.Rename(filepath.Join(super, ".git"), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, filepath.Join(super, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if common := gittest.Run(t, sub, "rev-parse", "--git-common-dir"); common != filepath.Join(store, "modules", "sub") {
+		t.Fatalf("git reports common directory %q, want it under %q for this layout", common, store)
+	}
+	if got := ResolveMainRepoRoot(NewLocalExecutionEnvironment(sub), sub); got != "" {
+		t.Fatalf("root = %q, want none", got)
+	}
+}
+
 // (f) The structural path resolves a linked worktree with the git binary
 // entirely absent from PATH.
 func TestResolveMainRepoRoot_StructuralWithoutGit(t *testing.T) {

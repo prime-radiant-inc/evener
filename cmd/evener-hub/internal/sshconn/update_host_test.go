@@ -198,23 +198,33 @@ func TestUpdateHostRacesEnsureAtGate(t *testing.T) {
 	}
 }
 
-// TestUpdateHostClearsPerHostCaches pins that the caches follow the retired
-// identity, exactly as a removal's teardown leaves them: the edit's new identity
-// starts clean rather than inheriting the old one's deploy marker, resolved
-// executable, or pending restart.
-func TestUpdateHostClearsPerHostCaches(t *testing.T) {
-	m, events := attachedHostFixture(t)
-	m.setResolvedTarget("alpha", "/home/dev/.local/bin/evener")
-	m.setPendingStart("alpha", "dev", "", nil)
-	if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: "alpha2.example"}, nil); err != nil {
-		t.Fatalf("UpdateHost = %v, want nil", err)
-	}
-	waitForEvent(t, events, EventDetached)
-	if m.resolvedTarget("alpha") != "" {
-		t.Fatal("resolvedTarget survived UpdateHost")
-	}
-	if !reflect.DeepEqual(m.pendingRestart("alpha"), pendingRestartState{}) {
-		t.Fatal("pendingRestart survived UpdateHost")
+// TestHostEditClearsPerHostCaches checks both host-editing entry points clear
+// the resolved target and pending restart state for the host.
+func TestHostEditClearsPerHostCaches(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Manager) error
+	}{
+		{"RemoveHost", func(m *Manager) error { return m.RemoveHost("alpha") }},
+		{"UpdateHost", func(m *Manager) error {
+			return m.UpdateHost(hostreg.Host{Name: "alpha", SSH: "alpha2.example"}, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, events := attachedHostFixture(t)
+			m.setResolvedTarget("alpha", "/home/dev/.local/bin/evener")
+			m.setPendingStart("alpha", "dev", "", nil)
+			if err := tc.edit(m); err != nil {
+				t.Fatalf("%s = %v, want nil", tc.name, err)
+			}
+			waitForEvent(t, events, EventDetached)
+			if m.resolvedTarget("alpha") != "" {
+				t.Fatalf("resolvedTarget survived %s", tc.name)
+			}
+			if !reflect.DeepEqual(m.pendingRestart("alpha"), pendingRestartState{}) {
+				t.Fatalf("pendingRestart survived %s", tc.name)
+			}
+		})
 	}
 }
 
@@ -244,94 +254,66 @@ func TestUpdateHostRetireHookRunsAfterTheSwap(t *testing.T) {
 	}
 }
 
-// TestUpdateHostRetireHookReceivesTheRetiredEntry pins the hook's payload
-// contract: the hook is handed the entry the swap actually replaced — the
-// pre-swap capture, with the pre-swap generation and the pre-edit fields — so a
-// caller can retire the right identity's state by generation rather than guess
-// it by timing. The ordering half is pinned here too: the retired identity's
-// Detached is emitted before the hook, both inside the same gate hold.
-func TestUpdateHostRetireHookReceivesTheRetiredEntry(t *testing.T) {
-	reg := testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/old"})
-	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
-	before, ok := reg.Get("alpha")
-	if !ok {
-		t.Fatal("alpha not registered before the update")
-	}
-	var (
-		mu      sync.Mutex
-		order   []string
-		retired hostreg.Host
-	)
-	m := newTestManager(t, reg, fr, Options{OnEvent: func(ev Event) {
-		if ev.Kind == EventDetached {
+// TestUpdateHostRetireHookIdentity checks the retire hook runs after the
+// Detached event and receives the pre-edit entry rather than the swapped one.
+func TestUpdateHostRetireHookIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		oldKey string
+		newKey string
+	}{
+		{"plain host", "", ""},
+		{"host with key path", "/keys/old", "/keys/new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: tc.oldKey})
+			fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+			before, ok := reg.Get("alpha")
+			if !ok {
+				t.Fatal("alpha not registered before the update")
+			}
+			var (
+				mu      sync.Mutex
+				order   []string
+				retired hostreg.Host
+			)
+			m := newTestManager(t, reg, fr, Options{OnEvent: func(ev Event) {
+				if ev.Kind == EventDetached {
+					mu.Lock()
+					order = append(order, "detached")
+					mu.Unlock()
+				}
+			}})
+			if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: "alpha2.example", KeyPath: tc.newKey}, func(entry hostreg.Host) {
+				mu.Lock()
+				retired = entry
+				order = append(order, "retire")
+				mu.Unlock()
+			}); err != nil {
+				t.Fatalf("UpdateHost = %v, want nil", err)
+			}
 			mu.Lock()
-			order = append(order, "detached")
-			mu.Unlock()
-		}
-	}})
-	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: "alpha2.example", KeyPath: "/keys/new"}, func(entry hostreg.Host) {
-		mu.Lock()
-		retired = entry
-		order = append(order, "retire")
-		mu.Unlock()
-	}); err != nil {
-		t.Fatalf("UpdateHost = %v, want nil", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if retired.Generation != before.Generation {
-		t.Fatalf("retired generation = %d, want the pre-swap %d", retired.Generation, before.Generation)
-	}
-	if retired.SSH != "alpha.example" || retired.KeyPath != "/keys/old" {
-		t.Fatalf("retired entry = %+v, want the pre-edit fields", retired)
-	}
-	after, ok := reg.Get("alpha")
-	if !ok {
-		t.Fatal("the update dropped the registry entry")
-	}
-	if retired.Equal(after) {
-		t.Fatal("the hook received the post-swap entry, not the retired identity")
-	}
-	if !slices.Equal(order, []string{"detached", "retire"}) {
-		t.Fatalf("event/hook order = %v, want [detached retire]", order)
-	}
-}
-
-// TestUpdateHostRetireHookRunsAfterDetached pins the hook's order against the
-// retired identity's own lifecycle event: the teardown emits Detached first, and
-// the hook runs after it — both inside the same gate hold, deterministically, so
-// no sleeps are needed to observe the order.
-func TestUpdateHostRetireHookRunsAfterDetached(t *testing.T) {
-	reg := testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example"})
-	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
-	var (
-		mu    sync.Mutex
-		order []string
-	)
-	m := newTestManager(t, reg, fr, Options{OnEvent: func(ev Event) {
-		if ev.Kind == EventDetached {
-			mu.Lock()
-			order = append(order, "detached")
-			mu.Unlock()
-		}
-	}})
-	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: "alpha2.example"}, func(hostreg.Host) {
-		mu.Lock()
-		order = append(order, "retire")
-		mu.Unlock()
-	}); err != nil {
-		t.Fatalf("UpdateHost = %v, want nil", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(order, []string{"detached", "retire"}) {
-		t.Fatalf("event/hook order = %v, want [detached retire]", order)
+			defer mu.Unlock()
+			if retired.Generation != before.Generation {
+				t.Fatalf("retired generation = %d, want the pre-swap %d", retired.Generation, before.Generation)
+			}
+			if retired.SSH != "alpha.example" || retired.KeyPath != tc.oldKey {
+				t.Fatalf("retired entry = %+v, want the pre-edit fields", retired)
+			}
+			after, ok := reg.Get("alpha")
+			if !ok {
+				t.Fatal("the update dropped the registry entry")
+			}
+			if retired.Equal(after) {
+				t.Fatal("the hook received the post-swap entry, not the retired identity")
+			}
+			if !slices.Equal(order, []string{"detached", "retire"}) {
+				t.Fatalf("event/hook order = %v, want [detached retire]", order)
+			}
+		})
 	}
 }
 
@@ -519,80 +501,44 @@ func TestUpdateHostUnmapsTheChannelBeforeTheSwapIsVisible(t *testing.T) {
 	}
 }
 
-// TestUpdateHostRefusedEntryLeavesTheLiveChannelAttached pins the validate-first
-// guard the teardown-before-swap order needs: a refused update must change
-// nothing live, so the entry is validated before the channel is touched. With
-// the teardown moved ahead of the swap, a validation that ran after it would
-// have torn an attached host's channel down and then answered an error, leaving
-// the caller told nothing changed while its live channel was gone.
-func TestUpdateHostRefusedEntryLeavesTheLiveChannelAttached(t *testing.T) {
-	m, events := attachedHostFixture(t)
-	if !m.Attached("alpha") {
-		t.Fatal("Attached before the refused update = false, want true")
-	}
-	before, ok := m.reg.Get("alpha")
-	if !ok {
-		t.Fatal("alpha not registered before the refused update")
-	}
-	if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: ""}, nil); !errors.Is(err, hostreg.ErrMissingSSH) {
-		t.Fatalf("UpdateHost(invalid entry) = %v, want ErrMissingSSH", err)
-	}
-	if !m.Attached("alpha") {
-		t.Fatal("Attached after the refused update = false, want true: a refusal must change nothing live")
-	}
-	if _, ok := m.ClientIfAttached("alpha"); !ok {
-		t.Fatal("ClientIfAttached after the refused update = false, want the still-live channel")
-	}
-	if _, ok := m.ChannelIfAttached("alpha"); !ok {
-		t.Fatal("ChannelIfAttached after the refused update = false, want the still-live channel")
-	}
-	after, ok := m.reg.Get("alpha")
-	if !ok || !after.Equal(before) || after.Generation != before.Generation {
-		t.Fatalf("registry after the refused update = %+v, want the unedited entry", after)
-	}
-	if kinds := drainEventKinds(events); countEventKind(kinds, EventDetached) != 0 {
-		t.Fatalf("the refused update emitted %v, want no Detached", kinds)
-	}
-}
-
-// TestUpdateHostNormalizesBeforeThePreSwapCheck pins that the pre-swap
-// ValidateEntry and Registry.Update judge the same normalized entry, so the
-// guard really is the swap's own refusal moved ahead of the teardown. A
-// whitespace-only SSH destination is the entry that tells the two apart: it is
-// non-empty as handed in, so a check that did NOT normalize would pass it, tear
-// the live channel down, and only then have the swap's Normalize+validate
-// refuse it as ErrMissingSSH — answering an error while the channel was already
-// gone. ValidateEntry normalizes (validateEntry(Normalize(entry))), so it
-// refuses here before anything live moves and "an error means nothing live
-// changed" holds for raw entries too.
-func TestUpdateHostNormalizesBeforeThePreSwapCheck(t *testing.T) {
-	m, events := attachedHostFixture(t)
-	if !m.Attached("alpha") {
-		t.Fatal("Attached before the refused update = false, want true")
-	}
-	before, ok := m.reg.Get("alpha")
-	if !ok {
-		t.Fatal("alpha not registered before the refused update")
-	}
-	// Whitespace-only: unreachable as a destination, so both the pre-check and
-	// the swap must refuse it once normalized.
-	if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: "   "}, nil); !errors.Is(err, hostreg.ErrMissingSSH) {
-		t.Fatalf("UpdateHost(whitespace ssh) = %v, want ErrMissingSSH", err)
-	}
-	if !m.Attached("alpha") {
-		t.Fatal("Attached after the refused update = false, want true: the pre-check must catch what the swap would refuse")
-	}
-	if _, ok := m.ClientIfAttached("alpha"); !ok {
-		t.Fatal("ClientIfAttached after the refused update = false, want the still-live channel")
-	}
-	if _, ok := m.ChannelIfAttached("alpha"); !ok {
-		t.Fatal("ChannelIfAttached after the refused update = false, want the still-live channel")
-	}
-	after, ok := m.reg.Get("alpha")
-	if !ok || !after.Equal(before) || after.Generation != before.Generation {
-		t.Fatalf("registry after the refused update = %+v, want the unedited entry", after)
-	}
-	if kinds := drainEventKinds(events); countEventKind(kinds, EventDetached) != 0 {
-		t.Fatalf("the refused update emitted %v, want no Detached", kinds)
+// TestUpdateHostRefusedEntryLeavesLiveChannelAttached checks an invalid SSH
+// destination rejects before teardown and leaves the live channel untouched.
+func TestUpdateHostRefusedEntryLeavesLiveChannelAttached(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ssh  string
+	}{
+		{"missing ssh destination", ""},
+		{"whitespace ssh destination", "   "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, events := attachedHostFixture(t)
+			if !m.Attached("alpha") {
+				t.Fatal("Attached before the refused update = false, want true")
+			}
+			before, ok := m.reg.Get("alpha")
+			if !ok {
+				t.Fatal("alpha not registered before the refused update")
+			}
+			if err := m.UpdateHost(hostreg.Host{Name: "alpha", SSH: tc.ssh}, nil); !errors.Is(err, hostreg.ErrMissingSSH) {
+				t.Fatalf("UpdateHost(invalid entry) = %v, want ErrMissingSSH", err)
+			}
+			if !m.Attached("alpha") {
+				t.Fatal("Attached after the refused update = false, want true")
+			}
+			if _, ok := m.ClientIfAttached("alpha"); !ok {
+				t.Fatal("ClientIfAttached after the refused update = false, want the still-live channel")
+			}
+			if _, ok := m.ChannelIfAttached("alpha"); !ok {
+				t.Fatal("ChannelIfAttached after the refused update = false, want the still-live channel")
+			}
+			after, ok := m.reg.Get("alpha")
+			if !ok || !after.Equal(before) || after.Generation != before.Generation {
+				t.Fatalf("registry after the refused update = %+v, want the unedited entry", after)
+			}
+			if kinds := drainEventKinds(events); countEventKind(kinds, EventDetached) != 0 {
+				t.Fatalf("the refused update emitted %v, want no Detached", kinds)
+			}
+		})
 	}
 }

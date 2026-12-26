@@ -86,10 +86,7 @@ func relayRouteLease(t *testing.T, lease RelaySessionLease) RelaySessionRoutePub
 func TestRelaySessionOutlineUnsupportedLeavesNoState(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 
 	if _, err := lease.Read(t.Context(), params); !appwire.IsOutlineUnsupported(err) {
@@ -125,10 +122,7 @@ func TestRelaySessionLegacyReadClampsItemLimit(t *testing.T) {
 		ItemsView:    string(appwire.TurnItemsViewFull),
 		ItemLimit:    100,
 	}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	read := readRelayAsync(t.Context(), lease, params)
 	call := <-daemon.reads
@@ -149,10 +143,7 @@ func TestRelaySessionLegacyReadClampsItemLimit(t *testing.T) {
 func TestRelaySessionPostCaptureFailureKeepsExistingDemand(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	session := relaySessionFor(t, source)
 
@@ -194,10 +185,7 @@ func TestRelaySessionPostCaptureFailureKeepsExistingDemand(t *testing.T) {
 func TestRelaySessionPostCaptureFailureRollsBackNewDemand(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	session := relaySessionFor(t, source)
 
@@ -228,151 +216,109 @@ func TestRelaySessionPostCaptureFailureRollsBackNewDemand(t *testing.T) {
 	}
 }
 
-func TestRelaySessionRecoveryReplaysMetadataOnlyStableRef(t *testing.T) {
+func TestRelaySessionRecoveryReplaysMetadataOnly(t *testing.T) {
 	root := relayEntry("thread-1")
 	root.WorkspaceRef = "local:thread-1"
-	alias := LocalDaemonEntry{
-		Entry:          root,
-		SessionID:      "instance-1",
-		OwnerSessionID: "thread-1",
-		ReadOnlyAlias:  true,
-	}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: root}, alias}
-	}, nil)
-	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
-	source.dial = relayTestDial(daemon)
+	for _, tc := range []struct {
+		name             string
+		alias            LocalDaemonEntry
+		params           appwire.ThreadReadParams
+		response         appwire.ThreadReadResponse
+		expectedRef      string
+		recoveryResponse appwire.ThreadReadResponse
+	}{
+		{
+			name: "stable root ref",
+			alias: LocalDaemonEntry{
+				Entry:          root,
+				SessionID:      "instance-1",
+				OwnerSessionID: "thread-1",
+				ReadOnlyAlias:  true,
+			},
+			params: appwire.ThreadReadParams{
+				Ref:          "local:instance-1",
+				Subscribe:    true,
+				IncludeTurns: true,
+				ItemsView:    string(appwire.TurnItemsViewFull),
+				ItemLimit:    200,
+				HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "held"},
+			},
+			response: appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID:     "instance-1",
+				Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:thread-1"},
+			}},
+			expectedRef:      "local:thread-1",
+			recoveryResponse: relaySnapshot("thread-1", "recovered"),
+		},
+		{
+			name: "descendant wire ref",
+			alias: LocalDaemonEntry{
+				Entry:          root,
+				SessionID:      "child",
+				OwnerSessionID: "thread-1",
+				ReadOnlyAlias:  true,
+			},
+			params: appwire.ThreadReadParams{Ref: "local:child", Subscribe: true, IncludeTurns: true},
+			response: appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID:     "child",
+				Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:child", Kind: "subagent"},
+			}},
+			expectedRef: "local:child",
+			recoveryResponse: appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID:     "child",
+				Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:child", Kind: "subagent"},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+				return []LocalDaemonEntry{{Entry: root}, tc.alias}
+			}, nil)
+			daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
+			source.dial = relayTestDial(daemon)
 
-	params := appwire.ThreadReadParams{
-		Ref:          "local:instance-1",
-		Subscribe:    true,
-		IncludeTurns: true,
-		ItemsView:    string(appwire.TurnItemsViewFull),
-		ItemLimit:    200,
-		HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "held"},
-	}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
-	defer lease.Close()
-	first := readRelayAsync(t.Context(), lease, params)
-	firstCall := <-daemon.reads
-	stable := appwire.ThreadReadResponse{Thread: appwire.Thread{
-		ID:     "instance-1",
-		Source: "local",
-		Evener: appwire.EvenerThread{Ref: "local:thread-1"},
-	}}
-	firstCall.transport.recv <- appwire.ResponseMessage(firstCall.request.ID, stable)
-	firstOutcome := <-first
-	if firstOutcome.err != nil {
-		t.Fatalf("first read: %v", firstOutcome.err)
-	}
-	if !firstOutcome.result.Handoff.Commit() {
-		t.Fatal("first handoff commit lost")
-	}
+			lease := acquireRelayLease(t, source, tc.params)
+			defer lease.Close()
+			firstCall, first := relayReadRequest(t.Context(), lease, tc.params, daemon)
+			replyRelaySnapshot(firstCall, tc.response)
+			commitRelayHandoff(t, relayReadOutcomeFor(t, first).result.Handoff)
 
-	session := relaySessionFor(t, source)
-	session.mu.Lock()
-	plan := session.recoveryReadPlanLocked()
-	session.mu.Unlock()
-	if len(plan) != 1 {
-		t.Fatalf("recovery plan = %+v, want one metadata read", plan)
-	}
-	metadata := plan[0]
-	if metadata.Ref != "local:thread-1" || !metadata.Subscribe {
-		t.Fatalf("recovery params = %+v, want stable ref with subscription demand", metadata)
-	}
-	assertMetadataOnlyRead(t, metadata)
+			session := relaySessionFor(t, source)
+			session.mu.Lock()
+			plan := session.recoveryReadPlanLocked()
+			session.mu.Unlock()
+			if len(plan) != 1 {
+				t.Fatalf("recovery plan = %+v, want one metadata read", plan)
+			}
+			metadata := plan[0]
+			if metadata.Ref != tc.expectedRef || !metadata.Subscribe {
+				t.Fatalf("recovery params = %+v, want ref %q with subscription demand", metadata, tc.expectedRef)
+			}
+			assertMetadataOnlyRead(t, metadata)
 
-	recovery := make(chan relayReadOutcome, 1)
-	go func() {
-		result, err := session.read(t.Context(), nil, metadata)
-		recovery <- relayReadOutcome{result: result, err: err}
-	}()
-	recoveryCall := <-daemon.reads
-	forwarded := relayRequestParams[appwire.ThreadReadParams](t, recoveryCall.request)
-	if forwarded.Ref != "local:thread-1" || !forwarded.Subscribe {
-		t.Fatalf("recovery wire params = %+v, want stable root ref and subscribe", forwarded)
-	}
-	assertMetadataOnlyRead(t, forwarded)
-	recoveryCall.transport.recv <- appwire.ResponseMessage(recoveryCall.request.ID, relaySnapshot("thread-1", "recovered"))
-	outcome := <-recovery
-	if outcome.err != nil {
-		t.Fatalf("recovery read: %v", outcome.err)
-	}
-	if !outcome.result.Handoff.Abort() {
-		t.Fatal("recovery handoff abort lost")
-	}
-}
-
-func TestRelaySessionRecoveryReplaysDescendantByWireRef(t *testing.T) {
-	root := relayEntry("thread-1")
-	root.WorkspaceRef = "local:thread-1"
-	child := LocalDaemonEntry{
-		Entry:          root,
-		SessionID:      "child",
-		OwnerSessionID: "thread-1",
-		ReadOnlyAlias:  true,
-	}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: root}, child}
-	}, nil)
-	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
-	source.dial = relayTestDial(daemon)
-
-	params := appwire.ThreadReadParams{Ref: "local:child", Subscribe: true, IncludeTurns: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
-	defer lease.Close()
-	first := readRelayAsync(t.Context(), lease, params)
-	firstCall := <-daemon.reads
-	descendant := appwire.ThreadReadResponse{Thread: appwire.Thread{
-		ID:     "child",
-		Source: "local",
-		Evener: appwire.EvenerThread{Ref: "local:child", Kind: "subagent"},
-	}}
-	firstCall.transport.recv <- appwire.ResponseMessage(firstCall.request.ID, descendant)
-	firstOutcome := <-first
-	if firstOutcome.err != nil {
-		t.Fatalf("first read: %v", firstOutcome.err)
-	}
-	if !firstOutcome.result.Handoff.Commit() {
-		t.Fatal("first handoff commit lost")
-	}
-
-	session := relaySessionFor(t, source)
-	session.mu.Lock()
-	plan := session.recoveryReadPlanLocked()
-	session.mu.Unlock()
-	if len(plan) != 1 {
-		t.Fatalf("recovery plan = %+v, want one metadata read", plan)
-	}
-	if plan[0].Ref != "local:child" || !plan[0].Subscribe {
-		t.Fatalf("descendant recovery params = %+v, want the wire ref and subscription demand", plan[0])
-	}
-	assertMetadataOnlyRead(t, plan[0])
-
-	recovery := make(chan relayReadOutcome, 1)
-	go func() {
-		result, err := session.read(t.Context(), nil, plan[0])
-		recovery <- relayReadOutcome{result: result, err: err}
-	}()
-	recoveryCall := <-daemon.reads
-	forwarded := relayRequestParams[appwire.ThreadReadParams](t, recoveryCall.request)
-	if forwarded.Ref != "local:child" || !forwarded.Subscribe {
-		t.Fatalf("descendant recovery wire params = %+v, want the wire ref", forwarded)
-	}
-	assertMetadataOnlyRead(t, forwarded)
-	recoveryCall.transport.recv <- appwire.ResponseMessage(recoveryCall.request.ID, descendant)
-	outcome := <-recovery
-	if outcome.err != nil {
-		t.Fatalf("recovery read: %v", outcome.err)
-	}
-	if !outcome.result.Handoff.Abort() {
-		t.Fatal("recovery handoff abort lost")
+			recovery := make(chan relayReadOutcome, 1)
+			go func() {
+				result, err := session.read(t.Context(), nil, metadata)
+				recovery <- relayReadOutcome{result: result, err: err}
+			}()
+			recoveryCall := <-daemon.reads
+			forwarded := relayRequestParams[appwire.ThreadReadParams](t, recoveryCall.request)
+			if forwarded.Ref != tc.expectedRef || !forwarded.Subscribe {
+				t.Fatalf("recovery wire params = %+v, want ref %q and subscribe", forwarded, tc.expectedRef)
+			}
+			assertMetadataOnlyRead(t, forwarded)
+			replyRelaySnapshot(recoveryCall, tc.recoveryResponse)
+			outcome := <-recovery
+			if outcome.err != nil {
+				t.Fatalf("recovery read: %v", outcome.err)
+			}
+			if !outcome.result.Handoff.Abort() {
+				t.Fatal("recovery handoff abort lost")
+			}
+		})
 	}
 }
 

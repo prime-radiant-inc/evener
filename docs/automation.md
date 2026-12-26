@@ -73,17 +73,21 @@ The hub can run a task on a timetable, so you don't need `cron` or a CI schedule
 
 ## Manager sessions
 
-A Manager is a session that can find, watch and control the other sessions its hub can reach, including ones on connected hosts and other Managers. Use one to supervise several workers from one conversation.
+A Manager can find, watch and control sessions its hub can reach, including sessions you started separately, sessions on connected hosts and other Managers.
 
-Start one with **Start as Manager** under **Advanced options** in the new session form, or with `evener serve --manager`. Anyone allowed to start a session can do this. A one-shot run can't be a Manager.
+When starting a native Evener session, select **Start as Manager** under **Advanced** on the web or **Options** → **Agent** on iOS. The hub rejects this option for external ACP harnesses.
+
+From the command line, use `evener serve --manager` for native Evener or `evener serve --manager --acp-harness <id>` for an installed ACP harness configured for full mode. A one-shot run can't be a Manager.
 
 The choice is permanent for that session. It survives resume, restart and Clear; forks and new sessions don't get it. The session list marks Managers with a chip.
 
-Then ask in plain words:
+For example, ask a native Evener Manager with delegation enabled:
 
 > Start a worker in /srv/projects/myapp to fix the failing tests. Tell me when it has a question or finishes.
 
-A Manager can answer other sessions' questions and approvals, send them messages, stop their work, and archive or delete sessions. Your tool policy still applies, so say what it must not do. Its workers keep running after its turn ends.
+The worker is an independent session. It can keep running after the Manager's turn ends. A full-mode ACP Manager can supervise existing sessions, but it can't use `delegate` with `hub` to start a worker.
+
+A Manager can answer other sessions' questions and approvals, send them messages, stop their work, and archive or delete sessions. Your tool policy still applies, so say what it must not do.
 
 <a id="manager-questions-and-fenced-answers"></a>
 
