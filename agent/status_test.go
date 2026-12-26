@@ -843,11 +843,14 @@ func TestDetailedStatus_HookEvents_ExcludesDeadHooks(t *testing.T) {
 // TestDetailedStatus_HookEvents verifies that DetailedStatus.HookEvents lists
 // supported hook events with their tier and count, and lists recognized-but-
 // unsupported events with Supported=false, Count=0, Tier="reserved-placeholder".
+// Both kinds are merged into one list in event-name order, and plugin agents are
+// listed in name order.
 // The legacy Hooks map is preserved for backward compatibility.
 func TestDetailedStatus_HookEvents(t *testing.T) {
 	t.Parallel()
-	// Build a plugin dir with PreToolUse (supported) and "Setup" (recognized but
-	// not fired by evener — reserved-placeholder).
+	// Build a plugin dir with PreToolUse (supported) and "Setup" and
+	// "ConfigChange" (recognized but not fired by evener — reserved-placeholder).
+	// ConfigChange sorts before the supported PreToolUse.
 	pluginDir := t.TempDir()
 	metaDir := filepath.Join(pluginDir, ".claude-plugin")
 	os.MkdirAll(metaDir, 0o755)
@@ -858,9 +861,16 @@ func TestDetailedStatus_HookEvents(t *testing.T) {
 	os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(`{
 		"hooks": {
 			"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo ok", "timeout": 5}]}],
-			"Setup":      [{"matcher": "*", "hooks": [{"type": "command", "command": "echo setup", "timeout": 5}]}]
+			"Setup":      [{"matcher": "*", "hooks": [{"type": "command", "command": "echo setup", "timeout": 5}]}],
+			"ConfigChange": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo config", "timeout": 5}]}]
 		}
 	}`), 0o644)
+	agentsDir := filepath.Join(pluginDir, "agents")
+	os.MkdirAll(agentsDir, 0o755)
+	for _, name := range []string{"golf", "alpha", "echo", "bravo", "foxtrot"} {
+		os.WriteFile(filepath.Join(agentsDir, name+".md"),
+			[]byte("---\nname: "+name+"\ndescription: ordering fixture\n---\nBody\n"), 0o644)
+	}
 
 	dir := t.TempDir()
 	c := llm.NewClient()
@@ -913,6 +923,16 @@ func TestDetailedStatus_HookEvents(t *testing.T) {
 	}
 	if !foundUnsupported {
 		t.Error("HookEvents missing Setup (unsupported/reserved-placeholder)")
+	}
+	var order []plugin.HookEvent
+	for _, he := range ds.HookEvents {
+		order = append(order, he.Event)
+	}
+	if want := []plugin.HookEvent{"ConfigChange", plugin.HookPreToolUse, "Setup"}; !slices.Equal(order, want) {
+		t.Errorf("HookEvents order = %v, want %v", order, want)
+	}
+	if !slices.Contains(ds.Agents, "hook-diag-test:golf") || !slices.IsSorted(ds.Agents) {
+		t.Errorf("agents = %v, want the plugin's agents included and all names in order", ds.Agents)
 	}
 }
 

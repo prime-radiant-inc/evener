@@ -15,19 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
-
-func cancelRPC(conn interface {
-	HandleMessage(context.Context, appwire.Message) appwire.Message
-}, id int64, params appwire.TurnCancelQueuedParams) appwire.Message {
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	return conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(id), appwire.MethodTurnCancelQueued, params))
-}
 
 func TestServerAppWireTurnCancelQueuedDispatchesIndex(t *testing.T) {
 	srv := NewServer(ServerConfig{})
@@ -44,17 +34,10 @@ func TestServerAppWireTurnCancelQueuedDispatchesIndex(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1", Index: 1, ExpectedEntryID: "q_1_abc"})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	conn := newAppWireTestConn(t, srv)
+	got := appWireCall[appwire.TurnCancelQueuedResponse](t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1", Index: 1, ExpectedEntryID: "q_1_abc"})
 	if gotIndex != 1 || gotExpectedID != "q_1_abc" {
 		t.Fatalf("cancel func got index=%d expectedID=%q, want 1/q_1_abc", gotIndex, gotExpectedID)
-	}
-	got, ok := resp.Response.Result.(appwire.TurnCancelQueuedResponse)
-	if !ok {
-		t.Fatalf("result type=%T, want TurnCancelQueuedResponse", resp.Response.Result)
 	}
 	if got.RemovedText != "the removed text" || got.RemovedImages != 2 {
 		t.Fatalf("response=%+v, want removedText/removedImages echoed", got)
@@ -76,11 +59,8 @@ func TestServerAppWireTurnCancelQueuedAllowedWhileIdle(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("idle cancel: resp=%v error=%+v, want success", resp.Kind(), resp.Error)
-	}
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.TurnCancelQueuedResponse](t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
 	if called != 1 {
 		t.Fatalf("cancel func called %d times, want 1", called)
 	}
@@ -97,13 +77,10 @@ func TestServerAppWireTurnCancelQueuedRejectsNegativeIndex(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: -1})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeInvalidParams {
-		t.Fatalf("error=%+v, want InvalidParams", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: -1})
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("error=%+v, want InvalidParams", werr)
 	}
 }
 
@@ -120,10 +97,10 @@ func TestServerAppWireTurnCancelQueuedDelegatesWhenProjectionIsClosed(t *testing
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
-	if resp.Kind() != appwire.MessageResponse || called != 1 {
-		t.Fatalf("closed projection dispatch: resp=%v error=%+v called=%d", resp.Kind(), resp.Error, called)
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.TurnCancelQueuedResponse](t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
+	if called != 1 {
+		t.Fatalf("closed projection dispatch: called=%d, want 1", called)
 	}
 }
 
@@ -133,13 +110,10 @@ func TestServerAppWireTurnCancelQueuedUnavailableWithoutFunc(t *testing.T) {
 	srv.SetProcessing(true)
 	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Fatalf("error=%+v, want Unavailable", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
+	if werr.Code != appwire.CodeUnavailable {
+		t.Fatalf("error=%+v, want Unavailable", werr)
 	}
 }
 
@@ -157,13 +131,10 @@ func TestServerAppWireTurnCancelQueuedPropagatesSessionError(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 3})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("error=%+v, want Conflict", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 3})
+	if werr.Code != appwire.CodeConflict {
+		t.Fatalf("error=%+v, want Conflict", werr)
 	}
 }
 
@@ -174,22 +145,24 @@ func TestServerAppWireTurnCancelQueuedPropagatesSessionError(t *testing.T) {
 // snapshot carries the full Texts the edit affordance restores into the
 // composer.
 func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := &blockingServerAdapter{name: "openai", started: make(chan struct{}), done: make(chan error, 1)}
-	c.Register(adapter)
-	sess, err := agent.NewSession(c, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess, script, _, _ := newScriptedSession(t)
 	defer sess.Close()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	turnDone := make(chan struct{})
+	script.script(func(llm.Request) (llm.Response, error) {
+		close(started)
+		<-release
+		return llm.Response{}, context.Canceled
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		_, _ = sess.ProcessInput(ctx, "keep turn active", nil)
+		close(turnDone)
 	}()
 	select {
-	case <-adapter.started:
+	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("session did not enter active turn")
 	}
@@ -209,19 +182,11 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 	})
 	publishSessionQueueEnvelope(srv, sess)
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
+	conn := newAppWireTestConn(t, srv)
 
 	// The thread snapshot must carry the full untruncated texts and the
 	// entry ids the UI sends back as expected identity.
-	readResp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(9), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:" + sess.ID()}))
-	if readResp.Kind() != appwire.MessageResponse {
-		t.Fatalf("thread/read: %v", readResp.Kind())
-	}
-	read, ok := readResp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("thread/read result type=%T", readResp.Response.Result)
-	}
+	read := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:" + sess.ID()})
 	queue := read.Thread.Evener.Queue
 	if len(queue.IDs) != 2 || queue.IDs[0] == "" || queue.IDs[1] == "" {
 		t.Fatalf("thread queue IDs = %#v, want two non-empty ids", queue.IDs)
@@ -231,14 +196,7 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 	}
 
 	// The entry id names the message, whatever index the client saw it at.
-	resp := cancelRPC(conn, 2, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 1, ExpectedEntryID: queue.IDs[0]})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	removed, ok := resp.Response.Result.(appwire.TurnCancelQueuedResponse)
-	if !ok {
-		t.Fatalf("result type=%T", resp.Response.Result)
-	}
+	removed := appWireCall[appwire.TurnCancelQueuedResponse](t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 1, ExpectedEntryID: queue.IDs[0]})
 	if removed.RemovedText != "alpha\nwith a second line" {
 		t.Fatalf("removedText = %q, want the full multi-line message", removed.RemovedText)
 	}
@@ -248,19 +206,17 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 
 	// A message that has left the queue is refused, and the one that stands at
 	// its index stays.
-	gone := cancelRPC(conn, 3, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-gone", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: queue.IDs[0]})
-	if gone.Kind() != appwire.MessageError {
-		t.Fatalf("cancel of a removed message: expected error, got %v", gone.Kind())
-	}
-	if gone.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("cancel of a removed message: error=%+v, want Conflict", gone.Error.Error)
+	gone := appWireCallError(t, conn, appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-gone", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: queue.IDs[0]})
+	if gone.Code != appwire.CodeConflict {
+		t.Fatalf("cancel of a removed message: error=%+v, want Conflict", gone)
 	}
 	if preview := queuePreview(sess); len(preview) != 1 {
 		t.Fatalf("QueuePreview after the refusal: got %#v, want [bravo]", preview)
 	}
 	cancel()
+	close(release)
 	select {
-	case <-adapter.done:
+	case <-turnDone:
 	case <-time.After(time.Second):
 		t.Fatal("session turn did not finish after cancel")
 	}

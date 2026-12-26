@@ -87,19 +87,8 @@ func TestServerAppWireThreadList(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadList, appwire.ThreadListParams{}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	out, ok := resp.Response.Result.(appwire.ThreadListResponse)
-	if !ok {
-		t.Fatalf("thread/list result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.ThreadListResponse](t, conn, appwire.MethodThreadList, appwire.ThreadListParams{})
 	if len(out.Data) != 1 {
 		t.Fatalf("thread/list data: got %d threads, want 1", len(out.Data))
 	}
@@ -122,19 +111,8 @@ func TestServerAppWireTasksList(t *testing.T) {
 		return []appwire.Task{{ID: 1}}, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerTasksList, appwire.TaskListParams{}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	out, ok := resp.Response.Result.(appwire.TaskListResponse)
-	if !ok {
-		t.Fatalf("evener/tasks/list result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.TaskListResponse](t, conn, appwire.MethodEvenerTasksList, appwire.TaskListParams{})
 	tasks := out.Data
 	if len(tasks) != 1 {
 		t.Fatalf("task data: got %d tasks, want 1", len(tasks))
@@ -157,10 +135,8 @@ func TestServerAppWireTasksListAvailability(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(ServerConfig{})
 			srv.SetTasksFunc(tc.read)
-			response, err := srv.handleAppTasksList(context.Background(), appwire.TaskListParams{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			conn := newAppWireTestConn(t, srv)
+			response := appWireCall[appwire.TaskListResponse](t, conn, appwire.MethodEvenerTasksList, appwire.TaskListParams{})
 			data, err := json.Marshal(response.Data)
 			if err != nil {
 				t.Fatal(err)
@@ -176,19 +152,8 @@ func TestHandleAppJobsListNilFunc(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsList, appwire.JobsListParams{}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v (%+v)", resp.Kind(), resp.Error)
-	}
-	out, ok := resp.Response.Result.(appwire.JobsListResponse)
-	if !ok {
-		t.Fatalf("evener/jobs/list result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.JobsListResponse](t, conn, appwire.MethodEvenerJobsList, appwire.JobsListParams{})
 	if out.Data != nil {
 		t.Errorf("data: got %+v, want nil", out.Data)
 	}
@@ -204,19 +169,8 @@ func TestHandleAppJobsList(t *testing.T) {
 		return appwire.JobActivityTree{Root: appwire.JobActivitySession{SessionID: "root", Ref: "local:root"}}, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsList, appwire.JobsListParams{Ref: "local:root", Continuation: "next"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v (%+v)", resp.Kind(), resp.Error)
-	}
-	out, ok := resp.Response.Result.(appwire.JobsListResponse)
-	if !ok {
-		t.Fatalf("evener/jobs/list result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.JobsListResponse](t, conn, appwire.MethodEvenerJobsList, appwire.JobsListParams{Ref: "local:root", Continuation: "next"})
 	tree, ok := out.Data.(appwire.JobActivityTree)
 	if !ok {
 		t.Fatalf("jobs data type=%T, want appwire.JobActivityTree", out.Data)
@@ -229,24 +183,17 @@ func TestHandleAppJobsList(t *testing.T) {
 // A jobs source that cannot read its store answers the wire with a failure,
 // not with the empty list a job-less session answers: "no jobs ran" and "I
 // can't tell you what ran" must not arrive as the same response.
-func TestHandleAppJobsListSourceError(t *testing.T) {
+func TestServerAppWireJobsListSourceError(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 	srv.SetJobsFunc(func(context.Context, appwire.JobsListParams) (any, error) {
 		return nil, errors.New("jobstore: parse event line 3: unexpected end of JSON input")
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsList, appwire.JobsListParams{}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v (%+v), want an error response", resp.Kind(), resp.Response)
-	}
-	if !strings.Contains(resp.Error.Error.Message, "parse event line 3") {
-		t.Errorf("error message: %+v", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsList, appwire.JobsListParams{})
+	if !strings.Contains(werr.Message, "parse event line 3") {
+		t.Errorf("error message: %+v", werr)
 	}
 }
 
@@ -254,21 +201,14 @@ func TestHandleAppJobsOutputNilFunc(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1"})
+	if werr.Code != appwire.CodeUnavailable {
+		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeUnavailable)
 	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1"}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Errorf("error code: got %d, want %d", resp.Error.Error.Code, appwire.CodeUnavailable)
-	}
-	data, ok := resp.Error.Error.Data.(appwire.ErrorData)
+	data, ok := werr.Data.(appwire.ErrorData)
 	if !ok {
-		t.Fatalf("error data type=%T, want appwire.ErrorData", resp.Error.Error.Data)
+		t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
 	}
 	if data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
 		t.Errorf("evenerErrorInfo: got %q, want actionUnavailable", data.EvenerErrorInfo)
@@ -282,20 +222,13 @@ func TestHandleAppJobsOutputNotFound(t *testing.T) {
 		return appwire.JobOutputPage{}, false, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_missing"})
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeInvalidParams)
 	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_missing"}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeInvalidParams {
-		t.Errorf("error code: got %d, want %d", resp.Error.Error.Code, appwire.CodeInvalidParams)
-	}
-	if !strings.Contains(resp.Error.Error.Message, "job_missing") {
-		t.Errorf("error message %q does not carry the job id", resp.Error.Error.Message)
+	if !strings.Contains(werr.Message, "job_missing") {
+		t.Errorf("error message %q does not carry the job id", werr.Message)
 	}
 }
 
@@ -315,20 +248,9 @@ func TestHandleAppJobsOutput(t *testing.T) {
 		return agent.JobOutputPage{OffsetBytes: 5, BytesReturned: 2, TotalBytes: 7, Encoding: "utf8", Data: "hi"}, true, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
+	conn := newAppWireTestConn(t, srv)
 	before := int64(7)
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1", BeforeBytes: &before, MaxBytes: 99}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v (%+v)", resp.Kind(), resp.Error)
-	}
-	out, ok := resp.Response.Result.(appwire.JobsOutputResponse)
-	if !ok {
-		t.Fatalf("evener/jobs/output result=%T (%+v)", resp.Response.Result, resp)
-	}
+	out := appWireCall[appwire.JobsOutputResponse](t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1", BeforeBytes: &before, MaxBytes: 99})
 	tail := out.Data
 	if tail.Data != "hi" || tail.OffsetBytes != 5 || tail.BytesReturned != 2 || tail.TotalBytes != 7 || tail.RetainedStartBytes != 0 || tail.Encoding != "utf8" {
 		t.Errorf("output page: got %+v, want hi at [5,7), floor 0", tail)
@@ -339,21 +261,14 @@ func TestHandleAppJobsGetNilFunc(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_1"})
+	if werr.Code != appwire.CodeUnavailable {
+		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeUnavailable)
 	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_1"}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Errorf("error code: got %d, want %d", resp.Error.Error.Code, appwire.CodeUnavailable)
-	}
-	data, ok := resp.Error.Error.Data.(appwire.ErrorData)
+	data, ok := werr.Data.(appwire.ErrorData)
 	if !ok {
-		t.Fatalf("error data type=%T, want appwire.ErrorData", resp.Error.Error.Data)
+		t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
 	}
 	if data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
 		t.Errorf("evenerErrorInfo: got %q, want actionUnavailable", data.EvenerErrorInfo)
@@ -365,20 +280,13 @@ func TestHandleAppJobsGetNotFound(t *testing.T) {
 	setAppIdentity(t, srv, "local", "th_1")
 	srv.SetJobGetFunc(func(string) (appwire.JobActivityJob, bool, error) { return appwire.JobActivityJob{}, false, nil })
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_missing"})
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeInvalidParams)
 	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_missing"}))
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeInvalidParams {
-		t.Errorf("error code: got %d, want %d", resp.Error.Error.Code, appwire.CodeInvalidParams)
-	}
-	if !strings.Contains(resp.Error.Error.Message, "job_missing") {
-		t.Errorf("error message %q does not carry the job id", resp.Error.Error.Message)
+	if !strings.Contains(werr.Message, "job_missing") {
+		t.Errorf("error message %q does not carry the job id", werr.Message)
 	}
 }
 
@@ -392,19 +300,8 @@ func TestHandleAppJobsGet(t *testing.T) {
 		return agent.JobActivityJob{JobID: jobID, Command: "go test ./...", Type: "shell", Status: "running"}, true, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v (%+v)", resp.Kind(), resp.Error)
-	}
-	out, ok := resp.Response.Result.(appwire.JobsGetResponse)
-	if !ok {
-		t.Fatalf("evener/jobs/get result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.JobsGetResponse](t, conn, appwire.MethodEvenerJobsGet, appwire.JobsGetParams{JobID: "job_1"})
 	job := out.Data
 	if job.JobID != "job_1" || job.Command != "go test ./..." {
 		t.Errorf("job = %+v", job)
@@ -418,19 +315,8 @@ func TestServerAppWireModelList(t *testing.T) {
 		return []appwire.ModelDescriptor{{Model: "gpt-4o"}}, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodModelList, appwire.ModelListParams{}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	out, ok := resp.Response.Result.(appwire.ModelListResponse)
-	if !ok {
-		t.Fatalf("model/list result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.ModelListResponse](t, conn, appwire.MethodModelList, appwire.ModelListParams{})
 	if len(out.Data) != 1 {
 		t.Fatalf("model/list data: got %d models, want 1", len(out.Data))
 	}
@@ -444,19 +330,8 @@ func TestServerAppWireModelList(t *testing.T) {
 
 func TestServerAppWireModelListEmptyDataIsArray(t *testing.T) {
 	srv := NewServer(ServerConfig{})
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodModelList, appwire.ModelListParams{}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	out, ok := resp.Response.Result.(appwire.ModelListResponse)
-	if !ok {
-		t.Fatalf("model/list result=%T (%+v)", resp.Response.Result, resp)
-	}
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.ModelListResponse](t, conn, appwire.MethodModelList, appwire.ModelListParams{})
 	if out.Data == nil {
 		t.Fatal("model/list data = nil, want an empty JSON array")
 	}
@@ -474,13 +349,9 @@ func TestHandleAppJobsListPassesRequestContext(t *testing.T) {
 		return appwire.JobActivityTree{}, nil
 	})
 
-	conn := srv.AppServer().NewConnection("test")
 	ctx := context.WithValue(context.Background(), ctxKey{}, true)
-	conn.HandleMessage(ctx, appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(ctx, appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodEvenerJobsList, appwire.JobsListParams{}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v (%+v)", resp.Kind(), resp.Error)
-	}
+	conn := newAppWireTestConnContext(ctx, t, srv)
+	appWireCall[appwire.JobsListResponse](t, conn, appwire.MethodEvenerJobsList, appwire.JobsListParams{})
 	if !sawMarker {
 		t.Fatal("jobs source did not receive the request context")
 	}

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -47,5 +49,18 @@ func TestCoreToolNamesLeavesNoScratchTree(t *testing.T) {
 	}
 	if len(left) != 0 {
 		t.Errorf("CoreToolNames left scratch trees %v", left)
+	}
+}
+
+// A temp directory that cannot be created is reported with its cause, and no
+// names are returned. Not parallel: it points TMPDIR at a missing directory.
+func TestCoreToolNamesReportsAnUnusableTempDir(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	names, err := CoreToolNames()
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("CoreToolNames error = %v, want one wrapping fs.ErrNotExist", err)
+	}
+	if names != nil {
+		t.Fatalf("CoreToolNames returned %v alongside an error", names)
 	}
 }

@@ -1,36 +1,19 @@
 package server
 
 import (
-	"context"
 	"testing"
 	"unicode"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/llm"
 )
 
 func newNotesTestSession(t *testing.T) *agent.Session {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&blockingServerAdapter{name: "openai", started: make(chan struct{}), done: make(chan error, 1)})
-	sess, err := agent.NewSession(c, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess, _, _, _ := newScriptedSession(t)
 	t.Cleanup(sess.Close)
 	return sess
-}
-
-func notesRPC(conn interface {
-	HandleMessage(context.Context, appwire.Message) appwire.Message
-}, id int64, method string, params any) appwire.Message {
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	return conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(id), method, params))
 }
 
 // TestServerAppWireNotesHumanSetInvokesCallback verifies notes/human/set
@@ -44,20 +27,13 @@ func TestServerAppWireNotesHumanSetInvokesCallback(t *testing.T) {
 	srv.SetNotesHumanSetFunc(sess.SetHumanNote)
 	srv.SetUrlsRemoveFunc(sess.RemoveSessionURL)
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := notesRPC(conn, 2, appwire.MethodNotesHumanSet, appwire.NotesHumanSetParams{
+	conn := newAppWireTestConn(t, srv)
+	out := appWireCall[appwire.NotesHumanSetResponse](t, conn, appwire.MethodNotesHumanSet, appwire.NotesHumanSetParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "outer-1",
 		ExpectedInstanceID: sess.ID(),
 		Note:               "human says hi",
 	})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	out, ok := resp.Response.Result.(appwire.NotesHumanSetResponse)
-	if !ok {
-		t.Fatalf("response result=%T", resp.Response.Result)
-	}
 	if out.Note != "human says hi" {
 		t.Fatalf("stored note=%q, want %q", out.Note, "human says hi")
 	}
@@ -82,24 +58,17 @@ func TestServerAppWireNotesHumanSetRetryOfOneOuterIDSteersOnce(t *testing.T) {
 	srv.SetNotesHumanSetFunc(sess.SetHumanNote)
 	srv.SetUrlsRemoveFunc(sess.RemoveSessionURL)
 
-	conn := srv.AppServer().NewConnection("test")
 	params := appwire.NotesHumanSetParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "outer-9",
 		ExpectedInstanceID: sess.ID(),
 		Note:               "same text",
 	}
-	first := notesRPC(conn, 2, appwire.MethodNotesHumanSet, params)
-	if first.Kind() != appwire.MessageResponse {
-		t.Fatalf("first resp=%v error=%+v", first.Kind(), first.Error)
-	}
-	retry := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodNotesHumanSet, params))
-	if retry.Kind() != appwire.MessageResponse {
-		t.Fatalf("retry resp=%v error=%+v", retry.Kind(), retry.Error)
-	}
-	out, ok := retry.Response.Result.(appwire.NotesHumanSetResponse)
-	if !ok || out.Receipt.ClientMutationID != "outer-9" || out.Receipt.Disposition != appwire.MutationDispositionReplayed || out.Receipt.ProjectionState != appwire.MutationProjectionPending {
-		t.Fatalf("replayed result = %+v", retry.Response.Result)
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.NotesHumanSetResponse](t, conn, appwire.MethodNotesHumanSet, params)
+	out := appWireCall[appwire.NotesHumanSetResponse](t, conn, appwire.MethodNotesHumanSet, params)
+	if out.Receipt.ClientMutationID != "outer-9" || out.Receipt.Disposition != appwire.MutationDispositionReplayed || out.Receipt.ProjectionState != appwire.MutationProjectionPending {
+		t.Fatalf("replayed result = %+v", out)
 	}
 	if got := steeringInputs(sess); len(got) != 1 {
 		t.Fatalf("steering queue length=%d, want exactly 1 after outer retry", len(got))
@@ -112,16 +81,13 @@ func TestServerAppWireNotesHumanSetWithoutFuncIsUnavailable(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := notesRPC(conn, 2, appwire.MethodNotesHumanSet, appwire.NotesHumanSetParams{
+	conn := newAppWireTestConn(t, srv)
+	appWireCallError(t, conn, appwire.MethodNotesHumanSet, appwire.NotesHumanSetParams{
 		Ref:                "local:th_1",
 		ClientMutationID:   "outer-1",
 		ExpectedInstanceID: "th_1",
 		Note:               "x",
 	})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error when notesHumanSetFunc unwired", resp.Kind())
-	}
 }
 
 // TestServerAppWireUrlsRemoveByID verifies urls/remove removes by entry id
@@ -137,28 +103,19 @@ func TestServerAppWireUrlsRemoveByID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	conn := srv.AppServer().NewConnection("test")
-	resp := notesRPC(conn, 2, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.UrlsRemoveResponse](t, conn, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "outer-rm-1",
 		ExpectedInstanceID: sess.ID(),
 		ID:                 entry.ID,
 	})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
-	if _, ok := resp.Response.Result.(appwire.UrlsRemoveResponse); !ok {
-		t.Fatalf("response result=%T", resp.Response.Result)
-	}
-	missing := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
+	appWireCallError(t, conn, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "outer-rm-2",
 		ExpectedInstanceID: sess.ID(),
 		ID:                 entry.ID,
-	}))
-	if missing.Kind() != appwire.MessageError {
-		t.Fatalf("second remove resp=%v, want error for unknown id", missing.Kind())
-	}
+	})
 }
 
 // The unknown-id message echoes the caller's id back to the client, and the TUI
@@ -173,20 +130,17 @@ func TestServerAppWireUrlsRemoveUnknownIDErrorCannotDriveATerminal(t *testing.T)
 	// implementation that reports "not removed" without an error lands here.
 	srv.SetUrlsRemoveFunc(func(outerID, id string) (bool, error) { return false, nil })
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := notesRPC(conn, 2, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
 		Ref:                "local:" + sess.ID(),
 		ClientMutationID:   "outer-rm-control",
 		ExpectedInstanceID: sess.ID(),
 		ID:                 "\x1b]0;owned\x07",
 	})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want the unknown-id error", resp.Kind())
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("unknown-id error = %+v, want InvalidParams", werr)
 	}
-	if resp.Error.Error.Code != appwire.CodeInvalidParams {
-		t.Fatalf("unknown-id error = %+v, want InvalidParams", resp.Error.Error)
-	}
-	message := resp.Error.Error.Message
+	message := werr.Message
 	for _, r := range message {
 		if unicode.IsControl(r) {
 			t.Fatalf("unknown-id error = %q carries control rune %U", message, r)
@@ -200,16 +154,13 @@ func TestServerAppWireUrlsRemoveWithoutFuncIsUnavailable(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := notesRPC(conn, 2, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
+	conn := newAppWireTestConn(t, srv)
+	appWireCallError(t, conn, appwire.MethodUrlsRemove, appwire.UrlsRemoveParams{
 		Ref:                "local:th_1",
 		ClientMutationID:   "outer-1",
 		ExpectedInstanceID: "th_1",
 		ID:                 "u1",
 	})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error when urlsRemoveFunc unwired", resp.Kind())
-	}
 }
 
 // TestServerAppWireNotesEventsProjectToPushes verifies the single emission

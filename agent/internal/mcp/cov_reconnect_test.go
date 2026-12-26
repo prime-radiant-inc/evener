@@ -62,20 +62,7 @@ import (
 // side of the connection) and the client-side transport ready for dial.
 func newReconnectTestServer(t *testing.T, name, toolName, reply string) (*mcpsdk.ServerSession, mcpsdk.Transport) {
 	t.Helper()
-	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "v1"}, nil)
-	server.AddTool(&mcpsdk.Tool{
-		Name:        toolName,
-		Description: "test probe tool",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: reply}}}, nil
-	})
-	st, ct := mcpsdk.NewInMemoryTransports()
-	ss, err := server.Connect(context.Background(), st, nil)
-	if err != nil {
-		t.Fatalf("server %s connect: %v", name, err)
-	}
-	return ss, ct
+	return newManagerInMemoryServer(t, name, map[string]string{toolName: reply})
 }
 
 // spyCloseConnection wraps an mcpsdk.Connection, counting Close calls via
@@ -221,10 +208,7 @@ func TestReconnect_Discrimination_PlainJSONRPCError_NoRedial(t *testing.T) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		return nil, errors.New("boom: rpc-level failure")
 	})
-	st, ct := mcpsdk.NewInMemoryTransports()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct := connectManagerInMemoryServer(t, server)
 
 	var dialCalls atomic.Int32
 	dial := func(context.Context) (mcpsdk.Transport, error) {
@@ -273,10 +257,7 @@ func TestReconnect_Discrimination_CtxCancelled_NoRedial(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
-	st, ct := mcpsdk.NewInMemoryTransports()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct := connectManagerInMemoryServer(t, server)
 
 	var dialCalls atomic.Int32
 	dial := func(context.Context) (mcpsdk.Transport, error) {
@@ -725,11 +706,7 @@ func TestReconnectNoticePrecedesFailedRetry(t *testing.T) {
 					}
 					return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "retry-failure-sentinel"}}}, nil
 				})
-			st2, ct2 := mcpsdk.NewInMemoryTransports()
-			ss2, err := server.Connect(ctx, st2, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ss2, ct2 := connectManagerInMemoryServer(t, server)
 			t.Cleanup(func() { _ = ss2.Close() })
 			var dials atomic.Int32
 			mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "s", Type: "stdio"}},

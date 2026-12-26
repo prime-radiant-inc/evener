@@ -72,13 +72,7 @@ func TestMCPManager_InMemory(t *testing.T) {
 			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "echo: " + msg}},
 		}, nil
 	})
-
-	// Connect via InMemoryTransport.
-	st, ct := mcpsdk.NewInMemoryTransports()
-	_, err := server.Connect(ctx, st, nil)
-	if err != nil {
-		t.Fatalf("server connect: %v", err)
-	}
+	_, ct := connectManagerInMemoryServer(t, server)
 
 	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
 		{Name: "testserver", Type: "stdio"},
@@ -125,44 +119,8 @@ func TestMCPManager_InMemory(t *testing.T) {
 func TestMCPManager_MultipleServers(t *testing.T) {
 	ctx := context.Background()
 
-	// Server 1 has "greet" tool.
-	server1 := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s1", Version: "v1"}, nil)
-	server1.AddTool(&mcpsdk.Tool{
-		Name:        "greet",
-		Description: "Greets someone",
-		InputSchema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{
-			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "hello from s1"}},
-		}, nil
-	})
-
-	// Server 2 also has "greet" tool.
-	server2 := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s2", Version: "v1"}, nil)
-	server2.AddTool(&mcpsdk.Tool{
-		Name:        "greet",
-		Description: "Greets someone (s2)",
-		InputSchema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{
-			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "hello from s2"}},
-		}, nil
-	})
-
-	st1, ct1 := mcpsdk.NewInMemoryTransports()
-	st2, ct2 := mcpsdk.NewInMemoryTransports()
-	if _, err := server1.Connect(ctx, st1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server2.Connect(ctx, st2, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct1 := newManagerInMemoryServer(t, "s1", map[string]string{"greet": "hello from s1"})
+	_, ct2 := newManagerInMemoryServer(t, "s2", map[string]string{"greet": "hello from s2"})
 
 	mgr, err := NewManager(ctx, []mcpconfig.ServerConfig{
 		{Name: "alpha", Type: "stdio"},
@@ -216,24 +174,7 @@ func TestMCPManager_MultipleServers(t *testing.T) {
 func TestMCPManager_BuiltinCollision(t *testing.T) {
 	ctx := context.Background()
 
-	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s", Version: "v1"}, nil)
-	server.AddTool(&mcpsdk.Tool{
-		Name:        "echo",
-		Description: "An echo tool",
-		InputSchema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{
-			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "ok"}},
-		}, nil
-	})
-
-	st, ct := mcpsdk.NewInMemoryTransports()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct := newManagerInMemoryServer(t, "s", map[string]string{"echo": "ok"})
 
 	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
 		{Name: "s", Type: "stdio"},
@@ -266,23 +207,8 @@ func TestMCPManager_BuiltinCollision(t *testing.T) {
 func TestMCPManager_ToolNameTooLong(t *testing.T) {
 	ctx := context.Background()
 
-	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s", Version: "v1"}, nil)
 	longName := "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghij" // 60 chars
-	server.AddTool(&mcpsdk.Tool{
-		Name:        longName,
-		Description: "Too long",
-		InputSchema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{}, nil
-	})
-
-	st, ct := mcpsdk.NewInMemoryTransports()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct := newManagerInMemoryServer(t, "s", map[string]string{longName: ""})
 
 	// "longservername__" (16) + 60 = 76 chars > 64 limit
 	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
@@ -414,39 +340,8 @@ func TestSanitizeToolName(t *testing.T) {
 func TestMCPManager_Servers(t *testing.T) {
 	ctx := context.Background()
 
-	server1 := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s1", Version: "v1"}, nil)
-	server1.AddTool(&mcpsdk.Tool{
-		Name:        "greet",
-		Description: "Greets",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{}, nil
-	})
-	server1.AddTool(&mcpsdk.Tool{
-		Name:        "farewell",
-		Description: "Says bye",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{}, nil
-	})
-
-	server2 := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s2", Version: "v1"}, nil)
-	server2.AddTool(&mcpsdk.Tool{
-		Name:        "search",
-		Description: "Search",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{}, nil
-	})
-
-	st1, ct1 := mcpsdk.NewInMemoryTransports()
-	st2, ct2 := mcpsdk.NewInMemoryTransports()
-	if _, err := server1.Connect(ctx, st1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server2.Connect(ctx, st2, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct1 := newManagerInMemoryServer(t, "s1", map[string]string{"greet": "", "farewell": ""})
+	_, ct2 := newManagerInMemoryServer(t, "s2", map[string]string{"search": ""})
 
 	mgr, err := NewManager(ctx, []mcpconfig.ServerConfig{
 		{Name: "alpha", Type: "stdio"},
@@ -868,6 +763,155 @@ func managerDirectToolCall(ctx context.Context, t *testing.T, reg *tool.Registry
 	default:
 		return "", fmt.Errorf("unexpected MCP tool result type %T", value)
 	}
+}
+
+// newManagerFixedReplyServer builds an in-memory MCP server named name that
+// exposes one no-op tool per entry in replies, each answering with its text
+// reply.
+func newManagerFixedReplyServer(name string, replies map[string]string) *mcpsdk.Server {
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "v1"}, nil)
+	for toolName, reply := range replies {
+		server.AddTool(&mcpsdk.Tool{
+			Name:        toolName,
+			Description: "test tool " + toolName,
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		}, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			return &mcpsdk.CallToolResult{
+				Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: reply}},
+			}, nil
+		})
+	}
+	return server
+}
+
+// newManagerFixedReplyServerTools builds an in-memory MCP server named name
+// whose tools each reply "ok".
+func newManagerFixedReplyServerTools(name string, toolNames ...string) *mcpsdk.Server {
+	replies := make(map[string]string, len(toolNames))
+	for _, toolName := range toolNames {
+		replies[toolName] = "ok"
+	}
+	return newManagerFixedReplyServer(name, replies)
+}
+
+// connectManagerInMemoryServer connects server over in-memory transports and
+// returns its server session together with the client-side transport.
+func connectManagerInMemoryServer(t *testing.T, server *mcpsdk.Server) (*mcpsdk.ServerSession, mcpsdk.Transport) {
+	t.Helper()
+	st, ct := mcpsdk.NewInMemoryTransports()
+	ss, err := server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatalf("in-memory MCP server connect: %v", err)
+	}
+	return ss, ct
+}
+
+// newManagerInMemoryServer builds and connects a fixed-reply in-memory MCP
+// server, returning its server session and client transport.
+func newManagerInMemoryServer(t *testing.T, name string, replies map[string]string) (*mcpsdk.ServerSession, mcpsdk.Transport) {
+	t.Helper()
+	return connectManagerInMemoryServer(t, newManagerFixedReplyServer(name, replies))
+}
+
+// newManagerInMemoryToolsServer builds and connects an in-memory MCP server
+// whose tools each reply "ok".
+func newManagerInMemoryToolsServer(t *testing.T, name string, toolNames ...string) (*mcpsdk.ServerSession, mcpsdk.Transport) {
+	t.Helper()
+	return connectManagerInMemoryServer(t, newManagerFixedReplyServerTools(name, toolNames...))
+}
+
+// newManagerRunningEchoTransport starts an echo server on an in-memory
+// transport and returns the client-side transport without touching testing.T,
+// so dial factories can build one from the manager's own goroutine.
+func newManagerRunningEchoTransport(name, reply string) mcpsdk.Transport {
+	ct, st := mcpsdk.NewInMemoryTransports()
+	srv := newManagerEchoServer(name, reply, nil)
+	go func() { _ = srv.Run(context.Background(), st) }()
+	return ct
+}
+
+// newManagerListFailServer builds an in-memory MCP server named name whose
+// tools/list request fails with err.
+func newManagerListFailServer(name string, err error) *mcpsdk.Server {
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "v1"}, nil)
+	server.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+		return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+			if method == "tools/list" {
+				return nil, err
+			}
+			return next(ctx, method, req)
+		}
+	})
+	return server
+}
+
+// managerHold blocks the first request that reaches it until releaseHold is
+// called. wait fails the test if no request reaches the hold point within five
+// seconds, and cleanup releases the hold if a test exits early.
+type managerHold struct {
+	entered     chan struct{}
+	release     chan struct{}
+	enterOnce   sync.Once
+	releaseOnce sync.Once
+}
+
+func newManagerHold(t *testing.T) *managerHold {
+	t.Helper()
+	h := &managerHold{entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(h.releaseHold)
+	return h
+}
+
+func (h *managerHold) hold() {
+	h.enterOnce.Do(func() { close(h.entered) })
+	<-h.release
+}
+
+func (h *managerHold) holdContext(ctx context.Context) bool {
+	h.enterOnce.Do(func() { close(h.entered) })
+	select {
+	case <-h.release:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (h *managerHold) wait(t *testing.T, message string) {
+	t.Helper()
+	if !h.enteredWithin(5 * time.Second) {
+		t.Fatal(message)
+	}
+}
+
+func (h *managerHold) enteredWithin(timeout time.Duration) bool {
+	select {
+	case <-h.entered:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func (h *managerHold) releaseHold() {
+	h.releaseOnce.Do(func() { close(h.release) })
+}
+
+// managerReplacementDial returns a dial factory that serves the initial
+// connection through the OAuth HTTP transport and blocks the second
+// (replacement) dial until releaseHold is called or its context ends,
+// counting calls in dialCount.
+func managerReplacementDial(t *testing.T, cfg mcpconfig.ServerConfig, auth *mcpauth.Authenticator) (func(context.Context) (mcpsdk.Transport, error), *atomic.Int32, *managerHold) {
+	t.Helper()
+	hold := newManagerHold(t)
+	dialCount := new(atomic.Int32)
+	dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
+		if dialCount.Add(1) == 2 && !hold.holdContext(dialCtx) {
+			return nil, dialCtx.Err()
+		}
+		return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
+	}
+	return dial, dialCount, hold
 }
 
 func TestManager_AuthFlowColdConnectRefresh(t *testing.T) {
@@ -1879,25 +1923,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 			URL:   srv.URL,
 			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
 		}
-		var dialCount atomic.Int32
-		replacementEntered := make(chan struct{})
-		releaseReplacement := make(chan struct{})
-		var enteredOnce sync.Once
-		var releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(releaseReplacement) }) }
-		t.Cleanup(release)
-
-		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
-			if dialCount.Add(1) == 2 {
-				enteredOnce.Do(func() { close(replacementEntered) })
-				select {
-				case <-releaseReplacement:
-				case <-dialCtx.Done():
-					return nil, dialCtx.Err()
-				}
-			}
-			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
-		}
+		dial, dialCount, replacement := managerReplacementDial(t, cfg, auth)
 
 		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
 			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
@@ -1905,7 +1931,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
 		defer mgr.Close()
-		defer release()
+		defer replacement.releaseHold()
 		reg := tool.NewRegistry()
 		if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 			t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -1937,11 +1963,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 
 		firstCh := make(chan callResult, 1)
 		go func() { firstCh <- runCall(ctx) }()
-		select {
-		case <-replacementEntered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("first call did not enter replacement dial")
-		}
+		replacement.wait(t, "first call did not enter replacement dial")
 
 		// A caller with a short deadline aborts waiting without breaking the in-flight replacement.
 		shortCtx, shortCancel := context.WithTimeout(ctx, 40*time.Millisecond)
@@ -1964,7 +1986,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("second parallel call did not wait on in-flight replacement")
 		}
-		release()
+		replacement.releaseHold()
 
 		first := <-firstCh
 		second := <-secondCh
@@ -2004,31 +2026,14 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 			URL:   srv.URL,
 			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
 		}
-		var dialCount atomic.Int32
-		replacementEntered := make(chan struct{})
-		releaseReplacement := make(chan struct{})
-		var enteredOnce sync.Once
-		var releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(releaseReplacement) }) }
-		t.Cleanup(release)
-		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
-			if dialCount.Add(1) == 2 {
-				enteredOnce.Do(func() { close(replacementEntered) })
-				select {
-				case <-releaseReplacement:
-				case <-dialCtx.Done():
-					return nil, dialCtx.Err()
-				}
-			}
-			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
-		}
+		dial, dialCount, replacement := managerReplacementDial(t, cfg, auth)
 		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
 			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
 		if len(outcomes) != 0 {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
 		defer mgr.Close()
-		defer release()
+		defer replacement.releaseHold()
 		reg := tool.NewRegistry()
 		if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 			t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -2066,11 +2071,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 
 		firstCh := make(chan callResult, 1)
 		go func() { firstCh <- runCall() }()
-		select {
-		case <-replacementEntered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("first SSE call did not enter replacement dial")
-		}
+		replacement.wait(t, "first SSE call did not enter replacement dial")
 
 		secondWaiting := make(chan struct{})
 		var waitOnce sync.Once
@@ -2085,7 +2086,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("second SSE call did not wait on in-flight replacement")
 		}
-		release()
+		replacement.releaseHold()
 
 		first := <-firstCh
 		second := <-secondCh
