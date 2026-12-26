@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func logoutTestTokenRecord(tokenEndpoint, revocationEndpoint, issuer, endpoint string) TokenRecord {
@@ -1012,7 +1014,7 @@ func TestTokenManager_LogoutAllInvalidatesInFlightChallengeWritersWithoutExistin
 			errCh <- callErr
 		}()
 
-		awaitSignal(t, asHeld, "cold 401 reaching AS metadata fetch")
+		testwait.Receive(t, "the cold 401 to reach the AS metadata fetch", asHeld)
 
 		mgr := NewTokenManager(store, ManagerOptions{HTTPClient: srv.Client()})
 		if _, err := mgr.LogoutAll(context.Background()); err != nil {
@@ -1079,7 +1081,7 @@ func TestTokenManager_LogoutAllInvalidatesInFlightChallengeWritersWithoutExistin
 			loginErrCh <- loginErr
 		}()
 
-		awaitSignal(t, prmHeld, "BeginLogin reaching PRM discovery")
+		testwait.Receive(t, "BeginLogin to reach PRM discovery", prmHeld)
 
 		mgr := NewTokenManager(store, ManagerOptions{HTTPClient: srv.Client()})
 		if _, err := mgr.LogoutAll(context.Background()); err != nil {
@@ -1179,7 +1181,7 @@ func TestTokenManager_LogoutAllSerializesChallengeGenerationCapture(t *testing.T
 		}
 		r1ErrCh <- err
 	}()
-	awaitSignal(t, r1ASHeld, "R1 reaching AS discovery")
+	testwait.Receive(t, "R1 to reach AS discovery", r1ASHeld)
 
 	// Hold endpoint A's per-key challenge lock so LogoutAll blocks inside
 	// deleteAllChallengeFiles while holding the exclusive global challenge lock.
@@ -1212,7 +1214,7 @@ func TestTokenManager_LogoutAllSerializesChallengeGenerationCapture(t *testing.T
 		logoutErrCh <- lerr
 	}()
 
-	awaitSignal(t, logoutContended, "LogoutAll contending on endpointA challenge lock")
+	testwait.Receive(t, "LogoutAll to contend on the endpointA challenge lock", logoutContended)
 
 	// Launch R2 while LogoutAll still holds globalChallengeLock and has not
 	// finished deleting files. R2 must block on generation capture rather than
@@ -1269,7 +1271,7 @@ func TestTokenManager_LogoutAllSerializesChallengeGenerationCapture(t *testing.T
 	}
 
 	// Now let post-logout R2 finish; it must record the fresh post-logout challenge.
-	awaitSignal(t, r2MCPHeldAfterLogout, "post-logout R2 reaching /mcp after LogoutAll finished")
+	testwait.Receive(t, "the post-logout R2 to reach /mcp after LogoutAll finishes", r2MCPHeldAfterLogout)
 	unblockR2()
 	requireAuthErrorKind(t, <-r2ErrCh, ErrKindNeedsAuth)
 	ch, found, loadErr := store.LoadChallenge(endpointB)

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func clientBoundFingerprint(t *testing.T, client *http.Client) string {
@@ -277,7 +279,7 @@ func TestAuthenticator_InFlight403AfterLogoutOrAccountSwitch(t *testing.T) {
 				}
 				errCh <- reqErr
 			}()
-			awaitSignal(t, requestHeld, "in-flight request never reached server")
+			testwait.Receive(t, "the in-flight request to reach the server", requestHeld)
 			tc.mutate(t, store, manager, endpoint, cfg, accountA)
 			release()
 			requireAuthErrorKind(t, <-errCh, ErrKindInsufficientScope)
@@ -423,7 +425,7 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 			resCh <- postResult{err: doErr}
 		}()
 
-		awaitSignal(t, requestHeld, "account A in-flight request never reached server")
+		testwait.Receive(t, "account A's in-flight request to reach the server", requestHeld)
 
 		// Logout deletes the token record, so signing in as account B at the
 		// SAME issuer starts again at SignInGeneration == 1.
@@ -558,7 +560,7 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 			resCh <- getResult{err: doErr}
 		}()
 
-		awaitSignal(t, requestHeld, "in-flight request never reached server")
+		testwait.Receive(t, "the in-flight request to reach the server", requestHeld)
 
 		// Another process rotates Account A's token within the same sign-in.
 		otherManager := NewTokenManager(store, ManagerOptions{HTTPClient: combinedClient})
@@ -3327,7 +3329,7 @@ func TestAuthenticator_LateCold401DoesNotResurrectClearedChallenge(t *testing.T)
 				errCh <- callErr
 			}()
 
-			awaitSignal(t, waitingForLock, "late cold 401 never reached ChallengeLock contention")
+			testwait.Receive(t, "the late cold 401 to reach ChallengeLock contention", waitingForLock)
 			tc.mutateUnderChLock(t, env.store, env.server.URL, env.endpoint)
 			if err := holder.Delete(); err != nil {
 				t.Fatalf("holder.Delete: %v", err)
@@ -3407,7 +3409,7 @@ func TestAuthenticator_LateCold401DoesNotResurrectClearedChallenge(t *testing.T)
 			errCh <- callErr
 		}()
 
-		awaitSignal(t, asHeld, "cold 401 never reached AS metadata fetch")
+		testwait.Receive(t, "the cold 401 to reach the AS metadata fetch", asHeld)
 
 		// Logout clears the endpoint challenge while tokens directory stays empty.
 		tokenMgr := NewTokenManager(store, ManagerOptions{HTTPClient: srv.Client()})

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHubRPCThreadReadRelaysDaemonNotifications(t *testing.T) {
@@ -43,13 +44,9 @@ func TestHubRPCThreadReadRelaysDaemonNotifications(t *testing.T) {
 		Delta:    "hi",
 	})
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for relayed notification")
+	got := testwait.Receive(t, "the relayed notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 
@@ -145,7 +142,7 @@ func TestHubRPCRelaysSHARoutedToolResultImageFromARealDaemon(t *testing.T) {
 // its one item.
 func relayedHistoryItem(t *testing.T, notifications <-chan appwire.Notification) appwire.ThreadItem {
 	t.Helper()
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(testwait.Budget(t))
 	for {
 		select {
 		case got := <-notifications:
@@ -256,13 +253,9 @@ func TestHubRPCThreadReadRelaysNotificationsBySourceQualifiedThread(t *testing.T
 		}),
 	}
 
-	select {
-	case got := <-clientB.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("clientB method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for source b notification")
+	got := testwait.Receive(t, "the source b notification", clientB.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("clientB method=%q", got.Method)
 	}
 	// Prove isolation: send a sentinel on sourceA so clientA receives something.
 	// If sourceB's notification had leaked to clientA it would have arrived
@@ -276,17 +269,13 @@ func TestHubRPCThreadReadRelaysNotificationsBySourceQualifiedThread(t *testing.T
 			Delta:    "sentinel",
 		}),
 	}
-	select {
-	case got := <-clientA.Notifications():
-		var params appwire.OverlayDeltaParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatalf("clientA: unmarshal params: %v", err)
-		}
-		if params.Ref != "codex-a:"+threadID {
-			t.Fatalf("clientA received cross-source notification before sentinel: ref=%q", params.Ref)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for sentinel notification on clientA")
+	got = testwait.Receive(t, "the sentinel notification on clientA", clientA.Notifications())
+	var params appwire.OverlayDeltaParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("clientA: unmarshal params: %v", err)
+	}
+	if params.Ref != "codex-a:"+threadID {
+		t.Fatalf("clientA received cross-source notification before sentinel: ref=%q", params.Ref)
 	}
 }
 
@@ -316,13 +305,9 @@ func TestHubRPCThreadReadSubscribeOverridesSourceReadRelayPolicy(t *testing.T) {
 		}),
 	}
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for subscribed codex notification")
+	got := testwait.Receive(t, "the subscribed codex notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 
@@ -413,14 +398,7 @@ func TestHubRPCThreadReadRecoversEstablishedRelayAfterSourceClose(t *testing.T) 
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	notificationsA <- relayDeltaNotification(t, threadID, "event A")
 	expectRelayDelta(t, client.Notifications(), "event A")
@@ -463,14 +441,7 @@ func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *test
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 	select {
 	case got := <-client.Notifications():
 		t.Fatalf("initial relay emitted notification %+v, want none", got)
@@ -524,14 +495,7 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -689,14 +653,7 @@ func TestHubRelayRecoveryUsesAuthoritativeRefNotStaleThreadID(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	// The subscription ends, so the relay recovers. The current ID has moved on
 	// (an identity replacement), leaving the original bare threadId stale.
@@ -785,14 +742,7 @@ func TestHubRPCThreadReadRelayRecoveryBackoffAndReset(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -839,32 +789,28 @@ func relayActiveStatusNotification(t *testing.T, threadID, turnID string) appwir
 // source must carry none, preserving the masked set it sent.
 func expectRelaySynthesizedIdleStatus(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, wantCapabilities bool) {
 	t.Helper()
-	select {
-	case got := <-notifications:
-		if got.Method != appwire.NotifyThreadStatusChanged {
-			t.Fatalf("notification method=%q, want %q", got.Method, appwire.NotifyThreadStatusChanged)
+	got := testwait.Receive(t, "the synthesized idle status", notifications)
+	if got.Method != appwire.NotifyThreadStatusChanged {
+		t.Fatalf("notification method=%q, want %q", got.Method, appwire.NotifyThreadStatusChanged)
+	}
+	var params appwire.ThreadStatusChangedParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("unmarshal thread/status/changed: %v", err)
+	}
+	if params.ThreadID != wantThreadID || params.Ref != wantRef {
+		t.Fatalf("thread/status/changed target threadId=%q ref=%q, want %q/%q", params.ThreadID, params.Ref, wantThreadID, wantRef)
+	}
+	if params.Status.Type != appwire.ThreadStatusIdle {
+		t.Fatalf("status.type=%q, want %q", params.Status.Type, appwire.ThreadStatusIdle)
+	}
+	if !wantCapabilities {
+		if params.Capabilities != nil {
+			t.Fatalf("capabilities present for a non-local source, want absent: %+v", *params.Capabilities)
 		}
-		var params appwire.ThreadStatusChangedParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatalf("unmarshal thread/status/changed: %v", err)
-		}
-		if params.ThreadID != wantThreadID || params.Ref != wantRef {
-			t.Fatalf("thread/status/changed target threadId=%q ref=%q, want %q/%q", params.ThreadID, params.Ref, wantThreadID, wantRef)
-		}
-		if params.Status.Type != appwire.ThreadStatusIdle {
-			t.Fatalf("status.type=%q, want %q", params.Status.Type, appwire.ThreadStatusIdle)
-		}
-		if !wantCapabilities {
-			if params.Capabilities != nil {
-				t.Fatalf("capabilities present for a non-local source, want absent: %+v", *params.Capabilities)
-			}
-		} else if params.Capabilities == nil {
-			t.Fatal("capabilities absent, want the hub's past-session set")
-		} else if !params.Capabilities.Send {
-			t.Fatal("capabilities.send=false, want true so the reader can resume the session")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for the synthesized idle status")
+	} else if params.Capabilities == nil {
+		t.Fatal("capabilities absent, want the hub's past-session set")
+	} else if !params.Capabilities.Send {
+		t.Fatal("capabilities.send=false, want true so the reader can resume the session")
 	}
 }
 
@@ -874,28 +820,24 @@ func expectRelaySynthesizedIdleStatus(t *testing.T, notifications <-chan appwire
 // cause rather than a turn that silently stopped.
 func expectRelayGaveUpNotice(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef, wantTurnID string, wantAnchorEntry uint64, wantCause string) {
 	t.Helper()
-	select {
-	case got := <-notifications:
-		if got.Method != appwire.NotifyOverlayUpserted {
-			t.Fatalf("notification method=%q, want %q", got.Method, appwire.NotifyOverlayUpserted)
-		}
-		var params appwire.OverlayUpsertedParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatalf("unmarshal overlay/upserted: %v", err)
-		}
-		notice := params.Item
-		if params.ThreadID != wantThreadID || params.Ref != wantRef {
-			t.Fatalf("notice target threadId=%q ref=%q, want %q/%q", params.ThreadID, params.Ref, wantThreadID, wantRef)
-		}
-		if notice.Kind != appwire.OverlayNotice || notice.TurnID != wantTurnID || notice.Item.EventKind != appwire.ThreadItemEventKindError ||
-			notice.Anchor == nil || *notice.Anchor != (appwire.ThreadItemPosition{Entry: wantAnchorEntry, Item: appwire.NoticeAnchorItem}) {
-			t.Fatalf("notice = %+v, want an anchored error notice in turn %s", notice, wantTurnID)
-		}
-		if !strings.Contains(notice.Item.Text, wantCause) {
-			t.Fatalf("notice text=%q, want it to name %q", notice.Item.Text, wantCause)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for the give-up notice")
+	got := testwait.Receive(t, "the give-up notice", notifications)
+	if got.Method != appwire.NotifyOverlayUpserted {
+		t.Fatalf("notification method=%q, want %q", got.Method, appwire.NotifyOverlayUpserted)
+	}
+	var params appwire.OverlayUpsertedParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("unmarshal overlay/upserted: %v", err)
+	}
+	notice := params.Item
+	if params.ThreadID != wantThreadID || params.Ref != wantRef {
+		t.Fatalf("notice target threadId=%q ref=%q, want %q/%q", params.ThreadID, params.Ref, wantThreadID, wantRef)
+	}
+	if notice.Kind != appwire.OverlayNotice || notice.TurnID != wantTurnID || notice.Item.EventKind != appwire.ThreadItemEventKindError ||
+		notice.Anchor == nil || *notice.Anchor != (appwire.ThreadItemPosition{Entry: wantAnchorEntry, Item: appwire.NoticeAnchorItem}) {
+		t.Fatalf("notice = %+v, want an anchored error notice in turn %s", notice, wantTurnID)
+	}
+	if !strings.Contains(notice.Item.Text, wantCause) {
+		t.Fatalf("notice text=%q, want it to name %q", notice.Item.Text, wantCause)
 	}
 }
 
@@ -964,14 +906,7 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	// The turn opens; the reader is now watching a spinner. Then the daemon
 	// is gone (kill -9): its notification channel closes with no error and
@@ -988,13 +923,9 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 		},
 	}).Notification
 	for _, want := range []string{appwire.NotifyThreadStatusChanged, appwire.NotifyHistoryUpdated} {
-		select {
-		case got := <-client.Notifications():
-			if got.Method != want {
-				t.Fatalf("notification method=%q, want %q", got.Method, want)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("timed out waiting for %s", want)
+		got := testwait.Receive(t, fmt.Sprintf("the %s notification", want), client.Notifications())
+		if got.Method != want {
+			t.Fatalf("notification method=%q, want %q", got.Method, want)
 		}
 	}
 	close(notifications)
@@ -1018,17 +949,13 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
 	// The cause is recorded in the hub's log: the target, how many re-dials
 	// failed, and the last one's error.
-	select {
-	case <-logged.notify:
-		records := logged.all()
-		line := records[len(records)-1].message
-		for _, want := range []string{"codex:" + threadID, "3", "connection refused (3)"} {
-			if !strings.Contains(line, want) {
-				t.Fatalf("give-up log = %q, want it to name %q", line, want)
-			}
+	testwait.Receive(t, "the give-up log line", logged.notify)
+	records := logged.all()
+	line := records[len(records)-1].message
+	for _, want := range []string{"codex:" + threadID, "3", "connection refused (3)"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("give-up log = %q, want it to name %q", line, want)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("give-up logged nothing")
 	}
 	retryClock.releaseWait(t, 400*time.Millisecond)
 
@@ -1079,25 +1006,14 @@ func TestHubRelayGivesUpAnchorsAtHistoryStartWhenNothingWasForwarded(t *testing.
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	// The turn opens, but the daemon dies before recording anything: the
 	// relay forwards a running status and nothing else.
 	notifications <- relayActiveStatusNotification(t, threadID, turnID)
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyThreadStatusChanged {
-			t.Fatalf("notification method=%q, want %q", got.Method, appwire.NotifyThreadStatusChanged)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for thread/status/changed")
+	got := testwait.Receive(t, "the thread/status/changed notification", client.Notifications())
+	if got.Method != appwire.NotifyThreadStatusChanged {
+		t.Fatalf("notification method=%q, want %q", got.Method, appwire.NotifyThreadStatusChanged)
 	}
 	close(notifications)
 
@@ -1113,11 +1029,7 @@ func TestHubRelayGivesUpAnchorsAtHistoryStartWhenNothingWasForwarded(t *testing.
 	expectRelaySynthesizedIdleStatus(t, client.Notifications(), threadID, "codex:"+threadID, false)
 	expectRelayGaveUpNotice(t, client.Notifications(), threadID, "codex:"+threadID, turnID, 0, "connection refused (3)")
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	select {
-	case <-logged.notify:
-	case <-time.After(time.Second):
-		t.Fatal("give-up logged nothing")
-	}
+	testwait.Receive(t, "the give-up log line", logged.notify)
 }
 
 // TestHubRelayNoSyntheticFailureWithoutActiveTurn covers the scoping half of
@@ -1154,14 +1066,7 @@ func TestHubRelayNoSyntheticFailureWithoutActiveTurn(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 	close(notifications)
 
 	for i, delay := range []time.Duration{
@@ -1205,14 +1110,7 @@ func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNot
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	established := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: established}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(established)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1281,14 +1179,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notifications)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1300,21 +1191,9 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatalf("client close: %v", err)
 	}
-	select {
-	case <-idleExit:
-	case <-time.After(time.Second):
-		t.Fatal("relay did not observe zero subscribers while retry waited")
-	}
-	select {
-	case <-afterIdleDelete:
-	case <-time.After(time.Second):
-		t.Fatal("relay handle was not removed while retry waited")
-	}
-	select {
-	case <-wait.canceled:
-	case <-time.After(time.Second):
-		t.Fatal("relay retry wait was not canceled")
-	}
+	testwait.Receive(t, "the relay to observe zero subscribers while the retry waits", idleExit)
+	testwait.Receive(t, "the relay handle to be removed while the retry waits", afterIdleDelete)
+	testwait.Receive(t, "the relay retry wait to be canceled", wait.canceled)
 	select {
 	case <-subscribeCalls:
 		t.Fatal("relay subscribed again after recovery cancellation")
@@ -1332,13 +1211,8 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	replacementNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: replacementNotifications}
-	select {
-	case err := <-replacementReadErr:
-		if err != nil {
-			t.Fatalf("replacement ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for replacement ThreadRead")
+	if err := testwait.Receive(t, "the replacement ThreadRead", replacementReadErr); err != nil {
+		t.Fatalf("replacement ThreadRead: %v", err)
 	}
 }
 
@@ -1383,34 +1257,14 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 		t.Fatalf("ThreadRead: %v", err)
 	}
 	close(established)
-	select {
-	case <-source.recoveryStarted:
-	case <-time.After(time.Second):
-		t.Fatal("blocking recovery subscribe did not start")
-	}
+	testwait.Receive(t, "the blocking recovery subscribe to start", source.recoveryStarted)
 	if err := client.Close(); err != nil {
 		t.Fatalf("client close: %v", err)
 	}
-	select {
-	case <-idleExit:
-	case <-time.After(time.Second):
-		t.Fatal("relay did not service idle tick during blocking recovery subscribe")
-	}
-	select {
-	case <-source.recoveryCanceled:
-	case <-time.After(time.Second):
-		t.Fatal("blocking recovery source context was not canceled")
-	}
-	select {
-	case <-source.recoveryReturned:
-	case <-time.After(time.Second):
-		t.Fatal("blocking recovery subscribe was not joined")
-	}
-	select {
-	case <-afterIdleDelete:
-	case <-time.After(time.Second):
-		t.Fatal("blocking recovery relay handle was not removed")
-	}
+	testwait.Receive(t, "the relay to service the idle tick during the blocking recovery subscribe", idleExit)
+	testwait.Receive(t, "the blocking recovery source context to be canceled", source.recoveryCanceled)
+	testwait.Receive(t, "the blocking recovery subscribe to be joined", source.recoveryReturned)
+	testwait.Receive(t, "the blocking recovery relay handle to be removed", afterIdleDelete)
 
 	replacementClient := dialHubRPC(t, srv)
 	defer replacementClient.Close()
@@ -1420,20 +1274,12 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 		_, err := replacementClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 		replacementRead <- err
 	}()
-	select {
-	case <-source.replacementStarted:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement relay did not subscribe")
-	}
+	testwait.Receive(t, "the fresh replacement relay to subscribe", source.replacementStarted)
 	replacementNotifications := make(chan appwire.Notification)
 	replacementResults <- relaySubscribeResult{notifications: replacementNotifications}
-	select {
-	case err := <-replacementRead:
-		if err != nil {
-			t.Fatalf("replacement ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement relay did not become ready")
+	err := testwait.Receive(t, "the fresh replacement relay to become ready", replacementRead)
+	if err != nil {
+		t.Fatalf("replacement ThreadRead: %v", err)
 	}
 }
 
@@ -1465,14 +1311,7 @@ func TestHubRPCThreadReadRereadJoinsRelayRecovery(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for initial ThreadRead")
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1558,13 +1397,9 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	oldNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: oldNotifications}
-	select {
-	case err := <-readErr:
-		if err != nil {
-			t.Fatalf("old ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for old ThreadRead")
+	err := testwait.Receive(t, "the old ThreadRead", readErr)
+	if err != nil {
+		t.Fatalf("old ThreadRead: %v", err)
 	}
 	close(oldNotifications)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1575,21 +1410,9 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 		t.Fatalf("replacement ThreadRead: %v", err)
 	}
 	expectRelaySubscription(t, newSource.subscribed)
-	select {
-	case <-idleExit:
-	case <-time.After(time.Second):
-		t.Fatal("replaced relay did not reach zero-subscriber idle retirement")
-	}
-	select {
-	case <-afterIdleDelete:
-	case <-time.After(time.Second):
-		t.Fatal("replaced relay handle was not removed")
-	}
-	select {
-	case <-wait.canceled:
-	case <-time.After(time.Second):
-		t.Fatal("replaced relay recovery wait was not canceled")
-	}
+	testwait.Receive(t, "the replaced relay to reach zero-subscriber idle retirement", idleExit)
+	testwait.Receive(t, "the replaced relay handle to be removed", afterIdleDelete)
+	testwait.Receive(t, "the replaced relay recovery wait to be canceled", wait.canceled)
 	select {
 	case <-subscribeCalls:
 		t.Fatal("replaced relay subscribed again after idle retirement")
@@ -1656,26 +1479,18 @@ func TestHubRPCThreadReadReplaceSubscriptionDropsPreviousRelaySubscriber(t *test
 			Delta:    "from source b",
 		}),
 	}
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("notification method=%q", got.Method)
-		}
-		var params appwire.OverlayDeltaParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatalf("unmarshal params: %v", err)
-		}
-		if params.Ref != "codex-b:th_b" {
-			t.Fatalf("client received notification for replaced subscription before sentinel: ref=%q", params.Ref)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for active replacement subscription notification")
+	got := testwait.Receive(t, "the active replacement subscription notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("notification method=%q", got.Method)
 	}
-	select {
-	case <-sourceA.canceled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("replaced relay subscriber did not retire the old source relay")
+	var params appwire.OverlayDeltaParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("unmarshal params: %v", err)
 	}
+	if params.Ref != "codex-b:th_b" {
+		t.Fatalf("client received notification for replaced subscription before sentinel: ref=%q", params.Ref)
+	}
+	testwait.Receive(t, "the replaced relay subscriber to retire the old source relay", sourceA.canceled)
 }
 
 func TestHubRPCThreadReadAdditiveSubscriptionsReceiveBothRelays(t *testing.T) {
@@ -1733,6 +1548,7 @@ func TestHubRPCThreadReadAdditiveSubscriptionsReceiveBothRelays(t *testing.T) {
 	}
 
 	gotRefs := make(map[string]bool, 2)
+	deadline := time.After(testwait.Budget(t))
 	for len(gotRefs) < 2 {
 		select {
 		case got := <-client.Notifications():
@@ -1744,7 +1560,7 @@ func TestHubRPCThreadReadAdditiveSubscriptionsReceiveBothRelays(t *testing.T) {
 				t.Fatalf("unmarshal params: %v", err)
 			}
 			gotRefs[params.Ref] = true
-		case <-time.After(time.Second):
+		case <-deadline:
 			t.Fatalf("timed out waiting for both relay notifications; got refs %v", gotRefs)
 		}
 	}
@@ -1780,11 +1596,7 @@ func TestHubRPCThreadReadRetiresRelayWhenClientDisconnects(t *testing.T) {
 		t.Fatalf("client close: %v", err)
 	}
 
-	select {
-	case <-source.canceled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("source relay context was not canceled after client disconnect")
-	}
+	testwait.Receive(t, "the source relay context to be canceled after the client disconnect", source.canceled)
 }
 
 func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *testing.T) {
@@ -1826,11 +1638,7 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 		t.Fatalf("client1 close: %v", err)
 	}
 
-	select {
-	case <-idleReached:
-	case <-time.After(2 * time.Second):
-		t.Fatal("relay did not reach idle retirement window")
-	}
+	testwait.Receive(t, "the relay to reach the idle retirement window", idleReached)
 
 	client2 := dialHubRPC(t, srv)
 	defer client2.Close()
@@ -1856,7 +1664,7 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 		}
 	case <-source.canceled:
 		t.Fatal("relay was canceled despite a new subscriber")
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("timed out waiting for notification after idle-race subscriber")
 	}
 }
@@ -1910,27 +1718,15 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 		_, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 		rereadResult <- err
 	}()
-	select {
-	case <-reregistrationReached:
-	case <-time.After(time.Second):
-		t.Fatal("reread did not reach post-ready pre-registration boundary")
-	}
+	testwait.Receive(t, "the reread to reach the post-ready pre-registration boundary", reregistrationReached)
 	if err := client1.Close(); err != nil {
 		t.Fatalf("client1 close: %v", err)
 	}
-	select {
-	case <-idleReached:
-	case <-time.After(time.Second):
-		t.Fatal("relay did not reach idle retirement while reread registration paused")
-	}
+	testwait.Receive(t, "the relay to reach idle retirement while the reread registration is paused", idleReached)
 	close(releaseReregistration)
-	select {
-	case err := <-rereadResult:
-		if err != nil {
-			t.Fatalf("reread ThreadRead: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("reread registration did not complete")
+	err := testwait.Receive(t, "the reread registration to complete", rereadResult)
+	if err != nil {
+		t.Fatalf("reread ThreadRead: %v", err)
 	}
 
 	source.notifications <- relayDeltaNotification(t, threadID, "joined before idle delete")
@@ -1982,11 +1778,7 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 		t.Fatalf("client1 close: %v", err)
 	}
 
-	select {
-	case <-afterIdleDelete:
-	case <-time.After(2 * time.Second):
-		t.Fatal("relay did not reach post-delete cleanup window")
-	}
+	testwait.Receive(t, "the relay to reach the post-delete cleanup window", afterIdleDelete)
 
 	client2 := dialHubRPC(t, srv)
 	defer client2.Close()
@@ -1996,11 +1788,7 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 	}
 	expectRelaySubscription(t, source.subscribed)
 	close(releaseCleanup)
-	select {
-	case <-cleanupDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("idle cleanup goroutine did not complete")
-	}
+	testwait.Receive(t, "the idle cleanup goroutine to complete", cleanupDone)
 	drainRelaySubscriptions(source.subscribed)
 
 	if _, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
@@ -2048,31 +1836,19 @@ func TestHubRPCThreadReadPropagatesInFlightRelaySubscribeFailure(t *testing.T) {
 		_, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_subscribe_fail"})
 		readErrs <- err
 	}()
-	select {
-	case <-source.started:
-	case <-time.After(time.Second):
-		t.Fatal("first relay subscribe did not start")
-	}
+	testwait.Receive(t, "the first relay subscribe to start", source.started)
 
 	go func() {
 		_, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_subscribe_fail"})
 		readErrs <- err
 	}()
-	select {
-	case <-waiterJoined:
-	case <-time.After(time.Second):
-		t.Fatal("concurrent read did not join in-flight relay subscribe")
-	}
+	testwait.Receive(t, "the concurrent read to join the in-flight relay subscribe", waiterJoined)
 	close(source.release)
 
 	for range 2 {
-		select {
-		case err := <-readErrs:
-			if err == nil || !strings.Contains(err.Error(), "subscribe failed") {
-				t.Fatalf("read error=%v, want subscribe failed", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("timed out waiting for relay subscribe error")
+		err := testwait.Receive(t, "the relay subscribe error", readErrs)
+		if err == nil || !strings.Contains(err.Error(), "subscribe failed") {
+			t.Fatalf("read error=%v, want subscribe failed", err)
 		}
 	}
 	if calls := source.subscribeCalls(); calls != 1 {
@@ -2110,13 +1886,9 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 			Delta:    "after retry",
 		}),
 	}
-	select {
-	case got := <-okClient.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("okClient method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for retry relay notification")
+	got := testwait.Receive(t, "the retry relay notification", okClient.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("okClient method=%q", got.Method)
 	}
 	// Send a sentinel and wait for okClient to receive it. After okClient
 	// receives the sentinel the relay pipeline has fully flushed: any
@@ -2131,11 +1903,7 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 			Delta:    "sentinel",
 		}),
 	}
-	select {
-	case <-okClient.Notifications():
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for sentinel notification")
-	}
+	testwait.Receive(t, "the sentinel notification", okClient.Notifications())
 	select {
 	case got := <-failedClient.Notifications():
 		t.Fatalf("failed client received stale relay notification: %+v", got)
@@ -2245,13 +2013,7 @@ func (c *scriptedRelayRetryClock) Wait(ctx context.Context, delay time.Duration)
 
 func (c *scriptedRelayRetryClock) nextWait(t *testing.T) relayRetryWait {
 	t.Helper()
-	select {
-	case wait := <-c.waits:
-		return wait
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for relay retry delay")
-		return relayRetryWait{}
-	}
+	return testwait.Receive(t, "the relay retry delay", c.waits)
 }
 
 func (c *scriptedRelayRetryClock) releaseWait(t *testing.T, want time.Duration) {
@@ -2273,15 +2035,11 @@ func (c *scriptedRelayRetryClock) expectWait(t *testing.T, want time.Duration) {
 
 func expectRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string) {
 	t.Helper()
-	select {
-	case got := <-notifications:
-		if got.Method != appwire.NotifyEvenerThreadResync {
-			t.Fatalf("recovery notification method=%q, want %q", got.Method, appwire.NotifyEvenerThreadResync)
-		}
-		expectResyncParams(t, got, wantThreadID, wantRef)
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for thread resync after relay recovery")
+	got := testwait.Receive(t, "the thread resync after relay recovery", notifications)
+	if got.Method != appwire.NotifyEvenerThreadResync {
+		t.Fatalf("recovery notification method=%q, want %q", got.Method, appwire.NotifyEvenerThreadResync)
 	}
+	expectResyncParams(t, got, wantThreadID, wantRef)
 }
 
 // relayResyncTimeout is the bound awaitRelayResync waits: the requested timeout,
@@ -2336,19 +2094,24 @@ func expectResyncParams(t *testing.T, got appwire.Notification, wantThreadID, wa
 	}
 }
 
+// awaitRelayThreadRead waits for the relay's first ThreadRead to return and
+// fails if it returned an error.
+func awaitRelayThreadRead(t *testing.T, readErr <-chan error) {
+	t.Helper()
+	if err := testwait.Receive(t, "the initial ThreadRead", readErr); err != nil {
+		t.Fatalf("ThreadRead: %v", err)
+	}
+}
+
 func expectRelayDelta(t *testing.T, notifications <-chan appwire.Notification, want string) {
 	t.Helper()
-	select {
-	case got := <-notifications:
-		var params appwire.OverlayDeltaParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatalf("unmarshal relay notification: %v", err)
-		}
-		if params.Delta != want {
-			t.Fatalf("relay delta=%q, want %q", params.Delta, want)
-		}
-	case <-time.After(time.Second):
-		t.Fatalf("timed out waiting for relay delta %q", want)
+	got := testwait.Receive(t, fmt.Sprintf("the relay delta %q", want), notifications)
+	var params appwire.OverlayDeltaParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("unmarshal relay notification: %v", err)
+	}
+	if params.Delta != want {
+		t.Fatalf("relay delta=%q, want %q", params.Delta, want)
 	}
 }
 

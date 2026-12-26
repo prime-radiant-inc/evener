@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
@@ -168,7 +170,7 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 			done <- getOutcome{status: status, err: callErr}
 		}()
 
-		awaitSignal(t, inFlight, "warm request never reached /mcp")
+		testwait.Receive(t, "the warm request to reach /mcp", inFlight)
 
 		// Another daemon rotates same sign-in while warm-v1 is in flight.
 		rotated := rec
@@ -284,7 +286,7 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 		go run()
 		go run()
 
-		awaitSignal(t, req2Held, "second cold request never reached anonymous /mcp")
+		testwait.Receive(t, "the second cold request to reach anonymous /mcp", req2Held)
 		first := <-results
 		if first.err != nil || first.status != http.StatusOK {
 			t.Fatalf("first cold request = (%d, %v), want (200, nil)", first.status, first.err)
@@ -389,7 +391,7 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 			postErrCh <- callErr
 		}()
 
-		awaitSignal(t, postHeld, "cold non-replayable POST never reached /mcp")
+		testwait.Receive(t, "the cold non-replayable POST to reach /mcp", postHeld)
 
 		// Sibling cold GET binds the stored token while POST is in flight.
 		warm, err := client.Get(endpoint)
@@ -504,7 +506,7 @@ func TestAuthenticator_ProactiveRefreshRotatedTokenRejectedPreservesChallenge(t 
 		errCh <- callErr
 	}()
 
-	awaitSignal(t, waitingForLock, "proactive refresh never reached TokenLock contention")
+	testwait.Receive(t, "the proactive refresh to reach TokenLock contention", waitingForLock)
 
 	exp2 := now.Add(4 * time.Hour)
 	rotated := rec
@@ -652,7 +654,7 @@ func TestAuthenticator_ColdChallengeHandlesConcurrentSameSignInRotation(t *testi
 				done <- outcome{status: status, err: callErr}
 			}()
 
-			awaitSignal(t, asHeld, "cold discovery never reached AS metadata fetch")
+			testwait.Receive(t, "the cold discovery to reach the AS metadata fetch", asHeld)
 
 			saveStoreTestToken(t, store, tc.mutate(rec))
 			unblockAS()
@@ -1141,7 +1143,7 @@ func TestAuthenticator_DispatchedRefreshTimeoutPersistsChallengeAndFingerprint(t
 					}
 					errCh <- callErr
 				}()
-				awaitSignal(t, tokenStarted, "/token never received dispatched refresh")
+				testwait.Receive(t, "the dispatched refresh to reach /token", tokenStarted)
 				cancelReq()
 				requireAuthErrorKind(t, <-errCh, ErrKindTransient)
 				if waitErr := auth.WaitPendingRefreshes(context.Background()); waitErr != nil {
