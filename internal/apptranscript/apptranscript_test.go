@@ -1061,7 +1061,7 @@ func TestItemTurnsFromFileProjection(t *testing.T) {
 			},
 		},
 		{
-			name:         "grouped single pass turn stamps usage and start",
+			name:         "grouped legacy turn stamps usage and start",
 			maxLineBytes: testMaxLineBytes,
 			fixture: func(t *testing.T) string {
 				return writeSinglePassFixture(t)
@@ -1209,7 +1209,6 @@ func TestItemTurnsFromFileProjection(t *testing.T) {
 				}
 				return writeRawProjectionFixture(t, "oversize.transcript.jsonl", string(header)+"\n"+string(big)+"\n")
 			},
-			project: singlePassProjector,
 			wantErr: true,
 		},
 	}

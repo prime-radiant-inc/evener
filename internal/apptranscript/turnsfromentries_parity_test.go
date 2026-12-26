@@ -50,7 +50,7 @@ func largeEntryProjectionFixture(t testing.TB) (string, transcript.Header, []tra
 	return path, rw.Header(), entries
 }
 
-func largeEntryProjector(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+func largeEntryProjector(turn schema.Turn, turnID string, _ int) []appwire.ThreadItem {
 	return []appwire.ThreadItem{{Type: "userMessage", ID: turnID, TurnID: turnID, Text: turn.Message.Content[0].Text}}
 }
 
@@ -80,6 +80,7 @@ func TestItemTurnsFromFileMatchesEntriesProjection(t *testing.T) {
 		wantNonEmpty           bool
 		wantPrelude            bool
 		wantEntriesPlusPrelude bool
+		dumpDiverge            bool
 	}{
 		{
 			name:                   "large fixture",
@@ -95,6 +96,7 @@ func TestItemTurnsFromFileMatchesEntriesProjection(t *testing.T) {
 			project:      singlePassProjector,
 			wantNonEmpty: true,
 			wantPrelude:  true,
+			dumpDiverge:  true,
 		},
 	}
 	for _, tt := range tests {
@@ -116,6 +118,9 @@ func TestItemTurnsFromFileMatchesEntriesProjection(t *testing.T) {
 				t.Fatal("fixture projected to zero turns; differential proof is vacuous")
 			}
 			if !reflect.DeepEqual(fileTurns, entryTurns) {
+				if tt.dumpDiverge {
+					t.Fatalf("turns diverge:\nfile:    %#v\nentries: %#v", fileTurns, entryTurns)
+				}
 				t.Fatal("file and in-memory projections differ")
 			}
 			if tt.wantEntriesPlusPrelude && len(entryTurns) != len(entries)+1 {

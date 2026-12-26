@@ -35,6 +35,6 @@ func writeSinglePassFixture(t testing.TB) string {
 // singlePassProjector is the projector shape the server installs: it emits
 // one item per turn so len(turns) tracks the entry count, and reads the turn
 // it was handed (which is the point of the EntryProjector contract).
-func singlePassProjector(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+func singlePassProjector(turn schema.Turn, turnID string, _ int) []appwire.ThreadItem {
 	return []appwire.ThreadItem{{Type: "agentMessage", ID: turnID, TurnID: turnID, Text: string(turn.Kind)}}
 }

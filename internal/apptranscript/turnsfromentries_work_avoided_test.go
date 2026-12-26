@@ -35,8 +35,8 @@ func allocsPerProjection(fn func()) (allocs float64, elapsed time.Duration, byte
 // ratios, which compress under load and shift as either form gets cheaper.
 // Elapsed time is logged, never asserted on.
 func TestItemTurnsFromEntriesAvoidsFileScanAndDecode(t *testing.T) {
-	const entryCount = 20000
 	path, header, entries := largeEntryProjectionFixture(t)
+	entryCount := len(entries)
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
