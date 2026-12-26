@@ -123,7 +123,7 @@ func TestHostRefusalsCarryDataValues(t *testing.T) {
 			if !reflect.DeepEqual(gotValue, wantValue) {
 				t.Fatalf("data of %s = %s, want %s", raw, envelope.Data, tc.data)
 			}
-			info, ok := wantValue.(map[string]any)["evenerErrorInfo"].(string)
+			info, ok := gotValue.(map[string]any)["evenerErrorInfo"].(string)
 			if !ok || info != string(tc.want) {
 				t.Fatalf("data of %s carries discriminator %v, want %q", raw, info, tc.want)
 			}
