@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"testing"
@@ -175,24 +174,4 @@ func TestE2E_VoiceBargeReplacesUnacknowledgedProvider(t *testing.T) {
 			}
 		})
 	}
-}
-
-func voiceBargeInterpret(t *testing.T, peer, device realtimePeer, turnID, text string) {
-	t.Helper()
-	device.send(`{"type":"audio","sequence":1,"frame":0,"pcm":"AAABAA=="}`)
-	device.send(`{"type":"input_end","sequence":1}`)
-	if peer.read()["type"] != "input_audio_buffer.append" || peer.read()["type"] != "input_audio_buffer.commit" {
-		t.Fatal("new utterance did not reach provider input commit")
-	}
-	peer.send(`{"type":"input_audio_buffer.committed","item_id":"barge-input"}`)
-	interpret := peer.read()
-	response, _ := interpret["response"].(map[string]any)
-	metadata, _ := response["metadata"].(map[string]any)
-	if interpret["type"] != "response.create" || metadata["turn_id"] != turnID || metadata["input_item_id"] != "barge-input" {
-		t.Fatal("new interpretation lost its durable input identity")
-	}
-	meta, _ := json.Marshal(metadata)
-	arguments, _ := json.Marshal(map[string]string{"text": text})
-	peer.send(fmt.Sprintf(`{"type":"response.created","response":{"id":"barge-interpret","status":"in_progress","metadata":%s}}`, meta))
-	peer.send(fmt.Sprintf(`{"type":"response.done","response":{"id":"barge-interpret","status":"completed","metadata":%s,"output":[{"id":"barge-call-item","type":"function_call","status":"completed","name":"submit_utterance","call_id":"barge-call","arguments":%q}]}}`, meta, arguments))
 }

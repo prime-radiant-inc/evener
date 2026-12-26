@@ -1,14 +1,12 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -200,32 +198,6 @@ func TestE2E_VoiceArmBindsExistingManager(t *testing.T) {
 	} else if response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("reopened voice session: %v, want 401", err)
 	}
-}
-
-func voiceTestPost(ctx context.Context, t *testing.T, stack hubStack, path, token string, body any) (int, []byte) {
-	t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+stack.addr+path, bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	raw, err = io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response.StatusCode, raw
 }
 
 // An Arm that names no provider uses the hub's OpenAI instance, not its

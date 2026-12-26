@@ -6,14 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
 // Stop comes from a second ordinary AppWire client, never the voice device.
@@ -442,77 +439,4 @@ func voiceStopNotification(t *testing.T, f *voiceCorrectionStack, client *appwir
 			t.Fatal("accepted Stop did not publish interrupted execution metadata")
 		}
 	}
-}
-
-func voiceStopContinue(call *fakellm.Call, text string) {
-	args := communicateArgs(text)
-	args["next"] = "send_and_continue"
-	call.RespondToolCall("communicate", args)
-}
-
-func voiceStopExecution(t *testing.T, f *voiceCorrectionStack, held *fakellm.Call, execution string) appwire.ThreadReadResponse {
-	t.Helper()
-	other := f.stack.dialRPC(f.ctx, t)
-	id := newMutationID(t)
-	result, err := clientRequest[appwire.TurnInterruptResponse](f.ctx, other, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: f.ref, ExpectedInstanceID: f.instance, ClientMutationID: id})
-	if err != nil || result.Receipt.Disposition != appwire.MutationDispositionApplied || result.Receipt.TurnID != execution || result.Receipt.InstanceID != f.instance || result.Receipt.ClientMutationID != id {
-		t.Fatalf("second-client Stop did not cancel the source execution: %+v %v", result, err)
-	}
-	select {
-	case <-held.Cancelled():
-	case <-f.ctx.Done():
-		t.Fatal("accepted Stop did not cancel the actual held model request")
-	}
-	return f.waitRead(t, "source execution interrupted", func(read appwire.ThreadReadResponse) bool {
-		for _, turn := range read.Thread.Turns {
-			if turn.ID == execution {
-				return turn.Status == appwire.TurnStatusInterrupted && read.Thread.Evener.ActiveTurnID == ""
-			}
-		}
-		return false
-	})
-}
-
-func voiceStopRequiredInput(t *testing.T, read appwire.ThreadReadResponse, input string, source appwire.ThreadItem) {
-	t.Helper()
-	state := read.Thread.Evener.ConversationProvenance
-	if !slices.Contains(state.AdmittedInputs, "client:"+input) || slices.Contains(state.RetiredInputs, "client:"+input) || source.ConversationProvenance == nil || !voiceCorrectionFrontier(t, state, source.ConversationProvenance.FrontierID)["client:"+input] {
-		t.Fatal("Stop retired recorded input or lost the source's actual request frontier")
-	}
-}
-
-func voiceStopFence(t *testing.T, f *voiceCorrectionStack, old hubcore.SpeechDelivery) uint64 {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
-	defer cancel()
-	_, raw, err := f.device.conn.Read(ctx)
-	if err != nil {
-		t.Fatalf("accepted remote Stop produced no device fence before new input or completion, durable interrupted=%t: %v", f.delivery(t, old.ID).Interrupted, err)
-	}
-	var stop map[string]any
-	if err := json.Unmarshal(raw, &stop); err != nil {
-		t.Fatal(err)
-	}
-	minimum, _ := stop["generation"].(float64)
-	if stop["type"] != "stop" || minimum <= float64(old.PresentationGeneration) {
-		t.Fatalf("remote Stop did not advance presentation generation: %v", stop)
-	}
-	f.waitDelivery(t, old.ID, func(d hubcore.SpeechDelivery) bool { return d.Interrupted })
-	return uint64(minimum)
-}
-
-func voiceStopProvider(t *testing.T, peer realtimePeer, old hubcore.SpeechDelivery, response, item string, outputComplete bool) {
-	t.Helper()
-	if !outputComplete {
-		cancel := peer.read()
-		if cancel["type"] != "response.cancel" || cancel["response_id"] != response {
-			t.Fatalf("Stop did not cancel the active provider response: %v", cancel)
-		}
-		peer.send(fmt.Sprintf(`{"type":"response.done","response":{"id":%q,"status":"cancelled","metadata":{"delivery_id":%q,"generation":%q},"output":[]}}`, response, old.ID, strconv.FormatUint(old.PresentationGeneration, 10)))
-	}
-	truncate := peer.read()
-	if truncate["type"] != "conversation.item.truncate" || truncate["item_id"] != item || truncate["audio_end_ms"] != float64(10) || truncate["content_index"] != float64(0) {
-		t.Fatalf("Stop did not truncate at the actual played watermark: %v", truncate)
-	}
-	peer.send(fmt.Sprintf(`{"type":"conversation.item.truncated","item_id":%q,"content_index":0,"audio_end_ms":10}`, item))
 }

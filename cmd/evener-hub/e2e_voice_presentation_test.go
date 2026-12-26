@@ -3,16 +3,12 @@ package hub
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/internal/daemonprocess"
-	"primeradiant.com/evener/rendezvous"
 )
 
 func TestE2E_VoicePresentationCompletionFacts(t *testing.T) {
@@ -158,39 +154,4 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 		t.Fatal("retry duplicated user input or replaced the canonical source")
 	}
 	request.RespondToolCall("communicate", communicateArgs("REFERENCE-SETTLED-191"))
-}
-
-func voicePresentationRetry(t *testing.T, f *voiceCorrectionStack, intent hubcore.VoiceIntent) {
-	t.Helper()
-	// The bridge owns platform evidence. Retry its exact immutable payload at
-	// the original local daemon, not through the untrusted public hub ingress.
-	entries, err := rendezvous.ListStrict(filepath.Join(f.stack.home, "state", "evener", "run"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var endpoint string
-	header := http.Header{}
-	for _, entry := range entries {
-		if entry.InstanceID == f.instance && entry.WorkspaceRef == f.ref {
-			endpoint = entry.Endpoint
-			header.Set("Authorization", "Bearer "+entry.HubToken)
-		}
-	}
-	if endpoint == "" {
-		t.Fatal("original daemon rendezvous missing")
-	}
-	transport, err := daemonprocess.DialAppWire(f.ctx, endpoint, nil, header)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := appwire.NewClient(transport)
-	defer client.Close()
-	client.Start(f.ctx)
-	if _, err := client.Initialize(f.ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "voice-presentation-retry", Version: "test"}}); err != nil {
-		t.Fatal(err)
-	}
-	var replay appwire.TurnStartResponse
-	if err := client.Request(f.ctx, intent.Method, intent.Params, &replay); err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
-		t.Fatalf("ordinary answer retry was not idempotent: %+v %v", replay.Receipt, err)
-	}
 }
