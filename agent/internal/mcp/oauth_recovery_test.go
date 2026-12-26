@@ -282,7 +282,7 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			_, err := managerDirectToolCall(ctx1, t, reg, "allcancel__echo")
 			err1Ch <- err
 		}()
-		replacement.wait(t, "replacement dial never started")
+		<-replacement.entered
 		go func() {
 			_, err := managerDirectToolCall(ctx2, t, reg, "allcancel__echo")
 			err2Ch <- err
@@ -2545,7 +2545,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			_, _ = mgr.RetryFailed(retryCtx, reg)
 		}()
 
-		teardown.wait(t, "commit never reached old-observer teardown")
+		<-teardown.entered
 		// Hold an extra live ref on the flight so retryCtx's cancel returns without waiting on commit.
 		mgr.conns[0].mu.Lock()
 		f := mgr.conns[0].flight
