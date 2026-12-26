@@ -712,19 +712,8 @@ func launchExecutable(cmd commandRuntime, env []string) string {
 }
 
 func lookPathInEnv(name string, env []string) (string, bool) {
-	if name == "" || strings.ContainsAny(name, `/\\`) {
-		return "", false
-	}
-
-	pathPrefix := envvars.Path.Name + "="
-	pathValue := ""
-	for _, e := range slices.Backward(env) {
-		if rest, ok := strings.CutPrefix(e, pathPrefix); ok {
-			pathValue = rest
-			break
-		}
-	}
-	return LookPathInPathValue(name, pathValue)
+	resolved := sandbox.LookPathInEnv(name, env)
+	return resolved, resolved != ""
 }
 
 // LookPathInPathValue resolves a bare command name against a PATH variable

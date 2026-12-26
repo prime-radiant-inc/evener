@@ -2564,6 +2564,15 @@ func transportForConfigWithEnvAuth(cfg mcpconfig.ServerConfig, environ func() []
 		// deterministic construction seam, this makes an empty configured map
 		// mean "inherit this supplied environment", never the caller's ambient one.
 		cmd.Env = mergeEnvInto(environ(), cfg.Env)
+		if cfg.Command != "" && !strings.ContainsAny(cfg.Command, `/\`) {
+			if resolved := sandbox.LookPathInEnv(cfg.Command, cmd.Env); resolved != "" {
+				cmd.Path = resolved
+				cmd.Err = nil
+			} else {
+				cmd.Path = cfg.Command
+				cmd.Err = &exec.Error{Name: cfg.Command, Err: exec.ErrNotFound}
+			}
+		}
 		return &mcpsdk.CommandTransport{Command: cmd, TerminateDuration: commandTerminateDuration}, nil
 
 	case "sse", "http":
