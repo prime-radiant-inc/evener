@@ -77,50 +77,72 @@ func TestGrepCappedReadEndsAnUnboundedSource(t *testing.T) {
 	}
 }
 
-// The walk skips a file past the read cap the way it skips a binary one —
-// without a match, without spending a result — and says so in a note, on the
-// off arm; a file named as the target past the cap is a deliberate request,
-// so it is searched in bounded windows rather than skipped (#4574 round 4).
-func TestGrepSkipsFilesPastTheReadCap(t *testing.T) {
-	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap.
-	root := t.TempDir()
-	small := filepath.Join(root, "small.txt")
-	big := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(small, []byte("needle small\n"), 0o644); err != nil {
+// writeReadCapTree lays out an under-cap small.txt and an over-cap big.txt.
+func writeReadCapTree(t *testing.T, root string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, "small.txt"), []byte("needle small\n"), mode); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(big, bytes.Repeat([]byte("needle big\n"), 10), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), bytes.Repeat([]byte("needle big\n"), 10), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newOffReadCapEnv(t *testing.T) (*LocalExecutionEnvironment, string) {
+	t.Helper()
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeReadCapTree(t, root, 0o644)
+	onlyBig := filepath.Join(base, "onlybig")
+	if err := os.MkdirAll(onlyBig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(onlyBig, "big.txt"), bytes.Repeat([]byte("needle big\n"), 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(base, "plain")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "small.txt"), []byte("needle small\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stubGrepMaxFileBytes(t, 64)
 	env := NewLocalExecutionEnvironment(root)
-	defer env.Cleanup()
+	t.Cleanup(env.Cleanup)
 	env.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
+	return env, root
+}
 
-	got, err := env.Grep(t.Context(), "needle", root, "", false, 100, "files_with_matches")
+func newSandboxedReadCapEnv(t *testing.T) (*LocalExecutionEnvironment, string) {
+	t.Helper()
+	env, _, worktree := sandboxedEnv(t, sandbox.ModeRestricted)
+	writeReadCapTree(t, worktree, 0o600)
+	stubGrepMaxFileBytes(t, 64)
+	return env, worktree
+}
+
+func checkWalkPastTheReadCap(t *testing.T, env *LocalExecutionEnvironment, root, mode, wantEntries string) {
+	t.Helper()
+	got, err := env.Grep(t.Context(), "needle", root, "", false, 100, mode)
 	if err != nil {
 		t.Fatal(err)
 	}
 	entries, notes := searchresult.Split(got)
-	if entries != "small.txt" {
-		t.Fatalf("walk past the read cap = %q, want only %q", got, "small.txt")
+	if entries != wantEntries {
+		t.Fatalf("%s walk past the read cap = %q, want only %q", mode, got, wantEntries)
 	}
 	if notes == "" {
-		t.Error("walk past the read cap omitted the over-cap note")
+		t.Errorf("%s walk past the read cap omitted the over-cap note", mode)
 	}
-	got, err = env.Grep(t.Context(), "needle", root, "", false, 100, "content")
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, notes = searchresult.Split(got)
-	if entries != "small.txt:1:needle small" {
-		t.Fatalf("content past the read cap = %q, want only %q", got, "small.txt:1:needle small")
-	}
-	if notes == "" {
-		t.Error("content walk past the read cap omitted the over-cap note")
-	}
+}
 
-	got, err = env.Grep(t.Context(), "needle", big, "", false, 100, "content")
+func checkNamedOverCapBigFile(t *testing.T, env *LocalExecutionEnvironment, big string) {
+	t.Helper()
+	got, err := env.Grep(t.Context(), "needle", big, "", false, 100, "content")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,50 +153,80 @@ func TestGrepSkipsFilesPastTheReadCap(t *testing.T) {
 	if want := strings.Join(bigWant, "\n"); got != want {
 		t.Fatalf("named over-cap file = %q, want %q from the bounded-window search", got, want)
 	}
-	got, err = env.Grep(t.Context(), "needle", small, "", false, 100, "content")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "1:needle small"; got != want {
-		t.Fatalf("named under-cap file = %q, want %q", got, want)
-	}
 }
 
-// The sandboxed arm's walk and named-file path apply the same cap, note,
-// and bounded-window search of a named over-cap file.
-func TestSandboxedGrepSkipsFilesPastTheReadCap(t *testing.T) {
+// TestGrepOverCapDisclosure pins how a walk past the read cap skips over-cap
+// files and discloses them, and how a named over-cap file is searched instead,
+// on the off and sandboxed arms.
+func TestGrepOverCapDisclosure(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap.
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeRestricted)
-	small := filepath.Join(worktree, "small.txt")
-	big := filepath.Join(worktree, "big.txt")
-	if err := os.WriteFile(small, []byte("needle small\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(big, bytes.Repeat([]byte("needle big\n"), 10), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stubGrepMaxFileBytes(t, 64)
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) (*LocalExecutionEnvironment, string)
+		check func(t *testing.T, env *LocalExecutionEnvironment, root string)
+	}{
+		{
+			// The walk skips a file past the read cap the way it skips a binary one —
+			// without a match, without spending a result — and says so in a note, on the
+			// off arm; a directory holding nothing else says so too, and a tree with no
+			// over-cap file says nothing. A file named as the target past the cap is a
+			// deliberate request, so it is searched in bounded windows rather than
+			// skipped, while a named under-cap file is read whole (#4574 round 4).
+			name:  "off arm skips an over-cap walk file and searches named targets",
+			setup: newOffReadCapEnv,
+			check: func(t *testing.T, env *LocalExecutionEnvironment, root string) {
+				checkWalkPastTheReadCap(t, env, root, "files_with_matches", "small.txt")
+				checkWalkPastTheReadCap(t, env, root, "content", "small.txt:1:needle small")
+				checkNamedOverCapBigFile(t, env, filepath.Join(root, "big.txt"))
+				got, err := env.Grep(t.Context(), "needle", filepath.Join(root, "small.txt"), "", false, 100, "content")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := "1:needle small"; got != want {
+					t.Fatalf("named under-cap file = %q, want %q", got, want)
+				}
+				base := filepath.Dir(root)
+				onlyBig := filepath.Join(base, "onlybig")
+				got, err = env.Grep(t.Context(), "needle", onlyBig, "", false, 100, "content")
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries, notes := searchresult.Split(got)
+				if entries != "" {
+					t.Fatalf("walk holding only an over-cap file = %q, want no entries", got)
+				}
+				if notes == "" {
+					t.Error("walk holding only an over-cap file omitted the over-cap note from its empty result")
+				}
 
-	got, err := env.Grep(t.Context(), "needle", worktree, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatal(err)
+				// A tree with no over-cap file says nothing: the note appears only when
+				// something was actually left out.
+				plain := filepath.Join(base, "plain")
+				got, err = env.Grep(t.Context(), "needle", plain, "", false, 100, "content")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := filepath.Join(plain, "small.txt") + ":1:needle small"; got != want {
+					t.Fatalf("walk with no over-cap file = %q, want bare %q: the note must not appear unearned", got, want)
+				}
+			},
+		},
+		{
+			// The sandboxed arm's walk and named-file path apply the same cap, note,
+			// and bounded-window search of a named over-cap file, with the walk
+			// disclosing its over-cap omissions.
+			name:  "sandboxed arm walk and named target past the read cap",
+			setup: newSandboxedReadCapEnv,
+			check: func(t *testing.T, env *LocalExecutionEnvironment, root string) {
+				checkWalkPastTheReadCap(t, env, root, "files_with_matches", "small.txt")
+				checkNamedOverCapBigFile(t, env, filepath.Join(root, "big.txt"))
+			},
+		},
 	}
-	entries, notes := searchresult.Split(got)
-	if entries != "small.txt" {
-		t.Fatalf("sandboxed walk past the read cap = %q, want only %q", got, "small.txt")
-	}
-	if notes == "" {
-		t.Error("sandboxed walk past the read cap omitted the over-cap note")
-	}
-	got, err = env.Grep(t.Context(), "needle", big, "", false, 100, "content")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var bigWant []string
-	for i := 1; i <= 10; i++ {
-		bigWant = append(bigWant, fmt.Sprintf("%d:needle big", i))
-	}
-	if want := strings.Join(bigWant, "\n"); got != want {
-		t.Fatalf("sandboxed named over-cap file = %q, want %q from the bounded-window search", got, want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, root := tc.setup(t)
+			tc.check(t, env, root)
+		})
 	}
 }
