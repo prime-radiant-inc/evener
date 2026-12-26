@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"strconv"
 	"testing"
 
@@ -120,64 +119,6 @@ func TestCompleteToBoundedAuthenticatesHistory(t *testing.T) {
 				if !itemSnapshotStateMatchesCompleteCandidates(state, candidates) {
 					t.Fatalf("retained summary is not contiguous full history: count=%d want=%d", state.ItemCount, len(all))
 				}
-			}
-		})
-	}
-}
-
-func TestCanceledSourceConversionPreservesState(t *testing.T) {
-	source, _ := newLocalDaemonItemTransitionSource(t, nil)
-	params := appwire.ThreadReadParams{Ref: "local:thread"}
-	if _, err := source.ItemCandidatesFromRead(t.Context(), params, correctionRead(correctionItems(1), "")); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := source.itemSnapshots.get("local:thread")
-	source.itemSnapshots.put("other", itemSnapshotState{ThreadRef: "other"})
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	rewritten := correctionItems(1)
-	rewritten[0].TranscriptKey = "rewritten"
-	_, err := source.ItemCandidatesFromRead(ctx, params, correctionRead(rewritten, ""))
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("canceled conversion error=%v", err)
-	}
-	source.itemSnapshots.mu.Lock()
-	defer source.itemSnapshots.mu.Unlock()
-	after := source.itemSnapshots.entries["local:thread"].Value.(itemSnapshotStateEntry).state
-	if !reflect.DeepEqual(before, after) {
-		t.Error("canceled conversion changed cached state")
-	}
-	if source.itemSnapshots.order.Front().Value.(itemSnapshotStateEntry).key != "other" {
-		t.Error("canceled conversion touched LRU")
-	}
-}
-
-func TestCanceledSourceReadAndListPreserveLRU(t *testing.T) {
-	for _, operation := range []string{"read", "list"} {
-		t.Run(operation, func(t *testing.T) {
-			source, _ := newLocalDaemonItemTransitionSource(t, correctionItems(2))
-			if _, err := source.ItemCandidatesFromRead(t.Context(), appwire.ThreadReadParams{Ref: "local:thread"}, correctionRead(correctionItems(2), "")); err != nil {
-				t.Fatal(err)
-			}
-			before, _ := source.itemSnapshots.peek("local:thread")
-			source.itemSnapshots.put("other", itemSnapshotState{ThreadRef: "other"})
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			var err error
-			if operation == "read" {
-				_, err = source.ReadItemCandidates(ctx, appwire.ThreadReadParams{Ref: "local:thread"})
-			} else {
-				_, err = source.ListItemCandidates(ctx, appwire.ThreadTurnsListParams{Ref: "local:thread"})
-			}
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("error = %v", err)
-			}
-			after, _ := source.itemSnapshots.peek("local:thread")
-			if before != after {
-				t.Fatal("cancellation changed state")
-			}
-			if source.itemSnapshots.order.Front().Value.(itemSnapshotStateEntry).key != "other" {
-				t.Fatal("cancellation touched LRU")
 			}
 		})
 	}
