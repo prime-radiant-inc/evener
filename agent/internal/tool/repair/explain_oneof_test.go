@@ -59,6 +59,981 @@ func delegateOneOfSwappedParams() map[string]any {
 	return params
 }
 
+func multipleMatchOneOfParams() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"a": map[string]any{"type": "string"}},
+		"oneOf": []any{
+			map[string]any{"required": []any{"a"}},
+			map[string]any{"required": []any{"a"}},
+		},
+	}
+}
+
+func TestBranchCombinator_Attribution(t *testing.T) {
+	for kwLoc, want := range map[string]string{
+		"oneOf/0/properties/sandbox/enum": "oneOf", // issue #621: arm-internal leaf
+		"/oneOf/0/not":                    "oneOf", // issue #618 shape
+		"/oneOf":                          "oneOf", // bare oneOf (multiple-match)
+		"oneOf":                           "oneOf",
+		"/oneOf/0/oneOf":                  "oneOf", // nested oneOf keeps outer enumeration
+		"/$ref/oneOf/0/required":          "oneOf", // ref-wrapped oneOf
+		"/oneOf/0/properties/opts/properties/status/enum": "oneOf", // attribution is location-based; branchCoversFailure decides rendering
+		"/not":                          "not", // root-level not
+		"not":                           "not",
+		"/properties/x/not":             "", // nested/leaf keep their leaf keyword
+		"/properties/opts/oneOf/0/type": "",
+		"/anyOf/0/type":                 "",
+		"/allOf/1/enum":                 "",
+		"/properties/x/maxLength":       "",
+		"/required":                     "",
+		"":                              "",
+	} {
+		if got := branchCombinator(kwLoc); got != want {
+			t.Errorf("branchCombinator(%q) = %q, want %q", kwLoc, got, want)
+		}
+	}
+}
+
+// rootNotWithOneOfParams has a top-level oneOf the call SATISFIES and a
+// top-level `not` the call violates.
+func rootNotWithOneOfParams() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"a": map[string]any{"type": "string"},
+			"b": map[string]any{"type": "string"},
+			"c": map[string]any{"type": "string"},
+		},
+		"required": []any{"a"},
+		"oneOf":    []any{map[string]any{"required": []any{"a"}}, map[string]any{"required": []any{"b"}}},
+		"not":      map[string]any{"required": []any{"c"}},
+	}
+}
+
+func refWrappedOneOfParams() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"a": map[string]any{"type": "string"}},
+		"required":   []any{"a"},
+		"$ref":       "#/$defs/rule",
+		"$defs": map[string]any{"rule": map[string]any{"oneOf": []any{
+			map[string]any{"required": []any{"zzz"}},
+			map[string]any{"required": []any{"qqq"}},
+		}}},
+	}
+}
+
+func refWrappedWithSiblingOneOfParams() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"a": map[string]any{"type": "string"},
+			"b": map[string]any{"type": "string"},
+		},
+		"required": []any{"a"},
+		"$ref":     "#/$defs/rule",
+		"$defs": map[string]any{"rule": map[string]any{"oneOf": []any{
+			map[string]any{"required": []any{"zzz"}},
+		}}},
+		"oneOf": []any{map[string]any{"required": []any{"a"}}, map[string]any{"required": []any{"b"}}},
+	}
+}
+
+func armInternalTypeParams() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"x": map[string]any{"type": "string"}},
+		"oneOf": []any{
+			map[string]any{
+				"required":   []any{"x"},
+				"properties": map[string]any{"x": map[string]any{"type": "integer"}},
+			},
+		},
+	}
+}
+
+func armEnumCaseParams(prop string, armRequires bool, nested bool) map[string]any {
+	armEnum := []any{"a"}
+	topEnum := []any{"a", "b"}
+	armProp := map[string]any{"enum": armEnum}
+	if nested {
+		armProp = map[string]any{"properties": map[string]any{"status": map[string]any{"enum": armEnum}}}
+	}
+	arm := map[string]any{"properties": map[string]any{prop: armProp}}
+	if armRequires {
+		arm["required"] = []any{prop}
+	}
+	topProp := map[string]any{"type": "string", "enum": topEnum}
+	if nested {
+		topProp = map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"type": "string", "enum": topEnum}}}
+	}
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{prop: topProp},
+		"oneOf":      []any{arm},
+	}
+}
+
+func refWrappedNotParams() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"a": map[string]any{"type": "string"}},
+		"required":   []any{"a"},
+		"$ref":       "#/$defs/rule",
+		"$defs":      map[string]any{"rule": map[string]any{"not": map[string]any{"required": []any{"a"}}}},
+	}
+}
+
+func rootNotTwoNamesParams() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"a": map[string]any{"type": "string"},
+			"b": map[string]any{"type": "string"},
+		},
+		"not": map[string]any{"required": []any{"a", "b"}},
+	}
+}
+
+func mixedRootNotParams() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"mode": map[string]any{"type": "string"}},
+		"required":   []any{"mode"},
+		"not": map[string]any{
+			"required":   []any{"mode"},
+			"properties": map[string]any{"mode": map[string]any{"enum": []any{"off"}}},
+		},
+	}
+}
+
+func armNotWithEnumParams() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"x": map[string]any{"type": "string", "enum": []any{"a", "b"}},
+			"y": map[string]any{"type": "string"},
+		},
+		"oneOf": []any{
+			map[string]any{
+				"required":   []any{"x"},
+				"properties": map[string]any{"x": map[string]any{"enum": []any{"a"}}},
+				"not":        map[string]any{"required": []any{"y"}},
+			},
+		},
+	}
+}
+
+func stricterLimitParams(refWrapped bool) map[string]any {
+	params := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"x": map[string]any{"type": "string", "maxLength": 100}},
+	}
+	if refWrapped {
+		params["required"] = []any{"x"}
+		params["$ref"] = "#/$defs/rule"
+		params["$defs"] = map[string]any{"rule": map[string]any{"properties": map[string]any{"x": map[string]any{"maxLength": 3}}}}
+		return params
+	}
+	params["oneOf"] = []any{
+		map[string]any{"required": []any{"x"}, "properties": map[string]any{"x": map[string]any{"maxLength": 3}}},
+	}
+	return params
+}
+
+func refWrappedPresentEnumParams() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"x": map[string]any{"type": "string", "enum": []any{"off", "a"}}},
+		"required":   []any{"x"},
+		"$ref":       "#/$defs/rule",
+		"$defs": map[string]any{"rule": map[string]any{"oneOf": []any{
+			map[string]any{
+				"required":   []any{"x"},
+				"properties": map[string]any{"x": map[string]any{"enum": []any{"a"}}},
+			},
+		}}},
+	}
+}
+
+func TestExplainSchemaError_OneOfConstraintRows(t *testing.T) {
+	runExplainRows(t, "probe_tool", []explainRow{
+		{
+			name:   "delegate positive arm first keeps branch enum",
+			tool:   "delegate",
+			params: delegateOneOfSwappedParams(),
+			args:   delegateOneOfArgs(),
+			field:  "sandbox",
+			loc:    "/oneOf/0/properties/sandbox/enum",
+			reject: []string{"is not one of the allowed values", `"off", "read-only"`},
+			want: []string{
+				"oneOf constraint",
+				`"sandbox" must be one of "read-only", "workspace-write", "restricted"`,
+				"sandbox_net",
+			},
+		},
+		{
+			name:   "delegate not arm does not report missing argument",
+			tool:   "delegate",
+			params: delegateOneOfParams(),
+			args:   delegateOneOfArgs(),
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"arguments did not match the schema", "Required arguments: task"},
+			want:   []string{"oneOf constraint", `"read-only"`, "sandbox_net"},
+		},
+		{
+			name:   "multiple match names overmatch",
+			params: multipleMatchOneOfParams(),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/oneOf",
+			reject: []string{"Branch 0 requires", "Branch 1 requires", "Example:"},
+			want:   []string{"matched more than one branch", "satisfy exactly one"},
+		},
+		{
+			name: "nested oneOf no match keeps outer branches",
+			params: fields(
+				"type", "object",
+				"oneOf", []any{
+					fields("oneOf", []any{
+						fields("required", []any{"a"}),
+						fields("required", []any{"a"}),
+					}),
+					fields("required", []any{"b"}),
+				},
+			),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/oneOf/0/oneOf",
+			reject: []string{"matched more than one branch", "Example:"},
+			want:   []string{`send all of "b"`},
+		},
+		{
+			name:   "nested not arm keeps valid example",
+			tool:   "delegate",
+			params: delegateOneOfParams(),
+			args:   delegateOneOfArgs(),
+			field:  "",
+			loc:    "/oneOf/0/not",
+			want:   []string{"oneOf constraint", "Example:"},
+		},
+		{
+			name: "zero-match example is omitted",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string")),
+				"required", []any{"a"},
+				"oneOf", []any{
+					fields("required", []any{"zzz"}),
+					fields("required", []any{"qqq"}),
+				},
+			),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/oneOf/0/required",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "two-match example is omitted",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string")),
+				"required", []any{"a"},
+				"oneOf", []any{
+					fields("not", fields("required", []any{"extraA"})),
+					fields("not", fields("required", []any{"extraB"})),
+				},
+			),
+			args:   map[string]any{"a": "x", "extraA": true, "extraB": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			want:   []string{"oneOf constraint", `do not send "extraA"`, `do not send "extraB"`},
+			reject: []string{"Example:"},
+		},
+	})
+}
+
+func TestExplainSchemaError_BranchEnumValueRows(t *testing.T) {
+	enumParams := func(prop string, rootProp map[string]any, enum any) map[string]any {
+		return fields(
+			"type", "object",
+			"additionalProperties", false,
+			"properties", fields(
+				"task", fields("type", "string"),
+				prop, rootProp,
+			),
+			"required", []any{"task"},
+			"oneOf", []any{
+				fields("not", fields("required", []any{prop})),
+				fields("required", []any{prop}, "properties", fields(prop, fields("enum", enum))),
+			},
+		)
+	}
+	runExplainRows(t, "delegate", []explainRow{
+		{
+			name:   "integer enum values render bare",
+			params: enumParams("n", fields("type", "integer"), []any{float64(1), float64(2), float64(3)}),
+			args:   map[string]any{"task": "ping", "n": float64(5)},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			want:   []string{`"n" must be one of 1, 2, 3`},
+		},
+		{
+			name:   "boolean enum values render bare",
+			params: enumParams("flag", fields(), []any{true, false}),
+			args:   map[string]any{"task": "ping", "flag": "true"},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{`"true", "false"`},
+			want:   []string{`"flag" must be one of true, false`},
+		},
+		{
+			name:   "typed int slice enum values render bare",
+			params: enumParams("n", fields("type", "integer"), []int{1, 2, 3}),
+			args:   map[string]any{"task": "ping", "n": 5},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			want:   []string{`"n" must be one of 1, 2, 3`},
+		},
+		{
+			name:   "typed bool slice enum values render bare",
+			params: enumParams("flag", fields(), []bool{true, false}),
+			args:   map[string]any{"task": "ping", "flag": "true"},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			want:   []string{`"flag" must be one of true, false`},
+		},
+	})
+}
+
+func TestExplainSchemaError_RootNotConstraintRows(t *testing.T) {
+	runExplainRows(t, "probe_tool", []explainRow{
+		{
+			name:   "root not does not borrow sibling oneOf",
+			params: rootNotWithOneOfParams(),
+			args:   map[string]any{"a": "x", "c": "y"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{"oneOf constraint", `send all of "a"`},
+			want:   []string{`do not send "c"`},
+		},
+		{
+			name:   "root not multiple names state conjunction",
+			params: rootNotTwoNamesParams(),
+			args:   map[string]any{"a": "x", "b": "y"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{`do not send "a"`, `do not send "b"`},
+			want:   []string{`do not send all of "a", "b" together`},
+		},
+		{
+			name:   "root not with value constraint stays generic",
+			params: mixedRootNotParams(),
+			args:   map[string]any{"mode": "off"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{"do not send", "Example:"},
+			want:   []string{"arguments did not match the schema"},
+		},
+		{
+			name: "root not omits example with sibling combinator",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string"), "b", fields("type", "string")),
+				"required", []any{"a"},
+				"oneOf", []any{fields("required", []any{"a"}), fields("required", []any{"b"})},
+				"not", fields("required", []any{"a"}),
+			),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{"Example:"},
+			want:   []string{`do not send "a"`},
+		},
+		{
+			name: "root not omits example that violates it",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string")),
+				"required", []any{"a"},
+				"not", fields("required", []any{"a"}),
+			),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{"Example:"},
+			want:   []string{`do not send "a"`},
+		},
+		{
+			name: "root not omits example with sibling ref",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string")),
+				"required", []any{"a"},
+				"not", fields("required", []any{"c"}),
+				"$ref", "#/$defs/rule",
+				"$defs", fields("rule", fields("properties", fields("a", fields("minLength", 2)))),
+			),
+			args:   map[string]any{"a": "xx", "c": "x"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{"Example:"},
+			want:   []string{`do not send "c"`},
+		},
+		{
+			name: "root not omits example with constrained required property",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string", "enum", []any{"on"})),
+				"required", []any{"a"},
+				"not", fields("required", []any{"b"}),
+			),
+			args:   map[string]any{"a": "on", "b": "x"},
+			field:  "",
+			loc:    "/not",
+			reject: []string{"Example:"},
+			want:   []string{`do not send "b"`},
+		},
+	})
+}
+
+func TestExplainSchemaError_ReferenceAndPropertyConstraintRows(t *testing.T) {
+	runExplainRows(t, "probe_tool", []explainRow{
+		{
+			name:   "ref-wrapped oneOf does not claim required",
+			params: refWrappedOneOfParams(),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/$ref/oneOf/0/required",
+			reject: []string{"Required arguments", "Example:"},
+			want:   []string{"arguments did not match the schema"},
+		},
+		{
+			name:   "ref-wrapped oneOf ignores sibling oneOf",
+			params: refWrappedWithSiblingOneOfParams(),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/$ref/oneOf/0/required",
+			reject: []string{"Branch 0 requires", "Branch 1 requires", "Example:"},
+			want:   []string{"arguments did not match the schema"},
+		},
+		{
+			name:   "ref-wrapped not omits example",
+			params: refWrappedNotParams(),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/$ref/not",
+			reject: []string{"Example:"},
+			want:   []string{"arguments did not match the schema"},
+		},
+		{
+			name: "ref-wrapped non-combinator avoids top-level required",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string"), "b", fields("type", "string")),
+				"required", []any{"a"},
+				"$ref", "#/$defs/rule",
+				"$defs", fields("rule", fields("required", []any{"b"})),
+			),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/$ref/required",
+			reject: []string{"Required arguments", "Example:"},
+			want:   []string{"arguments did not match the schema"},
+		},
+		{
+			name: "property named properties keeps ref detection",
+			params: fields(
+				"type", "object",
+				"properties", fields("properties", fields("type", "string", "maxLength", 100, "$ref", "#/$defs/t")),
+				"required", []any{"properties"},
+				"$defs", fields("t", fields("maxLength", 3)),
+			),
+			args:   map[string]any{"properties": "abcd"},
+			field:  "properties",
+			loc:    "/properties/properties/$ref/maxLength",
+			reject: []string{"maxLength"},
+			want:   []string{`argument "properties"`},
+		},
+		{
+			name: "property named ref is not a reference",
+			params: fields(
+				"type", "object",
+				"properties", fields("$ref", fields("type", "string", "enum", []any{"a"})),
+				"required", []any{"$ref"},
+			),
+			args:  map[string]any{"$ref": "b"},
+			field: "$ref",
+			loc:   "/properties/$ref/enum",
+			want:  []string{"is not one of the allowed values"},
+		},
+		{
+			name: "property ref does not read top-level constraint",
+			params: fields(
+				"type", "object",
+				"properties", fields("x", fields("type", "string", "maxLength", 100, "$ref", "#/$defs/t")),
+				"required", []any{"x"},
+				"$defs", fields("t", fields("maxLength", 3)),
+			),
+			args:   map[string]any{"x": "abcd"},
+			field:  "x",
+			loc:    "/properties/x/$ref/maxLength",
+			reject: []string{"maxLength", "Example:"},
+			want:   []string{`argument "x"`},
+		},
+		{
+			name: "dynamic ref treated as reference",
+			params: fields(
+				"type", "object",
+				"properties", fields("task", fields("$dynamicRef", "#task")),
+				"required", []any{"task"},
+				"$defs", fields("task", fields("$dynamicAnchor", "task", "type", "string", "minLength", 4)),
+			),
+			args:   map[string]any{"task": "abc"},
+			field:  "task",
+			loc:    "/properties/task/$dynamicRef/minLength",
+			reject: []string{"minLength", "Example:"},
+			want:   []string{`argument "task"`},
+		},
+		{
+			name: "property ref omits example",
+			params: fields(
+				"type", "object",
+				"properties", fields("mode", fields("$ref", "#/$defs/mode")),
+				"required", []any{"mode"},
+				"$defs", fields("mode", fields("enum", []any{"on"})),
+			),
+			args:   map[string]any{"mode": "off"},
+			field:  "mode",
+			loc:    "/properties/mode/$ref/enum",
+			reject: []string{"Example:"},
+			want:   []string{`argument "mode"`},
+		},
+		{
+			name: "bare ref location stays generic",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string")),
+				"required", []any{"a"},
+				"$ref", "#/$defs/rule",
+				"$defs", fields("rule", false),
+			),
+			args:   map[string]any{"a": "x"},
+			field:  "",
+			loc:    "/$ref",
+			reject: []string{"Required arguments", "Example:"},
+			want:   []string{"arguments did not match the schema"},
+		},
+		{
+			name:   "ref-wrapped present enum stays generic",
+			params: refWrappedPresentEnumParams(),
+			args:   map[string]any{"x": "off"},
+			field:  "x",
+			loc:    "/$ref/oneOf/0/properties/x/enum",
+			reject: []string{"is not one of the allowed values"},
+			want:   []string{"arguments did not match the schema"},
+		},
+	})
+}
+
+func TestExplainSchemaError_ArmInternalConstraintRows(t *testing.T) {
+	runExplainRows(t, "probe_tool", []explainRow{
+		{
+			name:   "arm internal type names the property",
+			params: armInternalTypeParams(),
+			args:   map[string]any{"x": "abc"},
+			field:  "x",
+			loc:    "/oneOf/0/properties/x/type",
+			reject: []string{"Branch 0 requires"},
+			want:   []string{`argument "x" has the wrong type or value`},
+		},
+		{
+			name: "arm nested required names the property",
+			params: fields(
+				"type", "object",
+				"properties", fields("opts", fields("type", "object", "properties", fields("x", fields("type", "string")))),
+				"oneOf", []any{
+					fields(
+						"required", []any{"opts"},
+						"properties", fields("opts", fields(
+							"type", "object",
+							"required", []any{"x"},
+							"properties", fields("x", fields("type", "string")),
+						)),
+					),
+				},
+			),
+			args:   map[string]any{"opts": map[string]any{}},
+			field:  "opts",
+			loc:    "/oneOf/0/properties/opts/required",
+			reject: []string{"Branch 0 requires"},
+			want:   []string{"opts"},
+		},
+		{
+			name:   "arm enum deeper in arm falls through",
+			params: armEnumCaseParams("opts", true, true),
+			args:   map[string]any{"opts": map[string]any{"status": "b"}},
+			field:  "opts/status",
+			loc:    "/oneOf/0/properties/opts/properties/status/enum",
+			reject: []string{"Branch 0 requires", "is not one of the allowed values"},
+			want:   []string{"status"},
+		},
+		{
+			name:   "arm enum non-required property falls through",
+			params: armEnumCaseParams("x", false, false),
+			args:   map[string]any{"x": "b"},
+			field:  "x",
+			loc:    "/oneOf/0/properties/x/enum",
+			reject: []string{"Branch 0 requires", "is not one of the allowed values"},
+			want:   []string{"x"},
+		},
+		{
+			name:   "arm not renders failing enum",
+			params: armNotWithEnumParams(),
+			args:   map[string]any{"x": "b"},
+			field:  "x",
+			loc:    "/oneOf/0/properties/x/enum",
+			want:   []string{`"x" must be one of "a"`, `do not send "y"`},
+		},
+		{
+			name:   "arm not renders omitted required",
+			params: armNotWithEnumParams(),
+			args:   map[string]any{},
+			field:  "",
+			loc:    "/oneOf/0/required",
+			want:   []string{`send all of "x"`, `do not send "y"`},
+		},
+		{
+			name:   "arm stricter limit names the property",
+			params: stricterLimitParams(false),
+			args:   map[string]any{"x": "abcd"},
+			field:  "x",
+			loc:    "/oneOf/0/properties/x/maxLength",
+			reject: []string{"maxLength"},
+			want:   []string{`argument "x"`},
+		},
+		{
+			name:   "ref-wrapped stricter limit stays generic",
+			params: stricterLimitParams(true),
+			args:   map[string]any{"x": "abcd"},
+			field:  "x",
+			loc:    "/$ref/properties/x/maxLength",
+			reject: []string{"maxLength", "Required arguments"},
+		},
+		{
+			name: "reference-bearing arm withholds example",
+			params: fields(
+				"type", "object",
+				"properties", fields("a", fields("type", "string"), "b", fields("type", "boolean")),
+				"required", []any{"a"},
+				"$defs", fields("rule", fields("required", []any{"zzz"})),
+				"oneOf", []any{
+					fields("not", fields("required", []any{"b"})),
+					fields("$ref", "#/$defs/rule", "required", []any{"c"}),
+				},
+			),
+			args:   map[string]any{"a": "x", "b": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "enum in value-constrained not arm names the property",
+			params: fields(
+				"type", "object",
+				"properties", fields(
+					"x", fields("type", "string", "enum", []any{"a", "b"}),
+					"y", fields("type", "string"),
+				),
+				"oneOf", []any{
+					fields(
+						"required", []any{"x"},
+						"properties", fields("x", fields("enum", []any{"a"})),
+						"not", fields(
+							"required", []any{"y"},
+							"properties", fields("y", fields("enum", []any{"z"})),
+						),
+					),
+				},
+			),
+			args:     map[string]any{"x": "b"},
+			field:    "x",
+			loc:      "/oneOf/0/properties/x/enum",
+			notExact: "probe_tool: arguments did not match the schema.",
+			want:     []string{`argument "x"`},
+		},
+		{
+			name: "arm nested item defect stays generic",
+			params: fields(
+				"type", "object",
+				"properties", fields("xs", fields("type", "array", "items", fields("type", "string"))),
+				"oneOf", []any{
+					fields(
+						"required", []any{"xs"},
+						"properties", fields("xs", fields("type", "array", "items", fields("type", "integer"))),
+					),
+				},
+			),
+			args:  map[string]any{"xs": []any{"abc"}},
+			field: "xs/0",
+			loc:   "/oneOf/0/properties/xs/items/type",
+			exact: "probe_tool: arguments did not match the schema.",
+		},
+		{
+			name: "arm value-constrained not does not name required",
+			params: fields(
+				"type", "object",
+				"properties", fields("x", fields("type", "string"), "mode", fields("type", "string")),
+				"oneOf", []any{
+					fields(
+						"required", []any{"x"},
+						"not", fields("properties", fields("mode", fields("enum", []any{"off"}))),
+					),
+				},
+			),
+			args:   map[string]any{"x": "a", "mode": "off"},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{`send all of "x"`},
+		},
+		{
+			name: "branch fallback omits unchecked example",
+			params: fields(
+				"type", "object",
+				"properties", fields("x", fields()),
+				"oneOf", []any{
+					fields(
+						"required", []any{"x"},
+						"properties", fields("x", fields("type", "string")),
+					),
+				},
+			),
+			args:   map[string]any{"x": 5},
+			field:  "x",
+			loc:    "/oneOf/0/properties/x/type",
+			reject: []string{"Example:"},
+			want:   []string{`argument "x" has the wrong type or value`},
+		},
+	})
+}
+
+func TestExplainSchemaError_OneOfGateRows(t *testing.T) {
+	runExplainRows(t, "probe_tool", []explainRow{
+		{
+			name: "example omitted with sibling dynamic ref",
+			params: rootGateParams(
+				"task",
+				"properties", fields("task", fields("type", "string")),
+				"$dynamicRef", "#task",
+				"$defs", fields("t", fields("$dynamicAnchor", "task", "type", "object")),
+			),
+			args:   map[string]any{"task": "abcd", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "example omitted for dependencies",
+			params: rootGateParams(
+				"a",
+				"properties", fields("a", fields("type", "string"), "other", fields("type", "string")),
+				"dependencies", fields("a", []any{"b"}),
+			),
+			args:   map[string]any{"a": "x", "b": "y", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "example omitted for contains",
+			params: rootGateParams(
+				"xs",
+				"properties", fields(
+					"xs", fields("type", "array", "contains", fields("type", "integer")),
+					"other", fields("type", "string"),
+				),
+			),
+			args:   map[string]any{"xs": []any{1}, "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "example omitted for root pattern properties",
+			params: rootGateParams(
+				"task",
+				"properties", fields("task", fields("type", "string"), "other", fields("type", "string")),
+				"patternProperties", fields("^task$", fields("minLength", 4)),
+			),
+			args:   map[string]any{"task": "ping", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "unmodeled root minProperties omits example",
+			params: rootGateParams(
+				"a",
+				"minProperties", 2,
+				"properties", fields("a", fields("type", "string")),
+			),
+			args:   map[string]any{"a": "x", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "unmodeled root propertyNames omits example",
+			params: rootGateParams(
+				"a",
+				"propertyNames", fields("pattern", "^[a-z]+$"),
+				"properties", fields("a", fields("type", "string")),
+			),
+			args:   map[string]any{"a": "x", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "unmodeled root dependentRequired omits example",
+			params: rootGateParams(
+				"a",
+				"properties", fields("a", fields("type", "string"), "b", fields("type", "string")),
+				"dependentRequired", fields("a", []any{"b"}),
+			),
+			args:   map[string]any{"a": "x", "b": "y", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "example omitted for ref-typed required property",
+			params: rootGateParams(
+				"mode",
+				"properties", fields("mode", fields("$ref", "#/$defs/mode")),
+				"$defs", fields("mode", fields("enum", []any{"on"})),
+			),
+			args:   map[string]any{"mode": "on", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "example omitted for nested object property constraint",
+			params: rootGateParams(
+				"opts",
+				"properties", fields("opts", fields(
+					"type", "object",
+					"required", []any{"status"},
+					"properties", fields("status", fields("enum", []any{"a"})),
+				)),
+			),
+			args:   map[string]any{"opts": map[string]any{"status": "a"}, "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "value-constrained not arm with required name is not judged",
+			params: fields(
+				"type", "object",
+				"properties", fields("mode", fields("type", "string"), "extra", fields("type", "boolean")),
+				"required", []any{"mode"},
+				"oneOf", []any{
+					fields("not", fields("required", []any{"mode"}, "properties", fields("mode", fields("enum", []any{"off"})))),
+					fields("not", fields("required", []any{"extra"})),
+				},
+			),
+			args:   map[string]any{"mode": "off", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "deep nested required omits example",
+			params: rootGateParams(
+				"opts",
+				"properties", fields("opts", fields(
+					"type", "object",
+					"required", []any{"inner"},
+					"properties", fields("inner", fields(
+						"type", "object",
+						"required", []any{"id"},
+						"properties", fields("id", fields("type", "string")),
+					)),
+				)),
+			),
+			args:   map[string]any{"opts": map[string]any{"inner": map[string]any{"id": "x"}}, "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "property minProperties omits example",
+			params: rootGateParams(
+				"opts",
+				"properties", fields("opts", fields("type", "object", "minProperties", 1)),
+			),
+			args:   map[string]any{"opts": map[string]any{"a": 1}, "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "resolvable union renders example",
+			params: rootGateParams(
+				"n",
+				"properties", fields("n", fields("type", []any{"integer", "null"})),
+			),
+			args:  map[string]any{"n": 3, "extra": true},
+			field: "",
+			loc:   "/oneOf/0/not",
+			want:  []string{`Example: {"n": 0}`},
+		},
+		{
+			name: "unresolvable union omits example",
+			params: rootGateParams(
+				"n",
+				"properties", fields("n", fields("type", []any{"string", "integer"})),
+			),
+			args:   map[string]any{"n": 3, "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
+			name: "null type present field renders placeholder",
+			params: fields(
+				"type", "object",
+				"properties", fields("mode", fields("type", "null")),
+				"required", []any{"mode"},
+			),
+			args:  map[string]any{"mode": "x"},
+			field: "mode",
+			loc:   "/properties/mode/type",
+			want:  []string{`Example: {"mode": null}`},
+		},
+		{
+			name: "null type on oneOf path keeps example",
+			params: fields(
+				"type", "object",
+				"properties", fields("mode", fields("type", "null")),
+				"required", []any{"mode"},
+				"oneOf", []any{
+					fields("not", fields("required", []any{"extra"})),
+					fields("not", fields("required", []any{"mode"})),
+				},
+			),
+			args:  map[string]any{"mode": nil, "extra": true},
+			field: "",
+			loc:   "/oneOf/0/not",
+			want:  []string{`Example: {"mode": null}`},
+		},
+	})
+}
+
 // Issue #621: with the positive arm ordered first, the deepest first cause is
 // arm-internal, and its bare "enum" keyword must not be read against the
 // top-level sandbox property — that announces `"off" is not one of the allowed
@@ -88,22 +1063,6 @@ func TestExplainSchemaError_OneOfConstraintDoesNotReportMissingArgument(t *testi
 	wantMsg(t, msg, "oneOf constraint", "message must name the oneOf constraint, not the leaf 'not' keyword")
 	wantMsg(t, msg, `"read-only"`, "message must render the branch-1 enum token")
 	wantMsg(t, msg, "sandbox_net", "message must name the constrained field sandbox_net")
-}
-
-// multipleMatchOneOfParams is the schema from issue #623: two oneOf arms that
-// both require the same property, so an argument object supplying it matches
-// both. The validator's failing cause is the bare /oneOf node with no per-arm
-// child causes (contrast the no-match delegate shape, whose /oneOf carries one
-// child per failing arm).
-func multipleMatchOneOfParams() map[string]any {
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"a": map[string]any{"type": "string"}},
-		"oneOf": []any{
-			map[string]any{"required": []any{"a"}},
-			map[string]any{"required": []any{"a"}},
-		},
-	}
 }
 
 // Issue #623: a oneOf failure caused by matching MORE THAN ONE arm (oneOf means
@@ -215,52 +1174,6 @@ func TestExplainSchemaError_OneOfBranchNamesTypedBoolSliceEnumValues(t *testing.
 	wantMsg(t, msg, `"flag" must be one of true, false`, "message must render branch 1's typed []bool enum allowed values bare")
 }
 
-// TestBranchCombinator_Attribution pins the location-based branch attribution
-// directly: only a root-level oneOf or `not` (optionally behind a $ref
-// wrapper) is attributed to the combinator. Everything else — a nested
-// combinator, a root anyOf/allOf, an ordinary keyword — returns "" and keeps
-// its leaf keyword, so the explainer never treats it as a branch.
-func TestBranchCombinator_Attribution(t *testing.T) {
-	for kwLoc, want := range map[string]string{
-		"oneOf/0/properties/sandbox/enum": "oneOf", // issue #621: arm-internal leaf
-		"/oneOf/0/not":                    "oneOf", // issue #618 shape
-		"/oneOf":                          "oneOf", // bare oneOf (multiple-match)
-		"oneOf":                           "oneOf",
-		"/oneOf/0/oneOf":                  "oneOf", // nested oneOf keeps outer enumeration
-		"/$ref/oneOf/0/required":          "oneOf", // ref-wrapped oneOf
-		"/oneOf/0/properties/opts/properties/status/enum": "oneOf", // attribution is location-based; branchCoversFailure decides rendering
-		"/not":                          "not", // root-level not
-		"not":                           "not",
-		"/properties/x/not":             "", // nested/leaf keep their leaf keyword
-		"/properties/opts/oneOf/0/type": "",
-		"/anyOf/0/type":                 "",
-		"/allOf/1/enum":                 "",
-		"/properties/x/maxLength":       "",
-		"/required":                     "",
-		"":                              "",
-	} {
-		if got := branchCombinator(kwLoc); got != want {
-			t.Errorf("branchCombinator(%q) = %q, want %q", kwLoc, got, want)
-		}
-	}
-}
-
-// rootNotWithOneOfParams has a top-level oneOf the call SATISFIES and a
-// top-level `not` the call violates.
-func rootNotWithOneOfParams() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"a": map[string]any{"type": "string"},
-			"b": map[string]any{"type": "string"},
-			"c": map[string]any{"type": "string"},
-		},
-		"required": []any{"a"},
-		"oneOf":    []any{map[string]any{"required": []any{"a"}}, map[string]any{"required": []any{"b"}}},
-		"not":      map[string]any{"required": []any{"c"}},
-	}
-}
-
 // follow-up: a root-level `not` failure must not be explained
 // with the sibling oneOf's branch requirements — the oneOf can pass while the
 // `not` fails, so that message would be actively false. It describes its own
@@ -271,21 +1184,6 @@ func TestExplainSchemaError_RootNotDoesNotBorrowSiblingOneOf(t *testing.T) {
 	notMsg(t, msg, "oneOf constraint", "root-level not failure explained with the call's satisfied oneOf branches")
 	notMsg(t, msg, `send all of "a"`, "root-level not failure borrowed the sibling oneOf's branch requirements")
 	wantMsg(t, msg, `do not send "c"`, "root-level not failure must describe its own forbidden property")
-}
-
-// refWrappedOneOfParams hides the oneOf behind a $ref, so branchList cannot
-// read the branches off the top level.
-func refWrappedOneOfParams() map[string]any {
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"a": map[string]any{"type": "string"}},
-		"required":   []any{"a"},
-		"$ref":       "#/$defs/rule",
-		"$defs": map[string]any{"rule": map[string]any{"oneOf": []any{
-			map[string]any{"required": []any{"zzz"}},
-			map[string]any{"required": []any{"qqq"}},
-		}}},
-	}
 }
 
 // follow-up: a oneOf behind a $ref wrapper is still
@@ -303,24 +1201,6 @@ func TestExplainSchemaError_RefWrappedOneOfDoesNotClaimRequired(t *testing.T) {
 	notMsg(t, msg, "Example:", "$ref-wrapped oneOf fallback emitted an example that satisfies no branch")
 }
 
-// refWrappedWithSiblingOneOfParams hides one oneOf behind a $ref while another
-// oneOf sits at the top level sharing the keyword.
-func refWrappedWithSiblingOneOfParams() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"a": map[string]any{"type": "string"},
-			"b": map[string]any{"type": "string"},
-		},
-		"required": []any{"a"},
-		"$ref":     "#/$defs/rule",
-		"$defs": map[string]any{"rule": map[string]any{"oneOf": []any{
-			map[string]any{"required": []any{"zzz"}},
-		}}},
-		"oneOf": []any{map[string]any{"required": []any{"a"}}, map[string]any{"required": []any{"b"}}},
-	}
-}
-
 // a $ref-wrapped oneOf keeps its branches in the referenced
 // schema, so the top-level oneOf is a different, unrelated constraint. The
 // message must not describe the sibling's branches.
@@ -331,21 +1211,6 @@ func TestExplainSchemaError_RefWrappedOneOfIgnoresSiblingOneOf(t *testing.T) {
 	}
 	wantMsg(t, msg, "arguments did not match the schema", "$ref-wrapped oneOf failure must explain the generic mismatch")
 	notMsg(t, msg, "Example:", "$ref-wrapped oneOf fallback emitted an example")
-}
-
-// armInternalTypeParams is a root oneOf whose single arm requires a present
-// property and constrains that property's type.
-func armInternalTypeParams() map[string]any {
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"x": map[string]any{"type": "string"}},
-		"oneOf": []any{
-			map[string]any{
-				"required":   []any{"x"},
-				"properties": map[string]any{"x": map[string]any{"type": "integer"}},
-			},
-		},
-	}
 }
 
 // an arm-internal property constraint is a defect in a
@@ -392,33 +1257,6 @@ func TestExplainSchemaError_ArmNestedRequiredNamesTheProperty(t *testing.T) {
 	wantMsg(t, msg, "opts", "arm-nested required must name the offending property")
 }
 
-// armEnumCaseParams builds a root oneOf whose single arm narrows an enum on the
-// named property, while the TOP-LEVEL property carries a WIDER enum that
-// contains the rejected value — the shape where reading the failure against the
-// top-level property announces an allowed-values list that includes the value
-// it calls disallowed.
-func armEnumCaseParams(prop string, armRequires bool, nested bool) map[string]any {
-	armEnum := []any{"a"}
-	topEnum := []any{"a", "b"}
-	armProp := map[string]any{"enum": armEnum}
-	if nested {
-		armProp = map[string]any{"properties": map[string]any{"status": map[string]any{"enum": armEnum}}}
-	}
-	arm := map[string]any{"properties": map[string]any{prop: armProp}}
-	if armRequires {
-		arm["required"] = []any{prop}
-	}
-	topProp := map[string]any{"type": "string", "enum": topEnum}
-	if nested {
-		topProp = map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"type": "string", "enum": topEnum}}}
-	}
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{prop: topProp},
-		"oneOf":      []any{arm},
-	}
-}
-
 // branchRequirement renders an enum only for a property the
 // ARM lists as required, so an enum deeper in the arm, or on a property the arm
 // does not require, is not covered by the branch prose. Taking the early return
@@ -462,17 +1300,6 @@ func TestExplainSchemaError_ArmEnumNotRenderedByBranchFallsThrough(t *testing.T)
 	}
 }
 
-// refWrappedNotParams hides a root-level `not` behind a $ref.
-func refWrappedNotParams() map[string]any {
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"a": map[string]any{"type": "string"}},
-		"required":   []any{"a"},
-		"$ref":       "#/$defs/rule",
-		"$defs":      map[string]any{"rule": map[string]any{"not": map[string]any{"required": []any{"a"}}}},
-	}
-}
-
 // a $ref-wrapped branch failure keeps its structure in the
 // referenced schema, so the top-level example is not checked against it, and
 // minimalExample can coach an invalid retry. The fallback must be the bare
@@ -481,18 +1308,6 @@ func TestExplainSchemaError_RefWrappedNotOmitsExample(t *testing.T) {
 	msg := ExplainSchemaError("probe_tool", refWrappedNotParams(), map[string]any{"a": "x"}, "", "/$ref/not")
 	wantMsg(t, msg, "arguments did not match the schema", "$ref-wrapped not failure must explain the generic mismatch")
 	notMsg(t, msg, "Example:", "$ref-wrapped not fallback emitted an unchecked example")
-}
-
-// rootNotTwoNamesParams is a root-level `not` whose required list has two names.
-func rootNotTwoNamesParams() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"a": map[string]any{"type": "string"},
-			"b": map[string]any{"type": "string"},
-		},
-		"not": map[string]any{"required": []any{"a", "b"}},
-	}
 }
 
 // not/required rejects only when EVERY listed property is
@@ -507,20 +1322,6 @@ func TestExplainSchemaError_RootNotMultipleNamesStatesTheConjunction(t *testing.
 	}
 }
 
-// mixedRootNotParams is a root-level `not` that also constrains a value:
-// {"mode": "on"} satisfies it, so "do not send mode" would be false.
-func mixedRootNotParams() map[string]any {
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"mode": map[string]any{"type": "string"}},
-		"required":   []any{"mode"},
-		"not": map[string]any{
-			"required":   []any{"mode"},
-			"properties": map[string]any{"mode": map[string]any{"enum": []any{"off"}}},
-		},
-	}
-}
-
 // the presence phrasing is only accurate for a schema that
 // constrains nothing but presence. A negated schema that also constrains a
 // value must not be rendered as "do not send mode" — that both misstates the
@@ -530,25 +1331,6 @@ func TestExplainSchemaError_RootNotWithValueConstraintStaysGeneric(t *testing.T)
 	notMsg(t, msg, "do not send", "mixed root not rendered an unconditional prohibition")
 	notMsg(t, msg, "Example:", "mixed root not appended an example contradicting its own advice")
 	wantMsg(t, msg, "arguments did not match the schema", "mixed root not must fall back to the generic mismatch")
-}
-
-// armNotWithEnumParams is a oneOf whose only arm carries a `not` AND narrows a
-// required property's enum.
-func armNotWithEnumParams() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"x": map[string]any{"type": "string", "enum": []any{"a", "b"}},
-			"y": map[string]any{"type": "string"},
-		},
-		"oneOf": []any{
-			map[string]any{
-				"required":   []any{"x"},
-				"properties": map[string]any{"x": map[string]any{"enum": []any{"a"}}},
-				"not":        map[string]any{"required": []any{"y"}},
-			},
-		},
-	}
 }
 
 // an arm carrying both a `not` and a required, enum-narrowed
@@ -565,25 +1347,6 @@ func TestExplainSchemaError_ArmNotRendersRequiredAndProhibition(t *testing.T) {
 		wantMsg(t, msg, `send all of "x"`, "arm `not` hid the missing required property")
 		wantMsg(t, msg, `do not send "y"`, "arm `not` prohibition must still be stated")
 	})
-}
-
-// stricterLimitParams puts a stricter maxLength on the arm (or referenced
-// schema) than on the top-level property of the same name.
-func stricterLimitParams(refWrapped bool) map[string]any {
-	params := map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"x": map[string]any{"type": "string", "maxLength": 100}},
-	}
-	if refWrapped {
-		params["required"] = []any{"x"}
-		params["$ref"] = "#/$defs/rule"
-		params["$defs"] = map[string]any{"rule": map[string]any{"properties": map[string]any{"x": map[string]any{"maxLength": 3}}}}
-		return params
-	}
-	params["oneOf"] = []any{
-		map[string]any{"required": []any{"x"}, "properties": map[string]any{"x": map[string]any{"maxLength": 3}}},
-	}
-	return params
 }
 
 // a maxLength reached inside a root-level arm, or behind a
@@ -1179,23 +1942,6 @@ func TestExplainSchemaError_BareRefLocationStaysGeneric(t *testing.T) {
 	wantMsg(t, msg, "arguments did not match the schema", "bare /$ref failure must fall back to the generic mismatch")
 	if strings.Contains(msg, "Required arguments") || strings.Contains(msg, "Example:") {
 		t.Fatalf("bare /$ref failure emitted top-level required/example guidance: %q", msg)
-	}
-}
-
-// refWrappedPresentEnumParams hides an arm that narrows a present property's
-// enum behind a $ref, while the top-level property keeps the wider enum.
-func refWrappedPresentEnumParams() map[string]any {
-	return map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"x": map[string]any{"type": "string", "enum": []any{"off", "a"}}},
-		"required":   []any{"x"},
-		"$ref":       "#/$defs/rule",
-		"$defs": map[string]any{"rule": map[string]any{"oneOf": []any{
-			map[string]any{
-				"required":   []any{"x"},
-				"properties": map[string]any{"x": map[string]any{"enum": []any{"a"}}},
-			},
-		}}},
 	}
 }
 
