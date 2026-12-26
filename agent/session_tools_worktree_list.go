@@ -97,14 +97,14 @@ func worktreeUnmanagedItem(e WorktreeListEntry) string {
 // operation that converts one and stating exactly how far evener's hands-off
 // treatment goes meanwhile — the two facts a reader needs to act. The digest
 // promises only what remove step 5 delivers: an unmanaged worktree is never
-// pruned, and never removed unless the caller passes force.
+// swept, and never removed unless the caller passes force.
 func worktreeUnmanagedSummary(unmanaged []WorktreeListEntry) string {
 	if len(unmanaged) == 0 {
 		return ""
 	}
 	joined := cappedJoin(unmanaged, maxSummaryItemsUnpaged, worktreeUnmanagedItem)
 	return fmt.Sprintf(
-		" %d unmanaged worktree(s) under the managed root, which evener never prunes and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
+		" %d unmanaged worktree(s) under the managed root, which evener never sweeps and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
 		len(unmanaged), joined)
 }
 
@@ -119,7 +119,7 @@ func worktreeUnmanagedSummaryPaged(unmanaged []WorktreeListEntry, totalUnmanaged
 	}
 	joined := cappedJoin(unmanaged, maxSummaryItemsPaged, worktreeUnmanagedItem)
 	return fmt.Sprintf(
-		" %d of %d unmanaged worktree(s) under the managed root, which evener never prunes and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
+		" %d of %d unmanaged worktree(s) under the managed root, which evener never sweeps and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
 		len(unmanaged), totalUnmanaged, joined)
 }
 
@@ -215,9 +215,9 @@ func worktreeListEntryToMap(e WorktreeListEntry) map[string]any {
 	}
 }
 
-// worktreePruneEntryToMap renders a WorktreePruneEntry into the tool result
-// shape (spec §5 prune's report shape).
-func worktreePruneEntryToMap(e WorktreePruneEntry) map[string]any {
+// worktreeSweepEntryToMap renders a WorktreeSweepEntry into the tool result
+// shape (spec §5 sweep's report shape).
+func worktreeSweepEntryToMap(e WorktreeSweepEntry) map[string]any {
 	return map[string]any{
 		"name":             e.Name,
 		"path":             e.Path,
@@ -228,12 +228,12 @@ func worktreePruneEntryToMap(e WorktreePruneEntry) map[string]any {
 	}
 }
 
-// worktreePruneEntryMaps renders a prune report list into its tool result
+// worktreeSweepEntryMaps renders a sweep report list into its tool result
 // shape.
-func worktreePruneEntryMaps(es []WorktreePruneEntry) []map[string]any {
+func worktreeSweepEntryMaps(es []WorktreeSweepEntry) []map[string]any {
 	out := make([]map[string]any, len(es))
 	for i, e := range es {
-		out[i] = worktreePruneEntryToMap(e)
+		out[i] = worktreeSweepEntryToMap(e)
 	}
 	return out
 }

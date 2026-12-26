@@ -191,7 +191,7 @@ type JobRecord struct {
 	// start does not prove background execution. JobRecord JSON stays unchanged.
 	Background bool `json:"-"`
 	// WorkingDir is the launch-time working directory of a background shell
-	// job, recorded so manage_worktree remove/prune's live-work guard
+	// job, recorded so manage_worktree remove/sweep's live-work guard
 	// (liveWorkUnder) can refuse deleting a worktree a shell job is running
 	// under. Usually the executing env's WorkingDirectory() when the shell
 	// tool call started it, but the shell tool's optional `cwd` argument lets

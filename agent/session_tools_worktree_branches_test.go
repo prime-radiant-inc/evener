@@ -262,14 +262,14 @@ func TestCtxCancelled(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// prunePolicy
+// sweepPolicy
 // ---------------------------------------------------------------------------
 
-func TestPrunePolicy(t *testing.T) {
+func TestSweepPolicy(t *testing.T) {
 	t.Parallel()
-	policy := prunePolicy()
+	policy := sweepPolicy()
 	if !policy.abortOnError {
-		t.Fatalf("expected abortOnError=true for prune")
+		t.Fatalf("expected abortOnError=true for sweep")
 	}
 	if policy.disposableAt == nil {
 		t.Fatalf("expected non-nil disposableAt")
@@ -690,12 +690,12 @@ func TestWorktreeListEntryToMap(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// worktreePruneEntryToMap
+// worktreeSweepEntryToMap
 // ---------------------------------------------------------------------------
 
-func TestWorktreePruneEntryToMap(t *testing.T) {
+func TestWorktreeSweepEntryToMap(t *testing.T) {
 	t.Parallel()
-	e := WorktreePruneEntry{
+	e := WorktreeSweepEntry{
 		Name:            "wt1",
 		Path:            "/path",
 		WorktreeRemoved: true,
@@ -703,7 +703,7 @@ func TestWorktreePruneEntryToMap(t *testing.T) {
 		SidecarRemoved:  true,
 		Reason:          "collected",
 	}
-	m := worktreePruneEntryToMap(e)
+	m := worktreeSweepEntryToMap(e)
 	if m["name"] != "wt1" {
 		t.Fatalf("name = %v", m["name"])
 	}

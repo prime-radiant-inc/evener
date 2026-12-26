@@ -337,7 +337,7 @@ func (s *Session) sharedRestoreEnvironment(descriptor delegatestore.Descriptor) 
 // child. Every path funnels through it — restoreIdle's retained and
 // reconstructed children, and restoreIdleForSend's existing-child return.
 // Close-time disposal leaves a kept changed lane unlocked ("switch-able until
-// revived", spec §9 Guards), and prune's orphan arm (#5471) and the
+// revived", spec §9 Guards), and sweep's orphan arm (#5471) and the
 // documented manual unlock can release a resumable delegate's lane; an
 // unlocked lane is re-locked, a lane still carrying this session's marker is
 // adopted, a lane held by anyone else is a refusal, and a removed lane fails

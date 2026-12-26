@@ -14,17 +14,17 @@ import (
 
 // The orphaned-delegate reclaim arm (#5471). A delegate lane's evener:dlg:
 // lock belongs to its parent's disposal lifecycle: only the parent's
-// dispose call or clean close releases it, and prune skips every locked
+// dispose call or clean close releases it, and sweep skips every locked
 // lane owner-independently. When the parent session dies without clean
 // closing — a crash, a kill — that lifecycle never runs and the lock can
 // never be released by anyone: 79 such lanes held 35 GB on one host, each
 // reducible only by a manual per-delegate dispose. This arm is the
-// operator-directed exception: prune runs it only when the caller passes
+// operator-directed exception: sweep runs it only when the caller passes
 // orphaned_delegate_days, and it releases exactly the locks whose parent
 // provably cannot act — the parent's own store records the delegate's
 // isolation disposal, or the parent session is gone or has been inactive
 // past the operator's threshold. Everything else about the lane still flows through
-// the ordinary prune rungs: live work under it keeps it, and only an
+// the ordinary sweep rungs: live work under it keeps it, and only an
 // unchanged or merged lane is removed.
 
 // orphanedDelegateMarker reports whether a lock reason is a delegate marker

@@ -150,8 +150,8 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	// A branch claim is identity: refuse a branch an existing sidecar claims,
 	// even a stale one whose branch is already gone from git (the residue a
 	// failed sidecar delete can leave after a branch collection). Otherwise a
-	// stale sidecar and a new lane would both claim the branch, and prune
-	// sweep 2 would judge each claim by its own — possibly outdated —
+	// stale sidecar and a new lane would both claim the branch, and sweep
+	// pass 2 would judge each claim by its own — possibly outdated —
 	// metadata, deleting the new lane's branch. A stale claim self-heals:
 	// sweep 2 removes it ("no worktree, no branch") on its next run. A
 	// sidecar under this create's own name is the name collision the O_EXCL
@@ -161,7 +161,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	if claims, cErr := worktree.ListSidecars(metaDir); cErr == nil {
 		for _, c := range claims {
 			if c.Name != name && c.BranchOrName() == branch {
-				return worktreeCreateCoreResult{}, fmt.Errorf("%s: branch %q is claimed by worktree %q; run manage_worktree prune or pick another branch", errPrefix, branch, c.Name)
+				return worktreeCreateCoreResult{}, fmt.Errorf("%s: branch %q is claimed by worktree %q; run manage_worktree sweep or pick another branch", errPrefix, branch, c.Name)
 			}
 		}
 	} else if !os.IsNotExist(cErr) {
@@ -256,7 +256,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 // sandbox is cancelled. So git is asked, on a context the cancellation did not
 // reach, whether it has the worktree. One without lockReason, which git records
 // before anything else, is another session's that was added first, and stays. The
-// record goes last: while a worktree is left, the record is what remove and prune
+// record goes last: while a worktree is left, the record is what remove and sweep
 // know it by, and without one the name can be used again.
 func (s *Session) takeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaDir, name string) error {
 	run, control, done, err := s.worktreeCleanupRun(mainRoot)
@@ -440,7 +440,7 @@ func (s *Session) rollbackFreshWorktree(run worktree.GitRunner, control *execenv
 	}
 	warning, err := removeFreshLane(run, control, lanePath)
 	if err != nil {
-		// The record is what lets a later remove or prune finish.
+		// The record is what lets a later remove or sweep finish.
 		return errors.Join(append(errs, fmt.Errorf("removing the lane: %w", err))...)
 	}
 	if warning != "" {

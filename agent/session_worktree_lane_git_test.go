@@ -114,7 +114,7 @@ func TestALaneThatNamesAnotherRepositoryIsKept(t *testing.T) {
 // REAL git: git calls the registry entry of a lane without its .git file stale,
 // and that entry holds what the lane has staged. Prune keeps it while the lane is
 // on disk, so git worktree repair brings the lane back whole.
-func TestPruneKeepsTheRegistrationOfALaneWithoutItsGitFile(t *testing.T) {
+func TestSweepKeepsTheRegistrationOfALaneWithoutItsGitFile(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.createAndLeave(t, "work")
@@ -126,7 +126,7 @@ func TestPruneKeepsTheRegistrationOfALaneWithoutItsGitFile(t *testing.T) {
 		t.Fatalf("remove .git: %v", err)
 	}
 
-	res, err := r.s.worktreePrune(context.Background(), 0)
+	res, err := r.s.worktreeSweep(context.Background(), 0)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}

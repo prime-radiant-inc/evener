@@ -12,7 +12,7 @@ import (
 
 // A registered lane whose state cannot be judged is skipped with its lane,
 // branch and sidecar intact.
-func TestWorktreePrune_UnjudgeableLaneIsSkippedIntact(t *testing.T) {
+func TestWorktreeSweep_UnjudgeableLaneIsSkippedIntact(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
@@ -30,44 +30,44 @@ func TestWorktreePrune_UnjudgeableLaneIsSkippedIntact(t *testing.T) {
 			h.exitToRoot(t)
 			tc.inject(faults, path)
 
-			out, err := h.exec(map[string]any{"operation": "prune"})
+			out, err := h.exec(map[string]any{"operation": "sweep"})
 			if err != nil {
-				t.Fatalf("prune: %v", err)
+				t.Fatalf("sweep: %v", err)
 			}
 			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
-				t.Fatalf("prune did not report %q as skipped: %#v", name, out["skipped"])
+				t.Fatalf("sweep did not report %q as skipped: %#v", name, out["skipped"])
 			}
 			if worktreeFaultEntryHas(worktreeFaultEntries(t, out, "removed"), name, "") {
-				t.Fatalf("prune reported %q as removed", name)
+				t.Fatalf("sweep reported %q as removed", name)
 			}
 			if h.git.entry(path) == nil {
-				t.Fatal("prune removed a lane it could not judge")
+				t.Fatal("sweep removed a lane it could not judge")
 			}
 			if _, ok := h.git.branches[name]; !ok {
-				t.Fatal("prune deleted the branch of a lane it could not judge")
+				t.Fatal("sweep deleted the branch of a lane it could not judge")
 			}
 			if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
-				t.Fatalf("prune lost the sidecar of a lane it could not judge: %v", err)
+				t.Fatalf("sweep lost the sidecar of a lane it could not judge: %v", err)
 			}
 		})
 	}
 }
 
 // A lane whose branch cannot be judged merged is kept: when the merge check
-// itself fails, prune never treats the lane as disposable.
-func TestWorktreePrune_MergeCheckFailureKeepsLane(t *testing.T) {
+// itself fails, sweep never treats the lane as disposable.
+func TestWorktreeSweep_MergeCheckFailureKeepsLane(t *testing.T) {
 	t.Parallel()
 	h, faults := newWorktreeFaultSession(t)
 	const name = "merge-error"
 	path := scriptedCreate(t, h, name)
 	h.exitToRoot(t)
-	h.git.entry(path).head = "tip-prune-merge"
-	h.git.branches[name] = "tip-prune-merge"
+	h.git.entry(path).head = "tip-sweep-merge"
+	h.git.branches[name] = "tip-sweep-merge"
 	faults.mergeMode = worktreeFaultMergeError
 
-	out, err := h.exec(map[string]any{"operation": "prune"})
+	out, err := h.exec(map[string]any{"operation": "sweep"})
 	if err != nil {
-		t.Fatalf("prune: %v", err)
+		t.Fatalf("sweep: %v", err)
 	}
 	if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
 		t.Fatalf("merge check failure missing from skipped entries: %#v", out["skipped"])
@@ -86,7 +86,7 @@ func TestWorktreePrune_MergeCheckFailureKeepsLane(t *testing.T) {
 // A lane that cannot be collected is reported skipped and keeps whatever the
 // failed step had not yet taken: the sidecar always survives, and the branch
 // survives its own failed deletion.
-func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
+func TestWorktreeSweep_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name       string
@@ -97,7 +97,7 @@ func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 		{
 			name: "worktree remove fails",
 			inject: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
-				f.removeErr[path] = errors.New("scripted prune remove failure")
+				f.removeErr[path] = errors.New("scripted sweep remove failure")
 			},
 			wantLane:   true,
 			wantBranch: true,
@@ -105,7 +105,7 @@ func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 		{
 			name: "branch delete fails after the worktree is gone",
 			inject: func(_ *scriptedWorktreeSession, f *worktreeFaults, name, _ string) {
-				f.deleteErr[name] = errors.New("scripted prune branch failure")
+				f.deleteErr[name] = errors.New("scripted sweep branch failure")
 			},
 			wantLane:   false,
 			wantBranch: true,
@@ -130,12 +130,12 @@ func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 			h.exitToRoot(t)
 			tc.inject(h, faults, name, path)
 
-			out, err := h.exec(map[string]any{"operation": "prune"})
+			out, err := h.exec(map[string]any{"operation": "sweep"})
 			if err != nil {
-				t.Fatalf("prune: %v", err)
+				t.Fatalf("sweep: %v", err)
 			}
 			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
-				t.Fatalf("prune did not report %q as skipped: %#v", name, out["skipped"])
+				t.Fatalf("sweep did not report %q as skipped: %#v", name, out["skipped"])
 			}
 			if got := h.git.entry(path) != nil; got != tc.wantLane {
 				t.Fatalf("lane registered = %v, want %v", got, tc.wantLane)
@@ -152,7 +152,7 @@ func TestWorktreePrune_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 
 // A sidecar with no lane whose branch cannot be reconciled is reported skipped
 // and keeps its sidecar.
-func TestWorktreePrune_UnreconcilableSidecarIsSkippedIntact(t *testing.T) {
+func TestWorktreeSweep_UnreconcilableSidecarIsSkippedIntact(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
@@ -174,25 +174,25 @@ func TestWorktreePrune_UnreconcilableSidecarIsSkippedIntact(t *testing.T) {
 			worktreeFaultWriteSidecar(t, h, name, "base-sha", false, "", true)
 			tc.inject(faults, name)
 
-			out, err := h.exec(map[string]any{"operation": "prune"})
+			out, err := h.exec(map[string]any{"operation": "sweep"})
 			if err != nil {
-				t.Fatalf("prune: %v", err)
+				t.Fatalf("sweep: %v", err)
 			}
 			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
-				t.Fatalf("prune did not report %q as skipped: %#v", name, out["skipped"])
+				t.Fatalf("sweep did not report %q as skipped: %#v", name, out["skipped"])
 			}
 			if _, ok := h.git.branches[name]; !ok {
-				t.Fatal("prune deleted a branch it could not reconcile")
+				t.Fatal("sweep deleted a branch it could not reconcile")
 			}
 			if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
-				t.Fatalf("prune lost the sidecar it could not reconcile: %v", err)
+				t.Fatalf("sweep lost the sidecar it could not reconcile: %v", err)
 			}
 		})
 	}
 }
 
 // Metadata that cannot be read is an error, not an empty store.
-func TestWorktreePrune_UnreadableMetadataDirectoryIsAnError(t *testing.T) {
+func TestWorktreeSweep_UnreadableMetadataDirectoryIsAnError(t *testing.T) {
 	t.Parallel()
 	h, _ := newWorktreeFaultSession(t)
 	metaDir := h.metaDir()
@@ -203,14 +203,14 @@ func TestWorktreePrune_UnreadableMetadataDirectoryIsAnError(t *testing.T) {
 		t.Fatalf("create metadata file fixture: %v", err)
 	}
 
-	if _, err := h.exec(map[string]any{"operation": "prune"}); err == nil {
-		t.Fatal("prune accepted an unreadable metadata directory")
+	if _, err := h.exec(map[string]any{"operation": "sweep"}); err == nil {
+		t.Fatal("sweep accepted an unreadable metadata directory")
 	}
 }
 
-// When the sidecar store cannot delete, prune reports the failure for every kind
+// When the sidecar store cannot delete, sweep reports the failure for every kind
 // of record without a worktree instead of claiming it collected.
-func TestWorktreePrune_SidecarDeleteFailureIsAnError(t *testing.T) {
+func TestWorktreeSweep_SidecarDeleteFailureIsAnError(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
@@ -237,8 +237,8 @@ func TestWorktreePrune_SidecarDeleteFailureIsAnError(t *testing.T) {
 				return errors.New("scripted sidecar delete failure")
 			}})
 
-			if _, err := h.s.worktreePrune(context.Background(), 0); err == nil {
-				t.Fatal("prune accepted a failed sidecar delete")
+			if _, err := h.s.worktreeSweep(context.Background(), 0); err == nil {
+				t.Fatal("sweep accepted a failed sidecar delete")
 			}
 		})
 	}

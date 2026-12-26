@@ -542,7 +542,7 @@ func (s *Session) recordRemovedLane(run worktree.GitRunner, metaDir, name, branc
 	// survives → keep it and mark worktree_removed + tip_sha_at_removal. The
 	// mark write is UpdateSidecar's atomic replace (a temp write renamed over
 	// the target), so a crash mid-write leaves the pre-mark record rather than
-	// a torn one, which sweep 2's reconciliation (spec §5 prune sweep 2)
+	// a torn one, which sweep 2's reconciliation (spec §5 sweep pass 2)
 	// explicitly tolerates via its "or no removal record" branch: a sidecar
 	// carrying no removal record is judged exactly like tip == base_sha for
 	// merge-gated collection, so an unmarked sidecar is still handled

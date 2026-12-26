@@ -220,7 +220,7 @@ func TestSandboxedSessionRetakesItsWorktreeWhenItStartsAgain(t *testing.T) {
 // Git deletes a worktree's checkout before its registry entry, so a removal
 // tried in a sandboxed command leaves the entry, which evener's prune clears from
 // a sandboxed session or any other.
-func TestPruneClearsWhatASandboxedWorktreeRemovalLeft(t *testing.T) {
+func TestSweepClearsWhatASandboxedWorktreeRemovalLeft(t *testing.T) {
 	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	for _, sandboxed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("sandboxed=%v", sandboxed), func(t *testing.T) {
@@ -237,7 +237,7 @@ func TestPruneClearsWhatASandboxedWorktreeRemovalLeft(t *testing.T) {
 			if !sandboxed {
 				r.setEnv(execenv.NewLocalExecutionEnvironment(r.mainRoot))
 			}
-			if _, err := r.pruneOp(t); err != nil {
+			if _, err := r.sweepOp(t); err != nil {
 				t.Fatalf("prune: %v", err)
 			}
 			if _, err := os.Lstat(filepath.Join(r.mainRoot, ".git", "worktrees", "lane")); !os.IsNotExist(err) {

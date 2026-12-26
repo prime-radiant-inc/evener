@@ -37,9 +37,9 @@ import (
 //
 // They build on the wtRepo harness from session_tools_worktree_create_test.go.
 
-// pruneOrphanedOp drives the prune tool with the orphan arm armed.
-func (r *wtRepo) pruneOrphanedOp(t *testing.T, days float64) (map[string]any, error) {
-	return r.pruneOpArgs(t, map[string]any{"orphaned_delegate_days": days})
+// sweepOrphanedOp drives the sweep tool with the orphan arm armed.
+func (r *wtRepo) sweepOrphanedOp(t *testing.T, days float64) (map[string]any, error) {
+	return r.sweepOpArgs(t, map[string]any{"orphaned_delegate_days": days})
 }
 
 // seedOrphanParent writes the durable state of a foreign parent session: a
@@ -118,7 +118,7 @@ func (r *wtRepo) delegateLane(t *testing.T, name, dlg, parentSID string) string 
 // has been inactive past the threshold, so its disposal lifecycle will not
 // run before the operator judges it abandoned. An unchanged lane of that
 // parent is fully reclaimable: released and collected in one pass.
-func TestWorktreePrune_OrphanArmCollectsUnchangedStaleParentLane(t *testing.T) {
+func TestWorktreeSweep_OrphanArmCollectsUnchangedStaleParentLane(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignstale0000000000000"
@@ -126,11 +126,11 @@ func TestWorktreePrune_OrphanArmCollectsUnchangedStaleParentLane(t *testing.T) {
 	lane := r.delegateLane(t, "orphan-unchanged", dlg, parentSID)
 	seedOrphanParent(t, r, parentSID, dlg, "", time.Now().Add(-30*24*time.Hour))
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-unchanged") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-unchanged") == nil {
 		t.Fatalf("stale parent's unchanged lane not collected: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); locked {
@@ -147,7 +147,7 @@ func TestWorktreePrune_OrphanArmCollectsUnchangedStaleParentLane(t *testing.T) {
 // long command's run, so inactivity alone must not release a live owner's
 // lane. Crashes release the flock with the process, so once the livelock is
 // gone the same stale parent is reclaimable again.
-func TestWorktreePrune_OrphanArmWithholdsReleaseWhileLivelockHeld(t *testing.T) {
+func TestWorktreeSweep_OrphanArmWithholdsReleaseWhileLivelockHeld(t *testing.T) {
 	t.Parallel()
 	requireSessionLivelock(t)
 	r := newWorktreeRepo(t)
@@ -160,14 +160,14 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseWhileLivelockHeld(t *testing.T) 
 		t.Fatalf("hold parent livelock: applied=%t err=%v", applied, err)
 	}
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune with live owner: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-live-owner") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-live-owner") != nil {
 		t.Fatalf("a live owner's lane was collected on stale-evidence inactivity: %+v", out)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-live-owner"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-live-owner"); e != nil {
 		t.Fatalf("a live owner's lane was reported unlocked: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -177,11 +177,11 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseWhileLivelockHeld(t *testing.T) 
 	// The flock dies with the process: once released, the same stale parent
 	// is the crash residue the arm exists for.
 	release()
-	out, err = r.pruneOrphanedOp(t, 7)
+	out, err = r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune after livelock release: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-live-owner") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-live-owner") == nil {
 		t.Fatalf("stale parent's lane not collected after the livelock released: %+v", out)
 	}
 }
@@ -191,7 +191,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseWhileLivelockHeld(t *testing.T) 
 // must resolve the parent to its tree root and probe the ROOT's livelock, or
 // a live tree's nested lanes lose the live-owner protection entirely — the
 // upgrade window again, one level down.
-func TestWorktreePrune_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testing.T) {
 	t.Parallel()
 	requireSessionLivelock(t)
 	r := newWorktreeRepo(t)
@@ -214,14 +214,14 @@ func TestWorktreePrune_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testin
 		t.Fatalf("hold tree root livelock: applied=%t err=%v", applied, err)
 	}
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune with live tree root: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-nested-live") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-nested-live") != nil {
 		t.Fatalf("a live tree's nested lane was collected on stale-evidence inactivity: %+v", out)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-nested-live"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-nested-live"); e != nil {
 		t.Fatalf("a live tree's nested lane was reported unlocked: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -231,11 +231,11 @@ func TestWorktreePrune_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testin
 	// The flock dies with the root's process: once released, the same stale
 	// nested parent is reclaimable again.
 	release()
-	out, err = r.pruneOrphanedOp(t, 7)
+	out, err = r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune after the root's livelock released: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-nested-live") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-nested-live") == nil {
 		t.Fatalf("stale nested parent's lane not collected after the root's livelock released: %+v", out)
 	}
 }
@@ -244,7 +244,7 @@ func TestWorktreePrune_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testin
 // stays, the worktree stays, but the lock goes, so the lane is visible to
 // the merge and force paths that were the only cleanup before — and to a
 // later prune once its work lands.
-func TestWorktreePrune_OrphanArmUnlocksButKeepsUnmergedLane(t *testing.T) {
+func TestWorktreeSweep_OrphanArmUnlocksButKeepsUnmergedLane(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignstale0000000000001"
@@ -254,14 +254,14 @@ func TestWorktreePrune_OrphanArmUnlocksButKeepsUnmergedLane(t *testing.T) {
 	// Unmerged work: a commit only this branch carries.
 	commitInWorktree(t, lane, "unmerged.txt", "work the gates must keep", "unmerged work")
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-unmerged") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-unmerged") != nil {
 		t.Fatalf("an unmerged lane was collected: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-unmerged") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-unmerged") == nil {
 		t.Fatalf("the orphaned lane was not reported unlocked: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); locked {
@@ -277,7 +277,7 @@ func TestWorktreePrune_OrphanArmUnlocksButKeepsUnmergedLane(t *testing.T) {
 
 // A parent active inside the threshold is not judged abandoned: its lane
 // keeps its lock whatever the flag says.
-func TestWorktreePrune_OrphanArmSparesActiveParent(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesActiveParent(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignlive0000000000000"
@@ -285,14 +285,14 @@ func TestWorktreePrune_OrphanArmSparesActiveParent(t *testing.T) {
 	lane := r.delegateLane(t, "orphan-active-parent", dlg, parentSID)
 	seedOrphanParent(t, r, parentSID, dlg, "", time.Now())
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-active-parent"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-active-parent"); e != nil {
 		t.Fatalf("active parent's lane unlocked: %+v", e)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-active-parent"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-active-parent"); e != nil {
 		t.Fatalf("active parent's lane collected: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -303,7 +303,7 @@ func TestWorktreePrune_OrphanArmSparesActiveParent(t *testing.T) {
 // A delegate whose own store closed its resumability is dead regardless of
 // activity: its disposal lifecycle already ran, and only the lane's lock
 // lagged behind it.
-func TestWorktreePrune_OrphanArmReleasesStoreDeadDelegate(t *testing.T) {
+func TestWorktreeSweep_OrphanArmReleasesStoreDeadDelegate(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreigndead0000000000000"
@@ -311,11 +311,11 @@ func TestWorktreePrune_OrphanArmReleasesStoreDeadDelegate(t *testing.T) {
 	lane := r.delegateLane(t, "orphan-store-dead", dlg, parentSID)
 	seedOrphanParent(t, r, parentSID, dlg, stableWorktreeDisposalReason, time.Now())
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-store-dead") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-store-dead") == nil {
 		t.Fatalf("store-dead delegate's unchanged lane not collected: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); locked {
@@ -324,7 +324,7 @@ func TestWorktreePrune_OrphanArmReleasesStoreDeadDelegate(t *testing.T) {
 }
 
 // Without the flag the locked-lane rule stays absolute: today's behavior.
-func TestWorktreePrune_OrphanArmOffByDefault(t *testing.T) {
+func TestWorktreeSweep_OrphanArmOffByDefault(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignstale0000000000002"
@@ -332,11 +332,11 @@ func TestWorktreePrune_OrphanArmOffByDefault(t *testing.T) {
 	lane := r.delegateLane(t, "orphan-flag-off", dlg, parentSID)
 	seedOrphanParent(t, r, parentSID, dlg, "", time.Now().Add(-30*24*time.Hour))
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "orphan-flag-off") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "skipped"), "orphan-flag-off") == nil {
 		t.Fatalf("locked lane not skipped without the flag: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -346,17 +346,17 @@ func TestWorktreePrune_OrphanArmOffByDefault(t *testing.T) {
 
 // This session's own delegates are not the arm's business: their disposer
 // can still act, through the dispose operation that exists for exactly that.
-func TestWorktreePrune_OrphanArmSparesOwnSessionDelegates(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesOwnSessionDelegates(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const dlg = "dlg_034ownsdlginflagtest0"
 	lane := r.delegateLane(t, "own-delegate-lane", dlg, r.s.id)
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "own-delegate-lane"); e == nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "own-delegate-lane"); e == nil {
 		t.Fatalf("own session's delegate lane not skipped: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -366,7 +366,7 @@ func TestWorktreePrune_OrphanArmSparesOwnSessionDelegates(t *testing.T) {
 
 // The marker and the sidecar must name the same delegate: a lane whose
 // provenance disagrees with the lock the plan was made around stays locked.
-func TestWorktreePrune_OrphanArmSparesSidecarMismatch(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesSidecarMismatch(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignstale0000000000003"
@@ -381,11 +381,11 @@ func TestWorktreePrune_OrphanArmSparesSidecarMismatch(t *testing.T) {
 		t.Fatalf("rewrite sidecar: %v", err)
 	}
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "orphan-mismatch"); e == nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "orphan-mismatch"); e == nil {
 		t.Fatalf("sidecar-mismatch lane not skipped: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -398,7 +398,7 @@ func TestWorktreePrune_OrphanArmSparesSidecarMismatch(t *testing.T) {
 // — the exhaustion path does not drain the lane's shells — so an active
 // parent's lane keeps its lock even with the arm on: only the recorded
 // isolation disposal proves the parent's disposal lifecycle ran.
-func TestWorktreePrune_OrphanArmSparesTurnExhaustedDelegate(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesTurnExhaustedDelegate(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignlive0000000000001"
@@ -406,14 +406,14 @@ func TestWorktreePrune_OrphanArmSparesTurnExhaustedDelegate(t *testing.T) {
 	lane := r.delegateLane(t, "orphan-turn-exhausted", dlg, parentSID)
 	seedOrphanParent(t, r, parentSID, dlg, "turn_budget_exhausted", time.Now())
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-turn-exhausted"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-turn-exhausted"); e != nil {
 		t.Fatalf("turn-exhausted delegate's lane unlocked: %+v", e)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-turn-exhausted"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-turn-exhausted"); e != nil {
 		t.Fatalf("turn-exhausted delegate's lane collected: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -425,7 +425,7 @@ func TestWorktreePrune_OrphanArmSparesTurnExhaustedDelegate(t *testing.T) {
 // immediate parent's: the arm resolves the root before reading, so a
 // root-disposed delegate's lane is reclaimable even while its immediate
 // parent's transcript is fresh.
-func TestWorktreePrune_OrphanArmResolvesNestedParentJournal(t *testing.T) {
+func TestWorktreeSweep_OrphanArmResolvesNestedParentJournal(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const rootSID = "034foreignroot0000000000000"
@@ -441,11 +441,11 @@ func TestWorktreePrune_OrphanArmResolvesNestedParentJournal(t *testing.T) {
 	seedOrphanParent(t, r, parentSID, dlg, "", time.Now())
 	seedOrphanParent(t, r, rootSID, dlg, stableWorktreeDisposalReason, time.Now())
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-nested") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-nested") == nil {
 		t.Fatalf("nested delegate's disposed lane not collected: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); locked {
@@ -1358,7 +1358,7 @@ func awaitActivityPublishFloor(t *testing.T, controller *delegateTreeController,
 // it fresh, or a foreign session's prune — whose live-work view cannot see the
 // running turn's work under the lane — judges the parent long-inactive and
 // collects the clean, unchanged checkout mid-task.
-func TestWorktreePrune_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 
@@ -1428,14 +1428,14 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane.
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "active-delegate-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "active-delegate-lane") != nil {
 		t.Fatalf("an active delegate's lane was reclaimed mid-activity: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "active-delegate-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "active-delegate-lane") != nil {
 		t.Fatalf("an active delegate's lane was released by the orphan arm: %+v", out)
 	}
 	_, locked, reason := r.laneLocked(t, lanePath)
@@ -1481,7 +1481,7 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 // foreign prune — whose live-work view cannot see the turn — judges the tree
 // inactive past the operator's threshold and collects the clean, unchanged
 // checkout mid-report.
-func TestWorktreePrune_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	entered := make(chan struct{})
@@ -1623,14 +1623,14 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane.
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "active-notify-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "active-notify-lane") != nil {
 		t.Fatalf("an active notification turn's lane was reclaimed mid-activity: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "active-notify-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "active-notify-lane") != nil {
 		t.Fatalf("an active notification turn's lane was released by the orphan arm: %+v", out)
 	}
 	_, locked, reason := r.laneLocked(t, lane.lanePath)
@@ -2226,7 +2226,7 @@ func TestDelegateAttentionUserStopsRunWithoutReArmingTheReport(t *testing.T) {
 // the marker parent's evidence fresh, or the prune unlocks and removes the
 // clean checkout before the command finishes. No activity report is injected
 // here: the machinery under test is the turn's own.
-func TestWorktreePrune_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	gate := t.TempDir()
@@ -2274,14 +2274,14 @@ func TestWorktreePrune_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane while
 	// the command is still running.
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "silent-tool-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "silent-tool-lane") != nil {
 		t.Fatalf("a silent live tool call's lane was reclaimed mid-activity: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "silent-tool-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "silent-tool-lane") != nil {
 		t.Fatalf("a silent live tool call's lane was released by the orphan arm: %+v", out)
 	}
 	_, locked, reason := r.laneLocked(t, lanePath)
@@ -2339,7 +2339,7 @@ func requestMentions(req llm.Request, needle string) bool {
 // refreshes the root transcript protecting the coordinator's lane, so a
 // foreign prune could remove its clean checkout while its generation still
 // awaits the descendant, breaking its continuation.
-func TestWorktreePrune_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	gate := t.TempDir()
@@ -2432,14 +2432,14 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane while
 	// the generation still awaits the descendant.
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "drain-wait-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "drain-wait-lane") != nil {
 		t.Fatalf("a coordinator awaiting its descendant had its lane reclaimed: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "drain-wait-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "drain-wait-lane") != nil {
 		t.Fatalf("a coordinator awaiting its descendant had its lane released: %+v", out)
 	}
 	_, locked, reason := r.laneLocked(t, lanePath)
@@ -2485,7 +2485,7 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 // descendant's report later woke it. A descendant's activity must refresh
 // every isolated ancestor's evidence, its own lane's parent and each
 // ancestor's alike.
-func TestWorktreePrune_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	gate := t.TempDir()
@@ -2708,14 +2708,14 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the settled
 	// coordinator's lane while its descendant works.
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "woken-descendant-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "woken-descendant-lane") != nil {
 		t.Fatalf("a settled coordinator's lane was reclaimed while its descendant worked: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "woken-descendant-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "woken-descendant-lane") != nil {
 		t.Fatalf("a settled coordinator's lane was released while its descendant worked: %+v", out)
 	}
 	_, locked, reason := r.laneLocked(t, lanePath)
@@ -2818,7 +2818,7 @@ func TestDelegateWakeReLocksUnlockedInheritedLaneAndRecordsOwnerActivity(t *test
 // notice. The release therefore re-verifies the parent's inactivity while the
 // claim holds the lock, and a parent that woke has its lock put back,
 // untouched, with the lane reported skipped.
-func TestWorktreePrune_OrphanArmRestoresWhenParentWakesDuringRelease(t *testing.T) {
+func TestWorktreeSweep_OrphanArmRestoresWhenParentWakesDuringRelease(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	const parentSID = "034foreignstale0000000000004"
@@ -2836,17 +2836,17 @@ func TestWorktreePrune_OrphanArmRestoresWhenParentWakesDuringRelease(t *testing.
 		wakeErr = os.Chtimes(schema.SessionTranscriptPath(r.stateDir, parentSID), time.Now(), time.Now())
 	}
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if wakeErr != nil {
 		t.Fatalf("wake the parent: %v", wakeErr)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-wakes-mid-release") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-wakes-mid-release") != nil {
 		t.Fatalf("a resumed parent's lane was collected: %+v", out)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-wakes-mid-release"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-wakes-mid-release"); e != nil {
 		t.Fatalf("a resumed parent's lane was reported unlocked: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -2862,7 +2862,7 @@ func TestWorktreePrune_OrphanArmRestoresWhenParentWakesDuringRelease(t *testing.
 // is the protection: a live owner's lane is never planned for release, so no
 // release exists for a wake to race, and the prune leaves the tree's own
 // machinery unharmed.
-func TestWorktreePrune_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
 	t.Parallel()
 	requireSessionLivelock(t)
 	r := newWorktreeRepo(t)
@@ -2945,17 +2945,17 @@ func TestWorktreePrune_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
 		}
 	}
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if releaseAttempted {
 		t.Fatal("a live owner's lane was planned for release on stale-evidence inactivity")
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-wake-interleaved") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-wake-interleaved") != nil {
 		t.Fatalf("a live owner's running lane was collected: %+v", out)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-wake-interleaved"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-wake-interleaved"); e != nil {
 		t.Fatalf("a live owner's running lane was reported unlocked: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lanePath); !locked {
@@ -3031,7 +3031,7 @@ func TestRefreshActivityEvidenceLeavesFreshTranscriptAlone(t *testing.T) {
 // job. The job itself must hold the evidence: the hold starts with the first
 // running managed job and is released when the last one leaves the running
 // set.
-func TestWorktreePrune_OrphanArmSparesLaneWhileSettledJobRuns(t *testing.T) {
+func TestWorktreeSweep_OrphanArmSparesLaneWhileSettledJobRuns(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	fixture, root, lanePath := spawnRetainedDelegateLane(t, r, "settled-job-lane", "dlg_orphanactive000004", "034orphanactive000004")
@@ -3065,14 +3065,14 @@ func TestWorktreePrune_OrphanArmSparesLaneWhileSettledJobRuns(t *testing.T) {
 	// A foreign session's prune — armed with a threshold the backdate
 	// crosses but the refresh does not — must not release or collect the
 	// lane while the job is still running.
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "settled-job-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "settled-job-lane") != nil {
 		t.Fatalf("a settled child's running job had its lane reclaimed mid-activity: %+v", out)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "unlocked"), "settled-job-lane") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "settled-job-lane") != nil {
 		t.Fatalf("a settled child's running job had its lane released by the orphan arm: %+v", out)
 	}
 	_, locked, reason := r.laneLocked(t, lanePath)
@@ -3201,14 +3201,14 @@ func TestDrainSkipsChildWhoseLaneRefusedDriveValidation(t *testing.T) {
 // running delegate's parent inactive on evidence the tree is still within
 // its rights to leave untouched, and release the lane under the running
 // work. The tool must refuse such a threshold before touching any lane.
-func TestWorktreePruneRefusesSubMinuteOrphanThreshold(t *testing.T) {
+func TestWorktreeSweepRefusesSubMinuteOrphanThreshold(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	if _, err := r.pruneOrphanedOp(t, 0.0001); err == nil {
+	if _, err := r.sweepOrphanedOp(t, 0.0001); err == nil {
 		t.Fatal("a sub-minute orphan threshold was accepted")
 	}
 	// A supported threshold still runs the prune.
-	if _, err := r.pruneOrphanedOp(t, 7); err != nil {
+	if _, err := r.sweepOrphanedOp(t, 7); err != nil {
 		t.Fatalf("a supported orphan threshold was refused: %v", err)
 	}
 }

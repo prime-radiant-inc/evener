@@ -3262,7 +3262,7 @@ func (a *subagent) drainForFinalization(ctx context.Context, result string) (str
 	// runs, after this session's own turn — and its turn ticker — has ended:
 	// a coordinator awaiting a descendant is still active delegate work, and
 	// its lane's marker parent evidence must stay fresh through the wait or
-	// a foreign prune can release the lane mid-finalization.
+	// a foreign sweep can release the lane mid-finalization.
 	stopEvidenceTicker := a.sess.startLaneEvidenceTicker(ctx)
 	defer stopEvidenceTicker()
 	// The hold the delegate's row reports. It is set for exactly the span the

@@ -14,7 +14,7 @@ import (
 // process, from evidence that needs no protocol: the root's process livelock
 // (a lifetime flock the OS releases at process death) and its serve-daemon
 // rendezvous entries. No code path may collect, unlock, gate or reclaim on a
-// verdict — prune reports it, the docs' manual recipe consumes it, and the
+// verdict — sweep reports it, the docs' manual recipe consumes it, and the
 // decision stays with the model or the human running it.
 
 // ownerLiveness is the oracle's verdict on a delegate lane's owning session
@@ -37,7 +37,7 @@ const (
 	ownerDeadLooking
 )
 
-// String renders the verdict for the prune skip reason; the words are the
+// String renders the verdict for the sweep skip reason; the words are the
 // model-facing contract tokens (owner-live / owner-dead-looking /
 // owner-unverifiable), pinned by the reporting tests.
 func (l ownerLiveness) String() string {

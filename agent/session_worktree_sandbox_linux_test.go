@@ -212,11 +212,11 @@ func TestSandboxedSessionKeepsLanesItCannotWrite(t *testing.T) {
 	}
 	resumable("dispose")
 
-	if _, err := r.s.worktreePrune(ctx, 0); err != nil {
+	if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	intact("prune", path)
-	resumable("prune")
+	intact("sweep", path)
+	resumable("sweep")
 
 	r.s.disposeDelegateLanesAtClose(ctx)
 	resumable("close")

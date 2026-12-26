@@ -99,8 +99,8 @@ func TestWorktreeDeadAnchor_MutatingOpsRefuseNamed(t *testing.T) {
 	check("create", createErr)
 	_, removeErr := r.s.worktreeRemove(t.Context(), "live-lane", false, false, false)
 	check("remove", removeErr)
-	_, pruneErr := r.s.worktreePrune(t.Context(), 0)
-	check("prune", pruneErr)
+	_, sweepErr := r.s.worktreeSweep(t.Context(), 0)
+	check("sweep", sweepErr)
 
 	// Each refusal aborts before touching anything: create made no lane, remove
 	// did not take the live lane, and the live lane is still on disk.

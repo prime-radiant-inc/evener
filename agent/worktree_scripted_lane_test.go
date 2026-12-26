@@ -219,7 +219,7 @@ func (r *scriptedLaneRepo) seedIsolationLane(t *testing.T) (delegateID, lanePath
 }
 
 // wt exposes the scripted session through wtRepo, so the shared manage_worktree
-// operation drivers (create, switchOp, exitOp, removeOp, pruneOp, listOp) and
+// operation drivers (create, switchOp, exitOp, removeOp, sweepOp, listOp) and
 // path helpers (managedPath, canonicalMain, metaDir) drive it unchanged. head is
 // the scripted model's main tip, the SHA every lane is based on.
 func (r *scriptedLaneRepo) wt() *wtRepo {

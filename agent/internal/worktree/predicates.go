@@ -27,8 +27,8 @@ type GitRunner func(args ...string) (stdout string, err error)
 // injected GitRunner).
 type exitCoder interface{ ExitCode() int }
 
-// MergedResult is the outcome of the two-arm merged predicate (spec §5 prune
-// sweep 1's "disposable" merged arm). Arm names which test recognized the
+// MergedResult is the outcome of the two-arm merged predicate (spec §5 sweep
+// pass 1's "disposable" merged arm). Arm names which test recognized the
 // merge ("ancestry" or "cherry"); it is "" when Merged is false or the
 // target was unresolvable. TargetRef is the ref (refs/heads/... or
 // refs/remotes/.../...) whose tip was judged against, for reporting.
@@ -56,7 +56,7 @@ func splitNonEmptyLines(out string) []string {
 }
 
 // CleanTree reports whether wtPath's tree is clean (spec §5 remove step 6 /
-// prune sweep 1's clean predicate): no modified, staged, or untracked files.
+// sweep pass 1's clean predicate): no modified, staged, or untracked files.
 // It runs `git -C <wtPath> status --porcelain=v1 --untracked-files=all`
 // through run — a clean tree produces no output. When dirty, offending
 // carries the raw porcelain lines (one per changed/untracked path) so a
@@ -200,7 +200,7 @@ func checkMerged(run GitRunner, tip, targetTip, base string) (merged bool, arm s
 	return false, "", nil
 }
 
-// Merged implements the two-arm merged predicate of spec §5 prune sweep 1,
+// Merged implements the two-arm merged predicate of spec §5 sweep pass 1,
 // judged against the recorded merge_target's tip: the local branch
 // (refs/heads/<mergeTarget>) when it exists and is not behind, otherwise
 // any refs/remotes/*/<mergeTarget> tip that does contain the work — never

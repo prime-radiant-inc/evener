@@ -105,13 +105,13 @@ func (r *wtRepo) createAndLeave(t *testing.T, name string) string {
 	return res.Path
 }
 
-func (r *wtRepo) assertPrunes(t *testing.T, name, path string) {
+func (r *wtRepo) assertSweeps(t *testing.T, name, path string) {
 	t.Helper()
-	res, err := r.s.worktreePrune(context.Background(), 0)
+	res, err := r.s.worktreeSweep(context.Background(), 0)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if !slices.ContainsFunc(res.Removed, func(e WorktreePruneEntry) bool { return e.Name == name }) {
+	if !slices.ContainsFunc(res.Removed, func(e WorktreeSweepEntry) bool { return e.Name == name }) {
 		t.Fatalf("prune removed %+v, skipped %+v, want %s removed", res.Removed, res.Skipped, name)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -140,7 +140,7 @@ func TestWorktreesAreRecognizedByRecordPath(t *testing.T) {
 	}
 
 	r.assertLaneManageable(t, "moved", move("moved"))
-	r.assertPrunes(t, "pruned", move("pruned"))
+	r.assertSweeps(t, "pruned", move("pruned"))
 }
 
 // useStandardStateLayout moves the fixture session's state dir to the installed
@@ -175,7 +175,7 @@ func TestDefaultLocationIsUnderTheStateRoot(t *testing.T) {
 		t.Fatalf("record not kept in session state: %v", err)
 	}
 	r.assertLaneManageable(t, "fresh", path)
-	r.assertPrunes(t, "stale", r.createAndLeave(t, "stale"))
+	r.assertSweeps(t, "stale", r.createAndLeave(t, "stale"))
 
 	id, lane, _ := r.seedStableIsolationLane(t)
 	if lane != filepath.Join(want, id) {
@@ -200,7 +200,7 @@ func TestRecordWithoutPathIsBesideTheRecords(t *testing.T) {
 
 	path := r.addManagedWorktreeFixture(t, "older")
 	r.assertLaneManageable(t, "older", path)
-	r.assertPrunes(t, "older-stale", r.addManagedWorktreeFixture(t, "older-stale"))
+	r.assertSweeps(t, "older-stale", r.addManagedWorktreeFixture(t, "older-stale"))
 }
 
 // Transcript search reads a lane whose path records a project as that
@@ -488,7 +488,7 @@ func TestWorktreeDirSurvivesTheConfigSnapshot(t *testing.T) {
 
 // git lists a worktree by its resolved path, so a record written through a
 // symlinked state dir has to match it even after the directory is gone.
-func TestPruneMatchesAVanishedWorktreeThroughASymlinkedStateDir(t *testing.T) {
+func TestSweepMatchesAVanishedWorktreeThroughASymlinkedStateDir(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	link := filepath.Join(packageFixtureTempDir(t, "worktree-link-*"), "state")
@@ -503,7 +503,7 @@ func TestPruneMatchesAVanishedWorktreeThroughASymlinkedStateDir(t *testing.T) {
 	// Another setting leaves the record as the only thing that claims the lane.
 	r.s.cfg.WorktreeDir = packageFixtureTempDir(t, "worktree-dir-*")
 	// git's stale entry is dropped only when every prunable entry is evener's.
-	if _, err := r.s.worktreePrune(context.Background(), 0); err != nil {
+	if _, err := r.s.worktreeSweep(context.Background(), 0); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if out := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"); strings.Contains(out, "vanished") {
@@ -514,7 +514,7 @@ func TestPruneMatchesAVanishedWorktreeThroughASymlinkedStateDir(t *testing.T) {
 // REAL git: a worktree beside the records is deleted together with its record when
 // the directory of both goes. What git still lists of it does not keep prune from
 // the rest, and commits only its detached HEAD holds stay reachable.
-func TestPruneAfterTheRecordsDirectoryWasDeleted(t *testing.T) {
+func TestSweepAfterTheRecordsDirectoryWasDeleted(t *testing.T) {
 	t.Parallel()
 	for name, detached := range map[string]bool{"on its branch": false, "with commits on a detached HEAD": true} {
 		t.Run(name, func(t *testing.T) {
@@ -534,7 +534,7 @@ func TestPruneAfterTheRecordsDirectoryWasDeleted(t *testing.T) {
 				t.Fatalf("remove worktree dir: %v", err)
 			}
 
-			if _, err := r.s.worktreePrune(context.Background(), 0); err != nil {
+			if _, err := r.s.worktreeSweep(context.Background(), 0); err != nil {
 				t.Fatalf("prune: %v", err)
 			}
 			listed := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain")
@@ -563,7 +563,7 @@ func TestUnrecordedWorktreesInTheCreationDirectoryAreNotManaged(t *testing.T) {
 		t.Fatalf("move away: %v", err)
 	}
 
-	res, err := r.s.worktreePrune(ctx, 0)
+	res, err := r.s.worktreeSweep(ctx, 0)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}

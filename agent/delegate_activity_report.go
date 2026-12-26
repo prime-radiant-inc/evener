@@ -110,7 +110,7 @@ func (c *delegateTreeController) ReportActivityPhase(lease delegateLease, at tim
 		// lease and stay rejected: no clock moves, nothing publishes. The
 		// rejection is not the whole story — the report is the turn's own
 		// activity, so the marker parent's evidence refreshes through it
-		// anyway, or a foreign prune can judge the tree inactive past the
+		// anyway, or a foreign sweep can judge the tree inactive past the
 		// operator's threshold and release the lane under the running
 		// notification turn.
 		if errors.Is(err, errDelegateStaleLease) {
@@ -161,7 +161,7 @@ func (c *delegateTreeController) ReportActivityPhase(lease delegateLease, at tim
 // no turn of its own while it waits — and a descendant that wakes after its
 // parent generation settled leaves every settled isolated ancestor idle the
 // same way, with neither a turn ticker nor a finalization drain of its own.
-// Without the walk a foreign prune, whose live-work view cannot see the turn's
+// Without the walk a foreign sweep, whose live-work view cannot see the turn's
 // work under the lanes, could judge a settled ancestor long-inactive and
 // release its lane under the running turn. Best-effort, like the launch
 // refresh: a delegate with no isolation lane, and a tree with no root runtime
