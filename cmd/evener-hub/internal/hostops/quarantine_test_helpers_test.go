@@ -3,7 +3,10 @@ package hostops
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/spf13/afero"
 )
 
 // Shared seeding helpers for the quarantine refusal tables. The intent-arms,
@@ -71,4 +74,39 @@ func seedArtifactDeferred(derive func(path string) string, body []byte) artifact
 			t.Fatalf("write %s: %v", dest, err)
 		}
 	}
+}
+
+// memQuarantineStore builds a memory-backed filesystem holding the corrupt
+// store fixture at the state path the quarantine recovery tests open, and
+// forgets any cached handle at that path.
+func memQuarantineStore(t *testing.T) (afero.Fs, string) {
+	t.Helper()
+	fs := afero.NewMemMapFs()
+	path := StorePath("/state")
+	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := afero.WriteFile(fs, path, []byte(quarantinedStoreJSON), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := fs.Chmod(path, 0o600); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	if err := forgetStore(path); err != nil {
+		t.Fatalf("forgetStore: %v", err)
+	}
+	return fs, path
+}
+
+// openQuarantinedFixture writes the corrupt store fixture under a fresh temp
+// state root and opens it through the custody-first quarantine.
+func openQuarantinedFixture(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := StorePath(t.TempDir())
+	writeRawStore(t, path, 0o600, quarantinedStoreJSON)
+	store, err := Open(path, RetentionPolicy{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return store, path
 }

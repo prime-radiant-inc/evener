@@ -419,205 +419,170 @@ func TestQuarantineFailsStartupWhenCustodyIsIncomplete(t *testing.T) {
 	}
 }
 
-// TestQuarantineRecoversACrashBeforeTheRename pins the first crash window §4
-// names: the intent and custody landed, the rename did not. The next boot boots
-// covered by re-running the rename and serving the replacement — with the epoch
-// advanced exactly once.
-func TestQuarantineRecoversACrashBeforeTheRename(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	path := StorePath("/state")
-	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
+// TestQuarantineCrashRecovery is the crash-window table: each row crashes the
+// quarantine path at one fault point and pins what the next boot recovers.
+func TestQuarantineCrashRecovery(t *testing.T) {
+	cases := []struct {
+		name                  string
+		crash                 storeFaults
+		afterCrash            func(t *testing.T, fs afero.Fs, path string) any
+		captureBeforeRecovery bool
+		afterRecovery         func(t *testing.T, fs afero.Fs, path string, store *Store, before []byte, carried any)
+	}{
+		{
+			name:  "a crash before the rename",
+			crash: storeFaults{afterCustodyWrite: func() error { return errors.New("crash before the rename") }},
+			afterCrash: func(t *testing.T, fs afero.Fs, path string) any {
+				if _, err := lstat(fs, path); err != nil {
+					t.Fatalf("the corrupt file left its path before the rename: %v", err)
+				}
+				intentBytes, err := afero.ReadFile(fs, quarantineIntentPath(path))
+				if err != nil {
+					t.Fatalf("the intent did not survive the crash: %v", err)
+				}
+				var intent quarantineIntent
+				if err := json.Unmarshal(intentBytes, &intent); err != nil {
+					t.Fatalf("intent is not JSON: %v", err)
+				}
+				if intent.CorruptFile != path || intent.CustodyFile == "" || intent.AsideFile == "" || intent.QuarantinedAt.IsZero() {
+					t.Fatalf("the intent = %+v, want the corrupt file, custody file and boot timestamp", intent)
+				}
+				if intent.QuarantineEpoch != 1 {
+					t.Fatalf("the intent carries epoch %d, want 1", intent.QuarantineEpoch)
+				}
+				return intent
+			},
+			afterRecovery: func(t *testing.T, fs afero.Fs, path string, store *Store, _ []byte, carried any) {
+				intent := carried.(quarantineIntent)
+				if !strings.HasPrefix(intent.AsideFile, path+".quarantined-") {
+					t.Fatalf("the aside file %q is not the store renamed aside", intent.AsideFile)
+				}
+				aside, err := afero.ReadFile(fs, intent.AsideFile)
+				if err != nil {
+					t.Fatalf("ReadFile(aside): %v", err)
+				}
+				if string(aside) != quarantinedStoreJSON {
+					t.Fatalf("the recovered aside does not hold the corrupt bytes verbatim:\n%s", aside)
+				}
+				if signal := store.Quarantine(); signal == nil {
+					t.Fatal("Quarantine() = nil, want the signal of the quarantine this boot completed")
+				} else if signal.AsideFile != intent.AsideFile {
+					t.Fatalf("the recovered signal names AsideFile %q, want %q — the file holding the corrupt bytes",
+						signal.AsideFile, intent.AsideFile)
+				}
+				if _, ok := store.Record("00000000000000000001"); !ok {
+					t.Fatalf("the recovered replacement is missing the fence import: %+v", store.Records())
+				}
+				if got := store.quarantineEpoch(); got != 1 {
+					t.Fatalf("the recovered epoch = %d, want exactly one advance from 0", got)
+				}
+				var sidecar struct {
+					QuarantineEpoch uint64 `json:"quarantineEpoch"`
+				}
+				epochBytes, err := afero.ReadFile(fs, quarantineEpochPath(path))
+				if err != nil {
+					t.Fatalf("ReadFile(epoch): %v", err)
+				}
+				if err := json.Unmarshal(epochBytes, &sidecar); err != nil || sidecar.QuarantineEpoch != 1 {
+					t.Fatalf("the epoch sidecar = %+v (err %v), want 1", sidecar, err)
+				}
+				if _, err := lstat(fs, quarantineIntentPath(path)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the completed recovery left its intent behind (stat err = %v)", err)
+				}
+				if err := forgetStore(path); err != nil {
+					t.Fatalf("forgetStore: %v", err)
+				}
+				again, err := openFS(fs, path, storeFaults{})
+				if err != nil {
+					t.Fatalf("second fresh open: %v", err)
+				}
+				if got := again.quarantineEpoch(); got != 1 {
+					t.Fatalf("second fresh open reads epoch %d, want 1 (never two advances for one quarantine)", got)
+				}
+			},
+		},
+		{
+			name:  "a crash before the replacement open",
+			crash: storeFaults{afterRename: func() error { return errors.New("crash before the replacement opened") }},
+			afterCrash: func(t *testing.T, fs afero.Fs, path string) any {
+				intentBytes, err := afero.ReadFile(fs, quarantineIntentPath(path))
+				if err != nil {
+					t.Fatalf("the intent did not survive the crash: %v", err)
+				}
+				var intent quarantineIntent
+				if err := json.Unmarshal(intentBytes, &intent); err != nil {
+					t.Fatalf("intent is not JSON: %v", err)
+				}
+				if _, err := lstat(fs, path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the store path still exists after the rename (stat err = %v)", err)
+				}
+				if _, err := lstat(fs, intent.AsideFile); err != nil {
+					t.Fatalf("the aside file is missing after the rename: %v", err)
+				}
+				return intent
+			},
+			afterRecovery: func(t *testing.T, fs afero.Fs, path string, store *Store, _ []byte, _ any) {
+				if _, ok := store.Record("00000000000000000001"); !ok {
+					t.Fatalf("the recovered replacement is missing the fence import: %+v", store.Records())
+				}
+				if _, ok := store.Record("00000000000000000003"); !ok {
+					t.Fatalf("the recovered replacement is missing the ownership-only import: %+v", store.Records())
+				}
+				if got := store.quarantineEpoch(); got != 1 {
+					t.Fatalf("the recovered epoch = %d, want 1", got)
+				}
+				reopened := mustReadFSFile(t, fs, path)
+				if err := forgetStore(path); err != nil {
+					t.Fatalf("forgetStore: %v", err)
+				}
+				if _, err := openFS(fs, path, storeFaults{}); err != nil {
+					t.Fatalf("third fresh open: %v", err)
+				}
+				if len(reopened) == 0 {
+					t.Fatalf("the recovered replacement store file is empty")
+				}
+			},
+		},
+		{
+			name:                  "a crash after the replacement write",
+			crash:                 storeFaults{beforeIntentClear: func() error { return errors.New("crash before the intent cleared") }},
+			captureBeforeRecovery: true,
+			afterRecovery: func(t *testing.T, fs afero.Fs, path string, store *Store, before []byte, _ any) {
+				if got := mustReadFSFile(t, fs, path); !bytes.Equal(got, before) {
+					t.Fatalf("the recovery boot rewrote the replacement store:\n got %s\nwant %s", got, before)
+				}
+				if got := store.quarantineEpoch(); got != 1 {
+					t.Fatalf("the recovery boot advanced the epoch to %d, want 1", got)
+				}
+				if _, err := lstat(fs, quarantineIntentPath(path)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the recovery boot left the intent behind (stat err = %v)", err)
+				}
+			},
+		},
 	}
-	if err := afero.WriteFile(fs, path, []byte(quarantinedStoreJSON), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := fs.Chmod(path, 0o600); err != nil {
-		t.Fatalf("Chmod: %v", err)
-	}
-
-	if err := forgetStore(path); err != nil {
-		t.Fatalf("forgetStore: %v", err)
-	}
-	crash := storeFaults{afterCustodyWrite: func() error { return errors.New("crash before the rename") }}
-	if store, err := openFS(fs, path, crash); err == nil {
-		t.Fatalf("openFS across the crash window = %v, want the injected failure", store)
-	}
-	if _, err := lstat(fs, path); err != nil {
-		t.Fatalf("the corrupt file left its path before the rename: %v", err)
-	}
-	intentBytes, err := afero.ReadFile(fs, quarantineIntentPath(path))
-	if err != nil {
-		t.Fatalf("the intent did not survive the crash: %v", err)
-	}
-	var intent quarantineIntent
-	if err := json.Unmarshal(intentBytes, &intent); err != nil {
-		t.Fatalf("intent is not JSON: %v", err)
-	}
-	if intent.CorruptFile != path || intent.CustodyFile == "" || intent.AsideFile == "" || intent.QuarantinedAt.IsZero() {
-		t.Fatalf("the intent = %+v, want the corrupt file, custody file and boot timestamp", intent)
-	}
-	if intent.QuarantineEpoch != 1 {
-		t.Fatalf("the intent carries epoch %d, want 1", intent.QuarantineEpoch)
-	}
-	forgetStore(path)
-
-	store, err := openFS(fs, path, storeFaults{})
-	if err != nil {
-		t.Fatalf("the recovery boot refused: %v", err)
-	}
-	if !strings.HasPrefix(intent.AsideFile, path+".quarantined-") {
-		t.Fatalf("the aside file %q is not the store renamed aside", intent.AsideFile)
-	}
-	aside, err := afero.ReadFile(fs, intent.AsideFile)
-	if err != nil {
-		t.Fatalf("ReadFile(aside): %v", err)
-	}
-	if string(aside) != quarantinedStoreJSON {
-		t.Fatalf("the recovered aside does not hold the corrupt bytes verbatim:\n%s", aside)
-	}
-	// The recovery builds its signal before it re-runs the rename, so the signal
-	// it returns must be told where the corrupt bytes went: a client that reads
-	// AsideFile from it has to reach the file just proven to hold them.
-	if signal := store.Quarantine(); signal == nil {
-		t.Fatal("Quarantine() = nil, want the signal of the quarantine this boot completed")
-	} else if signal.AsideFile != intent.AsideFile {
-		t.Fatalf("the recovered signal names AsideFile %q, want %q — the file holding the corrupt bytes",
-			signal.AsideFile, intent.AsideFile)
-	}
-	if _, ok := store.Record("00000000000000000001"); !ok {
-		t.Fatalf("the recovered replacement is missing the fence import: %+v", store.Records())
-	}
-	if got := store.quarantineEpoch(); got != 1 {
-		t.Fatalf("the recovered epoch = %d, want exactly one advance from 0", got)
-	}
-	var sidecar struct {
-		QuarantineEpoch uint64 `json:"quarantineEpoch"`
-	}
-	epochBytes, err := afero.ReadFile(fs, quarantineEpochPath(path))
-	if err != nil {
-		t.Fatalf("ReadFile(epoch): %v", err)
-	}
-	if err := json.Unmarshal(epochBytes, &sidecar); err != nil || sidecar.QuarantineEpoch != 1 {
-		t.Fatalf("the epoch sidecar = %+v (err %v), want 1", sidecar, err)
-	}
-	if _, err := lstat(fs, quarantineIntentPath(path)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the completed recovery left its intent behind (stat err = %v)", err)
-	}
-	// A second fresh open sees no pending work and the same epoch.
-	forgetStore(path)
-	again, err := openFS(fs, path, storeFaults{})
-	if err != nil {
-		t.Fatalf("second fresh open: %v", err)
-	}
-	if got := again.quarantineEpoch(); got != 1 {
-		t.Fatalf("second fresh open reads epoch %d, want 1 (never two advances for one quarantine)", got)
-	}
-}
-
-// TestQuarantineRecoversACrashBeforeTheReplacementOpen pins the second crash
-// window: the rename landed, the replacement store did not. The next boot opens
-// the replacement from the custody file alone.
-func TestQuarantineRecoversACrashBeforeTheReplacementOpen(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	path := StorePath("/state")
-	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	if err := afero.WriteFile(fs, path, []byte(quarantinedStoreJSON), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := fs.Chmod(path, 0o600); err != nil {
-		t.Fatalf("Chmod: %v", err)
-	}
-
-	if err := forgetStore(path); err != nil {
-		t.Fatalf("forgetStore: %v", err)
-	}
-	crash := storeFaults{afterRename: func() error { return errors.New("crash before the replacement opened") }}
-	if store, err := openFS(fs, path, crash); err == nil {
-		t.Fatalf("openFS across the crash window = %v, want the injected failure", store)
-	}
-	intentBytes, err := afero.ReadFile(fs, quarantineIntentPath(path))
-	if err != nil {
-		t.Fatalf("the intent did not survive the crash: %v", err)
-	}
-	var intent quarantineIntent
-	if err := json.Unmarshal(intentBytes, &intent); err != nil {
-		t.Fatalf("intent is not JSON: %v", err)
-	}
-	if _, err := lstat(fs, path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the store path still exists after the rename (stat err = %v)", err)
-	}
-	if _, err := lstat(fs, intent.AsideFile); err != nil {
-		t.Fatalf("the aside file is missing after the rename: %v", err)
-	}
-	forgetStore(path)
-
-	store, err := openFS(fs, path, storeFaults{})
-	if err != nil {
-		t.Fatalf("the recovery boot refused: %v", err)
-	}
-	if _, ok := store.Record("00000000000000000001"); !ok {
-		t.Fatalf("the recovered replacement is missing the fence import: %+v", store.Records())
-	}
-	if _, ok := store.Record("00000000000000000003"); !ok {
-		t.Fatalf("the recovered replacement is missing the ownership-only import: %+v", store.Records())
-	}
-	if got := store.quarantineEpoch(); got != 1 {
-		t.Fatalf("the recovered epoch = %d, want 1", got)
-	}
-	reopened := mustReadFSFile(t, fs, path)
-	if err := forgetStore(path); err != nil {
-		t.Fatalf("forgetStore: %v", err)
-	}
-	if _, err := openFS(fs, path, storeFaults{}); err != nil {
-		t.Fatalf("third fresh open: %v", err)
-	}
-	if len(reopened) == 0 {
-		t.Fatalf("the recovered replacement store file is empty")
-	}
-}
-
-// TestQuarantineRecoversACrashAfterTheReplacementWrite pins the window after the
-// replacement store landed but before the intent was cleared: the store file
-// loads cleanly, so the boot serves it as-is (no second advance, no re-import)
-// and clears the stale intent.
-func TestQuarantineRecoversACrashAfterTheReplacementWrite(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	path := StorePath("/state")
-	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	if err := afero.WriteFile(fs, path, []byte(quarantinedStoreJSON), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := fs.Chmod(path, 0o600); err != nil {
-		t.Fatalf("Chmod: %v", err)
-	}
-
-	if err := forgetStore(path); err != nil {
-		t.Fatalf("forgetStore: %v", err)
-	}
-	crash := storeFaults{beforeIntentClear: func() error { return errors.New("crash before the intent cleared") }}
-	if store, err := openFS(fs, path, crash); err == nil {
-		t.Fatalf("openFS across the crash window = %v, want the injected failure", store)
-	}
-	replacement := mustReadFSFile(t, fs, path)
-	forgetStore(path)
-
-	store, err := openFS(fs, path, storeFaults{})
-	if err != nil {
-		t.Fatalf("the recovery boot refused: %v", err)
-	}
-	if got := mustReadFSFile(t, fs, path); !bytes.Equal(got, replacement) {
-		t.Fatalf("the recovery boot rewrote the replacement store:\n got %s\nwant %s", got, replacement)
-	}
-	if got := store.quarantineEpoch(); got != 1 {
-		t.Fatalf("the recovery boot advanced the epoch to %d, want 1", got)
-	}
-	if _, err := lstat(fs, quarantineIntentPath(path)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the recovery boot left the intent behind (stat err = %v)", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, path := memQuarantineStore(t)
+			if store, err := openFS(fs, path, tc.crash); err == nil {
+				t.Fatalf("openFS across the crash window = %v, want the injected failure", store)
+			}
+			var carried any
+			if tc.afterCrash != nil {
+				carried = tc.afterCrash(t, fs, path)
+			}
+			var before []byte
+			if tc.captureBeforeRecovery {
+				before = mustReadFSFile(t, fs, path)
+			}
+			if err := forgetStore(path); err != nil {
+				t.Fatalf("forgetStore: %v", err)
+			}
+			store, err := openFS(fs, path, storeFaults{})
+			if err != nil {
+				t.Fatalf("the recovery boot refused: %v", err)
+			}
+			tc.afterRecovery(t, fs, path, store, before, carried)
+		})
 	}
 }
 
@@ -626,20 +591,7 @@ func TestQuarantineRecoversACrashAfterTheReplacementWrite(t *testing.T) {
 // quarantined-aside file with no complete custody beside it. Neither may serve.
 func TestQuarantineFailsStartupWhenTheIntentHasNoCompleteCustody(t *testing.T) {
 	t.Run("intent without custody", func(t *testing.T) {
-		fs := afero.NewMemMapFs()
-		path := StorePath("/state")
-		if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatalf("MkdirAll: %v", err)
-		}
-		if err := afero.WriteFile(fs, path, []byte(quarantinedStoreJSON), 0o600); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-		if err := fs.Chmod(path, 0o600); err != nil {
-			t.Fatalf("Chmod: %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
-		}
+		fs, path := memQuarantineStore(t)
 		crash := storeFaults{afterIntentWrite: func() error { return errors.New("crash before the custody write") }}
 		if store, err := openFS(fs, path, crash); err == nil {
 			t.Fatalf("openFS = %v, want the injected failure", store)
@@ -659,11 +611,7 @@ func TestQuarantineFailsStartupWhenTheIntentHasNoCompleteCustody(t *testing.T) {
 	})
 
 	t.Run("aside without complete custody", func(t *testing.T) {
-		path := StorePath(t.TempDir())
-		writeRawStore(t, path, 0o600, quarantinedStoreJSON)
-		if _, err := Open(path, RetentionPolicy{}); err != nil {
-			t.Fatalf("Open: %v", err)
-		}
+		_, path := openQuarantinedFixture(t)
 		dir := filepath.Dir(path)
 		custodyPath, _ := quarantineArtifact(t, dir, ".custody-")
 		if err := os.Remove(custodyPath); err != nil {
@@ -685,25 +633,14 @@ func TestQuarantineFailsStartupWhenTheIntentHasNoCompleteCustody(t *testing.T) {
 // across two quarantines: each corrupt file takes its own custody snapshot and
 // aside file, and the epoch moves by exactly one per quarantine.
 func TestSecondQuarantineAdvancesTheEpochExactlyOnce(t *testing.T) {
-	path := StorePath(t.TempDir())
-	writeRawStore(t, path, 0o600, quarantinedStoreJSON)
-	first, err := Open(path, RetentionPolicy{})
-	if err != nil {
-		t.Fatalf("first Open: %v", err)
-	}
+	first, path := openQuarantinedFixture(t)
 	if got := first.quarantineEpoch(); got != 1 {
 		t.Fatalf("the first quarantine's epoch = %d, want 1", got)
 	}
 	// The replacement store rots on disk; the second corrupt file is quarantined
 	// in its own custody-first order.
 	writeRawStore(t, path, 0o600, corruptSequenceFile(t))
-	if err := forgetStore(path); err != nil {
-		t.Fatalf("forgetStore: %v", err)
-	}
-	second, err := Open(path, RetentionPolicy{})
-	if err != nil {
-		t.Fatalf("second Open: %v", err)
-	}
+	second := reopenFresh(t, path)
 	if got := second.quarantineEpoch(); got != 2 {
 		t.Fatalf("the second quarantine's epoch = %d, want exactly 2", got)
 	}
