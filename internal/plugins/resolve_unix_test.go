@@ -18,6 +18,37 @@ import (
 	"primeradiant.com/evener/internal/bundled"
 )
 
+func publishBundled(t *testing.T, m *Manager) string {
+	t.Helper()
+	published, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return published
+}
+
+func plantAbandonedBundled(t *testing.T, m *Manager, suffix string) string {
+	t.Helper()
+	staging := filepath.Join(m.Root, "bundled", ".stage-coordinator-workflow-"+suffix)
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, stagingMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	return staging
+}
+
+func holdBundledLock(t *testing.T, m *Manager) func() {
+	t.Helper()
+	release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
 // Preview and launch must agree about a store that cannot be published into:
 // a read-only <Root>/bundled fails both rather than previewing as selectable
 // and then failing the launch it promised.
@@ -312,10 +343,7 @@ func TestBundledStore_ReportsASetAsideThatIsFollowedByAFailure(t *testing.T) {
 // without anything in it being read.
 func TestBundledStore_SetsAsideADestinationHoldingAFIFO(t *testing.T) {
 	m := NewManager(t.TempDir())
-	published, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
+	published := publishBundled(t, m)
 	if err := syscall.Mkfifo(filepath.Join(published, "pipe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -366,11 +394,7 @@ func TestResolveForLaunch_StopsWaitingForTheBundledLockWhenCancelled(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			m := NewManager(t.TempDir())
 			// Another bundled publisher is holding the cache's lock.
-			release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer release()
+			defer holdBundledLock(t, m)()
 
 			// Cancelled while it waits, not before: a caller that had already
 			// given up never reaches the lock at all.
@@ -418,31 +442,17 @@ func TestMaterializeBundledPlugin_SweepsOnlyUnderTheBundledLock(t *testing.T) {
 	}{
 		"publishing": {publish: func(*testing.T, *Manager) {}, wantErr: context.DeadlineExceeded},
 		"adopting a published copy": {publish: func(t *testing.T, m *Manager) {
-			t.Helper()
-			if _, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow"); err != nil {
-				t.Fatal(err)
-			}
+			publishBundled(t, m)
 		}},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			m := NewManager(t.TempDir())
 			test.publish(t, m)
-			staging := filepath.Join(m.Root, "bundled", ".stage-coordinator-workflow-abandoned")
-			if err := os.MkdirAll(staging, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(staging, stagingMarker), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			m.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+			staging := plantAbandonedBundled(t, m, "abandoned")
 
 			// Another publisher holds the lock, so this launch never gets to look.
-			release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer release()
+			defer holdBundledLock(t, m)()
 			// Long enough to outlast the wait the sweep is allowed, so the
 			// launch gives up on the lock rather than on its caller.
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -466,16 +476,9 @@ func TestMaterializeBundledPlugin_SweepsOnlyUnderTheBundledLock(t *testing.T) {
 // nothing to take the lock for, and the launch reads its copy and goes.
 func TestMaterializeBundledPlugin_AdoptsAPublishedCopyWithoutTheBundledLock(t *testing.T) {
 	m := NewManager(t.TempDir())
-	published, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
+	published := publishBundled(t, m)
 	// Another bundled publisher is holding the cache's lock.
-	release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	defer holdBundledLock(t, m)()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -502,25 +505,11 @@ func TestMaterializeBundledPlugin_AdoptsAPublishedCopyWithoutTheBundledLock(t *t
 // for the next launch to wait out again.
 func TestMaterializeBundledPlugin_GivesUpQuicklyOnTheSweepLock(t *testing.T) {
 	m := NewManager(t.TempDir())
-	published, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	staging := filepath.Join(m.Root, "bundled", ".stage-coordinator-workflow-abandoned")
-	if err := os.MkdirAll(staging, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(staging, stagingMarker), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	published := publishBundled(t, m)
+	staging := plantAbandonedBundled(t, m, "abandoned")
 
 	// Another bundled publisher is holding the cache's lock.
-	release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	defer holdBundledLock(t, m)()
 
 	// No deadline of its own: the bound has to come from the code.
 	start := time.Now()
@@ -596,25 +585,11 @@ func TestMaterializeBundledPlugin_LeavesStagingWhoseMarkerIsNotAFile(t *testing.
 // return.
 func TestMaterializeBundledPlugin_StopsForACallerThatLeftDuringTheSweep(t *testing.T) {
 	m := NewManager(t.TempDir())
-	published, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	staging := filepath.Join(m.Root, "bundled", ".stage-coordinator-workflow-abandoned")
-	if err := os.MkdirAll(staging, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(staging, stagingMarker), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	published := publishBundled(t, m)
+	plantAbandonedBundled(t, m, "abandoned")
 
 	// Another publisher holds the lock, so the sweep has to wait for it.
-	release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	defer holdBundledLock(t, m)()
 
 	// Cancelled while it waits, not before: a caller that had already given up
 	// never reaches the sweep.
