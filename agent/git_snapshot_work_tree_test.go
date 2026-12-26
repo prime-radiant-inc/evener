@@ -106,3 +106,50 @@ func TestGitProbesIgnoreStdoutFromANonZeroExit(t *testing.T) {
 		t.Fatalf("status after a failing exit = known:%v failed:%v modified:%d untracked:%d, want unknown and uncounted", statusKnown, probeFailed, modified, untracked)
 	}
 }
+
+// Each probe that never ran is reported as a probe failure, not as an answer of
+// "no branch", "no changes" or "no commits". The other probes' answers are kept.
+func TestSnapshotGitReportsEachUnansweredProbeAsAFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n"},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+	}
+	for _, unanswered := range []string{
+		"rev-parse --abbrev-ref HEAD",
+		"-c core.fsmonitor=false status --porcelain",
+	} {
+		t.Run(unanswered, func(t *testing.T) {
+			t.Parallel()
+			results := map[string]execenv.ExecResult{}
+			for k, v := range answers {
+				if k != unanswered {
+					results[k] = v
+				}
+			}
+			inRepo, _, _, _, _, _, probeFailed := snapshotGit(context.Background(), truncationGitEnv{results: results}, root)
+			if !inRepo || !probeFailed {
+				t.Fatalf("inRepo = %v, probeFailed = %v; want a repository with a failed probe", inRepo, probeFailed)
+			}
+		})
+	}
+
+	t.Run("truncated log", func(t *testing.T) {
+		t.Parallel()
+		results := map[string]execenv.ExecResult{}
+		for k, v := range answers {
+			results[k] = v
+		}
+		results["log -n 5 --pretty=format:%h%x20%s"] = execenv.ExecResult{Stdout: "abc first\n", StdoutTruncated: true}
+		_, _, _, _, commits, _, probeFailed := snapshotGit(context.Background(), truncationGitEnv{results: results}, root)
+		if !probeFailed || len(commits) != 0 {
+			t.Fatalf("probeFailed = %v, commits = %v; want a failure and no partial commit list", probeFailed, commits)
+		}
+	})
+}
