@@ -149,6 +149,10 @@ The policy itself depends only on what the user chose:
 - The file tools record the canonical path of each root when the policy is
   built, and open that recorded path with no symlink anywhere in it, so a root
   later replaced by a link, or a missing root later created as one, is refused.
+  Masked and protected paths are judged against the path as requested, the same
+  path below the root's recorded location, and the path the kernel reports for
+  the opened file. Where the kernel reports none, macOS refuses and Linux goes by
+  the first two.
   The plugin and skills carve-outs keep their follow-and-validate check.
 - Only the roots the user chose are bound writable. The worktree registry that
   `manage_worktree` edits is writable under `ControlPolicy`, the policy Evener's
