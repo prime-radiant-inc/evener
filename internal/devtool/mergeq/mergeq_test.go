@@ -99,9 +99,6 @@ func (f *fakeClient) Enqueue(_ context.Context, _ string, prID string, jump bool
 	return f.enqueueEntry, nil
 }
 
-// StatusCalls reports how many status reads have been served.
-func (f *fakeClient) StatusCalls() int { return f.statusCalls }
-
 func (f *fakeClient) QueueDrop(context.Context, string, string) (*DropEvent, error) {
 	return f.drop, nil
 }
@@ -271,6 +268,13 @@ func TestDropOutcomes(t *testing.T) {
 		{
 			name:        "absent base skips the run lookup",
 			base:        "-",
+			reason:      "failed_checks",
+			wantClass:   DropChecksFailed,
+			noRunLookup: true,
+		},
+		{
+			name:        "null base skips the run lookup",
+			base:        "null",
 			reason:      "failed_checks",
 			wantClass:   DropChecksFailed,
 			noRunLookup: true,
