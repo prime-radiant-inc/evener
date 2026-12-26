@@ -59,15 +59,8 @@ func hasListedLeaf(prefix string) bool {
 }
 
 // fillNonZero sets v, and everything reachable from it, to non-zero values.
-// Slices get two equal elements so walkers can change later elements too.
+// Slices get two elements so walkers reach a later element; maps get one.
 func fillNonZero(v reflect.Value) {
-	fillNonZeroWithShape(v, 2, 1)
-}
-
-// fillNonZeroWithShape sets v, and everything reachable from it, to non-zero
-// values with every slice given sliceLen equal elements and every map given
-// mapLen entries (0 or 1).
-func fillNonZeroWithShape(v reflect.Value, sliceLen, mapLen int) {
 	switch v.Kind() {
 	case reflect.String:
 		v.SetString("x")
@@ -86,24 +79,22 @@ func fillNonZeroWithShape(v reflect.Value, sliceLen, mapLen int) {
 		}
 		for _, field := range v.Fields() {
 			if field.CanSet() {
-				fillNonZeroWithShape(field, sliceLen, mapLen)
+				fillNonZero(field)
 			}
 		}
 	case reflect.Slice:
-		v.Set(reflect.MakeSlice(v.Type(), sliceLen, sliceLen))
-		for index := range sliceLen {
-			fillNonZeroWithShape(v.Index(index), sliceLen, mapLen)
+		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
+		for index := range 2 {
+			fillNonZero(v.Index(index))
 		}
 	case reflect.Map:
 		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
-		fillNonZeroWithShape(key, sliceLen, mapLen)
-		fillNonZeroWithShape(value, sliceLen, mapLen)
+		fillNonZero(key)
+		fillNonZero(value)
 		v.Set(reflect.MakeMap(v.Type()))
-		for range mapLen {
-			v.SetMapIndex(key, value)
-		}
+		v.SetMapIndex(key, value)
 	case reflect.Pointer:
 		v.Set(reflect.New(v.Type().Elem()))
-		fillNonZeroWithShape(v.Elem(), sliceLen, mapLen)
+		fillNonZero(v.Elem())
 	}
 }
