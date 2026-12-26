@@ -97,7 +97,9 @@ func mcpFileTrustState(stateRoot, cwd, path, hash string) TrustState {
 func mcpFileKey(cwd, path string) string {
 	canonPath := canonicalOrClean(path)
 	var root string
-	if own := ownMCPPath(cwd); own != "" {
+	if project, err := identifier.ResolveProject(cwd); err == nil && project.CanonicalPath != "" {
+		root = canonicalOrClean(project.CanonicalPath)
+	} else if own := ownMCPPath(cwd); own != "" {
 		root = canonicalOrClean(filepath.Dir(filepath.Dir(own)))
 	} else {
 		root = canonicalOrClean(cwd)

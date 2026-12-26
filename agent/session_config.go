@@ -772,14 +772,19 @@ func (c SessionConfig) mcpConfigFiles(env execenv.ExecutionEnvironment) []mcpcon
 // currently classifies as project-named requires approval too. userFiles are the
 // ones the user names now, which are theirs.
 func restoredProjectMCPConfigFiles(cfg SessionConfig, dir string, userFiles, projectFiles []string) []string {
+	project, projectErr := identifier.ResolveProject(dir)
 	files := slices.Clone(cfg.ProjectMCPConfigFiles)
-	if files == nil && len(cfg.MCPConfigFiles) > 0 {
+	wasRecorded := files != nil
+	if !wasRecorded && len(cfg.MCPConfigFiles) > 0 {
 		files = slices.Clone(cfg.MCPConfigFiles)
-		if project, err := identifier.ResolveProject(dir); err == nil {
+		if projectErr == nil {
 			files = identifier.PathsInProject(project, files)
 		}
 	}
 	for _, path := range cfg.MCPConfigFiles {
+		if wasRecorded && projectErr == nil && len(identifier.PathsInProject(project, []string{path})) > 0 {
+			continue
+		}
 		if slices.Contains(projectFiles, path) && !slices.Contains(files, path) {
 			files = append(files, path)
 		}

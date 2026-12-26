@@ -539,6 +539,26 @@ func TestPerFileMCPTrustDistinguishesChangedFromUntrustedAndReadsLegacyMeta(t *t
 	if len(statusesWithErr) != 1 || statusesWithErr[0].Path != realA {
 		t.Fatalf("NamedMCPStatuses(%q, %q) = %+v, want valid %q preserved", trailingSlash, realA, statusesWithErr, realA)
 	}
+
+	// Approving a named file from one linked worktree and later editing it must
+	// still report TrustChanged when viewed from another linked worktree.
+	wtA, wtB := filepath.Join(t.TempDir(), "wt-a"), filepath.Join(t.TempDir(), "wt-b")
+	wtRepo := gitProject(t)
+	gittest.Run(t, wtRepo, "worktree", "add", "-q", "-b", "wt-a", wtA)
+	gittest.Run(t, wtRepo, "worktree", "add", "-q", "-b", "wt-b", wtB)
+	sharedMCP := filepath.Join(wtA, "shared.json")
+	sharedBody := `{"mcpServers":{"s":{"command":"/bin/true"}}}`
+	writeFile(t, sharedMCP, sharedBody)
+	writeApprovedLaunchFile(t, stateRoot, wtA, LayerProject, Layer{MCPConfigs: []string{sharedMCP}})
+	writeApprovedLaunchFile(t, stateRoot, wtB, LayerProject, Layer{MCPConfigs: []string{sharedMCP}})
+	if err := ApproveMCP(stateRoot, wtB, mcpconfig.ConfigDigest([]byte(sharedBody)), time.Now()); err != nil {
+		t.Fatalf("ApproveMCP from sibling worktree: %v", err)
+	}
+	writeFile(t, sharedMCP, `{"mcpServers":{"s":{"command":"/bin/false"}}}`)
+	wtAStatuses, err := NamedMCPStatuses(stateRoot, wtA, []string{sharedMCP})
+	if err != nil || len(wtAStatuses) != 1 || wtAStatuses[0].Trust != TrustChanged {
+		t.Fatalf("NamedMCPStatuses from owning worktree after edit = %+v, err = %v; want TrustChanged", wtAStatuses, err)
+	}
 }
 
 func mustHashFile(t *testing.T, path string) string {

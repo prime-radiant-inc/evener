@@ -20,8 +20,8 @@ func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
 	c.Register(&fakeAdapter{name: "openai"})
 	for _, tc := range []struct {
 		name                         string
-		unrecorded, projects         bool
-		launchProjects               bool
+		unrecorded, recordedEmpty    bool
+		projects, launchProjects     bool
 		outside, userNames, approved bool
 		started                      bool
 	}{
@@ -29,9 +29,10 @@ func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
 		{name: "recorded as the project's and approved", projects: true, approved: true, started: true},
 		{name: "recorded as the project's and named by the user now", projects: true, userNames: true, started: true},
 		{name: "recorded as the user's", started: true},
-		{name: "recorded empty in older snapshot and classified as project's now", outside: true, launchProjects: true},
-		{name: "recorded empty in older snapshot, classified as project's now, and approved", outside: true, launchProjects: true, approved: true, started: true},
-		{name: "recorded empty in older snapshot, classified as project's and user-named now", outside: true, launchProjects: true, userNames: true, started: true},
+		{name: "recorded empty in project and classified as project's now", recordedEmpty: true, launchProjects: true, started: true},
+		{name: "recorded empty in older snapshot and classified as project's now", outside: true, recordedEmpty: true, launchProjects: true},
+		{name: "recorded empty in older snapshot, classified as project's now, and approved", outside: true, recordedEmpty: true, launchProjects: true, approved: true, started: true},
+		{name: "recorded empty in older snapshot, classified as project's and user-named now", outside: true, recordedEmpty: true, launchProjects: true, userNames: true, started: true},
 		{name: "unrecorded in the project", unrecorded: true},
 		{name: "unrecorded in the project and approved", unrecorded: true, approved: true, started: true},
 		{name: "unrecorded in the project and named by the user now", unrecorded: true, userNames: true, started: true},
@@ -71,6 +72,8 @@ func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
 			meta.Config = meta.Config.Clone()
 			if tc.unrecorded {
 				meta.Config.ProjectMCPConfigFiles = nil
+			} else if tc.recordedEmpty {
+				meta.Config.ProjectMCPConfigFiles = []string{}
 			}
 			restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, restoreCfg)
 			if err != nil {
