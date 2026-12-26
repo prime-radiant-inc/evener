@@ -77,6 +77,18 @@ func newScriptedItemSource(t *testing.T, daemon *scriptedItemDaemon, threadID st
 	return source
 }
 
+func newDefaultScriptedItemSource(t *testing.T) *LocalDaemonSource {
+	t.Helper()
+	return newScriptedItemSource(t, &scriptedItemDaemon{
+		read: func(int, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			return itemReadResponse(positionedItems(1, 2), ""), nil
+		},
+		page: func(int, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+			return itemPageResponse(nil, ""), nil
+		},
+	}, "thread")
+}
+
 func itemFragmentTurn(items []appwire.ThreadItem) appwire.Turn {
 	return appwire.Turn{ID: "turn-1", Items: items, ItemsView: appwire.TurnItemsViewFragment}
 }
@@ -130,15 +142,7 @@ func requireCanceled(t *testing.T, err error) {
 
 func TestItemPagingRefusesUnresolvableThreadRef(t *testing.T) {
 	t.Parallel()
-	daemon := &scriptedItemDaemon{
-		read: func(int, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-			return itemReadResponse(positionedItems(1, 2), ""), nil
-		},
-		page: func(int, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-			return itemPageResponse(nil, ""), nil
-		},
-	}
-	source := newScriptedItemSource(t, daemon, "thread")
+	source := newDefaultScriptedItemSource(t)
 	ctx := t.Context()
 	badRef := "local:missing"
 	if _, err := source.ItemCandidatesFromRead(ctx, appwire.ThreadReadParams{Ref: badRef}, itemReadResponse(positionedItems(1, 2), "")); err == nil {
@@ -157,15 +161,7 @@ func TestItemPagingRefusesUnresolvableThreadRef(t *testing.T) {
 
 func TestItemPagingRejectsOutOfRangeItemLimit(t *testing.T) {
 	t.Parallel()
-	daemon := &scriptedItemDaemon{
-		read: func(int, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-			return itemReadResponse(positionedItems(1, 2), ""), nil
-		},
-		page: func(int, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-			return itemPageResponse(nil, ""), nil
-		},
-	}
-	source := newScriptedItemSource(t, daemon, "thread")
+	source := newDefaultScriptedItemSource(t)
 	ctx := t.Context()
 	if _, err := source.ReadItemCandidates(ctx, appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: appwire.TranscriptItemPageLimit + 1}); err == nil {
 		t.Fatal("read item candidates accepted an out-of-range item limit")
