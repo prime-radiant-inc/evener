@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -776,124 +777,106 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		}
 	})
 
-	t.Run("preserves shared backing file when evener_path is a cross-prefix symlink alias so SSH ownership matches", func(t *testing.T) {
+	t.Run("installer share bindir layouts", func(t *testing.T) {
 		const (
-			configuredAlias = "/usr/local/bin/evener"
-			servingLaunch   = "/Users/jesse/.local/bin/evener"
-			sharedBacking   = "/Users/jesse/.local/share/evener/bin/evener"
+			aliasConfigured = "/usr/local/bin/evener"
+			aliasServing    = "/Users/jesse/.local/bin/evener"
+			aliasBacking    = "/Users/jesse/.local/share/evener/bin/evener"
+			regularConfig   = "/var/opt/evener/bin/evener"
+			regularPhysical = "/private/var/opt/evener/bin/evener"
 		)
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: configuredAlias}
-		reg := testRegistry(t, host)
-		host, _ = reg.Get(host.Name)
-		links := map[string]string{
-			configuredAlias: sharedBacking,
-			servingLaunch:   sharedBacking,
+		rows := []struct {
+			name            string
+			configuredPath  string
+			symlinkAlias    bool
+			initialLinks    map[string]string
+			sharedBacking   string
+			physicalRegular string
+			wantShareBindir string
+			wantPreservedTo string
+		}{
+			{
+				name:            "cross-prefix symlink alias preserves shared backing",
+				configuredPath:  aliasConfigured,
+				symlinkAlias:    true,
+				initialLinks:    map[string]string{aliasConfigured: aliasBacking, aliasServing: aliasBacking},
+				sharedBacking:   aliasBacking,
+				wantShareBindir: "/Users/jesse/.local/share/evener/bin",
+				wantPreservedTo: "/Users/jesse/.local/share/evener/bin/evener",
+			},
+			{
+				name:            "regular executable under symlinked parent keeps standard share bindir",
+				configuredPath:  regularConfig,
+				physicalRegular: regularPhysical,
+				wantShareBindir: "/var/opt/evener/share/evener/bin",
+			},
 		}
-		installed := false
-		var gotShareBindir string
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
-			}
-			remote := sshRemoteCommand(argv)
-			switch {
-			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
-				installed = true
-				for field := range strings.FieldsSeq(remote) {
-					if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
-						gotShareBindir = strings.Trim(v, "'\"")
+		for _, tc := range rows {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: tc.configuredPath}
+				reg := testRegistry(t, host)
+				host, _ = reg.Get(host.Name)
+				links := make(map[string]string, len(tc.initialLinks))
+				maps.Copy(links, tc.initialLinks)
+				installed := false
+				var gotShareBindir string
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if stdin != nil {
+						_, _ = io.Copy(io.Discard, stdin)
 					}
-				}
-				if gotShareBindir != "" {
-					// Model install.sh's `ln -s "$share_bindir/evener" "$bindir/evener"`.
-					links[configuredAlias] = gotShareBindir + "/evener"
-				}
-				return nil, nil
-			case strings.Contains(remote, "launch-check"):
-				if !installed {
-					return launchContract("aaaaaaa"), nil
-				}
-				return launchContract("bbbbbbb"), nil
-			case strings.Contains(remote, "evener_resolve_alias"), classifyRemote(argv) == opResolveExec:
-				for p, target := range links {
-					if strings.Contains(remote, p) {
-						return []byte(target + "\n"), nil
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+						installed = true
+						for field := range strings.FieldsSeq(remote) {
+							if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
+								gotShareBindir = strings.Trim(v, "'\"")
+							}
+						}
+						if tc.symlinkAlias && gotShareBindir != "" {
+							// Model install.sh's `ln -s "$share_bindir/evener" "$bindir/evener"`.
+							links[tc.configuredPath] = gotShareBindir + "/evener"
+						}
+						return nil, nil
+					case strings.Contains(remote, "launch-check"):
+						if !installed {
+							return launchContract("aaaaaaa"), nil
+						}
+						return launchContract("bbbbbbb"), nil
+					case strings.Contains(remote, "evener_resolve_alias"), classifyRemote(argv) == opResolveExec:
+						if tc.symlinkAlias {
+							for p, target := range links {
+								if strings.Contains(remote, p) {
+									return []byte(target + "\n"), nil
+								}
+							}
+							return []byte(tc.sharedBacking + "\n"), nil
+						}
+						if strings.Contains(remote, "evener_resolve_alias") {
+							return nil, &RunError{Err: exitStatus(t, 1)}
+						}
+						return []byte(tc.physicalRegular + "\n"), nil
+					default:
+						return nil, nil
 					}
+				}}
+				m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
+				_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
+					TargetPath:      tc.configuredPath,
+					ExpectedVersion: "bbbbbbb",
+					AllowChannelTip: true,
+					Channel:         "snapshot",
+				})
+				if err != nil || !installed || after.Version != "bbbbbbb" {
+					t.Fatalf("DeployForOperationWithSpec = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
 				}
-				return []byte(sharedBacking + "\n"), nil
-			default:
-				return nil, nil
-			}
-		}}
-		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
-		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
-			TargetPath:      configuredAlias,
-			ExpectedVersion: "bbbbbbb",
-			AllowChannelTip: true,
-			Channel:         "snapshot",
-		})
-		if err != nil || !installed || after.Version != "bbbbbbb" {
-			t.Fatalf("DeployForOperationWithSpec alias = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
-		}
-		if gotShareBindir != "/Users/jesse/.local/share/evener/bin" {
-			t.Fatalf("EVENER_SHARE_BINDIR = %q, want /Users/jesse/.local/share/evener/bin", gotShareBindir)
-		}
-		if links[configuredAlias] != sharedBacking {
-			t.Fatalf("alias target = %q, want preserved %q", links[configuredAlias], sharedBacking)
-		}
-	})
-
-	t.Run("regular executable under symlinked parent directory keeps standard EVENER_SHARE_BINDIR", func(t *testing.T) {
-		const (
-			configuredRegular = "/var/opt/evener/bin/evener"
-			physicalRegular   = "/private/var/opt/evener/bin/evener"
-		)
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: configuredRegular}
-		reg := testRegistry(t, host)
-		host, _ = reg.Get(host.Name)
-		installed := false
-		var gotShareBindir string
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
-			}
-			remote := sshRemoteCommand(argv)
-			switch {
-			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
-				installed = true
-				for field := range strings.FieldsSeq(remote) {
-					if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
-						gotShareBindir = strings.Trim(v, "'\"")
-					}
+				if gotShareBindir != tc.wantShareBindir {
+					t.Fatalf("EVENER_SHARE_BINDIR = %q, want %q", gotShareBindir, tc.wantShareBindir)
 				}
-				return nil, nil
-			case strings.Contains(remote, "launch-check"):
-				if !installed {
-					return launchContract("aaaaaaa"), nil
+				if tc.symlinkAlias && links[tc.configuredPath] != tc.wantPreservedTo {
+					t.Fatalf("alias target = %q, want preserved %q", links[tc.configuredPath], tc.wantPreservedTo)
 				}
-				return launchContract("bbbbbbb"), nil
-			case strings.Contains(remote, "evener_resolve_alias"):
-				// Regular file, not a symlink: evener_resolve_alias exits 1.
-				return nil, &RunError{Err: exitStatus(t, 1)}
-			case classifyRemote(argv) == opResolveExec:
-				// Physical parent /var -> /private/var spells a different string for the same directory.
-				return []byte(physicalRegular + "\n"), nil
-			default:
-				return nil, nil
-			}
-		}}
-		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
-		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
-			TargetPath:      configuredRegular,
-			ExpectedVersion: "bbbbbbb",
-			AllowChannelTip: true,
-			Channel:         "snapshot",
-		})
-		if err != nil || !installed || after.Version != "bbbbbbb" {
-			t.Fatalf("DeployForOperationWithSpec symlinked parent = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
-		}
-		if gotShareBindir != "/var/opt/evener/share/evener/bin" {
-			t.Fatalf("EVENER_SHARE_BINDIR = %q, want /var/opt/evener/share/evener/bin (must not collide with BINDIR physical dir)", gotShareBindir)
+			})
 		}
 	})
 

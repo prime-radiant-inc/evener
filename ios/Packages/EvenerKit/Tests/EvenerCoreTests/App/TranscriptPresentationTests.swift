@@ -920,6 +920,44 @@ struct TranscriptPresentationTests {
         #expect(scope.presentation.startBlockID == step.id)
     }
 
+    @Test(arguments: ["older", "latest"])
+    func loadingOlderActionsKeepsTheGroupFolded(olderTurnID: String) async throws {
+        func actionTurn(_ id: String, _ ordinal: UInt) -> Turn {
+            let call = Kit.item(id, ordinal) {
+                $0.type = "commandExecution"
+                $0.toolName = "read_file"
+                $0.callId = "call-\(ordinal)"
+            }
+            return Kit.turn(id, ordinal + 1, [call])
+        }
+        let (wire, hub, handle) = try await indexedSearchConversation(latestTurn: actionTurn("latest", 30))
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { presentation.arrangedVerbosity == .tools }
+        let group = try #require(presentation.blocks.first)
+        presentation.toggle(group.id)
+        try #require(presentation.blocks.map(\.id) == [group.id])
+
+        let pages = handle.scope.thread.olderPages
+        let leave = pages.activate("reader")
+        defer { leave() }
+        pages.request("reader")
+        let page = try #require(await wire.next(WireMethod.evenerThreadHistoryTurnsList.name))
+        wire.reply(page, Kit.page([actionTurn(olderTurnID, 15)]))
+        try await settled("the older action leads the group") { presentation.blocks.first?.position?.entry == 16 }
+        let joined = try #require(presentation.blocks.first)
+        #expect(joined.content == .actionGroup(ActionTally(count: 2, failed: 0, isRunning: false), isOpen: false))
+        #expect(presentation.blocks.map(\.id) == [joined.id])
+
+        presentation.toggle(joined.id)
+        let actions = presentation.blocks.filter { $0.memberOf == joined.id }
+        #expect(actions.map(\.turnId) == [olderTurnID, "latest"])
+        #expect(actions.map(\.position?.entry) == [16, 31])
+        presentation.toggle(joined.id)
+        #expect(presentation.blocks.map(\.id) == [joined.id])
+    }
+
     @Test func aFoldSavedBeforeUnreadWorkDoesNotHideTheStepBeingRead() async throws {
         let (hub, scope, near, far) = try await unreadActionGroups()
         defer { hub.shutDown() }

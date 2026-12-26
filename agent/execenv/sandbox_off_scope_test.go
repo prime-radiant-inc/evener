@@ -99,6 +99,41 @@ func TestSandboxOffPermissionFailures(t *testing.T) {
 	}
 }
 
+// A write or rename that the filesystem refuses after the parent directory is
+// ready is reported, and leaves what was there alone. The refusals are real: a
+// file cannot replace a directory, and a file cannot be a parent directory.
+func TestSandboxOffReportsRefusedWritesAndRenames(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	env := NewLocalExecutionEnvironment(root)
+	source := filepath.Join(root, "source.txt")
+	kept := filepath.Join(root, "occupied", "kept.txt")
+	if err := os.Mkdir(filepath.Dir(kept), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{source, kept} {
+		if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []string{"occupied", "source.txt/child.txt"} {
+		for name, mutate := range map[string]func() error{
+			"write":  func() error { _, err := env.WriteFile(target, "changed"); return err },
+			"patch":  func() error { return env.WriteFileRaw(target, []byte("changed"), 0o644) },
+			"rename": func() error { return env.RenamePath("source.txt", target) },
+		} {
+			if err := mutate(); err == nil {
+				t.Errorf("%s to %s reported success", name, target)
+			}
+		}
+	}
+	for _, path := range []string{source, kept} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+			t.Errorf("a refused change altered %s: %q, %v", path, got, err)
+		}
+	}
+}
+
 func TestSandboxOffCommandWorkingDirectory(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

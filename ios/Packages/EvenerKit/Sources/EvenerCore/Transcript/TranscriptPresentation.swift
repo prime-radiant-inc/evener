@@ -1024,15 +1024,18 @@ public final class TranscriptPresentation {
             // that reaches the end holds the same turn.
             retryableFailureTurnId: retryableFailureTurnId,
             reply: { [replies] in replies[$0]?.content })
-        // When the divider moves, a closed group above it must not swallow
-        // an independently open group below it. Find's temporary reveals don't count.
+        // Either side can be open by default. Remember that choice before the
+        // divider moves, using saved folds rather than Find's temporary reveals.
         if transcript.verbosity.actionGroupOpensByDefault, dividerTurnId != nil, !opened.isEmpty,
             let divider = arranged.firstIndex(where: { if case .seenDivider = $0.content { true } else { false } }),
-            divider > 0, divider + 1 < arranged.count,
-            case .actionGroup(_, false) = arranged[divider - 1].content,
-            case .actionGroup(_, true) = arranged[divider + 1].content, opened[arranged[divider + 1].id] == nil {
-            opened[arranged[divider + 1].id] = true
-            saveFolds()
+            let above = arranged[..<divider].last(where: { $0.memberOf == nil }), !above.actionFoldIDs.isEmpty,
+            let below = arranged[(divider + 1)...].first, !below.actionFoldIDs.isEmpty {
+            let before = above.actionFoldIDs.compactMap { opened[$0] }
+            let after = below.actionFoldIDs.compactMap { opened[$0] }
+            if before.isEmpty != after.isEmpty, !before.contains(true), !after.contains(true) {
+                opened[before.isEmpty ? above.id : below.id] = true
+                saveFolds()
+            }
         }
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
