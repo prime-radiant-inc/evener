@@ -15,6 +15,116 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+func sessionToolsBindingEntry() rendezvous.Entry {
+	return rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
+	}
+}
+
+func newSessionToolsBindingSource(t *testing.T, entry rendezvous.Entry) *LocalDaemonSource {
+	t.Helper()
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{Entry: entry}}
+	}, nil)
+	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
+		return bindingTestOwner{}, nil
+	}, func() (string, error) { return "hub-local", nil })
+	return source
+}
+
+func startSessionToolsOwner(t *testing.T, source *LocalDaemonSource) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		source.RunSessionTools(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		// TRIPWIRE: every exit cancels and joins the RunSessionTools owner.
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("RunSessionTools did not stop during cleanup")
+		}
+	})
+}
+
+type sessionToolsBindingDaemon struct {
+	features     appwire.FeatureSet
+	bindRequests atomic.Int32
+	onBind       func(ctx context.Context, attempt int, binding appwire.SessionBinding, transport *scriptedAppwireTransport) (any, error)
+	onThreadRead func(params appwire.ThreadReadParams, transport *scriptedAppwireTransport) (appwire.ThreadReadResponse, error)
+	onTurnStart  func(params appwire.TurnStartParams, transport *scriptedAppwireTransport) (any, error)
+	onTurnQueue  func(params appwire.TurnQueueParams, transport *scriptedAppwireTransport) (any, error)
+}
+
+func sessionToolsRelayReadResponse() appwire.ThreadReadResponse {
+	return appwire.ThreadReadResponse{Thread: appwire.Thread{
+		ID: "instance", Source: "local",
+		Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
+	}}
+}
+
+func (d *sessionToolsBindingDaemon) dial(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+	transport := newScriptedAppwireTransport(nil)
+	transport.send = func(ctx context.Context, message appwire.Message) error {
+		if message.Request == nil {
+			return nil
+		}
+		request := message.Request
+		var response any
+		var err error
+		switch request.Method {
+		case appwire.MethodInitialize:
+			response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: d.features}
+		case appwire.MethodRuntimeSessionBind:
+			var binding appwire.SessionBinding
+			if err = json.Unmarshal(request.Params, &binding); err == nil {
+				attempt := int(d.bindRequests.Add(1))
+				if d.onBind != nil {
+					response, err = d.onBind(ctx, attempt, binding, transport)
+				} else {
+					response = binding
+				}
+			}
+		case appwire.MethodThreadRead:
+			var params appwire.ThreadReadParams
+			if err = json.Unmarshal(request.Params, &params); err == nil {
+				if d.onThreadRead != nil {
+					response, err = d.onThreadRead(params, transport)
+				} else {
+					response = sessionToolsRelayReadResponse()
+				}
+			}
+		case appwire.MethodTurnStart:
+			var params appwire.TurnStartParams
+			if err = json.Unmarshal(request.Params, &params); err == nil {
+				if d.onTurnStart != nil {
+					response, err = d.onTurnStart(params, transport)
+				} else {
+					err = errors.New("unexpected AppWire method")
+				}
+			}
+		case appwire.MethodTurnQueue:
+			var params appwire.TurnQueueParams
+			if err = json.Unmarshal(request.Params, &params); err == nil {
+				if d.onTurnQueue != nil {
+					response, err = d.onTurnQueue(params, transport)
+				} else {
+					err = errors.New("unexpected AppWire method")
+				}
+			}
+		default:
+			err = errors.New("unexpected AppWire method")
+		}
+		return transport.reply(request, response, err)
+	}
+	return transport, nil
+}
+
 func TestSessionToolsBindingRequiresNegotiatedBind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -29,57 +139,25 @@ func TestSessionToolsBindingRequiresNegotiatedBind(t *testing.T) {
 		{name: "negotiated binding", sessionTools: true, managerAllowed: true, wantHubID: "hub-local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
-				ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-			}
-			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-				return []LocalDaemonEntry{{Entry: entry}}
-			}, nil)
+			entry := sessionToolsBindingEntry()
+			source := newSessionToolsBindingSource(t, entry)
 			wanted := source.threadFromEntry(LocalDaemonEntry{Entry: entry})
 			if wanted.Evener.InstanceID != entry.SessionID {
 				t.Fatalf("wanted instance = %q, binding instance = %q", wanted.Evener.InstanceID, entry.SessionID)
 			}
-			var bindingRequests atomic.Int32
-			source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
-				return bindingTestOwner{}, nil
-			}, func() (string, error) { return "hub-local", nil })
-			source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
-				transport := newScriptedAppwireTransport(nil)
-				transport.send = func(_ context.Context, message appwire.Message) error {
-					if message.Request == nil {
-						return nil
+			daemon := &sessionToolsBindingDaemon{
+				features: appwire.FeatureSet{SessionTools: tc.sessionTools, TurnStart: true},
+				onBind: func(_ context.Context, _ int, binding appwire.SessionBinding, _ *scriptedAppwireTransport) (any, error) {
+					if tc.bindReject {
+						return nil, appwire.Unavailable("binding refused")
 					}
-					var response any
-					switch message.Request.Method {
-					case appwire.MethodInitialize:
-						response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: tc.sessionTools, TurnStart: true}}
-					case appwire.MethodRuntimeSessionBind:
-						bindingRequests.Add(1)
-						if tc.bindReject {
-							transport.recv <- appwire.ErrorMessage(message.Request.ID, appwire.Unavailable("binding refused"))
-							return nil
-						}
-						var binding appwire.SessionBinding
-						if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
-							return err
-						}
-						response = binding
-					case appwire.MethodThreadRead:
-						response = appwire.ThreadReadResponse{Thread: appwire.Thread{
-							ID: "instance", Source: "local",
-							Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
-						}}
-					case appwire.MethodTurnStart:
-						response = appwire.TurnStartResponse{}
-					default:
-						return errors.New("unexpected AppWire method")
-					}
-					transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
-					return nil
-				}
-				return transport, nil
+					return binding, nil
+				},
+				onTurnStart: func(appwire.TurnStartParams, *scriptedAppwireTransport) (any, error) {
+					return appwire.TurnStartResponse{}, nil
+				},
 			}
+			source.dial = daemon.dial
 
 			ref, err := appwire.ParseRef("local:thread")
 			if err != nil {
@@ -131,7 +209,7 @@ func TestSessionToolsBindingRequiresNegotiatedBind(t *testing.T) {
 			if _, err := source.StartTurnAtEntry(t.Context(), entry, mutation); err != nil {
 				t.Fatalf("human mutation without ManagerProof: %v", err)
 			}
-			if got := bindingRequests.Load(); got != boolCount(tc.sessionTools) {
+			if got := daemon.bindRequests.Load(); got != boolCount(tc.sessionTools) {
 				t.Fatalf("runtime-session-bind calls = %d, want %d", got, boolCount(tc.sessionTools))
 			}
 		})
@@ -149,34 +227,14 @@ func TestLocalDaemonSessionToolsSupportUsesNegotiatedFeature(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"}
-			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
-			source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) { return bindingTestOwner{}, nil }, func() (string, error) { return "hub-local", nil })
-			source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
-				transport := newScriptedAppwireTransport(nil)
-				transport.send = func(_ context.Context, message appwire.Message) error {
-					if message.Request == nil {
-						return nil
-					}
-					var response any
-					switch message.Request.Method {
-					case appwire.MethodInitialize:
-						response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: tc.supported}}
-					case appwire.MethodRuntimeSessionBind:
-						var binding appwire.SessionBinding
-						if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
-							return err
-						}
-						response = binding
-					case appwire.MethodThreadRead:
-						response = appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "instance", SessionID: "instance", Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"}}}
-					default:
-						return errors.New("unexpected AppWire method")
-					}
-					transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
-					return nil
-				}
-				return transport, nil
+			source := newSessionToolsBindingSource(t, entry)
+			daemon := &sessionToolsBindingDaemon{
+				features: appwire.FeatureSet{SessionTools: tc.supported},
+				onThreadRead: func(appwire.ThreadReadParams, *scriptedAppwireTransport) (appwire.ThreadReadResponse, error) {
+					return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "instance", SessionID: "instance", Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"}}}, nil
+				},
 			}
+			source.dial = daemon.dial
 			ref, _ := appwire.ParseRef("local:thread")
 			lease, err := source.AcquireRelaySession(ref)
 			if err != nil {
@@ -213,18 +271,12 @@ func (bindingTestOwner) Watch(context.Context, appwire.SessionWatchRequest) (<-c
 	return nil, nil
 }
 func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
-	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
-		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
-	}, nil)
+	entry := sessionToolsBindingEntry()
+	source := newSessionToolsBindingSource(t, entry)
 	wanted := source.threadFromEntry(LocalDaemonEntry{Entry: entry})
 	if wanted.Evener.InstanceID != entry.SessionID {
 		t.Fatalf("wanted instance = %q, binding instance = %q", wanted.Evener.InstanceID, entry.SessionID)
 	}
-	var bindingRequests atomic.Int32
 	firstBindAttempt := make(chan struct{}, 1)
 	releaseFirstBind := make(chan struct{})
 	secondBindAttempt := make(chan struct{}, 1)
@@ -236,111 +288,70 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 	// proof naming any of them is a proof through recovery.
 	var recoveredBindingIDs sync.Map
 	managerTurnBindingID := make(chan string, 1)
-	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
-		return bindingTestOwner{}, nil
-	}, func() (string, error) { return "hub-local", nil })
-	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
-		transport := newScriptedAppwireTransport(nil)
-		transport.send = func(ctx context.Context, message appwire.Message) error {
-			if message.Request == nil {
-				return nil
-			}
-			var response any
-			switch message.Request.Method {
-			case appwire.MethodInitialize:
-				response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: true, TurnStart: true}}
-			case appwire.MethodRuntimeSessionBind:
-				attempt := bindingRequests.Add(1)
-				if attempt == 1 {
-					// Evidence sends are non-blocking drops: a racing
-					// re-entrant dialer (the paced recovery re-reading
-					// while the Manager mutation holds its own dial)
-					// must never park inside the script past the test
-					// body, or cleanup's join of RunSessionTools hangs
-					// on a capture the idle path cannot retire.
-					select {
-					case firstBindAttempt <- struct{}{}:
-					default:
-					}
-					// TRIPWIRE: bound the test-controlled first refusal so a broken test cannot hang.
-					select {
-					case <-releaseFirstBind:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-					transport.recv <- appwire.ErrorMessage(message.Request.ID, appwire.Unavailable("transient bind refusal"))
-					return nil
-				}
+	var daemon *sessionToolsBindingDaemon
+	daemon = &sessionToolsBindingDaemon{
+		features: appwire.FeatureSet{SessionTools: true, TurnStart: true},
+		onBind: func(ctx context.Context, attempt int, binding appwire.SessionBinding, _ *scriptedAppwireTransport) (any, error) {
+			if attempt == 1 {
+				// Evidence sends are non-blocking drops: a racing
+				// re-entrant dialer (the paced recovery re-reading
+				// while the Manager mutation holds its own dial)
+				// must never park inside the script past the test
+				// body, or cleanup's join of RunSessionTools hangs
+				// on a capture the idle path cannot retire.
 				select {
-				case secondBindAttempt <- struct{}{}:
+				case firstBindAttempt <- struct{}{}:
 				default:
 				}
-				// TRIPWIRE: keep the recovered bind pending until authority checks finish.
+				// TRIPWIRE: bound the test-controlled first refusal so a broken test cannot hang.
 				select {
-				case <-releaseSecondBind:
+				case <-releaseFirstBind:
 				case <-ctx.Done():
-					return ctx.Err()
+					return nil, ctx.Err()
 				}
-				var binding appwire.SessionBinding
-				if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
-					return err
-				}
-				response = binding
-				recoveredBindingIDs.Store(binding.BindingID, struct{}{})
-			case appwire.MethodThreadRead:
-				response = appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: "instance", Source: "local",
-					Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
-				}}
-				if bindingRequests.Load() >= 2 {
-					select {
-					case recoveredRead <- struct{}{}:
-					default:
-					}
-				}
-			case appwire.MethodTurnStart:
-				var params appwire.TurnStartParams
-				if err := json.Unmarshal(message.Request.Params, &params); err != nil {
-					return err
-				}
-				if params.ManagerProof != nil {
-					if params.ManagerProof.BindingID == "" {
-						return errors.New("recovered Manager mutation had no binding proof")
-					}
-					if _, ok := recoveredBindingIDs.Load(params.ManagerProof.BindingID); !ok {
-						return errors.New("recovered Manager mutation named a binding the daemon never negotiated")
-					}
-					select {
-					case managerTurnBindingID <- params.ManagerProof.BindingID:
-					default:
-					}
-				}
-				response = appwire.TurnStartResponse{}
-			default:
-				return errors.New("unexpected AppWire method")
+				return nil, appwire.Unavailable("transient bind refusal")
 			}
-			transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
-			return nil
-		}
-		return transport, nil
+			select {
+			case secondBindAttempt <- struct{}{}:
+			default:
+			}
+			// TRIPWIRE: keep the recovered bind pending until authority checks finish.
+			select {
+			case <-releaseSecondBind:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			recoveredBindingIDs.Store(binding.BindingID, struct{}{})
+			return binding, nil
+		},
+		onThreadRead: func(appwire.ThreadReadParams, *scriptedAppwireTransport) (appwire.ThreadReadResponse, error) {
+			if daemon.bindRequests.Load() >= 2 {
+				select {
+				case recoveredRead <- struct{}{}:
+				default:
+				}
+			}
+			return sessionToolsRelayReadResponse(), nil
+		},
+		onTurnStart: func(params appwire.TurnStartParams, _ *scriptedAppwireTransport) (any, error) {
+			if params.ManagerProof != nil {
+				if params.ManagerProof.BindingID == "" {
+					return nil, errors.New("recovered Manager mutation had no binding proof")
+				}
+				if _, ok := recoveredBindingIDs.Load(params.ManagerProof.BindingID); !ok {
+					return nil, errors.New("recovered Manager mutation named a binding the daemon never negotiated")
+				}
+				select {
+				case managerTurnBindingID <- params.ManagerProof.BindingID:
+				default:
+				}
+			}
+			return appwire.TurnStartResponse{}, nil
+		},
 	}
+	source.dial = daemon.dial
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		source.RunSessionTools(ctx)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		// TRIPWIRE: every exit cancels and joins the RunSessionTools owner.
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("RunSessionTools did not stop during cleanup")
-		}
-	})
+	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
 	select {
 	case <-firstBindAttempt:
@@ -383,7 +394,7 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunSessionTools did not recover, publish, and read after the transient refusal")
 	}
-	if got := bindingRequests.Load(); got < 2 {
+	if got := daemon.bindRequests.Load(); got < 2 {
 		t.Fatalf("binding attempts = %d, want recovery attempt", got)
 	}
 	select {
@@ -409,95 +420,45 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 // mid-setup: the queue request must establish or await the canonical relay
 // binding under its own context instead of being refused outright.
 func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
-	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
-		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
-	}, nil)
-	var bindingRequests atomic.Int32
+	entry := sessionToolsBindingEntry()
+	source := newSessionToolsBindingSource(t, entry)
 	bindAttempted := make(chan struct{}, 1)
 	releaseBind := make(chan struct{})
 	boundBindingID := make(chan string, 1)
 	queueProofBindingID := make(chan string, 1)
-	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
-		return bindingTestOwner{}, nil
-	}, func() (string, error) { return "hub-local", nil })
-	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
-		transport := newScriptedAppwireTransport(nil)
-		transport.send = func(ctx context.Context, message appwire.Message) error {
-			if message.Request == nil {
-				return nil
-			}
-			var response any
-			switch message.Request.Method {
-			case appwire.MethodInitialize:
-				response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: true, TurnStart: true}}
-			case appwire.MethodRuntimeSessionBind:
-				bindingRequests.Add(1)
-				// TRIPWIRE: bound the delayed setup so a broken test cannot hang.
-				select {
-				case bindAttempted <- struct{}{}:
-				default:
-				}
-				select {
-				case <-releaseBind:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-				var binding appwire.SessionBinding
-				if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
-					return err
-				}
-				response = binding
-				select {
-				case boundBindingID <- binding.BindingID:
-				default:
-				}
-			case appwire.MethodThreadRead:
-				response = appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: "instance", Source: "local",
-					Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
-				}}
-			case appwire.MethodTurnQueue:
-				var params appwire.TurnQueueParams
-				if err := json.Unmarshal(message.Request.Params, &params); err != nil {
-					return err
-				}
-				if params.ManagerProof == nil || params.ManagerProof.BindingID == "" {
-					return errors.New("queued Manager input had no binding proof")
-				}
-				select {
-				case queueProofBindingID <- params.ManagerProof.BindingID:
-				default:
-				}
-				response = appwire.TurnQueueResponse{}
+	daemon := &sessionToolsBindingDaemon{
+		features: appwire.FeatureSet{SessionTools: true, TurnStart: true},
+		onBind: func(ctx context.Context, _ int, binding appwire.SessionBinding, _ *scriptedAppwireTransport) (any, error) {
+			// TRIPWIRE: bound the delayed setup so a broken test cannot hang.
+			select {
+			case bindAttempted <- struct{}{}:
 			default:
-				return errors.New("unexpected AppWire method")
 			}
-			transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
-			return nil
-		}
-		return transport, nil
+			select {
+			case <-releaseBind:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			select {
+			case boundBindingID <- binding.BindingID:
+			default:
+			}
+			return binding, nil
+		},
+		onTurnQueue: func(params appwire.TurnQueueParams, _ *scriptedAppwireTransport) (any, error) {
+			if params.ManagerProof == nil || params.ManagerProof.BindingID == "" {
+				return nil, errors.New("queued Manager input had no binding proof")
+			}
+			select {
+			case queueProofBindingID <- params.ManagerProof.BindingID:
+			default:
+			}
+			return appwire.TurnQueueResponse{}, nil
+		},
 	}
+	source.dial = daemon.dial
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		source.RunSessionTools(ctx)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		// TRIPWIRE: every exit cancels and joins the RunSessionTools owner.
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("RunSessionTools did not stop during cleanup")
-		}
-	})
+	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
 	select {
 	case <-bindAttempted:
@@ -548,20 +509,14 @@ func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("queued Manager input was not observed")
 	}
-	if got := bindingRequests.Load(); got == 0 {
+	if got := daemon.bindRequests.Load(); got == 0 {
 		t.Fatal("delayed binding setup never completed")
 	}
 }
 
 func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
-	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
-		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
-	}, nil)
-	var bindingRequests atomic.Int32
+	entry := sessionToolsBindingEntry()
+	source := newSessionToolsBindingSource(t, entry)
 	// The daemon honors one live session-tools binding: it records the binding
 	// each successful bind negotiates and cancels it when the connection that
 	// bound it dies, exactly like the real daemon's per-connection binding.
@@ -572,94 +527,52 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 	releaseSecondBind := make(chan struct{})
 	firstBindingID := make(chan string, 1)
 	queueProofBindingID := make(chan string, 1)
-	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
-		return bindingTestOwner{}, nil
-	}, func() (string, error) { return "hub-local", nil })
-	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
-		transport := newScriptedAppwireTransport(nil)
-		transport.send = func(ctx context.Context, message appwire.Message) error {
-			if message.Request == nil {
-				return nil
+	var daemon *sessionToolsBindingDaemon
+	daemon = &sessionToolsBindingDaemon{
+		features: appwire.FeatureSet{SessionTools: true, TurnStart: true},
+		onBind: func(ctx context.Context, attempt int, binding appwire.SessionBinding, transport *scriptedAppwireTransport) (any, error) {
+			if attempt >= 2 {
+				// TRIPWIRE: bound the delayed re-dial so a broken test cannot hang.
+				select {
+				case secondBindAttempted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseSecondBind:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
-			var response any
-			switch message.Request.Method {
-			case appwire.MethodInitialize:
-				response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: true, TurnStart: true}}
-			case appwire.MethodRuntimeSessionBind:
-				if bindingRequests.Add(1) >= 2 {
-					// TRIPWIRE: bound the delayed re-dial so a broken test cannot hang.
-					select {
-					case secondBindAttempted <- struct{}{}:
-					default:
-					}
-					select {
-					case <-releaseSecondBind:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-				}
-				var binding appwire.SessionBinding
-				if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
-					return err
-				}
-				response = binding
-				liveBinding.Store(binding.BindingID)
-				select {
-				case relayConns <- transport:
-				default:
-				}
-				if bindingRequests.Load() == 1 {
-					select {
-					case firstBindingID <- binding.BindingID:
-					default:
-					}
-				}
-			case appwire.MethodThreadRead:
-				response = appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: "instance", Source: "local",
-					Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
-				}}
-			case appwire.MethodTurnQueue:
-				var params appwire.TurnQueueParams
-				if err := json.Unmarshal(message.Request.Params, &params); err != nil {
-					return err
-				}
-				if params.ManagerProof == nil || params.ManagerProof.BindingID == "" {
-					return errors.New("queued Manager input had no binding proof")
-				}
-				if got := params.ManagerProof.BindingID; got != liveBinding.Load().(string) {
-					return errors.New("daemon refused canceled binding " + got)
-				}
-				select {
-				case queueProofBindingID <- params.ManagerProof.BindingID:
-				default:
-				}
-				response = appwire.TurnQueueResponse{}
+			liveBinding.Store(binding.BindingID)
+			select {
+			case relayConns <- transport:
 			default:
-				return errors.New("unexpected AppWire method")
 			}
-			transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
-			return nil
-		}
-		return transport, nil
+			if daemon.bindRequests.Load() == 1 {
+				select {
+				case firstBindingID <- binding.BindingID:
+				default:
+				}
+			}
+			return binding, nil
+		},
+		onTurnQueue: func(params appwire.TurnQueueParams, _ *scriptedAppwireTransport) (any, error) {
+			if params.ManagerProof == nil || params.ManagerProof.BindingID == "" {
+				return nil, errors.New("queued Manager input had no binding proof")
+			}
+			if got := params.ManagerProof.BindingID; got != liveBinding.Load().(string) {
+				return nil, errors.New("daemon refused canceled binding " + got)
+			}
+			select {
+			case queueProofBindingID <- params.ManagerProof.BindingID:
+			default:
+			}
+			return appwire.TurnQueueResponse{}, nil
+		},
 	}
+	source.dial = daemon.dial
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		source.RunSessionTools(ctx)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		// TRIPWIRE: every exit cancels and joins the RunSessionTools owner.
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("RunSessionTools did not stop during cleanup")
-		}
-	})
+	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
 	var originalBindingID string
 	select {
@@ -743,7 +656,7 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("queued Manager input was not observed")
 	}
-	if got := bindingRequests.Load(); got < 2 {
+	if got := daemon.bindRequests.Load(); got < 2 {
 		t.Fatalf("relay re-dial bindings = %d, want at least 2", got)
 	}
 	source.sessionToolsMu.Lock()
@@ -760,76 +673,36 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 // none of its own: it must still leave recovery that target, or the retained
 // relay plans nothing, never redials, and the binding is never renegotiated.
 func TestSessionToolsRetainedRelayRetriesFirstDialFailure(t *testing.T) {
-	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
-		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
-	}, nil)
-	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
-		return bindingTestOwner{}, nil
-	}, func() (string, error) { return "hub-local", nil })
+	entry := sessionToolsBindingEntry()
+	source := newSessionToolsBindingSource(t, entry)
 	var dials atomic.Int32
 	recoveredBind := make(chan struct{}, 1)
 	recoveredRead := make(chan struct{}, 1)
-	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+	daemon := &sessionToolsBindingDaemon{
+		features: appwire.FeatureSet{SessionTools: true},
+		onBind: func(_ context.Context, _ int, binding appwire.SessionBinding, _ *scriptedAppwireTransport) (any, error) {
+			select {
+			case recoveredBind <- struct{}{}:
+			default:
+			}
+			return binding, nil
+		},
+		onThreadRead: func(appwire.ThreadReadParams, *scriptedAppwireTransport) (appwire.ThreadReadResponse, error) {
+			select {
+			case recoveredRead <- struct{}{}:
+			default:
+			}
+			return sessionToolsRelayReadResponse(), nil
+		},
+	}
+	source.dial = func(ctx context.Context, endpoint string, client *http.Client, header http.Header) (appwire.Transport, error) {
 		if dials.Add(1) == 1 {
 			return nil, appwire.Unavailable("transient dial failure")
 		}
-		transport := newScriptedAppwireTransport(nil)
-		transport.send = func(_ context.Context, message appwire.Message) error {
-			if message.Request == nil {
-				return nil
-			}
-			var response any
-			switch message.Request.Method {
-			case appwire.MethodInitialize:
-				response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: true}}
-			case appwire.MethodRuntimeSessionBind:
-				var binding appwire.SessionBinding
-				if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
-					return err
-				}
-				response = binding
-				select {
-				case recoveredBind <- struct{}{}:
-				default:
-				}
-			case appwire.MethodThreadRead:
-				response = appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: "instance", Source: "local",
-					Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
-				}}
-				select {
-				case recoveredRead <- struct{}{}:
-				default:
-				}
-			default:
-				return errors.New("unexpected AppWire method")
-			}
-			transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
-			return nil
-		}
-		return transport, nil
+		return daemon.dial(ctx, endpoint, client, header)
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		source.RunSessionTools(ctx)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		// TRIPWIRE: every exit cancels and joins the RunSessionTools owner.
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("RunSessionTools did not stop during cleanup")
-		}
-	})
+	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
 	select {
 	case <-recoveredBind:
