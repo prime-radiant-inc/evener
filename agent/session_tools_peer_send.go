@@ -51,7 +51,7 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 	rebound := s.hubWatchSignal
 	s.mu.Unlock()
 	response, err := client.Invoke(ctx, request)
-	if err != nil && ctx.Err() == nil && retryablePeerSend(err) {
+	if err != nil && ctx.Err() == nil && retryableSessionMutation(err) {
 		// The hub may have delivered the message before its answer was lost. The
 		// receiver drops a second copy with the same ID.
 		timer := time.NewTimer(hubClientBindingWait)
@@ -79,9 +79,9 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 	return *response.Message, nil
 }
 
-// retryablePeerSend reports whether sending the same message again could settle
-// err. The hub marks a failure that would only repeat as blocked.
-func retryablePeerSend(err error) bool {
+// retryableSessionMutation reports whether a keyed request may be retried.
+// The hub marks a failure that would only repeat as blocked.
+func retryableSessionMutation(err error) bool {
 	if definiteRefusal(err) {
 		return false
 	}

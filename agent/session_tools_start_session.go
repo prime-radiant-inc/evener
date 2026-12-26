@@ -22,7 +22,7 @@ const startSessionToolName = "start_session"
 func DefStartSession() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        startSessionToolName,
-		Description: "Start an independent top-level session for a task. Returns the new session's canonical (session:...) link. The new session is ordinary and does not inherit your role, tools, or authority.",
+		Description: "Start an independent session in this project and return its (session:...) link. It gets no Manager role and uses the hub default for starting further sessions.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -48,11 +48,6 @@ func (s *Session) startSession(ctx context.Context, args map[string]any) (any, e
 	if !s.cfg.SessionSpawning || s.isSubagentSession() || s.hubToolDenied(startSessionToolName) {
 		return nil, appwire.InvalidRequest("start_session unavailable")
 	}
-	for key := range args {
-		if key != "task" && key != "intent" {
-			return nil, appwire.InvalidParams("unknown start_session argument: " + key)
-		}
-	}
 	task := stringArg(args, "task")
 	if strings.TrimSpace(task) == "" {
 		return nil, appwire.InvalidParams("task is required")
@@ -72,7 +67,7 @@ func (s *Session) startSession(ctx context.Context, args map[string]any) (any, e
 	rebound := s.hubWatchSignal
 	s.mu.Unlock()
 	response, err := client.Invoke(ctx, request)
-	if err != nil && ctx.Err() == nil && retryableStartSession(err) {
+	if err != nil && ctx.Err() == nil && retryableSessionMutation(err) && sessionStartPartialRef(err) == "" {
 		timer := time.NewTimer(hubClientBindingWait)
 		defer timer.Stop()
 		select {
@@ -100,11 +95,11 @@ func (s *Session) startSession(ctx context.Context, args map[string]any) (any, e
 	if response.Create == nil {
 		return nil, appwire.Unavailable("the hub returned no session")
 	}
-	ref := response.Create.Thread.Evener.Ref
-	if _, parseErr := appwire.ParseRef(ref); parseErr != nil {
+	link := canonicalSessionLink(response.Create.Thread.Evener.Ref)
+	if link == "" {
 		return nil, appwire.Unavailable("the hub returned no canonical session ref")
 	}
-	return canonicalSessionLink(ref), nil
+	return link, nil
 }
 
 func canonicalSessionLink(ref string) string {
@@ -133,19 +128,4 @@ func sessionStartPartialError(ref string, err error) error {
 		return err
 	}
 	return fmt.Errorf("the session %s was started, but start_session did not finish; check it before retrying: %w", link, err)
-}
-
-// retryableStartSession reports whether repeating the same keyed request could
-// settle err. A partial start already names the created session, and the hub
-// marks failures that would only repeat as blocked.
-func retryableStartSession(err error) bool {
-	if definiteRefusal(err) || sessionStartPartialRef(err) != "" {
-		return false
-	}
-	wire, ok := errors.AsType[appwire.WireError](err)
-	if !ok {
-		return true
-	}
-	data, _ := appwire.DecodedErrorData(wire.Data)
-	return data.RetryDisposition != appwire.RetryDispositionBlocked
 }

@@ -127,7 +127,7 @@ Ordinary owned-delegate calls keep their existing behavior when available. A new
 
 ## Starting sessions
 
-Use `start_session` with a `task` to start an independent top-level session and return its `(session:...)` link. The new session uses the hub's ordinary launch defaults and does not inherit your role, tools, or authority.
+Use `start_session` with a `task` for independent work in this project. It returns a `(session:...)` link and grants no supervision. The new session uses the hub default for starting further sessions.
 {{ end }}
 {{- if .UnavailableProfileToolNames }}
 
