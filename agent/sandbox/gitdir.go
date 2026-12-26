@@ -101,6 +101,8 @@ type GitLayout struct {
 // It returns l itself when folder is in the git dir, or holds the git dir, a link
 // on the way to it or a protected file that would lose its protection. Seatbelt
 // leaves other worktrees' records writable in a folder that holds the git dir.
+// It also returns l where the git data would stay granted in a repository at /tmp:
+// bubblewrap's private /tmp hides that repository's other files from git.
 func (l GitLayout) narrowedTo(folder string, mode Mode) GitLayout {
 	gitDirs := []string{l.GitDir, l.CommonDir}
 	holds := func(path string) bool { return rootAround([]string{folder}, path, false) != "" }
@@ -112,6 +114,9 @@ func (l GitLayout) narrowedTo(folder string, mode Mode) GitLayout {
 			return l
 		}
 		return GitLayout{Kind: NonGit, WorktreeRoot: folder, narrowedFrom: l.WorktreeRoot}
+	}
+	if l.WorktreeRoot == "/tmp" {
+		return l
 	}
 	narrowed := newLayout(l.Kind, folder, l.GitDir, l.CommonDir)
 	narrowed.ProtectedPaths = dedupeRoots(slices.Concat(narrowed.ProtectedPaths, l.ProtectedPaths))

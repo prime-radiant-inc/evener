@@ -175,13 +175,15 @@ The policy itself depends only on what the user chose:
   `~/.git`, a writable session's worktree root is the folder it started in instead,
   and the check above judges that folder. In `workspace-write` a main checkout's
   git dir stays granted under its usual protections, so commits of files under the
-  folder work, while the repository's other files are read-only. In `restricted`,
+  folder work, while the repository's other files are read-only, also where Linux
+  commands otherwise see a private `/tmp` or `/dev/shm`. In `restricted`,
   and for a linked worktree or submodule, the folder is treated as non-Git:
   `restricted` would hide the repository's other files, which git would record as
   deleted. The startup line names the writable folder. `manage_worktree` cannot
   create worktrees there, since that needs the main checkout writable. The session
   is refused as before when the folder is in the repository's git dir, or holds that
-  git dir or a link on the way to it. So is one in a folder treated as non-Git that
+  git dir or a link on the way to it. A `workspace-write` session is also refused when
+  the repository's root is `/tmp` itself, whose other files Linux commands cannot see. So is one in a folder treated as non-Git that
   holds a file the repository's config includes.
 
 ## Independently confined memory
@@ -280,7 +282,8 @@ the table below means anywhere except the rest of the host `/tmp`. The private
 it can see, and the host `/tmp` holds tmux and ssh-agent sockets that would let a
 sandboxed command act outside the box. Inside it the shell sees the cwd, its grants,
 its own scratch and temp directories (writable), and, in the read-anywhere modes,
-the root session's whole scratch tree read-only. That tree holds the parent's and
+the rest of the repository when only a folder of it is writable, and the root
+session's whole scratch tree, both read-only. That tree holds the parent's and
 sibling delegates' scratch, which the file tools of those modes already read, so a
 delegate handed a file from its parent's scratch can open it from the shell too. A
 socket a sibling's daemon puts in its scratch is therefore connectable from the

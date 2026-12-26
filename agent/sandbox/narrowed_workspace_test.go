@@ -187,6 +187,19 @@ func TestAFolderInTheGitDirIsNotNarrowedTo(t *testing.T) {
 	}
 }
 
+// A sandbox's private /tmp would hide the other files of a repository at /tmp
+// itself, so a folder of one is narrowed to only without git data.
+func TestAFolderOfARepositoryAtTmpGetsNoGitData(t *testing.T) {
+	l := newLayout(MainCheckout, "/var/empty", "/tmp/.git", "/tmp/.git")
+	l.WorktreeRoot, l.pointer = "/tmp", "/tmp/.git"
+	if got := l.narrowedTo("/tmp/folder", ModeWorkspaceWrite); got.WorktreeRoot != "/tmp" {
+		t.Errorf("workspace-write: the workspace is %s", got.WorktreeRoot)
+	}
+	if got := l.narrowedTo("/tmp/folder", ModeRestricted); got.WorktreeRoot != "/tmp/folder" || got.Kind != NonGit {
+		t.Errorf("restricted: the workspace is %s, kind %v", got.WorktreeRoot, got.Kind)
+	}
+}
+
 // A folder that holds the git dir, a link on the way to it, or a git file the
 // narrowed layout would not protect is not narrowed to. A folder beside it still is.
 func TestAFolderHoldingGitDataIsNotNarrowedTo(t *testing.T) {
@@ -284,7 +297,7 @@ func testNarrowedFolderCommits(t *testing.T, base string, facts HostFacts) {
 	out, err := confineAndRun(t, w, filepath.Join(home, "proj"), `
 		set -e
 		echo two > tracked; echo new > added
-		git add . && git -c user.name=t -c user.email=t@example.com commit -q -m two
+		git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m two
 		set +e
 		echo x > ../other/tracked
 		echo x > ../added

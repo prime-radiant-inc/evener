@@ -141,8 +141,10 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 	// Binding only chosen files would not avoid it (a socket is a file), and
 	// hiding the tree is what #4170 reported as friction.
 	//
-	// It re-binds the command's directory too, which it could read anywhere else.
-	// Restricted mode reads only the roots its policy names.
+	// It re-binds the command's directory too, which it could read anywhere else,
+	// and the whole repository of a folder that was narrowed to: git needs to see
+	// the files beside the folder, or it takes them for deleted. Restricted mode
+	// reads only the roots its policy names.
 	var readRootsAt []string
 	for _, r := range sp.ReadRoots {
 		readRootsAt = append(readRootsAt, rp.spawnedReadRootAt(r))
@@ -150,6 +152,9 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 	candidates := slices.Clone(readRootsAt)
 	if sp.Read == ReadAnywhere {
 		candidates = append(append(candidates, cwd), rootScratchTrees(dirs.Scratch)...)
+		if rp.Git.Kind != NonGit {
+			candidates = append([]string{rp.Git.narrowedFrom}, candidates...)
+		}
 	}
 	var reboundRO []string
 	for _, r := range candidates {
