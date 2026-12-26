@@ -1262,8 +1262,19 @@ func TestAuthenticator_ClearedCredentialFencesAllMethods(t *testing.T) {
 func TestAuthenticator_SameSignInRotationAdoptedBeforeSend(t *testing.T) {
 	t.Parallel()
 
-	for _, method := range []string{http.MethodDelete, http.MethodGet, http.MethodPost} {
-		t.Run(method+" adopts rotated unexpired same-sign-in token", func(t *testing.T) {
+	future := transportTestNow.Add(time.Hour)
+	cases := []struct {
+		name   string
+		method string
+		expiry *time.Time
+	}{
+		{name: "DELETE adopts rotated unexpired same-sign-in token", method: http.MethodDelete, expiry: &future},
+		{name: "GET adopts rotated unexpired same-sign-in token", method: http.MethodGet, expiry: &future},
+		{name: "POST adopts rotated unexpired same-sign-in token", method: http.MethodPost, expiry: &future},
+		{name: "GET adopts rotated same-sign-in token with no expiry", method: http.MethodGet},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := newTestStore(t)
 			oauthServer, script := newTransportOAuthServer(t)
@@ -1279,8 +1290,7 @@ func TestAuthenticator_SameSignInRotationAdoptedBeforeSend(t *testing.T) {
 			rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-v1", "refresh-v1")
 			rec.SignInID = "signin-adopt-1"
 			rec.SignInGeneration = 1
-			future := transportTestNow.Add(time.Hour)
-			rec.Expiry = &future
+			rec.Expiry = tc.expiry
 			saveStoreTestToken(t, store, rec)
 
 			auth := NewAuthenticator(store, oauthServer.Client)
@@ -1302,32 +1312,32 @@ func TestAuthenticator_SameSignInRotationAdoptedBeforeSend(t *testing.T) {
 			oauthServer.ResetRequests()
 
 			var body io.Reader
-			if method == http.MethodPost {
+			if tc.method == http.MethodPost {
 				body = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 			}
-			req, err := http.NewRequestWithContext(context.Background(), method, endpoint, body)
+			req, err := http.NewRequestWithContext(context.Background(), tc.method, endpoint, body)
 			if err != nil {
-				t.Fatalf("NewRequest(%s): %v", method, err)
+				t.Fatalf("NewRequest(%s): %v", tc.method, err)
 			}
 			resp, err := client.Do(req)
 			if err != nil {
-				t.Fatalf("%s after same-sign-in rotation failed: %v", method, err)
+				t.Fatalf("%s after same-sign-in rotation failed: %v", tc.method, err)
 			}
 			if resp.StatusCode != http.StatusOK {
 				closeResponse(resp)
-				t.Fatalf("%s status = %d, want 200", method, resp.StatusCode)
+				t.Fatalf("%s status = %d, want 200", tc.method, resp.StatusCode)
 			}
 			transportReadAllAndClose(t, resp)
 
 			mcpReqs := oauthServer.RequestsAt("/mcp")
 			if len(mcpReqs) != 1 {
-				t.Fatalf("%s /mcp requests = %d, want 1 (adopted rotated token before send)", method, len(mcpReqs))
+				t.Fatalf("%s /mcp requests = %d, want 1 (adopted rotated token before send)", tc.method, len(mcpReqs))
 			}
 			if got := mcpReqs[0].Header.Get("Authorization"); got != "Bearer token-v2" {
-				t.Fatalf("%s Authorization = %q, want %q", method, got, "Bearer token-v2")
+				t.Fatalf("%s Authorization = %q, want %q", tc.method, got, "Bearer token-v2")
 			}
 			if lastFP := clientBoundFingerprint(t, client); lastFP != wantFP {
-				t.Fatalf("%s bound fingerprint = %q, want rotated %q", method, lastFP, wantFP)
+				t.Fatalf("%s bound fingerprint = %q, want rotated %q", tc.method, lastFP, wantFP)
 			}
 		})
 	}
