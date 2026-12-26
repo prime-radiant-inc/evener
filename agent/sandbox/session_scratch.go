@@ -243,7 +243,7 @@ func sweepSessionTmp(base string) error {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			err = os.Remove(lock)
-		case err == nil && entry.IsDir() && info.ModTime().Before(cutoff):
+		case err == nil && info.IsDir() && info.ModTime().Before(cutoff):
 			if err = sessionScratchRemoveTree(dir); err == nil {
 				err = os.Remove(lock)
 			}
