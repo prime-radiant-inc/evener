@@ -15,10 +15,13 @@ import (
 
 // onlyMarketplace asserts mk records name and nothing else, returning that
 // marketplace's reference.
-func onlyMarketplace(t *testing.T, mk Marketplaces, name string) MarketplaceRef {
+func onlyMarketplace(t *testing.T, mk Marketplaces, name string, failure ...string) MarketplaceRef {
 	t.Helper()
 	ref, ok := mk[name]
 	if !ok || len(mk) != 1 {
+		if len(failure) > 0 {
+			t.Fatal(failure[0])
+		}
 		t.Fatalf("marketplaces = %v, want %s alone", mk, name)
 	}
 	return ref
@@ -242,7 +245,7 @@ func mustBeTheMigratedStore(t *testing.T, m *Manager) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	onlyMarketplace(t, mk, "foo-bar")
+	onlyMarketplace(t, mk, "foo-bar", fmt.Sprintf("%s holds %v, want foo-bar alone", marketplacesFileName, mk))
 	reg := mustLoadRegistry(t, m)
 	if _, ok := reg.Plugins[registryKey("widget", "foo-bar")]; !ok || len(reg.Plugins) != 1 {
 		t.Fatalf("registry keys = %v, want widget@foo-bar alone", reg.Plugins)
@@ -481,4 +484,95 @@ func stubRegistrySaveFailingSecondWrite(t *testing.T) {
 		}
 		return &fs.PathError{Op: "write", Path: p, Err: errors.New("permission denied")}
 	}
+}
+
+// strandCloneAfterDirectoryResource re-sources the named git marketplace to a
+// directory source with the after-save removal of its now-redundant clone made
+// to fail, so the clone is left under <marketplaces>/<name> exactly as a failed
+// best-effort removal strands it. It returns that stranded path.
+func strandCloneAfterDirectoryResource(t *testing.T, m *Manager, name, dir string) string {
+	t.Helper()
+	clone := m.marketplaceDir(name)
+	origRemoveAll := marketplaceRemoveAll
+	t.Cleanup(func() { marketplaceRemoveAll = origRemoveAll })
+	marketplaceRemoveAll = func(path string) error {
+		if path == clone {
+			return errors.New("injected removal failure")
+		}
+		return origRemoveAll(path)
+	}
+	if _, err := m.EditMarketplace(context.Background(), name, "", &Source{Kind: SourceDirectory, Path: dir}); err != nil {
+		t.Fatalf("EditMarketplace to directory: %v", err)
+	}
+	marketplaceRemoveAll = origRemoveAll
+	if _, err := os.Stat(clone); err != nil {
+		t.Fatalf("the injected removal failure did not strand the clone at %s: %v", clone, err)
+	}
+	return clone
+}
+
+// seedLegacyInStoreDirectorySource writes a directory-source record whose path
+// is the marketplace's own canonical clone directory — a store the current
+// refuseSourceInStore would never write, but a pre-rule or hand-seeded store
+// can hold. It returns a sentinel inside that directory so a caller can tell
+// whether the live source survived.
+func seedLegacyInStoreDirectorySource(t *testing.T, m *Manager, name string) string {
+	t.Helper()
+	clone := m.marketplaceDir(name)
+	if err := os.MkdirAll(filepath.Join(clone, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(clone, ".claude-plugin", "marketplace.json")
+	if err := os.WriteFile(sentinel, []byte(`{"name":"`+name+`","owner":{"name":"o"},"plugins":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveMarketplaces(Marketplaces{name: {
+		Source:          Source{Kind: SourceDirectory, Path: clone},
+		InstallLocation: clone,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	return sentinel
+}
+
+// seedSweepStore creates the clone directory for name and writes the given
+// marketplaces file, so a test can express exactly which record (if any) names
+// the clone path, or an ancestor of it, as a directory source.
+func seedSweepStore(t *testing.T, m *Manager, name string, mk Marketplaces) string {
+	t.Helper()
+	clone := m.marketplaceDir(name)
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(clone, "sentinel.txt")
+	if err := os.WriteFile(sentinel, []byte("clone contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveMarketplaces(mk); err != nil {
+		t.Fatal(err)
+	}
+	return sentinel
+}
+
+// seedPhysicalSourceBehindSymlinkedStore makes the store's marketplaces
+// directory a symlink and seeds name with a directory source recorded by its
+// physical path — the layout a store on a symlinked root can hold. It returns
+// the physical source path and a sentinel inside it.
+func seedPhysicalSourceBehindSymlinkedStore(t *testing.T, m *Manager, elsewhere, name string) (physical, sentinel string) {
+	t.Helper()
+	physical = filepath.Join(elsewhere, name)
+	if err := os.MkdirAll(physical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel = filepath.Join(physical, "sentinel.txt")
+	if err := os.WriteFile(sentinel, []byte("live"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveMarketplaces(Marketplaces{name: {
+		Source:          Source{Kind: SourceDirectory, Path: physical},
+		InstallLocation: physical,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	return physical, sentinel
 }

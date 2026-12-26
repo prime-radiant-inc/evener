@@ -357,7 +357,7 @@ Go:
   clear; `clearProtocol` and `clearSurface`; the entry carries the authored
   `apiKeyEnv` and `credentialHeader`; a credential header without `$` is
   refused.
-- `internal/plugins/marketplaces_test.go`: edit rename moves both
+- `internal/plugins/marketplaces_edit_rename_test.go`: edit rename moves both
   directories and re-keys the registry and install paths; re-source swaps
   the staged clone and leaves installed plugins untouched; rename plus
   re-source; a fetch failure changes nothing on disk; a failure after the
