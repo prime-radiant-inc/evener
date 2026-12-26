@@ -85,35 +85,31 @@ func TestResolveSessionMeta(t *testing.T) {
 	}
 }
 
-func TestStartCPUProfile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cpu.prof")
-	stop, err := StartCPUProfile(path)
-	if err != nil {
-		t.Fatalf("StartCPUProfile: %v", err)
+func TestProfilingWritesOutputFile(t *testing.T) {
+	tests := []struct {
+		name  string
+		file  string
+		start func(string) (func(), error)
+	}{
+		{name: "cpu profile", file: "cpu.prof", start: StartCPUProfile},
+		{name: "trace", file: "trace.out", start: StartTrace},
 	}
-	stop()
-	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-		t.Fatalf("cpu profile not written: err=%v", err)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tt.file)
+			stop, err := tt.start(path)
+			if err != nil {
+				t.Fatalf("%s start: %v", tt.name, err)
+			}
+			stop()
+			if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+				t.Fatalf("%s not written: err=%v", tt.name, err)
+			}
 
-	if _, err := StartCPUProfile(filepath.Join(t.TempDir(), "missing", "cpu.prof")); err == nil {
-		t.Fatal("expected error creating profile under a missing dir")
-	}
-}
-
-func TestStartTrace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trace.out")
-	stop, err := StartTrace(path)
-	if err != nil {
-		t.Fatalf("StartTrace: %v", err)
-	}
-	stop()
-	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-		t.Fatalf("trace not written: err=%v", err)
-	}
-
-	if _, err := StartTrace(filepath.Join(t.TempDir(), "missing", "trace.out")); err == nil {
-		t.Fatal("expected error creating trace under a missing dir")
+			if _, err := tt.start(filepath.Join(t.TempDir(), "missing", tt.file)); err == nil {
+				t.Fatalf("expected error creating %s under a missing dir", tt.name)
+			}
+		})
 	}
 }
 

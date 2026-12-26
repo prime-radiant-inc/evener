@@ -1,0 +1,261 @@
+package cmdutil
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"testing"
+
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/llm"
+)
+
+func TestCmdutilFaultPaths(t *testing.T) {
+	t.Run("config home file reports load error", checkCmdutilConfigHomeFileReportsLoadError)
+	t.Run("absent providers config loads", checkCmdutilAbsentProvidersConfigLoads)
+	t.Run("invalid providers config fails load", checkCmdutilInvalidProvidersConfigFailsLoad)
+	t.Run("second profiler start fails", checkCmdutilSecondProfilerStartFails)
+	t.Run("sessions file fails resolution", checkCmdutilResolveSessionMetaBadStateDir)
+	t.Run("credentials config errors", checkCmdutilCredentialsConfigErrors)
+	t.Run("providers config loads", func(t *testing.T) {
+		for _, tc := range cmdutilSeedConfigs {
+			if tc.fuzzSeedOnly {
+				continue
+			}
+			t.Run(tc.name, func(t *testing.T) {
+				checkCmdutilSeedProvidersConfig(t, tc)
+			})
+		}
+	})
+}
+
+type cmdutilSeedConfig struct {
+	name          string
+	providersTOML []byte
+	wantErr       bool
+	wantDefault   string // non-empty asserts the exact default provider
+	wantContains  []string
+	fuzzSeedOnly  bool // seeds FuzzCmdutilCoverage; ordinary invalid TOML check is checkCmdutilInvalidProvidersConfigFailsLoad
+}
+
+var cmdutilSeedConfigs = []cmdutilSeedConfig{
+	{
+		name:          "empty config",
+		providersTOML: []byte(""),
+		wantContains:  []string{"ollama"},
+	},
+	{
+		name:          "invalid toml",
+		providersTOML: []byte("["),
+		wantErr:       true,
+		fuzzSeedOnly:  true,
+	},
+	{
+		name:          "default gateway provider",
+		providersTOML: []byte("default = \"gw\"\n[providers.gw]\nbase = \"openai\"\n"),
+		wantDefault:   "gw",
+		wantContains:  []string{"gw"},
+	},
+	{
+		name:          "work instance",
+		providersTOML: []byte("[instances.work]\ntype = \"openai\"\n"),
+		wantErr:       true,
+	},
+}
+
+// isolateCmdutilFaultEnv points every user config and state root at temporary
+// directories so no case can read a real file outside its test's temp dirs.
+func isolateCmdutilFaultEnv(t *testing.T) {
+	t.Helper()
+	unsetForTest(t, envvars.EVENERProvidersConfig.Name, envvars.EVENERCredentialsConfig.Name)
+	t.Setenv(envvars.OllamaBaseURL.Name, "http://127.0.0.1:11434/v1")
+	t.Setenv(envvars.XDGConfigHome.Name, t.TempDir())
+	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
+	t.Setenv(envvars.Home.Name, t.TempDir())
+}
+
+func checkCmdutilConfigHomeFileReportsLoadError(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	badConfigHome := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(badConfigHome, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// With EVENER_PROVIDERS_CONFIG unset, the providers path resolves under
+	// XDG_CONFIG_HOME; a file there makes LoadClient return that path error.
+	t.Setenv(envvars.XDGConfigHome.Name, badConfigHome)
+	t.Setenv(envvars.EVENERCredentialsConfig.Name, filepath.Join(t.TempDir(), "missing-credentials.toml"))
+	client, err := LoadClient("")
+	if err == nil {
+		t.Fatal("LoadClient() with a file as config home error = nil, want error")
+	}
+	if client != nil {
+		t.Fatal("LoadClient() client != nil with a file as config home")
+	}
+	wantPath := filepath.Join(badConfigHome, "evener", "providers.toml")
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("LoadClient() error = %T %v, want *os.PathError for %s", err, err, wantPath)
+	}
+	if pathErr.Path != wantPath {
+		t.Fatalf("LoadClient() error path = %q, want %q", pathErr.Path, wantPath)
+	}
+}
+
+func checkCmdutilAbsentProvidersConfigLoads(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	t.Setenv(envvars.EVENERProvidersConfig.Name, filepath.Join(t.TempDir(), "absent.toml"))
+	client, err := LoadClient("")
+	if err != nil {
+		t.Fatalf("an absent providers.toml is a valid configuration: %v", err)
+	}
+	if client == nil {
+		t.Fatal("LoadClient() client = nil with absent providers.toml")
+	}
+}
+
+func checkCmdutilInvalidProvidersConfigFailsLoad(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	validRoot := t.TempDir()
+	t.Setenv(envvars.XDGConfigHome.Name, validRoot)
+	invalidConfig := filepath.Join(validRoot, "invalid.toml")
+	if err := os.WriteFile(invalidConfig, []byte("["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envvars.EVENERProvidersConfig.Name, invalidConfig)
+	if _, err := LoadClient(""); err == nil {
+		t.Fatal("LoadClient() with invalid providers.toml error = nil, want error")
+	}
+	if _, err := LoadClientAt(invalidConfig, ""); err == nil {
+		t.Fatal("LoadClientAt() with invalid providers.toml error = nil, want error")
+	}
+}
+
+func checkCmdutilSecondProfilerStartFails(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	cpu := filepath.Join(t.TempDir(), "cpu")
+	stopCPU, err := StartCPUProfile(cpu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StartCPUProfile(filepath.Join(t.TempDir(), "second")); err == nil {
+		stopCPU()
+		t.Fatal("second StartCPUProfile() error = nil, want error")
+	}
+	stopCPU()
+
+	trace := filepath.Join(t.TempDir(), "trace")
+	stopTrace, err := StartTrace(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StartTrace(filepath.Join(t.TempDir(), "second-trace")); err == nil {
+		stopTrace()
+		t.Fatal("second StartTrace() error = nil, want error")
+	}
+	stopTrace()
+}
+
+func checkCmdutilResolveSessionMetaBadStateDir(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	badSessions := filepath.Join(t.TempDir(), "sessions-file")
+	if err := os.WriteFile(badSessions, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveSessionMeta(badSessions, "", true); !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("ResolveSessionMeta() with a file as state dir error = %v, want ENOTDIR", err)
+	}
+}
+
+func checkCmdutilCredentialsConfigErrors(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	credentialDir := t.TempDir()
+	credentialConfig := filepath.Join(credentialDir, "providers.toml")
+	if err := os.WriteFile(credentialConfig, []byte(gatewayProvidersToml("http://offline.invalid")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credentialsPath := filepath.Join(credentialDir, "credentials.toml")
+	if err := os.WriteFile(credentialsPath, []byte("["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envvars.EVENERProvidersConfig.Name, credentialConfig)
+	t.Setenv(envvars.EVENERCredentialsConfig.Name, credentialsPath)
+	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
+	if _, err := LoadClient(""); err == nil {
+		t.Fatal("a corrupt credentials.toml must fail the load")
+	}
+	if err := os.Remove(credentialsPath); err != nil {
+		t.Fatal(err)
+	}
+	client, err := LoadClient("")
+	if err != nil {
+		t.Fatalf("an absent credentials.toml is an empty store: %v", err)
+	}
+	if client == nil {
+		t.Fatal("LoadClient() client = nil with absent credentials.toml")
+	}
+}
+
+func loadCmdutilFuzzedProviders(t *testing.T, providersTOML []byte) (*llm.Client, error) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	fuzzedRoot := t.TempDir()
+	fuzzedConfig := filepath.Join(fuzzedRoot, "providers.toml")
+	if err := os.WriteFile(fuzzedConfig, providersTOML, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envvars.EVENERProvidersConfig.Name, fuzzedConfig)
+	t.Setenv(envvars.EVENERCredentialsConfig.Name, filepath.Join(fuzzedRoot, "credentials.toml"))
+	return LoadClient("")
+}
+
+func assertCmdutilProvidersLoadVerdict(t *testing.T, client *llm.Client, err error) {
+	t.Helper()
+	if err != nil {
+		if client != nil {
+			t.Fatal("LoadClient() client != nil with error")
+		}
+		return
+	}
+	if client == nil {
+		t.Fatal("LoadClient() client = nil with nil error")
+	}
+	names := client.ProviderNames()
+	defaultProvider := client.DefaultProvider()
+	if defaultProvider != "" && !slices.Contains(names, defaultProvider) {
+		t.Fatalf("DefaultProvider() = %q, not in ProviderNames() = %v", defaultProvider, names)
+	}
+}
+
+func checkCmdutilSeedProvidersConfig(t *testing.T, tc cmdutilSeedConfig) {
+	t.Helper()
+	client, err := loadCmdutilFuzzedProviders(t, tc.providersTOML)
+	assertCmdutilProvidersLoadVerdict(t, client, err)
+	if tc.wantErr {
+		if err == nil {
+			t.Fatal("LoadClient() error = nil, want error")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("LoadClient() error = %v", err)
+	}
+	if tc.wantDefault != "" {
+		if got := client.DefaultProvider(); got != tc.wantDefault {
+			t.Fatalf("DefaultProvider() = %q, want %q", got, tc.wantDefault)
+		}
+	}
+	got := client.ProviderNames()
+	for _, want := range tc.wantContains {
+		if !slices.Contains(got, want) {
+			t.Fatalf("ProviderNames() = %v, want it to contain %q", got, want)
+		}
+	}
+}

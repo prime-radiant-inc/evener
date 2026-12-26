@@ -53,9 +53,12 @@ func TestDeleteAuthSurfacesUnexpectedRemoveError(t *testing.T) {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 
-	_, err := DeleteAuth(stateDir, "openai")
+	deleted, err := DeleteAuth(stateDir, "openai")
 	if err == nil {
 		t.Fatal("DeleteAuth() error = nil, want remove failure")
+	}
+	if deleted {
+		t.Fatal("DeleteAuth() deleted = true, want false")
 	}
 	if pathErr, ok := errors.AsType[*fs.PathError](err); !ok || pathErr.Op != "remove" {
 		t.Fatalf("DeleteAuth() error = %v, want delete-auth-file failure", err)
