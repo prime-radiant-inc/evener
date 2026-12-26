@@ -727,73 +727,6 @@ func TestResolveDeployCommandIsPortableAcrossReadlinkVariants(t *testing.T) {
 	}
 }
 
-// TestVerifyBuildSourceRequiresAnEvenerCheckout proves the explicit build source
-// is verified and never guessed: an unset source, a tree that is not this
-// module, and a tree without a ./cmd/evener package are each refused rather than
-// built. A different module (an installed hub pointed at another workspace) must
-// not be mistaken for the evener checkout.
-func TestVerifyBuildSourceRequiresAnEvenerCheckout(t *testing.T) {
-	clearBuildSHA(t)
-	if _, err := verifyBuildSource(""); err == nil || !strings.Contains(err.Error(), "no build source") {
-		t.Fatalf("verifyBuildSource(\"\") err = %v, want a missing-source error", err)
-	}
-
-	other := t.TempDir()
-	if err := os.WriteFile(filepath.Join(other, "go.mod"), []byte("module example.com/other\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := verifyBuildSource(other); err == nil || !strings.Contains(err.Error(), "not the evener checkout") {
-		t.Fatalf("verifyBuildSource(other module) err = %v, want a wrong-module error", err)
-	}
-
-	evener := t.TempDir()
-	if err := os.WriteFile(filepath.Join(evener, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := verifyBuildSource(evener); err == nil || !strings.Contains(err.Error(), "cmd/evener") {
-		t.Fatalf("verifyBuildSource(no cmd/evener) err = %v, want a missing-package error", err)
-	}
-	if err := os.MkdirAll(filepath.Join(evener, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	got, err := verifyBuildSource(evener)
-	if err != nil {
-		t.Fatalf("verifyBuildSource(valid checkout): %v", err)
-	}
-	if want, _ := filepath.EvalSymlinks(evener); got != want {
-		t.Fatalf("verifyBuildSource = %q, want %q", got, want)
-	}
-
-	// A source reached through a symlinked root must still come back canonical: on
-	// macOS t.TempDir (and /var/folders generally) lives under a symlinked /var,
-	// so callers comparing against EvalSymlinks would otherwise see two spellings
-	// of the same tree.
-	link := filepath.Join(t.TempDir(), "checkout")
-	if err := os.Symlink(evener, link); err != nil {
-		t.Fatal(err)
-	}
-	canonical, err := verifyBuildSource(link)
-	if err != nil {
-		t.Fatalf("verifyBuildSource(symlinked root): %v", err)
-	}
-	if want, _ := filepath.EvalSymlinks(evener); canonical != want {
-		t.Fatalf("verifyBuildSource(symlinked root) = %q, want canonical %q", canonical, want)
-	}
-}
-
-// TestLocalBuildWithoutBuildSourceFailsClearly proves the production builder
-// fails closed with a clear unavailable-source error instead of running
-// `go build ./cmd/evener/` against whatever directory is nearby.
-func TestLocalBuildWithoutBuildSourceFailsClearly(t *testing.T) {
-	err := localBuild(context.Background(), "", "linux", "amd64", filepath.Join(t.TempDir(), "evener"))
-	if err == nil {
-		t.Fatal("localBuild succeeded with no build source")
-	}
-	if !strings.Contains(err.Error(), "build source") {
-		t.Fatalf("error does not explain the missing source tree: %v", err)
-	}
-}
-
 // TestDeployBuildsFromTheConfiguredSource proves an explicit BuildSource is
 // honored: the production builder runs `go build` with the configured checkout
 // as its working directory, never the process working directory.
@@ -849,94 +782,6 @@ func TestDeployBuildsFromTheConfiguredSource(t *testing.T) {
 	}
 }
 
-// TestLocalBuildRefusesPlaceholderSPA proves the production builder will not
-// deploy a binary that embeds only the tracked frontend placeholder: unlike
-// build-runtime/install, localBuild has no build-web prerequisite, so without
-// this check the host would serve the documented 503 "web app not built" and
-// version auto-match could not detect it (it compares only buildinfo.GitSHA).
-func TestLocalBuildRefusesPlaceholderSPA(t *testing.T) {
-	clearBuildSHA(t)
-	source := t.TempDir()
-	if err := os.WriteFile(filepath.Join(source, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(source, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	dist := filepath.Join(source, "cmd", "evener-hub", "frontend", "dist")
-	if err := os.MkdirAll(dist, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dist, distPlaceholder), []byte("run make build-web\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	shimDir := t.TempDir()
-	ranMarker := filepath.Join(shimDir, "go-ran")
-	shim := "#!/bin/sh\nprintf ran > " + ranMarker + "\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "go"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", shimDir+":"+os.Getenv("PATH"))
-
-	err := localBuild(context.Background(), source, "linux", "amd64", filepath.Join(t.TempDir(), "evener"))
-	if err == nil {
-		t.Fatal("localBuild succeeded with only the placeholder SPA")
-	}
-	if !strings.Contains(err.Error(), "build-web") {
-		t.Fatalf("error does not tell the operator to run build-web: %v", err)
-	}
-	if _, statErr := os.Stat(ranMarker); statErr == nil {
-		t.Fatal("go build ran despite the placeholder SPA")
-	}
-}
-
-// TestDeployDoesNotBuildFromAnUnconfiguredWorkingDirectory proves the production
-// builder never discovers its source by looking around the working directory.
-// A directory that merely looks like an evener checkout (same module path) must
-// not be built: an installed hub launched inside an unrelated or ancestor
-// checkout would silently deploy that tree's code. Before the fix localBuild
-// walked up from the working directory, found this decoy checkout, and shelled
-// out to `go build` (the shim on PATH recorded it), so this test failed with
-// "deploy built from the working-directory checkout"; after the fix it fails
-// closed with a clear missing-source error before any build runs.
-func TestDeployDoesNotBuildFromAnUnconfiguredWorkingDirectory(t *testing.T) {
-	decoy := t.TempDir()
-	if err := os.WriteFile(filepath.Join(decoy, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(decoy, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(decoy)
-
-	shimDir := t.TempDir()
-	marker := filepath.Join(shimDir, "go-ran")
-	shim := "#!/bin/sh\nprintf '%s' \"$PWD\" > " + marker + "\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "go"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", shimDir+":"+os.Getenv("PATH"))
-
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	// No BuildBinary seam and no explicit source: the production builder runs.
-	f := newPushDeployHost(t, host, Options{})
-
-	// The push path specifically: with no build source configured it must not
-	// build from the working-directory checkout. (deploy would take the installer
-	// fallback here.)
-	_, err := f.m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
-	if err == nil {
-		t.Fatal("deploy succeeded with no configured build source")
-	}
-	if got, statErr := os.ReadFile(marker); statErr == nil {
-		t.Fatalf("deploy built from the working-directory checkout (%q): %v", got, err)
-	}
-	if !strings.Contains(err.Error(), "build source") {
-		t.Fatalf("error does not explain the missing build source: %v", err)
-	}
-}
-
 // TestPushBinaryRemoteCleansTempOnFailure pins the finding that a failed push
 // left its mktemp file beside the target: repeated failures accumulated partial
 // evener.tmp.* files in the install directory. The remote command now arms a trap
@@ -953,120 +798,6 @@ func TestPushBinaryRemoteCleansTempOnFailure(t *testing.T) {
 	}
 	if !strings.Contains(got, "mktemp /opt/evener/bin/evener.tmp.XXXXXX") {
 		t.Fatalf("pushBinaryRemote no longer creates a unique temp name: %q", got)
-	}
-}
-
-// TestEnsureWebBuiltRequiresIndexHTML pins the finding that any stray dist entry
-// counted as a built SPA, so a .DS_Store in an unbuilt dist passed and the
-// deployed binary still served the 503 placeholder. A real vite build writes
-// dist/index.html, so that is the artifact required.
-func TestEnsureWebBuiltRequiresIndexHTML(t *testing.T) {
-	root := t.TempDir()
-	dist := filepath.Join(root, filepath.FromSlash(frontendDist))
-	if err := os.MkdirAll(dist, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dist, ".DS_Store"), []byte("junk"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	err := ensureWebBuilt(root)
-	if err == nil {
-		t.Fatal("ensureWebBuilt accepted a dist with no index.html")
-	}
-	if !strings.Contains(err.Error(), "index.html") {
-		t.Fatalf("error does not name the missing artifact: %v", err)
-	}
-
-	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<html></html>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureWebBuilt(root); err != nil {
-		t.Fatalf("ensureWebBuilt rejected a built dist: %v", err)
-	}
-}
-
-// TestVerifyBuildSourceRevisionMustMatchController pins the finding that
-// localBuild stamps the controller's buildinfo into whatever BuildSource points
-// at: a stale checkout would report the controller's version while running
-// different code, and version auto-match would accept it. A stamped controller
-// now requires the source checkout's HEAD to be its own commit.
-func TestVerifyBuildSourceRevisionMustMatchController(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "init", "-q")
-	gittest.Run(t, root, "add", ".")
-	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "first")
-	short := gittest.Run(t, root, "rev-parse", "HEAD")[:7]
-
-	orig := buildinfo.GitSHA
-	t.Cleanup(func() { buildinfo.GitSHA = orig })
-	buildinfo.GitSHA = short
-	if _, err := verifyBuildSource(root); err != nil {
-		t.Fatalf("verifyBuildSource(matching revision): %v", err)
-	}
-
-	// Advance the checkout: the controller's stamp now names different code.
-	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("second\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "add", ".")
-	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "second")
-	_, err := verifyBuildSource(root)
-	if err == nil {
-		t.Fatal("verifyBuildSource accepted a checkout at a revision other than the controller's build")
-	}
-	if !strings.Contains(err.Error(), short) || !strings.Contains(err.Error(), "refusing to deploy") {
-		t.Fatalf("error does not explain the revision mismatch: %v", err)
-	}
-
-	// A commit the checkout does not contain must also fail closed.
-	buildinfo.GitSHA = "deadbee"
-	if _, err := verifyBuildSource(root); err == nil || !strings.Contains(err.Error(), "does not contain") {
-		t.Fatalf("verifyBuildSource(unknown revision) = %v, want a fail-closed error", err)
-	}
-}
-
-// TestVerifyBuildRevisionRefusesDirtyController pins the finding that
-// verifyBuildRevision matched only GitSHA and ignored GitDirty. The builder
-// stamps this process's own GitDirty into the deployed binary, so a dirty
-// controller's build reports "<sha>-dirty" while the source tree it compiled may
-// carry a different set of uncommitted changes; HEAD equality cannot see that, so
-// the deploy must be refused rather than accepted by version auto-match.
-func TestVerifyBuildRevisionRefusesDirtyController(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "init", "-q")
-	gittest.Run(t, root, "add", ".")
-	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "first")
-	short := gittest.Run(t, root, "rev-parse", "HEAD")[:7]
-
-	origSHA, origDirty := buildinfo.GitSHA, buildinfo.GitDirty
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
-	buildinfo.GitSHA, buildinfo.GitDirty = short, "true"
-
-	_, err := verifyBuildSource(root)
-	if err == nil {
-		t.Fatal("verifyBuildSource accepted a dirty controller's build source")
-	}
-	if !strings.Contains(err.Error(), "dirty") || !strings.Contains(err.Error(), "refusing to deploy") {
-		t.Fatalf("error does not explain the dirty controller: %v", err)
-	}
-
-	// The same checkout with a clean controller stamp is accepted, so the refusal
-	// is keyed off GitDirty and not the checkout.
-	buildinfo.GitDirty = ""
-	if _, err := verifyBuildSource(root); err != nil {
-		t.Fatalf("verifyBuildSource(clean controller): %v", err)
 	}
 }
 
@@ -1093,69 +824,6 @@ func clearBuildSHA(t *testing.T) {
 	orig := buildinfo.GitSHA
 	buildinfo.GitSHA = ""
 	t.Cleanup(func() { buildinfo.GitSHA = orig })
-}
-
-// TestVerifyBuildRevisionRefusesDirtySource pins the Medium finding that a clean
-// controller accepted a BuildSource whose HEAD matched but whose tracked files
-// were modified (or which carried untracked files). localBuild compiles the
-// working tree, so that source produces a different binary that still reports the
-// controller's clean version, and version auto-match would accept it. HEAD
-// equality alone cannot see the difference; the worktree must be clean.
-func TestVerifyBuildRevisionRefusesDirtySource(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tracked := filepath.Join(root, "tracked.txt")
-	if err := os.WriteFile(tracked, []byte("one\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "init", "-q")
-	gittest.Run(t, root, "add", ".")
-	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "first")
-	short := gittest.Run(t, root, "rev-parse", "HEAD")[:7]
-
-	orig := buildinfo.GitSHA
-	t.Cleanup(func() { buildinfo.GitSHA = orig })
-	buildinfo.GitSHA = short
-
-	if _, err := verifyBuildSource(root); err != nil {
-		t.Fatalf("verifyBuildSource(clean source): %v", err)
-	}
-
-	// A modified tracked file builds different code that still claims the
-	// controller's clean version.
-	if err := os.WriteFile(tracked, []byte("two\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := verifyBuildSource(root)
-	if err == nil {
-		t.Fatal("verifyBuildSource accepted a build source with modified tracked files")
-	}
-	if !strings.Contains(err.Error(), "uncommitted") || !strings.Contains(err.Error(), "refusing to deploy") {
-		t.Fatalf("error does not explain the dirty source: %v", err)
-	}
-
-	// An untracked file is part of what `go build` compiles, so it counts too.
-	gittest.Run(t, root, "checkout", "--", "tracked.txt")
-	if err := os.WriteFile(filepath.Join(root, "untracked.go"), []byte("package extra\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := verifyBuildSource(root); err == nil {
-		t.Fatal("verifyBuildSource accepted a build source with an untracked file")
-	}
-
-	// Removing the untracked file returns the source to a deployable state, so the
-	// refusal is keyed off the worktree and not the checkout.
-	if err := os.Remove(filepath.Join(root, "untracked.go")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := verifyBuildSource(root); err != nil {
-		t.Fatalf("verifyBuildSource(clean again): %v", err)
-	}
 }
 
 // TestEnsureMissingEvenerReachesTheInstallerFallback pins the round-five High that
@@ -1385,56 +1053,6 @@ func TestDevControllerPreservesCompatibleBuildButExplicitDeployWorks(t *testing.
 	if string(f.pushed) != "dev-build" {
 		t.Fatalf("pushed bytes = %q, want the controller's own unstamped build", f.pushed)
 	}
-}
-
-// TestDirtyControllerRefusalsNameTheRemedy pins acceptance criterion 6: a dirty
-// controller's build has no reproducible identity, so a SOURCE push (a compile of
-// a checkout or an undeclared BuildBinary) and the installer fallback each
-// refuse, and each refusal carries a remedy an operator can act on — a clean
-// rebuild for the push path, and the hub's flags for the installer fallback
-// through Options.DeployHelp. The controller's own executable is the case that
-// does not refuse (TestDirtyControllerDeploysItsOwnExecutable). The refusal's
-// type and terminality are pinned by
-// TestDirtyControllerDeployRefusalIsTerminal; this adds the remedy
-// clauses, which is the half the criterion names.
-func TestDirtyControllerRefusalsNameTheRemedy(t *testing.T) {
-	const dirty = "abc1234-dirty"
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-
-	t.Run("push path", func(t *testing.T) {
-		builds := 0
-		m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
-			controllerVersionOverride: dirty,
-			BuildBinary: func(context.Context, string, string, string) error {
-				builds++
-				return nil
-			},
-		})
-		_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
-		if !errors.Is(err, ErrControllerDirty) {
-			t.Fatalf("err = %v, want ErrControllerDirty", err)
-		}
-		if !strings.Contains(err.Error(), "rebuild the controller from a clean checkout") {
-			t.Fatalf("push-path refusal does not name the remedy: %v", err)
-		}
-		if builds != 0 {
-			t.Fatalf("cross-compiles = %d, want 0 (a dirty controller has no deployable source build)", builds)
-		}
-	})
-
-	t.Run("installer fallback", func(t *testing.T) {
-		const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
-		err := installerRefusal(t, host, help, "release", "true")
-		if !errors.Is(err, ErrDeploy) {
-			t.Fatalf("err = %v, want ErrDeploy", err)
-		}
-		if !strings.Contains(err.Error(), help) {
-			t.Fatalf("installer refusal does not name the remedy: %v", err)
-		}
-		if strings.Contains(err.Error(), "Options.") {
-			t.Fatalf("installer refusal still names a library-internal field: %v", err)
-		}
-	})
 }
 
 // postDeployBuildRunner answers the whole ensure sequence for a linux host whose
@@ -1945,7 +1563,7 @@ func TestEnsureWebBuildRefusals(t *testing.T) {
 
 func TestLocalBuildRefusals(t *testing.T) {
 	clearBuildSHA(t)
-	goShim := func(t *testing.T, script, marker string) {
+	goShim := func(t *testing.T, script string) {
 		t.Helper()
 		shimDir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(shimDir, "go"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
@@ -1955,20 +1573,20 @@ func TestLocalBuildRefusals(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
-		run     func(t *testing.T) (err error, marker string)
+		run     func(t *testing.T) (marker string, err error)
 		wantErr string
 	}{
 		{
 			name: "no build source",
-			run: func(t *testing.T) (error, string) {
+			run: func(t *testing.T) (string, error) {
 				err := localBuild(context.Background(), "", "linux", "amd64", filepath.Join(t.TempDir(), "evener"))
-				return err, ""
+				return "", err
 			},
 			wantErr: "build source",
 		},
 		{
 			name: "placeholder SPA",
-			run: func(t *testing.T) (error, string) {
+			run: func(t *testing.T) (string, error) {
 				source := t.TempDir()
 				writeCheckoutFile(t, source, "go.mod", "module primeradiant.com/evener\n\ngo 1.27\n")
 				if err := os.MkdirAll(filepath.Join(source, "cmd", "evener"), 0o755); err != nil {
@@ -1976,15 +1594,15 @@ func TestLocalBuildRefusals(t *testing.T) {
 				}
 				writeCheckoutFile(t, source, frontendDist+"/"+distPlaceholder, "run make build-web\n")
 				marker := filepath.Join(t.TempDir(), "go-ran")
-				goShim(t, "printf ran > "+marker+"\nexit 0\n", marker)
+				goShim(t, "printf ran > "+marker+"\nexit 0\n")
 				err := localBuild(context.Background(), source, "linux", "amd64", filepath.Join(t.TempDir(), "evener"))
-				return err, marker
+				return marker, err
 			},
 			wantErr: "build-web",
 		},
 		{
 			name: "unconfigured working directory",
-			run: func(t *testing.T) (error, string) {
+			run: func(t *testing.T) (string, error) {
 				decoy := t.TempDir()
 				writeCheckoutFile(t, decoy, "go.mod", "module primeradiant.com/evener\n\ngo 1.27\n")
 				if err := os.MkdirAll(filepath.Join(decoy, "cmd", "evener"), 0o755); err != nil {
@@ -1992,17 +1610,17 @@ func TestLocalBuildRefusals(t *testing.T) {
 				}
 				t.Chdir(decoy)
 				marker := filepath.Join(t.TempDir(), "go-ran")
-				goShim(t, "printf '%s' \"$PWD\" > "+marker+"\nexit 0\n", marker)
+				goShim(t, "printf '%s' \"$PWD\" > "+marker+"\nexit 0\n")
 				host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 				f := newPushDeployHost(t, host, Options{})
 				_, err := f.m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
-				return err, marker
+				return marker, err
 			},
 			wantErr: "build source",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err, marker := tc.run(t)
+			marker, err := tc.run(t)
 			if err == nil {
 				t.Fatal("build refusal accepted the unusable source")
 			}
