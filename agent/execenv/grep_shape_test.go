@@ -18,22 +18,62 @@ import (
 // match "hit" (never "foo", but for ctx/deep, which pins that a directory's
 // files come before a sibling file extending its name) to pin how context windows join: overlapping,
 // touching, or apart, and at the end of a file that ends in a newline.
+// Directories named for a mode-specific fixture hold its old test tree so its
+// rows can search it without colliding with another row's pattern.
 func writeGrepShapeTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string]string{
-		"a.go":         "package a\nfoo one\nbar\n",
-		".dotshape":    "foo hidden\n",
-		"sub/b.go":     "foo two\nfoo three\n",
-		"sub/none.txt": "nothing here\n",
-		"ctx.txt":      "before2\nbefore1\nfoo ctx\nafter1\nafter2\n",
-		"ctx/overlap":  "a\nhit 1\nhit 2\nb\n",
-		"ctx/touching": "hit 1\nx\ny\nhit 2\nz\n",
-		"ctx/apart":    "hit 1\nx\ny\nz\nhit 2\n",
-		"ctx/eof":      "before\nhit one\nafter\nhit two\n",
-		"ctx/empty":    "",
-		"ctx/deep":     "foo deep\n",
-		"ctx/blank":    "\n",
+		"a.go":                      "package a\nfoo one\nbar\n",
+		".dotshape":                 "foo hidden\n",
+		"sub/b.go":                  "foo two\nfoo three\n",
+		"sub/none.txt":              "nothing here\n",
+		"ctx.txt":                   "before2\nbefore1\nfoo ctx\nafter1\nafter2\n",
+		"ctx/overlap":               "a\nhit 1\nhit 2\nb\n",
+		"ctx/touching":              "hit 1\nx\ny\nhit 2\nz\n",
+		"ctx/apart":                 "hit 1\nx\ny\nz\nhit 2\n",
+		"ctx/eof":                   "before\nhit one\nafter\nhit two\n",
+		"ctx/empty":                 "",
+		"ctx/deep":                  "foo deep\n",
+		"ctx/blank":                 "\n",
+		"fallback/hello.txt":        "hello world\ngoodbye world\nhello again\n",
+		"case/test.go":              "Hello World\n",
+		"case/test.txt":             "hello world\n",
+		"hidden/.hidden/secret.txt": "hello hidden\n",
+		"hidden/visible.txt":        "hello visible\n",
+		"binary/binary.bin":         "hello\x00world\n",
+		"binary/text.txt":           "hello world\n",
+		"skips/text.txt":            "needle plain\n",
+		"skips/blob.bin":            "needle\x00binary\n",
+		"skips/.hidden.txt":         "needle hidden file\n",
+		"skips/.dir/nested.txt":     "needle hidden dir\n",
+		"single/single.txt":         "b1\nb2\nneedle one\na1\nx1\nx2\nb3\nneedle two\na2\n",
+		"cap/many.txt":              strings.Repeat("match line\n", 20),
+		"capneedle/many.txt":        strings.Repeat("needle\n", 20),
+		"capcount/a.txt":            "hit\n",
+		"capcount/b.txt":            "hit\n",
+		"capcount/c.txt":            "hit\n",
+		"capcount/d.txt":            "hit\n",
+		"capcount/e.txt":            "hit\n",
+		"countsorted/a.txt":         "hit\nhit\n",
+		"countsorted/b.txt":         "hit\n",
+		"fallbackcase/a.txt":        "HELLO World\n",
+		"globfilter/keep.go":        "needle\n",
+		"globfilter/skip.txt":       "needle\n",
+		"fallbackcontent/a.txt":     "alpha needle\nbeta\n",
+		"fallbackfiles/a.txt":       "needle here\n",
+		"fallbackfiles/b.txt":       "no match\n",
+		"fallbackseam/a.txt":        "hello needle world\nother line\n",
+		"pkg/b.txt":                 "find_me here\n",
+		"styles/styles.css":         "width: var(--font-size-body);\n",
+		"ctxlines/a.txt":            "before2\nbefore1\nMATCH line\nafter1\nafter2\n",
+		"modes/a.txt":               "hello world",
+		"modes/b.txt":               "hello again",
+		"modes/c.txt":               "no match",
+		"countsingle/a.txt":         "hello\nhello",
+		"countmulti/a.txt":          "hello\nhello\ngoodbye",
+		"countmulti/b.txt":          "hello once",
+		"contentdefault/a.txt":      "hello world\n",
 	}
 	for name, content := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
@@ -75,6 +115,7 @@ func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 		name, path, mode, pattern string
 		glob                      string
 		context, maxResults       int
+		caseInsensitive           bool
 		want                      []string
 	}{
 		{name: "content from the root", mode: "content", want: []string{
@@ -129,13 +170,123 @@ func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 		{name: "a glob filter surfaces a dotfile it names", glob: ".dotshape", mode: "content", want: []string{
 			".dotshape:1:foo hidden",
 		}},
+		{name: "an empty output mode defaults to content", path: "contentdefault", pattern: "hello", want: []string{
+			"contentdefault/a.txt:1:hello world",
+		}},
+		{name: "fallback content mode reports the matching line", path: "fallbackcontent", pattern: "needle", want: []string{
+			"fallbackcontent/a.txt:1:alpha needle",
+		}},
+		{name: "fallback without ripgrep finds matching lines", path: "fallback", pattern: "hello", want: []string{
+			"fallback/hello.txt:1:hello world",
+			"fallback/hello.txt:3:hello again",
+		}},
+		{name: "a relative path resolves under the root", path: "pkg", pattern: "find_me", want: []string{
+			"pkg/b.txt:1:find_me here",
+		}},
+		{name: "fallback reports a matching line", path: "fallbackseam", pattern: "needle", want: []string{
+			"fallbackseam/a.txt:1:hello needle world",
+		}},
+		{name: "case-insensitive matching covers both cases", path: "case", pattern: "HELLO", caseInsensitive: true, want: []string{
+			"case/test.go:1:Hello World",
+			"case/test.txt:1:hello world",
+		}},
+		{name: "case-insensitive fallback matches uppercase", path: "fallbackcase", pattern: "hello", caseInsensitive: true, want: []string{
+			"fallbackcase/a.txt:1:HELLO World",
+		}},
+		{name: "a glob filter excludes a file with another extension", path: "case", pattern: "hello", glob: "*.go", want: []string{""}},
+		{name: "a glob filter keeps only the matching extension", path: "globfilter", pattern: "needle", glob: "*.go", mode: "content", want: []string{
+			"globfilter/keep.go:1:needle",
+		}},
+		{name: "brace alternatives expand into file patterns", path: "case", pattern: "hello", glob: "*.{go,txt}", caseInsensitive: true, want: []string{
+			"case/test.go:1:Hello World",
+			"case/test.txt:1:hello world",
+		}},
+		{name: "hidden directories are skipped", path: "hidden", pattern: "hello", want: []string{
+			"hidden/visible.txt:1:hello visible",
+		}},
+		{name: "binary files are skipped", path: "binary", pattern: "hello", want: []string{
+			"binary/text.txt:1:hello world",
+		}},
+		{name: "hidden files, hidden directories and binary files are skipped", path: "skips", pattern: "needle", want: []string{
+			"skips/text.txt:1:needle plain",
+		}},
+		{name: "a named file omits the filename from content lines", path: "single/single.txt", pattern: "needle", want: []string{
+			"3:needle one",
+			"8:needle two",
+		}},
+		{name: "a named file omits the filename from context lines", path: "single/single.txt", pattern: "needle", mode: "content", context: 1, want: []string{
+			"2-b2",
+			"3:needle one",
+			"4-a1",
+			"--",
+			"7-b3",
+			"8:needle two",
+			"9-a2",
+		}},
+		{name: "a named file's count omits the filename", path: "single/single.txt", pattern: "needle", mode: "count", want: []string{"2"}},
+		{name: "a dash-prefixed pattern matches literally", path: "styles", pattern: "--font-size-body", mode: "content", want: []string{
+			"styles/styles.css:1:width: var(--font-size-body);",
+		}},
+		{name: "context lines surround a match in a small file", path: "ctxlines", pattern: "MATCH", context: 1, want: []string{
+			"ctxlines/a.txt-2-before1",
+			"ctxlines/a.txt:3:MATCH line",
+			"ctxlines/a.txt-4-after1",
+		}},
+		{name: "the result cap keeps the first five matching lines", path: "cap", pattern: "match", maxResults: 5, want: []string{
+			"cap/many.txt:1:match line",
+			"cap/many.txt:2:match line",
+			"cap/many.txt:3:match line",
+			"cap/many.txt:4:match line",
+			"cap/many.txt:5:match line",
+			"",
+			grepTruncationNote(5),
+		}},
+		{name: "the fallback result cap keeps three matching lines", path: "capneedle", pattern: "needle", maxResults: 3, want: []string{
+			"capneedle/many.txt:1:needle",
+			"capneedle/many.txt:2:needle",
+			"capneedle/many.txt:3:needle",
+			"",
+			grepTruncationNote(3),
+		}},
+		{name: "files with matches lists only matching files", path: "modes", pattern: "hello", mode: "files_with_matches", want: []string{
+			"modes/a.txt",
+			"modes/b.txt",
+		}},
+		{name: "files with matches omits line content", path: "fallbackfiles", pattern: "needle", mode: "files_with_matches", want: []string{
+			"fallbackfiles/a.txt",
+		}},
+		{name: "count reports sorted per-file counts", path: "countsorted", pattern: "hit", mode: "count", want: []string{
+			"countsorted/a.txt:2",
+			"countsorted/b.txt:1",
+		}},
+		{name: "count reports one matching file", path: "countsingle", pattern: "hello", mode: "count", want: []string{
+			"countsingle/a.txt:2",
+		}},
+		{name: "count reports each matching file with its count", path: "countmulti", pattern: "hello", mode: "count", want: []string{
+			"countmulti/a.txt:2",
+			"countmulti/b.txt:1",
+		}},
+		{name: "count mode reports every matching file under the cap", path: "capcount", pattern: "hit", mode: "count", want: []string{
+			"capcount/a.txt:1",
+			"capcount/b.txt:1",
+			"capcount/c.txt:1",
+			"capcount/d.txt:1",
+			"capcount/e.txt:1",
+		}},
+		{name: "count mode caps matching rows with the truncation note", path: "capcount", pattern: "hit", mode: "count", maxResults: 3, want: []string{
+			"capcount/a.txt:1",
+			"capcount/b.txt:1",
+			"capcount/c.txt:1",
+			"",
+			grepTruncationNote(3),
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pattern := cmp.Or(tc.pattern, "foo")
 			maxResults := cmp.Or(tc.maxResults, 100)
 			for _, arm := range arms {
-				got, err := arm.env.Grep(context.Background(), pattern, tc.path, tc.glob, false, maxResults, tc.mode, tc.context)
+				got, err := arm.env.Grep(context.Background(), pattern, tc.path, tc.glob, tc.caseInsensitive, maxResults, tc.mode, tc.context)
 				if err != nil {
 					t.Fatalf("%s: Grep: %v", arm.name, err)
 				}

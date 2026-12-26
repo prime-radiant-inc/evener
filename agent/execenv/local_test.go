@@ -977,6 +977,43 @@ func TestGrepNative_InvalidRegex(t *testing.T) {
 	}
 }
 
+func TestGrepRejectsInvalidPattern(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		content     string
+		pattern     string
+		useFallback bool
+	}{
+		{name: "native reader", content: "hello\n", pattern: "[invalid"},
+		{name: "ripgrep absent fallback", content: "x\n", pattern: "[invalid", useFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.useFallback {
+				orig := execLookPath
+				t.Cleanup(func() { execLookPath = orig })
+				execLookPath = func(string) (string, error) { return "", errors.New("ripgrep absent") }
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := NewLocalExecutionEnvironment(dir)
+			var err error
+			if tc.useFallback {
+				_, err = env.Grep(context.Background(), tc.pattern, "", "", false, 100, "")
+			} else {
+				_, err = env.grepNative(context.Background(), tc.pattern, dir, "", false, 100, "")
+			}
+			if err == nil {
+				t.Fatal("expected error for invalid regex")
+			}
+			if !strings.Contains(err.Error(), "invalid regex") {
+				t.Fatalf("expected 'invalid regex' error, got: %v", err)
+			}
+		})
+	}
+}
+
 // TestBuildRipgrepArgs_DashPatternGetsLiteralSeparator: a pattern that itself
 // looks like a flag (e.g. "--font-size-body") must not be parsed by rg as an
 // option. buildRipgrepArgsWithFilters must emit a literal "--" immediately
