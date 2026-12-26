@@ -6,12 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader is the
@@ -56,15 +53,11 @@ func TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader(t *testin
 		_, execErr = env.ExecArgv(ctx, "sh", []string{"-c", script}, 10_000, dir, nil)
 	}()
 
-	// Wait for the heartbeat child to actually start writing before canceling,
-	// so a slow-starting child can't produce a false pass.
-	testwait.UntilSeen(t, "the heartbeat child to start writing", func() (bool, string) {
-		info, statErr := os.Stat(heartbeat)
-		if statErr != nil {
-			return false, statErr.Error()
-		}
-		return info.Size() > 0, fmt.Sprintf("size=%d", info.Size())
-	})
+	// Wait until the heartbeat child is writing and the leader has recorded
+	// its pid before canceling: the pid write is the leader's next command
+	// after the `&`, so the child's first byte can beat it under load, and a
+	// cancel that wins that race would leave no pid to wait on.
+	awaitRecordedBackgroundChild(t, heartbeat)
 
 	cancel()
 	select {

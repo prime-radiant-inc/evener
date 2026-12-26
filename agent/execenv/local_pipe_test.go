@@ -272,6 +272,29 @@ func waitForBackgroundChildGone(t *testing.T, pidPath string) {
 	})
 }
 
+// awaitRecordedBackgroundChild waits until the fixture's background child is
+// writing its heartbeat and the leader has recorded the child's pid. The pid
+// write is the leader's next command after the `&`, so under load the
+// child's first heartbeat byte can appear before the leader has recorded
+// anything; stopping or cancelling at that point would kill the leader
+// before the pid file exists and leave waitForBackgroundChildGone nothing to
+// wait on.
+func awaitRecordedBackgroundChild(t *testing.T, heartbeat string) {
+	t.Helper()
+	testwait.Until(t, "the background child to be writing and recorded", func() bool {
+		info, statErr := os.Stat(heartbeat)
+		if statErr != nil || info.Size() == 0 {
+			return false
+		}
+		raw, readErr := os.ReadFile(heartbeat + ".pid")
+		if readErr != nil {
+			return false
+		}
+		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+		return parseErr == nil && pid > 0
+	})
+}
+
 func assertGrandchildReaped(t *testing.T, handle *PipeHandle, reader *bufio.Reader, childPID int, reason string) {
 	t.Helper()
 	_, _ = io.Copy(io.Discard, reader)

@@ -40,14 +40,6 @@ func redirectingHeartbeatScript(heartbeat string) string {
 		heartbeat, heartbeat+".pid")
 }
 
-func awaitHeartbeat(t *testing.T, heartbeat string) {
-	t.Helper()
-	testwait.Until(t, "the redirecting background child to start writing", func() bool {
-		info, statErr := os.Stat(heartbeat)
-		return statErr == nil && info.Size() > 0
-	})
-}
-
 func reapStreamTestEnv(t *testing.T, dir string) *LocalExecutionEnvironment {
 	t.Helper()
 	env := NewLocalExecutionEnvironment(dir)
@@ -77,7 +69,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-handle.Pid, syscall.SIGKILL) })
 
-	awaitHeartbeat(t, heartbeat)
+	awaitRecordedBackgroundChild(t, heartbeat)
 
 	handle.Signal()
 
