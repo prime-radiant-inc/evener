@@ -405,28 +405,50 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 	}
 }
 
-func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "old")
-	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
-
-	srv.SetProcessing(true)
-	_, err := srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
-		Ref: "local:old", ClientMutationID: "clear-busy", ExpectedInstanceID: "old",
-	})
-	if err == nil {
-		t.Fatal("clear succeeded while a turn was unresolved")
+// A clear refuses while a turn is unresolved or the instance has moved on,
+// with a stale instance reporting notAccepted.
+func TestServerAppWireThreadClearRefusesUnresolvedWorkAndStaleInstance(t *testing.T) {
+	cases := []struct {
+		name        string
+		processing  bool
+		params      appwire.ThreadClearParams
+		wantOutcome *appwire.MutationOutcome
+		wantError   string
+	}{
+		{
+			name:       "unresolved work",
+			processing: true,
+			params: appwire.ThreadClearParams{
+				Ref: "local:old", ClientMutationID: "clear-busy", ExpectedInstanceID: "old",
+			},
+			wantError: "clear succeeded while a turn was unresolved",
+		},
+		{
+			name:       "stale instance",
+			processing: false,
+			params: appwire.ThreadClearParams{
+				Ref: "local:old", ClientMutationID: "clear-stale", ExpectedInstanceID: "not-old",
+			},
+			wantOutcome: new(appwire.MutationOutcomeNotAccepted),
+			wantError:   "clear succeeded with a stale instance",
+		},
 	}
-	srv.SetProcessing(false)
-
-	_, err = srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
-		Ref: "local:old", ClientMutationID: "clear-stale", ExpectedInstanceID: "not-old",
-	})
-	if err == nil {
-		t.Fatal("clear succeeded with a stale instance")
-	}
-	data := errorDataOf(t, err)
-	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("stale clear error data = %#v, want notAccepted", data)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "old")
+			srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
+			srv.SetProcessing(tc.processing)
+			_, err := srv.handleAppThreadClear(context.Background(), tc.params)
+			if err == nil {
+				t.Fatal(tc.wantError)
+			}
+			if tc.wantOutcome != nil {
+				data := errorDataOf(t, err)
+				if data.MutationOutcome != *tc.wantOutcome {
+					t.Fatalf("stale clear error data = %#v, want %s", data, *tc.wantOutcome)
+				}
+			}
+		})
 	}
 }
 
