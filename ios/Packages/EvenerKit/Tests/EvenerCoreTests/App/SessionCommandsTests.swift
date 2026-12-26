@@ -1,3 +1,4 @@
+import AppWire
 import AppWireTypes
 import Foundation
 import Observation
@@ -68,36 +69,96 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
-    /// A daemon of an older version answers a compaction when it ends, which
-    /// can take longer than a call waits.
-    @Test func aCompactionThatOutlastsItsCallIsNotAFailure() async throws {
-        let ref = "local:session"
-        var history = Kit.read([])
-        history.thread.evener.ref = ref
-        history.thread.evener.capabilities.compact = true
-        let wire = try BoardHarness(results: [
-            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
-            "ping": "{}",
+    private static func compactionTurn(_ ordinal: UInt) -> Turn {
+        Kit.turn("turn_\(ordinal)", ordinal + 1, [
+            Kit.item("turn_\(ordinal)", ordinal) {
+                $0.type = "systemMessage"
+                $0.eventKind = .compaction
+                $0.transcriptEntryIndex = Int(ordinal + 1)
+                $0.text = "summary"
+            },
         ])
+    }
+
+    private func startTimedOutCompaction(
+        ref: String = "local:session",
+        initial: ThreadHistoryReadResponse
+    ) async throws -> (wire: BoardHarness, hub: HubScope, handle: SessionScopeHandle, task: Task<SessionCommand?, Error>) {
+        let wire = try BoardHarness(results: ["ping": "{}"])
         let storage = InMemoryPersistence()
         let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
                                settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
         try await wire.connect()
         let handle = hub.open(ref)
-        defer { handle.release() }
+        try await answerRead(wire, initial)
         try await settled("the session supports compaction") { handle.scope.supports(.compact) }
         try handle.scope.composer.setText("/compact")
         let compacting = Task { try await handle.scope.submitComposer() }
         _ = try #require(await wire.next("thread/compact/start"))
-        // The connection starts the call's limit after its frame has gone out,
-        // and time must not move before that.
         await until { wire.clock.hasSleeper(until: .seconds(30)) }
         wire.clock.advance(by: .seconds(20))
-        // The hub answered the heartbeat, so the connection outlasts the call.
         await until { wire.clock.hasSleeper(until: .seconds(40)) }
         wire.clock.advance(by: .seconds(10))
+        return (wire, hub, handle, compacting)
+    }
+
+    /// A timed-out compaction call rereads the latest window and succeeds only
+    /// when the reread confirms the session is compacting or recorded a newer
+    /// compaction entry.
+    @Test(arguments: [true, false])
+    func aTimedOutCompactionSucceedsWhenRereadConfirmsCompaction(stillRunning: Bool) async throws {
+        let ref = "local:session"
+        var initial = Kit.read([Self.compactionTurn(0)])
+        initial.thread.evener.ref = ref
+        initial.thread.evener.capabilities.compact = true
+        let (wire, _, handle, compacting) = try await startTimedOutCompaction(ref: ref, initial: initial)
+        defer { handle.release() }
+
+        var refreshed = initial
+        if stillRunning {
+            refreshed.thread.status = ThreadStatus(type: ThreadStatusValue.active)
+        } else {
+            refreshed = Kit.read([Self.compactionTurn(0), Self.compactionTurn(1)], length: 101)
+            refreshed.thread.evener.ref = ref
+            refreshed.thread.evener.capabilities.compact = true
+        }
+        try await answerRead(wire, refreshed)
+
         #expect(try await compacting.value == nil)
         #expect(handle.scope.composer.draft.text.isEmpty)
+        #expect(wire.session.isConnected)
+        await wire.close()
+    }
+
+    enum UnconfirmedCompactionReread: CaseIterable, Sendable {
+        case unchangedIdle, runningModelTurn, failedRead
+    }
+
+    @Test(arguments: UnconfirmedCompactionReread.allCases)
+    func aTimedOutCompactionPreservesTheDraftWhenRereadDoesNotConfirmIt(_ outcome: UnconfirmedCompactionReread) async throws {
+        let ref = "local:session"
+        var initial = Kit.read([Self.compactionTurn(0)])
+        initial.thread.evener.ref = ref
+        initial.thread.evener.capabilities.compact = true
+        let (wire, _, handle, compacting) = try await startTimedOutCompaction(ref: ref, initial: initial)
+        defer { handle.release() }
+
+        switch outcome {
+        case .unchangedIdle:
+            try await answerRead(wire, initial)
+        case .runningModelTurn:
+            var runningTurn = initial
+            runningTurn.thread.status = ThreadStatus(type: ThreadStatusValue.active)
+            runningTurn.thread.evener.activeTurnId = "turn_9"
+            runningTurn.thread.evener.capabilities.send = false
+            try await answerRead(wire, runningTurn)
+        case .failedRead:
+            let readFrame = try #require(await wire.next("evener/thread/history/read"))
+            wire.fail(readFrame)
+        }
+
+        await #expect(throws: HubConnectionError.timedOut) { _ = try await compacting.value }
+        #expect(handle.scope.composer.draft.text == "/compact")
         #expect(wire.session.isConnected)
         await wire.close()
     }

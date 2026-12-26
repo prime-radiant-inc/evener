@@ -1,11 +1,11 @@
-import { matchBuiltinInvocation, RequestTimeoutError, WireError } from "@evener/appwire-client";
+import { matchBuiltinInvocation, RequestTimeoutError, type Turn, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { buildCommands, type PaletteRunContext, sessionBuiltinCommands } from "../../../shell/palette/commands";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
-import { ALL_CAPABILITIES as CAPS } from "../../../threadTestUtils";
+import { ALL_CAPABILITIES as CAPS, type TestThreadOverrides, testThread } from "../../../threadTestUtils";
 import { runBuiltinCommand } from "./builtinCommand";
 
 function connectFake(): FakeClient {
@@ -118,14 +118,88 @@ test("a successful argless command (no self-toast) resolves ok with no toast pus
   expect(pushes).toEqual([]);
 });
 
-test("a compaction that outlasts its request is not shown as a failure", async () => {
-  const fake = await seedThread("ref_a");
+function compactionTurn(entry: number): Turn {
+  const id = `item_compaction_${entry}`;
+  return {
+    id: `turn_${entry}`,
+    itemsView: "full",
+    status: "completed",
+    items: [
+      {
+        id,
+        transcriptKey: id,
+        position: { entry, item: 0 },
+        transcriptEntryIndex: entry,
+        turnId: `turn_${entry}`,
+        type: "systemMessage",
+        eventKind: "compaction",
+        text: "summary",
+        status: "completed",
+      },
+    ],
+  };
+}
+
+test.each<[string, TestThreadOverrides]>([
+  ["is compacting on reread", { status: { type: "active" } }],
+  [
+    "recorded a newer compaction entry on reread",
+    { status: { type: "idle" }, turns: [compactionTurn(1), compactionTurn(2)] },
+  ],
+])("a timed-out compaction succeeds when the session %s", async (_state, after) => {
+  const fake = await seedThread("ref_a", { turns: [compactionTurn(1)] });
   fake.on("thread/compact/start", () => {
+    fake.on("thread/read", () => ({ thread: testThread("ref_a", after) }));
     throw new RequestTimeoutError("no answer in time");
   });
   const match = matchBuiltinInvocation("/compact", allBuiltins())!;
   expect(await runBuiltinCommand(match, runCtx("ref_a"))).toEqual({ ok: true });
+  expect(fake.calls.at(-1)?.method).toBe("thread/read");
+  expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe(after.status?.type);
   expect(pushes).toEqual([]);
+});
+
+test.each<[string, (fake: FakeClient) => void]>([
+  [
+    "never started compacting",
+    (fake) => {
+      fake.on("thread/read", () => ({ thread: testThread("ref_a", { turns: [compactionTurn(1)] }) }));
+    },
+  ],
+  [
+    "is only running a model turn",
+    (fake) => {
+      fake.on("thread/read", () => ({
+        thread: testThread("ref_a", {
+          status: { type: "active" },
+          turns: [compactionTurn(1)],
+          evener: {
+            ref: "ref_a",
+            activeTurnId: "turn_9",
+            capabilities: { ...CAPS, send: false },
+            queue: { revision: 0 },
+          },
+        }),
+      }));
+    },
+  ],
+  [
+    "cannot be reread after the timeout",
+    (fake) => {
+      fake.on("thread/read", () => {
+        throw new RequestTimeoutError("read timed out too");
+      });
+    },
+  ],
+])("a timed-out compaction fails and preserves the command when the session %s", async (_state, onTimeout) => {
+  const fake = await seedThread("ref_a", { turns: [compactionTurn(1)] });
+  fake.on("thread/compact/start", () => {
+    onTimeout(fake);
+    throw new RequestTimeoutError("no answer in time");
+  });
+  const match = matchBuiltinInvocation("/compact", allBuiltins())!;
+  expect(await runBuiltinCommand(match, runCtx("ref_a"))).toMatchObject({ ok: false });
+  expect(pushes.map((push) => push.kind)).toEqual(["error"]);
 });
 
 test.each([

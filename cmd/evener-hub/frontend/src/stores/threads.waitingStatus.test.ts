@@ -45,20 +45,12 @@ function change(facts: SessionFacts): void {
   fake.emitNotification(statusFrame(facts.status));
 }
 
-const model = () => threadsStore.getState().threads.get(REF);
 const reads = () => fake.calls.filter((call) => call.method === "thread/read").length;
 
 // Lets every read already started answer and publish, and any read that
 // publication starts in turn.
 async function settle(): Promise<void> {
   for (let i = 0; i < 5; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-}
-
-async function open(facts: SessionFacts): Promise<void> {
-  session = facts;
-  await threadsStore.getState().ensureThread(REF);
-  await settle();
-  fake.calls.length = 0;
 }
 
 beforeEach(() => {
@@ -69,7 +61,25 @@ beforeEach(() => {
 });
 afterEach(() => resetThreadsStoreForTests());
 
-describe("a status frame that leaves out what the session waits for", () => {
+describe.each([
+  {
+    owner: "an open session",
+    claim: () => threadsStore.getState().ensureThread(REF),
+    model: () => threadsStore.getState().threads.get(REF),
+  },
+  {
+    owner: "a watched session",
+    claim: () => threadsStore.getState().watchThread(REF),
+    model: () => threadsStore.getState().watchedThreads.get(REF),
+  },
+])("a status frame that leaves out what $owner waits for", ({ claim, model }) => {
+  async function open(facts: SessionFacts): Promise<void> {
+    session = facts;
+    await claim();
+    await settle();
+    fake.calls.length = 0;
+  }
+
   test.each([
     { asked: { askPending: true }, waits: { askPending: true, awaitingAnswer: false } },
     { asked: { awaitingAnswer: true }, waits: { askPending: false, awaitingAnswer: true } },
@@ -123,8 +133,13 @@ describe("a status frame that leaves out what the session waits for", () => {
       return answered === 1 ? markResponseCut(response, cut) : response;
     });
 
-    const opening = threadsStore.getState().ensureThread(REF);
-    await emitAtResponseCut(cut, REF, () => change({ status: "awaiting", askPending: true }));
+    const opening = claim();
+    await emitAtResponseCut(
+      cut,
+      REF,
+      () => change({ status: "awaiting", askPending: true }),
+      () => model() !== undefined,
+    );
     await opening;
     await settle();
 
