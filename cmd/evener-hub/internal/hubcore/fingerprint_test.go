@@ -3,6 +3,7 @@ package hubcore
 import (
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,7 @@ var fingerprintShownRosterFields = []string{
 type fieldStep struct {
 	op    byte
 	field string
+	index int
 }
 
 type changeKind uint8
@@ -78,7 +80,13 @@ func stepName(steps []fieldStep) string {
 		case 'p':
 			b.WriteByte('*')
 		case 's':
-			b.WriteString("[]")
+			if s.index == 0 {
+				b.WriteString("[]")
+			} else {
+				b.WriteByte('[')
+				b.WriteString(strconv.Itoa(s.index))
+				b.WriteByte(']')
+			}
 		case 'm':
 			b.WriteString("{}")
 		}
@@ -99,7 +107,11 @@ func collectFieldChanges(typ reflect.Type, path string, steps []fieldStep, out *
 		})
 		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'p'}), out, unexported)
 	case reflect.Slice:
-		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 's'}), out, unexported)
+		// fillNonZero gives every slice two elements; walk both so a hash
+		// that reads only one element is caught.
+		for index := range 2 {
+			collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 's', index: index}), out, unexported)
+		}
 	case reflect.Map:
 		*out = append(*out, fieldChange{
 			name: stepName(steps) + " (map key)", path: path, steps: slices.Clone(steps),
@@ -144,7 +156,7 @@ func changeLeafAt(v reflect.Value, steps []fieldStep, kind changeKind) bool {
 	case 'p':
 		return !v.IsNil() && changeLeafAt(v.Elem(), steps[1:], kind)
 	case 's':
-		return v.Len() > 0 && changeLeafAt(v.Index(0), steps[1:], kind)
+		return s.index < v.Len() && changeLeafAt(v.Index(s.index), steps[1:], kind)
 	case 'm':
 		keys := sortedMapKeys(v)
 		if len(keys) == 0 {
@@ -413,6 +425,24 @@ func TestFingerprintTreatsEquivalentValuesAlike(t *testing.T) {
 		baseFP := fingerprintOfEntry(base)
 		if got := fingerprintOfEntry(same); got != baseFP {
 			t.Errorf("equivalent roster entries hash differently: %d vs %d", got, baseFP)
+		}
+		if !slices.Equal(same.RunningSubagentIDs, []string{"b", "a"}) {
+			t.Errorf("fingerprinting reordered RunningSubagentIDs: %v, want [b a]", same.RunningSubagentIDs)
+		}
+		if len(same.RunningJobs) != 2 || same.RunningJobs[0].JobID != "2" || same.RunningJobs[1].JobID != "1" {
+			t.Errorf("fingerprinting reordered RunningJobs: %+v, want ids [2 1]", same.RunningJobs)
+		}
+		if len(same.CompletedJobs) != 2 || same.CompletedJobs[0].JobID != "4" || same.CompletedJobs[1].JobID != "3" {
+			t.Errorf("fingerprinting reordered CompletedJobs: %+v, want ids [4 3]", same.CompletedJobs)
+		}
+		if len(same.Watches) != 2 || same.Watches[0].ID != "w2" || same.Watches[1].ID != "w1" {
+			t.Errorf("fingerprinting reordered Watches: %+v, want ids [w2 w1]", same.Watches)
+		}
+		if child := same.ChildWatches["a"]; len(child) != 2 || child[0].ID != "y" || child[1].ID != "x" {
+			t.Errorf("fingerprinting reordered ChildWatches[a]: %+v, want ids [y x]", same.ChildWatches["a"])
+		}
+		if child := same.ChildWatches["b"]; len(child) != 1 || child[0].ID != "z" {
+			t.Errorf("fingerprinting reordered ChildWatches[b]: %+v, want id [z]", same.ChildWatches["b"])
 		}
 		absentTasks := base
 		absentTasks.Tasks = nil

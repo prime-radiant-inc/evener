@@ -59,6 +59,7 @@ func hasListedLeaf(prefix string) bool {
 }
 
 // fillNonZero sets v, and everything reachable from it, to non-zero values.
+// Slices get two equal elements so walkers can change later elements too.
 func fillNonZero(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.String:
@@ -82,8 +83,9 @@ func fillNonZero(v reflect.Value) {
 			}
 		}
 	case reflect.Slice:
-		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
 		fillNonZero(v.Index(0))
+		fillNonZero(v.Index(1))
 	case reflect.Map:
 		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
 		fillNonZero(key)
