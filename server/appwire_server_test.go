@@ -217,6 +217,9 @@ func TestServerAppWireGoalSetWithoutGoalFuncIsUnavailable(t *testing.T) {
 	if resp.Kind() != appwire.MessageError {
 		t.Fatalf("resp=%v, want error when goalFunc unwired", resp.Kind())
 	}
+	if resp.Error.Error.Code != appwire.CodeUnavailable {
+		t.Fatalf("error=%+v, want Unavailable when goalFunc is unwired", resp.Error.Error)
+	}
 }
 
 func TestServerAppWireTurnStartAcceptsCodexInput(t *testing.T) {
