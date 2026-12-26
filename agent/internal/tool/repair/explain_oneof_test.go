@@ -951,6 +951,22 @@ func TestExplainSchemaError_OneOfGateRows(t *testing.T) {
 			reject: []string{"Example:"},
 		},
 		{
+			name: "value-constrained not arm without required list is not judged",
+			params: fields(
+				"type", "object",
+				"properties", fields("mode", fields("type", "string"), "extra", fields("type", "boolean")),
+				"required", []any{"mode"},
+				"oneOf", []any{
+					fields("not", fields("properties", fields("mode", fields("enum", []any{"off"})))),
+					fields("not", fields("required", []any{"extra"})),
+				},
+			),
+			args:   map[string]any{"mode": "off", "extra": true},
+			field:  "",
+			loc:    "/oneOf/0/not",
+			reject: []string{"Example:"},
+		},
+		{
 			name: "deep nested required omits example",
 			params: rootGateParams(
 				"opts",
