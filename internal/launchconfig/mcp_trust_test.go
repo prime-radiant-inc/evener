@@ -482,6 +482,33 @@ func TestPerFileMCPTrustDistinguishesChangedFromUntrustedAndReadsLegacyMeta(t *t
 	if got := statusMap(); got[own] != TrustChanged || got[fileA] != TrustTrusted || got[fileB] != TrustUntrusted {
 		t.Fatalf("after editing backfilled own mcp.json: %v", got)
 	}
+
+	// Two absolute paths that clean lexically to the same string but reach distinct
+	// files because one traverses a symlink before ".." must both be listed and
+	// independently approvable.
+	rootA, rootB := t.TempDir(), t.TempDir()
+	realA := filepath.Join(rootA, "real.json")
+	realB := filepath.Join(rootB, "real.json")
+	nestedB := filepath.Join(rootB, "nested")
+	if err := os.MkdirAll(nestedB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nestedB, filepath.Join(rootA, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, realA, `{"mcpServers":{"one":{"command":"/bin/true"}}}`)
+	writeFile(t, realB, `{"mcpServers":{"two":{"command":"/bin/true"}}}`)
+	viaSymlinkParent := rootA + "/sub/../real.json"
+	writeApprovedLaunchFile(t, stateRoot, dir, LayerProject, Layer{MCPConfigs: []string{realA, viaSymlinkParent}})
+	namedStatuses, err := NamedMCPStatuses(stateRoot, dir, []string{realA, viaSymlinkParent})
+	if err != nil || len(namedStatuses) != 2 {
+		t.Fatalf("NamedMCPStatuses for distinct symlink-parent targets = %+v, err = %v; want 2 distinct files", namedStatuses, err)
+	}
+	for _, st := range namedStatuses {
+		if err := ApproveMCP(stateRoot, dir, st.Hash, time.Now()); err != nil {
+			t.Fatalf("ApproveMCP(%s): %v", st.Path, err)
+		}
+	}
 }
 
 func mustHashFile(t *testing.T, path string) string {

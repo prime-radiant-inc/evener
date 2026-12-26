@@ -138,6 +138,11 @@ func assertNoEscape(t *testing.T, root string, layer Layer) {
 			t.Fatalf("repo layer path escapes sandbox: %q not within %q", p, root)
 		}
 	}
+	if layer.WorktreeDir != "" {
+		if filepath.IsAbs(layer.WorktreeDir) || !withinRoot(root, filepath.Join(root, layer.WorktreeDir)) {
+			t.Fatalf("repo layer worktree_dir escapes sandbox: %q not within %q", layer.WorktreeDir, root)
+		}
+	}
 }
 
 // assertAllAbsolute verifies resolvePaths dropped every relative path

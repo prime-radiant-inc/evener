@@ -186,6 +186,15 @@ func TestResolveRepoFileConfinesAllPathsAndSymlinksToCheckout(t *testing.T) {
 	if err := os.Symlink(outsideHop, filepath.Join(f.cwd, "prompts", "bounce.md")); err != nil {
 		t.Fatal(err)
 	}
+	// A decoy at <cwd>/zshrc makes lexical Clean(<cwd>/escape-dir/../zshrc)
+	// resolve to an existing in-repo file while OS traversal opens <outside>/zshrc.
+	writeFile(t, filepath.Join(f.cwd, "zshrc"), "decoy")
+	if err := os.Symlink(filepath.Join(f.cwd, "escape-dir")+"/../zshrc", filepath.Join(f.cwd, "uncleaned-abs-escape.prof")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("out", "linked-trace.json"), filepath.Join(f.cwd, "intra-missing-trace.link")); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name           string
@@ -248,16 +257,50 @@ func TestResolveRepoFileConfinesAllPathsAndSymlinksToCheckout(t *testing.T) {
 			},
 		},
 		{
-			name: "intra-repo symlink and non-existent output subdirectory allowed",
+			name:      "absolute symlink target traversing symlinked dir before parent escape refused",
+			repoTOML:  "cpu_profile = \"uncleaned-abs-escape.prof\"\n",
+			wantField: "cpu_profile",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.CPUProfile != "" {
+					t.Fatalf("CPUProfile = %q, want uncleaned absolute symlink target refused", eff.CPUProfile)
+				}
+			},
+		},
+		{
+			name:      "absolute and escaping worktree_dir refused in launch.toml",
+			repoTOML:  "worktree_dir = " + strconvQuote(filepath.Join(outside, "wt")) + "\n",
+			wantField: "worktree_dir",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.WorktreeDir != "" {
+					t.Fatalf("WorktreeDir = %q, want absolute worktree_dir refused in launch.toml", eff.WorktreeDir)
+				}
+			},
+		},
+		{
+			name:      "symlink-escaping worktree_dir refused in launch.toml",
+			repoTOML:  "worktree_dir = \"escape-dir/wt\"\n",
+			wantField: "worktree_dir",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.WorktreeDir != "" {
+					t.Fatalf("WorktreeDir = %q, want symlink-escaping worktree_dir refused", eff.WorktreeDir)
+				}
+			},
+		},
+		{
+			name: "intra-repo symlink including missing output target and relative worktree_dir allowed",
 			repoTOML: "system_prompt_mode = \"file\"\n" +
 				"system_prompt_file = \"prompts/active.md\"\n" +
-				"trace_file = \"out/trace.json\"\n",
+				"trace_file = \"intra-missing-trace.link\"\n" +
+				"worktree_dir = \".evener/worktrees\"\n",
 			checkEffective: func(t *testing.T, cwd string, eff Layer) {
 				if want := filepath.Join(cwd, "prompts", "active.md"); eff.SystemPromptFile != want {
 					t.Fatalf("SystemPromptFile = %q, want %q", eff.SystemPromptFile, want)
 				}
-				if want := filepath.Join(cwd, "out", "trace.json"); eff.TraceFile != want {
+				if want := filepath.Join(cwd, "intra-missing-trace.link"); eff.TraceFile != want {
 					t.Fatalf("TraceFile = %q, want %q", eff.TraceFile, want)
+				}
+				if eff.WorktreeDir != ".evener/worktrees" {
+					t.Fatalf("WorktreeDir = %q, want relative .evener/worktrees preserved", eff.WorktreeDir)
 				}
 			},
 		},

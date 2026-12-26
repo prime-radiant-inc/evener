@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/identifier"
 )
 
 var (
@@ -101,7 +102,7 @@ func mcpFileKey(cwd, path string) string {
 	} else {
 		root = canonicalOrClean(cwd)
 	}
-	if root != "" && withinCanonicalDir(root, canonPath) {
+	if root != "" && identifier.PathUnder(canonPath, root) {
 		if rel, err := filepath.Rel(root, canonPath); err == nil {
 			return filepath.ToSlash(rel)
 		}
@@ -113,14 +114,23 @@ func canonicalOrClean(path string) string {
 	if path == "" {
 		return ""
 	}
-	clean := filepath.Clean(path)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
 	}
-	if resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		return filepath.Join(resolvedParent, filepath.Base(clean))
+	trimmed := strings.TrimRight(path, `/\`)
+	if i := strings.LastIndexAny(trimmed, `/\`); i >= 0 {
+		base := trimmed[i+1:]
+		if base != "" && base != "." && base != ".." {
+			parent := trimmed[:i]
+			if parent == "" {
+				parent = string(trimmed[i])
+			}
+			if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
+				return filepath.Join(resolvedParent, base)
+			}
+		}
 	}
-	return clean
+	return filepath.Clean(path)
 }
 
 // NamedMCPStatuses reports the MCP config files that launch files name in cwd's

@@ -309,16 +309,17 @@ func TestServeLearnsWhichMCPFilesTheProjectNamed(t *testing.T) {
 	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "openai", Model: "gpt-test"}); err != nil {
 		t.Fatal(err)
 	}
-	var users []string
+	var users, projects []string
 	deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
 		users = cfg.UserMCPConfigFiles
+		projects = cfg.ProjectMCPConfigFiles
 		return nil, errNoSessionToday
 	}
 	args = append([]string{"--resume", sessionID, "--dir", dir, "--state-dir", stateDir, "--run-dir", t.TempDir()}, launchconfig.ToArgs(resolved)...)
 	if err := runServeWithDeps(args, deps); !errors.Is(err, errNoSessionToday) {
 		t.Fatalf("serve resume error = %v, want the session-creation failure", err)
 	}
-	if !slices.Equal(users, []string{mine}) {
-		t.Fatalf("a resume hears that the user names %q, want %q", users, mine)
+	if !slices.Equal(users, []string{mine}) || !slices.Equal(projects, []string{named}) {
+		t.Fatalf("a resume hears user files %q and project files %q, want %q and %q", users, projects, []string{mine}, []string{named})
 	}
 }

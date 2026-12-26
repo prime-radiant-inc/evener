@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -117,6 +118,13 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	if repoStatus.Trust == TrustTrusted {
 		repo, repoDiags = resolvePaths(LayerRepo, repo, inRepo)
 		diags = append(diags, repoDiags...)
+		if repo.WorktreeDir != "" {
+			wtRoot := cmp.Or(project.CanonicalPath, cwd)
+			if err := validateRepoWorktreeDir(fs, wtRoot, repo.WorktreeDir); err != nil {
+				diags = append(diags, Diagnostic{Layer: LayerRepo, Field: "worktree_dir", Message: err.Error()})
+				repo.WorktreeDir = ""
+			}
+		}
 		layers[LayerRepo] = repo
 		namedMCP = append(namedMCP, repo.MCPConfigs...)
 	}
@@ -315,9 +323,20 @@ func repoFilePath(fs afero.Fs, dir, path string) (string, error) {
 	return joined, nil
 }
 
+// validateRepoWorktreeDir checks a worktree_dir declared in .evener/launch.toml
+// while leaving its relative spelling intact so main-checkout worktree creation
+// keeps its relative semantics.
+func validateRepoWorktreeDir(fs afero.Fs, root, dir string) error {
+	if filepath.Clean(dir) == "." {
+		return fmt.Errorf("subpath required: %q", dir)
+	}
+	_, err := repoFilePath(fs, root, dir)
+	return err
+}
+
 // validateNoRepoSymlinkEscape walks each component from dir to joined on the OS
-// filesystem and rejects any symlink (including a dangling link or an
-// intermediate hop outside dir) whose resolution leaves canonical dir.
+// filesystem in traversal order and rejects any symlink whose resolution (or
+// intermediate hop) leaves canonical dir.
 func validateNoRepoSymlinkEscape(fs afero.Fs, dir, joined, rawPath string) error {
 	if _, ok := fs.(*afero.OsFs); !ok {
 		return nil
@@ -333,7 +352,8 @@ func validateNoRepoSymlinkEscape(fs afero.Fs, dir, joined, rawPath string) error
 	if rel == "." {
 		return nil
 	}
-	if _, err := resolveContainedInRepo(canonDir, canonDir, rel, 0); err != nil {
+	resolved, err := resolveContainedInRepo(canonDir, canonDir, rel, true, 0)
+	if err != nil || !identifier.PathUnder(resolved, canonDir) {
 		return fmt.Errorf("path escapes repo: %q", rawPath)
 	}
 	return nil
@@ -341,31 +361,47 @@ func validateNoRepoSymlinkEscape(fs afero.Fs, dir, joined, rawPath string) error
 
 const maxRepoSymlinkHops = 64
 
-func resolveContainedInRepo(canonDir, cur, rel string, depth int) (string, error) {
+func resolveContainedInRepo(canonDir, cur, raw string, entered bool, depth int) (string, error) {
 	if depth > maxRepoSymlinkHops {
 		return "", errors.New("too many symlinks")
 	}
-	for comp := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+	missing := false
+	for comp := range strings.SplitSeq(filepath.ToSlash(filepath.FromSlash(raw)), "/") {
+		if cur == canonDir {
+			entered = true
+		}
 		switch comp {
 		case "", ".":
 			continue
 		case "..":
+			if missing {
+				return "", errors.New("parent traversal after missing component")
+			}
 			cur = filepath.Dir(cur)
-			if !withinCanonicalDir(canonDir, cur) {
+			if entered && !identifier.PathUnder(cur, canonDir) {
+				return "", errors.New("escapes repo")
+			}
+			if !entered && !identifier.PathUnder(canonDir, cur) {
 				return "", errors.New("escapes repo")
 			}
 			continue
 		}
 		next := filepath.Join(cur, comp)
-		if !withinCanonicalDir(canonDir, next) {
+		if entered && !identifier.PathUnder(next, canonDir) {
 			return "", errors.New("escapes repo")
+		}
+		if missing {
+			cur = next
+			continue
 		}
 		info, err := os.Lstat(next)
 		if errors.Is(err, os.ErrNotExist) {
-			if depth > 0 {
-				return "", errors.New("dangling symlink")
+			if !entered {
+				return "", errors.New("escapes repo")
 			}
-			return next, nil
+			missing = true
+			cur = next
+			continue
 		}
 		if err != nil {
 			return "", err
@@ -376,36 +412,45 @@ func resolveContainedInRepo(canonDir, cur, rel string, depth int) (string, error
 				return "", err
 			}
 			base := filepath.Dir(next)
+			subEntered := entered
 			if filepath.IsAbs(target) {
-				cleanTarget := filepath.Clean(target)
-				if !withinCanonicalDir(canonDir, cleanTarget) {
-					return "", errors.New("escapes repo")
-				}
-				relTarget, err := filepath.Rel(canonDir, cleanTarget)
-				if err != nil {
-					return "", err
-				}
-				base, target = canonDir, relTarget
+				vol := filepath.VolumeName(target)
+				base = vol + string(filepath.Separator)
+				target = strings.TrimPrefix(filepath.FromSlash(target), vol)
+				subEntered = false
 			}
-			resolved, err := resolveContainedInRepo(canonDir, base, target, depth+1)
+			resolved, err := resolveContainedInRepo(canonDir, base, target, subEntered, depth+1)
 			if err != nil {
 				return "", err
+			}
+			if entered {
+				if !identifier.PathUnder(resolved, canonDir) {
+					return "", errors.New("escapes repo")
+				}
+			} else if identifier.PathUnder(resolved, canonDir) {
+				entered = true
+			} else if !identifier.PathUnder(canonDir, resolved) {
+				return "", errors.New("escapes repo")
 			}
 			cur = resolved
 			continue
 		}
+		if !entered {
+			if identifier.PathUnder(next, canonDir) {
+				entered = true
+			} else if !identifier.PathUnder(canonDir, next) {
+				return "", errors.New("escapes repo")
+			}
+		}
 		cur = next
 	}
-	return cur, nil
-}
-
-func withinCanonicalDir(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
+	if entered && !identifier.PathUnder(cur, canonDir) {
+		return "", errors.New("escapes repo")
 	}
-	slash := filepath.ToSlash(rel)
-	return slash != ".." && !strings.HasPrefix(slash, "../")
+	if !entered && !identifier.PathUnder(canonDir, cur) {
+		return "", errors.New("escapes repo")
+	}
+	return cur, nil
 }
 
 // projectFilePath resolves a path named by <dir>/.evener/launch.local.toml. An
