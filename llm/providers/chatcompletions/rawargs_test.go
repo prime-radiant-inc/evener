@@ -352,49 +352,45 @@ func assertRawArgsByIndex(t *testing.T, got, want [][]byte) {
 // on the non-streaming chatcompletions decode path.
 func TestRawArgs_NonStream(t *testing.T) {
 	t.Parallel()
-	utf8 := `{"path":"` + "\xff" + `file.txt"}`
+	invalidUTF8 := `{"path":"` + "\xff" + `file.txt"}`
 	nonCanonical := `{ "b" : 2 , "a" : 1 }`
 	first := `{ "first" : "` + "\xff" + `" }`
 	second := `{ "second" : "` + "\xfe" + `" }`
 	tests := []struct {
 		name              string
-		body              func(*testing.T) []byte
+		body              []byte
 		want              [][]byte
 		rejectReplacement bool
 	}{
 		{
 			name:              "invalid UTF-8 survives",
-			body:              func(t *testing.T) []byte { return rawArgsBody(t, utf8) },
-			want:              [][]byte{[]byte(utf8)},
+			body:              rawArgsBody(t, invalidUTF8),
+			want:              [][]byte{[]byte(invalidUTF8)},
 			rejectReplacement: true,
 		},
 		{
 			name: "non-canonical JSON survives",
-			body: func(t *testing.T) []byte { return rawArgsBody(t, nonCanonical) },
+			body: rawArgsBody(t, nonCanonical),
 			want: [][]byte{[]byte(nonCanonical)},
 		},
 		{
 			name: "null arguments fall back to empty",
-			body: func(*testing.T) []byte {
-				return []byte(`{"id":"r1","model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":null}}]},"finish_reason":"tool_calls"}]}`)
-			},
+			body: []byte(`{"id":"r1","model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":null}}]},"finish_reason":"tool_calls"}]}`),
 			want: [][]byte{[]byte("")},
 		},
 		{
 			name: "multiple tool calls keep their index",
-			body: func(*testing.T) []byte {
-				return []byte(`{"id":"chatcmpl-1","model":"m-wire","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[` +
-					`{"id":"call_1","type":"function","function":{"name":"first","arguments":` + string(jsonStringToken(first)) + `}},` +
-					`{"id":"call_2","type":"function","function":{"name":"second","arguments":` + string(jsonStringToken(second)) + `}}` +
-					`]},"finish_reason":"tool_calls"}]}`)
-			},
+			body: []byte(`{"id":"chatcmpl-1","model":"m-wire","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[` +
+				`{"id":"call_1","type":"function","function":{"name":"first","arguments":` + string(jsonStringToken(first)) + `}},` +
+				`{"id":"call_2","type":"function","function":{"name":"second","arguments":` + string(jsonStringToken(second)) + `}}` +
+				`]},"finish_reason":"tool_calls"}]}`),
 			want: [][]byte{[]byte(first), []byte(second)},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := decodeRawArgsCompleteMany(t, tt.body(t))
+			got := decodeRawArgsCompleteMany(t, tt.body)
 			assertRawArgsByIndex(t, got, tt.want)
 			if tt.rejectReplacement {
 				for _, args := range got {
@@ -411,74 +407,67 @@ func TestRawArgs_NonStream(t *testing.T) {
 // the streaming chatcompletions decode path.
 func TestRawArgs_Stream(t *testing.T) {
 	t.Parallel()
-	utf8 := `{"path":"` + "\xff" + `file.txt"}`
+	invalidUTF8 := `{"path":"` + "\xff" + `file.txt"}`
 	nonCanonical := `{ "b" : 2 , "a" : 1 }`
 	first := `{ "first" : "` + "\xff" + `" }`
 	second := `{ "second" : "` + "\xfe" + `" }`
 	duplicate := `{"path":"a"}`
+	chunk := func(calls string) string {
+		return "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[" + calls + "]}}]}\n\n"
+	}
+	call := func(index int, id, name, frag string) string {
+		return `{"index":` + strconv.Itoa(index) + `,"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + string(jsonStringToken(frag)) + `}}`
+	}
+	firstFrag := []string{`{"first":`, `"a`, `\u00e9"}`}
+	secondFrag := []string{`{"second":`, `"b`, `\\c"}`}
+	interleavedSSE := chunk(call(0, "call_1", "first", firstFrag[0])+","+call(1, "call_2", "second", secondFrag[0])) +
+		chunk(call(1, "call_2", "second", secondFrag[1])+","+call(0, "call_1", "first", firstFrag[1])) +
+		chunk(call(0, "call_1", "first", firstFrag[2])+","+call(1, "call_2", "second", secondFrag[2])) +
+		"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+		"data: [DONE]\n\n"
 	tests := []struct {
 		name              string
-		body              func(*testing.T) string
+		body              string
 		want              [][]byte
 		rejectReplacement bool
 	}{
 		{
 			name:              "invalid UTF-8 survives",
-			body:              func(*testing.T) string { return rawArgsStreamSSE(utf8) },
-			want:              [][]byte{[]byte(utf8)},
+			body:              rawArgsStreamSSE(invalidUTF8),
+			want:              [][]byte{[]byte(invalidUTF8)},
 			rejectReplacement: true,
 		},
 		{
 			name: "non-canonical JSON survives",
-			body: func(*testing.T) string { return rawArgsStreamSSE(nonCanonical) },
+			body: rawArgsStreamSSE(nonCanonical),
 			want: [][]byte{[]byte(nonCanonical)},
 		},
 		{
 			name: "null arguments fall back to empty",
-			body: func(*testing.T) string {
-				return "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":null}}]}}]}\n\n" +
-					"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
-					"data: [DONE]\n\n"
-			},
+			body: "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":null}}]}}]}\n\n" +
+				"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+				"data: [DONE]\n\n",
 			want: [][]byte{[]byte("")},
 		},
 		{
 			name: "multiple tool calls keep their index",
-			body: func(*testing.T) string {
-				return "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[" +
-					`{"index":0,"id":"call_1","type":"function","function":{"name":"first","arguments":` + string(jsonStringToken(first)) + `}},` +
-					`{"index":1,"id":"call_2","type":"function","function":{"name":"second","arguments":` + string(jsonStringToken(second)) + `}}` +
-					"]}}]}\n\n" +
-					"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
-					"data: [DONE]\n\n"
-			},
+			body: "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[" +
+				`{"index":0,"id":"call_1","type":"function","function":{"name":"first","arguments":` + string(jsonStringToken(first)) + `}},` +
+				`{"index":1,"id":"call_2","type":"function","function":{"name":"second","arguments":` + string(jsonStringToken(second)) + `}}` +
+				"]}}]}\n\n" +
+				"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+				"data: [DONE]\n\n",
 			want: [][]byte{[]byte(first), []byte(second)},
 		},
 		{
 			name: "duplicate arguments key keeps the string",
-			body: func(*testing.T) string {
-				return "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":" + string(jsonStringToken(duplicate)) + ",\"arguments\":null}}]}}]}\n\n" +
-					"data: [DONE]\n\n"
-			},
+			body: "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":" + string(jsonStringToken(duplicate)) + ",\"arguments\":null}}]}}]}\n\n" +
+				"data: [DONE]\n\n",
 			want: [][]byte{[]byte(duplicate)},
 		},
 		{
 			name: "interleaved tool calls keep their index",
-			body: func(*testing.T) string {
-				first := []string{`{"first":`, `"a`, `\u00e9"}`}
-				second := []string{`{"second":`, `"b`, `\\c"}`}
-				chunk := func(calls string) string {
-					return "data: {\"id\":\"c1\",\"model\":\"m-wire\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[" + calls + "]}}]}\n\n"
-				}
-				call := func(index int, id, name, frag string) string {
-					return `{"index":` + strconv.Itoa(index) + `,"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + string(jsonStringToken(frag)) + `}}`
-				}
-				return chunk(call(0, "call_1", "first", first[0])+","+call(1, "call_2", "second", second[0])) +
-					chunk(call(1, "call_2", "second", second[1])+","+call(0, "call_1", "first", first[1])) +
-					chunk(call(0, "call_1", "first", first[2])+","+call(1, "call_2", "second", second[2])) +
-					"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
-					"data: [DONE]\n\n"
-			},
+			body: interleavedSSE,
 			want: [][]byte{
 				[]byte(`{"first":"a\u00e9"}`),
 				[]byte(`{"second":"b\\c"}`),
@@ -488,7 +477,7 @@ func TestRawArgs_Stream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := decodeRawArgsStreamMany(t, tt.body(t))
+			got := decodeRawArgsStreamMany(t, tt.body)
 			assertRawArgsByIndex(t, got, tt.want)
 			if tt.rejectReplacement {
 				for _, args := range got {

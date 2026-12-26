@@ -255,23 +255,23 @@ func jsonStringToken(content string) []byte {
 // the non-streaming Messages decode path.
 func TestRawArgs_NonStream(t *testing.T) {
 	t.Parallel()
-	utf8 := `{"path":"` + "\xff" + `file.txt"}`
+	invalidUTF8 := `{"path":"` + "\xff" + `file.txt"}`
 	nonCanonical := `{ "b" : 2 , "a" : 1 }`
 	first := `{ "first" : "` + "\xff" + `" }`
 	second := `{ "second" : "` + "\xfe" + `" }`
 	tests := []struct {
 		name      string
-		body      func(*testing.T) []byte
+		body      []byte
 		wantCalls int
 		check     func(*testing.T, []llm.ToolCallData)
 	}{
 		{
 			name:      "invalid UTF-8 survives",
-			body:      func(t *testing.T) []byte { return rawInputJSON(t, utf8) },
+			body:      rawInputJSON(t, invalidUTF8),
 			wantCalls: 1,
 			check: func(t *testing.T, calls []llm.ToolCallData) {
 				got := []byte(calls[0].WireArguments())
-				want := []byte(utf8)
+				want := []byte(invalidUTF8)
 				if !bytes.Equal(got, want) {
 					t.Fatalf("non-stream Arguments = %q (% x), want %q (% x)", got, got, want, want)
 				}
@@ -282,7 +282,7 @@ func TestRawArgs_NonStream(t *testing.T) {
 		},
 		{
 			name:      "non-canonical JSON keeps canonical arguments and original spelling",
-			body:      func(t *testing.T) []byte { return rawInputJSON(t, nonCanonical) },
+			body:      rawInputJSON(t, nonCanonical),
 			wantCalls: 1,
 			check: func(t *testing.T, calls []llm.ToolCallData) {
 				c := calls[0]
@@ -292,20 +292,16 @@ func TestRawArgs_NonStream(t *testing.T) {
 			},
 		},
 		{
-			name: "null input falls back to one tool call",
-			body: func(*testing.T) []byte {
-				return []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"tool_use","id":"toolu_1","name":"f","input":null}],"stop_reason":"tool_use"}`)
-			},
+			name:      "null input falls back to one tool call",
+			body:      []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"tool_use","id":"toolu_1","name":"f","input":null}],"stop_reason":"tool_use"}`),
 			wantCalls: 1,
 		},
 		{
 			name: "multiple tool calls keep their index",
-			body: func(*testing.T) []byte {
-				return []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-x-wire","content":[` +
-					`{"type":"tool_use","id":"toolu_1","name":"first","input":` + first + `},` +
-					`{"type":"tool_use","id":"toolu_2","name":"second","input":` + second + `}` +
-					`],"stop_reason":"tool_use"}`)
-			},
+			body: []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-x-wire","content":[` +
+				`{"type":"tool_use","id":"toolu_1","name":"first","input":` + first + `},` +
+				`{"type":"tool_use","id":"toolu_2","name":"second","input":` + second + `}` +
+				`],"stop_reason":"tool_use"}`),
 			wantCalls: 2,
 			check: func(t *testing.T, calls []llm.ToolCallData) {
 				assertRawArgsByIndex(t, toolCallArguments(calls), [][]byte{[]byte(first), []byte(second)})
@@ -315,7 +311,7 @@ func TestRawArgs_NonStream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			calls := decodeAnthropicCalls(t, tt.body(t))
+			calls := decodeAnthropicCalls(t, tt.body)
 			if len(calls) != tt.wantCalls {
 				t.Fatalf("got %d tool calls, want %d", len(calls), tt.wantCalls)
 			}
@@ -330,7 +326,7 @@ func TestRawArgs_NonStream(t *testing.T) {
 // streaming Messages decode path.
 func TestRawArgs_Stream(t *testing.T) {
 	t.Parallel()
-	utf8 := `{"path":"` + "\xff" + `file.txt"}`
+	invalidUTF8 := `{"path":"` + "\xff" + `file.txt"}`
 	nonCanonical := `{ "b" : 2 , "a" : 1 }`
 	first := `{ "first" : "` + "\xff" + `" }`
 	second := `{ "second" : "` + "\xfe" + `" }`
@@ -343,17 +339,17 @@ func TestRawArgs_Stream(t *testing.T) {
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	tests := []struct {
 		name      string
-		body      func(*testing.T) string
+		body      string
 		wantCalls int
 		check     func(*testing.T, []llm.ToolCallData)
 	}{
 		{
 			name:      "invalid UTF-8 survives",
-			body:      func(*testing.T) string { return rawArgsAnthropicSSE(utf8) },
+			body:      rawArgsAnthropicSSE(invalidUTF8),
 			wantCalls: 1,
 			check: func(t *testing.T, calls []llm.ToolCallData) {
 				got := []byte(calls[0].WireArguments())
-				want := []byte(utf8)
+				want := []byte(invalidUTF8)
 				if !bytes.Equal(got, want) {
 					t.Fatalf("stream Arguments = %q (% x), want %q (% x)", got, got, want, want)
 				}
@@ -364,7 +360,7 @@ func TestRawArgs_Stream(t *testing.T) {
 		},
 		{
 			name:      "non-canonical JSON survives",
-			body:      func(*testing.T) string { return rawArgsAnthropicSSE(nonCanonical) },
+			body:      rawArgsAnthropicSSE(nonCanonical),
 			wantCalls: 1,
 			check: func(t *testing.T, calls []llm.ToolCallData) {
 				got := []byte(calls[0].WireArguments())
@@ -376,22 +372,20 @@ func TestRawArgs_Stream(t *testing.T) {
 		},
 		{
 			name:      "empty tool input still completes",
-			body:      func(*testing.T) string { return emptyInputSSE },
+			body:      emptyInputSSE,
 			wantCalls: 1,
 		},
 		{
 			name: "multiple tool calls keep their index",
-			body: func(*testing.T) string {
-				return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-x-wire\",\"content\":[],\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}\n\n" +
-					"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"first\",\"input\":{}}}\n\n" +
-					"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + firstToken + "}}\n\n" +
-					"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-					"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"second\",\"input\":{}}}\n\n" +
-					"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + secondToken + "}}\n\n" +
-					"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n" +
-					"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n" +
-					"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-			},
+			body: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-x-wire\",\"content\":[],\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}\n\n" +
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"first\",\"input\":{}}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + firstToken + "}}\n\n" +
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"second\",\"input\":{}}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + secondToken + "}}\n\n" +
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n" +
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n" +
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
 			wantCalls: 2,
 			check: func(t *testing.T, calls []llm.ToolCallData) {
 				assertRawArgsByIndex(t, toolCallArguments(calls), [][]byte{[]byte(first), []byte(second)})
@@ -401,7 +395,7 @@ func TestRawArgs_Stream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			calls := decodeAnthropicStreamCalls(t, tt.body(t))
+			calls := decodeAnthropicStreamCalls(t, tt.body)
 			if len(calls) != tt.wantCalls {
 				t.Fatalf("got %d tool calls, want %d", len(calls), tt.wantCalls)
 			}
