@@ -26,7 +26,8 @@ type Link struct {
 	Min, Max time.Duration // one-way delay of a segment
 	Down     bool          // nothing arrives, nobody is told
 	Refuse   bool          // new connections are refused
-	Met      int           // how often Refuse or Down has stopped somebody
+	Refused  int           // how often Refuse has stopped somebody
+	Held     int           // how often Down has
 	Window   int           // bytes in flight before a writer waits
 	Forgets  time.Duration // how long an accepting half waits for a peer that vanished
 	conns    map[*Conn]bool
@@ -242,7 +243,7 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 	file := filepath.IsAbs(port)
 	for again := time.Second; link.Down && !file || m.Off; again *= 2 {
 		if link.Down && !file {
-			link.Met++
+			link.Held++
 		}
 		select {
 		case <-time.After(again):
@@ -257,7 +258,7 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 	}
 	if l = m.ports[port]; l == nil || l.closed || link.Refuse {
 		if link.Refuse {
-			link.Met++
+			link.Refused++
 		}
 		return nil, os.NewSyscallError("connect", syscall.ECONNREFUSED)
 	}
@@ -440,7 +441,7 @@ func (c *Conn) send(arrive func()) {
 		}
 		if c.link.Down || c.peer.p.On.Off || len(c.held) > 0 {
 			if c.link.Down {
-				c.link.Met++
+				c.link.Held++
 			}
 			c.hold(next)
 			return

@@ -215,12 +215,10 @@ async function stopHub(step, stop) {
   });
   await stop(hub.pid);
 }
-// Waits for a fault of a link to strike somebody, until the function that it returns is called.
-function strikes(step, link, otherwise) {
-  const struck = () => awaited.delete(step);
+// Waits for an effect of a link on somebody, until the function that it returns is called.
+function strikes(step, link, effect, otherwise) {
   awaited.set(step, otherwise);
-  link.onStrike(struck);
-  return () => link.counts.delete(struck);
+  return link.onStrike(effect, () => awaited.delete(step));
 }
 const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), when: step.once ?? opt["crash-when"] });
 
@@ -317,13 +315,13 @@ const DO = {
     machine.restartHub().then((code) => (code === 0 ? awaited.delete(s) : awaited.set(s, `the command ended with ${code}`)));
   },
   cut(c, s) {
-    const over = strikes(s, c.link, "there was no connection to break, and none was refused");
+    const over = strikes(s, c.link, "refused", "there was no connection to break, and none was refused");
     c.link.refuse = true;
-    c.link.reset(s.mode === "silent");
+    if (c.link.reset(s.mode === "silent") > 0) awaited.delete(s);
     lasts(`refuse ${s.on}`, `cut ${s.on}`, s.for, over, () => (c.link.refuse = false));
   },
   stall(c, s) {
-    const over = strikes(s, c.link, "nothing was to be held back");
+    const over = strikes(s, c.link, "held", "nothing was to be held back");
     c.link.down = true;
     lasts(`down ${s.on}`, `stall ${s.on}`, s.for, () => (c.link.due(), over()), () => c.link.heal());
   },

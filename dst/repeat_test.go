@@ -133,6 +133,7 @@ type played struct {
 	Problems []struct{ Kind, Detail string }
 	Asides   []struct{ Detail string }
 	Did      map[string]int
+	Swept    bool
 }
 
 // play runs a plan with some options and returns the traces of the runs, and
@@ -208,6 +209,37 @@ func TestSweepGoesOn(t *testing.T) {
 			traces, _ := play(t, fmt.Sprintf(twoMessages, step), "-sweep", "-limit", "15s")
 			if len(traces) < 2 || traces[0] == traces[1] {
 				t.Errorf("the runs were %v", traces)
+			}
+		})
+	}
+}
+
+// The run after the last moment is how a sweep finds its end: nothing is wrong
+// then. A step whose moment never comes has swept nothing.
+func TestTheEndOfASweepIsNoProblem(t *testing.T) {
+	const wait = `,{"at":3100,"do":"restart","on":"hub"},{"at":3101,"do":"hold","when":{"on":"%s","at":"listens","op":1,"limit":2000,"for":50}}`
+	const late = `,{"at":9000,"do":"remove","on":"web-1","chat":1}`
+	for name, x := range map[string]struct {
+		steps string
+		runs  int // at least
+		left  int // steps that came to nothing, in the last run
+	}{
+		"everything was swept":     {fmt.Sprintf(wait, "hub"), 2, 0},
+		"another step is too late": {fmt.Sprintf(wait, "hub") + late, 2, 1},
+		"there is no such moment":  {fmt.Sprintf(wait, "daemon"), 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runs, out := replay(t, fmt.Sprintf(twoMessages, x.steps), "-sweep")
+			last := runs[len(runs)-1]
+			if len(runs) < x.runs || last.Swept {
+				t.Fatalf("this sweep did not come to its end in %d runs:\n%s", len(runs), out)
+			}
+			if len(last.Problems) != x.left {
+				t.Errorf("the last run has the problems %+v, want %d", last.Problems, x.left)
+			}
+			said := regexp.MustCompile(`(?m)^\d+ runs, (\d+) with problems`).FindSubmatch(out)
+			if len(said) != 2 || (string(said[1]) != "0") != (x.left > 0) {
+				t.Errorf("%d steps came to nothing, but the sweep says:\n%s", x.left, out)
 			}
 		})
 	}
@@ -307,6 +339,66 @@ func TestNoStepIsSilent(t *testing.T) {
 				t.Errorf("the step is silent: %+v", r.Problems)
 			}
 		})
+	}
+}
+
+// The page comes back while its link holds everything, so its connection waits.
+// The cut is over by then: it broke nothing and refused nobody.
+func TestAHeldConnectionIsNotCut(t *testing.T) {
+	runs, out := replay(t, `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},{"at":3100,"do":"reload","on":"web-1","mode":"close","for":1000},
+		{"at":3500,"do":"stall","on":"web-1","for":3000},{"at":3600,"do":"cut","on":"web-1","for":1500}]}`)
+	if did := runs[0].Did; did["stall web"] != 1 || did["cut web"] != 0 {
+		t.Errorf("the plan carried out %v\n%s", did, out)
+	}
+}
+
+// The network of dst/real as well tells what a link broke and refused from what
+// it held back: a step hears only of the effect that it is there for.
+func TestARealLinkTellsItsEffectsApart(t *testing.T) {
+	if os.Getenv("DST_BIN") == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	cmd := exec.Command("node", "--input-type=module", "-e", `
+		import { once } from "node:events";
+		import { connect, createServer } from "node:net";
+		import { Link, Proxy } from "./real/net.mjs";
+		const hub = createServer((s) => s.on("error", () => {}).on("data", (b) => s.write(b))).listen(0, "127.0.0.1");
+		await once(hub, "listening");
+		const proxy = await new Proxy(hub.address().port).listen();
+		const link = new Link("web-1");
+		proxy.links.push(link);
+		const page = () => connect(proxy.port, "127.0.0.1").on("error", () => {});
+		const say = [];
+		const closed = (s) => new Promise((ok) => s.once("close", ok)); // once() ends at a reset
+		const listen = (during) => ["refused", "held"].map((effect) => link.onStrike(effect, () => say.push(during + " " + effect)));
+		const first = page();
+		first.write("dst/web-1");
+		await once(first, "data");
+		const over = listen("break");
+		link.down = link.refuse = true;
+		const gone = closed(first);
+		say.push("broken " + link.reset(false), "broken " + link.reset(false));
+		await gone;
+		const second = page();
+		second.write("dst/web-1");
+		await closed(second);
+		for (const end of over) end();
+		link.down = link.refuse = false;
+		const third = page();
+		third.write("dst/web-1");
+		await once(third, "data");
+		link.down = true;
+		listen("hold");
+		const comes = once(third, "data");
+		third.write("more");
+		setTimeout(() => link.heal(), 100);
+		await comes;
+		console.log(JSON.stringify(say));
+		process.exit();`)
+	out, err := cmd.CombinedOutput()
+	if want := `["broken 1","broken 0","break refused","hold held"]`; err != nil || strings.TrimSpace(string(out)) != want {
+		t.Errorf("%v, the links said %s, want %s", err, out, want)
 	}
 }
 
@@ -423,6 +515,27 @@ func TestShrinkKeepsWhatThePlanGuards(t *testing.T) {
 	_, left, ok := strings.Cut(string(out), "\nplan ")
 	if !ok || !strings.Contains(left, "m1") || !strings.Contains(left, "m2") {
 		t.Errorf("the message that the plan is about is gone:\n%s", out)
+	}
+}
+
+// What a step that came to nothing says holds the step, and so whatever somebody
+// may look for.
+func TestShrinkWantsNoStepThatCameToNothing(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	dir := altered(t, `'/m2 \[/s/"uncaught":\[\]/"uncaught":["second"]/'`)
+	plan := fmt.Sprintf(twoMessages, `,{"at":9000,"do":"remove","on":"web-1","chat":1}`)
+	if err := os.WriteFile(filepath.Join(dir, "plan.json"), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-plan", filepath.Join(dir, "plan.json"), "-hosts", dir, "-root", dir, "-shrink", "-want", "web-1")
+	cmd.Dir = ".."
+	out, _ := cmd.CombinedOutput()
+	_, left, ok := strings.Cut(string(out), "\nplan ")
+	if !ok || !strings.Contains(left, "m2") || strings.Contains(left, `"remove"`) {
+		t.Errorf("the plan was cut down to a step that comes to nothing:\n%s", out)
 	}
 }
 

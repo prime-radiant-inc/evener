@@ -105,7 +105,8 @@ type World struct {
 type Problem struct {
 	Kind   string `json:"kind"`
 	Detail string `json:"detail"`
-	At     int64  `json:"at"` // simulated microseconds
+	At     int64  `json:"at"`              // simulated microseconds
+	Moved  bool   `json:"moved,omitempty"` // the step that -sweep moves never came to its write
 	heard  bool   // it was noticed as it happened, not found by looking
 }
 

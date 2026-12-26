@@ -6,22 +6,24 @@ import { connect, createServer } from "node:net";
 
 export class Link {
   constructor(name, slow = 0) {
-    Object.assign(this, { name, slow, refuse: false, down: false, pipes: new Set(), counts: new Set() });
+    Object.assign(this, { name, slow, refuse: false, down: false, pipes: new Set(), counts: { refused: new Set(), held: new Set() } });
   }
-  // Calls `struck` as soon as the link holds something back, breaks a connection or refuses one.
-  onStrike(struck) {
-    this.counts.add(struck);
+  // Calls `struck` as soon as the link has "refused" a connection or "held" something back, until the function that it
+  // returns is called.
+  onStrike(effect, struck) {
+    this.counts[effect].add(struck);
+    return () => this.counts[effect].delete(struck);
   }
-  strike() {
-    for (const struck of this.counts) struck();
-    this.counts.clear();
+  strike(effect) {
+    for (const struck of this.counts[effect]) struck();
+    this.counts[effect].clear();
   }
   delay() {
     return this.slow > 0 ? this.slow / 2 + (Math.random() * this.slow) / 2 : 0;
   }
   // Strikes if the link holds something back by now.
   due() {
-    if (this.down && [...this.pipes].some((p) => p.due())) this.strike();
+    if (this.down && [...this.pipes].some((p) => p.due())) this.strike("held");
   }
   heal() {
     this.due();
@@ -29,9 +31,11 @@ export class Link {
     for (const p of this.pipes) p.pump();
   }
   // Breaks every connection. With `silent` only the browser learns at once; the hub finds out when it next writes.
+  // Returns how many there were.
   reset(silent) {
-    if (this.pipes.size > 0) this.strike();
-    for (const p of [...this.pipes]) p.cut(silent);
+    const pipes = [...this.pipes];
+    for (const p of pipes) p.cut(silent);
+    return pipes.length;
   }
 }
 
@@ -64,7 +68,7 @@ class Pipe {
   }
   pump() {
     if (this.link.down) {
-      if (this.due()) this.link.strike();
+      if (this.due()) this.link.strike("held");
       return;
     }
     for (const { queue } of this.lanes) {
@@ -93,7 +97,7 @@ export class Proxy {
         const name = /dst\/([\w-]+)/.exec(first.toString("latin1"))?.[1];
         const link = this.links.find((l) => l.name === name) ?? this.links[0];
         if (link.refuse) {
-          link.strike();
+          link.strike("refused");
           return browser.resetAndDestroy();
         }
         browser.pause();

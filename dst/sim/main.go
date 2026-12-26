@@ -329,6 +329,10 @@ func Main(evener func()) {
 			}
 		}
 		reached = r.Swept
+		past := *sweep && !r.Swept && r.Plan.write() > 1 // the write before was the last
+		if past {
+			r.Problems = slices.DeleteFunc(r.Problems, func(x Problem) bool { return x.Moved })
+		}
 		total++
 		if *missed != "" && r.missed() {
 			late = append(late, r.Plan.title())
@@ -341,7 +345,9 @@ func Main(evener func()) {
 		mute += btoi(r.Died == "" && r.Answered == 0)
 		if !*quiet || len(r.Problems) > 0 || r.Died != "" {
 			if *sweep {
-				if n := r.Plan.write(); n > 0 {
+				if n := r.Plan.write(); past {
+					fmt.Printf("past the last write, %d, ", n-1)
+				} else if n > 0 {
 					fmt.Printf("at write %d, ", n)
 				} else {
 					fmt.Print("nothing to sweep, ")

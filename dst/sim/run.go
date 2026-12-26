@@ -243,9 +243,13 @@ func (r *Runner) missed(what string) {
 // checkDues has a plan that somebody wrote or kept fail when one of its steps
 // came to nothing: it goes past what it is for, and shows nothing.
 func (r *Runner) checkDues() {
+	moved := r.moved()
 	for _, x := range r.dues {
 		if !x.came {
 			r.missed(fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
+			if x == moved && !r.Plan.Drawn {
+				r.W.Problems[len(r.W.Problems)-1].Moved = true
+			}
 		}
 	}
 }
@@ -263,12 +267,22 @@ func (r *Runner) did() map[string]int {
 	return n
 }
 
-// swept reports whether the step that -sweep moves came to its write. It is the
-// first with that step: what the step does then may count on more.
-func (r *Runner) swept() bool {
+// moved returns what notes whether the step that -sweep moves came to its write,
+// or nil. It is the first with that step: what the step does then may count on
+// more.
+func (r *Runner) moved() *due {
 	s := r.Plan.lonely()
 	i := slices.IndexFunc(r.dues, func(x *due) bool { return s != nil && !x.whole && x.step == *s })
-	return i >= 0 && r.dues[i].came
+	if i < 0 {
+		return nil
+	}
+	return r.dues[i]
+}
+
+// swept reports whether the step that -sweep moves came to its write.
+func (r *Runner) swept() bool {
+	x := r.moved()
+	return x != nil && x.came
 }
 
 func (r *Runner) heal() {
@@ -613,18 +627,18 @@ func (r *Runner) Do(s Step) {
 		p.Then(func() { x.did(p.WaitStatus == 0) })
 	case "cut":
 		l := r.links[s.On]
-		met := l.Met
+		refused := l.Refused
 		l.Refuse = true
 		x.did(l.Reset(map[string]kernel.Told{"silent": kernel.Dialler, "deaf": kernel.Accepter}[s.Mode]) > 0)
-		r.lasts("refuse "+s.On, "cut "+s.On, s.For, func() { x.did(l.Met > met) }, func() { l.Refuse = false })
+		r.lasts("refuse "+s.On, "cut "+s.On, s.For, func() { x.did(l.Refused > refused) }, func() { l.Refuse = false })
 	case "vanish":
 		x.did(r.links[s.On].Vanish() > 0)
 		r.vanished = w.Now()
 	case "stall":
 		l := r.links[s.On]
-		met := l.Met
+		held := l.Held
 		l.Down = true
-		r.lasts("down "+s.On, "stall "+s.On, s.For, func() { x.did(l.Met > met) }, l.Heal)
+		r.lasts("down "+s.On, "stall "+s.On, s.For, func() { x.did(l.Held > held) }, l.Heal)
 	case "reload":
 		if c.Running() {
 			x.did(true)
