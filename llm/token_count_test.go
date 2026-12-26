@@ -194,6 +194,42 @@ func TestEstimateInputTokens_NonReplayingProvidersDoNotBillUnsignedThinking(t *t
 	}
 }
 
+// The provider name decides whether an adapter replays unsigned thinking text
+// before the model name fallback: Anthropic and OpenAI-compatible chat replay
+// it, Responses and Google drop it, and an unresolved alias falls back to a
+// Claude model name.
+func TestEstimateInputTokens_UnsignedThinkingTextByProvider(t *testing.T) {
+	rawText := strings.Repeat("t", 400)
+	cases := []struct {
+		name       string
+		provider   string
+		model      string
+		want       int
+		targetless bool
+	}{
+		{name: "anthropic replays unsigned thinking text", provider: "anthropic", model: "claude-test", want: len(rawText) / 4, targetless: true},
+		{name: "openai-compatible chat replays unsigned thinking text", provider: "openai-compatible", model: "glm-4.6", want: len(rawText) / 4},
+		{name: "openai responses drops unsigned thinking text", provider: "openai", model: "gpt-5.2", want: 0},
+		{name: "google drops unsigned thinking text", provider: "google", model: "gemini-2.5-pro", want: 0},
+		{name: "unresolvable provider alias drops unsigned thinking text", provider: "work", model: "mystery-model", want: 0},
+		{name: "google provider name outranks a claude model name", provider: "google", model: "claude-sonnet", want: 0},
+		{name: "unresolved alias with a claude model name bills", provider: "work", model: "claude-sonnet", want: len(rawText) / 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := thinkingOnlyRequest(tc.provider, tc.model, rawText)
+			if got := EstimateInputTokens(req).Tokens; got != tc.want {
+				t.Fatalf("estimate = %d, want %d", got, tc.want)
+			}
+			if tc.targetless {
+				if got := EstimateMessagesInputTokens(req.Messages).Tokens; got != 0 {
+					t.Fatalf("targetless estimate = %d, want 0", got)
+				}
+			}
+		})
+	}
+}
+
 // Threading the provider must not disturb the arms that already had a count:
 // redacted thinking, signed parts, and encrypted blobs keep the same
 // characters whether the adapter replays unsigned text or not.
@@ -616,6 +652,163 @@ func TestEstimateInputTokens_ProviderNameDominatesTheClaudeModelFallback(t *test
 	alias := thinkingOnlyRequest("work", "claude-sonnet", strings.Repeat("t", text))
 	if got, want := EstimateInputTokens(alias).Tokens, text/4; got != want {
 		t.Fatalf("estimate = %d, want %d: an unresolved alias carrying a Claude model still bills", got, want)
+	}
+}
+
+// A resolved row's image-token family is chosen from the row's own facts:
+// recorded model family, then surface, then model name, then wire protocol.
+// gpt-oss is deliberately generic and an o-series id is the only leading "o"
+// that claims OpenAI's rules. A row's configured image detail applies to
+// images with and without locally decodable dimensions.
+func TestEstimateMessagesInputTokensForResolved_ImageMediaFamily(t *testing.T) {
+	data := testPNG1024()
+	png := &ImageData{Data: data, MediaType: "image/png"}
+	low, omit := "low", "omit"
+	chat := registry.ProtocolOpenAIChat
+	responses := registry.ProtocolOpenAIResponses
+	anthropic := registry.ProtocolAnthropic
+	google := registry.ProtocolGoogle
+	anthropicImage := estimateAnthropicImageTokens(1024, 1024)
+	openaiImage := estimateOpenAIImageTokens(1024, 1024)
+	googleImage := estimateGoogleImageTokens(1024, 1024)
+	fallbackImage := fallbackMediaTokens + len("image/png")/4
+	const remoteURL = "https://images.test/cat.png"
+	remoteFallback := fallbackMediaTokens + len(remoteURL)/4 + len("image/png")/4
+	gateway := func(modelID, protocol string) registry.Resolved {
+		return registry.Resolved{Instance: "gateway", ModelID: modelID, Protocol: protocol}
+	}
+	generic := func(protocol string) registry.Resolved {
+		return registry.Resolved{
+			Instance: "gateway", ModelID: "gpt-oss-120b", Protocol: protocol,
+			Model: registry.Model{Family: "gpt-oss"},
+		}
+	}
+
+	cases := []struct {
+		name       string
+		res        registry.Resolved
+		image      *ImageData
+		want       int
+		targetless bool
+	}{
+		{name: "resolved anthropic row uses its media family", res: registry.Resolved{Instance: "anthropic", Protocol: anthropic}, want: anthropicImage},
+		{name: "resolved openai responses row uses its media family", res: registry.Resolved{Instance: "openai", Protocol: responses}, want: openaiImage},
+		{name: "targetless image history uses the generic fallback", want: fallbackImage, targetless: true},
+
+		{name: "anthropic surface beats the wire protocol", res: registry.Resolved{Instance: "openrouter", ModelID: "anthropic/claude-opus-5", Protocol: chat, Surface: registry.SurfaceAnthropic}, want: anthropicImage},
+		{name: "google surface beats the wire protocol", res: registry.Resolved{Instance: "openrouter", ModelID: "google/gemini-3-pro", Protocol: chat, Surface: registry.SurfaceGoogle}, want: googleImage},
+		{name: "surface-less chat protocol uses openai rules", res: registry.Resolved{Instance: "custom", Protocol: chat}, want: openaiImage},
+		{name: "recorded claude family beats the wire protocol", res: registry.Resolved{Instance: "gateway", ModelID: "anthropic/claude-opus-5", Protocol: chat, Surface: registry.SurfaceGeneric, Model: registry.Model{Family: "claude-opus"}}, want: anthropicImage},
+		{name: "recorded gpt family beats the wire protocol", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-5.2", Protocol: anthropic, Model: registry.Model{Family: "gpt"}}, want: openaiImage},
+		{name: "unknown recorded family falls back to the wire protocol", res: gateway("llama-4", anthropic), want: anthropicImage},
+		{name: "recorded claude family beats the provider surface", res: registry.Resolved{Instance: "gateway", ModelID: "gateway-zz", Surface: registry.SurfaceOpenAI, Model: registry.Model{Family: "claude"}}, want: anthropicImage},
+
+		{name: "gpt-oss family over openai responses claims no image family", res: generic(responses), want: fallbackImage},
+		{name: "gpt-oss family over openai chat claims no image family", res: generic(chat), want: fallbackImage},
+		{name: "gpt-oss family over anthropic claims no image family", res: generic(anthropic), want: fallbackImage},
+		{name: "gpt-oss family over google claims no image family", res: generic(google), want: fallbackImage},
+
+		// The o-series matcher is an OpenAI rule, not "any id that starts with o":
+		// a Mistral, OLMo, OpenChat or OPT model -- or a gateway path like
+		// openrouter/* or ollama/* -- served over another protocol keeps that
+		// protocol's image rules.
+		{name: "o-prefix model open-mistral-7b keeps the anthropic family", res: gateway("open-mistral-7b", anthropic), want: anthropicImage},
+		{name: "o-prefix model olmo-2-7b keeps the anthropic family", res: gateway("olmo-2-7b", anthropic), want: anthropicImage},
+		{name: "o-prefix model openchat-3.5 keeps the anthropic family", res: gateway("openchat-3.5", anthropic), want: anthropicImage},
+		{name: "o-prefix model openrouter/auto keeps the anthropic family", res: gateway("openrouter/auto", anthropic), want: anthropicImage},
+		{name: "o-prefix model ollama/llama3 keeps the anthropic family", res: gateway("ollama/llama3", anthropic), want: anthropicImage},
+		{name: "o-series model o claims the openai family", res: gateway("o", anthropic), want: openaiImage},
+		{name: "o-series model o3 claims the openai family", res: gateway("o3", anthropic), want: openaiImage},
+		{name: "o-series model o4-mini claims the openai family", res: gateway("o4-mini", anthropic), want: openaiImage},
+		{name: "o-series model o-mini claims the openai family", res: gateway("o-mini", anthropic), want: openaiImage},
+		{name: "o-series model o-pro claims the openai family", res: gateway("o-pro", anthropic), want: openaiImage},
+		{name: "o-series model openai/o3 claims the openai family", res: gateway("openai/o3", anthropic), want: openaiImage},
+		{name: "o-series model openai.o4 claims the openai family", res: gateway("openai.o4", anthropic), want: openaiImage},
+
+		{name: "instance alias anthropic does not claim anthropic rules", res: registry.Resolved{Instance: "anthropic", ModelID: "gateway-zz", Protocol: responses}, want: openaiImage},
+
+		{name: "claude model name identifies the family when the row does not", res: registry.Resolved{Instance: "openrouter", ModelID: "anthropic/claude-opus-5", Protocol: chat, Surface: registry.SurfaceGeneric}, want: anthropicImage},
+		{name: "gemma model name identifies the google family", res: registry.Resolved{Instance: "gateway", ModelID: "gemma-3-27b", Protocol: chat, Model: registry.Model{Family: "gemma"}}, want: googleImage},
+		{name: "o-series model name with the o family identifies openai", res: registry.Resolved{Instance: "gateway", ModelID: "o4-mini", Protocol: anthropic, Model: registry.Model{Family: "o"}}, want: openaiImage},
+		{name: "gpt-oss model name gpt-oss-120b claims no image family", res: registry.Resolved{Instance: "cerebras", ModelID: "gpt-oss-120b", Protocol: anthropic, Model: registry.Model{Family: "gpt-oss"}}, want: fallbackImage},
+		{name: "gpt-oss model name openai/gpt-oss-120b claims no image family", res: registry.Resolved{Instance: "cerebras", ModelID: "openai/gpt-oss-120b", Protocol: anthropic, Model: registry.Model{Family: "gpt-oss"}}, want: fallbackImage},
+		{name: "gpt-oss model name openai.gpt-oss-120b claims no image family", res: registry.Resolved{Instance: "cerebras", ModelID: "openai.gpt-oss-120b", Protocol: anthropic, Model: registry.Model{Family: "gpt-oss"}}, want: fallbackImage},
+
+		{name: "factless row uses the generic fallback", res: registry.Resolved{Instance: "gateway", ModelID: "mystery-zz"}, want: fallbackImage},
+		{name: "openai surface names the image family", res: registry.Resolved{Instance: "gateway", ModelID: "zz", Surface: registry.SurfaceOpenAI}, want: openaiImage},
+		{name: "google protocol names the image family", res: registry.Resolved{Instance: "gateway", ModelID: "mystery-zz", Protocol: google}, want: googleImage},
+
+		{name: "responses low-detail row prices a decoded image at 85", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: responses, Caps: registry.Caps{ImageDetail: &low}}, want: 85},
+		{name: "chat low-detail row prices a decoded image at 85", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: chat, Caps: registry.Caps{ImageDetail: &low}}, want: 85},
+		{name: "responses omit row drops a part's low detail", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-5.5", Protocol: responses, Caps: registry.Caps{ImageDetail: &omit}}, image: &ImageData{Data: data, MediaType: "image/png", Detail: "low"}, want: 765},
+		{name: "responses low-detail row prices a remote image at 85", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: responses, Caps: registry.Caps{ImageDetail: &low}}, image: &ImageData{URL: remoteURL, MediaType: "image/png"}, want: 85},
+		{name: "row without configured detail falls back for a remote image", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: responses}, image: &ImageData{URL: remoteURL, MediaType: "image/png"}, want: remoteFallback},
+		{name: "remote image's own low detail prices at 85", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: responses}, image: &ImageData{URL: remoteURL, MediaType: "image/png", Detail: "low"}, want: 85},
+		{name: "chat low-detail row prices a remote image at 85", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: chat, Caps: registry.Caps{ImageDetail: &low}}, image: &ImageData{URL: remoteURL, MediaType: "image/png"}, want: 85},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			img := tc.image
+			if img == nil {
+				img = png
+			}
+			messages := []Message{{Role: RoleUser, Content: []ContentPart{{
+				Kind: ContentImage, Image: img,
+			}}}}
+			var got int
+			if tc.targetless {
+				got = EstimateMessagesInputTokens(messages).Tokens
+			} else {
+				got = EstimateMessagesInputTokensForResolved(tc.res, messages).Tokens
+			}
+			if got != tc.want {
+				t.Fatalf("estimate = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// The resolved history estimator bills unsigned thinking exactly where the
+// row's adapter replays it, and a thinking part with no payload prices as zero
+// on every protocol.
+func TestEstimateMessagesInputTokensForResolved_ThinkingReplay(t *testing.T) {
+	const text = 400
+	thinkingText := []Message{{Role: RoleAssistant, Content: []ContentPart{
+		{Kind: ContentThinking, Thinking: &ThinkingData{Text: strings.Repeat("t", text)}},
+	}}}
+	emptyThinking := []Message{{Role: RoleAssistant, Content: []ContentPart{{Kind: ContentThinking}}}}
+	reasoningOff := false
+	cases := []struct {
+		name       string
+		res        registry.Resolved
+		messages   []Message
+		want       int
+		targetless bool
+	}{
+		{name: "anthropic replays unsigned thinking text", res: registry.Resolved{Protocol: registry.ProtocolAnthropic}, messages: thinkingText, want: text / 4},
+		{name: "responses drops display-only reasoning text", res: registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}, messages: thinkingText, want: 0},
+		{name: "non-reasoning chat drops unsigned thinking text", res: registry.Resolved{Protocol: registry.ProtocolOpenAIChat, Caps: registry.Caps{Reasoning: &reasoningOff}}, messages: thinkingText, want: 0},
+		{name: "targetless history drops unsigned thinking text", messages: thinkingText, want: 0, targetless: true},
+
+		{name: "anthropic part without thinking data bills nothing", res: registry.Resolved{Instance: "gateway", Protocol: registry.ProtocolAnthropic}, messages: emptyThinking, want: 0},
+		{name: "responses part without thinking data bills nothing", res: registry.Resolved{Instance: "gateway", Protocol: registry.ProtocolOpenAIResponses}, messages: emptyThinking, want: 0},
+		{name: "chat part without thinking data bills nothing", res: registry.Resolved{Instance: "gateway", Protocol: registry.ProtocolOpenAIChat}, messages: emptyThinking, want: 0},
+		{name: "google part without thinking data bills nothing", res: registry.Resolved{Instance: "gateway", Protocol: registry.ProtocolGoogle}, messages: emptyThinking, want: 0},
+		{name: "targetless part without thinking data bills nothing", messages: emptyThinking, want: 0, targetless: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got int
+			if tc.targetless {
+				got = EstimateMessagesInputTokens(tc.messages).Tokens
+			} else {
+				got = EstimateMessagesInputTokensForResolved(tc.res, tc.messages).Tokens
+			}
+			if got != tc.want {
+				t.Fatalf("estimate = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1333,6 +1526,7 @@ func TestEstimatorTargetsEquivalentCoversMultimodalToolResults(t *testing.T) {
 
 // A namespaced OpenAI id is the same model as its bare spelling, and a gemma id
 // is Google's: the name rule has to read both, with no row facts to decide from.
+// gpt-oss is deliberately generic and claims no family.
 func TestProviderTokenFamilyReadsNamespacedAndGemmaNames(t *testing.T) {
 	t.Parallel()
 	for _, model := range []string{"openai/gpt-4o", "openai.gpt-4o", "gpt-4o"} {
@@ -1344,6 +1538,9 @@ func TestProviderTokenFamilyReadsNamespacedAndGemmaNames(t *testing.T) {
 		if got := providerTokenFamily("gateway", model); got != "google" {
 			t.Fatalf("providerTokenFamily(gateway, %q) = %q, want google", model, got)
 		}
+	}
+	if got := providerTokenFamily("cerebras", "gpt-oss-120b"); got != "" {
+		t.Fatalf("providerTokenFamily(cerebras, gpt-oss-120b) = %q, want no family: gpt-oss is deliberately generic", got)
 	}
 }
 
@@ -1624,6 +1821,56 @@ func TestEstimateInputTokensCountsEveryContentKind(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if small, large := estimate(tc.small), estimate(tc.large); large <= small {
 				t.Fatalf("estimate with more payload = %d, without = %d; want more", large, small)
+			}
+		})
+	}
+}
+
+// Image token counts follow the target's tokenizer family: OpenAI tiles,
+// Google tiles its own grid, and Anthropic patches with ceiling division.
+func TestEstimateInputTokens_ImageTokenCounts(t *testing.T) {
+	cases := []struct {
+		name            string
+		provider, model string
+		width, height   int
+		detail          string
+		want            int
+		wantSource      TokenCountSource
+	}{
+		// 800×800: ceilDiv(800,768)=2 each side → 258*2*2=1032.
+		{name: "google square image tiles twice each side", provider: "google", model: "gemini-2.5-pro", width: 800, height: 800, want: 4 * 258, wantSource: TokenCountSourceLocalEstimate},
+		// Non-square image: ceilDiv(800,768)=2, ceilDiv(1600,768)=3 → 258*2*3=1548.
+		// Addition instead of multiplication would give 258*(2+3)=1290, catching that bug.
+		{name: "google non-square image multiplies tile counts", provider: "google", model: "gemini-2.5-pro", width: 800, height: 1600, want: 258 * 2 * 3},
+		// 57×57: ceilDiv(57,28)=3, so 3*3=9 tokens.
+		// Floor division (57/28=2) would give 2*2=4, making the ceiling behaviour observable.
+		{name: "anthropic patch grid rounds up", provider: "anthropic", model: "claude-test", width: 57, height: 57, want: 9},
+		{name: "openai low detail is flat 85", provider: "openai", model: "gpt-4o", width: 100, height: 100, detail: "low", want: 85},
+		// 100x100: no scaling, short=100, one 512 tile each side → 85 + 170.
+		{name: "openai small high image tiles once", provider: "openai", model: "gpt-4o", width: 100, height: 100, want: 85 + 170},
+		// 1100x1100: scaleWithin leaves it (<=2048), short=1100>768 downscales to
+		// 768x768 → 85 + 170*ceilDiv(768,512)^2 = 85 + 170*4. Undownscaled it
+		// would tile 3x3.
+		{name: "openai mid image downscales the short side", provider: "openai", model: "gpt-4o", width: 1100, height: 1100, want: 85 + 170*4},
+		// 3000x1000: scaleWithin scales long side to 2048 → 2048x682, short<=768,
+		// → 85 + 170*ceilDiv(2048,512)*ceilDiv(683,512) = 85 + 170*4*2.
+		{name: "openai oversized image scales the long side", provider: "openai", model: "gpt-4o", width: 3000, height: 1000, want: 85 + 170*4*2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{
+				Provider: tc.provider,
+				Model:    tc.model,
+				Messages: []Message{{Role: RoleUser, Content: []ContentPart{{Kind: ContentImage, Image: &ImageData{
+					MediaType: "image/png", Detail: tc.detail, Data: pngImage(t, tc.width, tc.height),
+				}}}}},
+			}
+			got := EstimateInputTokens(req)
+			if got.Tokens != tc.want {
+				t.Fatalf("Tokens = %d, want %d", got.Tokens, tc.want)
+			}
+			if tc.wantSource != "" && got.Source != tc.wantSource {
+				t.Fatalf("Source = %q, want %q", got.Source, tc.wantSource)
 			}
 		})
 	}
