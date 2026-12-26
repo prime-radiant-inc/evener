@@ -346,7 +346,7 @@ func TestServeACPMCPDescriptorResumeCases(t *testing.T) {
 			} else {
 				f.writeHarnesses(rootRow)
 			}
-			_, entry, closeOwner := f.bootWithShutdown("--acp-harness", tc.harness)
+			_, entry, closeOwner := f.boot("--acp-harness", tc.harness)
 			closeOwner()
 			if !tc.grantedFirst {
 				f.writeHarnesses(rootRow + overlay)

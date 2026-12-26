@@ -363,7 +363,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		}
 		return client
 	}
-	boot := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
+	bootWith := func(bySignal bool, extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
 		t.Helper()
 		p := h.start(t, extra, nil)
 		client, initialized := p.connect(t, "wire-test", false)
@@ -371,15 +371,27 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 			t.Fatal(initialized.Features)
 		}
 		entry := p.daemon.entry
-		closeOwner := p.closeOwner(func() {
+		afterExit := func() {
 			if extra[0] == "--resume" && !strings.Contains(p.diag.String(), entry.SessionID) {
 				t.Error("missing recovery diagnostic for the archived thread")
 			}
-		})
+		}
+		var closeOwner func()
+		if bySignal {
+			closeOwner = p.closeOwnerBySignal(afterExit)
+		} else {
+			closeOwner = p.closeOwner(afterExit)
+		}
 		t.Cleanup(closeOwner)
 		return client, entry, closeOwner
 	}
-	client, entry, closeOwner := boot("--acp-harness", "fixture")
+	boot := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
+		return bootWith(false, extra...)
+	}
+	bootBySignal := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
+		return bootWith(true, extra...)
+	}
+	client, entry, closeOwner := bootBySignal("--acp-harness", "fixture")
 	ref := entry.WorkspaceRef
 	prompt := func(key, text string) (appwire.TurnStartResponse, error) {
 		return client.TurnStart(ctx, appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: key, Input: []appwire.InputItem{{Type: "text", Text: text}}})
@@ -806,7 +818,7 @@ func TestServeACPRetirementFreesLivelockBeforeRemovingEntry(t *testing.T) {
 	case <-h.ctx.Done():
 		t.Fatal(h.ctx.Err())
 	}
-	p.shutdownOwner(h.ctx)
+	p.stop()
 	select {
 	case err := <-p.daemon.done:
 		if err != nil {
@@ -956,13 +968,24 @@ func requireNoHarnessFailure(t *testing.T, state, sessionID string) {
 
 // startRegistered launches a worker and waits for its rendezvous entry, so
 // everything the worker does before registering has happened. It returns the
-// entry, the worker's exit channel and the stop that ends it.
+// entry, the worker's exit channel and the stop that requests thread/shutdown.
 func (r acpStartRun) startRegistered(t *testing.T, extra ...string) (rendezvous.Entry, <-chan error, context.CancelFunc) {
+	p := r.registeredProcess(t, extra...)
+	return p.daemon.entry, p.daemon.done, p.shutdownOwnerFunc()
+}
+
+// startRegisteredBySignal launches a worker and waits for its rendezvous
+// entry. The returned stop ends the worker by cancelling its signal context.
+func (r acpStartRun) startRegisteredBySignal(t *testing.T, extra ...string) (rendezvous.Entry, <-chan error, context.CancelFunc) {
+	p := r.registeredProcess(t, extra...)
+	return p.daemon.entry, p.daemon.done, p.stop
+}
+
+func (r acpStartRun) registeredProcess(t *testing.T, extra ...string) *acpServeProcess {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
-	p := r.startOn(ctx, t, extra, nil)
-	return p.daemon.entry, p.daemon.done, p.shutdownOwnerFunc()
+	return r.startOn(ctx, t, extra, nil)
 }
 
 // stopWorker ends a worker and waits for its clean exit, after which every
@@ -985,7 +1008,7 @@ func stopWorker(t *testing.T, done <-chan error, stop context.CancelFunc) {
 // worker keeps serving the archived thread until the caller stops it.
 func (r acpStartRun) resumeWithFailingHarness(t *testing.T) (rendezvous.Entry, <-chan error, context.CancelFunc) {
 	t.Helper()
-	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	fresh, done, stop := r.startRegisteredBySignal(t, "--acp-harness", "fixture")
 	stopWorker(t, done, stop)
 	launcher := filepath.Join(t.TempDir(), "acp-launcher")
 	writeExecutable(t, launcher, "#!/bin/sh\nexit 7\n")
@@ -1330,7 +1353,7 @@ func TestACPUnsavableHarnessFailureStillServesThreadDiagnostic(t *testing.T) {
 func TestACPShutdownStoresNoThreadDiagnostic(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
-	entry, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	entry, done, stop := r.startRegisteredBySignal(t, "--acp-harness", "fixture")
 	stopWorker(t, done, stop)
 	requireNoHarnessFailure(t, r.state, entry.SessionID)
 	requireNoHistory(t, r.root, "fixture")
@@ -1363,7 +1386,7 @@ func TestACPResumeSuccessClearsThreadDiagnostic(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeHarnessConfig(t, r.root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-resumable-peer"})
-	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	fresh, done, stop := r.startRegisteredBySignal(t, "--acp-harness", "fixture")
 	stopWorker(t, done, stop)
 	if err := acpbridge.SaveHarnessFailure(r.state, fresh.SessionID, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited}); err != nil {
 		t.Fatal(err)
@@ -1383,7 +1406,7 @@ func TestACPResumeSuccessClearsThreadDiagnostic(t *testing.T) {
 func TestACPResumeWithoutADiagnosticClearsTheEarlierOne(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
-	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	fresh, done, stop := r.startRegisteredBySignal(t, "--acp-harness", "fixture")
 	stopWorker(t, done, stop)
 	if err := acpbridge.SaveHarnessFailure(r.state, fresh.SessionID, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited, Launcher: acpdiag.LauncherSession}); err != nil {
 		t.Fatal(err)

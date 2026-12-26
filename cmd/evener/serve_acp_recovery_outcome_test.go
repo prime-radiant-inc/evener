@@ -139,7 +139,7 @@ func TestACPResumeRunsTheMessageThatWaitedBehindTheLostTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeHarnessConfig(t, r.root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-resumable-peer"})
-	first, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	first, done, stop := r.startRegisteredBySignal(t, "--acp-harness", "fixture")
 	client := connectOwner(t, first)
 	start := func(id, text string) string {
 		response, err := client.TurnStart(t.Context(), appwire.TurnStartParams{
