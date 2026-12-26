@@ -440,7 +440,7 @@ func goToolchainLinks(host HostFacts, granted []string, worktree string) []PathL
 	if host.GoRoot == "" || host.GoLinkPath == "" || host.GoLinkPath == target {
 		return nil
 	}
-	if !slices.Contains(granted, host.GoRoot) && !identifier.PathUnder(host.GoRoot, worktree) {
+	if !slices.Contains(granted, host.GoRoot) && !underByIdentity(host.GoRoot, worktree) {
 		return nil // the toolchain itself was not admitted
 	}
 	if isUnderAnyRoot(host.GoLinkPath, granted) {
@@ -1148,9 +1148,11 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
 		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
-		if len(goRoot) == 1 && identifier.PathUnder(goRoot[0], worktree) {
+		if len(goRoot) == 1 && underByIdentity(goRoot[0], worktree) {
 			// Admitted with the worktree. Naming it again would grant whatever
-			// a task replaces it with.
+			// a task replaces it with. Compared by file identity: on a
+			// case-insensitive filesystem another spelling of the worktree would
+			// otherwise read as outside it.
 			goRoot = nil
 		}
 		gitConfig := guardedHostRoots(slices.Concat(host.GitGlobalConfigPaths, host.GitSystemConfigPaths), host.Home, worktree)

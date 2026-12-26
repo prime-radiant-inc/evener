@@ -1373,7 +1373,14 @@ func TestSeatbeltLiveWorkspaceGitDirStays(t *testing.T) {
 func TestSeatbeltLiveRestrictedRunsGoThroughItsLink(t *testing.T) {
 	requireLiveSeatbelt(t)
 	facts := RealProber{}.Probe()
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	// Outside /private/var, whose platform defaults already allow the metadata
+	// the launcher rule grants: there the test could pass without the rule.
+	unresolved, err := os.MkdirTemp("/Users/Shared", "evener-go-link-")
+	if err != nil {
+		t.Skipf("no writable /Users/Shared: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(unresolved) })
+	base, err := filepath.EvalSymlinks(unresolved)
 	if err != nil {
 		t.Fatal(err)
 	}

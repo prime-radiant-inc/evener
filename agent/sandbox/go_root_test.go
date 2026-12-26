@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
 )
@@ -318,5 +320,44 @@ func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 				t.Errorf("probe = (%q, %q), want (%q, %q)", facts.GoRoot, facts.GoLinkPath, tc.wantRoot, tc.wantLink)
 			}
 		})
+	}
+}
+
+// TestGoToolchainInsideTheWorktreeIsKnownByIdentity: on a case-insensitive
+// filesystem (macOS) PATH may spell the checkout with another capitalisation. A
+// toolchain that is inside the worktree by file identity must not become a read
+// root of its own whatever its spelling: the worktree already admits it, and a
+// separate root would grant whatever a task replaces it with.
+func TestGoToolchainInsideTheWorktreeIsKnownByIdentity(t *testing.T) {
+	t.Parallel()
+	// A checkout whose own name has letters, so another capitalisation of it
+	// names the same directory only where the filesystem ignores case.
+	cwd := filepath.Join(testfs.CanonicalTempDir(t), "Project")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, cwd, "init", "-q")
+	gittest.Run(t, cwd, "commit", "-q", "--allow-empty", "-m", "init")
+	toolchain := filepath.Join(cwd, "vendor", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cwd, "vendor")) })
+
+	spelled := filepath.Join(filepath.Dir(cwd), strings.ToUpper(filepath.Base(cwd)), "vendor", "go")
+	if !sameFile(spelled, toolchain) {
+		t.Skip("the filesystem distinguishes capitalisation")
+	}
+
+	host := darwinSeatbeltHost()
+	host.GoRoot = spelled
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	for _, root := range rp.Spawned.ReadRoots {
+		if root != cwd && sameFile(root, toolchain) {
+			t.Errorf("a toolchain inside the worktree became a separate read root, spelled %q: %v", root, rp.Spawned.ReadRoots)
+		}
 	}
 }
