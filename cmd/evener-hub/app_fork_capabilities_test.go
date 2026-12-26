@@ -1185,9 +1185,7 @@ func TestHubForkCapabilityHonoursDaemonReportedRecoveryStatus(t *testing.T) {
 				StateDir: runDir,
 			}))
 			t.Cleanup(hub.Close)
-			client := dialHubRPC(t, hub)
-			t.Cleanup(func() { _ = client.Close() })
-			mustInitializeHubClient(t, client)
+			client := dialHubRPCInitialized(t, hub)
 			list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
 			if err != nil {
 				t.Fatal(err)
@@ -2059,9 +2057,7 @@ func TestHubForkCapabilityFencesTheSessionAStableRefResolvesTo(t *testing.T) {
 			}
 			hub := newHubRPCTestServer(t, cfg)
 			t.Cleanup(hub.Close)
-			client := dialHubRPC(t, hub)
-			t.Cleanup(func() { _ = client.Close() })
-			mustInitializeHubClient(t, client)
+			client := dialHubRPCInitialized(t, hub)
 			list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
 			if err != nil {
 				t.Fatal(err)
