@@ -118,6 +118,8 @@ Split the query at each `"`. Text outside quotes contributes one term `tok*` per
 
 If the quoted rows still match plain words after this, check what `app_search.go` passes into `Match`; it must be the raw query.
 
+Two more hub pieces make a quoted search whole. The minimum-word rule in `Match` (`message_search.go`) runs before the query reaches FTS5, so it must admit a query with no word of at least two letters or digits when any quoted span holds two or more words (`hasMessageSearchQuery`): `"I/O"` and `"C" "I/O"` are searched, a lone one-letter prefix is not. And a hit's snippet starts at the phrase: `SearchPhrase` (beside `SearchTokens` in `past.go`) reads the first quoted span's words, and `searchSnippet` (`app_search_snippet.go`) anchors the excerpt on their first occurrence and never cuts inside it, so an earlier word that shares a prefix with one of them cannot push the phrase out of the excerpt.
+
 - [ ] **Step 4: Run the hub search tests to verify they pass**
 
 Run: `go test ./cmd/evener-hub/internal/hubcore -run 'TestFTSQuery|TestMessageSearch|TestPastIndex'`
@@ -300,7 +302,7 @@ git commit -m "feat(web): read a quoted palette query as its words in session sc
 
 **Files:**
 - Modify: `docs/product/browser-data-flows.md`, `docs/appwire-protocol.md`
-- `docs/product/subsystems.md` needs no edit: it names only where session search stores its index, and that does not change.
+- `docs/product/subsystems.md` carries the session search contract: add to its S06 entry that session search matches a session by its ID, title or prompt and by its message text, where a message matches when it holds every unquoted word as a whole-word prefix and the text in double quotes as those words together and in order.
 
 - [ ] **Step 1: Describe the palette rows and matching rule in `browser-data-flows.md`**
 
@@ -320,7 +322,7 @@ Expected: PASS.
 - [ ] **Step 4: Commit**
 
 ```bash
-git add docs/product/browser-data-flows.md docs/appwire-protocol.md appwire/protocol.go ios/Packages/EvenerKit/Sources/AppWireTypes/Generated/WireCatalog.swift
+git add docs/product/browser-data-flows.md docs/appwire-protocol.md appwire/protocol.go ios/Packages/EvenerKit/Sources/AppWireTypes/Generated/WireCatalog.swift docs/product/subsystems.md
 git commit -m "docs: describe quoted phrase search and palette message rows"
 ```
 
