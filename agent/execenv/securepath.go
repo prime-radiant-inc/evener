@@ -527,6 +527,45 @@ func containingRoot(roots []string, abs string) (root, rel string, ok bool) {
 	return "", "", false
 }
 
+// readAnchor returns the granted root a read of abs is anchored at, and the
+// slash-relative path from that root to abs. In the read-anywhere modes the
+// writable roots come first (the worktree and any extra writable roots). The
+// write-blocked shapes, read-only and the degraded read-only delegate, have none,
+// so their worktree arrives as a READ root instead: without an anchor, a workspace
+// reached through a symlinked ancestor would be entirely unreadable. Anchoring
+// widens nothing there, since reads are already allowed anywhere minus the denylist.
+func (s *sandboxFS) readAnchor(abs string) (root, rel string, ok bool) {
+	if s.policy.FileTool.Read != sandbox.ReadWorktreeOnly {
+		if root, rel, ok = containingRoot(s.policy.FileTool.WriteRoots, abs); ok {
+			return root, rel, true
+		}
+	}
+	return containingRoot(s.policy.FileTool.ReadRoots, abs)
+}
+
+// realPathIn returns the real path of rel beneath root: root with its links
+// resolved, then rel, which is opened with no link anywhere in it. The policy's
+// masked and protected paths include their real paths, so judging this one finds
+// them however the caller spelled the root, without the kernel's report of an
+// opened fd.
+func (s *sandboxFS) realPathIn(root, rel string) string {
+	canon, ok := s.policy.FileToolRootAt(root)
+	if !ok {
+		canon = resolveDanglingSymlinks(root)
+	}
+	return filepath.Join(canon, filepath.FromSlash(rel))
+}
+
+// realReadPath returns the real path openRead opens for the directory abs. Outside
+// every granted root that is the path itself, which is opened with no link in it. A
+// per-invocation grant names one file, never a directory.
+func (s *sandboxFS) realReadPath(abs string) string {
+	if root, rel, ok := s.readAnchor(abs); ok {
+		return s.realPathIn(root, rel)
+	}
+	return abs
+}
+
 // relUnderRealAncestor reports whether abs lies under root when only their ANCESTOR
 // spelling differs (a symlinked ancestor of the root), returning the slash-relative
 // tail from root to abs. It resolves root to its real path, then walks up abs's

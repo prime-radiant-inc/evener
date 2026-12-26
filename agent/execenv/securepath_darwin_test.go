@@ -3,10 +3,14 @@
 package execenv
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -47,4 +51,36 @@ func canonicalPathAtDepth(fd, depth int) string {
 		return "error: " + err.Error()
 	}
 	return path
+}
+
+// macOS can't report a path longer than PATH_MAX, though a file that deep still
+// opens one directory at a time. A file whose real path can't be read is refused.
+func TestFileToolsRefuseAFileWhoseRealPathCannotBeRead(t *testing.T) {
+	t.Parallel()
+	s, _, worktree := newSB(t, sandbox.ModeWorkspaceWrite)
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close() //nolint:errcheck
+	dir := strings.Repeat(strings.Repeat("d", 200)+"/", unix.PathMax/200+1)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "file")
+	if err := root.WriteFile(name, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(worktree, name)
+
+	var denied *sandbox.DeniedError
+	if got, err := s.readFile("read_file", target); !asDenied(err, &denied) {
+		t.Errorf("readFile = %q, %v, want a denial", got, err)
+	}
+	if err := s.writeFile("write_file", target, []byte("after"), 0o644); !asDenied(err, &denied) {
+		t.Errorf("writeFile = %v, want a denial", err)
+	}
+	if got, err := root.ReadFile(name); err != nil || string(got) != "before" {
+		t.Errorf("the file holds %q, %v, want it unchanged", got, err)
+	}
 }
