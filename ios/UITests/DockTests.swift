@@ -713,6 +713,7 @@ final class DockTests: EvenerUITestCase {
         XCTAssertFalse(element("conversation.needsYou").exists)
         XCTAssertFalse(element("conversation.status").exists)
         shot("transcript-approval")
+        waitFor("conversation.state")
         allow.tap()
         waitUntilGone(approval)
         waitFor("conversation.status")

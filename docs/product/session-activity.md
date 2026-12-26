@@ -1229,6 +1229,10 @@ for these shared ownership contracts.
 
 In the Swift iPhone client, every transcript has a Session details menu,
 including a read-only delegate opened from a transcript card or the Agents list.
+When known, the project name heads the menu, above the Session info shortcut.
+The compact title keeps its state or parent line. Current activity appears
+directly below it at the live end. Reading back hides that activity without
+moving the transcript; warnings stay visible.
 Choose a section to open it for the session being read, or choose Session details
 for the directory, which includes Files. Tasks puts current steps first,
 followed by remaining steps and a collapsed finished group. Each group keeps

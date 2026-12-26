@@ -368,6 +368,7 @@ struct PushedView: View {
 private struct ReadOnlyTranscript: View {
     let scope: SessionScope
     @State private var selecting: MessageSelection?
+    @State private var duoRail = false
 
     var body: some View {
         TranscriptView(scope: scope)
@@ -376,9 +377,12 @@ private struct ReadOnlyTranscript: View {
             .sessionMarkdownLinks(scope: scope)
             .environment(\.messageQuotes, MessageQuoteActions(
                 scope: scope, quoteFocus: nil, selecting: $selecting, quoteFailed: nil))
+            .onGeometryChange(for: Bool.self) { ConversationRail.sitsBeside($0.safeAreaInsets) } action: { rail in
+                duoRail = rail
+            }
             .conversationTitle(scope: scope)
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { TranscriptToolbar(scope: scope) }
+            .toolbar { TranscriptToolbar(scope: scope, rail: duoRail) }
             .sheet(item: $selecting) { QuoteSelectionSheet(source: $0.source, quote: nil) }
     }
 }
