@@ -991,13 +991,275 @@ type definitionSchemaCase struct {
 // row.
 func TestDefinitionSchemaShapes(t *testing.T) {
 	agentTypes := []string{"explorer", "implementer"}
+	communicateSchemaCheck := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		if got := def.Parameters["type"]; got != "object" {
+			t.Fatalf("parameters.type = %v, want object", got)
+		}
+		props, ok := def.Parameters["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("parameters.properties = %T, want map[string]any", def.Parameters["properties"])
+		}
+		nextProp, _ := props["next"].(map[string]any)
+		if nextProp["type"] != "string" {
+			t.Errorf("next.type = %v, want string", nextProp["type"])
+		}
+		if nextProp["default"] != CommunicateNextSendAndEndTurn {
+			t.Errorf("next.default = %v, want %q", nextProp["default"], CommunicateNextSendAndEndTurn)
+		}
+		wantNextEnum := []string{CommunicateNextSendAndEndTurn, CommunicateNextSendAndContinue, CommunicateNextLogQuietlyAndEndTurn}
+		if nextEnum, _ := nextProp["enum"].([]string); !slices.Equal(nextEnum, wantNextEnum) {
+			t.Errorf("next.enum = %v, want %v", nextEnum, wantNextEnum)
+		}
+		output, _ := props["output"].(map[string]any)
+		if output["type"] != "object" {
+			t.Errorf("output.type = %v, want object", output["type"])
+		}
+		if output["additionalProperties"] != false {
+			t.Errorf("output.additionalProperties = %v, want false", output["additionalProperties"])
+		}
+		outProps, _ := output["properties"].(map[string]any)
+		if got, want := slices.Sorted(maps.Keys(outProps)), []string{"artifacts", "data", "message"}; !slices.Equal(got, want) {
+			t.Errorf("output.properties = %v, want %v", got, want)
+		}
+		if req := schemaRequiredNames(output); len(req) > 0 {
+			t.Errorf("output.required = %v, want none so an empty output envelope validates", req)
+		}
+		compiled, err := compileSchema(def.Parameters)
+		if err != nil {
+			t.Fatalf("compile parameters: %v", err)
+		}
+		for _, args := range []map[string]any{
+			{"content": "hi"},
+			{"content": "hi", "next": CommunicateNextSendAndContinue},
+			{"content": "hi", "next": CommunicateNextSendAndEndTurn},
+			{"content": "waiting on go test", "next": CommunicateNextLogQuietlyAndEndTurn},
+			{"content": "hi", "output": map[string]any{"data": map[string]any{"k": 1}}},
+			{"content": "hi", "output": map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}}},
+		} {
+			if err := compiled.Validate(args); err != nil {
+				t.Errorf("valid call %v rejected: %v", args, err)
+			}
+		}
+		for _, args := range []map[string]any{
+			{},
+			{"output": map[string]any{}},
+			{"content": "hi", "end_turn": true},
+			{"content": "hi", "end_reason": "done"},
+			{"content": "hi", "next": "invalid"},
+			{"content": 3},
+			{"content": "hi", "next": true},
+			{"output": "nope"},
+			{"output": map[string]any{"artifacts": []any{1}}},
+		} {
+			if err := compiled.Validate(args); err == nil {
+				t.Errorf("invalid call %v accepted", args)
+			}
+		}
+	}
+	editFileSchemaCheck := func(hasScope bool) func(t *testing.T, def llm.ToolDefinition) {
+		return func(t *testing.T, def llm.ToolDefinition) {
+			t.Helper()
+			props := def.Parameters["properties"].(map[string]any)
+			if _, has := props["old_string"]; has {
+				t.Fatalf("%s must not expose top-level old_string", def.Name)
+			}
+			if _, has := props["new_string"]; has {
+				t.Fatalf("%s must not expose top-level new_string", def.Name)
+			}
+			if _, has := props["scope"]; has != hasScope {
+				t.Fatalf("%s scope present=%v, want %v", def.Name, has, hasScope)
+			}
+			edits, ok := props["edits"].(map[string]any)
+			if !ok || edits["type"] != "array" || edits["minItems"] != 1 {
+				t.Fatalf("%s edits schema = %#v", def.Name, props["edits"])
+			}
+			items := edits["items"].(map[string]any)
+			if items["additionalProperties"] != false {
+				t.Fatalf("%s edits.items additionalProperties = %v, want false", def.Name, items["additionalProperties"])
+			}
+			itemProps := items["properties"].(map[string]any)
+			for _, k := range []string{"old_string", "new_string", "replace_all"} {
+				if _, ok := itemProps[k]; !ok {
+					t.Fatalf("%s edits.items missing %q", def.Name, k)
+				}
+			}
+		}
+	}
+	notesAgentSetSchemaCheck := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		props := def.Parameters["properties"].(map[string]any)
+		content, ok := props["content"].(map[string]any)
+		if !ok {
+			t.Fatalf("content property missing or malformed: %v", props["content"])
+		}
+		desc, _ := content["description"].(string)
+		if !strings.Contains(desc, "one string") {
+			t.Errorf("content property description must say all parts go in one string, got: %q", desc)
+		}
+	}
+	jobListSchemaCheck := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		props, ok := def.Parameters["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("job_list properties = %T, want map[string]any", def.Parameters["properties"])
+		}
+		status, ok := props["status"].(map[string]any)
+		if !ok {
+			t.Fatalf("job_list missing status property")
+		}
+		items, ok := status["items"].(map[string]any)
+		if !ok {
+			t.Fatalf("job_list status items = %T, want map[string]any", status["items"])
+		}
+		enum, ok := items["enum"].([]any)
+		if !ok {
+			t.Fatalf("job_list status enum = %T, want []any", items["enum"])
+		}
+		got := map[string]bool{}
+		for _, value := range enum {
+			if s, ok := value.(string); ok {
+				got[s] = true
+			}
+		}
+		if !got["command_exited_nonzero"] || !got["command_killed"] {
+			t.Fatalf("job_list status enum = %v, want command_exited_nonzero and command_killed", enum)
+		}
+		want := map[string]bool{}
+		for _, name := range appwire.JobListStatusFilterNames() {
+			want[name] = true
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("job_list status enum = %v, want the declared filter set %v", enum, appwire.JobListStatusFilterNames())
+		}
+	}
+	taskListSchemaCheck := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		params := def.Parameters
+		props := params["properties"].(map[string]any)
+		if _, has := props["action"]; has {
+			t.Fatal("schema must not have an action property")
+		}
+		add, has := props["add"]
+		if !has {
+			t.Fatal("schema must have an add property")
+		}
+		addItems := add.(map[string]any)["items"].(map[string]any)
+		addReq, ok := addItems["required"].([]string)
+		if !ok || len(addReq) != 2 || addReq[0] != "description" || addReq[1] != "prompt" {
+			t.Fatalf("add item required = %v, want [description prompt]", addItems["required"])
+		}
+		if addItems["additionalProperties"] != false {
+			t.Fatalf("add item additionalProperties = %v, want false", addItems["additionalProperties"])
+		}
+		if _, has := addItems["properties"].(map[string]any)["brief"]; has {
+			t.Fatal("add item schema must not accept a brief alias")
+		}
+		update, has := props["update"]
+		if !has {
+			t.Fatal("schema must have an update property")
+		}
+		updateItems := update.(map[string]any)["items"].(map[string]any)
+		updateReq, ok := updateItems["required"].([]string)
+		if !ok || len(updateReq) != 1 || updateReq[0] != "id" {
+			t.Fatalf("update item required = %v, want [id]", updateItems["required"])
+		}
+		if updateItems["additionalProperties"] != false {
+			t.Fatalf("update item additionalProperties = %v, want false", updateItems["additionalProperties"])
+		}
+		if _, has := updateItems["properties"].(map[string]any)["brief"]; has {
+			t.Fatal("update item schema must not accept a brief alias")
+		}
+		if top, has := params["required"]; has {
+			t.Fatalf("schema must not force-require add/update at top level: %v", top)
+		}
+		effortDef := DefTaskList([]string{"low", "medium", "high"})
+		effortProps := effortDef.Parameters["properties"].(map[string]any)
+		wantEffort := []string{"low", "medium", "high", "inherit"}
+		for _, arrayName := range []string{"add", "update"} {
+			arraySchema := effortProps[arrayName].(map[string]any)
+			item := arraySchema["items"].(map[string]any)
+			effortSchema := item["properties"].(map[string]any)["reasoning_effort"].(map[string]any)
+			enum, ok := effortSchema["enum"].([]string)
+			if !ok {
+				t.Fatalf("%s reasoning_effort enum missing: %#v", arrayName, effortSchema)
+			}
+			if !reflect.DeepEqual(enum, wantEffort) {
+				t.Fatalf("%s reasoning_effort enum = %v, want %v", arrayName, enum, wantEffort)
+			}
+		}
+		descDef := DefTaskList(nil)
+		wantDesc := "One `in_progress` task at a time; complete or defer the current one in the same `update` to switch."
+		if !strings.Contains(descDef.Description, wantDesc) {
+			t.Fatalf("DefTaskList description = %q, want to contain %q", descDef.Description, wantDesc)
+		}
+	}
+	toolSearchSchemaCheck := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		if strings.TrimSpace(def.Description) == "" || strings.Contains(def.Description, "\n") {
+			t.Fatalf("Description = %q, want compact 1-line description", def.Description)
+		}
+	}
+	readTranscriptSchemaCheck := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		rp := def.Parameters["properties"].(map[string]any)
+		format := rp["format"].(map[string]any)
+		if _, has := format["default"]; has {
+			t.Errorf("format must not declare schema default (rejected on artifact/hub refs), got %v", format["default"])
+		}
+		formatEnum := format["enum"].([]any)
+		wantFormat := map[string]bool{"outline": true, "markdown": true, "jsonl": true}
+		if len(formatEnum) != 4 {
+			t.Errorf("format enum = %v, want outline|markdown|jsonl|null", formatEnum)
+		}
+		for _, value := range formatEnum {
+			if value == nil {
+				continue
+			}
+			f, ok := value.(string)
+			if !ok || !wantFormat[f] {
+				t.Errorf("unexpected format value %#v", value)
+			}
+		}
+		for _, name := range []string{"format", "range", "expand_turn"} {
+			types, ok := rp[name].(map[string]any)["type"].([]any)
+			if !ok || len(types) != 2 || types[1] != "null" {
+				t.Errorf("%s type = %#v, want nullable schema", name, rp[name].(map[string]any)["type"])
+			}
+		}
+		expandDescription := rp["expand_turn"].(map[string]any)["description"].(string)
+		for _, contract := range []string{"any semantic Turn N", "byte-paged", "transcript_v2_jsonl"} {
+			if !strings.Contains(expandDescription, contract) {
+				t.Errorf("expand_turn description = %q, want public contract %q", expandDescription, contract)
+			}
+		}
+		if req, ok := def.Parameters["required"].([]string); ok && slices.Contains(req, "transcript_ref") {
+			t.Errorf("read_transcript must leave transcript_ref optional, got required: %v", req)
+		}
+		outputMatch := rp["output_match"].(map[string]any)
+		outputMatchTypes, ok := outputMatch["type"].([]any)
+		if !ok || len(outputMatchTypes) != 2 || outputMatchTypes[0] != "string" || outputMatchTypes[1] != "null" || !strings.Contains(outputMatch["description"].(string), "RE2") {
+			t.Errorf("output_match schema = %#v, want nullable RE2 string", outputMatch)
+		}
+		if outputMatch["maxLength"] != 65_536 {
+			t.Errorf("output_match schema = %#v, want 65,536-character maxLength bound", outputMatch)
+		}
+		contextLines := rp["context_lines"].(map[string]any)
+		contextLineTypes, ok := contextLines["type"].([]any)
+		if !ok || len(contextLineTypes) != 2 || contextLineTypes[0] != "integer" || contextLineTypes[1] != "null" || contextLines["minimum"] != 0 || contextLines["maximum"] != 10 {
+			t.Errorf("context_lines schema = %#v, want nullable integer 0..10", contextLines)
+		}
+		if _, has := contextLines["default"]; has {
+			t.Errorf("context_lines must not declare schema default (requires output_match and rejected on hub refs), got %v", contextLines["default"])
+		}
+	}
 	cases := []definitionSchemaCase{
 		{
 			name:                      "shell",
 			def:                       DefShell(),
 			additionalPropertiesFalse: true,
 			presentProperties:         []string{"command", "description", "mode"},
-			bannedProperties:          []string{"max_runtime_ms", "timeout_ms", "max_wait_ms", "block_timeout_ms", "background"},
+			bannedProperties:          []string{"max_runtime_ms", "timeout_ms", "max_wait_ms", "block", "block_timeout_ms", "background"},
 			propertyTypes:             map[string]string{"mode": "string"},
 			descriptionBanned:         []string{"max_runtime", "runtime cap", "timeout"},
 			check: func(t *testing.T, def llm.ToolDefinition) {
@@ -1032,6 +1294,30 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 				if strings.Contains(noDetachDef.Description, "detached") || strings.Contains(noDetachDesc, "detached") {
 					t.Fatalf("DefShellWithDetach(false) must omit unavailable detached mode from prose: desc=%q mode=%q", noDetachDef.Description, noDetachDesc)
 				}
+				for _, detach := range []bool{false, true} {
+					variant := DefShellWithDetach(detach, true)
+					for _, want := range []string{
+						"retaining the output on disk for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=...)`",
+						"run commands bare",
+						"piping through `head`/`tail`",
+					} {
+						if !strings.Contains(variant.Description, want) {
+							t.Errorf("detach=%v shell description missing %q:\n%s", detach, want, variant.Description)
+						}
+					}
+				}
+				omitted := DefShellWithDetach(true, false)
+				for _, want := range []string{
+					"retaining the output on disk",
+					"run commands bare",
+				} {
+					if !strings.Contains(omitted.Description, want) {
+						t.Errorf("shell description missing %q:\n%s", want, omitted.Description)
+					}
+				}
+				if strings.Contains(omitted.Description, "read_transcript") {
+					t.Errorf("shell description must not name a tool the session cannot call:\n%s", omitted.Description)
+				}
 			},
 		},
 		{
@@ -1041,7 +1327,7 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 			additionalPropertiesFalse: true,
 			requiredExactly:           []string{"prompt"},
 			presentProperties:         []string{"prompt", "task_list", "agent_type", "model", "reasoning_effort", "result_schema", "delegation_allowance", "watch_parent", "sandbox"},
-			bannedProperties:          []string{"task", "background", "block_timeout_ms", "max_wait_ms", "sandbox_net"},
+			bannedProperties:          []string{"task", "background", "block", "block_timeout_ms", "max_wait_ms", "sandbox_net"},
 			propertyTypes:             map[string]string{"prompt": "string", "task_list": "array", "watch_parent": "boolean", "sandbox": "string"},
 			strictZeroProperties:      []string{"delegation_allowance"},
 			descriptionContains:       []string{"delegate_id", "delegate_send(to=<delegate_id>)", "watch_parent=true"},
@@ -1185,6 +1471,17 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 				if items["additionalProperties"] != false {
 					t.Errorf("task_list items additionalProperties = %v, want false", items["additionalProperties"])
 				}
+				acceptedEffortEnum := llm.AcceptedReasoningEfforts()
+				bareEffortEnum := props["reasoning_effort"].(map[string]any)["enum"].([]string)
+				if !reflect.DeepEqual(bareEffortEnum, acceptedEffortEnum) {
+					t.Fatalf("reasoning_effort enum = %v, want %v", bareEffortEnum, acceptedEffortEnum)
+				}
+				taskList := props["task_list"].(map[string]any)["items"].(map[string]any)
+				bareTaskEnum := taskList["properties"].(map[string]any)["reasoning_effort"].(map[string]any)["enum"].([]string)
+				wantTaskEnum := append(slices.Clone(acceptedEffortEnum), "inherit")
+				if !reflect.DeepEqual(bareTaskEnum, wantTaskEnum) {
+					t.Fatalf("task_list reasoning_effort enum = %v, want %v", bareTaskEnum, wantTaskEnum)
+				}
 			},
 		},
 		{
@@ -1193,7 +1490,8 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 			additionalPropertiesFalse: true,
 			requiredContains:          []string{"to", "content"},
 			exactProperties:           []string{"content", "max_wait_ms", "to"},
-			bannedProperties:          []string{"target", "on_finished", "on_idle"},
+			bannedProperties:          []string{"target", "on_finished", "on_idle", "background", "block", "block_timeout_ms"},
+			strictZeroProperties:      []string{"max_wait_ms"},
 			descriptionContains:       []string{"dlg_..."},
 			check: func(t *testing.T, def llm.ToolDefinition) {
 				t.Helper()
@@ -1209,6 +1507,96 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 					}
 				}
 			},
+		},
+		{
+			name:                      "job_stop",
+			def:                       DefJobStop(),
+			additionalPropertiesFalse: true,
+			bannedProperties:          []string{"background", "block", "block_timeout_ms"},
+			strictZeroProperties:      []string{"max_wait_ms"},
+		},
+		{
+			name:        "task_list",
+			def:         DefTaskList([]string{"low", "high"}),
+			strictFalse: true,
+			check:       taskListSchemaCheck,
+		},
+		{
+			name:                      "communicate",
+			def:                       DefCommunicate(),
+			strictFalse:               true,
+			additionalPropertiesFalse: true,
+			requiredExactly:           []string{"content"},
+			exactProperties:           []string{"content", "next", "output"},
+			check:                     communicateSchemaCheck,
+		},
+		{
+			name:                      "submit_report",
+			def:                       DefCommunicateNamed("submit_report"),
+			strictFalse:               true,
+			additionalPropertiesFalse: true,
+			requiredExactly:           []string{"content"},
+			exactProperties:           []string{"content", "next", "output"},
+			check:                     communicateSchemaCheck,
+		},
+		{
+			name:                "job_list",
+			def:                 DefJobList(),
+			strictFalse:         true,
+			descriptionContains: []string{"command_exited_nonzero", "command_killed", `next="send_and_end_turn"`, "audit or diagnosis"},
+			check:               jobListSchemaCheck,
+		},
+		{
+			name:        "job_status",
+			def:         DefJobStatus(),
+			strictFalse: true,
+		},
+		{
+			name:              "find_session_transcripts",
+			def:               DefFindSessionTranscripts(),
+			strictFalse:       true,
+			bannedProperties:  []string{"transcript_ref"},
+			presentProperties: []string{"query", "children_of", "kind", "has_children", "min_turns", "max_turns", "updated_after", "updated_before", "scope", "limit"},
+		},
+		{
+			name:                "read_transcript",
+			def:                 DefReadTranscript(),
+			strictFalse:         true,
+			presentProperties:   []string{"transcript_ref", "format", "range", "expand_turn", "offset_bytes", "output_match", "context_lines"},
+			bannedProperties:    []string{"source", "attempt_id", "body", "max_bytes"},
+			descriptionContains: []string{"fixed 16 KiB", "session ref", "job:", "artifact:", "output_match", "context_lines", "retained_start_bytes", "job_status"},
+			descriptionBanned:   []string{"read_session_transcript", "api_log", "max_bytes"},
+			check:               readTranscriptSchemaCheck,
+		},
+		{
+			name:                      "edit_file",
+			def:                       DefEditFile(),
+			additionalPropertiesFalse: true,
+			requiredContains:          []string{"file_path", "edits"},
+			bannedProperties:          []string{"old_string", "new_string"},
+			check:                     editFileSchemaCheck(false),
+		},
+		{
+			name:                      "memory_edit",
+			def:                       DefMemoryEdit(),
+			additionalPropertiesFalse: true,
+			requiredContains:          []string{"file_path", "edits", "scope"},
+			bannedProperties:          []string{"old_string", "new_string"},
+			check:                     editFileSchemaCheck(true),
+		},
+		{
+			name:                      "tool_search",
+			def:                       DefToolSearch(),
+			strictFalse:               true,
+			additionalPropertiesFalse: true,
+			propertyTypes:             map[string]string{"names": "array", "query": "string"},
+			check:                     toolSearchSchemaCheck,
+		},
+		{
+			name:                "notes_agent_set",
+			def:                 DefNotesAgentSet(),
+			descriptionContains: []string{"single `content` string", `"Now:"`, `"Next:"`, "separate lines"},
+			check:               notesAgentSetSchemaCheck,
 		},
 		{
 			name:            "update_goal",

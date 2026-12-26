@@ -36,6 +36,70 @@ type llmCallArgs struct {
 	args string
 }
 
+func TestBreakerDispatch_SemanticFingerprintOutcomes(t *testing.T) {
+	tests := []struct {
+		name       string
+		calls      []llmCallArgs
+		wantCalls  int
+		wantParked bool
+	}{
+		{
+			name: "intent_only_change_still_parks",
+			calls: []llmCallArgs{
+				semanticRefCall("c1", "job:job_1", "first look at the job output"),
+				semanticRefCall("c2", "job:job_1", "try reading the job again"),
+				semanticRefCall("c3", "job:job_1", "one more attempt at the job"),
+			},
+			wantCalls:  2,
+			wantParked: true,
+		},
+		{
+			name: "intent_and_formatting_still_park",
+			calls: []llmCallArgs{
+				{id: "n1", args: `{"transcript_ref":"job:job_1","intent":"look"}`},
+				{id: "n2", args: `{ "intent" : "look again" , "transcript_ref" : "job:job_1" }`},
+				{id: "n3", args: `{"transcript_ref":"job:job_1"}`},
+			},
+			wantCalls:  2,
+			wantParked: true,
+		},
+		{
+			name: "meaningful_change_gets_fresh_attempt",
+			calls: []llmCallArgs{
+				semanticRefCall("m1", "job:job_a", "x"),
+				semanticRefCall("m2", "job:job_a", "y"),
+				semanticRefCall("m3", "job:job_b", "z"),
+			},
+			wantCalls:  3,
+			wantParked: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRegistry()
+			fake := semanticRefTool(t, r, func(int) (any, error) { return nil, errors.New(semanticBoom) })
+			env := breakerEnv(t)
+			ctx := context.Background()
+
+			results := make([]ExecResult, 0, len(tc.calls))
+			for _, c := range tc.calls {
+				results = append(results, r.ExecuteCall(ctx, env, breakerCall(c.id, "read_transcript", c.args)))
+			}
+
+			if fake.calls != tc.wantCalls {
+				t.Fatalf("invocations = %d, want %d", fake.calls, tc.wantCalls)
+			}
+			last := results[len(results)-1]
+			if tc.wantParked && !strings.HasPrefix(last.Output, wantFailurePark("read_transcript")) {
+				t.Fatalf("last call was not parked: %q", last.Output)
+			}
+			if !tc.wantParked && strings.HasPrefix(last.Output, "evener did not execute this call:") {
+				t.Fatalf("last call was parked: %q", last.Output)
+			}
+		})
+	}
+}
+
 func TestBreakerDispatch_IntentOnlyChangeStillParks(t *testing.T) {
 	r := NewRegistry()
 	fake := semanticRefTool(t, r, func(int) (any, error) { return nil, errors.New(semanticBoom) })
@@ -232,6 +296,158 @@ func TestBreakerDispatch_BypassStillExecutesSemanticallyParkedCall(t *testing.T)
 
 func fp(name, args string) string {
 	return failureFingerprint(name, []byte(args), parseArguments([]byte(args)), nil)
+}
+
+type fingerprintRelation struct {
+	tool      string
+	left      string
+	right     string
+	wantEqual bool
+}
+
+type fingerprintExactCase struct {
+	tool string
+	args string
+}
+
+// TestFailureFingerprint_Tiers checks which tier failureFingerprint chooses:
+// equivalent calls share one semantic fingerprint, meaningful changes keep
+// distinct fingerprints, and bodies rejected before parsing fall back to the
+// byte-exact signature.
+func TestFailureFingerprint_Tiers(t *testing.T) {
+	oversized := string(append(append([]byte(`{"patch":"`), bytes.Repeat([]byte("a"), MaxToolArgumentBytes)...), []byte(`"}`)...))
+	invalid := string([]byte{'{', '"', 'x', '"', ':', '"', 0xff, '"', '}'})
+	eq := func(tool, left, right string) fingerprintRelation {
+		return fingerprintRelation{tool: tool, left: left, right: right, wantEqual: true}
+	}
+	diff := func(tool, left, right string) fingerprintRelation {
+		return fingerprintRelation{tool: tool, left: left, right: right}
+	}
+	tests := []struct {
+		name      string
+		exact     []fingerprintExactCase
+		relations []fingerprintRelation
+	}{
+		{
+			name: "key_order_whitespace_and_intent_are_equivalent",
+			relations: []fingerprintRelation{
+				eq("read_transcript", `{"transcript_ref":"job:j1","intent":"first"}`, `{"transcript_ref":"job:j1","intent":"second"}`),
+				eq("read_transcript", `{"transcript_ref":"job:j1","intent":"first"}`, `{ "intent" : "third" , "transcript_ref" : "job:j1" }`),
+				eq("read_transcript", `{"transcript_ref":"job:j1","intent":"first"}`, `{"transcript_ref":"job:j1"}`),
+				eq("read_transcript", `{"transcript_ref":"job:j1","intent":"first"}`, `{"transcript_ref":"job:j1","intent":null}`),
+			},
+		},
+		{
+			name: "meaningful_defaults_are_preserved",
+			relations: []fingerprintRelation{
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j1","offset_bytes":0}`),
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j1","range":""}`),
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j1","format":null}`),
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j1","context_lines":0}`),
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j1","extra":{}}`),
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j1","list":[]}`),
+				diff("read_file", `{"offset_bytes":0}`, `{}`),
+				eq("read_transcript", ``, `{}`),
+			},
+		},
+		{
+			name: "nested_intent_is_meaningful",
+			relations: []fingerprintRelation{
+				diff("task_list", `{"update":[{"id":1,"intent":"alpha"}]}`, `{"update":[{"id":1,"intent":"beta"}]}`),
+				eq("task_list", `{"intent":"alpha","update":[{"id":1}]}`, `{"intent":"beta","update":[{"id":1}]}`),
+			},
+		},
+		{
+			name: "whitespace_only_is_not_an_empty_object",
+			exact: []fingerprintExactCase{
+				{tool: "read_transcript", args: "   "},
+			},
+			relations: []fingerprintRelation{
+				diff("read_transcript", `{}`, "   "),
+			},
+		},
+		{
+			name: "rejected_raw_arguments_fall_back_to_exact",
+			exact: []fingerprintExactCase{
+				{tool: "write_file", args: oversized},
+				{tool: "write_file", args: invalid},
+			},
+		},
+		{
+			name: "equivalent_number_literals_are_equal",
+			relations: []fingerprintRelation{
+				eq("read_file", `{"offset_bytes":1}`, `{"offset_bytes":1.0}`),
+				eq("read_file", `{"offset_bytes":1}`, `{"offset_bytes":1e0}`),
+			},
+		},
+		{
+			name: "huge_integers_stay_distinct",
+			relations: []fingerprintRelation{
+				diff("read_file", `{"offset_bytes":9223372036854775808}`, `{"offset_bytes":9223372036854775809}`),
+				diff("read_file", `{"offset_bytes":18446744073709551616}`, `{"offset_bytes":18446744073709551617}`),
+				diff("read_file", `{"offset_bytes":-9223372036854775809}`, `{"offset_bytes":-9223372036854775810}`),
+			},
+		},
+		{
+			name: "int64_and_float_paths_unchanged",
+			relations: []fingerprintRelation{
+				diff("read_file", `{"offset_bytes":9007199254740992}`, `{"offset_bytes":9007199254740993}`),
+				diff("read_file", `{"offset_bytes":42}`, `{"offset_bytes":43}`),
+				eq("read_file", `{"offset_bytes":42}`, `{"offset_bytes":42.0}`),
+				eq("read_file", `{"offset_bytes":42}`, `{"offset_bytes":4.2e1}`),
+				eq("read_file", `{"offset_bytes":1.5}`, `{"offset_bytes":1.50}`),
+				diff("read_file", `{"offset_bytes":1.5}`, `{"offset_bytes":1.6}`),
+			},
+		},
+		{
+			name: "meaningful_changes_are_distinct",
+			relations: []fingerprintRelation{
+				diff("read_transcript", `{"transcript_ref":"job:j1"}`, `{"transcript_ref":"job:j2"}`),
+				diff("read_transcript", `{"offset_bytes":10}`, `{"offset_bytes":20}`),
+				diff("read_transcript", `{"output_match":"alpha"}`, `{"output_match":"beta"}`),
+				diff("read_transcript", `{"mode":"foreground"}`, `{"mode":"background"}`),
+			},
+		},
+		{
+			name: "root_null_is_an_empty_argument_object",
+			relations: []fingerprintRelation{
+				eq("read_transcript", "null", `{}`),
+				eq("read_transcript", "null", ``),
+				diff("task_list", `{"update":[{"id":1,"value":null}]}`, `{"update":[{"id":1}]}`),
+			},
+		},
+		{
+			name: "unparseable_arguments_fall_back_to_exact",
+			exact: []fingerprintExactCase{
+				{tool: "t", args: `{"transcript_ref":`},
+				{tool: "t", args: `{"a":1}{"b":2}`},
+				{tool: "t", args: `not json`},
+			},
+		},
+		{
+			name: "shell_description_is_presentation_only",
+			relations: []fingerprintRelation{
+				eq("shell", `{"command":"ls","description":"list files"}`, `{"command":"ls"}`),
+				diff("task_list", `{"update":[{"id":1,"description":"x"}]}`, `{"update":[{"id":1}]}`),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, ec := range tc.exact {
+				got, want := fp(ec.tool, ec.args), exactSignature(ec.tool, []byte(ec.args))
+				if got != want {
+					t.Errorf("fallback fingerprint(%s) = %q, want exact %q", ec.args, got, want)
+				}
+			}
+			for _, rel := range tc.relations {
+				gotLeft, gotRight := fp(rel.tool, rel.left), fp(rel.tool, rel.right)
+				if (gotLeft == gotRight) != rel.wantEqual {
+					t.Errorf("fingerprint(%s) = %q, fingerprint(%s) = %q, wantEqual %v", rel.left, gotLeft, rel.right, gotRight, rel.wantEqual)
+				}
+			}
+		})
+	}
 }
 
 func TestFailureFingerprint_KeyOrderWhitespaceAndIntentAreEquivalent(t *testing.T) {
