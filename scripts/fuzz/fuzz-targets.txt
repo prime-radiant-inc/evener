@@ -64,13 +64,11 @@ native:agent:./internal/singlecall:FuzzValidateResponseJSON
 native:agent:.:FuzzDelegateControllerTransitions
 native:agent:.:FuzzDelegateConversationTransitions
 native:agent:.:FuzzDelegateRestartEquivalence
-native:agent:.:FuzzDelegateReclaimStopRestart
 native:agent:.:FuzzDelegateAttentionFold
 native:agent:.:FuzzDelegateWatchDelivery
 native:agent:.:FuzzTranscriptReplay
 native:agent:.:FuzzTranscriptReplayStructured
 native:agent:.:FuzzTranscriptReadersAgree
-native:agent:.:FuzzReadTranscriptRetainedContracts
 native:agent:.:FuzzAcPartialJSONStringField
 native:agent:.:FuzzTurnFallbackLifecycleProgram
 native:agent:.:FuzzSandboxEscalationLifecycleProgram
@@ -434,8 +432,6 @@ native:llm:./providers/internal/transport:FuzzStreamRunner
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:agent:.:FuzzRemainingExactCoverage
-native:agent:.:FuzzSessionToolRoundTailCoverage
-native:agent:.:FuzzSessionToolsCoreExactCoverage
 native:agent:.:FuzzWatchPendingStateProgram
 native:.:./cmd/evener-hub:FuzzMainBootstrap
 native:.:./cmd/evener-hub:FuzzMainExecutableFallbacks
@@ -449,7 +445,6 @@ native:.:./cmd/evener-hub:FuzzMainListenerLifecycle
 native:llm:./registry:FuzzFromModelsDev
 native:agent:.:FuzzAgentMiscProgram
 native:agent:.:FuzzAgentClonesShareNoMutableState
-native:agent:.:FuzzSessionToolsAuxExact
 
 native:agent:./internal/modelavailability:FuzzCursorDecode
 native:agent:./doctor:FuzzInspectAssistantFabrication

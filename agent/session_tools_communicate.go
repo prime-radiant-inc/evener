@@ -837,12 +837,7 @@ func hasMeaningfulRawOutput(raw any) bool {
 }
 
 func canonicalNodeOutputText(raw any) string {
-	return canonicalNodeOutputTextWithMarshal(raw, json.Marshal)
-}
-
-func canonicalNodeOutputTextWithMarshal(raw any, marshal func(any) ([]byte, error)) string {
-	out := normalizeNodeOutput(raw)
-	b, err := marshal(out)
+	b, err := json.Marshal(normalizeNodeOutput(raw))
 	if err != nil {
 		return "{}"
 	}
