@@ -14,9 +14,11 @@ group.
 - The palette lists every session the hub returns as a message match, one row
   per session, with a snippet of the newest matching message.
 - A session that matches by title or prompt and by message text appears once.
-- The session already open in the focused pane gets no message row. Its
-  matches are reached through its In session rows and Find, which keep the
-  default selection ahead of another session's message row.
+- The session already open in the focused pane gets no message row while its
+  In session rows or Find can land on the words: those keep the default
+  selection ahead of another session's message row. When neither can, as for
+  a quoted phrase that spans punctuation, the hub's row stands in, since its
+  snippet is the evidence that the session holds the words.
 - A quoted query, `"search party"`, matches messages that hold those words
   together, in that order. An unquoted query, `search party`, matches messages
   that hold both words anywhere in the message, as it does today.
