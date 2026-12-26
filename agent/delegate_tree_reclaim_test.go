@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1973,5 +1974,78 @@ func TestDelegateRuntimeReclaim_OrdinaryPendingSteerStillPinsTheSubtree(t *testi
 
 	if _, err := c.ClaimRuntimeReclamation(1); err == nil {
 		t.Fatal("a subtree owing live steering work was reclaimed")
+	}
+}
+
+// Whether a runtime reclamation completes or aborts, the durable delegate
+// history is unchanged by it, a later stop and reconcile keep both delegates,
+// and a restart restores exactly that durable state with no process-only
+// reclamation bookkeeping.
+func TestReclamationCompletedOrAbortedLeavesDurableHistoryAcrossStopAndRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		complete bool
+	}{
+		{"complete", true},
+		{"abort", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			controller, path := newDelegateControllerTestHarness(t, 4, 2)
+			controller.maxRetainedTerminal = 2
+			seedDelegateReclaimRuntime(t, controller, "dlg_closed", "", time.Unix(10, 0).UTC(), true, true)
+			seedDelegateReclaimRuntime(t, controller, "dlg_idle", "", time.Unix(20, 0).UTC(), true, false)
+			seeded, err := json.Marshal(controller.durable)
+			if err != nil {
+				t.Fatalf("marshal seeded state: %v", err)
+			}
+
+			claim, err := controller.ClaimRuntimeReclamation(1)
+			if err != nil {
+				t.Fatalf("ClaimRuntimeReclamation: %v", err)
+			}
+			if tc.complete {
+				closed := make(map[string]*Session, len(claim.entries))
+				for _, entry := range claim.entries {
+					closed[entry.delegateID] = entry.runtime
+				}
+				if err := controller.CompleteRuntimeReclamation(claim, closed); err != nil {
+					t.Fatalf("CompleteRuntimeReclamation: %v", err)
+				}
+			} else if err := controller.AbortRuntimeReclamation(claim); err != nil {
+				t.Fatalf("AbortRuntimeReclamation: %v", err)
+			}
+			afterReclaim, err := json.Marshal(controller.durable)
+			if err != nil {
+				t.Fatalf("marshal post-reclamation state: %v", err)
+			}
+			if !bytes.Equal(seeded, afterReclaim) {
+				t.Fatalf("reclamation changed durable state:\n seeded=%s\n after=%s", seeded, afterReclaim)
+			}
+
+			if _, _, _, err := controller.StopSubtree(rootDelegateActor("root-session"), "dlg_idle"); err != nil {
+				t.Fatalf("StopSubtree: %v", err)
+			}
+			if _, err := controller.Reconcile(emptyDelegateReconcileEvidence(controller)); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			before, err := json.Marshal(controller.durable)
+			if err != nil {
+				t.Fatalf("marshal pre-restart state: %v", err)
+			}
+			restarted := reopenDelegateController(t, controller, path)
+			after, err := json.Marshal(restarted.durable)
+			if err != nil {
+				t.Fatalf("marshal restarted state: %v", err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("restart changed durable state:\n before=%s\n after=%s", before, after)
+			}
+			if len(restarted.live) != 0 || len(restarted.reclamations) != 0 || len(restarted.reclaiming) != 0 {
+				t.Fatalf("restart retained process-only reclamation state: live=%#v claims=%#v reclaiming=%#v", restarted.live, restarted.reclamations, restarted.reclaiming)
+			}
+			if len(restarted.durable) != 2 {
+				t.Fatalf("reclamation deleted stable history: %#v", restarted.durable)
+			}
+		})
 	}
 }

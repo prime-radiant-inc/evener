@@ -290,7 +290,7 @@ func rwlpRunStableDeliveryProgram(t *testing.T, r *rwlpReader) {
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
 		t.Fatalf("drain stable watch delivery: %v", err)
 	}
-	if got := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(got) != 0 {
+	if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 0 {
 		t.Fatalf("drained stable watch remained pending: %+v", got)
 	}
 	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(pending.state)); got != 1 {
@@ -559,7 +559,7 @@ func rwlpHasWatch(view jobWatchListToolResult, watchID string) bool {
 
 func rwlpDeliverPending(t *testing.T, jm *jobManager, r *rwlpReader) {
 	t.Helper()
-	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
+	for _, delivery := range jm.pendingWatchSendDeliveries() {
 		switch r.intn(4) {
 		case 0:
 			if err := jm.settleWatchSendDelivered(delivery.cfg, delivery.state); err != nil {
@@ -716,7 +716,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 			ArgumentsJSON: `{"file_path":"observer.txt"}`,
 			Output:        rwlpTexts[r.intn(len(rwlpTexts))],
 		})
-		pending := parentJM.pendingWatchSendDeliveries(nil)
+		pending := parentJM.pendingWatchSendDeliveries()
 		if len(pending) != 1 {
 			t.Fatalf("parent observer pending sends = %d, want one matching delivery", len(pending))
 		}
@@ -739,7 +739,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		if err := parent.drainPendingWatchSends(context.Background()); err != nil {
 			t.Fatalf("parent observer drain: %v", err)
 		}
-		if got := parentJM.pendingWatchSendDeliveries(nil); len(got) != 0 {
+		if got := parentJM.pendingWatchSendDeliveries(); len(got) != 0 {
 			t.Fatalf("parent observer drain left pending sends: %+v", got)
 		}
 		attentionID := stableWatchAttentionID(pendingState)

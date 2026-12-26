@@ -97,3 +97,29 @@ func TestRuntimeDir_NoStateHomeIsAnError(t *testing.T) {
 		t.Fatalf("RuntimeDir after the home returned = %q, %v, want %q", dir, err, want)
 	}
 }
+
+// An explicit state home names the state tree, whatever $XDG_STATE_HOME holds.
+func TestRuntimeDirWithStateHome_ExplicitStateHomeWinsOverTheEnvironment(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	explicit := t.TempDir()
+
+	project, got, err := RuntimeDirWithStateHome(t.TempDir(), "", explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(explicit, "evener", "projects", project.ID); got != want {
+		t.Fatalf("RuntimeDirWithStateHome = %q, want %q", got, want)
+	}
+}
+
+// A daemon with no home directory still gets a cache directory, under the OS
+// temp directory.
+func TestCacheDir_NoHomeFallsBackToTempDir(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+
+	got := CacheDir()
+	if want := filepath.Join(os.TempDir(), ".cache", "evener"); got != want {
+		t.Fatalf("CacheDir without a home = %q, want %q", got, want)
+	}
+}

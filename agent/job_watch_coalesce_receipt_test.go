@@ -249,7 +249,7 @@ func TestSupersededFramePrunedFireIsNotDeliverableBeforeItsReplacementCommits(t 
 		if !drained && event.Kind == jobstore.EventWatchSendPending &&
 			event.WatchSend != nil && event.WatchSend.DeliveryID != superseded.DeliveryID && event.WatchSend.UpdateSeq > superseded.UpdateSeq {
 			drained = true
-			inWindow = jm.pendingWatchSendDeliveries(nil)
+			inWindow = jm.pendingWatchSendDeliveries()
 			delivered, drainErr = jm.deliverPendingWatchSend(cfg, superseded, false)
 		}
 		return originalAppend(event)
@@ -416,7 +416,7 @@ func TestSupersededTranscribedCallerFrameKeepsItsFire(t *testing.T) {
 	attempts := failAppendN(jm, jobstore.EventWatchSendDelivered, 1000)
 	fireCommunicate(jm, "transcribed-first")
 	drainAndAccept(t, s)
-	first := jm.pendingWatchSendDeliveries(nil)
+	first := jm.pendingWatchSendDeliveries()
 	if len(first) != 1 {
 		t.Fatalf("pending frames after the failing settle = %d, want the transcribed frame alone", len(first))
 	}
@@ -432,7 +432,7 @@ func TestSupersededTranscribedCallerFrameKeepsItsFire(t *testing.T) {
 	}
 
 	fireCommunicate(jm, "transcribed-second")
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 {
 		t.Fatalf("pending frames after the coalesce = %d, want 1", len(pending))
 	}
@@ -520,7 +520,7 @@ func TestCoalescedFramePublishedOnlyAfterItsReceiptIsPromoted(t *testing.T) {
 	first := fixture.requireOnePending(t).state
 	visibleWithoutReceipt := false
 	jm.watchReceiptBoundary = func() {
-		for _, p := range jm.pendingWatchSendDeliveries(nil) {
+		for _, p := range jm.pendingWatchSendDeliveries() {
 			if p.state.DeliveryID != first.DeliveryID && jm.stableWatchReceipt(p.state.DeliveryID) == nil {
 				visibleWithoutReceipt = true
 			}

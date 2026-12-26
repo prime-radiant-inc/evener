@@ -598,8 +598,9 @@ func TestBuildBody_ResponseFormatNegotiateStrictAndFallback(t *testing.T) {
 			},
 			NegotiateStrict: true,
 		}
-		if _, err := (&Protocol{}).BuildBody(llm.ShapeRequest(refStrReq, res), res); err == nil {
-			t.Fatal("expected ConfigurationError for local $ref resolving to string root")
+		_, err := (&Protocol{}).BuildBody(llm.ShapeRequest(refStrReq, res), res)
+		if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+			t.Fatalf("local $ref resolving to string root err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 	})
 

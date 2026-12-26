@@ -523,7 +523,7 @@ func TestRecordWatchSendRunawayFuseSeesEveryExchangeAcrossCoalescing(t *testing.
 		installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"assistant.message"}, Send: &watchSendArgs{To: "dlg_obs"}})
 		cfg := onlyWatchConfigForTest(t, jm)
 		deliverHead := func() *provenance.Causal {
-			pending := jm.pendingWatchSendDeliveries(nil)
+			pending := jm.pendingWatchSendDeliveries()
 			if len(pending) == 0 {
 				t.Fatal("no pending frame to deliver")
 			}
@@ -544,7 +544,7 @@ func TestRecordWatchSendRunawayFuseSeesEveryExchangeAcrossCoalescing(t *testing.
 			t.Fatal("test premise broken: the fixture's watch is not a stable receiver")
 		}
 		deliverHead := func() *provenance.Causal {
-			pending := jm.pendingWatchSendDeliveries(nil)
+			pending := jm.pendingWatchSendDeliveries()
 			if len(pending) == 0 {
 				t.Fatal("no pending frame to deliver")
 			}

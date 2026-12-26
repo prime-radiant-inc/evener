@@ -261,7 +261,7 @@ func TestSendWatchFrameMarksAnEventCausedByTheWatchersOwnMessage(t *testing.T) {
 	})
 	cause := provenance.WithMessage(nil, jm.sessionID, "delegate:dlg_x/update/1")
 	jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: cause})
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 || !strings.Contains(pending[0].state.Frame, llm.SystemNotificationOpenTag) {
 		t.Fatalf("pending frames = %d, want one marked as caused by the watcher's own message", len(pending))
 	}

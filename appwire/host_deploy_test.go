@@ -7,54 +7,9 @@ package appwire
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 )
-
-// catalogEntryFor returns the catalog entry for a method, failing the test when
-// it is not catalogued.
-func catalogEntryFor(t *testing.T, method string) MethodSpec {
-	t.Helper()
-	for _, m := range Methods {
-		if m.Name == method {
-			return m
-		}
-	}
-	t.Fatalf("the catalog carries no entry for %s", method)
-	return MethodSpec{}
-}
-
-// TestHostDeployAndRestartCatalogShapes pins the §10 catalog half: both methods
-// are hub-scoped with their own params and single-struct results, and neither
-// is registered as a union.
-func TestHostDeployAndRestartCatalogShapes(t *testing.T) {
-	deploy := catalogEntryFor(t, MethodEvenerHostDeploy)
-	if reflect.TypeOf(deploy.Params) != reflect.TypeFor[HostDeployParams]() {
-		t.Fatalf("deploy params = %T, want HostDeployParams", deploy.Params)
-	}
-	if reflect.TypeOf(deploy.Result) != reflect.TypeFor[HostDeployResponse]() {
-		t.Fatalf("deploy result = %T, want HostDeployResponse", deploy.Result)
-	}
-	if deploy.Scope != ScopeHub {
-		t.Fatalf("deploy scope = %q, want %q", deploy.Scope, ScopeHub)
-	}
-	restart := catalogEntryFor(t, MethodEvenerHostRestart)
-	if reflect.TypeOf(restart.Params) != reflect.TypeFor[HostRestartParams]() {
-		t.Fatalf("restart params = %T, want HostRestartParams", restart.Params)
-	}
-	if reflect.TypeOf(restart.Result) != reflect.TypeFor[HostRestartResponse]() {
-		t.Fatalf("restart result = %T, want HostRestartResponse", restart.Result)
-	}
-	if restart.Scope != ScopeHub {
-		t.Fatalf("restart scope = %q, want %q", restart.Scope, ScopeHub)
-	}
-	for _, method := range []string{MethodEvenerHostDeploy, MethodEvenerHostRestart} {
-		if _, union := MethodResultArms[method]; union {
-			t.Fatalf("%s is registered as a union result, want a single struct", method)
-		}
-	}
-}
 
 // TestHostDeployAndRestartRequestShapes pins §10's request and response fields
 // field-for-field.

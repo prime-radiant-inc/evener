@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // serveWebSocketHTTP spins up an httptest server speaking AppWire over
@@ -109,13 +110,8 @@ func TestServeWebSocketSlowHandlerDoesNotDelayPing(t *testing.T) {
 		var out appwire.EmptyResponse
 		pingDone <- client.Request(ctx, appwire.MethodPing, appwire.EmptyParams{}, &out)
 	}()
-	select {
-	case err := <-pingDone:
-		if err != nil {
-			t.Fatalf("ping failed while a slow handler was busy: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("ping was starved by a busy handler")
+	if err := testwait.Receive(t, "the ping to be answered while a slow handler is busy", pingDone); err != nil {
+		t.Fatalf("ping failed while a slow handler was busy: %v", err)
 	}
 
 	select {
@@ -150,13 +146,8 @@ func TestServeWebSocketFastRequestCompletesWhileSlowHandlerRuns(t *testing.T) {
 		_, err := client.ThreadList(ctx, appwire.ThreadListParams{})
 		fastDone <- err
 	}()
-	select {
-	case err := <-fastDone:
-		if err != nil {
-			t.Fatalf("fast request failed while slow handler was busy: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fast request was head-of-line blocked behind a slow read")
+	if err := testwait.Receive(t, "the fast request to be answered while a slow handler is busy", fastDone); err != nil {
+		t.Fatalf("fast request failed while slow handler was busy: %v", err)
 	}
 
 	select {
@@ -296,13 +287,8 @@ func TestServeWebSocketResponsesPairToIDsWhenHandlersCompleteOutOfOrder(t *testi
 		fastErr <- err
 	}()
 
-	select {
-	case err := <-fastErr:
-		if err != nil {
-			t.Fatalf("fast request failed before the slow one completed: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fast response was blocked behind the slow request")
+	if err := testwait.Receive(t, "the fast response to arrive before the slow one completes", fastErr); err != nil {
+		t.Fatalf("fast request failed before the slow one completed: %v", err)
 	}
 	resp := waitFor(t, "fast response payload", fastDone)
 	if len(resp.Data) != 1 || resp.Data[0].ID != "th_fast" {
@@ -355,11 +341,7 @@ func TestServeWebSocketBurstOfConcurrentRequestsAllPairCorrectly(t *testing.T) {
 		wg.Wait()
 		close(wgDone)
 	}()
-	select {
-	case <-wgDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("concurrent request burst did not all complete")
-	}
+	testwait.Receive(t, "the concurrent request burst to complete", wgDone)
 }
 
 // TestConcurrentDispatchMethodsAreExactlyTheSlowReads pins the dispatch

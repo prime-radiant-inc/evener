@@ -48,8 +48,8 @@ func TestFinalizeBodyLocksAndCallScopedPreparerSnapshot(t *testing.T) {
 		for _, k := range []string{"input", "model", "tools.0", "response_format", "response_format.mime_type", "agent", "previous_interaction_id", "store", "continuation_token", "cached_content", "background", "generationConfig.temperature"} {
 			res := protoRes(nil)
 			res.Transport.Body = map[string]any{k: "x"}
-			if _, err := (&Protocol{}).BuildBody(protoReq(""), res); err == nil {
-				t.Errorf("key %q in Transport.Body must fail BuildBody", k)
+			if _, err := (&Protocol{}).BuildBody(protoReq(""), res); !isConfigurationError(err) {
+				t.Errorf("key %q in Transport.Body err = %T %v, want *llm.ConfigurationError", k, err, err)
 			}
 		}
 	})
@@ -58,8 +58,8 @@ func TestFinalizeBodyLocksAndCallScopedPreparerSnapshot(t *testing.T) {
 		for _, ep := range []string{"/models/{model}:generateContent", "/models/{model}:streamGenerateContent?alt=sse"} {
 			res := protoRes(nil)
 			res.Transport.Endpoint = ep
-			if _, err := (&Protocol{}).BuildBody(protoReq(""), res); err == nil {
-				t.Errorf("endpoint %q must fail BuildBody", ep)
+			if _, err := (&Protocol{}).BuildBody(protoReq(""), res); !isConfigurationError(err) {
+				t.Errorf("endpoint %q BuildBody err = %T %v, want *llm.ConfigurationError", ep, err, err)
 			}
 		}
 	})
@@ -68,8 +68,8 @@ func TestFinalizeBodyLocksAndCallScopedPreparerSnapshot(t *testing.T) {
 		res := protoRes(nil)
 		res.Transport.Preset = registry.PresetVertexGemini
 		res.WireID = "gemini-2.5-flash"
-		if _, err := (&Protocol{}).BuildBody(protoReq(""), res); err == nil {
-			t.Fatal("Vertex gemini-2.5-flash must fail BuildBody")
+		if _, err := (&Protocol{}).BuildBody(protoReq(""), res); !isConfigurationError(err) {
+			t.Fatalf("Vertex gemini-2.5-flash BuildBody err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 	})
 
@@ -77,14 +77,14 @@ func TestFinalizeBodyLocksAndCallScopedPreparerSnapshot(t *testing.T) {
 		srv, _ := protoServer(t, 200, interactionsJSON)
 		res := protoLive(srv)
 		res.Transport.Body = map[string]any{"labels.bad/key": "v"}
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), protoReq(""), res); err == nil {
-			t.Fatal("invalid labels.* in Transport.Body must fail")
+		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), protoReq(""), res); !isConfigurationError(err) {
+			t.Fatalf("invalid labels.* in Transport.Body err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 
 		res2 := protoLive(srv)
 		res2.Transport.Body = map[string]any{"service_tier": "deferred"}
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), protoReq(""), res2); err == nil {
-			t.Fatal("service_tier=deferred in Transport.Body must fail")
+		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), protoReq(""), res2); !isConfigurationError(err) {
+			t.Fatalf("service_tier=deferred in Transport.Body err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 	})
 
@@ -124,28 +124,15 @@ func TestFinalizeBodyLocksAndCallScopedPreparerSnapshot(t *testing.T) {
 		res := protoLive(srv)
 		res.Transport.Auth = registry.AuthOAuthOpenAICodex
 		ctx := llm.WithAuthenticatorOverride(context.Background(), callScopedMutatingPreparer{})
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(ctx, protoReq(""), res); err == nil {
-			t.Fatal("call-scoped RequestPreparer mutating input must fail FinalizeBody snapshot lock")
+		if _, err := (&Protocol{Client: srv.Client()}).Complete(ctx, protoReq(""), res); !isConfigurationError(err) {
+			t.Fatalf("call-scoped RequestPreparer mutating input err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 	})
 }
 
 func TestLegacyUnsignedToolCall400FallbackCompleteAndStream(t *testing.T) {
 	t.Parallel()
-	legacyReq := llm.Request{
-		Model: "gemini-3.8-flash",
-		Messages: []llm.Message{
-			llm.User("check files"),
-			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "c1", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.go"}`),
-					ThoughtSignature: "legacy_sig", GoogleInteraction: false,
-				}},
-			}},
-			llm.ToolResult("c1", "main.go", false),
-			llm.User("summarize"),
-		},
-	}
+	legacyReq := legacySignedToolCallRequest()
 
 	t.Run("Complete retries once with structured text blocks", func(t *testing.T) {
 		var attempts int32
@@ -418,8 +405,8 @@ func TestEffectiveToolsReplacementCombinedSearchAndFunctionsPolicy(t *testing.T)
 			"tools":             combinedSlice,
 			"generation_config": map[string]any{"tool_choice": "auto"},
 		}}
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), reqAuto, res); err == nil {
-			t.Fatal("expected explicit generation_config.tool_choice=auto with combined replacement to fail")
+		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), reqAuto, res); !isConfigurationError(err) {
+			t.Fatalf("explicit generation_config.tool_choice=auto with combined replacement err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 
 		// json.RawMessage "auto" and Transport.Body typed map[string]string generation_config with "auto" rejected.
@@ -429,8 +416,8 @@ func TestEffectiveToolsReplacementCombinedSearchAndFunctionsPolicy(t *testing.T)
 			"tools":             combinedSlice,
 			"generation_config": map[string]any{"tool_choice": json.RawMessage(`"auto"`)},
 		}}
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), reqAutoRaw, res); err == nil {
-			t.Fatal("expected json.RawMessage generation_config.tool_choice=auto with combined replacement to fail")
+		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), reqAutoRaw, res); !isConfigurationError(err) {
+			t.Fatalf("json.RawMessage generation_config.tool_choice=auto with combined replacement err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 		reqStoreCombined := protoReq("")
 		reqStoreCombined.Store = new(true)
@@ -439,8 +426,8 @@ func TestEffectiveToolsReplacementCombinedSearchAndFunctionsPolicy(t *testing.T)
 		resTypedGen.Caps.CombinedSearchAndFunctions = new(true)
 		resTypedGen.Caps.Fields["previous_interaction_id"] = true
 		resTypedGen.Transport.Body = map[string]any{"generation_config": map[string]string{"tool_choice": "auto"}}
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), reqStoreCombined, resTypedGen); err == nil {
-			t.Fatal("expected Transport.Body map[string]string generation_config tool_choice=auto to fail")
+		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), reqStoreCombined, resTypedGen); !isConfigurationError(err) {
+			t.Fatalf("Transport.Body map[string]string generation_config tool_choice=auto err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 		resTypedGenValid := protoLive(srv)
 		resTypedGenValid.Caps.CombinedSearchAndFunctions = new(true)
@@ -472,15 +459,15 @@ func TestEffectiveToolsReplacementCombinedSearchAndFunctionsPolicy(t *testing.T)
 		// CombinedSearchAndFunctions=false rejected (e.g. gemini-2.5-flash).
 		noCombRes := combinedRes()
 		noCombRes.Caps.CombinedSearchAndFunctions = new(false)
-		if _, err := (&Protocol{}).BuildBody(req, noCombRes); err == nil {
-			t.Fatal("expected CombinedSearchAndFunctions=false to reject combined replacement")
+		if _, err := (&Protocol{}).BuildBody(req, noCombRes); !isConfigurationError(err) {
+			t.Fatalf("CombinedSearchAndFunctions=false err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 
 		// Tools=false rejected (e.g. gemini-3-pro-image).
 		noToolsRes := combinedRes()
 		noToolsRes.Caps.Tools = new(false)
-		if _, err := (&Protocol{}).BuildBody(req, noToolsRes); err == nil {
-			t.Fatal("expected Tools=false to reject function tool replacement")
+		if _, err := (&Protocol{}).BuildBody(req, noToolsRes); !isConfigurationError(err) {
+			t.Fatalf("Tools=false err = %T %v, want *llm.ConfigurationError", err, err)
 		}
 	})
 

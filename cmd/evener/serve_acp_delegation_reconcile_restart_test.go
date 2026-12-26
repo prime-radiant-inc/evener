@@ -50,12 +50,7 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 			fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID)
 	}
 	f.writeHarnesses(rootRow() + children())
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	_ = f.startHeldTurn(client, entry)
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	initializeMCPHelper(t, session)
+	_, entry, session, closeRoot := bootDelegationRootWithoutCancel(t, f)
 
 	child := startDelegation(t, session, 10, map[string]any{
 		"harness": harnessID, "name": "reconcile",
@@ -68,8 +63,7 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 
 	// The owner exits, then the child's on-disk archive is removed: the journal
 	// committed its admission, but no child files survived the crash.
-	session.close()
-	closeOwner()
+	closeRoot()
 	if err := os.RemoveAll(childDir); err != nil {
 		t.Fatalf("drop the child archive: %v", err)
 	}
@@ -78,14 +72,8 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 	}
 
 	f.writeHarnesses(rootRow() + children())
-	client, entry, closeOwner = f.boot("--resume", entry.SessionID)
-	defer closeOwner()
-	held := f.startHeldTurnAs(client, entry, "mcp-hold-reconcile")
-	defer f.cancelHeldTurnAs(client, entry, held.Turn, "mcp-hold-reconcile")
-	stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
-	session = launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+	_, entry, session, closeResumed := bootDelegationResumedRoot(t, f, entry.SessionID, "mcp-hold-reconcile")
+	defer closeResumed()
 
 	// The reload rebuilds the archive under the bare child session id, never
 	// the dlg_ child identity. Session metadata stays in the flat canonical
@@ -568,15 +556,8 @@ func TestServeACPDelegationSIGTERMKeepsResumableChildReenterable(t *testing.T) {
 		t.Fatalf("bare SIGTERM committed %d resumability closures, want none", got)
 	}
 
-	second := startDelegationServe(t, f, "--resume", entry.SessionID)
-	client, entry = dialDelegationServe(f.ctx, t, second)
-	defer client.Close()
-	f.waitTurnSettled(client, entry, held.Turn)
-	_ = f.startHeldTurnAs(client, entry, "mcp-hold-restart")
-	stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
-	session = launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+	_, _, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-restart")
+	defer closeResumed()
 
 	follow := sendDelegation(t, session, 20, map[string]any{
 		"child_id": child.ChildID, "after_run": child.Run,
@@ -728,11 +709,7 @@ func TestServeACPDelegationRestartReseedsIdleChild(t *testing.T) {
 		f.delegationChildHarness(harnessID, recordDir, "resume-capable") +
 		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
 
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	held := f.startHeldTurn(client, entry)
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	initializeMCPHelper(t, session)
+	_, entry, session, closeRoot := bootDelegationRootCancelFirst(t, f)
 
 	child := startDelegation(t, session, 10, map[string]any{
 		"harness":    harnessID,
@@ -749,9 +726,7 @@ func TestServeACPDelegationRestartReseedsIdleChild(t *testing.T) {
 		t.Fatalf("start receipt thread ref = %q, want the child ref %q", child.ThreadRef, childRef)
 	}
 
-	f.cancelHeldTurn(client, entry, held.Turn)
-	session.close()
-	closeOwner()
+	closeRoot()
 
 	resumed, resumedEntry, closeResumed := f.boot("--resume", entry.SessionID)
 	defer closeResumed()
@@ -883,21 +858,7 @@ func TestServeACPDelegationSendRefusesNonResumableChild(t *testing.T) {
 		t.Fatalf("abrupt-exit outcome = %q, want %q", settled.Outcome, appwire.DelegateOutcomeFailed)
 	}
 
-	code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
-		"child_id":   start.ChildID,
-		"after_run":  start.Run,
-		"brief":      "follow-up to a dead child",
-		"request_id": "req-no-resume-2",
-	})
-	if code != "not_resumable" {
-		t.Fatalf("non-resumable child refusal code = %q, want %q", code, "not_resumable")
-	}
-	assertNoDelegationRunGeneration(t, f.state, entry.SessionID, start.ChildID, 2)
-
-	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
-	if closed := journalEventsOfKind(events, start.ChildID, "delegate_resumability_closed"); len(closed) != 1 {
-		t.Fatalf("the non-resumable child journaled %d resumability closures, want exactly 1: %v", len(closed), closed)
-	}
+	assertNonResumableFollowupRefuses(t, f, entry.SessionID, session, start, "follow-up to a dead child", "req-no-resume-2")
 }
 
 // TestServeACPDelegationSendAfterRetireResumes pins the post-retirement
@@ -931,22 +892,7 @@ func TestServeACPDelegationSendAfterRetireResumes(t *testing.T) {
 	// Retire the child outside its settlement: its process exits while idle and
 	// the driver releases its handles, leaving the controller's liveness bit
 	// stale until something re-checks the session.
-	var pid int
-	if err := json.Unmarshal(waitDelegationChildRecord(t, recordDir, "peer-pid"), &pid); err != nil {
-		t.Fatalf("decode the child peer pid: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(recordDir, "exit-now"), []byte("exit"), 0o600); err != nil {
-		t.Fatalf("retire the child peer: %v", err)
-	}
-	testwait.UntilSeen(t, "the retired child process to exit", func() (bool, string) {
-		err := unix.Kill(pid, 0)
-		return errors.Is(err, unix.ESRCH), fmt.Sprintf("kill probe for pid %d: %v", pid, err)
-	})
-	vendorGroup := filepath.Join(delegationChildDir(t, f.state, first), "acp-vendor-group.json")
-	testwait.UntilSeen(t, "the retired child vendor group to release", func() (bool, string) {
-		_, err := os.Stat(vendorGroup)
-		return errors.Is(err, os.ErrNotExist), fmt.Sprintf("vendor group %s: %v", vendorGroup, err)
-	})
+	retireDelegationChild(t, f.state, first, recordDir)
 
 	second := sendDelegation(t, session, 30, map[string]any{
 		"child_id":   first.ChildID,

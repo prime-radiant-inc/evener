@@ -107,62 +107,6 @@ func userRequest(provider, model string) llm.Request {
 	return llm.Request{Provider: provider, Model: model, Messages: []llm.Message{llm.User("hello")}}
 }
 
-func TestClientDispatchesByProtocolWithCredential(t *testing.T) {
-	t.Parallel()
-	srv, seen := responsesServer(t)
-	c := llm.NewClient(llm.WithRegistry(fixtureRegistry(t, srv.URL, nil)))
-	resp, err := c.Complete(context.Background(), userRequest("openai", "gpt-5.5"))
-	if err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	if resp.Provider != "openai" || resp.Message.Text() != "hi" {
-		t.Fatalf("response: %+v", resp)
-	}
-	reqs := seen()
-	if len(reqs) != 1 || reqs[0].Path != "/responses" || reqs[0].Auth != "Bearer test-key" {
-		t.Fatalf("wire: %+v", reqs)
-	}
-	resp, err = c.Complete(context.Background(), userRequest("work", "glm-5"))
-	if err != nil || resp.Provider != "work" {
-		t.Fatalf("chat instance: %v %+v", err, resp)
-	}
-	if reqs := seen(); reqs[1].Path != "/chat/completions" || reqs[1].Auth != "Bearer work-key" {
-		t.Fatalf("chat wire: %+v", reqs[1])
-	}
-}
-
-// TestClientStreamsThroughTheProtocol is Complete's twin: Stream reaches the
-// same resolved record, and providerStampStream puts the instance name on the
-// terminal response.
-func TestClientStreamsThroughTheProtocol(t *testing.T) {
-	t.Parallel()
-	srv, seen := responsesServer(t)
-	c := llm.NewClient(llm.WithRegistry(fixtureRegistry(t, srv.URL, nil)))
-	st, err := c.Stream(context.Background(), userRequest("work", "glm-5"))
-	if err != nil {
-		t.Fatalf("Stream: %v", err)
-	}
-	defer func() { _ = st.Close() }()
-	var text strings.Builder
-	var final *llm.Response
-	for ev := range st.Events() {
-		switch ev.Type {
-		case llm.StreamEventTextDelta:
-			text.WriteString(ev.Delta)
-		case llm.StreamEventError:
-			t.Fatalf("stream error: %v", ev.Err)
-		case llm.StreamEventFinish:
-			final = ev.Response
-		}
-	}
-	if text.String() != "hi" || final == nil || final.Provider != "work" {
-		t.Fatalf("stream text=%q final=%+v", text.String(), final)
-	}
-	if reqs := seen(); len(reqs) != 1 || reqs[0].Path != "/chat/completions" || reqs[0].Auth != "Bearer work-key" {
-		t.Fatalf("stream wire: %+v", reqs)
-	}
-}
-
 // TestRetryStreamRetriesGatewayErrorFrame pins the whole path a lunaroute
 // empty-stream failure takes: the gateway answers 200 with a bare error frame,
 // the Responses decoder reports it as a retryable provider error, and the
@@ -222,52 +166,6 @@ func TestRetryStreamRetriesGatewayErrorFrame(t *testing.T) {
 	}
 	if text.String() != "recovered" {
 		t.Fatalf("final text = %q, want the retried attempt's output", text.String())
-	}
-}
-
-func TestClientOverrideUnderResolvableNameSeesShapedRequest(t *testing.T) {
-	t.Parallel()
-	srv, _ := responsesServer(t)
-	r := fixtureRegistry(t, srv.URL, map[string]registry.Provider{
-		"capped": {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL}, Caps: registry.Caps{MaxOutputTokens: new(123), Sampling: new(false)}},
-	})
-	c := llm.NewClient(llm.WithRegistry(r))
-	fake := &recordingAdapter{name: "capped"}
-	c.Register(fake)
-	req := userRequest("capped", "gpt-5.5")
-	req.Temperature = new(0.5)
-	if _, err := c.Complete(context.Background(), req); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	got := fake.last()
-	if got.MaxTokens == nil || *got.MaxTokens != 123 {
-		t.Fatalf("ShapeRequest must apply MaxOutputTokens before the override sees the request: %+v", got.MaxTokens)
-	}
-	if got.Temperature != nil {
-		t.Fatal("ShapeRequest must drop sampling the row turned off")
-	}
-}
-
-func TestClientOverrideUnderUnresolvableNamePassesThrough(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	fake := &recordingAdapter{name: "fake"}
-	c.Register(fake)
-	req := userRequest("fake", "anything")
-	req.Temperature = new(0.5)
-	resp, err := c.Complete(context.Background(), req)
-	if err != nil {
-		t.Fatalf("an unresolvable override must not error: %v", err)
-	}
-	if resp.Provider != "fake" {
-		t.Fatalf("provider stamp: %q", resp.Provider)
-	}
-	got := fake.last()
-	if got.MaxTokens != nil || got.Temperature == nil {
-		t.Fatalf("request must pass through untouched: %+v", got)
-	}
-	if c.DefaultProvider() != "fake" {
-		t.Fatalf("the first override is the default when the registry has none: %q", c.DefaultProvider())
 	}
 }
 
@@ -682,5 +580,135 @@ func TestLiveListingUsableDecidesFromTheAdvertisedFacts(t *testing.T) {
 	}
 	if c.LiveListingUsable("catalog", []registry.Model{{ID: "secretly-hidden"}}) {
 		t.Fatal("a row whose static record is hidden is not usable")
+	}
+}
+
+func TestClientDispatchesByProtocol(t *testing.T) {
+	t.Parallel()
+	srv, seen := responsesServer(t)
+	c := llm.NewClient(llm.WithRegistry(fixtureRegistry(t, srv.URL, nil)))
+	cases := []struct {
+		name     string
+		stream   bool
+		provider string
+		model    string
+		wantAuth string
+		wantPath string
+	}{
+		{"complete openai responses", false, "openai", "gpt-5.5", "Bearer test-key", "/responses"},
+		{"complete work chat", false, "work", "glm-5", "Bearer work-key", "/chat/completions"},
+		{"stream work chat", true, "work", "glm-5", "Bearer work-key", "/chat/completions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(seen())
+			req := userRequest(tc.provider, tc.model)
+			var text string
+			var provider string
+			if tc.stream {
+				st, err := c.Stream(context.Background(), req)
+				if err != nil {
+					t.Fatalf("Stream: %v", err)
+				}
+				defer func() { _ = st.Close() }()
+				var b strings.Builder
+				var final *llm.Response
+				for ev := range st.Events() {
+					switch ev.Type {
+					case llm.StreamEventTextDelta:
+						b.WriteString(ev.Delta)
+					case llm.StreamEventError:
+						t.Fatalf("stream error: %v", ev.Err)
+					case llm.StreamEventFinish:
+						final = ev.Response
+					}
+				}
+				if final == nil {
+					t.Fatalf("stream response = %+v, want finish response", final)
+				}
+				text = b.String()
+				provider = final.Provider
+			} else {
+				resp, err := c.Complete(context.Background(), req)
+				if err != nil {
+					t.Fatalf("Complete: %v", err)
+				}
+				text = resp.Message.Text()
+				provider = resp.Provider
+			}
+			if provider != tc.provider || text != "hi" {
+				t.Fatalf("response: provider=%q text=%q", provider, text)
+			}
+			reqs := seen()
+			if len(reqs) != before+1 || reqs[before].Path != tc.wantPath || reqs[before].Auth != tc.wantAuth {
+				t.Fatalf("wire after %d requests: %+v", before, reqs)
+			}
+		})
+	}
+}
+
+func TestClientOverrideRequestShaping(t *testing.T) {
+	t.Parallel()
+	srv, _ := responsesServer(t)
+	cases := []struct {
+		name         string
+		client       func(*testing.T) *llm.Client
+		provider     string
+		model        string
+		wantMax      *int
+		wantProvider string
+		wantDefault  string
+	}{
+		{
+			name: "resolvable instance is shaped",
+			client: func(t *testing.T) *llm.Client {
+				r := fixtureRegistry(t, srv.URL, map[string]registry.Provider{
+					"capped": {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL}, Caps: registry.Caps{MaxOutputTokens: new(123), Sampling: new(false)}},
+				})
+				return llm.NewClient(llm.WithRegistry(r))
+			},
+			provider: "capped",
+			model:    "gpt-5.5",
+			wantMax:  new(123),
+		},
+		{
+			name:         "unresolvable override passes through",
+			client:       func(*testing.T) *llm.Client { return llm.NewClient() },
+			provider:     "fake",
+			model:        "anything",
+			wantProvider: "fake",
+			wantDefault:  "fake",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := tc.client(t)
+			fake := &recordingAdapter{name: tc.provider}
+			c.Register(fake)
+			req := userRequest(tc.provider, tc.model)
+			req.Temperature = new(0.5)
+			resp, err := c.Complete(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if tc.wantProvider != "" && resp.Provider != tc.wantProvider {
+				t.Fatalf("provider stamp: %q", resp.Provider)
+			}
+			got := fake.last()
+			if tc.wantMax != nil {
+				if got.MaxTokens == nil || *got.MaxTokens != *tc.wantMax {
+					t.Fatalf("ShapeRequest must apply MaxOutputTokens before the override sees the request: %+v", got.MaxTokens)
+				}
+				if got.Temperature != nil {
+					t.Fatal("ShapeRequest must drop sampling the row turned off")
+				}
+			} else if got.MaxTokens != nil || got.Temperature == nil {
+				t.Fatalf("request must pass through untouched: %+v", got)
+			}
+			if tc.wantDefault != "" && c.DefaultProvider() != tc.wantDefault {
+				t.Fatalf("the first override is the default when the registry has none: %q", c.DefaultProvider())
+			}
+		})
 	}
 }

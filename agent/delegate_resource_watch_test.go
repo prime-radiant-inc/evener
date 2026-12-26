@@ -192,7 +192,7 @@ func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
 	for range 4 {
 		onSessionEventKD(jm, events.EventToolCallEnd, events.ToolCallEndData{ToolName: "read_file", Output: "ok"})
 	}
-	deliveries := jm.pendingWatchSendDeliveries(nil)
+	deliveries := jm.pendingWatchSendDeliveries()
 	if len(deliveries) != 1 {
 		t.Fatalf("stable watch pending slots = %d, want one latest-frame slot", len(deliveries))
 	}
@@ -297,7 +297,7 @@ func TestDelegateWatch_EnqueueFsyncPrecedesCursorAdvance(t *testing.T) {
 	}
 	close(release)
 	<-done
-	if pending := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(pending) != 1 {
+	if pending := fixture.sourceJM.pendingWatchSendDeliveries(); len(pending) != 1 {
 		t.Fatalf("durable pending frames = %d, want 1", len(pending))
 	} else if pending[0].state.SourceDelegateID != "dlg_source" || pending[0].state.SourceDelegateGeneration != 1 {
 		t.Fatalf("durable stable source binding = %q/%d, want dlg_source/1", pending[0].state.SourceDelegateID, pending[0].state.SourceDelegateGeneration)
@@ -364,7 +364,7 @@ func TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("deliver watch frame: %v", err)
 	}
-	if pending := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(pending) != 0 {
+	if pending := fixture.sourceJM.pendingWatchSendDeliveries(); len(pending) != 0 {
 		t.Fatalf("source cursor remained pending after receiver fsync: %#v", pending)
 	}
 }
@@ -847,7 +847,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err == nil {
 			t.Fatal("cold watch arm unexpectedly succeeded with closed delegate journal")
 		}
-		if got := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(got) != 1 || got[0].state.DeliveryID != pending.state.DeliveryID {
+		if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 1 || got[0].state.DeliveryID != pending.state.DeliveryID {
 			t.Fatalf("failed cold watch arm source = %#v, want exact pending delivery", got)
 		}
 		if receipt := fixture.sourceJM.stableWatchReceipt(pending.state.DeliveryID); receipt == nil {
@@ -877,7 +877,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
 			t.Fatalf("retry cold watch arm: %v", err)
 		}
-		if got := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(got) != 0 {
+		if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 0 {
 			t.Fatalf("retried cold watch source remained pending: %#v", got)
 		}
 		restarted.mu.Lock()
@@ -1114,7 +1114,7 @@ func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 		Send:   &watchSendArgs{To: "dlg_receiver"},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "terminal frame", EndTurn: true})
-	deliveries := jm.pendingWatchSendDeliveries(nil)
+	deliveries := jm.pendingWatchSendDeliveries()
 	if len(deliveries) != 1 || !strings.Contains(deliveries[0].state.Frame, "terminal frame") {
 		t.Fatalf("terminal watch frame = %#v", deliveries)
 	}
@@ -1472,7 +1472,7 @@ func (f *stableWatchRuntimeFixture) onlyWatchConfig(t *testing.T) *watchConfig {
 
 func (f *stableWatchRuntimeFixture) requireOnePending(t *testing.T) pendingWatchSendDelivery {
 	t.Helper()
-	pending := f.sourceJM.pendingWatchSendDeliveries(nil)
+	pending := f.sourceJM.pendingWatchSendDeliveries()
 	if len(pending) != 1 {
 		t.Fatalf("stable watch pending deliveries = %d, want 1", len(pending))
 	}

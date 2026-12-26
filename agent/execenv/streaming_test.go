@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 var errStreamWrite = errors.New("stream write failed")
@@ -335,11 +337,7 @@ func TestStreamCommandSignalAfterWaitNoops(t *testing.T) {
 		h.Signal()
 		close(called)
 	}()
-	select {
-	case <-called:
-	case <-time.After(time.Second):
-		t.Fatal("Signal after Wait hung")
-	}
+	testwait.Receive(t, "Signal after Wait to return", called)
 }
 
 func TestStreamCommandWaitReturnsStreamErrors(t *testing.T) {

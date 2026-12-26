@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -43,13 +41,6 @@ func newPromoteTestServer(t *testing.T, processing bool) (*Server, *int) {
 	return srv, &called
 }
 
-func promoteRPC(conn interface {
-	HandleMessage(context.Context, appwire.Message) appwire.Message
-}, id int64, params appwire.TurnPromoteQueuedAsSteerParams) appwire.Message {
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	return conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(id), appwire.MethodTurnPromoteQueuedAsSteer, params))
-}
-
 func TestServerAppWireTurnPromoteQueuedAsSteerDispatchesIndex(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
@@ -65,11 +56,8 @@ func TestServerAppWireTurnPromoteQueuedAsSteerDispatchesIndex(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1", Index: 1, ExpectedEntryID: "q_1_abc"})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.TurnPromoteQueuedAsSteerResponse](t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1", Index: 1, ExpectedEntryID: "q_1_abc"})
 	if gotIndex != 1 {
 		t.Fatalf("promote callback index=%d, want 1", gotIndex)
 	}
@@ -80,13 +68,10 @@ func TestServerAppWireTurnPromoteQueuedAsSteerDispatchesIndex(t *testing.T) {
 
 func TestServerAppWireTurnPromoteQueuedAsSteerRejectsNegativeIndex(t *testing.T) {
 	srv, called := newPromoteTestServer(t, true)
-	conn := srv.AppServer().NewConnection("test")
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: -1})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeInvalidParams {
-		t.Fatalf("error=%+v", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: -1})
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("error=%+v", werr)
 	}
 	if *called != 0 {
 		t.Fatalf("promote called=%d, want 0", *called)
@@ -95,11 +80,8 @@ func TestServerAppWireTurnPromoteQueuedAsSteerRejectsNegativeIndex(t *testing.T)
 
 func TestServerAppWireTurnPromoteQueuedAsSteerDelegatesWhenProjectionIsIdle(t *testing.T) {
 	srv, called := newPromoteTestServer(t, false)
-	conn := srv.AppServer().NewConnection("test")
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("idle projection dispatch: resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.TurnPromoteQueuedAsSteerResponse](t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
 	if *called != 1 {
 		t.Fatalf("promote called=%d, want 1", *called)
 	}
@@ -110,13 +92,10 @@ func TestServerAppWireTurnPromoteQueuedAsSteerUnavailableWithoutFunc(t *testing.
 	setAppIdentity(t, srv, "local", "th_1")
 	srv.SetProcessing(true)
 	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
-	conn := srv.AppServer().NewConnection("test")
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Fatalf("error=%+v", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 0})
+	if werr.Code != appwire.CodeUnavailable {
+		t.Fatalf("error=%+v", werr)
 	}
 }
 
@@ -134,13 +113,10 @@ func TestServerAppWireTurnPromoteQueuedAsSteerPropagatesSessionError(t *testing.
 			return appwire.TurnPromoteQueuedAsSteerResponse{}, appwire.Conflict("promote: queue index 3 out of range (depth 1)")
 		},
 	})
-	conn := srv.AppServer().NewConnection("test")
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 3})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("expected error, got %v", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("error=%+v, want Conflict", resp.Error.Error)
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedEntryID: "test-entry", Ref: "local:th_1", Index: 3})
+	if werr.Code != appwire.CodeConflict {
+		t.Fatalf("error=%+v, want Conflict", werr)
 	}
 }
 
@@ -150,22 +126,24 @@ func TestServerAppWireTurnPromoteQueuedAsSteerPropagatesSessionError(t *testing.
 // lands on the steering queue as user-sourced steering while the other
 // queued message stays queued.
 func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := &blockingServerAdapter{name: "openai", started: make(chan struct{}), done: make(chan error, 1)}
-	c.Register(adapter)
-	sess, err := agent.NewSession(c, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess, script, _, _ := newScriptedSession(t)
 	defer sess.Close()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	turnDone := make(chan struct{})
+	script.script(func(llm.Request) (llm.Response, error) {
+		close(started)
+		<-release
+		return llm.Response{}, context.Canceled
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		_, _ = sess.ProcessInput(ctx, "keep turn active", nil)
+		close(turnDone)
 	}()
 	select {
-	case <-adapter.started:
+	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("session did not enter active turn")
 	}
@@ -176,7 +154,7 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 		}
 	}
 	// Started for its side effect: promote needs a turn in flight.
-	_, err = sess.AcceptClientMutationStart(appwire.TurnStartParams{
+	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID:   "promote-active-turn",
 		ExpectedInstanceID: sess.ID(),
 		Input:              []appwire.InputItem{{Type: "text", Text: "durable turn"}},
@@ -202,18 +180,10 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 	})
 	publishSessionQueueEnvelope(srv, sess)
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
+	conn := newAppWireTestConn(t, srv)
 
 	// The thread snapshot must carry the entry ids the UI needs to send back.
-	readResp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(9), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:" + sess.ID()}))
-	if readResp.Kind() != appwire.MessageResponse {
-		t.Fatalf("thread/read: %v", readResp.Kind())
-	}
-	read, ok := readResp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("thread/read result type=%T", readResp.Response.Result)
-	}
+	read := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:" + sess.ID()})
 	ids := read.Thread.Evener.Queue.IDs
 	if len(ids) != 2 || ids[0] == "" || ids[1] == "" {
 		t.Fatalf("thread queue IDs = %#v, want two non-empty ids", ids)
@@ -227,12 +197,11 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 	// ends is the ONLY place in the codebase that takes the queue head away
 	// and puts it back:
 	// the interrupted-turn recovery in agent/session_lifecycle.go pops, and
-	// pushes back when it cannot run what it popped. adapter.done is buffered,
-	// so the wait at the end of this test cannot tell an early end from a
-	// cancelled-at-the-end one. This can.
+	// pushes back when it cannot run what it popped. turnDone closes only when
+	// the turn exits, so it can tell an early end from the cancelled end. This can.
 	select {
-	case err := <-adapter.done:
-		t.Fatalf("the turn ended before the promote (%v): the drain loop is now free to claim queue entries, and nothing below measures what it names", err)
+	case <-turnDone:
+		t.Fatal("the turn ended before the promote: the drain loop is now free to claim queue entries, and nothing below measures what it names")
 	default:
 	}
 
@@ -247,12 +216,9 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 
 	// A promote naming a message this session never queued is a Conflict and
 	// leaves the queue fully intact: nothing is steered in its place.
-	mismatch := promoteRPC(conn, 3, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-mismatch", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: "queue_unknown"})
-	if mismatch.Kind() != appwire.MessageError {
-		t.Fatalf("mismatch promote: expected error, got %v", mismatch.Kind())
-	}
-	if mismatch.Error.Error.Code != appwire.CodeConflict {
-		t.Fatalf("mismatch error=%+v, want Conflict", mismatch.Error.Error)
+	mismatch := appWireCallError(t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-mismatch", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: "queue_unknown"})
+	if mismatch.Code != appwire.CodeConflict {
+		t.Fatalf("mismatch error=%+v, want Conflict", mismatch)
 	}
 	if preview := queuePreview(sess); len(preview) != 2 {
 		t.Fatalf("QueuePreview after mismatch: got %#v, want both entries intact", preview)
@@ -263,10 +229,7 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 
 	// The entry id names the message, also under the index it stood at in an
 	// older snapshot.
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 1, ExpectedEntryID: durable.IDs[0]})
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
-	}
+	appWireCall[appwire.TurnPromoteQueuedAsSteerResponse](t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 1, ExpectedEntryID: durable.IDs[0]})
 	if preview := queuePreview(sess); len(preview) != 1 || preview[0] != "bravo" {
 		t.Fatalf("QueuePreview after promote: got %#v, want [bravo]", preview)
 	}
@@ -275,8 +238,9 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 		t.Fatalf("steering queue after promote: got %+v, want [alpha]", steering)
 	}
 	cancel()
+	close(release)
 	select {
-	case <-adapter.done:
+	case <-turnDone:
 	case <-time.After(time.Second):
 		t.Fatal("active turn did not stop after cancellation")
 	}

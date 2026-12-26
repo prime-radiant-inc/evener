@@ -29,9 +29,7 @@ func TestE2E_VoiceRecoveryRetiresUnplayedReplyBeforeFreshUpdate(t *testing.T) {
 	args["next"] = "send_and_continue"
 	request.RespondToolCall("communicate", args)
 	held := f.next(t)
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, unavailable)
+	peer, old := voiceStartSpeech(t, f, unavailable)
 	if float64(old.PresentationGeneration) <= paused["generation"].(float64) {
 		t.Fatal("reply did not arrive beyond the paused device fence")
 	}

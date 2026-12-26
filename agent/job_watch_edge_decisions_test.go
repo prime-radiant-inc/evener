@@ -160,7 +160,7 @@ func TestJobFinishKeepsAFiredWatchesUndeliveredFramePending(t *testing.T) {
 		t.Fatal(err)
 	}
 	jm.feedJobOutput(rec.JobID, []byte("ready\n"), 6)
-	before := jm.pendingWatchSendDeliveries(nil)
+	before := jm.pendingWatchSendDeliveries()
 	if len(before) != 1 {
 		t.Fatalf("precondition: pending frames = %d, want the fired frame", len(before))
 	}
@@ -172,7 +172,7 @@ func TestJobFinishKeepsAFiredWatchesUndeliveredFramePending(t *testing.T) {
 	if jm.watchCount() != 0 {
 		t.Fatalf("live watches = %d, want the ended job's watch removed", jm.watchCount())
 	}
-	after := jm.pendingWatchSendDeliveries(nil)
+	after := jm.pendingWatchSendDeliveries()
 	if len(after) != 1 || after[0].state.DeliveryID != before[0].state.DeliveryID {
 		t.Fatalf("pending frames after the job ended = %+v, want the same undelivered frame", after)
 	}

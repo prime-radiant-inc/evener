@@ -9,13 +9,10 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -40,25 +37,15 @@ func TestServerAppWireTurnQueueImageItemReachesQueueHandler(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_qimg", Ref: "local:th_qimg",
+	conn := newAppWireTestConn(t, srv)
+	appWireCall[appwire.TurnQueueResponse](t, conn, appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_qimg", Ref: "local:th_qimg",
 		Input: []appwire.InputItem{{Type: "text", Text: "queued describe"}, {
 			Type:      "image",
 			MediaType: "image/png",
 			Data:      pngSig,
 			Name:      "q.png",
 		}},
-	}))
-	if resp.Kind() != appwire.MessageResponse {
-		if raw, err := json.Marshal(resp); err == nil {
-			t.Fatalf("turn/queue response=%s", raw)
-		}
-		t.Fatalf("turn/queue kind=%v", resp.Kind())
-	}
+	})
 	if gotText != "queued describe" {
 		t.Errorf("queue text=%q, want %q", gotText, "queued describe")
 	}
@@ -82,22 +69,24 @@ func TestServerAppWireTurnQueueImageItemReachesQueueHandler(t *testing.T) {
 // the durable mutation store, and the session's input and steering queues
 // all participate.
 func TestServerAppWireTurnDrainAsSteerThroughSessionProducesImageBearingSteer(t *testing.T) {
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := &blockingServerAdapter{name: "openai", started: make(chan struct{}), done: make(chan error, 1)}
-	c.Register(adapter)
-	sess, err := agent.NewSession(c, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess, script, _, _ := newScriptedSession(t)
 	defer sess.Close()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	turnDone := make(chan struct{})
+	script.script(func(llm.Request) (llm.Response, error) {
+		close(started)
+		<-release
+		return llm.Response{}, context.Canceled
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		_, _ = sess.ProcessInput(ctx, "keep turn active", nil)
+		close(turnDone)
 	}()
 	select {
-	case <-adapter.started:
+	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("session did not enter active turn")
 	}
@@ -111,36 +100,22 @@ func TestServerAppWireTurnDrainAsSteerThroughSessionProducesImageBearingSteer(t 
 	})
 	publishSessionQueueEnvelope(srv, sess)
 
-	conn := srv.AppServer().NewConnection("test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("init=%v", init.Kind())
-	}
-	queued := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "queue-image", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(),
+	conn := newAppWireTestConn(t, srv)
+	queueReceipt := appWireCall[appwire.TurnQueueResponse](t, conn, appwire.MethodTurnQueue, appwire.TurnQueueParams{ClientMutationID: "queue-image", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(),
 		Input: []appwire.InputItem{{Type: "text", Text: "drain me"}, {
 			Type:      "image",
 			MediaType: "image/png",
 			Data:      pngSig,
 			Name:      "d.png",
 		}},
-	}))
-	if queued.Kind() != appwire.MessageResponse {
-		raw, _ := json.Marshal(queued)
-		t.Fatalf("turn/queue: %s", raw)
-	}
-	queueReceipt := queued.Response.Result.(appwire.TurnQueueResponse).Receipt
+	}).Receipt
 	if queueReceipt.ClientMutationID != "queue-image" || queueReceipt.InstanceID != sess.ID() || len(queueReceipt.QueueEntryIDs) != 1 {
 		t.Fatalf("image queue receipt: %+v", queueReceipt)
 	}
 	queue, _ := sess.ClientMutationProjection()
-	drained := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(3), appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "drain-image", ExpectedInstanceID: sess.ID(), ExpectedQueueRevision: queue.Revision,
+	drainReceipt := appWireCall[appwire.TurnDrainAsSteerResponse](t, conn, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "drain-image", ExpectedInstanceID: sess.ID(), ExpectedQueueRevision: queue.Revision,
 		Ref: "local:" + sess.ID(),
-	}))
-	if drained.Kind() != appwire.MessageResponse {
-		raw, _ := json.Marshal(drained)
-		t.Fatalf("turn/drainAsSteer: %s", raw)
-	}
-	drainReceipt := drained.Response.Result.(appwire.TurnDrainAsSteerResponse).Receipt
+	}).Receipt
 	if drainReceipt.ClientMutationID != "drain-image" || drainReceipt.InstanceID != sess.ID() || len(drainReceipt.ConsumedClientMutationIDs) != 1 || drainReceipt.ConsumedClientMutationIDs[0] != "queue-image" {
 		t.Fatalf("image drain receipt: %+v", drainReceipt)
 	}
@@ -168,8 +143,9 @@ func TestServerAppWireTurnDrainAsSteerThroughSessionProducesImageBearingSteer(t 
 		t.Errorf("steering image mismatch: %+v", images)
 	}
 	cancel()
+	close(release)
 	select {
-	case <-adapter.done:
+	case <-turnDone:
 	case <-time.After(time.Second):
 		t.Fatal("active turn did not stop after cancellation")
 	}

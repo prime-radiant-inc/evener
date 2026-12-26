@@ -1722,7 +1722,7 @@ func TestNotificationTurnSettlesCallerWatchSendBeforeItsModelCall(t *testing.T) 
 		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 {
 		t.Fatalf("pending watch sends = %d, want the one frame", len(pending))
 	}

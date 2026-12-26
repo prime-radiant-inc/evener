@@ -8,41 +8,9 @@ package appwire
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 )
-
-// runningCatalogEntry returns the catalog entry for evener/host/running,
-// failing the test when the method is not catalogued.
-func runningCatalogEntry(t *testing.T) MethodSpec {
-	t.Helper()
-	for _, m := range Methods {
-		if m.Name == MethodEvenerHostRunning {
-			return m
-		}
-	}
-	t.Fatalf("the catalog carries no entry for %s", MethodEvenerHostRunning)
-	return MethodSpec{}
-}
-
-// TestHostRunningCatalogPinsTheShapes pins the catalog half: the method exists
-// with its own params/result types on the hub scope, and it is not a union.
-func TestHostRunningCatalogPinsTheShapes(t *testing.T) {
-	entry := runningCatalogEntry(t)
-	if reflect.TypeOf(entry.Params) != reflect.TypeFor[HostRunningParams]() {
-		t.Fatalf("params = %T, want HostRunningParams", entry.Params)
-	}
-	if reflect.TypeOf(entry.Result) != reflect.TypeFor[HostRunningResponse]() {
-		t.Fatalf("result = %T, want HostRunningResponse", entry.Result)
-	}
-	if entry.Scope != ScopeHub {
-		t.Fatalf("scope = %q, want %q", entry.Scope, ScopeHub)
-	}
-	if _, union := MethodResultArms[MethodEvenerHostRunning]; union {
-		t.Fatal("evener/host/running registered as a result union")
-	}
-}
 
 // TestHostRunningParamsCarryTheEpochFieldForField pins §10's params: exactly
 // `fencingEpoch: {bootId, opSeq}` — the generated client carries the field, so

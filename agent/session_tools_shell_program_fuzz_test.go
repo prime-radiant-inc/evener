@@ -5,7 +5,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -62,9 +60,6 @@ func FuzzShellToolsBufferedProgram(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) == 0 {
-			stpReplayRegistrationContracts(t)
-		}
 		program := stpDecodeProgram(data)
 		got := stpRunProgram(t, program)
 		stpAssertProgram(t, program, got)
@@ -75,127 +70,6 @@ func FuzzShellToolsBufferedProgram(f *testing.F) {
 			t.Fatalf("non-deterministic shell-tool replay:\nfirst=%#v\nsecond=%#v", got, replay)
 		}
 	})
-}
-
-// stpReplayRegistrationContracts covers the handler shapes that do not belong
-// in the decoded buffered program: streaming execution and apply_patch's
-// FileMutator capability boundary. One committed seed replays
-// these deterministic contracts, keeping every other seed focused on the fake
-// non-streaming environment below.
-func stpReplayRegistrationContracts(t *testing.T) {
-	t.Helper()
-	stpReplayShellHelperContracts(t)
-	run := func(name string, fn func(*testing.T)) { t.Run(name, fn) }
-	run("format-dir-listing", TestFormatDirListing)
-	run("paginate-dir-entries", TestPaginateDirEntries)
-	run("paginate-dir-budget", TestPaginateDirEntriesStaysUnderToolCap)
-	run("parse-shell-args", TestParseShellToolArgsMode)
-	run("shell-result-status", TestShellOutputStatus)
-	run("shell-result-format", TestShellResultReportsOutputBytes)
-	run("shell-timeout-policy", TestShellToolStreamingPathHonorsSessionTimeouts)
-	run("streaming", TestShellToolStreamingPathHonorsSessionTimeouts)
-	run("streaming-without-job-manager", TestW3Sub_RegisterShellTools_StreamingNoJobManager)
-	run("list-dir-positive-options", TestW3Sub_RegisterShellTools_ListDirOffsetLimit)
-	run("grep-options", TestW3Sub_RegisterShellTools_GrepArgs)
-	run("glob-error", TestW3Sub_RegisterShellTools_GlobError)
-	for _, failedName := range []string{"shell", "grep", "glob"} {
-		failedName := failedName
-		run("register-error-"+failedName, func(t *testing.T) {
-			want := stpError("register " + failedName)
-			deps := &toolDeps{registerTool: func(reg *tool.Registry, registered tool.RegisteredTool) error {
-				if registered.Definition.Name == failedName {
-					return want
-				}
-				return reg.Register(registered)
-			}}
-			if err := registerShellTools(tool.NewRegistry(), nil, deps); !errors.Is(err, want) {
-				t.Fatalf("registerShellTools error = %v, want %v", err, want)
-			}
-		})
-	}
-	run("apply-patch-unsupported", func(t *testing.T) {
-		reg := tool.NewRegistry()
-		if err := registerShellTools(reg, nil, &toolDeps{}); err != nil {
-			t.Fatalf("registerShellTools: %v", err)
-		}
-		result := reg.ExecuteCall(context.Background(), &stpEnv{}, llm.ToolCallData{
-			ID: "stp-apply-patch", Name: "apply_patch", Arguments: json.RawMessage(`{"patch":"*** Begin Patch\n*** End Patch"}`),
-		})
-		if !result.IsError || !strings.Contains(result.FullOutput, "does not support file mutation") {
-			t.Fatalf("unsupported apply_patch result = %#v", result)
-		}
-	})
-	run("apply-patch-supported", func(t *testing.T) {
-		reg := tool.NewRegistry()
-		if err := registerShellTools(reg, nil, &toolDeps{}); err != nil {
-			t.Fatalf("registerShellTools: %v", err)
-		}
-		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-		result := reg.ExecuteCall(context.Background(), env, llm.ToolCallData{
-			ID: "stp-apply-patch", Name: "apply_patch", Arguments: json.RawMessage(`{"patch":"invalid"}`),
-		})
-		if !result.IsError {
-			t.Fatalf("invalid apply_patch result = %#v", result)
-		}
-	})
-}
-
-func stpReplayShellHelperContracts(t *testing.T) {
-	t.Helper()
-	if got := formatDirListing(listDirResult{Total: 2, Returned: 1, Offset: 1}); !strings.Contains(got, "offset 1") {
-		t.Fatalf("offset listing = %q", got)
-	}
-	entries := []execenv.DirEntry{{Name: strings.Repeat("x", listDirCharBudget)}, {Name: "tail"}}
-	if got := paginateDirEntries(".", entries, -1, 0); !got.Truncated || got.Returned != 1 {
-		t.Fatalf("budgeted page = %#v", got)
-	}
-	if got := paginateDirEntries(".", entries, len(entries)+1, 1); got.Returned != 0 {
-		t.Fatalf("past-end page = %#v", got)
-	}
-
-	enforceShellToolJSONLimit(nil)
-	if got := shellToolResultMaxChars(nil); got != shellToolResultDefaultMaxChars {
-		t.Fatalf("nil shell limit = %d", got)
-	}
-	empty := tool.NewRegistry()
-	enforceShellToolJSONLimit(empty)
-	if got := shellToolResultMaxChars(empty); got != shellToolResultDefaultMaxChars {
-		t.Fatalf("empty shell limit = %d", got)
-	}
-	low := tool.NewRegistry()
-	if err := low.Register(tool.RegisteredTool{
-		Tool:  llm.Tool{Definition: tool.DefShell()},
-		Limit: schema.ToolOutputLimit{MaxChars: 1},
-		Exec:  func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "", nil },
-	}); err != nil {
-		t.Fatalf("register low-limit shell: %v", err)
-	}
-	if got := shellToolResultMaxChars(low); got != shellToolResultMinJSONChars {
-		t.Fatalf("clamped shell limit = %d", got)
-	}
-	enforceShellToolJSONLimit(low)
-
-	if got := outputWindowStatus(10, 1, false); got != "evicted" {
-		t.Fatalf("evicted status = %q", got)
-	}
-	if jsonCharLen([]byte("world")) != 5 {
-		t.Fatal("jsonCharLen mismatch")
-	}
-	output := "out"
-	if got := formatShellResult(shellToolResult{Output: &output, DroppedBytes: 1}); !strings.Contains(got, "dropped") {
-		t.Fatalf("dropped result = %q", got)
-	}
-	if shellStringPtrOrNil("") != nil {
-		t.Fatal("empty shell string was retained")
-	}
-	args := shellArgs{BlockTimeoutMS: 20}
-	if got := applyShellTimeoutPolicy(nil, args); got.BlockTimeoutMS != 20 {
-		t.Fatalf("nil timeout policy = %#v", got)
-	}
-	deps := &toolDeps{cmdTimeouts: func() (int, int) { return 10, 30 }}
-	if got := applyShellTimeoutPolicy(deps, args); got.BlockTimeoutMS != 20 {
-		t.Fatalf("explicit timeout policy = %#v", got)
-	}
 }
 
 func stpFilledSeed(n int, value byte) []byte {

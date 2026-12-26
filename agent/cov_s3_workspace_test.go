@@ -18,10 +18,10 @@ func TestS3Cov_ParseMakefileTargets(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s3cov_write(t, dir, "Makefile", strings.Join([]string{
-		"# a comment",
+		"# note: a comment",
 		"VAR = value",
 		"build: deps",
-		"\techo building",
+		"\tcurl http://example.invalid",
 		"test lint: build",
 		"%.o: %.c",
 		".PHONY: build",

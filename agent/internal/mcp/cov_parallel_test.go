@@ -43,18 +43,7 @@ func (s parallel_sleepTransport) Connect(ctx context.Context) (mcpsdk.Connection
 // one no-op tool, and returns the client-side transport ready for NewManager.
 func newParallelTestServer(t *testing.T, name, toolName string) mcpsdk.Transport {
 	t.Helper()
-	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "v1"}, nil)
-	server.AddTool(&mcpsdk.Tool{
-		Name:        toolName,
-		Description: "test tool " + toolName,
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-		return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "ok"}}}, nil
-	})
-	st, ct := mcpsdk.NewInMemoryTransports()
-	if _, err := server.Connect(context.Background(), st, nil); err != nil {
-		t.Fatalf("server %s connect: %v", name, err)
-	}
+	_, ct := newManagerInMemoryToolsServer(t, name, toolName)
 	return ct
 }
 

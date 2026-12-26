@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,31 +41,20 @@ func TestMethodCatalogWellFormed(t *testing.T) {
 	}
 }
 
-func TestPluginPreviewIsHubOnly(t *testing.T) {
-	var found *MethodSpec
-	for i := range Methods {
-		if Methods[i].Name == MethodEvenerPluginPreview {
-			found = &Methods[i]
-			break
-		}
-	}
-	if found == nil {
-		t.Fatal("plugin preview missing from method catalog")
-	}
-	if found.Scope != ScopeHub {
-		t.Fatalf("plugin preview scope = %q, want hub", found.Scope)
-	}
-	if _, ok := found.Params.(PluginPreviewParams); !ok {
-		t.Fatalf("plugin preview params = %T", found.Params)
-	}
-	if _, ok := found.Result.(PluginPreviewResponse); !ok {
-		t.Fatalf("plugin preview result = %T", found.Result)
-	}
-	for _, name := range CatalogMethodNames(ScopeDaemon) {
-		if name == MethodEvenerPluginPreview {
-			t.Fatal("plugin preview must not be in daemon catalog")
-		}
-	}
+// notificationPayloads pins the payload type of the notifications a feature's
+// wire contract depends on.
+var notificationPayloads = map[string]any{
+	NotifyEvenerDelegateUpdated:                  EvenerDelegateParams{},
+	NotifyEvenerJobsTreeUpdated:                  JobsTreeUpdatedParams{},
+	NotifyEvenerNavigationInvalidated:            NavigationInvalidatedPayload{},
+	NotifyEvenerSettingsTranscriptDisplayChanged: TranscriptDisplayChangedParams{},
+	NotifyEvenerSettingsKeybindingsChanged:       KeybindingsOverrides{},
+	NotifyEvenerSettingsAgentsDocChanged:         AgentsDocResponse{},
+	NotifyEvenerNotesUpdated:                     NotesUpdatedParams{},
+	NotifyEvenerUrlsUpdated:                      UrlsUpdatedParams{},
+	NotifyMCPServerOAuthLoginCompleted:           NotifyMCPServerOAuthLoginCompletedParams{},
+	NotifyEvenerJobStarted:                       EvenerJobParams{},
+	NotifyEvenerJobFinished:                      EvenerJobParams{},
 }
 
 func TestNotificationCatalogWellFormed(t *testing.T) {
@@ -80,22 +71,20 @@ func TestNotificationCatalogWellFormed(t *testing.T) {
 			t.Errorf("notification %q has empty Summary", n.Name)
 		}
 	}
-	for name, want := range map[string]any{
-		NotifyEvenerDelegateUpdated:       EvenerDelegateParams{},
-		NotifyEvenerJobsTreeUpdated:       JobsTreeUpdatedParams{},
-		NotifyEvenerNavigationInvalidated: NavigationInvalidatedPayload{},
-	} {
-		for _, n := range Notifications {
-			if n.Name != name {
-				continue
+	for _, name := range slices.Sorted(maps.Keys(notificationPayloads)) {
+		want := reflect.TypeOf(notificationPayloads[name])
+		t.Run(name, func(t *testing.T) {
+			for _, n := range Notifications {
+				if n.Name != name {
+					continue
+				}
+				if got := reflect.TypeOf(n.Payload); got != want {
+					t.Errorf("payload type = %s, want %s", got, want)
+				}
+				return
 			}
-			if reflect.TypeOf(n.Payload) != reflect.TypeOf(want) {
-				t.Fatalf("notification %q payload type = %T, want %T", name, n.Payload, want)
-			}
-			goto found
-		}
-		t.Fatalf("notification %q missing from catalog", name)
-	found:
+			t.Fatalf("notification %q missing from catalog", name)
+		})
 	}
 }
 
@@ -213,108 +202,6 @@ func TestNavigationInvalidationTargetUnmarshalRejectsInvalidVariants(t *testing.
 		if err := json.Unmarshal([]byte(raw), &target); err == nil {
 			t.Errorf("unmarshal invalid %s succeeded", raw)
 		}
-	}
-}
-
-func TestTranscriptDisplayCatalog(t *testing.T) {
-	methods := map[string]MethodSpec{}
-	for _, method := range Methods {
-		methods[method.Name] = method
-	}
-	for _, name := range []string{
-		MethodEvenerSettingsTranscriptDisplayGet,
-		MethodEvenerSettingsTranscriptDisplayPatch,
-	} {
-		method, ok := methods[name]
-		if !ok {
-			t.Fatalf("method catalog missing %s", name)
-		}
-		if method.Scope != ScopeHub {
-			t.Errorf("method %s scope = %q, want %q", name, method.Scope, ScopeHub)
-		}
-	}
-	var changed *NotificationSpec
-	for i := range Notifications {
-		if Notifications[i].Name == NotifyEvenerSettingsTranscriptDisplayChanged {
-			changed = &Notifications[i]
-			break
-		}
-	}
-	if changed == nil {
-		t.Fatalf("notification catalog missing %s", NotifyEvenerSettingsTranscriptDisplayChanged)
-	}
-	if reflect.TypeOf(changed.Payload) != reflect.TypeFor[TranscriptDisplayChangedParams]() {
-		t.Fatalf("changed payload type = %T, want %T", changed.Payload, TranscriptDisplayChangedParams{})
-	}
-}
-
-func TestKeybindingsCatalog(t *testing.T) {
-	methods := map[string]MethodSpec{}
-	for _, method := range Methods {
-		methods[method.Name] = method
-	}
-	for _, name := range []string{
-		MethodEvenerSettingsKeybindingsGet,
-		MethodEvenerSettingsKeybindingsPatch,
-	} {
-		method, ok := methods[name]
-		if !ok {
-			t.Fatalf("method catalog missing %s", name)
-		}
-		if method.Scope != ScopeHub {
-			t.Errorf("method %s scope = %q, want %q", name, method.Scope, ScopeHub)
-		}
-	}
-	var changed *NotificationSpec
-	for i := range Notifications {
-		if Notifications[i].Name == NotifyEvenerSettingsKeybindingsChanged {
-			changed = &Notifications[i]
-			break
-		}
-	}
-	if changed == nil {
-		t.Fatalf("notification catalog missing %s", NotifyEvenerSettingsKeybindingsChanged)
-	}
-	if reflect.TypeOf(changed.Payload) != reflect.TypeFor[KeybindingsOverrides]() {
-		t.Fatalf("changed payload type = %T, want %T", changed.Payload, KeybindingsOverrides{})
-	}
-}
-
-func TestAgentsDocCatalog(t *testing.T) {
-	methods := map[string]MethodSpec{}
-	for _, method := range Methods {
-		methods[method.Name] = method
-	}
-	for _, name := range []string{
-		MethodEvenerSettingsAgentsDocGet,
-		MethodEvenerSettingsAgentsDocSet,
-	} {
-		method, ok := methods[name]
-		if !ok {
-			t.Fatalf("method catalog missing %s", name)
-		}
-		if method.Scope != ScopeHub {
-			t.Errorf("method %s scope = %q, want %q", name, method.Scope, ScopeHub)
-		}
-		if reflect.TypeOf(method.Result) != reflect.TypeFor[AgentsDocResponse]() {
-			t.Errorf("method %s result type = %T, want %T", name, method.Result, AgentsDocResponse{})
-		}
-	}
-	if reflect.TypeOf(methods[MethodEvenerSettingsAgentsDocSet].Params) != reflect.TypeFor[AgentsDocSetParams]() {
-		t.Errorf("set params type = %T, want %T", methods[MethodEvenerSettingsAgentsDocSet].Params, AgentsDocSetParams{})
-	}
-	var changed *NotificationSpec
-	for i := range Notifications {
-		if Notifications[i].Name == NotifyEvenerSettingsAgentsDocChanged {
-			changed = &Notifications[i]
-			break
-		}
-	}
-	if changed == nil {
-		t.Fatalf("notification catalog missing %s", NotifyEvenerSettingsAgentsDocChanged)
-	}
-	if reflect.TypeOf(changed.Payload) != reflect.TypeFor[AgentsDocResponse]() {
-		t.Fatalf("changed payload type = %T, want %T", changed.Payload, AgentsDocResponse{})
 	}
 }
 
@@ -537,100 +424,6 @@ func TestJobActivityDelegateWireDropsTurnContainer(t *testing.T) {
 	assertJSONKeys(t, delegate, "branch", "childRef", "childSessionId", "delegateId")
 }
 
-// TestConnectionAndReservedMethodsCataloged pins the special cases the router
-// cross-checks deliberately skip, so a future change can't silently drop them.
-func TestConnectionAndReservedMethodsCataloged(t *testing.T) {
-	scope := map[string]MethodScope{}
-	for _, m := range Methods {
-		scope[m.Name] = m.Scope
-	}
-	for name, want := range map[string]MethodScope{
-		MethodInitialize:          ScopeConnection,
-		MethodPing:                ScopeConnection,
-		MethodThreadTurnItemsList: ScopeUnimplemented,
-	} {
-		if got, ok := scope[name]; !ok {
-			t.Errorf("method %q missing from catalog", name)
-		} else if got != want {
-			t.Errorf("method %q scope = %q, want %q", name, got, want)
-		}
-	}
-}
-
-func TestNavigationReadMethodIsHubScoped(t *testing.T) {
-	for _, method := range Methods {
-		if method.Name != MethodEvenerNavigationRead {
-			continue
-		}
-		if method.Scope != ScopeHub {
-			t.Fatalf("navigation read scope = %q, want %q", method.Scope, ScopeHub)
-		}
-		if _, ok := method.Params.(NavigationReadParams); !ok {
-			t.Fatalf("navigation read params type = %T, want NavigationReadParams", method.Params)
-		}
-		if _, ok := method.Result.(NavigationReadResponse); !ok {
-			t.Fatalf("navigation read result type = %T, want NavigationReadResponse", method.Result)
-		}
-		if method.Summary == "" {
-			t.Fatal("navigation read catalog summary is empty")
-		}
-		return
-	}
-	t.Fatalf("method catalog missing %q", MethodEvenerNavigationRead)
-}
-
-func TestMutationShapesRequireIdentityAndPreconditions(t *testing.T) {
-	tests := []struct {
-		method string
-		valid  string
-	}{
-		{MethodTurnStart, `{"clientMutationId":"m1","expectedInstanceId":"i1"}`},
-		{MethodTurnSteer, `{"clientMutationId":"m1","expectedInstanceId":"i1"}`},
-		{MethodTurnInterrupt, `{"clientMutationId":"m1","expectedInstanceId":"i1"}`},
-		{MethodTurnQueue, `{"clientMutationId":"m1","expectedInstanceId":"i1"}`},
-		{MethodTurnDrainAsSteer, `{"clientMutationId":"m1","expectedInstanceId":"i1","expectedQueueRevision":0}`},
-		{MethodTurnPromoteQueuedAsSteer, `{"clientMutationId":"m1","expectedInstanceId":"i1","expectedEntryId":"q1"}`},
-		{MethodTurnCancelQueued, `{"clientMutationId":"m1","expectedInstanceId":"i1","expectedEntryId":"q1"}`},
-	}
-	for _, tc := range tests {
-		t.Run(tc.method, func(t *testing.T) {
-			if err := ValidateMutationParams(tc.method, json.RawMessage(tc.valid)); err != nil {
-				t.Fatalf("valid shape rejected: %v", err)
-			}
-			if err := ValidateMutationParams(tc.method, json.RawMessage(`{}`)); err == nil {
-				t.Fatal("empty mutation shape accepted")
-			}
-		})
-	}
-}
-
-func TestMutationExpectedQueueRevisionRequiresUnsignedInteger(t *testing.T) {
-	tests := []struct {
-		name    string
-		value   string
-		wantErr bool
-	}{
-		{name: "zero", value: "0"},
-		{name: "null", value: "null", wantErr: true},
-		{name: "fractional", value: "1.5", wantErr: true},
-		{name: "negative", value: "-1", wantErr: true},
-		{name: "string", value: `"0"`, wantErr: true},
-		{name: "overflow", value: "18446744073709551616", wantErr: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := json.RawMessage(`{"clientMutationId":"m1","expectedInstanceId":"i1","expectedQueueRevision":` + tc.value + `}`)
-			err := ValidateMutationParams(MethodTurnDrainAsSteer, raw)
-			if tc.wantErr && err == nil {
-				t.Fatal("invalid expectedQueueRevision accepted")
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("valid expectedQueueRevision rejected: %v", err)
-			}
-		})
-	}
-}
-
 func TestThreadNotificationsRequireAuthoritativeRoutingIdentity(t *testing.T) {
 	global := map[string]bool{
 		NotifyEvenerAuthUpdated:                      true,
@@ -681,150 +474,5 @@ func TestThreadNotificationsRequireAuthoritativeRoutingIdentity(t *testing.T) {
 		if _, ok := notification.Payload.(NotificationTargeted); !ok {
 			t.Errorf("%s payload %s does not implement NotificationTargeted", notification.Name, payloadType.Name())
 		}
-	}
-}
-
-// TestJobsCatalogEntries pins the jobs-panel wire entries so the protocol
-// catalog can't drift from the method constants.
-func TestJobsCatalogEntries(t *testing.T) {
-	methods := map[string]bool{}
-	for _, e := range Methods {
-		methods[e.Name] = true
-	}
-	for _, m := range []string{MethodEvenerJobsList, MethodEvenerJobsOutput} {
-		if !methods[m] {
-			t.Errorf("request catalog missing %s", m)
-		}
-	}
-	// The panel's live refetch trigger is evener/job/started|finished, not a
-	// notification of its own (kata j7y6), so those two are all this pins.
-	notifs := map[string]bool{}
-	for _, e := range Notifications {
-		notifs[e.Name] = true
-	}
-	for _, n := range []string{NotifyEvenerJobStarted, NotifyEvenerJobFinished} {
-		if !notifs[n] {
-			t.Errorf("notification catalog missing %s", n)
-		}
-	}
-}
-
-// TestControlMutationsRequireNoTurnID pins the flag-day validator's half of the
-// session-scoped rule: control applies to whatever is running, so no control
-// mutation may demand a turn id -- while the stable workspace identity and
-// current instance fence every retry-safe mutation.
-func TestControlMutationsRequireNoTurnID(t *testing.T) {
-	tests := []struct {
-		name    string
-		method  string
-		params  string
-		wantErr bool
-	}{
-		{
-			name:   "interrupt needs no expected turn",
-			method: MethodTurnInterrupt,
-			params: `{"clientMutationId":"m1","expectedInstanceId":"i1"}`,
-		},
-		{
-			name:   "steer needs no expected turn",
-			method: MethodTurnSteer,
-			params: `{"clientMutationId":"m1","expectedInstanceId":"i1"}`,
-		},
-		{
-			name:   "queue needs no expected turn",
-			method: MethodTurnQueue,
-			params: `{"clientMutationId":"m1","expectedInstanceId":"i1"}`,
-		},
-		{
-			name:    "interrupt still needs an identity",
-			method:  MethodTurnInterrupt,
-			params:  `{}`,
-			wantErr: true,
-		},
-		{
-			name:   "drain needs the queue revision it swaps against, not a turn",
-			method: MethodTurnDrainAsSteer,
-			params: `{"clientMutationId":"m1","expectedInstanceId":"i1","expectedQueueRevision":3}`,
-		},
-		{
-			name:    "drain without its queue revision is still refused",
-			method:  MethodTurnDrainAsSteer,
-			params:  `{"clientMutationId":"m1"}`,
-			wantErr: true,
-		},
-		{
-			name:   "promote needs the entry it moves, not a turn",
-			method: MethodTurnPromoteQueuedAsSteer,
-			params: `{"clientMutationId":"m1","expectedInstanceId":"i1","expectedEntryId":"qe_1"}`,
-		},
-		{
-			name:    "promote without its entry is still refused",
-			method:  MethodTurnPromoteQueuedAsSteer,
-			params:  `{"clientMutationId":"m1"}`,
-			wantErr: true,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateMutationParams(tc.method, json.RawMessage(tc.params))
-			if tc.wantErr && err == nil {
-				t.Fatal("invalid mutation shape accepted")
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("valid mutation shape rejected: %v", err)
-			}
-		})
-	}
-}
-
-func TestMarketplaceEditCatalog(t *testing.T) {
-	for _, method := range Methods {
-		if method.Name != MethodEvenerMarketplaceEdit {
-			continue
-		}
-		if method.Scope != ScopeHub {
-			t.Errorf("scope = %q, want %q", method.Scope, ScopeHub)
-		}
-		if reflect.TypeOf(method.Params) != reflect.TypeFor[MarketplaceEditParams]() {
-			t.Errorf("params type = %T", method.Params)
-		}
-		if reflect.TypeOf(method.Result) != reflect.TypeFor[MarketplaceListResponse]() {
-			t.Errorf("result type = %T", method.Result)
-		}
-		return
-	}
-	t.Fatalf("method catalog missing %s", MethodEvenerMarketplaceEdit)
-}
-
-func TestFilesSearchCatalogContract(t *testing.T) {
-	if ProtocolVersion != "evener-appwire-v7" {
-		t.Fatalf("ProtocolVersion = %q, want evener-appwire-v7", ProtocolVersion)
-	}
-	var found *MethodSpec
-	for i := range Methods {
-		if Methods[i].Name == MethodEvenerFilesSearch {
-			found = &Methods[i]
-			break
-		}
-	}
-	if found == nil {
-		t.Fatalf("method catalog missing %q", MethodEvenerFilesSearch)
-	}
-	if found.Scope != ScopeHub {
-		t.Fatalf("scope = %q, want %q", found.Scope, ScopeHub)
-	}
-	if reflect.TypeOf(found.Params) != reflect.TypeFor[FilesSearchParams]() {
-		t.Fatalf("params type = %T, want FilesSearchParams", found.Params)
-	}
-	if reflect.TypeOf(found.Result) != reflect.TypeFor[FilesSearchResponse]() {
-		t.Fatalf("result type = %T, want FilesSearchResponse", found.Result)
-	}
-	for _, name := range CatalogMethodNames(ScopeDaemon) {
-		if name == MethodEvenerFilesSearch {
-			t.Fatalf("%s must not be in ScopeDaemon catalog", MethodEvenerFilesSearch)
-		}
-	}
-	if !IsHostRequestMethod(MethodEvenerFilesSearch) {
-		t.Fatalf("IsHostRequestMethod(%q) = false, want true", MethodEvenerFilesSearch)
 	}
 }

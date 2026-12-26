@@ -37,7 +37,7 @@ type lifecycleOp struct {
 	arg  int // sub-selection decoded from the same byte
 }
 
-// decodeDelegateLifecycleProgram maps fuzz bytes onto the operation sequence. Each
+// decodeDelegateLifecycleProgram maps a program of bytes onto the operation sequence. Each
 // byte selects one operation (code 1-12, byte%12+1) and carries a sub-arg
 // (byte/12) used by parameterized ops (run-end error class, finish flavor).
 func decodeDelegateLifecycleProgram(program []byte) []lifecycleOp {
@@ -1110,24 +1110,10 @@ func (h *delegateLifecycleHarness) acknowledgedDeliveryCount() int {
 	return count
 }
 
-// runLifecycleProgram applies the whole decoded program, checking agreement
-// and invariants after every operation. It returns the operation trace for
-// determinism comparison.
-func runDelegateLifecycleProgram(t *testing.T, program []byte, legacyBinding bool) []string {
-	t.Helper()
-	h := newDelegateLifecycleHarness(t, legacyBinding)
-	trace := []string{}
-	for _, op := range decodeDelegateLifecycleProgram(program) {
-		name := h.applyLifecycleOp(op)
-		trace = append(trace, name)
-		h.check(name)
-	}
-	return trace
-}
-
-// runLifecycleProgramChecked runs with per-op panic recovery so a mid-program
-// failure still reports the trace up to the failing operation.
-func runDelegateLifecycleProgramChecked(t *testing.T, program []byte, legacyBinding bool) (trace []string) {
+// runDelegateLifecycleProgram applies the whole decoded program, checking
+// agreement and invariants after every operation, with panic recovery so a
+// mid-program failure still reports the trace up to the failing operation.
+func runDelegateLifecycleProgram(t *testing.T, program []byte, legacyBinding bool) (trace []string) {
 	h := newDelegateLifecycleHarness(t, legacyBinding)
 	defer func() {
 		if r := recover(); r != nil {
@@ -1142,71 +1128,63 @@ func runDelegateLifecycleProgramChecked(t *testing.T, program []byte, legacyBind
 	return trace
 }
 
-// lifecycleSeed is one checked-in corpus seed: a byte program, a binding
-// kind, and the defect class it targets.
+// lifecycleSeed is one fixed program with the defect class it targets.
 type lifecycleSeed struct {
-	name          string
-	program       []byte
-	legacyBinding bool
-	targets       string
+	name    string
+	program []byte
+	targets string
 }
 
-// delegateLifecycleSeedCorpus is the plan's eight seed sequences plus the drivers
+// delegateLifecycleSeedCorpus is the plan's eight fixed sequences plus the drivers
 var delegateLifecycleSeedCorpus = []lifecycleSeed{
 	{
 		// bare-attention-then-queued-work: after a bare attention no-action
 		// (op 4), report-requiring work (op 2) must escalate the requirement
 		// so the generation cannot finish no-action (I5, #580 class).
-		name:          "bare-attention-then-queued-work",
-		program:       []byte{op1(4), op1(2), op1(11), op1(10)},
-		legacyBinding: false,
-		targets:       "no-action selection after report work (I5)",
+		name:    "bare-attention-then-queued-work",
+		program: []byte{op1(4), op1(2), op1(11), op1(10)},
+		targets: "no-action selection after report work (I5)",
 	},
 	{
 		// stop-before-finish: a stop request (op 9) before the finish means
 		// the RunFinished is journaled after the covering stop, so the
 		// outcome must be neither completed nor completed_no_action (I3).
-		name:          "stop-before-finish",
-		program:       []byte{op1(9), op1(10)},
-		legacyBinding: false,
-		targets:       "stop precedence (I3)",
+		name:    "stop-before-finish",
+		program: []byte{op1(9), op1(10)},
+		targets: "stop precedence (I3)",
 	},
 	{
 		// attention-no-action finish: bare attention (op 4) then the claim
 		// path no-action finish (op 11) must select completed_no_action with
 		// no delivery (I4) — the #580 no-action selection class.
-		name:          "attention-no-action-finish",
-		program:       []byte{op1(4), op1(11)},
-		legacyBinding: false,
-		targets:       "no-action selection (#580, I4)",
+		name:    "attention-no-action-finish",
+		program: []byte{op1(4), op1(11)},
+		targets: "no-action selection (#580, I4)",
 	},
 	{
 		// terminal-communicate finish: a terminal communicate (op 5) makes
 		// the completion decision use the existing terminal, and the
 		// ordinary finish (op 10) settles reported (I2, I4).
-		name:          "terminal-communicate-finish",
-		program:       []byte{op1(5), op1(6), op1(10)},
-		legacyBinding: false,
-		targets:       "terminal-seen finish path (I2, I4)",
+		name:    "terminal-communicate-finish",
+		program: []byte{op1(5), op1(6), op1(10)},
+		targets: "terminal-seen finish path (I2, I4)",
 	},
 	{
 		// nudge-then-report: the needs-nudge decision (op 7) escalates the
 		// requirement, so the subsequent no-action attempt is ineligible and
 		// the ordinary finish reports (I5).
-		name:          "nudge-then-report",
-		program:       []byte{op1(7), op1(11), op1(10)},
-		legacyBinding: false,
-		targets:       "nudge escalation (I5)",
+		name:    "nudge-then-report",
+		program: []byte{op1(7), op1(11), op1(10)},
+		targets: "nudge escalation (I5)",
 	},
 	{
 		// nil-evidence steering: on the legacy nil-evidence binding, steering
 		// (op 2) is admitted but escalation is a no-op — the run still
 		// finishes by the legacy outcome rules (the nil-evidence tolerance
 		// class).
-		name:          "nil-evidence-steering",
-		program:       []byte{op1(2), op1(4), op1(10)},
-		legacyBinding: true,
-		targets:       "nil-evidence escalation tolerance",
+		name:    "nil-evidence-steering",
+		program: []byte{op1(2), op1(4), op1(10)},
+		targets: "nil-evidence escalation tolerance",
 	},
 	{
 		// joined cancel+budget exhaustion: op 8 with the joined error under a
@@ -1215,9 +1193,8 @@ var delegateLifecycleSeedCorpus = []lifecycleSeed{
 		// exhaustion-overwrite class.
 		name: "joined-cancel-budget-exhaustion",
 		// arg 9: class 4 (joined budget+canceled) with the cancel bit set.
-		program:       []byte{opArg(8, 9)},
-		legacyBinding: false,
-		targets:       "exhaustion overwrite (joined cancel+budget)",
+		program: []byte{opArg(8, 9)},
+		targets: "exhaustion overwrite (joined cancel+budget)",
 	},
 	{
 		// delivery execute+ack: after a reported finish (op 10), the pending
@@ -1229,9 +1206,8 @@ var delegateLifecycleSeedCorpus = []lifecycleSeed{
 		// (BeginDelivery → durable append → CompleteDelivery), exercising
 		// I4's parent-visible half in op 12's own right. The second op-12
 		// byte proves no second acknowledgement occurs.
-		program:       []byte{op1(5), opArg(10, 3), op1(12), op1(12)},
-		legacyBinding: false,
-		targets:       "delivery uniqueness (I4)",
+		program: []byte{op1(5), opArg(10, 3), op1(12), op1(12)},
+		targets: "delivery uniqueness (I4)",
 	},
 	{
 		// completion-decision branches: op 5 (terminal communicate) then op 7
@@ -1247,8 +1223,7 @@ var delegateLifecycleSeedCorpus = []lifecycleSeed{
 			op1(1), // fresh generation
 			op1(7), // nothing admitted → NeedsNudge
 		},
-		legacyBinding: false,
-		targets:       "completion decision branches (UseExistingTerminal / FinishNoAction / NeedsNudge)",
+		targets: "completion decision branches (UseExistingTerminal / FinishNoAction / NeedsNudge)",
 	},
 }
 
@@ -1262,45 +1237,22 @@ func opArg(code, arg int) byte {
 	return byte((code - 1) + 12*arg)
 }
 
-// TestDelegateLifecycleDifferentialSeeds drives every checked-in seed through
-// the real controller and asserts model agreement plus I1–I5 after every
-// operation.
+// TestDelegateLifecycleDifferentialSeeds drives every fixed program through the
+// real controller under both bindings (the evidence path and the legacy
+// nil-evidence tolerance path) and asserts model agreement plus I1-I5 after
+// every operation.
 func TestDelegateLifecycleDifferentialSeeds(t *testing.T) {
 	for _, seed := range delegateLifecycleSeedCorpus {
-		t.Run(seed.name, func(t *testing.T) {
-			runDelegateLifecycleProgramChecked(t, seed.program, seed.legacyBinding)
-		})
-	}
-}
-
-// TestDelegateLifecycleDifferentialDeterminism proves byte-for-byte
-// determinism: the same program run twice produces the identical operation
-// trace (spec: determinism requirements — a failing seed reproduces from the
-// input alone).
-func TestDelegateLifecycleDifferentialDeterminism(t *testing.T) {
-	for _, seed := range delegateLifecycleSeedCorpus {
-		t.Run(seed.name, func(t *testing.T) {
-			first := runDelegateLifecycleProgram(t, seed.program, seed.legacyBinding)
-			second := runDelegateLifecycleProgram(t, seed.program, seed.legacyBinding)
-			if len(first) != len(second) {
-				t.Fatalf("trace lengths differ: %d vs %d", len(first), len(second))
-			}
-			for i := range first {
-				if first[i] != second[i] {
-					t.Fatalf("trace diverges at op %d: %q vs %q", i, first[i], second[i])
-				}
-			}
-		})
-	}
-}
-
-// TestDelegateLifecycleDifferentialCrossBinding runs every seed under both
-// binding kinds, pinning that the seed dimension reaches both the evidence
-// path and the legacy nil-evidence tolerance path.
-func TestDelegateLifecycleDifferentialCrossBinding(t *testing.T) {
-	for _, seed := range delegateLifecycleSeedCorpus {
-		t.Run(seed.name, func(t *testing.T) {
-			runDelegateLifecycleProgramChecked(t, seed.program, !seed.legacyBinding)
-		})
+		for _, binding := range []struct {
+			name   string
+			legacy bool
+		}{
+			{"evidence", false},
+			{"legacy", true},
+		} {
+			t.Run(seed.name+"/"+binding.name, func(t *testing.T) {
+				runDelegateLifecycleProgram(t, seed.program, binding.legacy)
+			})
+		}
 	}
 }

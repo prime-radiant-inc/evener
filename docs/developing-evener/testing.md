@@ -221,7 +221,13 @@ composer projection refresh) was an awaitable completion nobody was awaiting.
 Pick the first of these that fits:
 
 1. **Await the completion.** Block on the channel, callback, process exit or
-   milestone pipe that says the work is done.
+   milestone pipe that says the work is done. For a channel, wait with
+   `testwait.Receive(t, "what you are waiting for", ch)`: it returns the next
+   value and, when none arrives, fails the test naming the wait, within the
+   same shared budget `Until` uses. Call it from the test goroutine, never
+   from the goroutine that produces the value: the failure ends only the
+   goroutine that reports it, so a producer goroutine that fails the test
+   leaves the test goroutine still waiting.
 2. **Run the test under `testing/synctest`** when everything it waits on lives
    in the test process: goroutines, timers, tickers, in-memory pipes. Inside
    the bubble the clock is fake, so a `time.Sleep` or a timeout costs nothing
@@ -1630,24 +1636,21 @@ tested. Two corollaries:
 
 **A fixture whose content nothing reads.** `execenv.detectDocumentFormat` decides
 a document's format on the FILENAME first (`.pdf` wins outright) and only sniffs
-the five-byte `%PDF-` signature when the extension does not claim a PDF;
-downstream, `tool.dispatchedResult` exempts `application/pdf` from raster decoding
-entirely, so nothing past the environment looks at the bytes again. That
-exemption is deliberate (a PDF is not something `llm.RasterMediaType` can decode)
-and is stated as a contract next to the fixture, in
-`session_tools_core_exact_fuzz_test.go`. That file is `//go:build evenerfuzz`, so
-`make fuzz-seeds` reads it and `make test` does not; several untagged tests hold
-the same rule.
+the five-byte `%PDF-` signature when the extension does not claim a PDF. So a
+fixture named `*.pdf` proves nothing about detection by content. The oracle for
+that is one path whose extension does NOT claim a PDF, read twice with different
+bytes (`TestReadFile_RealPDF_DetectedByItsBytes`).
 
-So a document test named `*.pdf` cannot be byte-sensitive, whatever you put in it.
-The only oracle that reads the content is the same path with an extension that
-does NOT claim a PDF, run twice against different bytes
-(`TestReadFile_RealPDF_DetectedByItsBytes`). And a passing case licenses a small
-claim: five bytes are checked, so "handles a real PDF" means "accepts the
-signature". A fixture is only honestly a PDF if something proved it parses:
-`validPDFFixture` computes its cross-reference offsets from the bytes as they are
-written and `TestValidPDFFixtureCrossReferencesResolve` resolves them back.
-Grepping for `%PDF`/`xref`/`trailer`/`startxref` markers is not validation.
+Know which layer reads the bytes. The environment's `ReadFile` returns them
+unparsed, so its round-trip test (`TestReadFile_PDF_ReturnsBase64`) passes on a
+file that is not a valid PDF. The `read_file` tool parses the document to count
+its pages (`pdfslice.SlicePDF`) and refuses a malformed one, and
+`tool.dispatchedResult` then exempts `application/pdf` from raster decoding,
+since a PDF is not something `llm.RasterMediaType` can decode. A `read_file` test
+therefore needs a fixture that parses: `validPDFFixture` computes its
+cross-reference offsets from the bytes as they are written and
+`TestValidPDFFixtureCrossReferencesResolve` resolves them back. Grepping for
+`%PDF`/`xref`/`trailer`/`startxref` markers is not validation.
 
 **A `//go:build evenerfuzz` file the untagged gates never compile.** `go
 build ./...`, `go vet ./...` and `go test ./...` do not type-check files

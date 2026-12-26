@@ -108,7 +108,7 @@ func TestDerivedTotalsExcludeLegacyFoldCopies(t *testing.T) {
 
 // A divergence cut can fall inside one logical turn: a fork child's transcript
 // opens with its parent's entries and the child's own entries continue the same
-// legacy group (see apptranscript's TestDerivedTotalsFromFileSkipsInheritedForkPrefix).
+// legacy group (see apptranscript's TestDerivedTotalsFromFile / skips_inherited_fork_prefix).
 // A per-turn record cannot express that suffix, so DerivedTotals must refuse it
 // rather than drop the turn's contribution or count the whole thing.
 func TestDerivedTotalsRefusesAMidTurnCut(t *testing.T) {

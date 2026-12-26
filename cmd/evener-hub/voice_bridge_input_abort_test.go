@@ -115,9 +115,7 @@ func TestE2E_VoiceInputAbortDefersProviderCloseUntilRetiredWorkSettles(t *testin
 	f.waitRead(t, "played reply committed and manager idle", func(read appwire.ThreadReadResponse) bool {
 		return read.Thread.Evener.ActiveTurnID == "" && voiceCorrectionItem(read, reply).ID != ""
 	})
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	delivery := f.speechRequest(t, peer, start, reply)
+	peer, delivery := voiceStartSpeech(t, f, reply)
 	const responseID, itemID = "abort-played-response", "abort-played-item"
 	pcm := base64.StdEncoding.EncodeToString(make([]byte, 960))
 	voiceCorrectionAudio(peer, delivery, responseID, itemID, pcm)
@@ -201,9 +199,7 @@ func TestE2E_VoiceInputAbortDropsClosedProviderSpeechState(t *testing.T) {
 			f.waitRead(t, "reply committed and manager idle", func(read appwire.ThreadReadResponse) bool {
 				return read.Thread.Evener.ActiveTurnID == "" && voiceCorrectionItem(read, reply).ID != ""
 			})
-			start := voiceJourneyEvent(t, f.device, "speech_start")
-			peer := f.openSpeaker(t)
-			delivery := f.speechRequest(t, peer, start, reply)
+			peer, delivery := voiceStartSpeech(t, f, reply)
 			const response, item = "idle-abort-response", "idle-abort-item"
 			pcm := base64.StdEncoding.EncodeToString(make([]byte, 960))
 			voiceCorrectionAudio(peer, delivery, response, item, pcm)

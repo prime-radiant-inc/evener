@@ -337,6 +337,22 @@ func TestShellTerminalDecisionSplitsCommandOutcomeFromJobFailure(t *testing.T) {
 			wantStatus: jobstore.StatusFailed,
 			wantReason: "wait_failed",
 		},
+		{
+			// The executor reports a non-exit wait failure beside exit code 127.
+			name:       "supervision wait failed beside the executor's exit code",
+			exitCode:   127,
+			waitErr:    waitErr,
+			wantStatus: jobstore.StatusFailed,
+			wantReason: "wait_failed",
+		},
+		{
+			name:       "runtime timeout beats a wait error",
+			exitCode:   127,
+			timedOut:   true,
+			waitErr:    waitErr,
+			wantStatus: jobstore.StatusStopped,
+			wantReason: "run_timeout",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

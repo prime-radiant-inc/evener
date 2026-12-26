@@ -6,41 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
-type realtimePeer struct {
-	conn *websocket.Conn
-	ctx  context.Context
-	t    *testing.T
-}
-
-func openRealtimeTest(t *testing.T) (*VoiceRealtime, realtimePeer) {
-	t.Helper()
-	cfg, peers := realtimeTestServer(t)
-	type result struct {
-		v   *VoiceRealtime
-		err error
-	}
-	done := make(chan result, 1)
-	go func() { v, e := OpenVoiceRealtime(t.Context(), t.Context(), cfg); done <- result{v, e} }()
-	p := <-peers
-	p.read()
-	p.send(`{"type":"session.updated","session":{"audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"turn_detection":null},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"marin"}},"tools":[],"output_modalities":["text"]}}`)
-	r := <-done
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	t.Cleanup(func() { _ = r.v.Close() })
-	return r.v, p
-}
 func realtimeCommittedInput(t *testing.T, v *VoiceRealtime, p realtimePeer) string {
 	t.Helper()
 	done := make(chan error, 1)
@@ -174,40 +145,6 @@ func TestVoiceRealtimeInputClearLostAckAndEOF(t *testing.T) {
 	}
 }
 
-func (p realtimePeer) read() map[string]any {
-	p.t.Helper()
-	_, b, err := p.conn.Read(p.ctx)
-	if err != nil {
-		p.t.Fatalf("provider read: %v", err)
-	}
-	var v map[string]any
-	if err := json.Unmarshal(b, &v); err != nil {
-		p.t.Fatal(err)
-	}
-	return v
-}
-func (p realtimePeer) send(v string) {
-	p.t.Helper()
-	if err := p.conn.Write(p.ctx, websocket.MessageText, []byte(v)); err != nil {
-		p.t.Fatalf("provider write: %v", err)
-	}
-}
-func realtimeTestServer(t *testing.T) (VoiceRealtimeConfig, <-chan realtimePeer) {
-	t.Helper()
-	accepted := make(chan realtimePeer, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		c.SetReadLimit(2 << 20)
-		accepted <- realtimePeer{c, t.Context(), t}
-		<-t.Context().Done()
-		_ = c.CloseNow()
-	}))
-	t.Cleanup(server.Close)
-	return VoiceRealtimeConfig{Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), Model: "gpt-realtime-2.1-mini", Voice: "marin", HTTPClient: server.Client()}, accepted
-}
 func TestVoiceRealtimeSessionConfiguration(t *testing.T) {
 	cfg, peers := realtimeTestServer(t)
 	type outcome struct {

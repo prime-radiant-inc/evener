@@ -47,10 +47,7 @@ var excludedDirs = map[string]bool{
 	".cache":        true,
 }
 
-var (
-	workspaceEntryInfo = os.DirEntry.Info
-	workspaceReadDir   = os.ReadDir
-)
+var workspaceReadDir = os.ReadDir
 
 // ScanWorkspace walks the working directory and returns structured context
 // about its contents: a directory tree and build system information.
@@ -145,7 +142,7 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 				nextIdx[pi] = idx + 1
 				de := candidates[pi][idx]
 				var size int64
-				if fi, err := workspaceEntryInfo(de); err == nil {
+				if fi, err := de.Info(); err == nil {
 					size = fi.Size()
 				}
 				child := &treeNode{entry: treeEntry{RelPath: filepath.Join(p.entry.RelPath, de.Name()), IsDir: de.IsDir(), Size: size, Depth: depth}}

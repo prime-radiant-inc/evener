@@ -29,8 +29,9 @@ func loadMCPBlockProfile(t *testing.T, block string) Profile {
 
 // TestMCPChildrenFailIsolation pins that a children allowlist and a tools
 // opt-in in one block fail independently: a malformed key leaves the other in
-// force, a non-string element fails the whole children key, and a block with
-// children alone opts tools out.
+// force, a non-string element fails the whole children key, a block with
+// children alone opts tools out, and a well-formed children list keeps a tools
+// opt-in in force.
 func TestMCPChildrenFailIsolation(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -42,6 +43,7 @@ func TestMCPChildrenFailIsolation(t *testing.T) {
 		{"malformed tools keeps children", "[mcp.codex]\ntools='yes'\nchildren=['opencode']\n", false, []string{"opencode"}},
 		{"non-string element fails whole children key", "[mcp.codex]\ntools=true\nchildren=['opencode',123]\n", true, nil},
 		{"children only leaves tools opted out", "[mcp.codex]\nchildren=['opencode','claude']\n", false, []string{"opencode", "claude"}},
+		{"well-formed children keeps tools", "[mcp.codex]\ntools=true\nchildren=['opencode','claude']\n", true, []string{"opencode", "claude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := loadMCPBlockProfile(t, tc.block)

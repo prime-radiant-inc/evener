@@ -122,9 +122,12 @@ func (h *stubBridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, er
 	return nil, &FSHostError{Code: "EOPNOTSUPP", Message: "stub host has no filesystem"}
 }
 
+// scriptedCell drives the cell loop of an in-process pipe worker.
+type scriptedCell func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error)
+
 // spawnScriptedWorker launches an in-process pipe worker whose cell loop is
 // driven by script(epoch, evalFrame, reader, writeFrame).
-func spawnScriptedWorker(buildID string, script func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error)) *execenv.PipeHandle {
+func spawnScriptedWorker(buildID string, script scriptedCell) *execenv.PipeHandle {
 	hostToWorkerR, hostToWorkerW := io.Pipe()
 	workerToHostR, workerToHostW := io.Pipe()
 	stderrR, stderrW := io.Pipe()
@@ -208,54 +211,136 @@ func spawnScriptedWorker(buildID string, script func(epoch uint64, evalFrame cod
 	}
 }
 
+// newScriptedPool builds a WorkerPool whose cold workers run script in-process.
+// Pool limits and build ID pass through unchanged.
+func newScriptedPool(cfg PoolConfig, script scriptedCell) *WorkerPool {
+	buildID := cfg.BuildID
+	cfg.SpawnFn = func(context.Context) (*execenv.PipeHandle, error) {
+		return spawnScriptedWorker(buildID, script), nil
+	}
+	return NewWorkerPool(cfg)
+}
+
+// acquireScriptedLease acquires a lease on pool or fails the test.
+func acquireScriptedLease(t *testing.T, pool *WorkerPool, sessionID string) *WorkerLease {
+	t.Helper()
+	lease, err := pool.Acquire(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	return lease
+}
+
+// runScriptedCell executes one cell on a pool of scripted workers and releases
+// the lease and pool before returning.
+func runScriptedCell(t *testing.T, cfg PoolConfig, sessionID string, req CellRequest, script scriptedCell) CellResult {
+	t.Helper()
+	pool := newScriptedPool(cfg, script)
+	defer pool.Close()
+	lease := acquireScriptedLease(t, pool, sessionID)
+	defer lease.Release()
+	req.Lease = lease
+	return ExecuteCell(context.Background(), req)
+}
+
+// hostCallFrame builds a host_call frame for eval's cell.
+func hostCallFrame(epoch uint64, eval codemodewire.Frame, reqID, method string, args json.RawMessage) (codemodewire.Frame, error) {
+	return codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{Method: method, Args: args})
+}
+
+// readHostResponse reads frames until the host_response for reqID arrives.
+// It reports false when the frame stream ends without a match.
+func readHostResponse(fr *codemodewire.FrameReader, reqID string) (codemodewire.Frame, bool) {
+	for {
+		rf, err := fr.ReadFrame()
+		if err != nil {
+			return codemodewire.Frame{}, false
+		}
+		if rf.Type == codemodewire.FrameHostResponse && rf.ReqID == reqID {
+			return rf, true
+		}
+	}
+}
+
+// hostCallRoundTrip sends one host_call frame from a scripted worker and
+// returns the decoded host_response payload, skipping non-matching frames.
+func hostCallRoundTrip(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error, reqID, method string, args json.RawMessage) codemodewire.HostResponsePayload {
+	hc, _ := hostCallFrame(epoch, eval, reqID, method, args)
+	_ = send(hc)
+	rf, ok := readHostResponse(fr, reqID)
+	if !ok {
+		return codemodewire.HostResponsePayload{}
+	}
+	var hr codemodewire.HostResponsePayload
+	_ = codemodewire.DecodePayload(rf, &hr)
+	return hr
+}
+
+// hostCallDrain sends one host_call frame from a scripted worker and drains
+// frames until its host_response arrives without decoding it.
+func hostCallDrain(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error, reqID, method string, args json.RawMessage) {
+	hc, _ := hostCallFrame(epoch, eval, reqID, method, args)
+	_ = send(hc)
+	_, _ = readHostResponse(fr, reqID)
+}
+
+// blobChunkFrame builds a blob_chunk frame for reqID and cellGen.
+func blobChunkFrame(epoch, cellGen uint64, reqID string, payload codemodewire.BlobChunkPayload) codemodewire.Frame {
+	f, _ := codemodewire.NewFrame(codemodewire.FrameBlobChunk, epoch, cellGen, reqID, payload)
+	return f
+}
+
+// cellOutputFrame builds a cell_output frame echoing eval's cell generation
+// and request ID.
+func cellOutputFrame(epoch uint64, eval codemodewire.Frame, payload codemodewire.CellOutputPayload) codemodewire.Frame {
+	f, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, payload)
+	return f
+}
+
+// sendCellOutput sends a cell_output frame echoing eval's cell generation and
+// request ID.
+func sendCellOutput(epoch uint64, eval codemodewire.Frame, send func(codemodewire.Frame) error, payload codemodewire.CellOutputPayload) error {
+	return send(cellOutputFrame(epoch, eval, payload))
+}
+
+// sendCellDone sends a cell_done frame echoing eval's cell generation and
+// request ID.
+func sendCellDone(epoch uint64, eval codemodewire.Frame, send func(codemodewire.Frame) error, payload codemodewire.CellDonePayload) {
+	f, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, payload)
+	_ = send(f)
+}
+
 func TestCodeModeBridge_IngressCapsAndArtifactOverflow(t *testing.T) {
 	t.Parallel()
 
 	chunk := strings.Repeat("a", 256<<10) // 256 KiB
-	pool := NewWorkerPool(PoolConfig{
+	var retainedLen int
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "cap-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("cap-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				// Stream 10 MiB (> 8 MiB cap).
-				for range 40 {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    chunk,
-					})
-					_ = send(out)
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK: true,
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	var retainedLen int
-	host := &stubBridgeHost{
-		retainArtifact: func(data []byte) (string, error) {
-			retainedLen = len(data)
-			return "", errors.New("quota exceeded")
-		},
-	}
-
-	lease, err := pool.Acquire(context.Background(), "sess-cap")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-cap", CellRequest{
 		CellID:          "cell-cap",
 		CellGen:         1,
 		Code:            "for (let i = 0; i < 40; i++) text(chunk);",
 		MaxOutputTokens: 200,
-		Lease:           lease,
-		Host:            host,
+		Host: &stubBridgeHost{
+			retainArtifact: func(data []byte) (string, error) {
+				retainedLen = len(data)
+				return "", errors.New("quota exceeded")
+			},
+		},
+	}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		// Stream 10 MiB (> 8 MiB cap).
+		for range 40 {
+			_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+				Channel: "text",
+				Data:    chunk,
+			})
+		}
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK: true,
+		})
 	})
 
 	if !res.OK {
@@ -274,53 +359,38 @@ func TestCodeModeBridge_IngressCapsAndArtifactOverflow(t *testing.T) {
 		t.Fatalf("projected output len = %d, expected bounded by max_output_tokens=200", len(res.Output))
 	}
 
-	t.Run("streamed report under 8 MiB plus inline summary exceeding 8 MiB emits ingress-cap notice", func(t *testing.T) {
+	t.Run("streamed report plus inline summary exceeding the ingress cap emits ingress-cap notice", func(t *testing.T) {
 		t.Parallel()
 		const capBytes = 1024 // use Limits.MaxUncompressedOutputBytes for fast deterministic test
 		streamedReport := strings.Repeat("R", capBytes-32)
 		inlineSummary := `{"summary":"` + strings.Repeat("S", 128) + `"}`
 
-		pool2 := NewWorkerPool(PoolConfig{
+		var retainedBytes []byte
+		res2 := runScriptedCell(t, PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "cap-trailer-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("cap-trailer-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    streamedReport,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK:     true,
-						Result: json.RawMessage(inlineSummary),
-					})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool2.Close()
-
-		var retainedBytes []byte
-		lease2, err := pool2.Acquire(context.Background(), "sess-cap-trailer")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease2.Release()
-
-		res2 := ExecuteCell(context.Background(), CellRequest{
+		}, "sess-cap-trailer", CellRequest{
 			CellID:          "cell-cap-trailer",
 			CellGen:         1,
 			Code:            "text(report); return summary;",
 			MaxOutputTokens: 64,
 			Limits:          CellLimits{MaxUncompressedOutputBytes: capBytes},
-			Lease:           lease2,
 			Host: &stubBridgeHost{
 				retainArtifact: func(data []byte) (string, error) {
 					retainedBytes = append([]byte(nil), data...)
 					return "artifact:11111111111111111111111111111111", nil
 				},
 			},
+		}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+				Channel: "text",
+				Data:    streamedReport,
+			})
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: json.RawMessage(inlineSummary),
+			})
 		})
 		if !res2.OK {
 			t.Fatalf("expected OK, got err=%q", res2.ErrorMessage)
@@ -349,56 +419,40 @@ func TestCodeModeBridge_BlobCheckpointAndRestoreStream(t *testing.T) {
 	ws := NewWorkspaceStore("")
 	blobData := strings.Repeat("Z", 300_000)
 
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "blob-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("blob-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				ch1, _ := codemodewire.NewFrame(codemodewire.FrameBlobChunk, epoch, eval.CellGen, eval.ReqID, codemodewire.BlobChunkPayload{
-					BlobID:     "blob_1_0",
-					Kind:       "string",
-					Seq:        0,
-					DataBase64: base64.StdEncoding.EncodeToString([]byte(blobData[:150_000])),
-					TotalBytes: len(blobData),
-					EOF:        false,
-				})
-				ch2, _ := codemodewire.NewFrame(codemodewire.FrameBlobChunk, epoch, eval.CellGen, eval.ReqID, codemodewire.BlobChunkPayload{
-					BlobID:     "blob_1_0",
-					Kind:       "string",
-					Seq:        1,
-					DataBase64: base64.StdEncoding.EncodeToString([]byte(blobData[150_000:])),
-					TotalBytes: len(blobData),
-					EOF:        true,
-				})
-				_ = send(ch1)
-				_ = send(ch2)
-				snap := json.RawMessage(`{"schema_version":1,"bindings":[["big",{"$t":"blob","blob_id":"blob_1_0","kind":"string"}]],"blobs":[{"id":"blob_1_0","kind":"string","bytes":300000}]}`)
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK:                true,
-					WorkspaceSnapshot: snap,
-					BlobIDs:           []string{"blob_1_0"},
-					Manifest:          []codemodewire.ManifestEntry{{Name: "big", Type: "string"}},
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-blob")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-blob", CellRequest{
 		CellID:    "cell-blob",
 		CellGen:   1,
 		Code:      "store('big', 'Z'.repeat(300000))",
-		Lease:     lease,
 		Workspace: ws,
 		Host:      &stubBridgeHost{},
+	}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		_ = send(blobChunkFrame(epoch, eval.CellGen, eval.ReqID, codemodewire.BlobChunkPayload{
+			BlobID:     "blob_1_0",
+			Kind:       "string",
+			Seq:        0,
+			DataBase64: base64.StdEncoding.EncodeToString([]byte(blobData[:150_000])),
+			TotalBytes: len(blobData),
+			EOF:        false,
+		}))
+		_ = send(blobChunkFrame(epoch, eval.CellGen, eval.ReqID, codemodewire.BlobChunkPayload{
+			BlobID:     "blob_1_0",
+			Kind:       "string",
+			Seq:        1,
+			DataBase64: base64.StdEncoding.EncodeToString([]byte(blobData[150_000:])),
+			TotalBytes: len(blobData),
+			EOF:        true,
+		}))
+		snap := json.RawMessage(`{"schema_version":1,"bindings":[["big",{"$t":"blob","blob_id":"blob_1_0","kind":"string"}]],"blobs":[{"id":"blob_1_0","kind":"string","bytes":300000}]}`)
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK:                true,
+			WorkspaceSnapshot: snap,
+			BlobIDs:           []string{"blob_1_0"},
+			Manifest:          []codemodewire.ManifestEntry{{Name: "big", Type: "string"}},
+		})
 	})
 
 	if !res.OK || res.WorkspaceGenID == "" {
@@ -446,56 +500,28 @@ func TestCodeModeBridge_BlobCheckpointAndRestoreStream(t *testing.T) {
 func TestCodeModeBridge_PhaseAndLogTelemetry(t *testing.T) {
 	t.Parallel()
 
-	pool := NewWorkerPool(PoolConfig{
+	var gotPhases []string
+	var gotLogs []string
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "phase-log-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("phase-log-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				p1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-phase", codemodewire.HostCallPayload{
-					Method: "phase",
-					Args:   json.RawMessage(`{"phase":"parse"}`),
-				})
-				_ = send(p1)
-				_, _ = fr.ReadFrame()
-
-				l1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-log", codemodewire.HostCallPayload{
-					Method: "log",
-					Args:   json.RawMessage(`{"message":"loaded 3 rows","phase":"parse"}`),
-				})
-				_ = send(l1)
-				_, _ = fr.ReadFrame()
-
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK:     true,
-					Result: json.RawMessage(`3`),
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	var gotPhases []string
-	var gotLogs []string
-	host := &stubBridgeHost{
-		onPhase: func(phase string, _ int64) { gotPhases = append(gotPhases, phase) },
-		onLog:   func(msg, phase string) { gotLogs = append(gotLogs, phase+":"+msg) },
-	}
-
-	lease, err := pool.Acquire(context.Background(), "sess-phase")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-phase", CellRequest{
 		CellID:      "cell-phase",
 		OuterCallID: "outer-phase",
 		CellGen:     1,
 		Code:        "await phase('parse'); await log('loaded 3 rows'); return 3;",
-		Lease:       lease,
-		Host:        host,
+		Host: &stubBridgeHost{
+			onPhase: func(phase string, _ int64) { gotPhases = append(gotPhases, phase) },
+			onLog:   func(msg, phase string) { gotLogs = append(gotLogs, phase+":"+msg) },
+		},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hostCallDrain(epoch, eval, fr, send, "hc-phase", "phase", json.RawMessage(`{"phase":"parse"}`))
+		hostCallDrain(epoch, eval, fr, send, "hc-log", "log", json.RawMessage(`{"message":"loaded 3 rows","phase":"parse"}`))
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK:     true,
+			Result: json.RawMessage(`3`),
+		})
 	})
 	if !res.OK {
 		t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
@@ -514,40 +540,11 @@ func TestCodeModeBridge_PhaseAndLogTelemetry(t *testing.T) {
 func TestCodeModeBridge_FloodingWorkerTimeoutDoesNotDeadlockSettlementFence(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "flood-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("flood-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				for i := range 128 {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "log",
-						Data:    "flood-line",
-					})
-					if err := send(out); err != nil {
-						return
-					}
-					if i == 127 {
-						for {
-							if err := send(out); err != nil {
-								return
-							}
-						}
-					}
-				}
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-flood")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-flood", CellRequest{
 		CellID:    "cell-flood",
 		CellGen:   1,
 		Code:      "while (true) { print('flood'); }",
@@ -555,8 +552,24 @@ func TestCodeModeBridge_FloodingWorkerTimeoutDoesNotDeadlockSettlementFence(t *t
 		Limits: CellLimits{
 			CancelDrainTimeout: 40 * time.Millisecond,
 		},
-		Lease: lease,
-		Host:  &stubBridgeHost{},
+		Host: &stubBridgeHost{},
+	}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		for i := range 128 {
+			out := cellOutputFrame(epoch, eval, codemodewire.CellOutputPayload{
+				Channel: "log",
+				Data:    "flood-line",
+			})
+			if err := send(out); err != nil {
+				return
+			}
+			if i == 127 {
+				for {
+					if err := send(out); err != nil {
+						return
+					}
+				}
+			}
+		}
 	})
 
 	if res.OK || res.Status != "timeout" {
@@ -571,51 +584,36 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 	t.Parallel()
 
 	bigOutput := strings.Repeat("B", 200<<10) // 200 KiB > 16_000*4 (64 KiB)
-	makePool := func() *WorkerPool {
-		return NewWorkerPool(PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "clamp-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("clamp-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    bigOutput,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK: true,
-					})
-					_ = send(done)
-				}), nil
-			},
+	bigConfig := PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "clamp-test",
+	}
+	bigScript := func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+			Channel: "text",
+			Data:    bigOutput,
+		})
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK: true,
 		})
 	}
 
 	t.Run("max_output_tokens=2_000_000 clamps to MaxCellOutputTokens and retains artifact", func(t *testing.T) {
 		t.Parallel()
-		pool := makePool()
-		defer pool.Close()
-		lease, err := pool.Acquire(context.Background(), "sess-clamp-1")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
 		var retained int
-		res := ExecuteCell(context.Background(), CellRequest{
+		res := runScriptedCell(t, bigConfig, "sess-clamp-1", CellRequest{
 			CellID:          "cell-clamp-1",
 			CellGen:         1,
 			Code:            "text(big)",
 			MaxOutputTokens: 2_000_000,
-			Lease:           lease,
 			Host: &stubBridgeHost{
 				retainArtifact: func(data []byte) (string, error) {
 					retained = len(data)
 					return "artifact:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
 				},
 			},
-		})
+		}, bigScript)
 		if !res.OK {
 			t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
 		}
@@ -630,23 +628,14 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 
 	t.Run("smaller MaxOutputChars cap overrides token projection", func(t *testing.T) {
 		t.Parallel()
-		pool := makePool()
-		defer pool.Close()
-		lease, err := pool.Acquire(context.Background(), "sess-clamp-2")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		res := ExecuteCell(context.Background(), CellRequest{
+		res := runScriptedCell(t, bigConfig, "sess-clamp-2", CellRequest{
 			CellID:          "cell-clamp-2",
 			CellGen:         1,
 			Code:            "text(big)",
 			MaxOutputTokens: 4_000,
 			OutputLimit:     schema.ToolOutputLimit{MaxChars: 1_200, Strategy: schema.TruncHeadTail},
-			Lease:           lease,
 			Host:            &stubBridgeHost{},
-		})
+		}, bigScript)
 		if !res.OK {
 			t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
 		}
@@ -661,40 +650,25 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 	t.Run("small max_output_tokens=32 honors 128-byte budget including manifest and keeps artifact ref", func(t *testing.T) {
 		t.Parallel()
 		mediumOut := strings.Repeat("M", 200)
-		pool := NewWorkerPool(PoolConfig{
+		res := runScriptedCell(t, PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "small-budget-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("small-budget-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    mediumOut,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK:       true,
-						Manifest: []codemodewire.ManifestEntry{{Name: "rows", Type: "array", Preview: "[1,2,3,4,5]"}},
-					})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
-		lease, err := pool.Acquire(context.Background(), "sess-small-budget")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		res := ExecuteCell(context.Background(), CellRequest{
+		}, "sess-small-budget", CellRequest{
 			CellID:          "cell-small-budget",
 			CellGen:         1,
 			Code:            "text('M'.repeat(200))",
 			MaxOutputTokens: 32, // 128-byte budget
-			Lease:           lease,
 			Host:            &stubBridgeHost{},
+		}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+				Channel: "text",
+				Data:    mediumOut,
+			})
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+				OK:       true,
+				Manifest: []codemodewire.ManifestEntry{{Name: "rows", Type: "array", Preview: "[1,2,3,4,5]"}},
+			})
 		})
 		if !res.OK {
 			t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
@@ -786,38 +760,23 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 	t.Run("line-limited short output under tight max_output_tokens=40 does not panic and stays within budget", func(t *testing.T) {
 		t.Parallel()
 		elevenLines := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk" // 21 bytes, 11 lines
-		pool := NewWorkerPool(PoolConfig{
+		res := runScriptedCell(t, PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "line-tight-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("line-tight-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    elevenLines,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
-		lease, err := pool.Acquire(context.Background(), "sess-line-tight")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		res := ExecuteCell(context.Background(), CellRequest{
+		}, "sess-line-tight", CellRequest{
 			CellID:          "cell-line-tight",
 			CellGen:         1,
 			Code:            "text('a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\ni\\nj\\nk')",
 			MaxOutputTokens: 40, // 160-byte budget
 			OutputLimit:     schema.ToolOutputLimit{MaxChars: 16_000, MaxLines: 10, Strategy: schema.TruncHeadTail},
-			Lease:           lease,
 			Host:            &stubBridgeHost{},
+		}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+				Channel: "text",
+				Data:    elevenLines,
+			})
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 		})
 		if !res.OK {
 			t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
@@ -860,50 +819,22 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 func TestCodeModeBridge_SleepHostCallAndCancel(t *testing.T) {
 	t.Run("sleep completes and rejects invalid bounds", func(t *testing.T) {
 		var okResp, badResp codemodewire.HostResponsePayload
-		pool := NewWorkerPool(PoolConfig{
+		res := runScriptedCell(t, PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "sleep-ok",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("sleep-ok", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep-ok", codemodewire.HostCallPayload{
-						Method: "sleep",
-						Args:   json.RawMessage(`{"ms":10}`),
-					})
-					_ = send(hc1)
-					if rf, err := fr.ReadFrame(); err == nil {
-						_ = codemodewire.DecodePayload(rf, &okResp)
-					}
-					hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep-bad", codemodewire.HostCallPayload{
-						Method: "sleep",
-						Args:   json.RawMessage(`{"ms":9999999}`),
-					})
-					_ = send(hc2)
-					if rf, err := fr.ReadFrame(); err == nil {
-						_ = codemodewire.DecodePayload(rf, &badResp)
-					}
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK:     true,
-						Result: json.RawMessage(`{"slept":true}`),
-					})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
-		lease, err := pool.Acquire(context.Background(), "sess-sleep-ok")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		res := ExecuteCell(context.Background(), CellRequest{
+		}, "sess-sleep-ok", CellRequest{
 			CellID:  "cell-sleep-ok",
 			CellGen: 1,
 			Code:    "await sleep(10);",
-			Lease:   lease,
 			Host:    &stubBridgeHost{},
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			okResp = hostCallRoundTrip(epoch, eval, fr, send, "hc-sleep-ok", "sleep", json.RawMessage(`{"ms":10}`))
+			badResp = hostCallRoundTrip(epoch, eval, fr, send, "hc-sleep-bad", "sleep", json.RawMessage(`{"ms":9999999}`))
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: json.RawMessage(`{"slept":true}`),
+			})
 		})
 		if !res.OK {
 			t.Fatalf("expected cell OK, got status=%q err=%q", res.Status, res.ErrorMessage)
@@ -918,27 +849,16 @@ func TestCodeModeBridge_SleepHostCallAndCancel(t *testing.T) {
 
 	t.Run("in-flight sleep cancels cleanly on cell timeout without leaking", func(t *testing.T) {
 		defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "sleep-cancel",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("sleep-cancel", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep-long", codemodewire.HostCallPayload{
-						Method: "sleep",
-						Args:   json.RawMessage(`{"ms":60000}`),
-					})
-					_ = send(hc)
-					_, _ = fr.ReadFrame()
-				}), nil
-			},
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			hostCallDrain(epoch, eval, fr, send, "hc-sleep-long", "sleep", json.RawMessage(`{"ms":60000}`))
 		})
 		defer pool.Close()
 
-		lease, err := pool.Acquire(context.Background(), "sess-sleep-cancel")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
+		lease := acquireScriptedLease(t, pool, "sess-sleep-cancel")
 		defer lease.Discard()
 
 		start := time.Now()
@@ -967,92 +887,54 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	// inbound phase host_call frame, then decode to U+FFFD (3 UTF-8 bytes each)
 	// on json.Unmarshal — pushing the outbound HostResponsePayload over MaxFrameBytes.
 	bigPhase := strings.Repeat("\x80", codemodewire.MaxFrameBytes/2)
-	cases := []struct {
-		name     string
-		method   string
-		rawArgs  json.RawMessage
-		wantCode string
-		host     *stubBridgeHost
-	}{
-		{
-			name:     "phase_returns_response_too_large",
-			method:   "phase",
-			rawArgs:  json.RawMessage(`{"phase":"` + bigPhase + `"}`),
-			wantCode: "response_too_large",
-			host:     &stubBridgeHost{},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var respCount atomic.Int32
-			pool := NewWorkerPool(PoolConfig{
-				BuildID: "oversized-reply-" + tc.name,
-				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-					return spawnScriptedWorker("oversized-reply-"+tc.name, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-big", codemodewire.HostCallPayload{
-							Method: tc.method,
-							Args:   tc.rawArgs,
-						})
-						if err := send(hc); err != nil {
-							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-								OK:    false,
-								Error: "send host_call failed: " + err.Error(),
-							})
-							_ = send(done)
-							return
-						}
-						resp, err := fr.ReadFrame()
-						if err != nil {
-							return
-						}
-						respCount.Add(1)
-						var hr codemodewire.HostResponsePayload
-						_ = codemodewire.DecodePayload(resp, &hr)
-						result, _ := json.Marshal(map[string]any{
-							"ok": hr.OK,
-							"code": func() string {
-								if hr.Error != nil {
-									return hr.Error.Code
-								}
-								return ""
-							}(),
-						})
-						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-							OK:     true,
-							Result: result,
-						})
-						_ = send(done)
-					}), nil
-				},
+	const buildID = "oversized-reply-phase_returns_response_too_large"
+	var respCount atomic.Int32
+	res := runScriptedCell(t, PoolConfig{
+		BuildID: buildID,
+	}, "sess-"+buildID, CellRequest{
+		CellID:    "cell-" + buildID,
+		CellGen:   1,
+		Code:      "oversized host reply test",
+		TimeoutMS: 30000,
+		Host:      &stubBridgeHost{},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hc, _ := hostCallFrame(epoch, eval, "hc-big", "phase", json.RawMessage(`{"phase":"`+bigPhase+`"}`))
+		if err := send(hc); err != nil {
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+				OK:    false,
+				Error: "send host_call failed: " + err.Error(),
 			})
-			defer pool.Close()
-
-			lease, err := pool.Acquire(context.Background(), "sess-"+tc.name)
-			if err != nil {
-				t.Fatalf("Acquire: %v", err)
-			}
-			defer lease.Release()
-
-			res := ExecuteCell(context.Background(), CellRequest{
-				CellID:    "cell-" + tc.name,
-				CellGen:   1,
-				Code:      "oversized host reply test",
-				TimeoutMS: 30000,
-				Lease:     lease,
-				Host:      tc.host,
-			})
-			if !res.OK {
-				t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
-			}
-			if respCount.Load() != 1 {
-				t.Fatalf("worker received %d host responses, want 1", respCount.Load())
-			}
-			if !strings.Contains(res.Output, `"`+tc.wantCode+`"`) {
-				t.Fatalf("cell output = %q, want catchable %s error", res.Output, tc.wantCode)
-			}
+			return
+		}
+		resp, err := fr.ReadFrame()
+		if err != nil {
+			return
+		}
+		respCount.Add(1)
+		var hr codemodewire.HostResponsePayload
+		_ = codemodewire.DecodePayload(resp, &hr)
+		result, _ := json.Marshal(map[string]any{
+			"ok": hr.OK,
+			"code": func() string {
+				if hr.Error != nil {
+					return hr.Error.Code
+				}
+				return ""
+			}(),
 		})
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK:     true,
+			Result: result,
+		})
+	})
+	if !res.OK {
+		t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
+	}
+	if respCount.Load() != 1 {
+		t.Fatalf("worker received %d host responses, want 1", respCount.Load())
+	}
+	if !strings.Contains(res.Output, `"response_too_large"`) {
+		t.Fatalf("cell output = %q, want catchable response_too_large error", res.Output)
 	}
 }
 
@@ -1060,44 +942,12 @@ func TestCodeModeBridge_MethodFSCwdAndErrnoPropagation(t *testing.T) {
 	t.Parallel()
 
 	var okResp, errResp codemodewire.HostResponsePayload
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		BuildID: "fs-cwd-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("fs-cwd-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-cwd", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   json.RawMessage(`{"op":"cwd"}`),
-				})
-				_ = send(hc1)
-				if rf, err := fr.ReadFrame(); err == nil {
-					_ = codemodewire.DecodePayload(rf, &okResp)
-				}
-				hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-bad", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   json.RawMessage(`{"op":"unknown"}`),
-				})
-				_ = send(hc2)
-				if rf, err := fr.ReadFrame(); err == nil {
-					_ = codemodewire.DecodePayload(rf, &errResp)
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-fs-cwd")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-fs-cwd", CellRequest{
 		CellID:  "cell-fs-cwd",
 		CellGen: 1,
 		Code:    "process.cwd();",
-		Lease:   lease,
 		Host: &stubBridgeHost{
 			fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
 				if req.Payload.Op == "cwd" {
@@ -1106,6 +956,10 @@ func TestCodeModeBridge_MethodFSCwdAndErrnoPropagation(t *testing.T) {
 				return nil, &FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Payload.Op}
 			},
 		},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		okResp = hostCallRoundTrip(epoch, eval, fr, send, "hc-cwd", codemodewire.MethodFS, json.RawMessage(`{"op":"cwd"}`))
+		errResp = hostCallRoundTrip(epoch, eval, fr, send, "hc-bad", codemodewire.MethodFS, json.RawMessage(`{"op":"unknown"}`))
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 	})
 	if !res.OK {
 		t.Fatalf("expected cell OK, got status=%q err=%q", res.Status, res.ErrorMessage)
@@ -1126,45 +980,6 @@ func TestCodeModeBridge_MethodFSCwdAndErrnoPropagation(t *testing.T) {
 func TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
-	pool := NewWorkerPool(PoolConfig{
-		MaxActiveCPU:   1,
-		MaxLiveWorkers: 1,
-		BuildID:        "bridge-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("bridge-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_xml", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   json.RawMessage(`{"op":"readFile","path":"index.xml","encoding":"utf8"}`),
-				})
-				_ = send(hc)
-				ok := false
-				for {
-					f, err := fr.ReadFrame()
-					if err != nil {
-						break
-					}
-					if f.Type != codemodewire.FrameHostResponse || f.ReqID != "hc_xml" {
-						continue
-					}
-					var rep codemodewire.HostResponsePayload
-					if codemodewire.DecodePayload(f, &rep) == nil && rep.OK {
-						ok = !bytes.Contains(rep.Result, []byte(`\u003c`)) && len(rep.Result) < 3_000_000
-					}
-					break
-				}
-				done := codemodewire.CellDonePayload{Manifest: []codemodewire.ManifestEntry{}}
-				if ok {
-					done.OK = true
-				} else {
-					done.Error = "xml reply was escaped or oversized"
-				}
-				doneFrame, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, done)
-				_ = send(doneFrame)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
 	// 700 KiB of markup: raw it fits the frame cap easily; with each '<'
 	// HTML-escaped to a six-byte form it would blow past it.
 	host := &stubBridgeHost{
@@ -1173,18 +988,40 @@ func TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped(t *testing.T) {
 		},
 	}
 
-	lease, err := pool.Acquire(context.Background(), "sess-fs-xml")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	res := runScriptedCell(t, PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 1,
+		BuildID:        "bridge-test",
+	}, "sess-fs-xml", CellRequest{
 		CellID:  "cell-fs-xml",
 		CellGen: 1,
 		Code:    "fs.readFileSync('index.xml', 'utf8')",
-		Lease:   lease,
 		Host:    host,
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hc, _ := hostCallFrame(epoch, eval, "hc_xml", codemodewire.MethodFS, json.RawMessage(`{"op":"readFile","path":"index.xml","encoding":"utf8"}`))
+		_ = send(hc)
+		ok := false
+		for {
+			f, err := fr.ReadFrame()
+			if err != nil {
+				break
+			}
+			if f.Type != codemodewire.FrameHostResponse || f.ReqID != "hc_xml" {
+				continue
+			}
+			var rep codemodewire.HostResponsePayload
+			if codemodewire.DecodePayload(f, &rep) == nil && rep.OK {
+				ok = !bytes.Contains(rep.Result, []byte(`\u003c`)) && len(rep.Result) < 3_000_000
+			}
+			break
+		}
+		done := codemodewire.CellDonePayload{Manifest: []codemodewire.ManifestEntry{}}
+		if ok {
+			done.OK = true
+		} else {
+			done.Error = "xml reply was escaped or oversized"
+		}
+		sendCellDone(epoch, eval, send, done)
 	})
 	if !res.OK {
 		t.Fatalf("cell result = ok:%v status:%q code:%q err:%q, want the markup-heavy read delivered unescaped", res.OK, res.Status, res.ErrorCode, res.ErrorMessage)
@@ -1202,51 +1039,6 @@ func TestCodeModeBridge_SequentialFSCallsBeyondOutstandingLimitAllSucceed(t *tes
 	const fsCalls = codemodewire.MaxOutstandingHostCalls + 8
 	var hostCalls atomic.Int64
 
-	pool := NewWorkerPool(PoolConfig{
-		MaxActiveCPU:   1,
-		MaxLiveWorkers: 1,
-		BuildID:        "bridge-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("bridge-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				for i := range fsCalls {
-					reqID := fmt.Sprintf("hc_fs_%d", i)
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
-						Method: codemodewire.MethodFS,
-						Args:   json.RawMessage(fmt.Sprintf(`{"op":"readFile","path":"note_%d.md"}`, i)),
-					})
-					_ = send(hc)
-					// __hostCallSync__ semantics: block until this call's reply lands.
-					for {
-						respFrame, err := fr.ReadFrame()
-						if err != nil {
-							return
-						}
-						if respFrame.Type != codemodewire.FrameHostResponse || respFrame.ReqID != reqID {
-							continue
-						}
-						var resp codemodewire.HostResponsePayload
-						if err := codemodewire.DecodePayload(respFrame, &resp); err != nil || !resp.OK {
-							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-								OK:        false,
-								ErrorCode: codemodewire.ErrCodeRuntime,
-								Error:     fmt.Sprintf("fs call %d rejected: decode_err=%v ok=%v error=%+v", i, err, resp.OK, resp.Error),
-							})
-							_ = send(done)
-							return
-						}
-						break
-					}
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK:       true,
-					Manifest: []codemodewire.ManifestEntry{},
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
 	host := &stubBridgeHost{
 		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
 			hostCalls.Add(1)
@@ -1254,18 +1046,45 @@ func TestCodeModeBridge_SequentialFSCallsBeyondOutstandingLimitAllSucceed(t *tes
 		},
 	}
 
-	lease, err := pool.Acquire(context.Background(), "sess-fs-sync")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	res := runScriptedCell(t, PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 1,
+		BuildID:        "bridge-test",
+	}, "sess-fs-sync", CellRequest{
 		CellID:  "cell-1",
 		CellGen: 1,
 		Code:    "fs.readFileSync loop over 40 notes via __hostCallSync__",
-		Lease:   lease,
 		Host:    host,
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		for i := range fsCalls {
+			reqID := fmt.Sprintf("hc_fs_%d", i)
+			hc, _ := hostCallFrame(epoch, eval, reqID, codemodewire.MethodFS, json.RawMessage(fmt.Sprintf(`{"op":"readFile","path":"note_%d.md"}`, i)))
+			_ = send(hc)
+			// __hostCallSync__ semantics: block until this call's reply lands.
+			for {
+				respFrame, err := fr.ReadFrame()
+				if err != nil {
+					return
+				}
+				if respFrame.Type != codemodewire.FrameHostResponse || respFrame.ReqID != reqID {
+					continue
+				}
+				var resp codemodewire.HostResponsePayload
+				if err := codemodewire.DecodePayload(respFrame, &resp); err != nil || !resp.OK {
+					sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+						OK:        false,
+						ErrorCode: codemodewire.ErrCodeRuntime,
+						Error:     fmt.Sprintf("fs call %d rejected: decode_err=%v ok=%v error=%+v", i, err, resp.OK, resp.Error),
+					})
+					return
+				}
+				break
+			}
+		}
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK:       true,
+			Manifest: []codemodewire.ManifestEntry{},
+		})
 	})
 
 	if !res.OK {
@@ -1283,49 +1102,32 @@ func TestCodeModeBridge_ChunkedCellOutputConcatenatesChunksVerbatim(t *testing.T
 	part1 := wantReport[:160*1024]
 	part2 := wantReport[160*1024:]
 
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		BuildID: "chunked-json",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("chunked-json", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				f0, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-					Channel: "stdout",
-					Data:    "log-header",
-				})
-				_ = send(f0)
-				f1, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-					Channel:      "result",
-					Data:         part1,
-					Continuation: false,
-				})
-				_ = send(f1)
-				f2, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-					Channel:      "result",
-					Data:         part2,
-					Continuation: true,
-				})
-				_ = send(f2)
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK: true,
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-chunked-json")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-chunked-json", CellRequest{
 		CellID:    "cell-chunked-json",
 		CellGen:   1,
 		Code:      "console.log('log-header'); return { report: 'Z'.repeat(300*1024) };",
 		TimeoutMS: 5000,
-		Lease:     lease,
 		Host:      &stubBridgeHost{},
+	}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+			Channel: "stdout",
+			Data:    "log-header",
+		})
+		_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+			Channel:      "result",
+			Data:         part1,
+			Continuation: false,
+		})
+		_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+			Channel:      "result",
+			Data:         part2,
+			Continuation: true,
+		})
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK: true,
+		})
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteCell failed: %+v", res)
@@ -1354,42 +1156,32 @@ func TestCodeModeBridge_TimeoutAndCancelAlwaysDiscardWorkerEvenOnCleanAck(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool := NewWorkerPool(PoolConfig{
+			pool := newScriptedPool(PoolConfig{
 				MaxActiveCPU:   2,
 				MaxLiveWorkers: 2,
 				BuildID:        "discard-ack-test",
-				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-					return spawnScriptedWorker("discard-ack-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep", codemodewire.HostCallPayload{
-							Method: "sleep",
-							Args:   json.RawMessage(`{"ms":60000}`),
+			}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := hostCallFrame(epoch, eval, "hc-sleep", "sleep", json.RawMessage(`{"ms":60000}`))
+				_ = send(hc)
+				// Wait for cancel_cell and respond cleanly with cell_done.
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil {
+						return
+					}
+					if f.Type == codemodewire.FrameCancelCell {
+						sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+							OK:        false,
+							ErrorCode: "canceled",
+							Error:     "cell canceled",
 						})
-						_ = send(hc)
-						// Wait for cancel_cell and respond cleanly with cell_done.
-						for {
-							f, err := fr.ReadFrame()
-							if err != nil {
-								return
-							}
-							if f.Type == codemodewire.FrameCancelCell {
-								done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-									OK:        false,
-									ErrorCode: "canceled",
-									Error:     "cell canceled",
-								})
-								_ = send(done)
-								return
-							}
-						}
-					}), nil
-				},
+						return
+					}
+				}
 			})
 			defer pool.Close()
 
-			lease, err := pool.Acquire(context.Background(), "sess-"+tc.name)
-			if err != nil {
-				t.Fatalf("Acquire: %v", err)
-			}
+			lease := acquireScriptedLease(t, pool, "sess-"+tc.name)
 			defer lease.Release()
 
 			ctx := context.Background()
@@ -1423,36 +1215,26 @@ func TestCodeModeBridge_KeepsCPUPermitDuringInFlightSleep(t *testing.T) {
 	t.Parallel()
 
 	sleepStarted := make(chan struct{})
-	pool := NewWorkerPool(PoolConfig{
+	pool := newScriptedPool(PoolConfig{
 		MaxActiveCPU:   1,
 		MaxLiveWorkers: 2,
 		BuildID:        "permit-hold-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("permit-hold-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep", codemodewire.HostCallPayload{
-					Method: "sleep",
-					Args:   json.RawMessage(`{"ms":120}`),
-				})
-				_ = send(hc)
-				select {
-				case <-sleepStarted:
-				default:
-					close(sleepStarted)
-				}
-				_, _ = fr.ReadFrame()
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK: true,
-				})
-				_ = send(done)
-			}), nil
-		},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hc, _ := hostCallFrame(epoch, eval, "hc-sleep", "sleep", json.RawMessage(`{"ms":120}`))
+		_ = send(hc)
+		select {
+		case <-sleepStarted:
+		default:
+			close(sleepStarted)
+		}
+		_, _ = fr.ReadFrame()
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK: true,
+		})
 	})
 	defer pool.Close()
 
-	lease1, err := pool.Acquire(context.Background(), "sess-hold-1")
-	if err != nil {
-		t.Fatalf("Acquire(lease1): %v", err)
-	}
+	lease1 := acquireScriptedLease(t, pool, "sess-hold-1")
 	defer lease1.Release()
 
 	doneCh := make(chan CellResult, 1)
@@ -1490,42 +1272,23 @@ func TestCodeModeBridge_BoundsPhaseEvidenceAsItArrives(t *testing.T) {
 
 	const totalPhases = 500
 	bigSuffix := strings.Repeat("p", 1024)
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "phase-bound-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("phase-bound-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				for i := range totalPhases {
-					args, _ := json.Marshal(map[string]string{"phase": strings.Repeat("x", 4) + "_" + string(rune('a'+(i%26))) + "_" + bigSuffix})
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-p", codemodewire.HostCallPayload{
-						Method: "phase",
-						Args:   args,
-					})
-					_ = send(hc)
-					_, _ = fr.ReadFrame()
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK: true,
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-phase-bound")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-phase-bound", CellRequest{
 		CellID:  "cell-phase-bound",
 		CellGen: 1,
 		Code:    "for (let i = 0; i < 500; i++) await phase(label);",
-		Lease:   lease,
 		Host:    &stubBridgeHost{},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		for i := range totalPhases {
+			args, _ := json.Marshal(map[string]string{"phase": strings.Repeat("x", 4) + "_" + string(rune('a'+(i%26))) + "_" + bigSuffix})
+			hostCallDrain(epoch, eval, fr, send, "hc-p", "phase", args)
+		}
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK: true,
+		})
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteCell failed: %q", res.ErrorMessage)
@@ -1631,15 +1394,14 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 				const chunkSz = 64 << 10
 				for seq, off := 0, 0; off < len(payload); seq, off = seq+1, off+chunkSz {
 					end := min(off+chunkSz, len(payload))
-					f, _ := codemodewire.NewFrame(codemodewire.FrameBlobChunk, epoch, cellGen, reqID, codemodewire.BlobChunkPayload{
+					_ = send(blobChunkFrame(epoch, cellGen, reqID, codemodewire.BlobChunkPayload{
 						BlobID:     blobID,
 						Kind:       "string",
 						Seq:        seq,
 						DataBase64: base64.StdEncoding.EncodeToString(payload[off:end]),
 						TotalBytes: len(payload),
 						EOF:        end >= len(payload),
-					})
-					_ = send(f)
+					}))
 				}
 			}
 
@@ -1651,42 +1413,34 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 			blob40Replace := bytes.Repeat([]byte("D"), 400<<10)
 
 			var cellNum atomic.Int32
-			pool := NewWorkerPool(PoolConfig{
+			pool := newScriptedPool(PoolConfig{
 				MaxActiveCPU:   2,
 				MaxLiveWorkers: 2,
 				BuildID:        "blob-cleanup-test",
-				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-					return spawnScriptedWorker("blob-cleanup-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-						n := cellNum.Add(1)
-						if n == 1 {
-							streamBlob(epoch, eval.CellGen, eval.ReqID, "b40", blob40Fail, send)
-							streamBlob(epoch, eval.CellGen, eval.ReqID, "b30", blob30Fail, send)
-							snap := json.RawMessage(`{"schema_version":1,"bindings":[["x",{"$t":"blob","blob_id":"b40","kind":"string"}],["y",{"$t":"blob","blob_id":"b30","kind":"string"}]],"blobs":[{"id":"b40","kind":"string","bytes":409600},{"id":"b30","kind":"string","bytes":307200}]}`)
-							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-								OK:                true,
-								WorkspaceSnapshot: snap,
-								BlobIDs:           []string{"b40", "b30"},
-							})
-							_ = send(done)
-							return
-						}
-						streamBlob(epoch, eval.CellGen, eval.ReqID, "b40next", blob40Replace, send)
-						snap := json.RawMessage(`{"schema_version":1,"bindings":[["z",{"$t":"blob","blob_id":"b40next","kind":"string"}]],"blobs":[{"id":"b40next","kind":"string","bytes":409600}]}`)
-						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-							OK:                true,
-							WorkspaceSnapshot: snap,
-							BlobIDs:           []string{"b40next"},
-						})
-						_ = send(done)
-					}), nil
-				},
+			}, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				n := cellNum.Add(1)
+				if n == 1 {
+					streamBlob(epoch, eval.CellGen, eval.ReqID, "b40", blob40Fail, send)
+					streamBlob(epoch, eval.CellGen, eval.ReqID, "b30", blob30Fail, send)
+					snap := json.RawMessage(`{"schema_version":1,"bindings":[["x",{"$t":"blob","blob_id":"b40","kind":"string"}],["y",{"$t":"blob","blob_id":"b30","kind":"string"}]],"blobs":[{"id":"b40","kind":"string","bytes":409600},{"id":"b30","kind":"string","bytes":307200}]}`)
+					sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+						OK:                true,
+						WorkspaceSnapshot: snap,
+						BlobIDs:           []string{"b40", "b30"},
+					})
+					return
+				}
+				streamBlob(epoch, eval.CellGen, eval.ReqID, "b40next", blob40Replace, send)
+				snap := json.RawMessage(`{"schema_version":1,"bindings":[["z",{"$t":"blob","blob_id":"b40next","kind":"string"}]],"blobs":[{"id":"b40next","kind":"string","bytes":409600}]}`)
+				sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+					OK:                true,
+					WorkspaceSnapshot: snap,
+					BlobIDs:           []string{"b40next"},
+				})
 			})
 			defer pool.Close()
 
-			lease, err := pool.Acquire(context.Background(), "sess-blob-cleanup-"+name)
-			if err != nil {
-				t.Fatalf("Acquire: %v", err)
-			}
+			lease := acquireScriptedLease(t, pool, "sess-blob-cleanup-"+name)
 			defer lease.Release()
 
 			res1 := ExecuteCell(context.Background(), CellRequest{
@@ -1735,105 +1489,67 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 	}
 }
 
-func TestCodeModeBridge_ImageLimitAndPrivateEvidenceTaint(t *testing.T) {
+func TestCodeModeBridge_ImageLimitAndForwardedMedia(t *testing.T) {
 	t.Parallel()
 
-	t.Run("calling image() twice rejects second call with LimitError", func(t *testing.T) {
-		t.Parallel()
-		var firstResp, secondResp codemodewire.HostResponsePayload
+	var firstResp, secondResp codemodewire.HostResponsePayload
 
-		pool := NewWorkerPool(PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "img-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("img-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					readMedia := func(reqID, path string) string {
-						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
-							Method: "tool",
-							Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"` + path + `"}}`),
-						})
-						_ = send(hc)
-						rf, _ := fr.ReadFrame()
-						var hr codemodewire.HostResponsePayload
-						_ = codemodewire.DecodePayload(rf, &hr)
-						var desc struct {
-							MediaRef string `json:"mediaRef"` //nolint:tagliatelle // JS media descriptor contract is camelCase
-						}
-						_ = json.Unmarshal(hr.Result, &desc)
-						return desc.MediaRef
-					}
+	host := &stubBridgeHost{
+		execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+			var args struct {
+				FilePath string `json:"file_path"`
+			}
+			_ = json.Unmarshal(req.Args, &args)
+			return BridgeToolResult{
+				OK: true,
+				Media: &BridgeMedia{
+					Data:       []byte("PNGDATA-" + args.FilePath),
+					MediaType:  "image/png",
+					SourcePath: args.FilePath,
+				},
+				Value:  map[string]any{"text": "image loaded"},
+				Record: schema.CodeToolCallRecord{Tool: "read_file", OK: true},
+			}
+		},
+	}
 
-					ref1 := readMedia("hc_read1", "a.png")
-					ref2 := readMedia("hc_read2", "b.png")
-
-					img1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_img1", codemodewire.HostCallPayload{
-						Method: "image",
-						Args:   json.RawMessage(`{"mediaRef":"` + ref1 + `"}`),
-					})
-					_ = send(img1)
-					rf1, _ := fr.ReadFrame()
-					_ = codemodewire.DecodePayload(rf1, &firstResp)
-
-					img2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_img2", codemodewire.HostCallPayload{
-						Method: "image",
-						Args:   json.RawMessage(`{"mediaRef":"` + ref2 + `"}`),
-					})
-					_ = send(img2)
-					rf2, _ := fr.ReadFrame()
-					_ = codemodewire.DecodePayload(rf2, &secondResp)
-
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
-		host := &stubBridgeHost{
-			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
-				var args struct {
-					FilePath string `json:"file_path"`
-				}
-				_ = json.Unmarshal(req.Args, &args)
-				return BridgeToolResult{
-					OK: true,
-					Media: &BridgeMedia{
-						Data:       []byte("PNGDATA-" + args.FilePath),
-						MediaType:  "image/png",
-						SourcePath: args.FilePath,
-					},
-					Value:  map[string]any{"text": "image loaded"},
-					Record: schema.CodeToolCallRecord{Tool: "read_file", OK: true},
-				}
-			},
+	res := runScriptedCell(t, PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "img-test",
+	}, "sess-img", CellRequest{
+		CellID:  "cell-img",
+		CellGen: 1,
+		Code:    "image(a); image(b);",
+		Host:    host,
+		Catalog: NewCatalog([]CatalogEntry{{CanonicalName: "read_file", NormalizedName: "read_file"}}),
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		readMedia := func(reqID, path string) string {
+			hr := hostCallRoundTrip(epoch, eval, fr, send, reqID, "tool", json.RawMessage(`{"name":"read_file","args":{"file_path":"`+path+`"}}`))
+			var desc struct {
+				MediaRef string `json:"mediaRef"` //nolint:tagliatelle // JS media descriptor contract is camelCase
+			}
+			_ = json.Unmarshal(hr.Result, &desc)
+			return desc.MediaRef
 		}
 
-		lease, err := pool.Acquire(context.Background(), "sess-img")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
+		ref1 := readMedia("hc_read1", "a.png")
+		ref2 := readMedia("hc_read2", "b.png")
 
-		res := ExecuteCell(context.Background(), CellRequest{
-			CellID:  "cell-img",
-			CellGen: 1,
-			Code:    "image(a); image(b);",
-			Lease:   lease,
-			Host:    host,
-			Catalog: NewCatalog([]CatalogEntry{{CanonicalName: "read_file", NormalizedName: "read_file"}}),
-		})
-
-		if !firstResp.OK {
-			t.Fatalf("first image() failed: %+v", firstResp)
-		}
-		if secondResp.OK || secondResp.Error == nil || secondResp.Error.Name != "LimitError" {
-			t.Fatalf("second image() response = %+v, want LimitError", secondResp)
-		}
-		if res.ForwardedMedia == nil || res.ForwardedMedia.SourcePath != "a.png" {
-			t.Fatalf("ForwardedMedia = %+v, want a.png", res.ForwardedMedia)
-		}
+		firstResp = hostCallRoundTrip(epoch, eval, fr, send, "hc_img1", "image", json.RawMessage(`{"mediaRef":"`+ref1+`"}`))
+		secondResp = hostCallRoundTrip(epoch, eval, fr, send, "hc_img2", "image", json.RawMessage(`{"mediaRef":"`+ref2+`"}`))
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 	})
+
+	if !firstResp.OK {
+		t.Fatalf("first image() failed: %+v", firstResp)
+	}
+	if secondResp.OK || secondResp.Error == nil || secondResp.Error.Name != "LimitError" {
+		t.Fatalf("second image() response = %+v, want LimitError", secondResp)
+	}
+	if res.ForwardedMedia == nil || res.ForwardedMedia.SourcePath != "a.png" {
+		t.Fatalf("ForwardedMedia = %+v, want a.png", res.ForwardedMedia)
+	}
 }
 
 func TestDecodeArtifactArgs_StrictJSON(t *testing.T) {
@@ -1860,52 +1576,35 @@ func TestCodeModeBridge_ArtifactRejectsUnknownFields(t *testing.T) {
 	t.Parallel()
 	var artifactHostCalled atomic.Bool
 	var gotResp codemodewire.HostResponsePayload
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "artifact-unknown-fields",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("artifact-unknown-fields", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, err := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-art-bad", codemodewire.HostCallPayload{
-					Method: "artifact",
-					Args:   json.RawMessage(`{"op":"read","ref":"artifact:1","max_bytes":4096}`),
-				})
-				if err != nil {
-					t.Errorf("NewFrame: %v", err)
-					return
-				}
-				_ = send(hc)
-				rf, err := fr.ReadFrame()
-				if err == nil {
-					_ = codemodewire.DecodePayload(rf, &gotResp)
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK:     true,
-					Result: json.RawMessage(`{"checked":true}`),
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-art-unknown")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-art-unknown", CellRequest{
 		CellID:  "cell-art-unknown",
 		CellGen: 1,
 		Code:    "return 1;",
-		Lease:   lease,
 		Host: &stubBridgeHost{
 			artifactOp: func(ctx context.Context, req BridgeArtifactRequest) (any, error) {
 				artifactHostCalled.Store(true)
 				return map[string]any{"data": "should-not-run"}, nil
 			},
 		},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hc, err := hostCallFrame(epoch, eval, "hc-art-bad", "artifact", json.RawMessage(`{"op":"read","ref":"artifact:1","max_bytes":4096}`))
+		if err != nil {
+			t.Errorf("NewFrame: %v", err)
+			return
+		}
+		_ = send(hc)
+		rf, err := fr.ReadFrame()
+		if err == nil {
+			_ = codemodewire.DecodePayload(rf, &gotResp)
+		}
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK:     true,
+			Result: json.RawMessage(`{"checked":true}`),
+		})
 	})
 	if !res.OK {
 		t.Fatalf("expected outer cell OK, got err=%q", res.ErrorMessage)
@@ -1924,35 +1623,11 @@ func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
 	}
 
 	t.Run("default cell timeout extends when nested tool requests longer timeout", func(t *testing.T) {
-		pool := NewWorkerPool(PoolConfig{
+		res := runScriptedCell(t, PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "extend-default",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("extend-default", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-shell-ext", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"shell","args":{"command":"long"}}`),
-					})
-					_ = send(hc)
-					_, _ = fr.ReadFrame()
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK:     true,
-						Result: json.RawMessage(`{"done":true}`),
-					})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
-		lease, err := pool.Acquire(context.Background(), "sess-extend-default")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		res := ExecuteCell(context.Background(), CellRequest{
+		}, "sess-extend-default", CellRequest{
 			CellID:  "cell-extend-default",
 			CellGen: 1,
 			Code:    "await tools.shell({command:'long', timeout_ms: 500});",
@@ -1960,7 +1635,6 @@ func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
 				DefaultTimeoutMS: 60,
 				MaxTimeoutMS:     2000,
 			},
-			Lease: lease,
 			Host: &stubBridgeHost{
 				execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
 					if req.ExtendTimeout == nil {
@@ -1975,6 +1649,12 @@ func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
 					}
 				},
 			},
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			hostCallDrain(epoch, eval, fr, send, "hc-shell-ext", "tool", json.RawMessage(`{"name":"shell","args":{"command":"long"}}`))
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: json.RawMessage(`{"done":true}`),
+			})
 		})
 		if !res.OK {
 			t.Fatalf("expected cell to succeed after default timeout extension, got status=%q err=%q", res.Status, res.ErrorMessage)
@@ -1982,27 +1662,16 @@ func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
 	})
 
 	t.Run("explicit outer cell TimeoutMS is never extended", func(t *testing.T) {
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "no-extend-explicit",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("no-extend-explicit", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-shell-noext", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"shell","args":{"command":"long"}}`),
-					})
-					_ = send(hc)
-					_, _ = fr.ReadFrame()
-				}), nil
-			},
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			hostCallDrain(epoch, eval, fr, send, "hc-shell-noext", "tool", json.RawMessage(`{"name":"shell","args":{"command":"long"}}`))
 		})
 		defer pool.Close()
 
-		lease, err := pool.Acquire(context.Background(), "sess-no-extend")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
+		lease := acquireScriptedLease(t, pool, "sess-no-extend")
 		defer lease.Discard()
 
 		res := ExecuteCell(context.Background(), CellRequest{
@@ -2076,53 +1745,44 @@ func TestExecuteCell_HookStopPreventsReplyAndWorkspaceCheckpoint(t *testing.T) {
 	for iter := range 50 {
 		ws := NewWorkspaceStore("")
 		var receivedReply atomic.Bool
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			BuildID: "hook-stop-race",
-			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("hook-stop-race", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-read-stop", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"a.txt"}}`),
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			hc, _ := hostCallFrame(epoch, eval, "hc-read-stop", "tool", json.RawMessage(`{"name":"read_file","args":{"file_path":"a.txt"}}`))
+			_ = send(hc)
+			// Emit cell_output frames so the host select loop processes frameCh
+			// while the host-call goroutine buffers both hookStopCh and replyCh.
+			for range 16 {
+				_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+					Channel: "stdout",
+					Data:    "progress\n",
+				})
+			}
+			for {
+				rf, err := fr.ReadFrame()
+				if err != nil {
+					return
+				}
+				switch rf.Type {
+				case codemodewire.FrameHostResponse:
+					// Simulate JS immediately mutating a workspace binding and completing
+					// the cell if the host mistakenly delivers a reply after hook stop.
+					receivedReply.Store(true)
+					sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+						OK:                true,
+						Result:            json.RawMessage(`"mutated"`),
+						WorkspaceSnapshot: json.RawMessage(`{"mutated":true}`),
 					})
-					_ = send(hc)
-					// Emit cell_output frames so the host select loop processes frameCh
-					// while the host-call goroutine buffers both hookStopCh and replyCh.
-					for range 16 {
-						outF, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-							Channel: "stdout",
-							Data:    "progress\n",
-						})
-						_ = send(outF)
-					}
-					for {
-						rf, err := fr.ReadFrame()
-						if err != nil {
-							return
-						}
-						switch rf.Type {
-						case codemodewire.FrameHostResponse:
-							// Simulate JS immediately mutating a workspace binding and completing
-							// the cell if the host mistakenly delivers a reply after hook stop.
-							receivedReply.Store(true)
-							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-								OK:                true,
-								Result:            json.RawMessage(`"mutated"`),
-								WorkspaceSnapshot: json.RawMessage(`{"mutated":true}`),
-							})
-							_ = send(done)
-							return
-						case codemodewire.FrameCancelCell:
-							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-								OK:        false,
-								ErrorCode: "hook_stopped",
-								Error:     "canceled by hook",
-							})
-							_ = send(done)
-							return
-						}
-					}
-				}), nil
-			},
+					return
+				case codemodewire.FrameCancelCell:
+					sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+						OK:        false,
+						ErrorCode: "hook_stopped",
+						Error:     "canceled by hook",
+					})
+					return
+				}
+			}
 		})
 
 		lease, err := pool.Acquire(context.Background(), fmt.Sprintf("sess-hook-stop-%d", iter))
@@ -2180,41 +1840,12 @@ func TestExecuteCell_ResponseTooLargePreservesArtifactRef(t *testing.T) {
 	t.Parallel()
 
 	var bigResp, smallResp codemodewire.HostResponsePayload
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		BuildID: "resp-too-large-art",
-		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("resp-too-large-art", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				call := func(reqID, name string) codemodewire.HostResponsePayload {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"` + name + `","args":{"pattern":"**/*"}}`),
-					})
-					_ = send(hc)
-					rf, _ := fr.ReadFrame()
-					var hr codemodewire.HostResponsePayload
-					_ = codemodewire.DecodePayload(rf, &hr)
-					return hr
-				}
-				bigResp = call("hc-glob-big", "glob")
-				smallResp = call("hc-glob-small", "glob")
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-resp-too-large")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-resp-too-large", CellRequest{
 		CellID:  "cell-resp-too-large",
 		CellGen: 1,
 		Code:    "await tools.glob({pattern:'**/*'});",
-		Lease:   lease,
 		Host: &stubBridgeHost{
 			execTool: func(_ context.Context, req BridgeToolRequest) BridgeToolResult {
 				if req.CallID == "hc-glob-big" {
@@ -2232,6 +1863,13 @@ func TestExecuteCell_ResponseTooLargePreservesArtifactRef(t *testing.T) {
 				}
 			},
 		},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		call := func(reqID, name string) codemodewire.HostResponsePayload {
+			return hostCallRoundTrip(epoch, eval, fr, send, reqID, "tool", json.RawMessage(`{"name":"`+name+`","args":{"pattern":"**/*"}}`))
+		}
+		bigResp = call("hc-glob-big", "glob")
+		smallResp = call("hc-glob-small", "glob")
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteCell failed: status=%q err=%q", res.Status, res.ErrorMessage)
@@ -2263,46 +1901,15 @@ func TestExecuteCell_LLMQueryLimitsAndEvidence(t *testing.T) {
 	var (
 		okResp, overPromptResp, overCountResp codemodewire.HostResponsePayload
 	)
-	pool := NewWorkerPool(PoolConfig{
+	cacheRead := 8
+	res := runScriptedCell(t, PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "llm-limits-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("llm-limits-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				call := func(reqID, method string, args any) codemodewire.HostResponsePayload {
-					raw, _ := json.Marshal(args)
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
-						Method: method,
-						Args:   raw,
-					})
-					_ = send(hc)
-					rf, _ := fr.ReadFrame()
-					var hr codemodewire.HostResponsePayload
-					_ = codemodewire.DecodePayload(rf, &hr)
-					return hr
-				}
-				overPromptResp = call("hc_q0", "llm_query", map[string]any{"prompt": strings.Repeat("x", 25)})
-				okResp = call("hc_q1", "llm_query", map[string]any{"prompt": "hi", "intent": "Greet", "phase": "p1"})
-				overCountResp = call("hc_q2", "llm_query", map[string]any{"prompt": "second"})
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-llm-limits")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	cacheRead := 8
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-llm-limits", CellRequest{
 		CellID:  "cell-llm-limits",
 		CellGen: 1,
 		Code:    "return 1",
-		Lease:   lease,
 		Limits: CellLimits{
 			MaxLLMQueries:     1,
 			MaxLLMPromptChars: 16,
@@ -2319,6 +1926,15 @@ func TestExecuteCell_LLMQueryLimitsAndEvidence(t *testing.T) {
 				}
 			},
 		},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		call := func(reqID, method string, args any) codemodewire.HostResponsePayload {
+			raw, _ := json.Marshal(args)
+			return hostCallRoundTrip(epoch, eval, fr, send, reqID, method, raw)
+		}
+		overPromptResp = call("hc_q0", "llm_query", map[string]any{"prompt": strings.Repeat("x", 25)})
+		okResp = call("hc_q1", "llm_query", map[string]any{"prompt": "hi", "intent": "Greet", "phase": "p1"})
+		overCountResp = call("hc_q2", "llm_query", map[string]any{"prompt": "second"})
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteCell failed: %+v", res)
@@ -2366,52 +1982,6 @@ func TestClassifyLLMErrorResponseOutputTruncated(t *testing.T) {
 
 func TestCodeModeBridge_AgentCallsRecordEvidenceAndLaunchedHandles(t *testing.T) {
 	t.Parallel()
-	pool := NewWorkerPool(PoolConfig{
-		BuildID: "agent-evidence",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("agent-evidence", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				call := func(method string, args string) codemodewire.HostResponsePayload {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-"+method, codemodewire.HostCallPayload{
-						Method: method,
-						Args:   json.RawMessage(args),
-					})
-					_ = send(hc)
-					rf, err := fr.ReadFrame()
-					if err != nil {
-						return codemodewire.HostResponsePayload{}
-					}
-					var hr codemodewire.HostResponsePayload
-					_ = codemodewire.DecodePayload(rf, &hr)
-					return hr
-				}
-				if hr := call("agent_run", `{"prompt":"do work","intent":"run-intent","phase":"run-phase"}`); !hr.OK {
-					return
-				}
-				if hr := call("agent_spawn", `{"prompt":"background"}`); !hr.OK {
-					return
-				}
-				if hr := call("agent_wait", `{"id":"dlg_spawn"}`); !hr.OK {
-					return
-				}
-				if hr := call("agent_stop", `{"id":"dlg_spawn"}`); !hr.OK {
-					return
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK:         true,
-					ResultText: "done",
-				})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.AcquireWithInit(context.Background(), "sess-agent-evidence", nil)
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
 	var stopMu sync.Mutex
 	stoppedID := ""
 	host := &stubBridgeHost{
@@ -2448,12 +2018,33 @@ func TestCodeModeBridge_AgentCallsRecordEvidenceAndLaunchedHandles(t *testing.T)
 		},
 	}
 
-	res := ExecuteCell(context.Background(), CellRequest{
+	res := runScriptedCell(t, PoolConfig{
+		BuildID: "agent-evidence",
+	}, "sess-agent-evidence", CellRequest{
 		CellID:  "cell-agent-evidence",
 		CellGen: 1,
 		Code:    "await agents.run({prompt:'do work'}); const h = await agents.spawn({prompt:'bg'}); await h.wait(); await h.stop();",
-		Lease:   lease,
 		Host:    host,
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		call := func(method string, args string) codemodewire.HostResponsePayload {
+			return hostCallRoundTrip(epoch, eval, fr, send, "hc-"+method, method, json.RawMessage(args))
+		}
+		if hr := call("agent_run", `{"prompt":"do work","intent":"run-intent","phase":"run-phase"}`); !hr.OK {
+			return
+		}
+		if hr := call("agent_spawn", `{"prompt":"background"}`); !hr.OK {
+			return
+		}
+		if hr := call("agent_wait", `{"id":"dlg_spawn"}`); !hr.OK {
+			return
+		}
+		if hr := call("agent_stop", `{"id":"dlg_spawn"}`); !hr.OK {
+			return
+		}
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+			OK:         true,
+			ResultText: "done",
+		})
 	})
 	if !res.OK {
 		t.Fatalf("cell failed: status=%q err=%q", res.Status, res.ErrorMessage)
@@ -2479,43 +2070,31 @@ func TestCodeModeBridge_AgentCallsRecordEvidenceAndLaunchedHandles(t *testing.T)
 
 func TestCodeModeBridge_AgentSpawnDoesNotPauseCellTimeoutAfterReturningToJS(t *testing.T) {
 	t.Parallel()
-	pool := NewWorkerPool(PoolConfig{
+	pool := newScriptedPool(PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
 		BuildID:        "spawn-timeout",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("spawn-timeout", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-spawn", codemodewire.HostCallPayload{
-					Method: "agent_spawn",
-					Args:   json.RawMessage(`{"prompt":"background helper"}`),
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hostCallDrain(epoch, eval, fr, send, "hc-spawn", "agent_spawn", json.RawMessage(`{"prompt":"background helper"}`))
+		// Read agent_spawn reply, then simulate JS looping locally without calling wait/stop.
+		for {
+			f, err := fr.ReadFrame()
+			if err != nil {
+				return
+			}
+			if f.Type == codemodewire.FrameCancelCell {
+				sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+					OK:        false,
+					ErrorCode: codemodewire.ErrCodeInterrupted,
+					Error:     "interrupted",
 				})
-				_ = send(hc)
-				// Read agent_spawn reply, then simulate JS looping locally without calling wait/stop.
-				_, _ = fr.ReadFrame()
-				for {
-					f, err := fr.ReadFrame()
-					if err != nil {
-						return
-					}
-					if f.Type == codemodewire.FrameCancelCell {
-						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-							OK:        false,
-							ErrorCode: codemodewire.ErrCodeInterrupted,
-							Error:     "interrupted",
-						})
-						_ = send(done)
-						return
-					}
-				}
-			}), nil
-		},
+				return
+			}
+		}
 	})
 	defer pool.Close()
 
-	lease, err := pool.AcquireWithInit(context.Background(), "sess-spawn-timeout", nil)
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
+	lease := acquireScriptedLease(t, pool, "sess-spawn-timeout")
 	defer lease.Release()
 
 	host := &stubBridgeHost{
@@ -2546,125 +2125,125 @@ func TestCodeModeBridge_AgentSpawnDoesNotPauseCellTimeoutAfterReturningToJS(t *t
 	}
 }
 
-// TestCodeModeBridge_AgentRunHandsOffCPUPermitToChild proves a cell suspended
-// awaiting agents.run releases its CPU permit so a recursive run_code child on
-// the same pool with MaxActiveCPU=1 can acquire it instead of deadlocking.
-func TestCodeModeBridge_AgentRunHandsOffCPUPermitToChild(t *testing.T) {
+func TestCodeModeBridge_AgentCallsHandOffCPUPermitToChild(t *testing.T) {
 	t.Parallel()
-
-	const (
-		parentCode = "return await agents.run({ prompt: 'child' });"
-		childCode  = "return 41 + 1;"
-	)
-	childRan := make(chan struct{})
-	var childOnce sync.Once
-
-	pool := NewWorkerPool(PoolConfig{
-		MaxActiveCPU:   1,
-		MaxLiveWorkers: 4,
-		BuildID:        "cpu-handoff-test",
-		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("cpu-handoff-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+	const childCode = "return 41 + 1;"
+	cases := []struct {
+		name       string
+		parentCode string
+		method     string
+		reqID      string
+		args       string
+		send       bool
+	}{
+		{
+			name:       "agent_run",
+			parentCode: "return await agents.run({ prompt: 'child' });",
+			method:     "agent_run",
+			reqID:      "hc-agent-run",
+			args:       `{"prompt":"child"}`,
+		},
+		{
+			name:       "agent_send",
+			parentCode: "return await agents.send('dlg_1', 'child');",
+			method:     "agent_send",
+			reqID:      "hc-agent-send",
+			args:       `{"delegate_id":"dlg_1","message":"child"}`,
+			send:       true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			childRan := make(chan struct{})
+			var childOnce sync.Once
+			buildID := "cpu-handoff-" + tc.name
+			pool := newScriptedPool(PoolConfig{
+				MaxActiveCPU:   1,
+				MaxLiveWorkers: 4,
+				BuildID:        buildID,
+			}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
 				var evalPayload codemodewire.EvalCellPayload
 				_ = codemodewire.DecodePayload(eval, &evalPayload)
-				if evalPayload.Code != parentCode {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{Data: "42"})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
+				if evalPayload.Code != tc.parentCode {
+					_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{Data: "42"})
+					sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 					return
 				}
-				call, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-agent-run", codemodewire.HostCallPayload{
-					Method: "agent_run",
-					Args:   json.RawMessage(`{"prompt":"child"}`),
-				})
+				call, _ := hostCallFrame(epoch, eval, tc.reqID, tc.method, json.RawMessage(tc.args))
 				if err := send(call); err != nil {
 					return
 				}
 				if _, err := fr.ReadFrame(); err != nil {
 					return
 				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
+				sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
+			})
+			defer pool.Close()
 
-	host := &stubBridgeHost{agentRun: func(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error) {
-		childLease, err := pool.AcquireWithInit(ctx, "child-session", nil)
-		if err != nil {
-			return BridgeAgentResult{}, err
-		}
-		defer childLease.Release()
-		childRes := ExecuteCell(ctx, CellRequest{
-			CellID:  "child-cell",
-			CellGen: 1,
-			Code:    childCode,
-			Lease:   childLease,
-			Host:    &stubBridgeHost{},
+			childResult := func(ctx context.Context) (BridgeAgentResult, error) {
+				childLease, err := pool.AcquireWithInit(ctx, "child-session", nil)
+				if err != nil {
+					return BridgeAgentResult{}, err
+				}
+				defer childLease.Release()
+				childRes := ExecuteCell(ctx, CellRequest{
+					CellID:  "child-cell",
+					CellGen: 1,
+					Code:    childCode,
+					Lease:   childLease,
+					Host:    &stubBridgeHost{},
+				})
+				if !childRes.OK {
+					return BridgeAgentResult{}, fmt.Errorf("child cell failed: %s", childRes.ErrorMessage)
+				}
+				childOnce.Do(func() { close(childRan) })
+				return BridgeAgentResult{Text: "42", Status: "completed"}, nil
+			}
+			host := &stubBridgeHost{}
+			if tc.send {
+				host.agentSend = func(ctx context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error) {
+					result, err := childResult(ctx)
+					if err != nil {
+						return BridgeAgentResult{}, err
+					}
+					result.DelegateID = req.DelegateID
+					return result, nil
+				}
+			} else {
+				host.agentRun = func(ctx context.Context, _ BridgeAgentRunRequest) (BridgeAgentResult, error) {
+					return childResult(ctx)
+				}
+			}
+
+			parentLease := acquireScriptedLease(t, pool, "parent-session")
+			defer parentLease.Release()
+
+			// TRIPWIRE: the permit handoff completes immediately; 3s only fires on the MaxActiveCPU=1 deadlock.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			res := ExecuteCell(ctx, CellRequest{
+				CellID:    "parent-cell",
+				CellGen:   1,
+				Code:      tc.parentCode,
+				TimeoutMS: 60000,
+				Lease:     parentLease,
+				Host:      host,
+			})
+			if !res.OK {
+				t.Fatalf("parent cell failed: %q", res.ErrorMessage)
+			}
+			select {
+			case <-childRan:
+			default:
+				t.Fatal("child never executed on the shared worker pool")
+			}
 		})
-		if !childRes.OK {
-			return BridgeAgentResult{}, fmt.Errorf("child cell failed: %s", childRes.ErrorMessage)
-		}
-		childOnce.Do(func() { close(childRan) })
-		return BridgeAgentResult{Text: "42", Status: "completed"}, nil
-	}}
-
-	parentLease, err := pool.Acquire(context.Background(), "parent-session")
-	if err != nil {
-		t.Fatalf("Acquire(parent): %v", err)
-	}
-	defer parentLease.Release()
-
-	// TRIPWIRE: the permit handoff completes immediately; 3s only fires on the MaxActiveCPU=1 deadlock.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	res := ExecuteCell(ctx, CellRequest{
-		CellID:    "parent-cell",
-		CellGen:   1,
-		Code:      parentCode,
-		TimeoutMS: 60000,
-		Lease:     parentLease,
-		Host:      host,
-	})
-	if !res.OK {
-		t.Fatalf("parent cell failed: %q", res.ErrorMessage)
-	}
-	select {
-	case <-childRan:
-	default:
-		t.Fatal("child never executed on the shared worker pool")
 	}
 }
 
 func TestCodeModeBridge_AgentSendRecordsEvidenceAndForwardsRequest(t *testing.T) {
 	t.Parallel()
-	pool := NewWorkerPool(PoolConfig{
-		BuildID: "agent-send-evidence",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("agent-send-evidence", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-send", codemodewire.HostCallPayload{
-					Method: "agent_send",
-					Args:   json.RawMessage(`{"delegate_id":"dlg_1","message":"follow up","timeout_ms":4321,"intent":"resume-intent","phase":"resume-phase"}`),
-				})
-				_ = send(hc)
-				if _, err := fr.ReadFrame(); err != nil {
-					return
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true, ResultText: "done"})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-agent-send")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
 	var gotReq BridgeAgentSendRequest
 	var hookWired bool
 	host := &stubBridgeHost{agentSend: func(_ context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error) {
@@ -2683,12 +2262,16 @@ func TestCodeModeBridge_AgentSendRecordsEvidenceAndForwardsRequest(t *testing.T)
 		}, nil
 	}}
 
-	res := ExecuteCell(context.Background(), CellRequest{
+	res := runScriptedCell(t, PoolConfig{
+		BuildID: "agent-send-evidence",
+	}, "sess-agent-send", CellRequest{
 		CellID:  "cell-agent-send",
 		CellGen: 1,
 		Code:    `return await agents.send("dlg_1", "follow up", {timeout_ms: 4321, intent: "resume-intent", phase: "resume-phase"});`,
-		Lease:   lease,
 		Host:    host,
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		hostCallDrain(epoch, eval, fr, send, "hc-send", "agent_send", json.RawMessage(`{"delegate_id":"dlg_1","message":"follow up","timeout_ms":4321,"intent":"resume-intent","phase":"resume-phase"}`))
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true, ResultText: "done"})
 	})
 	if !res.OK {
 		t.Fatalf("cell failed: status=%q err=%q", res.Status, res.ErrorMessage)
@@ -2709,149 +2292,32 @@ func TestCodeModeBridge_AgentSendRecordsEvidenceAndForwardsRequest(t *testing.T)
 
 func TestCodeModeBridge_AgentSendEnforcesMaxAgentRuns(t *testing.T) {
 	t.Parallel()
-	pool := NewWorkerPool(PoolConfig{
+	res := runScriptedCell(t, PoolConfig{
 		BuildID: "agent-send-limit",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("agent-send-limit", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				call := func(reqID string) codemodewire.HostResponsePayload {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
-						Method: "agent_send",
-						Args:   json.RawMessage(`{"delegate_id":"dlg_1","message":"again"}`),
-					})
-					_ = send(hc)
-					rf, err := fr.ReadFrame()
-					if err != nil {
-						return codemodewire.HostResponsePayload{}
-					}
-					var hr codemodewire.HostResponsePayload
-					_ = codemodewire.DecodePayload(rf, &hr)
-					return hr
-				}
-				first := call("hc-send-1")
-				second := call("hc-send-2")
-				code := ""
-				if second.Error != nil {
-					code = second.Error.Code
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: first.OK, ResultText: code})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	lease, err := pool.Acquire(context.Background(), "sess-agent-send-limit")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
-
-	res := ExecuteCell(context.Background(), CellRequest{
+	}, "sess-agent-send-limit", CellRequest{
 		CellID:  "cell-agent-send-limit",
 		CellGen: 1,
 		Code:    "await agents.send('dlg_1', 'once'); await agents.send('dlg_1', 'twice');",
-		Lease:   lease,
 		Host: &stubBridgeHost{agentSend: func(_ context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error) {
 			return BridgeAgentResult{DelegateID: req.DelegateID, Status: "completed"}, nil
 		}},
 		Limits: CellLimits{MaxAgentRuns: 1},
+	}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		call := func(reqID string) codemodewire.HostResponsePayload {
+			return hostCallRoundTrip(epoch, eval, fr, send, reqID, "agent_send", json.RawMessage(`{"delegate_id":"dlg_1","message":"again"}`))
+		}
+		first := call("hc-send-1")
+		second := call("hc-send-2")
+		code := ""
+		if second.Error != nil {
+			code = second.Error.Code
+		}
+		sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: first.OK, ResultText: code})
 	})
 	if !res.OK {
 		t.Fatalf("cell failed before the limit: status=%q err=%q", res.Status, res.ErrorMessage)
 	}
 	if !strings.Contains(res.FullOutput, "max_agent_runs") {
 		t.Fatalf("second agents.send error code missing from output %q, want max_agent_runs", res.FullOutput)
-	}
-}
-
-// TestCodeModeBridge_AgentSendHandsOffCPUPermitToChild proves a cell suspended
-// awaiting agents.send releases its CPU permit so the resumed child's run_code
-// can acquire the single permit instead of deadlocking.
-func TestCodeModeBridge_AgentSendHandsOffCPUPermitToChild(t *testing.T) {
-	t.Parallel()
-
-	const (
-		parentCode = "return await agents.send('dlg_1', 'child');"
-		childCode  = "return 41 + 1;"
-	)
-	childRan := make(chan struct{})
-	var childOnce sync.Once
-
-	pool := NewWorkerPool(PoolConfig{
-		MaxActiveCPU:   1,
-		MaxLiveWorkers: 4,
-		BuildID:        "send-cpu-handoff-test",
-		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("send-cpu-handoff-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				var evalPayload codemodewire.EvalCellPayload
-				_ = codemodewire.DecodePayload(eval, &evalPayload)
-				if evalPayload.Code != parentCode {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{Data: "42"})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-					return
-				}
-				call, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-agent-send", codemodewire.HostCallPayload{
-					Method: "agent_send",
-					Args:   json.RawMessage(`{"delegate_id":"dlg_1","message":"child"}`),
-				})
-				if err := send(call); err != nil {
-					return
-				}
-				if _, err := fr.ReadFrame(); err != nil {
-					return
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-				_ = send(done)
-			}), nil
-		},
-	})
-	defer pool.Close()
-
-	host := &stubBridgeHost{agentSend: func(ctx context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error) {
-		childLease, err := pool.AcquireWithInit(ctx, "child-session", nil)
-		if err != nil {
-			return BridgeAgentResult{}, err
-		}
-		defer childLease.Release()
-		childRes := ExecuteCell(ctx, CellRequest{
-			CellID:  "child-cell",
-			CellGen: 1,
-			Code:    childCode,
-			Lease:   childLease,
-			Host:    &stubBridgeHost{},
-		})
-		if !childRes.OK {
-			return BridgeAgentResult{}, fmt.Errorf("child cell failed: %s", childRes.ErrorMessage)
-		}
-		childOnce.Do(func() { close(childRan) })
-		return BridgeAgentResult{DelegateID: req.DelegateID, Text: "42", Status: "completed"}, nil
-	}}
-
-	parentLease, err := pool.Acquire(context.Background(), "parent-session")
-	if err != nil {
-		t.Fatalf("Acquire(parent): %v", err)
-	}
-	defer parentLease.Release()
-
-	// TRIPWIRE: the permit handoff completes immediately; 3s only fires on the MaxActiveCPU=1 deadlock.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	res := ExecuteCell(ctx, CellRequest{
-		CellID:    "parent-cell",
-		CellGen:   1,
-		Code:      parentCode,
-		TimeoutMS: 60000,
-		Lease:     parentLease,
-		Host:      host,
-	})
-	if !res.OK {
-		t.Fatalf("parent cell failed: %q", res.ErrorMessage)
-	}
-	select {
-	case <-childRan:
-	default:
-		t.Fatal("child never executed on the shared worker pool")
 	}
 }
