@@ -651,6 +651,26 @@ func waitForLog(t *testing.T, logged *syncBuffer, substr string) {
 	t.Fatalf("driver never logged %q", substr)
 }
 
+// captureLog routes the package logger into a synchronized buffer for the
+// duration of the test.
+func captureLog(t *testing.T) *syncBuffer {
+	t.Helper()
+	logged := &syncBuffer{}
+	previous := log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return logged
+}
+
+// sessionContext bounds a test's model requests and cancels them when the
+// test ends.
+func sessionContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // TestARoundCountSurvivesCompaction: an operator compacting the very browser
 // session this fixture exists to drive must not silently get a turn that runs
 // past --rounds. Counting the assistant turns a request replays cannot do
@@ -871,5 +891,50 @@ func TestToolCallIDFallbackWhenNoAffinityHeader(t *testing.T) {
 	want = fmt.Sprintf("session %s round 2", toolCallID)
 	if !strings.Contains(text, want) {
 		t.Errorf("round 2 not named by tool-call id: %q not in log:\n%s", want, text)
+	}
+}
+
+// TestSessionNaming checks that an affinity header names both of a session's
+// rounds when present, and that the first round's tool-call id names both
+// rounds when no affinity header is sent.
+func TestSessionNaming(t *testing.T) {
+	tests := []struct {
+		name           string
+		affinityHeader string
+		namedBy        string
+	}{
+		{
+			name:           "affinity header names round 1 and round 2",
+			affinityHeader: "sess-affinity-123",
+			namedBy:        "affinity header",
+		},
+		{
+			name:    "tool-call id names round 1 and round 2 without affinity header",
+			namedBy: "tool-call id",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logged := captureLog(t)
+			ctx := sessionContext(t)
+			baseURL := startDriver(t, 0, 2, "")
+			s := newSession(t, baseURL, "naming")
+			s.affinityHeaderID = test.affinityHeader
+
+			first := s.round(ctx)
+			name := test.affinityHeader
+			if name == "" {
+				name = first.id
+			}
+			for round := 1; round <= 2; round++ {
+				if round == 2 {
+					s.round(ctx)
+				}
+				want := fmt.Sprintf("session %s round %d", name, round)
+				if text := logged.String(); !strings.Contains(text, want) {
+					t.Errorf("round %d not named by %s: %q not in log:\n%s", round, test.namedBy, want, text)
+				}
+			}
+		})
 	}
 }
