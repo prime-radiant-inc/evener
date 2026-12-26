@@ -341,82 +341,10 @@ func TestServeACPDelegationSendSchemaAdvertisesAfterRun(t *testing.T) {
 	t.Fatalf("tools/list advertises no delegate_send input schema")
 }
 
-// TestServeACPDelegationReadCursorRefusals pins the read contract's cursor
+// TestServeACPDelegationReadCursorCases pins the read contract's cursor
 // checks: absent fields read as absent, and a cursor that is malformed, minted
 // for another run, or given without a run refuses invalid_cursor before any
 // unknown_run answer.
-func TestServeACPDelegationReadCursorRefusals(t *testing.T) {
-	const (
-		bigHarness   = "child-big"
-		smallHarness = "child-small"
-	)
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
-		f.delegationChildHarness(bigHarness, t.TempDir(), "big-text") +
-		f.delegationChildHarness(smallHarness, t.TempDir(), "echo-brief") +
-		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q, %q]\n", bigHarness, smallHarness))
-	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
-	defer closeDelegationRoot()
-
-	big := startDelegation(t, session, 10, map[string]any{
-		"harness": bigHarness, "name": "big", "brief": "publish a long report", "request_id": "req-big-1",
-	})
-	small := startDelegation(t, session, 11, map[string]any{
-		"harness": smallHarness, "name": "small", "brief": "small report", "request_id": "req-small-1",
-	})
-	waitDelegationSettled(t, session, 20, big.Run)
-	waitDelegationSettled(t, session, 21, small.Run)
-
-	t.Run("empty arguments answer the manifest", func(t *testing.T) {
-		manifest := delegationReadManifestFrom(t, delegationReadAnswerRaw(t, session, 30, map[string]any{}))
-		if len(manifest.Children) != 2 {
-			t.Fatalf("manifest carries %d children, want 2", len(manifest.Children))
-		}
-	})
-	t.Run("empty run and cursor answer the manifest", func(t *testing.T) {
-		manifest := delegationReadManifestFrom(t, delegationReadAnswerRaw(t, session, 31, map[string]any{
-			"run": "", "cursor": "",
-		}))
-		if len(manifest.Children) != 2 {
-			t.Fatalf("manifest carries %d children, want 2", len(manifest.Children))
-		}
-	})
-	t.Run("run-less cursor refuses", func(t *testing.T) {
-		if code := delegationToolErrorCode(t, session, 32, "delegate_read", map[string]any{
-			"cursor": "not-a-delegate-cursor",
-		}); code != "invalid_cursor" {
-			t.Fatalf("run-less cursor refusal code = %q, want %q", code, "invalid_cursor")
-		}
-	})
-	t.Run("malformed cursor refuses before unknown run", func(t *testing.T) {
-		if code := delegationToolErrorCode(t, session, 33, "delegate_read", map[string]any{
-			"run": "run-this-journal-does-not-hold", "cursor": "not-a-delegate-cursor",
-		}); code != "invalid_cursor" {
-			t.Fatalf("malformed cursor on an unknown run refusal code = %q, want %q", code, "invalid_cursor")
-		}
-	})
-	t.Run("malformed cursor on a known run refuses", func(t *testing.T) {
-		if code := delegationToolErrorCode(t, session, 34, "delegate_read", map[string]any{
-			"run": big.Run, "cursor": "not-a-delegate-cursor",
-		}); code != "invalid_cursor" {
-			t.Fatalf("malformed cursor refusal code = %q, want %q", code, "invalid_cursor")
-		}
-	})
-	t.Run("another run's cursor refuses", func(t *testing.T) {
-		page := delegationReadReportFrom(t, delegationReadAnswerRaw(t, session, 35, map[string]any{
-			"run": big.Run, "wait_ms": 5000,
-		}))
-		if page.NextCursor == "" {
-			t.Fatalf("the long report answered no next_cursor, so the cross-run case cannot be posed")
-		}
-		if code := delegationToolErrorCode(t, session, 36, "delegate_read", map[string]any{
-			"run": small.Run, "cursor": page.NextCursor,
-		}); code != "invalid_cursor" {
-			t.Fatalf("cross-run cursor refusal code = %q, want %q", code, "invalid_cursor")
-		}
-	})
-}
-
 func TestServeACPDelegationReadCursorCases(t *testing.T) {
 	const (
 		bigHarness   = "child-big"
