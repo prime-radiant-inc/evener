@@ -99,6 +99,94 @@ func TestInstallerRefusalsKeepTheLibraryRemedy(t *testing.T) {
 	}
 }
 
+// TestInstallerRefusalRemedies checks each installer refusal carries the
+// supplied deploy help when configured and the library remedy otherwise.
+func TestInstallerRefusalRemedies(t *testing.T) {
+	const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	for _, tc := range []struct {
+		name    string
+		channel string
+		dirty   string
+		help    string
+		want    string
+	}{
+		{"dirty controller with deploy help", "", "true", help, ""},
+		{"nightly channel with deploy help", "nightly", "", help, ""},
+		{"dev channel with deploy help", "", "", help, ""},
+		{"release without tag with deploy help", "release", "", help, ""},
+		{"dirty controller with library remedy", "", "true", "", "use the atomic push path or Options.BuildBinary"},
+		{"nightly channel with library remedy", "nightly", "", "", "use the atomic push path or Options.BuildBinary"},
+		{"release without tag with library remedy", "release", "", "", "use the atomic push path or Options.BuildBinary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := installerRefusal(t, host, tc.help, tc.channel, tc.dirty)
+			if tc.help != "" {
+				if !strings.Contains(err.Error(), tc.help) {
+					t.Fatalf("installer refusal does not carry the embedder's help text %q: %v", tc.help, err)
+				}
+				if strings.Contains(err.Error(), "Options.") {
+					t.Fatalf("installer refusal still names a library-internal field: %v", err)
+				}
+				return
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("library default remedy changed for channel %q dirty %q, want %q in: %v", tc.channel, tc.dirty, tc.want, err)
+			}
+		})
+	}
+}
+
+// TestInstallerMovedChannelRefusal checks a moved snapshot channel is a
+// terminal version mismatch and carries supplied deploy help when configured.
+func TestInstallerMovedChannelRefusal(t *testing.T) {
+	origSHA, origDirty, origChannel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = origSHA, origDirty, origChannel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = "newsha", "", "snapshot"
+
+	const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	for _, tc := range []struct {
+		name         string
+		help         string
+		wantTerminal bool
+	}{
+		{"moved channel with deploy help", help, false},
+		{"moved channel without deploy help", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+				joined := strings.Join(argv, " ")
+				switch {
+				case strings.Contains(joined, "evener-install.XXXXXX"):
+					return nil, nil
+				case strings.Contains(joined, "launch-check"):
+					return launchContract("oldersha"), nil
+				default:
+					return nil, fmt.Errorf("unexpected remote command: %v", argv)
+				}
+			}}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", DeployHelp: tc.help})
+			_, err := m.deployInstaller(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil)
+			if !errors.Is(err, ErrVersionMismatch) {
+				t.Fatalf("err = %v, want ErrVersionMismatch", err)
+			}
+			if tc.help != "" && !strings.Contains(err.Error(), tc.help) {
+				t.Fatalf("moved-channel refusal does not name the remedy %q: %v", tc.help, err)
+			}
+			if !tc.wantTerminal {
+				return
+			}
+			if errors.Is(err, ErrDeploy) {
+				t.Fatalf("err = %v still wraps ErrDeploy, so the supervisor would retry forever", err)
+			}
+			if !isTerminal(err) {
+				t.Fatalf("err = %v, want a terminal refusal rather than an endless retry", err)
+			}
+		})
+	}
+}
+
 // TestInstallerMovedChannelRefusalNamesThePushPath pins acceptance criterion 7's
 // message clause: the terminal refusal a moved channel produces names the
 // path that does carry a provable identity, through the same Options.DeployHelp
@@ -195,5 +283,40 @@ func TestUnstampedRefusalKeepsTheLibraryRemedy(t *testing.T) {
 	const want = "supply an artifact built from this controller's tree, or a build source"
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("library default remedy changed, want %q in: %v", want, err)
+	}
+}
+
+// TestUnstampedRefusalRemedies checks the post-deploy build-identity refusal
+// carries supplied deploy help when configured and the library remedy otherwise.
+func TestUnstampedRefusalRemedies(t *testing.T) {
+	const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
+	for _, tc := range []struct {
+		name       string
+		help       string
+		want       string
+		rejectOpts bool
+	}{
+		{"supplied deploy help", help, "", true},
+		{"library remedy", "", "supply an artifact built from this controller's tree, or a build source", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{}
+			if tc.help != "" {
+				opts.DeployHelp = tc.help
+			}
+			err := unstampedRefusal(t, opts)
+			if tc.help != "" {
+				if !strings.Contains(err.Error(), tc.help) {
+					t.Fatalf("unstamped refusal does not carry the embedder's help text %q: %v", tc.help, err)
+				}
+				if tc.rejectOpts && strings.Contains(err.Error(), "Options.") {
+					t.Fatalf("unstamped refusal still names a library-internal field: %v", err)
+				}
+				return
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("library default remedy changed, want %q in: %v", tc.want, err)
+			}
+		})
 	}
 }
