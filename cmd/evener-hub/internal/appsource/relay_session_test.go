@@ -305,13 +305,74 @@ func queueRelayNotificationAtEpoch(session *relaySession, epoch uint64, notifica
 	return done
 }
 
-func TestRelaySessionSnapshotCutFlushesPreCutAndHoldsPostCut(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
+// acquireRelayLease resolves the target and acquires the canonical relay
+// session lease, failing the test when the session cannot start.
+func acquireRelayLease(t *testing.T, source *LocalDaemonSource, params appwire.ThreadReadParams) *relaySessionLease {
+	t.Helper()
+	leaseValue, err := source.acquireRelaySession(params)
 	if err != nil {
 		t.Fatalf("AcquireRelaySession: %v", err)
 	}
+	lease, ok := leaseValue.(*relaySessionLease)
+	if !ok {
+		t.Fatalf("lease type = %T, want *relaySessionLease", leaseValue)
+	}
+	return lease
+}
+
+// relayReadRequest starts a lease read and hands back the daemon call it
+// issued, so the test can inspect the request or interleave frames before the
+// reply, together with the channel that delivers the outcome.
+func relayReadRequest(ctx context.Context, lease RelaySessionLease, params appwire.ThreadReadParams, daemon *relayTestDaemon) (relayReadCall, <-chan relayReadOutcome) {
+	read := readRelayAsync(ctx, lease, params)
+	return <-daemon.reads, read
+}
+
+func replyRelaySnapshot(call relayReadCall, snapshot appwire.ThreadReadResponse) {
+	call.transport.recv <- appwire.ResponseMessage(call.request.ID, snapshot)
+}
+
+// relayReadOutcomeFor waits for a read to finish and fails the test when the
+// read returned an error.
+func relayReadOutcomeFor(t *testing.T, read <-chan relayReadOutcome) relayReadOutcome {
+	t.Helper()
+	outcome := <-read
+	if outcome.err != nil {
+		t.Fatal(outcome.err)
+	}
+	return outcome
+}
+
+// commitRelayHandoff resolves a read handoff by committing it and fails the
+// test when another outcome already won.
+func commitRelayHandoff(t *testing.T, handoff RelayHandoff) {
+	t.Helper()
+	if !handoff.Commit() {
+		t.Fatal("handoff commit lost")
+	}
+}
+
+// drainRelayDeliveries listens on the lease and immediately acknowledges every
+// delivery, so reconnect publications cannot stall the read path.
+func drainRelayDeliveries(t *testing.T, lease RelaySessionLease) {
+	t.Helper()
+	deliveries, err := lease.Listen(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for delivery := range deliveries {
+			if delivery.Acknowledge != nil {
+				delivery.Acknowledge()
+			}
+		}
+	}()
+}
+
+func TestRelaySessionSnapshotCutFlushesPreCutAndHoldsPostCut(t *testing.T) {
+	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
+	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx, stopListening := context.WithCancel(t.Context())
 	defer stopListening()
@@ -362,11 +423,7 @@ func TestRelaySessionSnapshotCutFlushesPreCutAndHoldsPostCut(t *testing.T) {
 func TestRelaySessionSnapshotCutWaitsForQueuedPreCaptureNotification(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx, stopListening := context.WithCancel(t.Context())
 	defer stopListening()
@@ -461,22 +518,15 @@ func TestRelaySessionSnapshotCutWaitsForQueuedPreCaptureNotification(t *testing.
 func TestRelaySessionDeferredDeliveryAllowsLaterPublicationAndPreservesReadBarrier(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-deferred")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-deferred", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	deliveries, err := lease.Listen(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial := readRelayAsync(t.Context(), lease, params)
-	initialCall := <-daemon.reads
-	initialCall.transport.recv <- appwire.ResponseMessage(initialCall.request.ID, relaySnapshot("thread-deferred", "initial"))
-	initialResult := <-initial
-	if initialResult.err != nil {
-		t.Fatal(initialResult.err)
-	}
+	initialCall, initial := relayReadRequest(t.Context(), lease, params, daemon)
+	replyRelaySnapshot(initialCall, relaySnapshot("thread-deferred", "initial"))
+	initialResult := relayReadOutcomeFor(t, initial)
 	if !initialResult.result.Handoff.Commit() {
 		t.Fatal("initial handoff commit lost")
 	}
@@ -515,10 +565,7 @@ func TestRelaySessionDeferredDeliveryAllowsLaterPublicationAndPreservesReadBarri
 func TestRelaySessionReadPublishesRoutesBeforeWaitingForPreCutAcknowledgement(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-route-publication")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-route-publication", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	deliveries, err := lease.Listen(t.Context())
 	if err != nil {
@@ -527,7 +574,7 @@ func TestRelaySessionReadPublishesRoutesBeforeWaitingForPreCutAcknowledgement(t 
 	type routePublishingLease interface {
 		ReadWithRoutePublication(context.Context, appwire.ThreadReadParams, *RelayRoutePublication) (RelayReadResult, error)
 	}
-	publishingLease, ok := lease.(routePublishingLease)
+	publishingLease, ok := any(lease).(routePublishingLease)
 	if !ok {
 		t.Fatal("production relay lease cannot publish authoritative routes before its pre-cut acknowledgement barrier")
 	}
@@ -579,11 +626,7 @@ func testRelaySessionRoutePanicReleasesCapture(t *testing.T, begin bool) {
 	t.Helper()
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-route-panic")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-route-panic", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	defer func() {
 		lease.session.cancel()
 		lease.Close()
@@ -626,11 +669,7 @@ func testRelaySessionRoutePanicReleasesCapture(t *testing.T, begin bool) {
 func TestRelaySessionRoutePublicationErrorReleasesCapture(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-route-error")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-route-error", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	publicationErr := errors.New("route publication canceled")
 	result := make(chan error, 1)
@@ -670,10 +709,7 @@ func TestRelaySessionRoutePublicationErrorReleasesCapture(t *testing.T) {
 func TestRelaySessionRacingReadsDoNotOverlap(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 
 	first := readRelayAsync(context.Background(), lease, params)
@@ -712,10 +748,7 @@ func TestRelaySessionRacingReadsDoNotOverlap(t *testing.T) {
 func TestRelaySessionCanceledListenerCannotStrandPreCutFlush(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx, cancelListener := context.WithCancel(context.Background())
 	deliveries, err := lease.Listen(listenCtx)
@@ -740,11 +773,7 @@ func TestRelaySessionCanceledListenerCannotStrandPreCutFlush(t *testing.T) {
 func TestRelaySessionCanceledListenerIsSafeAfterPublisherSnapshotsIt(t *testing.T) {
 	source, _ := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx, cancel := context.WithCancel(context.Background())
 	if _, err := lease.Listen(listenCtx); err != nil {
@@ -770,10 +799,7 @@ func TestRelaySessionCanceledListenerIsSafeAfterPublisherSnapshotsIt(t *testing.
 func TestRelaySessionCancellationBeforeCutResumesFeedAndFencesLateResponse(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx, stopListening := context.WithCancel(t.Context())
 	defer stopListening()
@@ -825,10 +851,7 @@ func TestRelaySessionCancellationBeforeCutResumesFeedAndFencesLateResponse(t *te
 func TestRelaySessionAbortAfterCutReleasesPostCutFeedOnce(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	ctx := t.Context()
 	deliveries, err := lease.Listen(ctx)
@@ -860,10 +883,7 @@ func TestRelaySessionAbortAfterCutReleasesPostCutFeedOnce(t *testing.T) {
 func TestRelaySessionDisconnectDuringReadCannotReturnSnapshot(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 
 	read := readRelayAsync(context.Background(), lease, params)
@@ -897,148 +917,80 @@ func TestRelaySessionDisconnectDuringReadCannotReturnSnapshot(t *testing.T) {
 	}
 }
 
-// TestRelaySessionRecoveryKeepsConsumerSubscriptionAfterRetentionRead pins
-// recovery's demand rule: the canonical feed reconnects with a subscription
-// while a consumer lease is live, even when a binding-retention read (which
-// never subscribes) was the last read stored. Replaying that stored request
-// verbatim would leave the consumer without its feed.
-func TestRelaySessionRecoveryKeepsConsumerSubscriptionAfterRetentionRead(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	consumer, err := source.acquireRelaySession(consumerParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer consumer.Close()
-	ctx := t.Context()
-	deliveries, err := consumer.Listen(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The hub's retention worker only drains and acknowledges; mirror it so
-	// the reconnect's resync publication cannot stall recovery's read.
-	go func() {
-		for delivery := range deliveries {
-			if delivery.Acknowledge != nil {
-				delivery.Acknowledge()
+// TestRelaySessionRecoveryPreservesLiveSubscriptionDemand pins recovery's
+// demand rule: the canonical feed reconnects with a subscription while a
+// consumer lease is live, even when a binding-retention read (which never
+// subscribes) or a fetch read was the last read stored. Replaying that stored
+// request verbatim would leave the consumer without its feed.
+func TestRelaySessionRecoveryPreservesLiveSubscriptionDemand(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fetch bool
+	}{
+		{name: "retention read"},
+		{name: "fetch read", fetch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
+			consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
+			consumer := acquireRelayLease(t, source, consumerParams)
+			defer consumer.Close()
+			drainRelayDeliveries(t, consumer)
+
+			consumerRead := readRelayAsync(context.Background(), consumer, consumerParams)
+			call := <-daemon.reads
+			var readParams appwire.ThreadReadParams
+			if err := json.Unmarshal(call.request.Params, &readParams); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}()
-
-	read := readRelayAsync(context.Background(), consumer, consumerParams)
-	call := <-daemon.reads
-	var readParams appwire.ThreadReadParams
-	if err := json.Unmarshal(call.request.Params, &readParams); err != nil {
-		t.Fatal(err)
-	}
-	if !readParams.Subscribe {
-		t.Fatal("consumer read did not ask the daemon for a subscription")
-	}
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Commit() {
-		t.Fatal("consumer handoff commit lost")
-	}
-
-	// A binding-retention lease reads the same canonical ref without
-	// subscribing, exactly as RunSessionTools does.
-	retention, err := source.acquireRelaySession(appwire.ThreadReadParams{Ref: "local:thread-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer retention.Close()
-	retentionRead := readRelayAsync(context.Background(), retention, appwire.ThreadReadParams{Ref: "local:thread-1"})
-	retentionCall := <-daemon.reads
-	retentionCall.transport.recv <- appwire.ResponseMessage(retentionCall.request.ID, relaySnapshot("thread-1", "retention"))
-	retentionResult := <-retentionRead
-	if retentionResult.err != nil {
-		t.Fatal(retentionResult.err)
-	}
-	if !retentionResult.result.Handoff.Commit() {
-		t.Fatal("retention handoff commit lost")
-	}
-
-	// The daemon connection drops while the consumer's listener is live.
-	if err := call.transport.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	recoveryCall := <-daemon.reads
-	if err := json.Unmarshal(recoveryCall.request.Params, &readParams); err != nil {
-		t.Fatal(err)
-	}
-	if !readParams.Subscribe {
-		t.Fatal("recovery reconnected without the live consumer's subscription")
-	}
-	recoveryCall.transport.recv <- appwire.ResponseMessage(recoveryCall.request.ID, relaySnapshot("thread-1", "recovered"))
-}
-
-func TestRelaySessionRecoveryNormalizesFetchReadForSubscriber(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	consumer, err := source.acquireRelaySession(consumerParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer consumer.Close()
-	deliveries, err := consumer.Listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		for delivery := range deliveries {
-			if delivery.Acknowledge != nil {
-				delivery.Acknowledge()
+			if !readParams.Subscribe {
+				t.Fatal("consumer read did not ask the daemon for a subscription")
 			}
-		}
-	}()
+			replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+			commitRelayHandoff(t, relayReadOutcomeFor(t, consumerRead).result.Handoff)
 
-	read := readRelayAsync(context.Background(), consumer, consumerParams)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Commit() {
-		t.Fatal("consumer handoff commit lost")
-	}
+			if tc.fetch {
+				fetchParams := appwire.ThreadReadParams{Ref: "local:thread-1", FetchCursor: "opaque"}
+				fetch := acquireRelayLease(t, source, fetchParams)
+				defer fetch.Close()
+				fetchRead := readRelayAsync(context.Background(), fetch, fetchParams)
+				fetchCall := <-daemon.reads
+				replyRelaySnapshot(fetchCall, relaySnapshot("thread-1", "fetch"))
+				commitRelayHandoff(t, relayReadOutcomeFor(t, fetchRead).result.Handoff)
+			} else {
+				// A binding-retention lease reads the same canonical ref without
+				// subscribing, exactly as RunSessionTools does.
+				retentionParams := appwire.ThreadReadParams{Ref: "local:thread-1"}
+				retention := acquireRelayLease(t, source, retentionParams)
+				defer retention.Close()
+				retentionRead := readRelayAsync(context.Background(), retention, retentionParams)
+				retentionCall := <-daemon.reads
+				replyRelaySnapshot(retentionCall, relaySnapshot("thread-1", "retention"))
+				commitRelayHandoff(t, relayReadOutcomeFor(t, retentionRead).result.Handoff)
+			}
 
-	fetchParams := appwire.ThreadReadParams{Ref: "local:thread-1", FetchCursor: "opaque"}
-	fetch, err := source.acquireRelaySession(fetchParams)
-	if err != nil {
-		t.Fatal(err)
+			// The daemon connection drops while the consumer's listener is live.
+			if err := call.transport.Close(); err != nil {
+				t.Fatal(err)
+			}
+			recoveryCall := <-daemon.reads
+			var recoveryParams appwire.ThreadReadParams
+			if err := json.Unmarshal(recoveryCall.request.Params, &recoveryParams); err != nil {
+				t.Fatal(err)
+			}
+			if tc.fetch {
+				if recoveryParams.FetchCursor != "" || !recoveryParams.Subscribe {
+					t.Fatalf("fetch recovery params = %+v, want ordinary subscribed feed", recoveryParams)
+				}
+				if err := appwire.ValidateThreadReadParams(recoveryParams); err != nil {
+					t.Fatalf("fetch recovery params rejected: %v", err)
+				}
+			} else if !recoveryParams.Subscribe {
+				t.Fatal("recovery reconnected without the live consumer's subscription")
+			}
+			replyRelaySnapshot(recoveryCall, relaySnapshot("thread-1", "recovered"))
+		})
 	}
-	defer fetch.Close()
-	fetchRead := readRelayAsync(context.Background(), fetch, fetchParams)
-	fetchCall := <-daemon.reads
-	fetchCall.transport.recv <- appwire.ResponseMessage(fetchCall.request.ID, relaySnapshot("thread-1", "fetch"))
-	fetchResult := <-fetchRead
-	if fetchResult.err != nil {
-		t.Fatal(fetchResult.err)
-	}
-	if !fetchResult.result.Handoff.Commit() {
-		t.Fatal("fetch handoff commit lost")
-	}
-
-	if err := call.transport.Close(); err != nil {
-		t.Fatal(err)
-	}
-	recoveryCall := <-daemon.reads
-	var recoveryParams appwire.ThreadReadParams
-	if err := json.Unmarshal(recoveryCall.request.Params, &recoveryParams); err != nil {
-		t.Fatal(err)
-	}
-	if recoveryParams.FetchCursor != "" || !recoveryParams.Subscribe {
-		t.Fatalf("fetch recovery params = %+v, want ordinary subscribed feed", recoveryParams)
-	}
-	if err := appwire.ValidateThreadReadParams(recoveryParams); err != nil {
-		t.Fatalf("fetch recovery params rejected: %v", err)
-	}
-	recoveryCall.transport.recv <- appwire.ResponseMessage(recoveryCall.request.ID, relaySnapshot("thread-1", "recovered"))
 }
 
 // TestRelaySessionRecoveryRestoresSubscriptionOverwrittenByDescendantSnapshot
@@ -1058,10 +1010,7 @@ func TestRelaySessionRecoveryRestoresSubscriptionOverwrittenByDescendantSnapshot
 	}, nil)
 	source.dial = relayTestDial(daemon)
 	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	consumer, err := source.acquireRelaySession(consumerParams)
-	if err != nil {
-		t.Fatal(err)
-	}
+	consumer := acquireRelayLease(t, source, consumerParams)
 	defer consumer.Close()
 	ctx := t.Context()
 	deliveries, err := consumer.Listen(ctx)
@@ -1078,13 +1027,9 @@ func TestRelaySessionRecoveryRestoresSubscriptionOverwrittenByDescendantSnapshot
 		}
 	}()
 
-	read := readRelayAsync(context.Background(), consumer, consumerParams)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
+	call, read := relayReadRequest(context.Background(), consumer, consumerParams, daemon)
+	replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+	result := relayReadOutcomeFor(t, read)
 	if !result.result.Handoff.Commit() {
 		t.Fatal("consumer handoff commit lost")
 	}
@@ -1169,10 +1114,7 @@ func TestRelaySessionRecoverySkipsReleasedSubscriptionMidPlan(t *testing.T) {
 	// A consumer on the root ref keeps its delivery channel drained so the
 	// recovery's resync publications cannot stall the read loop.
 	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	consumer, err := source.acquireRelaySession(consumerParams)
-	if err != nil {
-		t.Fatal(err)
-	}
+	consumer := acquireRelayLease(t, source, consumerParams)
 	defer consumer.Close()
 	ctx := t.Context()
 	deliveries, err := consumer.Listen(ctx)
@@ -1186,23 +1128,16 @@ func TestRelaySessionRecoverySkipsReleasedSubscriptionMidPlan(t *testing.T) {
 			}
 		}
 	}()
-	read := readRelayAsync(context.Background(), consumer, consumerParams)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
+	call, read := relayReadRequest(context.Background(), consumer, consumerParams, daemon)
+	replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+	result := relayReadOutcomeFor(t, read)
 	if !result.result.Handoff.Commit() {
 		t.Fatal("consumer handoff commit lost")
 	}
 
 	// A second consumer subscribes an alias ref of the same session.
 	aliasParams := appwire.ThreadReadParams{Ref: "local:sess_alias", Subscribe: true}
-	aliasConsumer, err := source.acquireRelaySession(aliasParams)
-	if err != nil {
-		t.Fatal(err)
-	}
+	aliasConsumer := acquireRelayLease(t, source, aliasParams)
 	aliasRead := readRelayAsync(context.Background(), aliasConsumer, aliasParams)
 	aliasCall := <-daemon.reads
 	if aliasCall.transport != call.transport {
@@ -1299,17 +1234,10 @@ func TestRelaySessionRecoverySkipsReleasedSubscriptionMidPlan(t *testing.T) {
 func TestRelaySessionReleaseWithdrawsUndemandedSubscription(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	consumer, err := source.acquireRelaySession(consumerParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := readRelayAsync(context.Background(), consumer, consumerParams)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
+	consumer := acquireRelayLease(t, source, consumerParams)
+	call, read := relayReadRequest(context.Background(), consumer, consumerParams, daemon)
+	replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+	result := relayReadOutcomeFor(t, read)
 	if !result.result.Handoff.Commit() {
 		t.Fatal("consumer handoff commit lost")
 	}
@@ -1391,10 +1319,7 @@ func TestRelaySessionRecoveryWithoutDemandDoesNotResubscribe(t *testing.T) {
 
 	// A consumer subscribes, and its read is the last one stored.
 	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	consumer, err := source.acquireRelaySession(consumerParams)
-	if err != nil {
-		t.Fatal(err)
-	}
+	consumer := acquireRelayLease(t, source, consumerParams)
 	read := readRelayAsync(context.Background(), consumer, consumerParams)
 	call := <-daemon.reads
 	var readParams appwire.ThreadReadParams
@@ -1563,18 +1488,11 @@ func TestRelaySessionInvalidateConnectionLeavesNoStaleConnection(t *testing.T) {
 func TestRelaySessionCommitAbortRaceHasOneWinner(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
+	call, read := relayReadRequest(context.Background(), lease, params, daemon)
+	replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+	result := relayReadOutcomeFor(t, read)
 
 	start := make(chan struct{})
 	winners := make(chan bool, 2)
@@ -1601,124 +1519,83 @@ func TestRelaySessionCommitAbortRaceHasOneWinner(t *testing.T) {
 	}
 }
 
-func TestRelaySessionPreparedHandoffPinsEpochUntilResponseOutcome(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
-	defer lease.Close()
+func TestRelaySessionPreparedHandoffResponseOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		outcome  string
+		listener bool
+	}{
+		{name: "commit applies deferred disconnect", outcome: "commit"},
+		{name: "abort applies deferred disconnect and recovers listener", outcome: "abort", listener: true},
+		{name: "prepare after disconnect fails", outcome: "disconnectBeforePrepare"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
+			params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
+			lease := acquireRelayLease(t, source, params)
+			defer lease.Close()
+			var deliveries <-chan RelayDelivery
+			if tc.listener {
+				listenCtx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var err error
+				deliveries, err = lease.Listen(listenCtx)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Prepare() {
-		t.Fatal("current handoff could not pin its live continuation")
-	}
-	lease.session.mu.Lock()
-	epoch := lease.session.connection.epoch
-	lease.session.mu.Unlock()
-	lease.session.disconnect(epoch)
-	if !result.result.Handoff.Commit() {
-		t.Fatal("disconnect invalidated a prepared handoff before its response outcome")
-	}
-	lease.session.mu.Lock()
-	if lease.session.connection != nil {
-		t.Fatal("committed handoff did not apply its deferred disconnect")
-	}
-	lease.session.mu.Unlock()
-}
+			read := readRelayAsync(context.Background(), lease, params)
+			call := <-daemon.reads
+			replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+			result := relayReadOutcomeFor(t, read)
 
-func TestRelaySessionPreparedHandoffAbortAppliesDeferredDisconnectAndRecoversListener(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
-	defer lease.Close()
-	listenCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	deliveries, err := lease.Listen(listenCtx)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Prepare() {
-		t.Fatal("current handoff could not pin its live continuation")
-	}
-	lease.session.mu.Lock()
-	epoch := lease.session.connection.epoch
-	lease.session.mu.Unlock()
-	lease.session.disconnect(epoch)
-	if !result.result.Handoff.Abort() {
-		t.Fatal("disconnect invalidated a prepared abort before its response outcome")
-	}
-
-	recoveryCall := <-daemon.reads
-	recoveryCall.transport.recv <- appwire.ResponseMessage(
-		recoveryCall.request.ID,
-		relaySnapshot("thread-1", "recovered"),
-	)
-	resync := <-deliveries
-	if resync.Notification.Method != appwire.NotifyEvenerThreadResync {
-		t.Fatalf("recovery delivery method = %q, want %q", resync.Notification.Method, appwire.NotifyEvenerThreadResync)
-	}
-	resync.Acknowledge()
-}
-
-func TestRelaySessionHandoffCannotPrepareAfterEpochDisconnect(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
-	defer lease.Close()
-
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	lease.session.mu.Lock()
-	epoch := lease.session.connection.epoch
-	lease.session.mu.Unlock()
-	lease.session.disconnect(epoch)
-
-	if result.result.Handoff.Prepare() {
-		t.Fatal("stale handoff pinned a disconnected epoch")
-	}
-	if result.result.Handoff.Commit() || result.result.Handoff.Abort() {
-		t.Fatal("stale handoff reported a terminal winner after disconnect")
+			lease.session.mu.Lock()
+			epoch := lease.session.connection.epoch
+			lease.session.mu.Unlock()
+			if tc.outcome == "disconnectBeforePrepare" {
+				lease.session.disconnect(epoch)
+				if result.result.Handoff.Prepare() {
+					t.Fatal("stale handoff pinned a disconnected epoch")
+				}
+				if result.result.Handoff.Commit() || result.result.Handoff.Abort() {
+					t.Fatal("stale handoff reported a terminal winner after disconnect")
+				}
+				return
+			}
+			if !result.result.Handoff.Prepare() {
+				t.Fatal("current handoff could not pin its live continuation")
+			}
+			lease.session.disconnect(epoch)
+			if tc.outcome == "abort" {
+				if !result.result.Handoff.Abort() {
+					t.Fatal("disconnect invalidated a prepared abort before its response outcome")
+				}
+				recoveryCall := <-daemon.reads
+				replyRelaySnapshot(recoveryCall, relaySnapshot("thread-1", "recovered"))
+				resync := <-deliveries
+				if resync.Notification.Method != appwire.NotifyEvenerThreadResync {
+					t.Fatalf("recovery delivery method = %q, want %q", resync.Notification.Method, appwire.NotifyEvenerThreadResync)
+				}
+				resync.Acknowledge()
+				return
+			}
+			if !result.result.Handoff.Commit() {
+				t.Fatal("disconnect invalidated a prepared handoff before its response outcome")
+			}
+			lease.session.mu.Lock()
+			if lease.session.connection != nil {
+				t.Fatal("committed handoff did not apply its deferred disconnect")
+			}
+			lease.session.mu.Unlock()
+		})
 	}
 }
 
 func TestRelaySessionStaleEpochNotificationCannotPublish(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	ctx := t.Context()
 	deliveries, err := lease.Listen(ctx)
@@ -1764,209 +1641,141 @@ func TestRelaySessionStaleEpochNotificationCannotPublish(t *testing.T) {
 	}
 }
 
-func TestRelaySessionDisconnectRevokesBlockedPublicationBeforeRecovery(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
-	defer lease.Close()
+func TestRelaySessionBlockedPublicationRevokedBeforeRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+	}{
+		{name: "ordinary disconnect"},
+		{name: "prepared handoff", prepared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
+			params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
+			lease := acquireRelayLease(t, source, params)
+			defer lease.Close()
 
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Commit() {
-		t.Fatal("initial handoff commit lost")
-	}
+			call, read := relayReadRequest(context.Background(), lease, params, daemon)
+			replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+			result := relayReadOutcomeFor(t, read)
+			if tc.prepared {
+				if !result.result.Handoff.Prepare() {
+					t.Fatal("current handoff could not pin its live continuation")
+				}
+			} else if !result.result.Handoff.Commit() {
+				t.Fatal("initial handoff commit lost")
+			}
 
-	session := relaySessionFor(t, source)
-	barrier := newRelayPublicationBarrier(t, session, lease.id)
-	entry := newRelayPublisherEntryBarrier(t, session)
-	session.mu.Lock()
-	epoch := session.epoch
-	fence := session.publicationFence
-	session.recovering = true
-	session.mu.Unlock()
-	staleDone := queueRelayNotificationAtEpoch(session, epoch, relayDelta("thread-1", "stale"))
+			session := relaySessionFor(t, source)
+			barrier := newRelayPublicationBarrier(t, session, lease.id)
+			entry := newRelayPublisherEntryBarrier(t, session)
+			session.mu.Lock()
+			epoch := session.epoch
+			fence := session.publicationFence
+			session.recovering = true
+			session.mu.Unlock()
+			staleDone := queueRelayNotificationAtEpoch(session, epoch, relayDelta("thread-1", "stale"))
 
-	// The entry barrier proves the stale job passed its old token check and
-	// acquired the publication read lock before revocation begins.
-	<-entry.entered
-	disconnectDone := make(chan struct{})
-	go func() {
-		session.disconnect(epoch)
-		close(disconnectDone)
-	}()
-	<-fence.revoked
-	entry.releasePublisher()
-	<-staleDone
-	<-disconnectDone
-	entry.disable()
-	<-barrier.listener.out
-	<-barrier.listener.out
+			if tc.prepared {
+				// Ordinary disconnect only marks a prepared connection. The terminal
+				// handoff outcome is the deferred boundary that must revoke this epoch.
+				<-entry.entered
+				session.disconnect(epoch)
+				commitDone := make(chan bool, 1)
+				go func() { commitDone <- result.result.Handoff.Commit() }()
+				<-fence.revoked
+				entry.releasePublisher()
+				<-staleDone
+				if !<-commitDone {
+					t.Fatal("prepared handoff commit lost")
+				}
+				entry.disable()
+			} else {
+				// The entry barrier proves the stale job passed its old token check and
+				// acquired the publication read lock before revocation begins.
+				<-entry.entered
+				disconnectDone := make(chan struct{})
+				go func() {
+					session.disconnect(epoch)
+					close(disconnectDone)
+				}()
+				<-fence.revoked
+				entry.releasePublisher()
+				<-staleDone
+				<-disconnectDone
+				entry.disable()
+			}
+			<-barrier.listener.out
+			<-barrier.listener.out
 
-	_ = startRecoveryForTest(session)
-	recoveryCall := <-daemon.reads
-	recoveryCall.transport.recv <- appwire.ResponseMessage(
-		recoveryCall.request.ID,
-		relaySnapshot("thread-1", "recovered"),
-	)
-	resync := <-barrier.listener.out
-	if resync.Notification.Method != appwire.NotifyEvenerThreadResync {
-		t.Fatalf("recovery delivery = %+v, want resync", resync.Notification)
-	}
-	resync.Acknowledge()
+			_ = startRecoveryForTest(session)
+			recoveryCall := <-daemon.reads
+			recoveryCall.transport.recv <- appwire.ResponseMessage(
+				recoveryCall.request.ID,
+				relaySnapshot("thread-1", "recovered"),
+			)
+			resync := <-barrier.listener.out
+			if resync.Notification.Method != appwire.NotifyEvenerThreadResync {
+				t.Fatalf("recovery delivery = %+v, want resync", resync.Notification)
+			}
+			resync.Acknowledge()
 
-	session.mu.Lock()
-	if session.publicationEpoch != session.epoch {
-		t.Fatalf("publication epoch = %d, authoritative epoch = %d", session.publicationEpoch, session.epoch)
-	}
-	session.mu.Unlock()
-}
-
-func TestRelaySessionPreparedHandoffDisconnectRevokesBlockedPublicationBeforeRecovery(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
-	defer lease.Close()
-
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Prepare() {
-		t.Fatal("current handoff could not pin its live continuation")
-	}
-
-	session := relaySessionFor(t, source)
-	barrier := newRelayPublicationBarrier(t, session, lease.id)
-	entry := newRelayPublisherEntryBarrier(t, session)
-	session.mu.Lock()
-	epoch := session.epoch
-	fence := session.publicationFence
-	session.recovering = true
-	session.mu.Unlock()
-	staleDone := queueRelayNotificationAtEpoch(session, epoch, relayDelta("thread-1", "stale"))
-
-	// Ordinary disconnect only marks a prepared connection. The terminal
-	// handoff outcome is the deferred boundary that must revoke this epoch.
-	<-entry.entered
-	session.disconnect(epoch)
-	commitDone := make(chan bool, 1)
-	go func() { commitDone <- result.result.Handoff.Commit() }()
-	<-fence.revoked
-	entry.releasePublisher()
-	<-staleDone
-	if !<-commitDone {
-		t.Fatal("prepared handoff commit lost")
-	}
-	entry.disable()
-	<-barrier.listener.out
-	<-barrier.listener.out
-
-	_ = startRecoveryForTest(session)
-	recoveryCall := <-daemon.reads
-	recoveryCall.transport.recv <- appwire.ResponseMessage(
-		recoveryCall.request.ID,
-		relaySnapshot("thread-1", "recovered"),
-	)
-	resync := <-barrier.listener.out
-	if resync.Notification.Method != appwire.NotifyEvenerThreadResync {
-		t.Fatalf("recovery delivery = %+v, want resync", resync.Notification)
-	}
-	resync.Acknowledge()
-
-	session.mu.Lock()
-	if session.publicationEpoch != session.epoch {
-		t.Fatalf("publication epoch = %d, authoritative epoch = %d", session.publicationEpoch, session.epoch)
-	}
-	session.mu.Unlock()
-}
-
-func TestRelaySessionIdleClosesCanonicalConnectionAfterLastOwner(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	lease.Close()
-	daemon.mu.Lock()
-	openBeforeTerminal := daemon.open
-	daemon.mu.Unlock()
-	if openBeforeTerminal != 1 {
-		t.Fatalf("open connections before handoff terminal = %d, want 1", openBeforeTerminal)
-	}
-	result.result.Handoff.Abort()
-	daemon.mu.Lock()
-	openAfterTerminal := daemon.open
-	daemon.mu.Unlock()
-	if openAfterTerminal != 0 {
-		t.Fatalf("open connections after last owner = %d, want 0", openAfterTerminal)
+			session.mu.Lock()
+			if session.publicationEpoch != session.epoch {
+				t.Fatalf("publication epoch = %d, authoritative epoch = %d", session.publicationEpoch, session.epoch)
+			}
+			session.mu.Unlock()
+		})
 	}
 }
 
-func TestRelaySessionPreparedHandoffDefersIdleUntilResponseOutcome(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	if !result.result.Handoff.Prepare() {
-		t.Fatal("current handoff could not pin its live continuation")
-	}
-
-	lease.Close()
-	daemon.mu.Lock()
-	openBeforeTerminal := daemon.open
-	daemon.mu.Unlock()
-	if openBeforeTerminal != 1 {
-		t.Fatalf("open connections before prepared handoff terminal = %d, want 1", openBeforeTerminal)
-	}
-	if !result.result.Handoff.Abort() {
-		t.Fatal("prepared abort lost")
-	}
-	daemon.mu.Lock()
-	openAfterTerminal := daemon.open
-	daemon.mu.Unlock()
-	if openAfterTerminal != 0 {
-		t.Fatalf("open connections after prepared handoff terminal = %d, want 0", openAfterTerminal)
+func TestRelaySessionIdleClosesCanonicalConnectionAfterResponseOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+	}{
+		{name: "last owner releases before terminal outcome"},
+		{name: "prepared handoff defers idle until terminal outcome", prepared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
+			params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
+			lease := acquireRelayLease(t, source, params)
+			read := readRelayAsync(context.Background(), lease, params)
+			call := <-daemon.reads
+			replyRelaySnapshot(call, relaySnapshot("thread-1", "snapshot"))
+			result := relayReadOutcomeFor(t, read)
+			if tc.prepared && !result.result.Handoff.Prepare() {
+				t.Fatal("current handoff could not pin its live continuation")
+			}
+			lease.Close()
+			daemon.mu.Lock()
+			openBeforeTerminal := daemon.open
+			daemon.mu.Unlock()
+			if openBeforeTerminal != 1 {
+				t.Fatalf("open connections before handoff terminal = %d, want 1", openBeforeTerminal)
+			}
+			if tc.prepared {
+				if !result.result.Handoff.Abort() {
+					t.Fatal("prepared abort lost")
+				}
+			} else {
+				result.result.Handoff.Abort()
+			}
+			daemon.mu.Lock()
+			openAfterTerminal := daemon.open
+			daemon.mu.Unlock()
+			if openAfterTerminal != 0 {
+				t.Fatalf("open connections after last owner = %d, want 0", openAfterTerminal)
+			}
+		})
 	}
 }
 
 func TestRelaySessionAcquireReplacesClosedActorBeforeIdleMapRemoval(t *testing.T) {
 	source, _ := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	firstValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := firstValue.(*relaySessionLease)
+	first := acquireRelayLease(t, source, params)
 	idleEntered := make(chan struct{})
 	releaseIdle := make(chan struct{})
 	first.session.onIdle = func(*relaySession) {
@@ -1996,91 +1805,64 @@ func TestRelaySessionAcquireReplacesClosedActorBeforeIdleMapRemoval(t *testing.T
 	<-closed
 }
 
-func TestRelaySessionUnrelatedActorProgressesWhileSnapshotBlocked(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1"), relayEntry("thread-2")})
-	firstParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	secondParams := appwire.ThreadReadParams{Ref: "local:thread-2", Subscribe: true}
-	firstLease, err := source.acquireRelaySession(firstParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer firstLease.Close()
-	secondLease, err := source.acquireRelaySession(secondParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer secondLease.Close()
+func TestRelaySessionUnrelatedActorProgressesWhileFirstActorHandoffBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+	}{
+		{name: "snapshot blocked"},
+		{name: "prepared handoff", prepared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1"), relayEntry("thread-2")})
+			firstParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
+			secondParams := appwire.ThreadReadParams{Ref: "local:thread-2", Subscribe: true}
+			firstLease := acquireRelayLease(t, source, firstParams)
+			defer firstLease.Close()
+			secondLease := acquireRelayLease(t, source, secondParams)
+			defer secondLease.Close()
 
-	first := readRelayAsync(context.Background(), firstLease, firstParams)
-	firstCall := <-daemon.reads
-	second := readRelayAsync(context.Background(), secondLease, secondParams)
-	secondCall := <-daemon.reads
-	if secondCall.request.Params == nil {
-		t.Fatal("unrelated actor did not issue its snapshot request")
-	}
-	secondCall.transport.recv <- appwire.ResponseMessage(secondCall.request.ID, relaySnapshot("thread-2", "second"))
-	secondResult := <-second
-	if secondResult.err != nil {
-		t.Fatal(secondResult.err)
-	}
-	secondResult.result.Handoff.Commit()
-
-	firstCall.transport.recv <- appwire.ResponseMessage(firstCall.request.ID, relaySnapshot("thread-1", "first"))
-	firstResult := <-first
-	if firstResult.err != nil {
-		t.Fatal(firstResult.err)
-	}
-	firstResult.result.Handoff.Commit()
-}
-
-func TestRelaySessionPreparedHandoffDoesNotBlockUnrelatedActor(t *testing.T) {
-	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1"), relayEntry("thread-2")})
-	firstParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	secondParams := appwire.ThreadReadParams{Ref: "local:thread-2", Subscribe: true}
-	firstLease, err := source.acquireRelaySession(firstParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer firstLease.Close()
-	secondLease, err := source.acquireRelaySession(secondParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer secondLease.Close()
-
-	first := readRelayAsync(context.Background(), firstLease, firstParams)
-	firstCall := <-daemon.reads
-	firstCall.transport.recv <- appwire.ResponseMessage(firstCall.request.ID, relaySnapshot("thread-1", "first"))
-	firstResult := <-first
-	if firstResult.err != nil {
-		t.Fatal(firstResult.err)
-	}
-	if !firstResult.result.Handoff.Prepare() {
-		t.Fatal("first actor could not prepare its handoff")
-	}
-
-	second := readRelayAsync(context.Background(), secondLease, secondParams)
-	secondCall := <-daemon.reads
-	secondCall.transport.recv <- appwire.ResponseMessage(secondCall.request.ID, relaySnapshot("thread-2", "second"))
-	secondResult := <-second
-	if secondResult.err != nil {
-		t.Fatal(secondResult.err)
-	}
-	if !secondResult.result.Handoff.Commit() {
-		t.Fatal("unrelated actor did not complete while first actor handoff remained prepared")
-	}
-	if !firstResult.result.Handoff.Abort() {
-		t.Fatal("first actor could not resolve its prepared handoff")
+			if tc.prepared {
+				first := readRelayAsync(context.Background(), firstLease, firstParams)
+				firstCall := <-daemon.reads
+				replyRelaySnapshot(firstCall, relaySnapshot("thread-1", "first"))
+				firstResult := relayReadOutcomeFor(t, first)
+				if !firstResult.result.Handoff.Prepare() {
+					t.Fatal("first actor could not prepare its handoff")
+				}
+				second := readRelayAsync(context.Background(), secondLease, secondParams)
+				secondCall := <-daemon.reads
+				replyRelaySnapshot(secondCall, relaySnapshot("thread-2", "second"))
+				secondResult := relayReadOutcomeFor(t, second)
+				if !secondResult.result.Handoff.Commit() {
+					t.Fatal("unrelated actor did not complete while first actor handoff remained prepared")
+				}
+				if !firstResult.result.Handoff.Abort() {
+					t.Fatal("first actor could not resolve its prepared handoff")
+				}
+				return
+			}
+			first := readRelayAsync(context.Background(), firstLease, firstParams)
+			firstCall := <-daemon.reads
+			second := readRelayAsync(context.Background(), secondLease, secondParams)
+			secondCall := <-daemon.reads
+			if secondCall.request.Params == nil {
+				t.Fatal("unrelated actor did not issue its snapshot request")
+			}
+			replyRelaySnapshot(secondCall, relaySnapshot("thread-2", "second"))
+			secondResult := relayReadOutcomeFor(t, second)
+			secondResult.result.Handoff.Commit()
+			replyRelaySnapshot(firstCall, relaySnapshot("thread-1", "first"))
+			firstResult := relayReadOutcomeFor(t, first)
+			firstResult.result.Handoff.Commit()
+		})
 	}
 }
 
 func TestRelaySessionCanonicalFeedDoesNotOverflowUnusedClientNotificationBuffer(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx := t.Context()
 	deliveries, err := lease.Listen(listenCtx)
@@ -2096,13 +1878,9 @@ func TestRelaySessionCanonicalFeedDoesNotOverflowUnusedClientNotificationBuffer(
 		close(received)
 	}()
 
-	initial := readRelayAsync(context.Background(), lease, params)
-	initialCall := <-daemon.reads
-	initialCall.transport.recv <- appwire.ResponseMessage(initialCall.request.ID, relaySnapshot("thread-1", "initial"))
-	initialResult := <-initial
-	if initialResult.err != nil {
-		t.Fatal(initialResult.err)
-	}
+	initialCall, initial := relayReadRequest(context.Background(), lease, params, daemon)
+	replyRelaySnapshot(initialCall, relaySnapshot("thread-1", "initial"))
+	initialResult := relayReadOutcomeFor(t, initial)
 	initialResult.result.Handoff.Commit()
 
 	for range 4097 {
@@ -2126,10 +1904,7 @@ func TestRelaySessionCanonicalFeedDoesNotOverflowUnusedClientNotificationBuffer(
 func TestRelaySessionRecoversCanonicalFeedAndEmitsResyncWithoutAnotherRead(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx := t.Context()
 	deliveries, err := lease.Listen(listenCtx)
@@ -2137,13 +1912,9 @@ func TestRelaySessionRecoversCanonicalFeedAndEmitsResyncWithoutAnotherRead(t *te
 		t.Fatal(err)
 	}
 
-	initial := readRelayAsync(context.Background(), lease, params)
-	initialCall := <-daemon.reads
-	initialCall.transport.recv <- appwire.ResponseMessage(initialCall.request.ID, relaySnapshot("thread-1", "initial"))
-	initialResult := <-initial
-	if initialResult.err != nil {
-		t.Fatal(initialResult.err)
-	}
+	initialCall, initial := relayReadRequest(context.Background(), lease, params, daemon)
+	replyRelaySnapshot(initialCall, relaySnapshot("thread-1", "initial"))
+	initialResult := relayReadOutcomeFor(t, initial)
 	initialResult.result.Handoff.Commit()
 
 	if err := initialCall.transport.Close(); err != nil {
@@ -2163,7 +1934,7 @@ func TestRelaySessionRecoversCanonicalFeedAndEmitsResyncWithoutAnotherRead(t *te
 		t.Fatalf("recovered live delta = %q", got)
 	}
 	live.Acknowledge()
-	sessionLease := lease.(*relaySessionLease)
+	sessionLease := lease
 	awaitRecoveryLatchRelease(t, sessionLease.session)
 	sessionLease.session.mu.Lock()
 	listenerCount := len(sessionLease.session.listeners)
@@ -2180,11 +1951,7 @@ func TestRelaySessionRecoversCanonicalFeedAndEmitsResyncWithoutAnotherRead(t *te
 func TestRelaySessionRecoveryDisconnectBeforeHandoffResolutionStartsSuccessor(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 	listenCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -2193,13 +1960,9 @@ func TestRelaySessionRecoveryDisconnectBeforeHandoffResolutionStartsSuccessor(t 
 		t.Fatal(err)
 	}
 
-	initial := readRelayAsync(context.Background(), lease, params)
-	initialCall := <-daemon.reads
-	initialCall.transport.recv <- appwire.ResponseMessage(initialCall.request.ID, relaySnapshot("thread-1", "initial"))
-	initialResult := <-initial
-	if initialResult.err != nil {
-		t.Fatal(initialResult.err)
-	}
+	initialCall, initial := relayReadRequest(context.Background(), lease, params, daemon)
+	replyRelaySnapshot(initialCall, relaySnapshot("thread-1", "initial"))
+	initialResult := relayReadOutcomeFor(t, initial)
 	if !initialResult.result.Handoff.Commit() {
 		t.Fatal("initial handoff did not commit")
 	}
@@ -2308,10 +2071,7 @@ func decodeRelayDelta(t *testing.T, notification appwire.Notification) string {
 func TestRelaySessionCommandReadResyncsListenersOnReplacementConnection(t *testing.T) {
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
 	params := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
-	lease, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatalf("AcquireRelaySession: %v", err)
-	}
+	lease := acquireRelayLease(t, source, params)
 	defer lease.Close()
 
 	// Generation 1: the daemon whose turns the browser is holding.
@@ -2385,28 +2145,57 @@ func TestRelaySessionCommandReadResyncsListenersOnReplacementConnection(t *testi
 // whose daemon is gone (issue #1318). The roster sees the daemon go and the
 // source announces it to the daemon's relay session, which owes the listener
 // the re-read instruction.
-func TestRelaySessionDaemonGoneTellsListenersToReread(t *testing.T) {
-	listing, leaveRoster := rosterListing([]rendezvous.Entry{relayEntry("thread-1")})
-	source, daemon := newRelayTestSourceListing(t, listing)
-	_, deliveries, call := openCommittedRelay(t, source, daemon, "thread-1")
+func TestRelaySessionDaemonGoneResyncReachesListener(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		threadID string
+		legacy   bool
+	}{
+		{name: "session entry", threadID: "thread-1"},
+		{name: "legacy entry through resolved session", threadID: "resolved", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				source      *LocalDaemonSource
+				daemon      *relayTestDaemon
+				announced   rendezvous.Entry
+				leaveRoster func()
+			)
+			if tc.legacy {
+				// A legacy rendezvous entry names no session; the probe resolved
+				// one, and the relay session was keyed by it. The departure
+				// announcement must use that resolved id, or it never finds the
+				// relay session to tell.
+				announced = rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://thread-1", SourceID: "local", ThreadID: "thread-1"}
+				daemon = &relayTestDaemon{reads: make(chan relayReadCall, 16)}
+				var listing func() []LocalDaemonEntry
+				listing, leaveRoster = rosterListing([]LocalDaemonEntry{{Entry: announced, SessionID: tc.threadID}})
+				source = NewLocalDaemonSourceWithEntries("local", listing, nil)
+				source.dial = relayTestDial(daemon)
+			} else {
+				announced = relayEntry("thread-1")
+				var listing func() []rendezvous.Entry
+				listing, leaveRoster = rosterListing([]rendezvous.Entry{announced})
+				source, daemon = newRelayTestSourceListing(t, listing)
+			}
+			_, deliveries, call := openCommittedRelay(t, source, daemon, tc.threadID)
+			leaveRoster()
+			if err := call.transport.Close(); err != nil {
+				t.Fatal(err)
+			}
+			source.AnnounceDaemonGone(announced, tc.threadID)
 
-	// The daemon exits: its rendezvous entry goes, its socket closes, and the
-	// roster (here, the test) announces it.
-	leaveRoster()
-	if err := call.transport.Close(); err != nil {
-		t.Fatal(err)
-	}
-	source.AnnounceDaemonGone(relayEntry("thread-1"), "thread-1")
-
-	select {
-	case delivery := <-deliveries:
-		expectDaemonGoneResync(t, delivery)
-		delivery.Acknowledge()
-	case <-time.After(5 * time.Second):
-		t.Fatal("no resync reached the listener after the daemon exited for good")
-	}
-	if dials := daemon.dials.Load(); dials != 1 {
-		t.Fatalf("dials = %d, want 1: a daemon that left the roster is not dialled", dials)
+			select {
+			case delivery := <-deliveries:
+				expectDaemonGoneResync(t, delivery)
+				delivery.Acknowledge()
+			case <-time.After(5 * time.Second):
+				t.Fatal("no resync reached the listener after the daemon exited for good")
+			}
+			if dials := daemon.dials.Load(); dials != 1 {
+				t.Fatalf("dials = %d, want 1: a daemon that left the roster is not dialled", dials)
+			}
+		})
 	}
 }
 
@@ -2483,54 +2272,17 @@ func TestRelaySessionDaemonGoneResyncSurvivesTheNextReconnectAttempt(t *testing.
 func openCommittedRelay(t *testing.T, source *LocalDaemonSource, daemon *relayTestDaemon, threadID string) (*relaySessionLease, <-chan RelayDelivery, relayReadCall) {
 	t.Helper()
 	params := appwire.ThreadReadParams{Ref: "local:" + threadID, Subscribe: true}
-	leaseValue, err := source.acquireRelaySession(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease := leaseValue.(*relaySessionLease)
+	lease := acquireRelayLease(t, source, params)
 	t.Cleanup(lease.Close)
 	deliveries, err := lease.Listen(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := readRelayAsync(context.Background(), lease, params)
-	call := <-daemon.reads
-	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot(threadID, "snapshot"))
-	result := <-read
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
+	call, read := relayReadRequest(context.Background(), lease, params, daemon)
+	replyRelaySnapshot(call, relaySnapshot(threadID, "snapshot"))
+	result := relayReadOutcomeFor(t, read)
 	if !result.result.Handoff.Commit() {
 		t.Fatal("initial handoff did not commit")
 	}
 	return lease, deliveries, call
-}
-
-// A legacy rendezvous entry names no session; the probe resolved one, and the
-// relay session was keyed by it. The departure announcement must use that
-// resolved id, or it never finds the relay session to tell.
-func TestRelaySessionDaemonGoneReachesALegacyEntryThroughItsResolvedSession(t *testing.T) {
-	legacy := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://thread-1", SourceID: "local", ThreadID: "thread-1"}
-	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16)}
-	listing, leaveRoster := rosterListing([]LocalDaemonEntry{{Entry: legacy, SessionID: "resolved"}})
-	source := NewLocalDaemonSourceWithEntries("local", listing, nil)
-	source.dial = relayTestDial(daemon)
-	_, deliveries, call := openCommittedRelay(t, source, daemon, "resolved")
-
-	// The daemon exits and the roster announces it by the session it resolved.
-	leaveRoster()
-	if err := call.transport.Close(); err != nil {
-		t.Fatal(err)
-	}
-	source.AnnounceDaemonGone(legacy, "resolved")
-	select {
-	case delivery := <-deliveries:
-		expectDaemonGoneResync(t, delivery)
-		delivery.Acknowledge()
-	case <-time.After(5 * time.Second):
-		t.Fatal("the legacy entry's subscriber was never told the daemon is gone")
-	}
-	if dials := daemon.dials.Load(); dials != 1 {
-		t.Fatalf("dials = %d, want 1: a daemon that left the roster is not dialled", dials)
-	}
 }
