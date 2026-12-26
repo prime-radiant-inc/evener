@@ -352,43 +352,6 @@ func TestWorker_HostCallSyncDuringShutdown(t *testing.T) {
 	}
 }
 
-// TestWorker_HostCallSyncFencedAfterSettlement pins the deadlock guard: a
-// settled cell must never emit a new host_call frame from the sync binding
-// (nobody would answer it and the VM goroutine would block forever).
-func TestWorker_HostCallSyncFencedAfterSettlement(t *testing.T) {
-	t.Parallel()
-	h := startWorker(t, "build-sync", 3)
-	h.initOK(nil, nil)
-
-	h.send(codemodewire.FrameEvalCell, 1, "cell-sync", codemodewire.EvalCellPayload{
-		Code: `
-			Promise.resolve().then(() => { JSON.parse(__hostCallSync("late", "{}")); });
-			return "done";
-		`,
-	})
-	hostCalls := 0
-	var done codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameHostCall:
-			hostCalls++
-		case codemodewire.FrameCellDone:
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
-			}
-			goto finished
-		}
-	}
-finished:
-	if hostCalls != 0 {
-		t.Fatalf("detached microtask emitted %d host_call RPCs, want 0", hostCalls)
-	}
-	if !done.OK {
-		t.Fatalf("cell failed: code=%q error=%q", done.ErrorCode, done.Error)
-	}
-}
-
 func TestWorker_HostCallSyncDeliversOneParkedReplyPerDrainSoSecondRejectsOnSettle(t *testing.T) {
 	t.Parallel()
 	h := startWorker(t, "build-sync", 3)

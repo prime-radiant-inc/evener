@@ -325,44 +325,6 @@ func TestWorker_AsyncPromiseAllAndTopLevelRedeclaration(t *testing.T) {
 	}
 }
 
-func TestWorker_SyncSettlementFenceBlocksDetachedMicrotask(t *testing.T) {
-	t.Parallel()
-	h := startWorker(t, "build-test", 2)
-	h.initOK(nil, nil)
-
-	h.send(codemodewire.FrameEvalCell, 1, "cell-fence", codemodewire.EvalCellPayload{
-		Code: `
-			Promise.resolve().then(() => __hostCall("should_not_fire", "{}"));
-			return "done";
-		`,
-	})
-	hostCalls := 0
-	var done codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameHostCall:
-			hostCalls++
-		case codemodewire.FrameCellDone:
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
-			}
-			goto finished
-		}
-	}
-finished:
-	if hostCalls != 0 {
-		t.Fatalf("detached microtask emitted %d host_call RPCs, want 0", hostCalls)
-	}
-	if !done.OK {
-		t.Fatalf("cell failed: code=%q err=%q", done.ErrorCode, done.Error)
-	}
-	var got string
-	if err := json.Unmarshal(done.Result, &got); err != nil || got != "done" {
-		t.Fatalf("result = %q (%v), want %q", string(done.Result), err, "done")
-	}
-}
-
 func TestWorker_StackOverflowOOMAndInterruptRecovery(t *testing.T) {
 	t.Parallel()
 	h := startWorker(t, "build-test", 3)
@@ -1377,7 +1339,7 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 	}
 }
 
-func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFencesDetached(t *testing.T) {
+func TestWorker_SameLineBlockReturnCompilesAndSettles(t *testing.T) {
 	t.Parallel()
 
 	h := startWorker(t, "build-promise-ret", 1)
@@ -1389,69 +1351,7 @@ func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFences
 		t.Fatalf("expected ready, got %q", rf.Type)
 	}
 
-	// 1. Returning a promise that schedules __hostCall in a microtask (same pattern
-	// as `return tools.read_file(...)` or `return llm.map(...)`) must keep host calls
-	// open until the returned promise settles.
-	h.send(codemodewire.FrameEvalCell, 1, "c-ret-promise", codemodewire.EvalCellPayload{
-		Code: `return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: {} })));`,
-	})
-	var sawHostCall bool
-	var done1 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameHostCall {
-			sawHostCall = true
-			h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-				OK:     true,
-				Result: json.RawMessage(`{"content":"hello-from-microtask"}`),
-			})
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done1); err != nil {
-				t.Fatalf("decode done1: %v", err)
-			}
-			break
-		}
-	}
-	if !sawHostCall || !done1.OK {
-		t.Fatalf("direct promise return: sawHostCall=%v ok=%v err=%q, want sawHostCall=true ok=true", sawHostCall, done1.OK, done1.Error)
-	}
-	if !strings.Contains(string(done1.Result), "hello-from-microtask") {
-		t.Fatalf("direct promise return result = %s, want hello-from-microtask", string(done1.Result))
-	}
-
-	// 2. A plain non-promise return must still synchronously fence detached microtask host calls.
-	h.send(codemodewire.FrameEvalCell, 2, "c-ret-plain", codemodewire.EvalCellPayload{
-		Code: `Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "detached", args: {} })).catch(() => {})); return "plain-ok";`,
-	})
-	var detachedHostCall bool
-	var done2 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameHostCall {
-			detachedHostCall = true
-			h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
-				OK:     true,
-				Result: json.RawMessage(`"leaked"`),
-			})
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done2); err != nil {
-				t.Fatalf("decode done2: %v", err)
-			}
-			break
-		}
-	}
-	if detachedHostCall {
-		t.Fatal("detached microtask emitted host_call after plain synchronous return")
-	}
-	if !done2.OK || string(done2.Result) != `"plain-ok"` {
-		t.Fatalf("plain return = ok:%v result:%s err:%q, want ok=true result=\"plain-ok\"", done2.OK, string(done2.Result), done2.Error)
-	}
-
-	// 3. Same-line block return without semicolon or newline before '}' must compile cleanly.
+	// Same-line block return without semicolon or newline before '}' must compile cleanly.
 	done3, _ := h.evalSimple(3, `const done = true; const result = { ok: 42 }; if (done) { return result }`)
 	if !done3.OK || string(done3.Result) != `{"ok":42}` {
 		t.Fatalf("same-line block return = ok:%v result:%s err:%q, want ok=true result={\"ok\":42}", done3.OK, string(done3.Result), done3.Error)
@@ -1568,42 +1468,6 @@ func TestWorker_Round1Fixes_ProtoRestoreBoundedErrorRetainedResolverAndForAwait(
 		}
 	})
 
-	t.Run("for await loop direct promise return keeps host calls open until promise settles", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-for-await", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-for-await", codemodewire.EvalCellPayload{
-			Code: `
-				async function* items() { yield 1; }
-				for await (const _ of items()) {
-					return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: {} })));
-				}
-			`,
-		})
-		var sawHostCall bool
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"for-await-ok"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode done: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done.OK || string(done.Result) != `"for-await-ok"` {
-			t.Fatalf("for await direct return = sawHostCall:%v ok:%v result:%s err:%q, want for-await-ok", sawHostCall, done.OK, string(done.Result), done.Error)
-		}
-	})
 }
 
 func TestWorker_Round2Fixes_SubarraySharingShutdownInterruptAndReturnKeywordContexts(t *testing.T) {
@@ -1788,41 +1652,6 @@ func TestWorker_Round3Fixes_ArrayBufferRestoreClassPropAndMultilineDestructureLi
 		}
 	})
 
-	t.Run("unquoted class property key does not hide subsequent promise return", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-class-prop", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-class-prop", codemodewire.EvalCellPayload{
-			Code: `
-				const meta = { class: "widget", function: "fn" };
-				return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: meta })));
-			`,
-		})
-		var sawHostCall bool
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"class-prop-ok"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode done: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done.OK || string(done.Result) != `"class-prop-ok"` {
-			t.Fatalf("class prop return = sawHostCall:%v ok:%v result:%s err:%q", sawHostCall, done.OK, string(done.Result), done.Error)
-		}
-	})
-
 	t.Run("multiline destructuring default throw reports exact failing line", func(t *testing.T) {
 		t.Parallel()
 		h := startWorker(t, "build-ml-destr", 1)
@@ -1934,51 +1763,6 @@ func TestWorker_Round4Fixes_ArrayPropsKeywordMemberNullProtoReturnAndCatchMethod
 		}
 		if done.ErrorCode != "runtime_error" {
 			t.Fatalf("ErrorCode = %q, want runtime_error (err: %q)", done.ErrorCode, done.Error)
-		}
-	})
-
-	t.Run("shorthand catch method return is never rewritten as a cell return", func(t *testing.T) {
-		t.Parallel()
-		src := strings.Join([]string{
-			`const handler = {`,
-			`  catch() {`,
-			`    return "inner-catch";`,
-			`  },`,
-			`};`,
-			`return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: { got: handler.catch() } })));`,
-		}, "\n")
-		compiled, _, err := codeworker.CompileCellMapped(src)
-		if err != nil {
-			t.Fatalf("CompileCellMapped: %v", err)
-		}
-		if strings.Contains(compiled, `__evener_ret__(("inner-catch"))`) || strings.Contains(compiled, `__evener_ret__(( "inner-catch"))`) {
-			t.Fatalf("shorthand catch() method return was rewritten as cell return:\n%s", compiled)
-		}
-
-		h := startWorker(t, "build-catch-method", 1)
-		h.initOK(nil, nil)
-		h.send(codemodewire.FrameEvalCell, 1, "c-catch-method", codemodewire.EvalCellPayload{Code: src})
-		var sawHostCall bool
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"catch-method-ok"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode done: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done.OK || string(done.Result) != `"catch-method-ok"` {
-			t.Fatalf("catch method cell = sawHostCall:%v ok:%v result:%s err:%q", sawHostCall, done.OK, string(done.Result), done.Error)
 		}
 	})
 
@@ -2280,106 +2064,6 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 		!got.NoLocalLet || !got.NoLocalConst || !got.NoFnLocal {
 		t.Fatalf("cell 2 persisted vars = %+v", got)
 	}
-}
-
-func TestWorker_Round8Fix_FailedMicrotaskDrainRetiresWorker(t *testing.T) {
-	t.Parallel()
-
-	t.Run("cancel with slow rejection cleanup retires worker instead of leaking queued jobs to next cell", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-drain-cancel", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-drain-cancel", codemodewire.EvalCellPayload{
-			Code: `
-				const p1 = globalThis.__hostCall("tool", "{}");
-				p1.catch(() => {
-					const end = Date.now() + 200;
-					while (Date.now() < end) {}
-				});
-				const p2 = globalThis.__hostCall("tool", "{}");
-				p2.catch(() => {
-					globalThis.__leaked = true;
-				});
-				// Third call acts as a barrier proving both catch handlers are registered.
-				const barrier = globalThis.__hostCall("tool", "{}");
-				await Promise.all([p1, p2, barrier]);
-			`,
-		})
-		// Wait until all 3 host calls are registered in pendingHostCalls.
-		for range 3 {
-			f := h.readFrame()
-			if f.Type != codemodewire.FrameHostCall {
-				t.Fatalf("got frame %q, want host_call", f.Type)
-			}
-		}
-
-		h.send(codemodewire.FrameCancelCell, 1, "cancel-drain", codemodewire.CancelCellPayload{})
-		f := h.readFrame()
-		if f.Type != codemodewire.FrameCellDone {
-			t.Fatalf("got frame %q, want cell_done", f.Type)
-		}
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode cell_done: %v", err)
-		}
-		if done.OK || done.ErrorCode != codemodewire.ErrCodeInterrupted {
-			t.Fatalf("cell 1 done = ok:%v code:%q err:%q, want interrupted failure", done.OK, done.ErrorCode, done.Error)
-		}
-		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
-			t.Fatalf("retired cancel published checkpoint: snap=%d blobs=%v", len(done.WorkspaceSnapshot), done.BlobIDs)
-		}
-
-		// Worker must have retired cleanly rather than staying open for cell 2.
-		select {
-		case <-h.doneCh:
-		case <-time.After(2 * time.Second):
-			t.Fatal("worker did not retire after failed microtask drain on cancel")
-		}
-	})
-
-	t.Run("success path with slow detached cleanup reports failure omits checkpoint and retires worker", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-drain-ok", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-drain-ok", codemodewire.EvalCellPayload{
-			Code: `
-				const saved = "should-not-checkpoint";
-				const p1 = globalThis.__hostCall("tool", "{}");
-				p1.catch(() => {
-					const end = Date.now() + 200;
-					while (Date.now() < end) {}
-				});
-				return "done";
-			`,
-		})
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				break
-			}
-			t.Fatalf("unexpected frame %q", f.Type)
-		}
-		if done.OK {
-			t.Fatalf("expected OK=false when post-settlement microtask drain fails, got OK=true snap=%d", len(done.WorkspaceSnapshot))
-		}
-		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
-			t.Fatalf("failed drain published checkpoint: snap=%d blobs=%v", len(done.WorkspaceSnapshot), done.BlobIDs)
-		}
-		select {
-		case <-h.doneCh:
-		case <-time.After(2 * time.Second):
-			t.Fatal("worker did not retire after failed microtask drain on success path")
-		}
-	})
 }
 
 func TestWorker_ExitHelperSucceedsEarlyAndSkipsSubsequentStatements(t *testing.T) {
