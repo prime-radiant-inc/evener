@@ -23,6 +23,11 @@ import Testing
             == .credential(try! HubCredential(pairingLink: "http://magic-kingdom:9180/auth/abc")))
     }
 
+    @Test func readsASingleUseSignInLink() {
+        #expect(PairingCode(scanned: "  http://magic-kingdom:9180/auth/code/ONEUSE\n")
+            == .signInLink(try! SignInLink(pairingLink: "http://magic-kingdom:9180/auth/code/ONEUSE")))
+    }
+
     @Test func aDamagedInvitationIsNotReadAsALink() {
         #expect(PairingCode(scanned: String(invitationText.dropLast(2))) == nil)
     }

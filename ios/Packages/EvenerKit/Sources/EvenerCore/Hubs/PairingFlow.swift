@@ -160,6 +160,8 @@ public final class PairingFlow {
         case .credential(let credential):
             step = .saving(credential.origin)
             work = Task { [weak self] in await self?.save(credential) }
+        case .signInLink(let link):
+            redeem(link)
         case .invitation(let invitation):
             wait(for: invitation)
         case nil:
@@ -324,6 +326,26 @@ public final class PairingFlow {
                 case .failed(.envelope(let error)):
                     self.step = .failed(.envelope(origin, error))
                 }
+            }
+        }
+    }
+
+    // MARK: Sign-in links
+
+    private func redeem(_ link: SignInLink) {
+        step = .saving(link.origin)
+        work = Task { [weak self, pairing] in
+            let outcome = await pairing.redeem(link)
+            guard let self, !Task.isCancelled else { return }
+            switch outcome {
+            case .redeemed(let credential):
+                await self.save(credential)
+            case .expired:
+                self.step = .failed(.expired(link.origin))
+            case .unrecognized:
+                self.step = .failed(.unrecognized)
+            case .cancelled:
+                break
             }
         }
     }

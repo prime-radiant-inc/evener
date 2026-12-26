@@ -73,7 +73,6 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 func decodeClientMutationSnapshot(data []byte, sessionID string) (clientMutationSnapshot, error) {
 	var snapshot clientMutationSnapshot
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&snapshot); err != nil {
 		return clientMutationSnapshot{}, fmt.Errorf("decode client mutation snapshot: %w", err)
 	}

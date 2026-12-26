@@ -50,6 +50,14 @@ public enum PairingFailure: Error, Equatable, Sendable {
     case envelope(PairingEnvelopeError)
 }
 
+/// How redeeming a single-use sign-in link ended.
+public enum SignInLinkResult: Sendable, Equatable {
+    case redeemed(HubCredential)
+    case expired
+    case unrecognized
+    case cancelled
+}
+
 /// Claims invitations at the hub over its unauthenticated bootstrap route.
 public struct DevicePairing: Sendable {
     /// The hub reads at most 1024 request bytes; a device reads at most 4096
@@ -127,6 +135,69 @@ public struct DevicePairing: Sendable {
         case "rejected": return .rejected
         case "expired": return .expired
         default: throw .invalidResponse
+        }
+    }
+
+    /// Exchanges a single-use sign-in link (`POST /auth/code/<code>`) for a
+    /// revocable bearer credential, retrying transient network failures until
+    /// the hub answers or the task is cancelled.
+    public func redeem(_ link: SignInLink) async -> SignInLinkResult {
+        await SignInRedemption(pairing: self, link: link).run()
+    }
+
+    private struct SignInCodeExchangeResponse: Decodable {
+        let token: String
+    }
+
+    private actor SignInRedemption {
+        let pairing: DevicePairing
+        let link: SignInLink
+
+        init(pairing: DevicePairing, link: SignInLink) {
+            self.pairing = pairing
+            self.link = link
+        }
+
+        func run() async -> SignInLinkResult {
+            let request = HubHTTPRequest(
+                method: .post,
+                url: link.exchangeURL,
+                headers: ["Accept": "application/json", "User-Agent": pairing.clientLabel])
+            while !Task.isCancelled {
+                var response: HubHTTPResponse?
+                var tooLarge = false
+                let elapsed = await pairing.clock.measure {
+                    do throws(HubHTTPError) {
+                        response = try await pairing.http.send(request, responseLimit: DevicePairing.responseLimit)
+                    } catch .responseTooLarge {
+                        tooLarge = true
+                    } catch .unreachable {}
+                }
+                if Task.isCancelled { return .cancelled }
+                if tooLarge { return .unrecognized }
+                if let response {
+                    switch response.status {
+                    case 200:
+                        guard let decoded = try? JSONDecoder().decode(SignInCodeExchangeResponse.self, from: response.body),
+                              !decoded.token.isEmpty,
+                              !decoded.token.unicodeScalars.contains(where: \.isPairingControl)
+                        else { return .unrecognized }
+                        return .redeemed(HubCredential(origin: link.origin, token: decoded.token))
+                    case 401:
+                        return .expired
+                    case 408, 500...599:
+                        break
+                    default:
+                        return .unrecognized
+                    }
+                }
+                do {
+                    try await pairing.clock.sleep(for: max(DevicePairing.pollInterval - elapsed, .zero))
+                } catch {
+                    return .cancelled
+                }
+            }
+            return .cancelled
         }
     }
 

@@ -3,8 +3,10 @@ package hubedge
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -12,8 +14,8 @@ import (
 
 const (
 	// SignInCodePath prefixes a single-use sign-in link. It has one segment more
-	// than /auth/<token>, so a native app, which keeps the token out of such a
-	// link as its credential, refuses this one instead of saving a dead code.
+	// than /auth/<token>, so a native app exchanges it for a bearer secret of its
+	// own instead of saving the single-use code directly.
 	SignInCodePath = "/auth/code/"
 
 	// signInCodeLifetime leaves time to copy a link from a terminal to another
@@ -73,6 +75,22 @@ func HandleSignInCode(sessions *BrowserSessions) http.HandlerFunc {
 			return
 		}
 		post := r.Method == http.MethodPost
+		if post && acceptsJSON(r.Header.Get("Accept")) {
+			if r.Header.Get("Origin") != "" {
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			if !sessions.codeWorks(strings.TrimPrefix(r.URL.Path, SignInCodePath), true) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, "{\"error\":\"expired\"}\n")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(struct {
+				Token string `json:"token"`
+			}{Token: sessions.start(r)})
+			return
+		}
 		secret, _ := sessions.fromCookie(r)
 		if secret == "" {
 			if !sessions.codeWorks(strings.TrimPrefix(r.URL.Path, SignInCodePath), post) {
@@ -88,6 +106,15 @@ func HandleSignInCode(sessions *BrowserSessions) http.HandlerFunc {
 		setAuthCookie(w, sessions.token, secret)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
+}
+
+func acceptsJSON(accept string) bool {
+	for part := range strings.SplitSeq(accept, ",") {
+		if mediaType, _, err := mime.ParseMediaType(part); err == nil && mediaType == "application/json" {
+			return true
+		}
+	}
+	return false
 }
 
 func writeSignInPage(w http.ResponseWriter, status int, body string) {

@@ -16,11 +16,13 @@ final class ScriptedPairingHub: HubHTTPClient {
     private struct State {
         var health: [String: [Reply]] = [:]
         var claims: [Reply] = []
+        var signIns: [Reply] = []
         var sent: [HubHTTPRequest] = []
     }
 
     private static let healthPath = "/api/health"
     private static let claimPath = "/api/device-pairing"
+    private static let signInPrefix = "/auth/code/"
 
     private let state = Mutex(State())
 
@@ -30,6 +32,10 @@ final class ScriptedPairingHub: HubHTTPClient {
 
     func claims(_ replies: Reply...) {
         state.withLock { $0.claims = replies }
+    }
+
+    func signInCodes(_ replies: Reply...) {
+        state.withLock { $0.signIns = replies }
     }
 
     /// Every request, in the order it was sent.
@@ -45,12 +51,20 @@ final class ScriptedPairingHub: HubHTTPClient {
         sent.filter { $0.url.path == Self.claimPath }
     }
 
+    /// The single-use sign-in exchanges sent, in order.
+    var signInsSent: [HubHTTPRequest] {
+        sent.filter { $0.url.path.hasPrefix(Self.signInPrefix) }
+    }
+
     func send(_ request: HubHTTPRequest, responseLimit: Int) async throws(HubHTTPError) -> HubHTTPResponse {
         let reply = state.withLock { state -> Reply in
             state.sent.append(request)
             let url = request.url.absoluteString
             if url.hasSuffix(Self.healthPath) {
                 return Self.next(&state.health[String(url.dropLast(Self.healthPath.count)), default: []])
+            }
+            if request.url.path.hasPrefix(Self.signInPrefix) {
+                return Self.next(&state.signIns)
             }
             return Self.next(&state.claims)
         }

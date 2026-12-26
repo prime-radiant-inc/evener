@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/spf13/afero"
 
@@ -92,16 +91,6 @@ const (
 	clientMutationMethodInterrupt = "turn/interrupt"
 )
 
-// Retention of settled journal records. One is dropped only when it is both
-// outside the newest KeepNewest and settled longer ago than KeepFor. A retry
-// of a retained record replays its answer; a dropped id reads as a new
-// mutation, so KeepFor covers a client that was away for weeks and still
-// holds an unconfirmed send.
-const (
-	clientMutationJournalKeepNewest = 1000
-	clientMutationJournalKeepFor    = 30 * 24 * time.Hour
-)
-
 type clientMutationOperationState string
 
 const (
@@ -154,11 +143,7 @@ type clientMutationRecord struct {
 	Rejection            *clientMutationRejection        `json:"rejection,omitempty"`
 	Failure              *clientMutationFailure          `json:"failure,omitempty"`
 	AttemptGeneration    uint64                          `json:"attempt_generation"`
-	// SettledAt is when retention first saw this record settled. It is zero
-	// while live work still names the record, and on a settled record written
-	// without one until the next write stamps it.
-	SettledAt           time.Time                    `json:"settled_at,omitzero"`
-	CommandPreparations []selectedCommandPreparation `json:"command_preparations,omitempty"`
+	CommandPreparations  []selectedCommandPreparation    `json:"command_preparations,omitempty"`
 	// SteeringKind is accepted atomically with a typed pending notification.
 	// Reconstruction restores it onto the delivered steering entry.
 	SteeringKind string `json:"steering_kind,omitempty"`
@@ -2259,7 +2244,7 @@ func (s *clientMutationStore) executeAtomic(
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
 		next = cloneClientMutationSnapshot(next)
-		retainClientMutationJournal(&next, time.Now())
+		compactSettledClientMutationJournal(&next)
 		current = next.Journal[request.ClientMutationID]
 	} else {
 		if current.reservationReleased {
@@ -2300,7 +2285,7 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	next.Journal[request.ClientMutationID] = current
 	next = cloneClientMutationSnapshot(next)
-	retainClientMutationJournal(&next, time.Now())
+	compactSettledClientMutationJournal(&next)
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -2405,7 +2390,7 @@ func (s *clientMutationStore) reservePrepared(
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
-	retainClientMutationJournal(&next, time.Now())
+	compactSettledClientMutationJournal(&next)
 	record = next.Journal[request.ClientMutationID]
 	next.ConversationRevision = s.state.ConversationRevision + 1
 	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
@@ -2472,7 +2457,7 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 	next.Journal[lease.clientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
-	retainClientMutationJournal(&next, time.Now())
+	compactSettledClientMutationJournal(&next)
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return err
 	}
@@ -2699,7 +2684,7 @@ func (s *clientMutationStore) mutateState(mutate func(*clientMutationSnapshot) e
 		return err
 	}
 	next = cloneClientMutationSnapshot(next)
-	retainClientMutationJournal(&next, time.Now())
+	compactSettledClientMutationJournal(&next)
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return err
 	}
@@ -2739,9 +2724,6 @@ func (s *clientMutationStore) releaseOwnerLocked(lease *clientMutationLease) {
 func validateClientMutationRequest(request clientMutationRequest) error {
 	if request.ClientMutationID == "" {
 		return errors.New("client mutation ID is required")
-	}
-	if err := appwire.ValidateOptionalClientMutationID(request.ClientMutationID); err != nil {
-		return err
 	}
 	if request.Method == "" {
 		return errors.New("client mutation method is required")

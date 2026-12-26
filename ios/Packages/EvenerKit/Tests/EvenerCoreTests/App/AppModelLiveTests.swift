@@ -60,6 +60,39 @@ struct AppModelLiveTests {
         await hub.session.close()
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EVENER_DISPOSABLE_HUB"] == "1"))
+    func pastingASingleUseSignInLinkPairsWithTheLiveHubOnce() async throws {
+        let model = try app()
+        await model.start()
+        let hub = try #require(model.hub)
+        try await settled("connected") { hub.reach == .connected }
+        let created = try await hub.session.call(.evenerSignInCreateLink, NoParams())
+        let link = hub.hub.origin.serialized + created.path
+
+        let pairedHubs = HubsStore(credentials: InMemoryHubCredentialStore(), settings: InMemoryKeyValueStore())
+        await pairedHubs.load()
+        let flow = PairingFlow(hubs: pairedHubs, http: URLSessionHubHTTPClient())
+        #expect(flow.submit(link))
+        try await settled("paired from sign-in link") {
+            if case .paired = flow.step { true } else { false }
+        }
+        let saved = try #require(pairedHubs.activeHub)
+        #expect(saved.token != ProcessInfo.processInfo.environment["EVENER_LIVE_HUB_TOKEN"])
+        let signedIn = try await URLSessionHubHTTPClient().send(
+            HubHTTPRequest(method: .get, url: hub.hub.origin.url(path: "/api/debug/subscriptions"), headers: ["Authorization": "Bearer " + saved.token]),
+            responseLimit: 1024 * 1024)
+        #expect(signedIn.status == 200)
+
+        let replayHubs = HubsStore(credentials: InMemoryHubCredentialStore(), settings: InMemoryKeyValueStore())
+        await replayHubs.load()
+        let replayFlow = PairingFlow(hubs: replayHubs, http: URLSessionHubHTTPClient())
+        #expect(replayFlow.submit(link))
+        try await settled("spent sign-in link reported expired") {
+            replayFlow.step == .failed(.expired(hub.hub.origin))
+        }
+        await hub.session.close()
+    }
+
     /// The disposable hub advertises a routable name but listens only on loopback.
     private struct LocalPairingTransport: HubHTTPClient {
         let origin: HubOrigin
