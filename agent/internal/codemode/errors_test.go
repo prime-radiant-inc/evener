@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/schema"
@@ -280,6 +279,56 @@ func TestFormatCellError_TemplateLiteralEscapingHint(t *testing.T) {
 			t.Fatalf("unexpected template-literal hint on ordinary ReferenceError:\n%s", got)
 		}
 	})
+
+	cases := []struct {
+		name    string
+		code    string
+		errCode string
+		errMsg  string
+		want    bool
+	}{
+		{
+			name:    "unterminated template literal gets escaping hint",
+			code:    "const s = `hello ${world`;",
+			errCode: codemodewire.ErrCodeSyntax,
+			errMsg:  "SyntaxError: unterminated template literal",
+			want:    true,
+		},
+		{
+			name:    "ReferenceError on interpolation line inside template literal gets escaping hint",
+			code:    "const src = `\nprintln(s\"diff=${got.diff(want)}\")\n`;",
+			errCode: codemodewire.ErrCodeRuntime,
+			errMsg:  "ReferenceError: 'got' is not defined\n    at <anonymous> (cell:2:18)",
+			want:    true,
+		},
+		{
+			name:    "TypeError on double-backtick line gets escaping hint",
+			code:    "const doc = `\nstate machine (``initial_state``)\n`;",
+			errCode: codemodewire.ErrCodeRuntime,
+			errMsg:  "TypeError: not a function\n    at <anonymous> (cell:2:17)",
+			want:    true,
+		},
+		{
+			name:    "ordinary ReferenceError without template literal omits template hint",
+			code:    "const x = unknownVar + 1;\nreturn x;",
+			errCode: codemodewire.ErrCodeRuntime,
+			errMsg:  "ReferenceError: 'unknownVar' is not defined\n    at <anonymous> (cell:1:11)",
+			want:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := FormatCellError(CellErrorContext{
+				Code:         tc.code,
+				ErrorCode:    tc.errCode,
+				ErrorMessage: tc.errMsg,
+			})
+			if gotHint := strings.Contains(got, "String.raw"); gotHint != tc.want {
+				t.Fatalf("case %s String.raw hint = %v, want %v:\n%s", tc.name, gotHint, tc.want, got)
+			}
+		})
+	}
 }
 
 func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
@@ -324,39 +373,6 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 		t.Parallel()
 		var unknownResp, validationResp, schemaResp codemodewire.HostResponsePayload
 
-		pool := NewWorkerPool(PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "err-enrich-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("err-enrich-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					call := func(reqID, method string, args any) codemodewire.HostResponsePayload {
-						raw, _ := json.Marshal(args)
-						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
-							Method: method,
-							Args:   raw,
-						})
-						_ = send(hc)
-						rf, _ := fr.ReadFrame()
-						var hr codemodewire.HostResponsePayload
-						_ = codemodewire.DecodePayload(rf, &hr)
-						return hr
-					}
-
-					unknownResp = call("hc_unk", "tool", map[string]any{"name": "list_pull_requests", "args": map[string]any{}})
-					validationResp = call("hc_val", "tool", map[string]any{"name": "read_file", "args": map[string]any{}})
-					schemaResp = call("hc_schema", "llm_query", map[string]any{
-						"prompt": "return json",
-						"schema": map[string]any{"type": "object", "required": []any{"status"}},
-					})
-
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
 		longReply := strings.Repeat("Z", 400)
 		host := &stubBridgeHost{
 			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
@@ -383,19 +399,27 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 			},
 		}
 
-		lease, err := pool.Acquire(context.Background(), "sess-enrich")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		_ = ExecuteCell(context.Background(), CellRequest{
+		_ = runScriptedCell(t, PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "err-enrich-test",
+		}, "sess-enrich", CellRequest{
 			CellID:  "cell-enrich",
 			CellGen: 1,
 			Code:    "return 1",
-			Lease:   lease,
 			Host:    host,
 			Catalog: catalog,
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			args, _ := json.Marshal(map[string]any{"name": "list_pull_requests", "args": map[string]any{}})
+			unknownResp = hostCallRoundTrip(epoch, eval, fr, send, "hc_unk", "tool", args)
+			args, _ = json.Marshal(map[string]any{"name": "read_file", "args": map[string]any{}})
+			validationResp = hostCallRoundTrip(epoch, eval, fr, send, "hc_val", "tool", args)
+			args, _ = json.Marshal(map[string]any{
+				"prompt": "return json",
+				"schema": map[string]any{"type": "object", "required": []any{"status"}},
+			})
+			schemaResp = hostCallRoundTrip(epoch, eval, fr, send, "hc_schema", "llm_query", args)
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 		})
 
 		if unknownResp.OK || unknownResp.Error == nil {
@@ -450,27 +474,6 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 			},
 		})
 		var aliasValResp codemodewire.HostResponsePayload
-		pool := NewWorkerPool(PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "alias-val-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("alias-val-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					raw, _ := json.Marshal(map[string]any{"name": "run_shell_command", "args": map[string]any{"timeout_ms": 1000}})
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_alias", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   raw,
-					})
-					_ = send(hc)
-					rf, _ := fr.ReadFrame()
-					_ = codemodewire.DecodePayload(rf, &aliasValResp)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
 		host := &stubBridgeHost{
 			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
 				return BridgeToolResult{
@@ -481,14 +484,17 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 				}
 			},
 		}
-		lease, err := pool.Acquire(context.Background(), "sess-alias-val")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-		_ = ExecuteCell(context.Background(), CellRequest{
+		_ = runScriptedCell(t, PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "alias-val-test",
+		}, "sess-alias-val", CellRequest{
 			CellID: "cell-alias-val", CellGen: 1, Code: "return 1",
-			Lease: lease, Host: host, Catalog: aliasCat,
+			Host: host, Catalog: aliasCat,
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			raw, _ := json.Marshal(map[string]any{"name": "run_shell_command", "args": map[string]any{"timeout_ms": 1000}})
+			aliasValResp = hostCallRoundTrip(epoch, eval, fr, send, "hc_alias", "tool", raw)
+			sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{OK: true})
 		})
 		if aliasValResp.OK || aliasValResp.Error == nil || !strings.Contains(aliasValResp.Error.Message, "declare function shell(") {
 			t.Fatalf("aliased validation error missing canonical .d.ts signature: %+v", aliasValResp)
@@ -498,48 +504,32 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 	t.Run("timeout error includes limit, cancelled in-flight calls, partial output, and launched handles", func(t *testing.T) {
 		t.Parallel()
 		inFlightReady := make(chan struct{})
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "timeout-diag-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("timeout-diag-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "log",
-						Data:    "partial-progress-marker",
+		}, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			_ = sendCellOutput(epoch, eval, send, codemodewire.CellOutputPayload{
+				Channel: "log",
+				Data:    "partial-progress-marker",
+			})
+			hostCallDrain(epoch, eval, fr, send, "hc_launch", "tool", json.RawMessage(`{"name":"shell","args":{"command":"sleep 10"}}`))
+			hcSlow, _ := hostCallFrame(epoch, eval, "hc_slow", "tool", json.RawMessage(`{"name":"read_file","args":{"file_path":"slow.txt"}}`))
+			_ = send(hcSlow)
+			for {
+				rf, err := fr.ReadFrame()
+				if err != nil {
+					return
+				}
+				if rf.Type == codemodewire.FrameCancelCell {
+					sendCellDone(epoch, eval, send, codemodewire.CellDonePayload{
+						OK:        false,
+						ErrorCode: codemodewire.ErrCodeInterrupted,
+						Error:     "InternalError: interrupted",
 					})
-					_ = send(out)
-
-					hcLaunch, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_launch", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"shell","args":{"command":"sleep 10"}}`),
-					})
-					_ = send(hcLaunch)
-					_, _ = fr.ReadFrame()
-
-					hcSlow, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_slow", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"slow.txt"}}`),
-					})
-					_ = send(hcSlow)
-
-					for {
-						rf, err := fr.ReadFrame()
-						if err != nil {
-							return
-						}
-						if rf.Type == codemodewire.FrameCancelCell {
-							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-								OK:        false,
-								ErrorCode: codemodewire.ErrCodeInterrupted,
-								Error:     "InternalError: interrupted",
-							})
-							_ = send(done)
-							return
-						}
-					}
-				}), nil
-			},
+					return
+				}
+			}
 		})
 		defer pool.Close()
 
@@ -559,10 +549,7 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 			},
 		}
 
-		lease, err := pool.Acquire(context.Background(), "sess-timeout-diag")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
+		lease := acquireScriptedLease(t, pool, "sess-timeout-diag")
 		defer lease.Release()
 
 		clk := agenttest.NewFakeClock()
