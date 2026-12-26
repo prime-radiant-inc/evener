@@ -569,7 +569,7 @@ func TestEstimateMessagesInputTokensForResolved_ImageMediaFamily(t *testing.T) {
 		{name: "surface-less chat protocol uses openai rules", res: registry.Resolved{Instance: "custom", Protocol: chat}, want: openaiImage},
 		{name: "recorded claude family beats the wire protocol", res: registry.Resolved{Instance: "gateway", ModelID: "anthropic/claude-opus-5", Protocol: chat, Surface: registry.SurfaceGeneric, Model: registry.Model{Family: "claude-opus"}}, want: anthropicImage},
 		{name: "recorded gpt family beats the wire protocol", res: registry.Resolved{Instance: "gateway", ModelID: "gpt-5.2", Protocol: anthropic, Model: registry.Model{Family: "gpt"}}, want: openaiImage},
-		{name: "unknown recorded family falls back to the wire protocol", res: gateway("llama-4", anthropic), want: anthropicImage},
+		{name: "unknown recorded family falls back to the wire protocol", res: registry.Resolved{Instance: "gateway", ModelID: "llama-4", Protocol: anthropic, Model: registry.Model{Family: "llama"}}, want: anthropicImage},
 		{name: "recorded claude family beats the provider surface", res: registry.Resolved{Instance: "gateway", ModelID: "gateway-zz", Surface: registry.SurfaceOpenAI, Model: registry.Model{Family: "claude"}}, want: anthropicImage},
 
 		{name: "gpt-oss family over openai responses claims no image family", res: generic(responses), want: fallbackImage},
