@@ -101,6 +101,125 @@ test("Steer joins the running turn, and the work still finishes", async () => {
   expect(done.turns?.at(-1)?.items?.some((item) => item.clientMutationId === "steer")).toBe(true);
 });
 
+test("queue advertises support, holds mid-turn input, and drains it when the turn completes", async () => {
+  const client = createDemoClient();
+  const initial = await read(client);
+  expect(initial.evener.capabilities.queue).toBe(true);
+
+  await answer(client, 0);
+  await vi.advanceTimersByTimeAsync(2_000);
+  const active = await read(client);
+  const queueResp = await client.request("turn/queue", {
+    ref: WAITING,
+    clientMutationId: "queued-1",
+    expectedInstanceId: active.evener.instanceId ?? "",
+    input: [{ type: "text", text: "queued-sentinel-1" }],
+  });
+  expect(queueResp.receipt.disposition).toBe("applied");
+  expect(queueResp.receipt.queueEntryIds).toHaveLength(1);
+
+  const replay = await client.request("turn/queue", {
+    ref: WAITING,
+    clientMutationId: "queued-1",
+    expectedInstanceId: active.evener.instanceId ?? "",
+    input: [{ type: "text", text: "queued-sentinel-1" }],
+  });
+  expect(replay.receipt.disposition).toBe("replayed");
+
+  const queued = await read(client);
+  expect(queued.evener.queue).toMatchObject({
+    depth: 1,
+    revision: 1,
+    ids: queueResp.receipt.queueEntryIds,
+    clientMutationIds: ["queued-1"],
+  });
+  expect(queued.turns).toHaveLength(2);
+
+  await vi.runAllTimersAsync();
+  const done = await read(client);
+  expect(done.status.type).toBe("idle");
+  expect(done.evener.queue).toMatchObject({ depth: 0, revision: 2 });
+  expect(done.turns).toHaveLength(3);
+  expect(done.turns?.at(-1)?.status).toBe("completed");
+  expect(done.turns?.at(-1)?.items?.some((item) => item.clientMutationId === "queued-1")).toBe(true);
+  expect(client.rejectedRequests).toEqual([]);
+});
+
+test("queued input supports cancel, promote, drainAsSteer, and survives Stop", async () => {
+  const client = createDemoClient();
+  await answer(client, 0);
+  await vi.advanceTimersByTimeAsync(1_000);
+  const active = await read(client);
+  const expectedInstanceId = active.evener.instanceId ?? "";
+
+  const first = await client.request("turn/queue", {
+    ref: WAITING,
+    clientMutationId: "q-cancel",
+    expectedInstanceId,
+    input: [{ type: "text", text: "sentinel-cancel" }],
+  });
+  const second = await client.request("turn/queue", {
+    ref: WAITING,
+    clientMutationId: "q-promote",
+    expectedInstanceId,
+    input: [{ type: "text", text: "sentinel-promote" }],
+  });
+  const third = await client.request("turn/queue", {
+    ref: WAITING,
+    clientMutationId: "q-drain",
+    expectedInstanceId,
+    input: [{ type: "text", text: "sentinel-drain" }],
+  });
+
+  const cancelled = await client.request("turn/cancelQueued", {
+    ref: WAITING,
+    index: 0,
+    clientMutationId: "cancel-op",
+    expectedInstanceId,
+    expectedEntryId: first.receipt.queueEntryIds?.[0] ?? "",
+  });
+  expect(cancelled.removedText).toBe("sentinel-cancel");
+  expect(cancelled.receipt.disposition).toBe("applied");
+
+  const promoted = await client.request("turn/promoteQueuedAsSteer", {
+    ref: WAITING,
+    index: 0,
+    clientMutationId: "promote-op",
+    expectedInstanceId,
+    expectedEntryId: second.receipt.queueEntryIds?.[0] ?? "",
+  });
+  expect(promoted.receipt.consumedClientMutationIds).toEqual(["q-promote"]);
+
+  const beforeDrain = await read(client);
+  expect(beforeDrain.evener.queue?.ids).toEqual(third.receipt.queueEntryIds);
+  const drained = await client.request("turn/drainAsSteer", {
+    ref: WAITING,
+    clientMutationId: "drain-op",
+    expectedInstanceId,
+    expectedQueueRevision: beforeDrain.evener.queue?.revision ?? 0,
+    input: [{ type: "text", text: "sentinel-extra" }],
+  });
+  expect(drained.receipt.consumedClientMutationIds).toEqual(["q-drain"]);
+  const afterDrain = await read(client);
+  expect(afterDrain.evener.queue?.depth).toBe(0);
+  const activeItems = afterDrain.turns?.at(-1)?.items ?? [];
+  expect(activeItems.some((item) => item.clientMutationId === "q-promote")).toBe(true);
+  expect(activeItems.some((item) => item.clientMutationId === "q-drain")).toBe(true);
+  expect(activeItems.some((item) => item.clientMutationId === "drain-op")).toBe(true);
+
+  await client.request("turn/queue", {
+    ref: WAITING,
+    clientMutationId: "q-stop",
+    expectedInstanceId,
+    input: [{ type: "text", text: "sentinel-stop" }],
+  });
+  await stop(client, WAITING);
+  const stopped = await read(client);
+  expect(stopped.turns?.at(-1)?.status).toBe("interrupted");
+  expect(stopped.evener.queue).toMatchObject({ depth: 1, clientMutationIds: ["q-stop"] });
+  expect(client.rejectedRequests).toEqual([]);
+});
+
 test("a surface outside the demo refuses without naming the missing method", async () => {
   const client = createDemoClient();
   const method = "evener/jobs/output";
