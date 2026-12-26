@@ -123,23 +123,7 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
 		}
 
-		var dialCount atomic.Int32
-		dialEntered := make(chan struct{})
-		releaseDial := make(chan struct{})
-		var enterOnce, releaseOnce sync.Once
-		unblockDial := func() { releaseOnce.Do(func() { close(releaseDial) }) }
-		t.Cleanup(unblockDial)
-		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
-			if dialCount.Add(1) == 2 {
-				enterOnce.Do(func() { close(dialEntered) })
-				select {
-				case <-releaseDial:
-				case <-dialCtx.Done():
-					return nil, dialCtx.Err()
-				}
-			}
-			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
-		}
+		dial, dialCount, replacement := managerReplacementDial(t, cfg, auth)
 
 		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
 			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
@@ -179,11 +163,7 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			_, err := managerDirectToolCall(ctx1, t, reg, "sharedflight__echo")
 			err1Ch <- err
 		}()
-		select {
-		case <-dialEntered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("caller 1 never entered replacement dial")
-		}
+		replacement.wait(t)
 
 		// Caller 2 joins the shared flight with a healthy live context.
 		type call2Outcome struct {
@@ -213,7 +193,7 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 		}
 
 		// Release the single shared dial; caller 2 must succeed without a second dial or spurious cancellation.
-		unblockDial()
+		replacement.releaseHold()
 		select {
 		case res2 := <-res2Ch:
 			if res2.err != nil || res2.out != "ok" {
@@ -966,20 +946,6 @@ func TestManager_ReusedToken401FallbackDoesNotLockOutValidOnDiskToken(t *testing
 func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 	t.Parallel()
 
-	newMultiToolServer := func(name string, toolNames ...string) *mcpsdk.Server {
-		s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "1.0"}, nil)
-		for _, tn := range toolNames {
-			s.AddTool(&mcpsdk.Tool{
-				Name:        tn,
-				Description: "test tool " + tn,
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-			}, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-				return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "ok"}}}, nil
-			})
-		}
-		return s
-	}
-
 	t.Run("collision failRegister tears down session lifetime and observer and ignores later background refusal", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
@@ -988,7 +954,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		getOpened := make(chan struct{})
 		getClosed := make(chan struct{})
 		var openOnce, closeOnce sync.Once
-		loserSrv := newManagerTestMCPTLSServer(t, "http", newMultiToolServer("loser", "w", "y"), func(next http.Handler) http.Handler {
+		loserSrv := newManagerTestMCPTLSServer(t, "http", newManagerFixedReplyServerTools("loser", "w", "y"), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -1008,11 +974,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		oauth.serveMetadata(endpoint)
 		_, auth := newManagerAuth(t, oauth.srv, loserSrv)
 
-		winnerCt, winnerSt := mcpsdk.NewInMemoryTransports()
-		winnerSrv := newMultiToolServer("winner", "x", "y")
-		if _, err := winnerSrv.Connect(ctx, winnerSt, nil); err != nil {
-			t.Fatalf("winner connect: %v", err)
-		}
+		_, winnerCt := newManagerInMemoryToolsServer(t, "winner", "x", "y")
 
 		loserDial := productionDialWithAuth(mcpconfig.ServerConfig{Name: "foo-bar", Type: "http", URL: loserSrv.URL}, nil, auth)
 		var loserDials atomic.Int32
@@ -1113,7 +1075,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		oauth := newManagerOAuthServer(t)
 
 		longTool := strings.Repeat("a", 60)
-		srv := newManagerTestMCPTLSServer(t, "http", newMultiToolServer("longsrv", longTool), nil)
+		srv := newManagerTestMCPTLSServer(t, "http", newManagerFixedReplyServerTools("longsrv", longTool), nil)
 		endpoint := managerCanonicalEndpoint(t, srv.URL)
 		oauth.serveMetadata(endpoint)
 		_, auth := newManagerAuth(t, oauth.srv, srv)
@@ -1176,7 +1138,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		firstGetRelease := make(chan struct{})
 		var releaseFirstOnce sync.Once
 		releaseFirstGet := func() { releaseFirstOnce.Do(func() { close(firstGetRelease) }) }
-		loserSrv := newManagerTestMCPTLSServer(t, "http", newMultiToolServer("loser2", "w", "y"), func(next http.Handler) http.Handler {
+		loserSrv := newManagerTestMCPTLSServer(t, "http", newManagerFixedReplyServerTools("loser2", "w", "y"), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					if getAttempts.Add(1) == 1 {
@@ -1205,11 +1167,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		oauth.serveMetadata(endpoint)
 		store, auth := newManagerAuth(t, oauth.srv, loserSrv)
 
-		winnerCt, winnerSt := mcpsdk.NewInMemoryTransports()
-		winnerSrv := newMultiToolServer("winner2", "y")
-		if _, err := winnerSrv.Connect(ctx, winnerSt, nil); err != nil {
-			t.Fatalf("winner connect: %v", err)
-		}
+		_, winnerCt := newManagerInMemoryToolsServer(t, "winner2", "y")
 
 		loserDial := productionDialWithAuth(mcpconfig.ServerConfig{Name: "bar-baz", Type: "http", URL: loserSrv.URL}, nil, auth)
 		var loserDials atomic.Int32

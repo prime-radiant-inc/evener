@@ -38,11 +38,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 		})
 
-		callHeld := make(chan struct{})
-		releaseCall := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(releaseCall) }) }
-		t.Cleanup(release)
+		heldCall := newManagerHold(t)
 
 		requests := &managerRequestLog{}
 		var holdFirstCall atomic.Bool
@@ -57,8 +53,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 					return
 				}
 				if r.Method == http.MethodPost && method == "tools/call" && holdFirstCall.CompareAndSwap(true, false) {
-					heldOnce.Do(func() { close(callHeld) })
-					<-releaseCall
+					heldCall.hold()
 				}
 				next.ServeHTTP(w, r)
 			})
@@ -96,16 +91,12 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- res{out: out, err: err}
 		}()
 
-		select {
-		case <-callHeld:
-		case <-time.After(5 * time.Second):
-			t.Fatal("first tool call never reached server")
-		}
+		heldCall.wait(t)
 
 		if _, err := tokenMgr.LogoutWithConfig(ctx, endpoint, *cfg.OAuth); err != nil {
 			t.Fatalf("LogoutWithConfig: %v", err)
 		}
-		release()
+		heldCall.releaseHold()
 
 		first := <-firstCh
 		if first.err != nil || first.out != "ok-a" {
@@ -138,11 +129,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 		})
 
-		callHeld := make(chan struct{})
-		releaseCall := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(releaseCall) }) }
-		t.Cleanup(release)
+		heldCall := newManagerHold(t)
 
 		requests := &managerRequestLog{}
 		var holdFirstCall atomic.Bool
@@ -158,8 +145,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 					return
 				}
 				if r.Method == http.MethodPost && method == "tools/call" && holdFirstCall.CompareAndSwap(true, false) {
-					heldOnce.Do(func() { close(callHeld) })
-					<-releaseCall
+					heldCall.hold()
 				}
 				next.ServeHTTP(w, r)
 			})
@@ -193,16 +179,12 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- err
 		}()
 
-		select {
-		case <-callHeld:
-		case <-time.After(5 * time.Second):
-			t.Fatal("first tool call never reached server")
-		}
+		heldCall.wait(t)
 
 		recB := managerTokenRecord(oauth.srv.URL, endpoint, tokenB, "refresh-b")
 		recB.SignInGeneration = 2
 		saveManagerAuthToken(t, store, recB)
-		release()
+		heldCall.releaseHold()
 
 		if err := <-firstCh; err != nil {
 			t.Fatalf("first call error = %v", err)
@@ -239,11 +221,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 		})
 
-		callHeld := make(chan struct{})
-		releaseCall := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(releaseCall) }) }
-		t.Cleanup(release)
+		heldCall := newManagerHold(t)
 
 		requests := &managerRequestLog{}
 		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("sw403", "ok-b", nil), func(next http.Handler) http.Handler {
@@ -256,8 +234,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 					return
 				}
 				if r.Method == http.MethodPost && method == "tools/call" && authz == "Bearer "+tokenA {
-					heldOnce.Do(func() { close(callHeld) })
-					<-releaseCall
+					heldCall.hold()
 					managerAuthChallenge(w, http.StatusForbidden, oauth.prmURL(), "files:write")
 					return
 				}
@@ -295,18 +272,14 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- err
 		}()
 
-		select {
-		case <-callHeld:
-		case <-time.After(5 * time.Second):
-			t.Fatal("first tool call never reached server")
-		}
+		heldCall.wait(t)
 
 		recB := managerTokenRecord(oauth.srv.URL, endpoint, tokenB, "refresh-b")
 		recB.RequestedScopes = []string{"files:read", "files:write"}
 		recB.GrantedScopes = []string{"files:read", "files:write"}
 		recB.SignInGeneration = 2
 		saveManagerAuthToken(t, store, recB)
-		release()
+		heldCall.releaseHold()
 
 		firstErr := <-firstCh
 		if authErr, ok := errors.AsType[*mcpauth.AuthError](firstErr); !ok || authErr.Kind != mcpauth.ErrKindInsufficientScope {
@@ -354,11 +327,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 		})
 
-		callHeld := make(chan struct{})
-		releaseCall := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(releaseCall) }) }
-		t.Cleanup(release)
+		heldCall := newManagerHold(t)
 
 		var activeIssuer atomic.Value
 		activeIssuer.Store(oauthA.srv.URL)
@@ -369,8 +338,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 				requests.record(r, method)
 				authz := r.Header.Get("Authorization")
 				if r.Method == http.MethodPost && method == "tools/call" && authz == "Bearer "+tokenA {
-					heldOnce.Do(func() { close(callHeld) })
-					<-releaseCall
+					heldCall.hold()
 					managerAuthChallenge(w, http.StatusUnauthorized, oauthB.prmURL(), "files:read")
 					return
 				}
@@ -415,11 +383,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- err
 		}()
 
-		select {
-		case <-callHeld:
-		case <-time.After(5 * time.Second):
-			t.Fatal("first tool call never reached server")
-		}
+		heldCall.wait(t)
 
 		// Log out issuer A and switch to issuer B while call 1 is held.
 		if _, err := tokenMgr.LogoutWithConfig(ctx, endpoint, *cfg.OAuth); err != nil {
@@ -427,7 +391,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 		}
 		activeIssuer.Store(oauthB.srv.URL)
 		saveManagerAuthToken(t, store, managerTokenRecord(oauthB.srv.URL, endpoint, tokenB, "refresh-b"))
-		release()
+		heldCall.releaseHold()
 
 		firstErr := <-firstCh
 		if authErr, ok := errors.AsType[*mcpauth.AuthError](firstErr); !ok || !authErr.Kind.NeedsUserAuth() {
@@ -853,23 +817,7 @@ func TestManager_RetryFailedToolsRegisteredCtxCancelAndInFlight(t *testing.T) {
 			URL:   srv.URL,
 			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
 		}
-		var dialCount atomic.Int32
-		dialEntered := make(chan struct{})
-		releaseDial := make(chan struct{})
-		var enteredOnce, releaseOnce sync.Once
-		unblockDial := func() { releaseOnce.Do(func() { close(releaseDial) }) }
-		t.Cleanup(unblockDial)
-		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
-			if dialCount.Add(1) == 2 {
-				enteredOnce.Do(func() { close(dialEntered) })
-				select {
-				case <-releaseDial:
-				case <-dialCtx.Done():
-					return nil, dialCtx.Err()
-				}
-			}
-			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
-		}
+		dial, _, replacement := managerReplacementDial(t, cfg, auth)
 		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
 			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
 		if len(outcomes) != 0 {
@@ -923,11 +871,7 @@ func TestManager_RetryFailedToolsRegisteredCtxCancelAndInFlight(t *testing.T) {
 			_, err := managerDirectToolCall(ctx, t, reg, "retryflight__echo")
 			callErrCh <- err
 		}()
-		select {
-		case <-dialEntered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("concurrent tool call did not start replacement dial")
-		}
+		replacement.wait(t)
 		close(releaseFP)
 
 		select {
@@ -935,7 +879,7 @@ func TestManager_RetryFailedToolsRegisteredCtxCancelAndInFlight(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("RetryFailed did not wait on in-flight replacement")
 		}
-		unblockDial()
+		replacement.releaseHold()
 
 		if callErr := <-callErrCh; callErr != nil {
 			t.Fatalf("concurrent tool call failed: %v", callErr)
@@ -2541,11 +2485,7 @@ func TestManager_CrossIssuerSignInDuringInFlightRecovers(t *testing.T) {
 	})
 	issuerB := newManagerOAuthServer(t)
 
-	callHeld := make(chan struct{})
-	releaseCall := make(chan struct{})
-	var heldOnce, releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(releaseCall) }) }
-	t.Cleanup(unblock)
+	heldCall := newManagerHold(t)
 
 	var (
 		holdCall   atomic.Bool
@@ -2579,8 +2519,7 @@ func TestManager_CrossIssuerSignInDuringInFlightRecovers(t *testing.T) {
 				return
 			}
 			if r.Method == http.MethodPost && method == "tools/call" && holdCall.CompareAndSwap(true, false) {
-				heldOnce.Do(func() { close(callHeld) })
-				<-releaseCall
+				heldCall.hold()
 				managerAuthChallenge(w, http.StatusUnauthorized, endpoint+"/prm", "files:read")
 				return
 			}
@@ -2618,11 +2557,7 @@ func TestManager_CrossIssuerSignInDuringInFlightRecovers(t *testing.T) {
 		_, err := managerDirectToolCall(ctx, t, reg, "multi__echo")
 		firstErrCh <- err
 	}()
-	select {
-	case <-callHeld:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call never reached server")
-	}
+	heldCall.wait(t)
 
 	// Cross-issuer sign-in while Issuer A's call is in flight; server now expects Issuer B.
 	recB := managerTokenRecord(issuerB.srv.URL, endpoint, tokenB, "refresh-b")
@@ -2630,7 +2565,7 @@ func TestManager_CrossIssuerSignInDuringInFlightRecovers(t *testing.T) {
 	recB.SignInGeneration = 2
 	saveManagerAuthToken(t, store, recB)
 	switchedTo.Store(true)
-	unblock()
+	heldCall.releaseHold()
 
 	firstErr := <-firstErrCh
 	if authErr, ok := errors.AsType[*mcpauth.AuthError](firstErr); !ok || !authErr.Kind.NeedsUserAuth() {
