@@ -489,8 +489,9 @@ func TestBwrapShellSeesTheScratchTreeTheFileToolsRead(t *testing.T) {
 	}
 	parentScratch, ownScratch := scratch[0], scratch[1]
 	preserved := filepath.Join(parentScratch, "preserved.txt")
+	olderPreserved := filepath.Join(olderScratch(t, base, "root", "parent"), "preserved.txt")
 	elsewhere := filepath.Join(base, "elsewhere.txt")
-	for _, f := range []string{preserved, elsewhere} {
+	for _, f := range []string{preserved, olderPreserved, elsewhere} {
 		if err := os.WriteFile(f, []byte("fixture"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -498,6 +499,7 @@ func TestBwrapShellSeesTheScratchTreeTheFileToolsRead(t *testing.T) {
 
 	const script = `set -u
 if test "$(cat "$1" 2>/dev/null)" = fixture; then echo PARENT-VISIBLE; fi
+if test "$(cat "$5" 2>/dev/null)" = fixture; then echo OLDER-VISIBLE; fi
 if (printf forbidden > "$2/forbidden") 2>/dev/null; then echo PARENT-WRITABLE; fi
 if printf ok > "$3/written"; then echo OWN-WRITABLE; fi
 if test -e "$4"; then echo ELSEWHERE-VISIBLE; fi`
@@ -513,7 +515,7 @@ if test -e "$4"; then echo ELSEWHERE-VISIBLE; fi`
 			if err != nil {
 				t.Fatal(err)
 			}
-			argv := w.Wrap([]string{"/bin/bash", "-c", script, "scratch-tree-test", preserved, parentScratch, ownScratch, elsewhere}, cwd)
+			argv := w.Wrap([]string{"/bin/bash", "-c", script, "scratch-tree-test", preserved, parentScratch, ownScratch, elsewhere, olderPreserved}, cwd)
 			cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
 			cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: ownScratch, Tmp: ownScratch}, rp.SessionDir)
 			raw, err := cmd.CombinedOutput()
@@ -523,6 +525,9 @@ if test -e "$4"; then echo ELSEWHERE-VISIBLE; fi`
 			}
 			if got, want := strings.Contains(out, "PARENT-VISIBLE"), rp.FileToolCanRead(preserved); got != want {
 				t.Errorf("shell sees the parent's scratch file = %v, file tools may read it = %v; they must agree:\n%s", got, want, out)
+			}
+			if got, want := strings.Contains(out, "OLDER-VISIBLE"), rp.FileToolCanRead(olderPreserved); got != want {
+				t.Errorf("shell sees the parent's scratch in an older tree = %v, file tools may read it = %v; they must agree:\n%s", got, want, out)
 			}
 			if strings.Contains(out, "PARENT-WRITABLE") {
 				t.Errorf("the scratch tree must be read-only outside the session's own scratch:\n%s", out)

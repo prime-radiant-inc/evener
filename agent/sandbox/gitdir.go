@@ -79,14 +79,51 @@ type GitLayout struct {
 	// layout grants nothing outside the worktree.
 	OutsideRefused bool
 
-	// pointerLinked reports that the path in the .git pointer file goes through a
-	// link, which acceptOutsideGitDir refuses for a git dir outside.
-	pointerLinked bool
+	// pointer is the path a .git pointer file or link names, as written and joined
+	// to the worktree root; for a .git directory, that directory.
+	pointer string
 
 	// links records a worktree root's .git that is a link to a directory. Each
 	// spawn and derived policy holds the entry to this record (gitLink.intact).
 	// No grant or mount goes through a link.
 	links []gitLink
+
+	// narrowedFrom is the repository's worktree root when WorktreeRoot is only a
+	// folder inside it (narrowedTo), or "".
+	narrowedFrom string
+}
+
+// narrowedTo returns the layout of a session in folder, inside a repository whose
+// worktree root cannot be granted: folder is the only content root, and the git
+// data stays granted as a main checkout's, so files under folder can be committed.
+// Restricted mode gets no git data. It would hide the repository's other files,
+// which git would then record as deleted. Neither does a git dir of another kind.
+// It returns l itself when folder is in the git dir, or holds the git dir, a link
+// on the way to it or a protected file that would lose its protection. Seatbelt
+// leaves other worktrees' records writable in a folder that holds the git dir.
+func (l GitLayout) narrowedTo(folder string, mode Mode) GitLayout {
+	gitDirs := []string{l.GitDir, l.CommonDir}
+	holds := func(path string) bool { return rootAround([]string{folder}, path, false) != "" }
+	if folder == l.WorktreeRoot || rootAround(gitDirs, folder, false) != "" || slices.ContainsFunc(append(gitDirs, l.pointer), holds) {
+		return l
+	}
+	if mode == ModeRestricted || l.Kind != MainCheckout || l.OutsideRefused {
+		if slices.ContainsFunc(l.ProtectedPaths, holds) {
+			return l
+		}
+		return GitLayout{Kind: NonGit, WorktreeRoot: folder, narrowedFrom: l.WorktreeRoot}
+	}
+	narrowed := newLayout(l.Kind, folder, l.GitDir, l.CommonDir)
+	narrowed.ProtectedPaths = dedupeRoots(slices.Concat(narrowed.ProtectedPaths, l.ProtectedPaths))
+	narrowed.links = l.links
+	narrowed.narrowedFrom = l.WorktreeRoot
+	return narrowed
+}
+
+// pointerLinked reports that the path in the .git pointer file goes through a
+// link, which acceptOutsideGitDir refuses for a git dir outside.
+func (l GitLayout) pointerLinked() bool {
+	return l.Kind != MainCheckout && l.pointer != l.GitDir
 }
 
 // gitLink is a .git that is a link to a directory: its place, its target as
@@ -196,6 +233,7 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 		// backend would deny the symlink while the real config sits writable.
 		gitDir := identifier.ResolveClean(entry)
 		layout := newLayout(MainCheckout, holder, gitDir, gitDir)
+		layout.pointer = pointer
 		if !acceptOutsideGitDir(layout, pointer) {
 			layout = withoutOutsideGrants(layout)
 		}
@@ -250,7 +288,7 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	// The .git pointer file itself lives inside the writable worktree; rewriting
 	// it ("gitdir: ./evil") redirects git to an attacker-planted dir. Protect it.
 	layout.ProtectedPaths = appendUnique(layout.ProtectedPaths, entry)
-	layout.pointerLinked = pointer != gitDir
+	layout.pointer = pointer
 	return withIncludeProtections(layout)
 }
 

@@ -587,6 +587,9 @@ func run(ctx context.Context, cfg runConfig) error {
 	if line := runSandboxLine(env); line != "" {
 		fmt.Fprintln(cfg.stderr, line) //nolint:errcheck
 	}
+	if base := env.TransientScratchBase(); base != "" {
+		fmt.Fprintf(cfg.stderr, "warning: this session's scratch is in %s, which belongs to the session that started it and is deleted when that session ends\n", base) //nolint:errcheck
+	}
 
 	var done <-chan struct{}
 	if cfg.verbose {

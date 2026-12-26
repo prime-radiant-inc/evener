@@ -15,7 +15,8 @@ import (
 // <base>/evener-<uid>/scratch/<rootID>/<sessionID>, using the temp dir when base
 // is empty, and holds its lease until Retain or Cleanup. The path depends only
 // on the base and the two IDs, so a resumed session or delegate reopens the
-// directory it had. A directory on the way that is a symlink or owned by another
+// directory it had, in an older tree (olderScratchTreePrefix) if that is the only
+// one that holds it. A directory on the way that is a symlink or owned by another
 // user is refused: the temp base is shared. A tree goes when the hub archives or
 // deletes its root; the crashed-scratch sweep never touches one.
 func OpenSessionScratch(base, rootID, sessionID string) (*SessionScratch, error) {
@@ -26,15 +27,16 @@ func OpenSessionScratch(base, rootID, sessionID string) (*SessionScratch, error)
 	if err != nil {
 		return nil, err
 	}
-	scratch, err := ensureUserTempTree(cleanBase, scratchTreeName, 0o700)
-	if err != nil {
-		return nil, err
+	dir := sessionScratchDirIn(cleanBase, rootID, sessionID)
+	tree := filepath.Dir(dir)
+	if !isOlderScratchTree(tree) {
+		if _, err := ensureUserTempTree(cleanBase, scratchTreeName, 0o700); err != nil {
+			return nil, err
+		}
 	}
-	tree := filepath.Join(scratch, rootID)
 	if err := ensureOwnedDir(tree, 0o700); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(tree, sessionID)
 	if err := ensureOwnedDir(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -48,9 +50,37 @@ func OpenSessionScratch(base, rootID, sessionID string) (*SessionScratch, error)
 	return &SessionScratch{Dir: dir, base: tree, lease: lease}, nil
 }
 
+// sessionScratchDirIn returns the directory OpenSessionScratch opens in base: the
+// one the session has in an older tree when it has no other there, else
+// SessionScratchDirPath.
+func sessionScratchDirIn(base, rootID, sessionID string) string {
+	dir := SessionScratchDirPath(base, rootID, sessionID)
+	if older := olderSessionScratchDirPath(base, rootID, sessionID); !SessionScratchDirOwned(dir) && SessionScratchDirOwned(older) {
+		return older
+	}
+	return dir
+}
+
+// HeldSessionScratchDir returns the named scratch a session already has, or "":
+// the first in SessionScratchTreeBases(extraBases...) that SessionScratchDirOwned
+// accepts, and only when there is none, the first in an older tree.
+func HeldSessionScratchDir(rootID, sessionID string, extraBases ...string) string {
+	for _, base := range SessionScratchTreeBases(extraBases...) {
+		if dir := SessionScratchDirPath(base, rootID, sessionID); SessionScratchDirOwned(dir) {
+			return dir
+		}
+	}
+	for _, base := range olderScratchBases(extraBases...) {
+		if dir := olderSessionScratchDirPath(base, rootID, sessionID); SessionScratchDirOwned(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
 // SessionScratchDirPath composes the directory a session's named scratch
-// occupies in rootID's tree under base — the same path OpenSessionScratch
-// allocates — without touching the filesystem, so another process can name
+// occupies in rootID's tree under base — the path OpenSessionScratch gives a new
+// one — without touching the filesystem, so another process can name
 // the directory a session's meta describes. Empty when the base or either id
 // cannot name one.
 func SessionScratchDirPath(base, rootID, sessionID string) string {
@@ -72,7 +102,7 @@ func SessionScratchBaseOf(dir string) string {
 	if tree == "" {
 		return ""
 	}
-	return filepath.Dir(filepath.Dir(filepath.Dir(tree)))
+	return filepath.Dir(scratchTreeDirs(tree)[0])
 }
 
 // SessionScratchOwnerOf reports the session the named session scratch
@@ -94,13 +124,15 @@ func SessionScratchTreeRootOf(dir string) string {
 	if tree == "" {
 		return ""
 	}
+	if isOlderScratchTree(tree) {
+		return strings.TrimPrefix(filepath.Base(tree), olderScratchTreePrefix)
+	}
 	return filepath.Base(tree)
 }
 
-// SessionScratchDirOwned reports whether dir — a named session scratch
-// directory composed as <base>/evener-<uid>/scratch/<root>/<session> — is a real
-// directory this process's user owns, together with every directory above it up
-// to the per-user one. Allocation (OpenSessionScratch) and removal
+// SessionScratchDirOwned reports whether dir, a named session scratch directory,
+// is a real directory this process's user owns, together with every directory
+// above it up to the temp base (scratchTreeDirs). Allocation (OpenSessionScratch) and removal
 // (RemoveSessionScratchTree) touch only such directories — the temp base is
 // shared — and a hub serving a session's documents from them must accept nothing
 // looser.
@@ -109,8 +141,7 @@ func SessionScratchDirOwned(dir string) bool {
 	if tree == "" {
 		return false
 	}
-	scratch := filepath.Dir(tree)
-	return ownedDirs(filepath.Dir(scratch), scratch, tree, dir)
+	return ownedDirs(append(scratchTreeDirs(tree), dir)...)
 }
 
 // Named reports whether this scratch lives in a session's tree
@@ -124,16 +155,25 @@ func (s *SessionScratch) Named() bool {
 	return s != nil && scratchTreeOf(s.Dir) != ""
 }
 
-// isSessionScratchTree reports whether dir is a root session's scratch tree.
-func isSessionScratchTree(dir string) bool {
-	return isUserTempTree(filepath.Dir(dir), scratchTreeName)
+// scratchTreeDirs returns the directories from a root session's scratch tree up
+// to the temp base, outermost first and the tree last, or nil when tree is not
+// one.
+func scratchTreeDirs(tree string) []string {
+	scratch := filepath.Dir(tree)
+	switch {
+	case isUserTempTree(scratch, scratchTreeName):
+		return []string{filepath.Dir(scratch), scratch, tree}
+	case isOlderScratchTree(tree):
+		return []string{tree}
+	}
+	return nil
 }
 
 // scratchTreeOf returns the root session's scratch tree that holds scratchDir,
 // or "" for a disposable scratch, which belongs to no tree.
 func scratchTreeOf(scratchDir string) string {
 	tree := filepath.Dir(scratchDir)
-	if !isSessionScratchTree(tree) {
+	if scratchTreeDirs(tree) == nil {
 		return ""
 	}
 	return tree
@@ -149,24 +189,27 @@ func (s *SessionScratch) End() error {
 }
 
 // RemoveSessionScratchTree removes rootID's whole scratch tree — the root's and
-// every child's scratch — from every temp base a session may have used. An
-// absent tree is not an error; one that is a symlink or owned by another user is
-// left alone. extraBases are further bases to look in: the temp dir a session's
+// every child's scratch — from every temp base a session may have used, in the
+// current layout and in older trees. An absent tree is not an error; one that is a
+// symlink or owned by another user is left alone. extraBases are further bases to look in: the temp dir a session's
 // daemon recorded, when it may differ from this process's.
 func RemoveSessionScratchTree(rootID string, extraBases ...string) error {
 	if !safeScratchName(rootID) {
 		return fmt.Errorf("sandbox: unsafe session scratch identity %q", rootID)
 	}
 	var errs []error
+	var trees []string
 	for _, base := range SessionScratchTreeBases(extraBases...) {
-		user := UserTempDir(base)
-		scratch := filepath.Join(user, scratchTreeName)
-		tree := filepath.Join(scratch, rootID)
+		trees = append(trees, filepath.Join(UserTempDir(base), scratchTreeName, rootID))
+	}
+	for _, base := range olderScratchBases(extraBases...) {
+		trees = append(trees, filepath.Join(base, olderScratchTreePrefix+rootID))
+	}
+	for _, tree := range trees {
 		// An absent tree fails this too, and there is nothing to remove in it.
-		if !ownedDirs(user, scratch, tree) {
-			continue
+		if ownedDirs(scratchTreeDirs(tree)...) {
+			errs = append(errs, removeReleasedSessionScratch(tree))
 		}
-		errs = append(errs, removeReleasedSessionScratch(tree))
 	}
 	return errors.Join(errs...)
 }
@@ -175,20 +218,24 @@ func RemoveSessionScratchTree(rootID string, extraBases ...string) error {
 // nil for none: the first of SessionScratchTreeBases, requested ahead of the
 // rest, in which neither the session's named scratch nor a disposable one would
 // lie inside a root the sandbox can write (CheckSessionDir), and in which this
-// user's directory can be made or already is one this user owns. A base that
-// already holds the session's named scratch is tried before the others, so a
-// session that starts again finds its files.
-func (rp *ResolvedPolicy) ScratchBase(requested, rootID, sessionID string) (string, error) {
+// user's directory can be made or already is one this user owns. The base of the
+// scratch the session already has (HeldSessionScratchDir) is tried before the
+// others, so a session that starts again finds its files. A base inside another
+// session's directory is the last choice for named scratch, which would go with
+// that session. recorded is the base its last run recorded, "" for none, and is
+// only looked in for that scratch.
+func (rp *ResolvedPolicy) ScratchBase(requested, recorded, rootID, sessionID string) (string, error) {
 	failures := []error{errors.New("sandbox: no temp base can hold the session's scratch")}
 	bases := SessionScratchTreeBases(requested)
-	if held := slices.IndexFunc(bases, func(base string) bool {
-		return SessionScratchDirOwned(SessionScratchDirPath(base, rootID, sessionID))
-	}); held > 0 {
-		bases = SessionScratchTreeBases(bases[held], requested)
+	if rootID != "" {
+		bases = lastingBasesFirst(bases)
+	}
+	if held := HeldSessionScratchDir(rootID, sessionID, requested, recorded); held != "" {
+		bases = append([]string{SessionScratchBaseOf(held)}, bases...)
 	}
 	for _, base := range bases {
 		err := errors.Join(
-			rp.CheckSessionDir(SessionScratchDirPath(base, rootID, sessionID)),
+			rp.CheckSessionDir(sessionScratchDirIn(base, rootID, sessionID)),
 			rp.CheckSessionDir(filepath.Join(UserTempDir(base), disposableTreeName, "new")),
 		)
 		// Making the user's directory never makes the base.
@@ -208,6 +255,13 @@ func (rp *ResolvedPolicy) ScratchBase(requested, rootID, sessionID string) (stri
 	return "", errors.Join(append(failures, malformed)...)
 }
 
+// lastingBasesFirst moves the bases another session removes (IsSessionScopedPath)
+// behind the others.
+func lastingBasesFirst(bases []string) []string {
+	scoped := slices.DeleteFunc(slices.Clone(bases), func(b string) bool { return !IsSessionScopedPath(b) })
+	return append(slices.DeleteFunc(bases, IsSessionScopedPath), scoped...)
+}
+
 type scratchTreeDirectory interface {
 	ReadDir(int) ([]os.DirEntry, error)
 	Close() error
@@ -222,21 +276,27 @@ func SessionScratchTreeRootIDs(ctx context.Context, extraBases ...string) []stri
 	if ctx.Err() != nil {
 		return nil
 	}
-	var ids []string
+	type listing struct{ dir, prefix string }
+	var listings []listing
 	for _, base := range SessionScratchTreeBases(extraBases...) {
+		user := UserTempDir(base)
+		if scratch := filepath.Join(user, scratchTreeName); ownedDirs(user, scratch) {
+			listings = append(listings, listing{dir: scratch})
+		}
+	}
+	for _, base := range olderScratchBases(extraBases...) {
+		listings = append(listings, listing{dir: base, prefix: olderScratchTreePrefix})
+	}
+	var ids []string
+	for _, l := range listings {
 		if ctx.Err() != nil {
 			return nil
 		}
-		user := UserTempDir(base)
-		scratch := filepath.Join(user, scratchTreeName)
-		if !ownedDirs(user, scratch) {
-			continue
-		}
-		dir, err := openScratchTreeDirectory(scratch)
+		dir, err := openScratchTreeDirectory(l.dir)
 		if err != nil {
 			continue
 		}
-		baseIDs, complete := readScratchTreeRootIDs(ctx, dir)
+		baseIDs, complete := readScratchTreeRootIDs(ctx, dir, l.prefix)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -252,9 +312,10 @@ func SessionScratchTreeRootIDs(ctx context.Context, extraBases ...string) []stri
 	return ids
 }
 
-// readScratchTreeRootIDs returns only a complete base scan. The directory is
-// closed even when the context ends inside a batch or a read fails.
-func readScratchTreeRootIDs(ctx context.Context, dir scratchTreeDirectory) ([]string, bool) {
+// readScratchTreeRootIDs returns only a complete scan of dir, whose trees are
+// named by prefix and root ID. The directory is closed even when the context ends
+// inside a batch or a read fails.
+func readScratchTreeRootIDs(ctx context.Context, dir scratchTreeDirectory, prefix string) ([]string, bool) {
 	defer func() { _ = dir.Close() }()
 	var ids []string
 	for {
@@ -269,7 +330,8 @@ func readScratchTreeRootIDs(ctx context.Context, dir scratchTreeDirectory) ([]st
 			if ctx.Err() != nil {
 				return nil, false
 			}
-			if id := entry.Name(); entry.IsDir() && !slices.Contains(ids, id) {
+			id, isTree := strings.CutPrefix(entry.Name(), prefix)
+			if isTree && entry.IsDir() && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}

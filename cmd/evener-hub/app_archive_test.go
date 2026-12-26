@@ -431,8 +431,25 @@ func TestArchiveSetRemovesTheSessionsScratchTree(t *testing.T) {
 // The reconcile removes the scratch of every session the rail files as
 // archived, by any rule: an explicit decision, age, or an archived project.
 // A recent session, an explicitly unarchived old one, and a live archived one
-// keep theirs.
+// keep theirs, as does one the hub does not know. An older scratch tree follows
+// the same rules.
 func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
+	for layout, mint := range map[string]func(t *testing.T, id string) string{
+		"current": func(t *testing.T, id string) string { return mintEndedScratchTree(t, id, "CHILD1") },
+		"older": func(t *testing.T, id string) string {
+			tree := filepath.Join(os.TempDir(), "evener-scratch-"+id)
+			if err := os.MkdirAll(filepath.Join(tree, "CHILD1"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return tree
+		},
+	} {
+		t.Run(layout, func(t *testing.T) { testReconcileFollowsEveryArchiveRule(t, mint) })
+	}
+}
+
+func testReconcileFollowsEveryArchiveRule(t *testing.T, mint func(t *testing.T, id string) string) {
+	t.Helper()
 	tmp := testfs.CanonicalTempDir(t)
 	t.Setenv("TMPDIR", tmp)
 	root := t.TempDir()
@@ -459,6 +476,7 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 		updated     time.Time
 		decision    *bool
 		live, keeps bool
+		unknown     bool
 	}
 	sessions := map[string]session{
 		"recent":              {project: project, updated: now, keeps: true},
@@ -467,6 +485,7 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 		"unarchived old":      {project: project, updated: old, decision: new(false), keeps: true},
 		"archived project":    {project: other, updated: now},
 		"live and archived":   {project: project, updated: now, decision: new(true), live: true, keeps: true},
+		"unknown to the hub":  {decision: new(true), unknown: true, keeps: true},
 	}
 	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
 	if err := archive.Set("", "project", other.ID, true, now); err != nil {
@@ -478,8 +497,10 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 	for name, s := range sessions {
 		id := hubtest.SessionID(t)
 		ids[name] = id
-		stateDir := filepath.Join(root, "projects", s.project.ID)
-		writeSessionUpdatedAt(t, stateDir, id, s.project.CanonicalPath, s.updated)
+		if !s.unknown {
+			stateDir := filepath.Join(root, "projects", s.project.ID)
+			writeSessionUpdatedAt(t, stateDir, id, s.project.CanonicalPath, s.updated)
+		}
 		if s.decision != nil {
 			if err := archive.Set("", "session", id, *s.decision, now); err != nil {
 				t.Fatal(err)
@@ -489,7 +510,7 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 			daemon := startAliasRecoveryDaemon(t, id, id)
 			writeRendezvous(t, runDir, daemon.entry)
 		}
-		trees[name] = mintEndedScratchTree(t, id, "CHILD1")
+		trees[name] = mint(t, id)
 	}
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})

@@ -236,6 +236,20 @@ func (e *LocalExecutionEnvironment) SessionScratchBase() string {
 	return sandbox.SessionScratchBaseOf(e.sessionScratchPath())
 }
 
+// TransientScratchBase reports the temp base this env's named scratch is in, or
+// will go in, when that base belongs to another session, which deletes it when it
+// ends. It is "" for scratch that is kept.
+func (e *LocalExecutionEnvironment) TransientScratchBase() string {
+	base := e.SessionScratchBase()
+	if root, session := e.ScratchIdentity(); base == "" && root != "" {
+		base, _ = e.Sandbox.ScratchBase(e.sandboxTmpBase, e.recordedScratchBase(), root, session)
+	}
+	if !sandbox.IsSessionScopedPath(base) {
+		return ""
+	}
+	return base
+}
+
 // SessionScratchTreeRoot reports the root session whose scratch tree this
 // env's session scratch occupies — derived from the scratch path itself, the
 // one uniform authority across re-rooted clones, adopted scratches, and
@@ -381,7 +395,7 @@ func (e *LocalExecutionEnvironment) unsandboxedScratchDir() string {
 	if dir := e.existingScratchLocked(); dir != "" || e.unsandboxedScratchFailed {
 		return dir
 	}
-	scratch, err := e.newSessionScratch(nil, e.scratchRoot, e.scratchSession)
+	scratch, err := e.newSessionScratch(nil, e.scratchRoot, e.scratchSession, e.scratchRecordedBase)
 	if err != nil {
 		e.unsandboxedScratchFailed = true
 		return ""
@@ -396,10 +410,11 @@ func (e *LocalExecutionEnvironment) unsandboxedScratchDir() string {
 // anything: a spawn re-enters unsandboxedScratchDir and blocks on the scratch
 // mutex its caller holds.
 //
-// root and session are the env's scratch name, read by the caller under
-// scratchMu (ScratchIdentity, or the fields directly while holding it).
-func (e *LocalExecutionEnvironment) newSessionScratch(policy *sandbox.ResolvedPolicy, root, session string) (*sandbox.SessionScratch, error) {
-	base, err := policy.ScratchBase(e.sandboxTmpBase, root, session)
+// root, session and recorded are the env's scratch name and recorded base, read by
+// the caller under scratchMu (ScratchIdentity and recordedScratchBase, or the
+// fields directly while holding it).
+func (e *LocalExecutionEnvironment) newSessionScratch(policy *sandbox.ResolvedPolicy, root, session, recorded string) (*sandbox.SessionScratch, error) {
+	base, err := policy.ScratchBase(e.sandboxTmpBase, recorded, root, session)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +459,7 @@ func (e *LocalExecutionEnvironment) EnsureSessionScratch() (dir string, created 
 		return dir, false, nil
 	}
 	var unsandboxed *sandbox.ResolvedPolicy
-	base, err := unsandboxed.ScratchBase(e.sandboxTmpBase, e.scratchRoot, e.scratchSession)
+	base, err := unsandboxed.ScratchBase(e.sandboxTmpBase, e.scratchRecordedBase, e.scratchRoot, e.scratchSession)
 	if err != nil {
 		return "", false, err
 	}
@@ -478,6 +493,21 @@ func (e *LocalExecutionEnvironment) ScratchIdentity() (rootID, sessionID string)
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
 	return e.scratchRoot, e.scratchSession
+}
+
+// SetRecordedScratchBase names the temp base the session's last run recorded
+// (SessionMeta.ScratchTempDir), where its scratch is looked for besides the bases a
+// new one can go in. Like SetScratchIdentity, call it before the env mints one.
+func (e *LocalExecutionEnvironment) SetRecordedScratchBase(base string) {
+	e.scratchMu.Lock()
+	defer e.scratchMu.Unlock()
+	e.scratchRecordedBase = base
+}
+
+func (e *LocalExecutionEnvironment) recordedScratchBase() string {
+	e.scratchMu.Lock()
+	defer e.scratchMu.Unlock()
+	return e.scratchRecordedBase
 }
 
 // ScratchOwnerSession reports the session whose named scratch directory this
@@ -594,7 +624,7 @@ func (e *LocalExecutionEnvironment) EnableSandbox(policy *sandbox.ResolvedPolicy
 		// a spawn.
 		if policy != nil && policy.FileToolConfined() {
 			root, session := e.ScratchIdentity()
-			if scratch, err := e.newSessionScratch(policy, root, session); err == nil {
+			if scratch, err := e.newSessionScratch(policy, root, session, e.recordedScratchBase()); err == nil {
 				e.setOwnedScratch(scratch)
 			}
 			e.ownedTmp()
@@ -602,7 +632,7 @@ func (e *LocalExecutionEnvironment) EnableSandbox(policy *sandbox.ResolvedPolicy
 		return nil
 	}
 	root, session := e.ScratchIdentity()
-	scratch, err := e.newSessionScratch(policy, root, session)
+	scratch, err := e.newSessionScratch(policy, root, session, e.recordedScratchBase())
 	if err != nil {
 		// Leave the env unsandboxed: a half-wired sandbox must never run, and the
 		// prior policy/wrapper (torn down above) must not silently persist.
@@ -785,7 +815,7 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 		from.tmps = from.tmps[:last]
 	}
 	window := from.scratchMovedOut
-	root, session := from.scratchRoot, from.scratchSession
+	root, session, recorded := from.scratchRoot, from.scratchSession, from.scratchRecordedBase
 	from.scratchMu.Unlock()
 	if window != nil {
 		window()
@@ -794,7 +824,7 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	// The session's name moves with it too, so a scratch first minted on this
 	// env is still the session's own directory rather than a disposable one.
 	if e.scratchRoot == "" {
-		e.scratchRoot, e.scratchSession = root, session
+		e.scratchRoot, e.scratchSession, e.scratchRecordedBase = root, session, recorded
 	}
 	if e.ownedScratch == nil {
 		e.ownedScratch, owned = owned, nil

@@ -62,25 +62,16 @@ func sessionScratchRoot(ctx context.Context, cfg hubcore.WebConfig, ref string) 
 // through RestoredScratchDirSession, which resolves the owner a delegate
 // that shares its parent's environment records — and the bases are the ones
 // the removal path reclaims from: the temp dir the session's daemon recorded,
-// then this process's own. The first directory the session's own user allocated
-// wins — real, symlink-free and owned, it and every directory above it up to the
-// per-user one, the same validation allocation applies before creating one.
+// then this process's own. It is the directory a resumed session reopens
+// (HeldSessionScratchDir): real, symlink-free and owned by this user, it and every
+// directory above it up to the temp base.
 func scratchDirFromMeta(meta schema.SessionMeta) string {
 	if schema.ValidateSessionID(meta.ID) != nil {
 		return ""
 	}
 	treeRoot := meta.RestoredScratchTreeRoot()
 	owner := meta.RestoredScratchDirSession()
-	for _, base := range agentsandbox.SessionScratchTreeBases(meta.ScratchTempDir) {
-		dir := agentsandbox.SessionScratchDirPath(base, treeRoot, owner)
-		if dir == "" {
-			continue
-		}
-		if agentsandbox.SessionScratchDirOwned(dir) {
-			return dir
-		}
-	}
-	return ""
+	return agentsandbox.HeldSessionScratchDir(treeRoot, owner, meta.ScratchTempDir)
 }
 
 // scratchDocTarget resolves an absolute request path against the session's

@@ -642,7 +642,7 @@ func readConfinedEnvAt(t *testing.T, worktree string) *LocalExecutionEnvironment
 		WriteBlocked: true,
 		FileTool:     sandbox.AccessScope{Read: sandbox.ReadWorktreeOnly, ReadRoots: []string{worktree}},
 	}
-	tmp, err := env.newSessionScratch(nil, "", "")
+	tmp, err := env.newSessionScratch(nil, "", "", "")
 	if err != nil {
 		t.Fatalf("newSessionScratch: %v", err)
 	}

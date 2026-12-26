@@ -68,6 +68,8 @@ include <tunables/global>
 
 Load it with `sudo systemctl reload apparmor`, run the check again, and restart the hub. The profile lets any program on the machine create user namespaces through bubblewrap, which Ubuntu restricts to reduce exposure to kernel bugs. On a shared machine, ask whoever runs it first.
 
+If the check prints `works` but Evener says bubblewrap isn't usable, the machine may not let Evener inspect the processes it starts. Some containers block that. Evener checks each sandbox before its command runs, so it doesn't start a sandboxed session there.
+
 <a id="the-fail-closed-floor"></a>
 
 ## Check what is in force
@@ -105,9 +107,9 @@ These stay hidden when you move them with `hub_state_root`, `run_dir`, `EVENER_P
 - Commands can't remove or rename the project folder, or the folders that hold git config and hooks.
 - If the project folder, or a folder above git config, becomes a link, the next command is refused. Put the real folder back to continue.
 - `.git` can be a link to a folder. If the link changes during a session, the next command is refused, and the message says where the link should point. Put the same link back to continue.
-- A git folder outside the project that doesn't point back to it gets no access. The startup line says so, and how to fix it. For a moved worktree, `git worktree repair` works. It doesn't when the path in the worktree's `.git` file goes through a link, for example because you moved your projects folder and left a link in its place. Then make that file say `gitdir:` followed by the path `git rev-parse --absolute-git-dir` prints there. For a `.git` link, point it straight at the git folder and run `git config core.worktree <project folder>` outside the sandbox.
+- A git folder outside the project that doesn't point back to it gets no access. The startup line says so, and how to fix it. For a moved worktree, `git worktree repair` works. If the path in the worktree's `.git` file goes through a link, for example because you moved your projects folder and left a link in its place, some git versions leave that file as it is. Then make it say `gitdir:` followed by the path `git rev-parse --absolute-git-dir` prints there. For a `.git` link, point it straight at the git folder and run `git config core.worktree <project folder>` outside the sandbox.
 - A session won't start sandboxed if a writable folder contains Evener's state directory. Pick a narrower folder, or turn the sandbox off for that session.
-- A git repository at `~/.git`, such as a dotfiles repository, makes every folder under your home folder that isn't its own git repository count as part of it. That writable folder contains Evener's state directory, so a session in such a folder won't start sandboxed.
+- A git repository at `~/.git`, such as a dotfiles repository, holds Evener's state directory, so it can't be writable as a whole. A session in a folder of that repository can write only that folder, and the startup line says so. In `workspace-write`, commits of files in the folder work; git can't change the repository's other files, so a checkout or pull that touches them leaves them as they were. In `restricted`, git isn't available there. Evener can't create worktrees of that repository from such a session. A session in your home folder itself still won't start sandboxed, nor will one inside the git folder, or in a folder that contains it, such as `~/dotfiles` when `~/.git` is a link into it.
 - A subagent or worktree switch is refused if a link the session started with, such as `~/.gitconfig` or an extra folder, now points somewhere else.
 
 <a id="denials"></a>

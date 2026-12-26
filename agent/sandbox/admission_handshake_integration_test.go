@@ -162,3 +162,18 @@ func TestBwrapAdmissionRefusesWhenTheSandboxCannotBeObserved(t *testing.T) {
 		})
 	}
 }
+
+// A host that does not let evener see whether a sandbox is held has no backend at
+// startup either, so no session is reported sandboxed there and then refused at
+// every command.
+func TestProbeRefusesAHostWhereTheSandboxCannotBeObserved(t *testing.T) {
+	facts := requireRealBwrap(t)
+	saved := readHeldSyscall
+	t.Cleanup(func() { readHeldSyscall = saved })
+	readHeldSyscall = func(int) ([]byte, error) { return nil, unix.EACCES }
+	if got := bwrapUsernsCheck(hostProbeSystem{}, facts.BwrapPath); got != CheckFailed {
+		t.Errorf("the capability check gave %s, want failed", checkOutcomeName(got))
+	}
+	_, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite}, RealProber{}.Probe(), t.TempDir())
+	requirePolicyRefusal(t, err)
+}

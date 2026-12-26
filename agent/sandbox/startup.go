@@ -26,17 +26,31 @@ func EnforcementLine(rp ResolvedPolicy) string {
 	}
 	line := fmt.Sprintf("sandbox: %s enforcing %s (network %s, secrets masked, cache %s)",
 		rp.Backend, rp.Mode, net, cacheDescription(rp.CacheStrategy))
+	if rp.Git.narrowedFrom != "" {
+		line += "; " + rp.Git.narrowed()
+	}
 	if rp.Git.OutsideRefused {
 		line += "; " + rp.Git.outsideRefusal()
 	}
 	return line
 }
 
+// narrowed says which folder of a repository is writable, and what git can do there
+// (narrowedTo).
+func (l GitLayout) narrowed() string {
+	git := "git can commit files under it"
+	if l.Kind == NonGit {
+		git = "its git metadata is not granted"
+	}
+	return fmt.Sprintf("the writable workspace is %s, not its whole repository at %s, which holds evener's state; %s",
+		l.WorktreeRoot, l.narrowedFrom, git)
+}
+
 // outsideRefusal says why the git dir of an OutsideRefused layout is not granted,
 // and what the user can do to grant it.
 func (l GitLayout) outsideRefusal() string {
 	notGranted := fmt.Sprintf("git metadata at %s is not granted because ", l.GitDir)
-	if l.pointerLinked {
+	if l.pointerLinked() {
 		return notGranted + fmt.Sprintf("the path in %s goes through a link (to grant it, make that file say: gitdir: %s)",
 			filepath.Join(l.WorktreeRoot, ".git"), l.GitDir)
 	}

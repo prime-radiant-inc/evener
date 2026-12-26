@@ -241,6 +241,10 @@ type ResolvedPolicy struct {
 	// inherits it (AcceptDerived).
 	rootCommonDir string
 
+	// rootFolder is the folder the root session of this policy's tree was
+	// narrowed to (GitLayout.narrowedTo), or "". Inherited like rootCommonDir.
+	rootFolder string
+
 	// resolveInputs and resolveHost are the request this policy was resolved
 	// FROM, retained so ReRoot / ControlPolicy can re-run the root + gitdir
 	// resolution against a DIFFERENT worktree (a child delegate lane, a managed
@@ -565,6 +569,13 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		}
 	}
 
+	// Read-only grants no write to the workspace, so it needs no narrowing.
+	if policy.Mode == ModeWorkspaceWrite || policy.Mode == ModeRestricted {
+		if root, _ := rootHoldingState(host, []string{layout.WorktreeRoot}); root != "" {
+			layout = layout.narrowedTo(resolvedPlace(cwd), policy.Mode)
+		}
+	}
+
 	// A write-blocked off policy chooses no backend — it exists precisely because
 	// none is available, and asking would reproduce the refusal it replaces.
 	backend := BackendNone
@@ -647,6 +658,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	if layout.Kind != NonGit && !layout.OutsideRefused {
 		rp.rootCommonDir = layout.CommonDir
 	}
+	if layout.narrowedFrom != "" {
+		rp.rootFolder = layout.WorktreeRoot
+	}
 	if rp.Backend == BackendBwrap && layout.CommonDir != "" {
 		rp.registries = []string{worktreeRegistry(layout.CommonDir)}
 	}
@@ -690,6 +704,16 @@ func (rp ResolvedPolicy) FileToolRootAt(r string) (string, bool) {
 // session's state dir or one of evener's state roots (its own and the hub's):
 // they hold evener's own state.
 func refuseWritableState(rp ResolvedPolicy, host HostFacts) error {
+	if root, state := rootHoldingState(host, rp.writableRoots()); root != "" {
+		return rp.refuse(RefusalDefinitive,
+			fmt.Sprintf("writable root %s contains evener's state at %s; choose a narrower workspace or turn the sandbox off", root, state))
+	}
+	return nil
+}
+
+// rootHoldingState returns the first of roots that contains evener's state, and
+// that state's path, or "" for both.
+func rootHoldingState(host HostFacts, roots []string) (root, state string) {
 	for _, state := range append([]string{host.SessionStateDir}, host.EvenerStateRoots...) {
 		if state == "" {
 			continue
@@ -697,27 +721,31 @@ func refuseWritableState(rp ResolvedPolicy, host HostFacts) error {
 		if abs, err := filepath.Abs(state); err == nil {
 			state = abs
 		}
-		if root := rp.writeRootAround(state, false); root != "" {
-			return rp.refuse(RefusalDefinitive,
-				fmt.Sprintf("writable root %s contains evener's state at %s; choose a narrower workspace or turn the sandbox off", root, state))
+		if root := rootAround(roots, state, false); root != "" {
+			return root, state
 		}
 	}
-	return nil
+	return "", ""
 }
 
-// writeRootAround returns a root this policy lets the file tools or commands
-// write that holds path, or "". A root holds path when any place a write to
+// writableRoots returns the roots this policy lets the file tools or commands
+// write.
+func (rp ResolvedPolicy) writableRoots() []string {
+	return slices.Concat(rp.FileTool.WriteRoots, bwrapWriteRoots(rp))
+}
+
+// rootAround returns the first of roots that holds path, or "". A root holds path when any place a write to
 // path touches is in it (physicalPlaces): where path would land, existing yet
 // or not, or a link on the way there. With strictly, a root does not hold path
 // by being it.
-func (rp ResolvedPolicy) writeRootAround(path string, strictly bool) string {
+func rootAround(roots []string, path string, strictly bool) string {
 	places := physicalPlaces(path)
 	if strictly {
 		for i, p := range places {
 			places[i] = filepath.Dir(p)
 		}
 	}
-	for _, root := range slices.Concat(rp.FileTool.WriteRoots, bwrapWriteRoots(rp)) {
+	for _, root := range roots {
 		if root == "" {
 			continue
 		}

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -293,11 +294,14 @@ const (
 )
 
 // checkOutcome classifies a check subprocess's result. Only an exhausted time
-// bound or a resource shortage at start is inconclusive; any other error is the
-// host's answer, so a broken install still refuses rather than asking for
-// retries that cannot help.
+// bound, a resource shortage at start or a sandbox that could not be checked this
+// time is inconclusive; any other error is the host's answer, so a broken install
+// still refuses rather than asking for retries that cannot help.
 func checkOutcome(ctx context.Context, err error) CheckOutcome {
+	refusal, refused := errors.AsType[*RefusalError](err)
 	switch {
+	case refused && refusal.Kind == RefusalUnconfirmed:
+		return CheckInconclusive
 	case err == nil:
 		return CheckPassed
 	case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded),
@@ -476,8 +480,21 @@ func readGoEnvFile(f *os.File, path string) ([]byte, error) {
 	return data, err
 }
 
+// run runs a bubblewrap probe through the handshake every sandboxed command goes
+// through (Admit), so a host where evener cannot check a sandbox fails the probe.
 func (hostProbeSystem) run(ctx context.Context, name string, args ...string) error {
-	return exec.CommandContext(ctx, name, args...).Run()
+	cmd := exec.CommandContext(ctx, name, args...)
+	argv, err := (&Wrapper{}).holdForAdmission(cmd, cmd.Args)
+	if err != nil {
+		return err
+	}
+	cmd.Args = argv
+	if err := cmd.Start(); err != nil {
+		_ = Admit(ctx, cmd)
+		return err
+	}
+	admitErr := Admit(ctx, cmd)
+	return cmp.Or(admitErr, cmd.Wait())
 }
 
 func (hostProbeSystem) combinedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -1286,8 +1303,8 @@ func activeDeveloperDir(system probeSystem) string {
 // not enough: a host with apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04)
 // ships a runnable bwrap that cannot create an unprivileged user namespace, so it
 // would `--version` fine yet fail every real sandbox. This runs a trivial fully
-// namespaced sandbox (`true`) and passes only if it exits 0 — the exact
-// capability the kernel wrapper relies on. Fail-closed: any answer other than
+// namespaced sandbox (`true`), held and checked as every sandboxed command is, and
+// passes only if it exits 0 — the exact capability the kernel wrapper relies on. Fail-closed: any answer other than
 // a pass is "not capable", and a run that reached no answer is inconclusive,
 // which never lets a command run until a later run passes (BwrapRecheck).
 func bwrapUsernsCheck(system probeSystem, path string) CheckOutcome {

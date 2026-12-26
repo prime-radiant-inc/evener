@@ -62,16 +62,17 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 		// resolved read roots (worktree + system roots the process needs to run).
 		add("--tmpfs", "/")
 		for _, r := range sp.ReadRoots {
-			// Each read root is bound from where it resolved when the policy
-			// was built, which the spawn check opens without following links.
-			// One inside a writable root is a protected name, bound from that
-			// location once the writable roots are bound.
+			// Each read root is bound where it resolved when the policy was
+			// built, which the spawn check opens without following links; its
+			// own spelling is made to reach it below (linkSpelling). One inside
+			// a writable root is a protected name, bound once the writable
+			// roots are.
 			at := rp.spawnedReadRootAt(r)
 			if isUnderAnyRoot(at, writeRoots) {
 				continue
 			}
 			if pathExists(at) {
-				add("--ro-bind", at, r)
+				add("--ro-bind", at, at)
 			}
 		}
 	}
@@ -127,10 +128,10 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 	// ordinary files — never any other /dev path, whose device nodes the minimal
 	// --dev hides on purpose.
 	//
-	// A read-anywhere mode also re-binds the root session's scratch tree holding
-	// the session's scratch. Its file tools read that tree, and delegates are routinely
-	// handed files from their parent's scratch, so the shell must see it too. The
-	// rest of the host /tmp stays private for its Unix sockets (docs/internals/sandbox-internals.md
+	// A read-anywhere mode also re-binds the root session's scratch trees
+	// (rootScratchTrees), one of which holds the session's scratch. Its file tools
+	// read them, and delegates are routinely handed files from their parent's
+	// scratch, so the shell must see them too. The rest of the host /tmp stays private for its Unix sockets (docs/internals/sandbox-internals.md
 	// explains the private /tmp in its Modes section).
 	//
 	// Accepted residual, documented there too: a read-only bind does not block
@@ -142,9 +143,13 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 	//
 	// It re-binds the command's directory too, which it could read anywhere else.
 	// Restricted mode reads only the roots its policy names.
-	candidates := slices.Clone(sp.ReadRoots)
+	var readRootsAt []string
+	for _, r := range sp.ReadRoots {
+		readRootsAt = append(readRootsAt, rp.spawnedReadRootAt(r))
+	}
+	candidates := slices.Clone(readRootsAt)
 	if sp.Read == ReadAnywhere {
-		candidates = append(candidates, cwd, scratchTreeOf(dirs.Scratch))
+		candidates = append(append(candidates, cwd), rootScratchTrees(dirs.Scratch)...)
 	}
 	var reboundRO []string
 	for _, r := range candidates {
@@ -152,15 +157,11 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 			continue
 		}
 		// A root inside a writable root is reached through that root's bind.
-		if isUnderAnyRoot(r, sessionDirs) || isUnderAnyRoot(resolveExistingPrefix(r), writeRoots) {
-			continue
-		}
-		src := rp.spawnedReadRootAt(r)
-		if slices.Contains(reboundRO, r) || !pathExists(src) {
+		if isUnderAnyRoot(r, sessionDirs) || isUnderAnyRoot(r, writeRoots) || slices.Contains(reboundRO, r) || !pathExists(r) {
 			continue
 		}
 		reboundRO = append(reboundRO, r)
-		add("--ro-bind", src, r)
+		add("--ro-bind", r, r)
 	}
 	// A re-bound root can contain a session directory (the scratch tree, or a
 	// /dev/shm workspace whose session scratch lives beneath it); its read-only
@@ -192,36 +193,39 @@ func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 		}
 	}
 
-	// A root configured through a link is bound at the path the link leads to.
+	// A root named through a link is bound at the path the link leads to, never at
+	// its own spelling: where another bind already shows the host's link there, a
+	// mount at the spelling cannot be made or checked.
 	// linkSpelling recreates the link where the namespace lacks the host's, so
 	// the configured spelling reaches that bind with everything mounted on it:
 	// everywhere in restricted mode, whose root starts empty, and under the
 	// private /tmp and the minimal /dev (which hides /dev/shm) in the
-	// read-anywhere modes. A spelling at or under a bound root needs none.
-	bound := slices.Concat(sp.ReadRoots, writeRoots, sessionDirs, reboundRO)
+	// read-anywhere modes. A spelling at or under a bound root needs none, nor
+	// does one under a spelling already linked, so outer spellings come first.
+	bound := slices.Concat(readRootsAt, writeRoots, sessionDirs, reboundRO)
 	linkSpelling := func(spelled, canon string) {
 		hidden := sp.Read != ReadAnywhere || identifier.PathUnder(spelled, "/tmp") || identifier.PathUnder(spelled, "/dev")
 		if spelled != canon && hidden && !isUnderAnyRoot(spelled, bound) {
 			add("--symlink", canon, spelled)
+			bound = append(bound, spelled)
 		}
 	}
-	for _, spelled := range slices.Sorted(maps.Keys(rp.extraRootsAt)) {
-		if canon := rp.extraRootsAt[spelled]; pathExists(canon) {
+	spellings := make(map[string]string)
+	maps.Copy(spellings, rp.extraRootsAt)
+	for _, r := range rp.relinkedReadRoots() {
+		spellings[r] = rp.spawnedReadRootAt(r)
+	}
+	for _, spelled := range slices.Sorted(maps.Keys(spellings)) {
+		if canon := spellings[spelled]; pathExists(canon) {
 			linkSpelling(spelled, canon)
 		}
 	}
 
-	// Bind each read root that lies inside a writable root read-only from its
-	// recorded location, at that location and at its own spelling.
+	// Bind each relinked read root that lies inside a writable root read-only.
 	if sp.Read != ReadAnywhere {
 		for _, r := range rp.relinkedReadRoots() {
-			at := rp.spawnedReadRootAt(r)
-			if holdingRoot(at, writeRoots) == "" || !pathExists(at) {
-				continue
-			}
-			add("--ro-bind", at, at)
-			if r != at {
-				add("--ro-bind", at, r)
+			if at := rp.spawnedReadRootAt(r); holdingRoot(at, writeRoots) != "" && pathExists(at) {
+				add("--ro-bind", at, at)
 			}
 		}
 	}

@@ -106,6 +106,8 @@ func setTreeWritable(root string, writable bool) error {
 }
 
 func TestMain(m *testing.M) {
+	// No test looks for scratch in the machine's real user cache dir.
+	olderScratchUserCacheDir = func() (string, error) { return "", os.ErrNotExist }
 	code := m.Run()
 	if sharedRepo.base != "" {
 		err := setTreeWritable(sharedRepo.base, true)

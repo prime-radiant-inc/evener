@@ -142,21 +142,23 @@ func delegateSandboxBackendAvailable(host sandbox.HostFacts) bool {
 }
 
 func (s *Session) prepareSubagentEnvironment(workingDir string, requested *sandbox.SandboxPolicy) (execenv.ExecutionEnvironment, bool, error) {
-	return s.prepareSubagentEnvironmentFor(workingDir, requested, "")
+	return s.prepareSubagentEnvironmentFor(workingDir, requested, "", "")
 }
 
 // prepareSubagentEnvironmentFor is prepareSubagentEnvironment for the child
 // session childSessionID: an environment built for the child names its scratch
 // after the child, in this session's root's tree, before any sandbox mints it,
 // so the child's scratch is kept until the root is archived and reopened when
-// the child is restored. An empty childSessionID leaves the scratch disposable.
+// the child is restored. recordedScratchBase is a restored child's
+// SessionMeta.ScratchTempDir. An empty childSessionID leaves the scratch disposable.
 // The parent's own environment, handed over when the child needs neither a
 // working dir nor a box, is never renamed.
-func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sandbox.SandboxPolicy, childSessionID string) (execenv.ExecutionEnvironment, bool, error) {
+func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sandbox.SandboxPolicy, childSessionID, recordedScratchBase string) (execenv.ExecutionEnvironment, bool, error) {
 	subEnv := s.currentEnv()
 	name := func(local *execenv.LocalExecutionEnvironment) {
 		if childSessionID != "" {
 			local.SetScratchIdentity(s.scratchTreeRootID(), childSessionID)
+			local.SetRecordedScratchBase(recordedScratchBase)
 		}
 	}
 	workingDir = strings.TrimSpace(workingDir)

@@ -339,6 +339,7 @@ type acpFullHostOptions struct {
 	isChild              bool
 	resumed              bool
 	treeRootID           string
+	scratchTempDir       string
 	launch               acpFullLaunchConfig
 	externalChildSession func(sessionID string) *agent.Session
 	externalCompaction   func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
@@ -450,6 +451,7 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 	} else if opts.resumed {
 		env.SetScratchIdentity(opts.sessionID, opts.sessionID)
 	}
+	env.SetRecordedScratchBase(opts.scratchTempDir)
 	provisionFn := opts.launch.provisionSandbox
 	if provisionFn == nil {
 		provisionFn = provisionSandbox

@@ -542,7 +542,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		return nil, fmt.Errorf("reserved child session ID: %w", err)
 	}
 	if cfg.spawn.parentSessionID == "" {
-		nameRootScratch(env, sessionID, sessionID)
+		nameRootScratch(env, sessionID, sessionID, "")
 	}
 	env, err = bindSessionApps(env, cfg, sessionID, false, false)
 	if err != nil {
@@ -1127,7 +1127,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// (refuseBareDelegateResume in cmd/evener), so this branch is reached by the
 	// restore constructor's own contract, not by that command.
 	if restoreCfg.spawn.parentSessionID == "" {
-		nameRootScratch(env, meta.RestoredScratchTreeRoot(), meta.RestoredScratchDirSession())
+		nameRootScratch(env, meta.RestoredScratchTreeRoot(), meta.RestoredScratchDirSession(), meta.ScratchTempDir)
 	}
 	defer func() {
 		if !restoreComplete && ownershipAcquired {
@@ -3640,14 +3640,16 @@ func firstConnectRecoveryWarning(name string) events.WarningData {
 // the session whose directory in it the scratch occupies. Both come from the
 // session for a fresh root, and from the durable record for a restore —
 // SessionMeta.RestoredScratchTreeRoot and SessionMeta.RestoredScratchDirSession,
-// which name the same two halves the hub composes a scratch path from.
-func nameRootScratch(env execenv.ExecutionEnvironment, rootID, sessionID string) {
+// which name the same two halves the hub composes a scratch path from. recordedBase
+// is the restored SessionMeta.ScratchTempDir, empty for a fresh root.
+func nameRootScratch(env execenv.ExecutionEnvironment, rootID, sessionID, recordedBase string) {
 	local, ok := env.(*execenv.LocalExecutionEnvironment)
 	if !ok {
 		return
 	}
 	if root, _ := local.ScratchIdentity(); root == "" {
 		local.SetScratchIdentity(rootID, sessionID)
+		local.SetRecordedScratchBase(recordedBase)
 	}
 }
 
@@ -3662,7 +3664,7 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 		}
 		cfg.SessionID = id
 	}
-	nameRootScratch(env, cfg.SessionID, cfg.SessionID)
+	nameRootScratch(env, cfg.SessionID, cfg.SessionID, "")
 	return nil
 }
 

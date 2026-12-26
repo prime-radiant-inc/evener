@@ -185,3 +185,16 @@ func worldBase(t *testing.T) string {
 	t.Cleanup(SetWorldTempBasesForTesting([]string{base}))
 	return base
 }
+
+// olderScratch makes the scratch an older session left in base, with a file in it.
+func olderScratch(t *testing.T, base, rootID, sessionID string) string {
+	t.Helper()
+	dir := filepath.Join(base, "evener-scratch-"+rootID, sessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kept.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}

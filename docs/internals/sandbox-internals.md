@@ -94,9 +94,12 @@ The policy itself depends only on what the user chose:
 
 - Every root is recorded by its canonical path when the policy is built (a root
   that does not exist yet by its longest existing prefix resolved), and
-  bubblewrap binds that recorded path. In `restricted`, an extra root configured
-  through a link gets the same link in the sandbox, so its masks and read-only
-  surfaces apply at both spellings. Before each command, Evener opens every
+  bubblewrap binds that recorded path and nothing at the configured spelling. A
+  root named through a link (an extra root, a global git config file, a hook or MCP
+  program) is reached by that link: the host's own where the sandbox shows it,
+  otherwise the same link made in the sandbox, so masks and read-only surfaces
+  apply at both spellings. In `restricted`, a command is refused while such a link
+  inside a writable root leads somewhere other than the recorded path. Before each command, Evener opens every
   chosen writable root and the session's scratch and temp with no symlink
   anywhere in the path, and refuses the command with a sandbox refusal if one is
   now a link.
@@ -168,6 +171,18 @@ The policy itself depends only on what the user chose:
   lands, existing yet or not, and by the place of every link on the way to it, so
   Evener's own state stays out of every writable root. Choosing a narrower
   workspace, or turning the sandbox off for that session, restores operation.
+- When the repository's worktree root is such a root, as with a repository at
+  `~/.git`, a writable session's worktree root is the folder it started in instead,
+  and the check above judges that folder. In `workspace-write` a main checkout's
+  git dir stays granted under its usual protections, so commits of files under the
+  folder work, while the repository's other files are read-only. In `restricted`,
+  and for a linked worktree or submodule, the folder is treated as non-Git:
+  `restricted` would hide the repository's other files, which git would record as
+  deleted. The startup line names the writable folder. `manage_worktree` cannot
+  create worktrees there, since that needs the main checkout writable. The session
+  is refused as before when the folder is in the repository's git dir, or holds that
+  git dir or a link on the way to it. So is one in a folder treated as non-Git that
+  holds a file the repository's config includes.
 
 ## Independently confined memory
 
@@ -273,8 +288,11 @@ shell. That reaches only what that sibling's own sandbox already allows. No othe
 session's temp directory is bound in. Outside `/tmp`, the read-anywhere modes see
 the rest of the host read-only.
 
-Named scratch remains across session ends and resumes. The hub reconciles its
-root tree after archive or daemon exit and at startup, removing eligible released
+Named scratch remains across session ends and resumes. A root whose own scratch is
+in an older tree (`<base>/evener-scratch-<root>`) keeps it there, while its new
+delegates get theirs in the current layout, so the shell sees both trees read-only
+where it sees one. The hub reconciles a root's
+trees after archive or daemon exit and at startup, removing eligible released
 scratch only when no daemon or lease still protects it. Shutdown cancellation
 stops between bounded directory reads and before further removals; an incomplete
 listing does not authorize deletion, and a later pass can retry unfinished work.
@@ -425,7 +443,8 @@ receive a warning. The table below describes requested modes, not that fallback.
 On Linux, "bubblewrap usable" means more than the binary being present: Evener runs a
 real unprivileged-user-namespace probe at startup, so a host that ships `bwrap` but
 blocks unprivileged user namespaces (for example Ubuntu 24.04 with
-`apparmor_restrict_unprivileged_userns=1`) reports *not capable* and refuses a
+`apparmor_restrict_unprivileged_userns=1`), or does not let Evener inspect the
+probe's sandbox before its command runs, reports *not capable* and refuses a
 sandboxed mode rather than half-enforcing it.
 
 That probe can also end without an answer: it hits its time bound on a loaded
@@ -627,9 +646,9 @@ But every git **config and hook** surface is read-only:
 - `.git/config`, per-worktree config (`config.worktree`), submodule configs
   (`.git/modules/*/config`), any file one of them includes that a command could
   write, and `.git/hooks`.
-- The redirect files are write-denied for the same reason: `commondir` in every
-  git dir (it names the common dir git reads config from, `core.hooksPath`
-  included), and `gitdir` in the session's own linked worktree entry, the only
+- The redirect files are write-denied for the same reason: `commondir` in the
+  git dirs the session works in (it names the common dir git reads config from,
+  `core.hooksPath` included), and `gitdir` in the session's own linked worktree entry, the only
   kind of place git reads it.
 - In a linked worktree, git's own writes land under
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
@@ -683,8 +702,9 @@ at `worktrees/foo`) is tried as both shapes, the narrower submodule first. A git
 dir that fails every shape is not granted: the session still starts, nothing
 outside the worktree is read- or write-granted for it, and the enforcement line
 says so. For a moved linked worktree, `git worktree repair` restores the
-back-pointer and the grant with it. It leaves a `.git` pointer that goes through
-a link alone, since git can follow it; there the user writes `gitdir: <git dir>`
+back-pointer and the grant with it. Whether it also rewrites a `.git` pointer that
+goes through a link, which git can follow, depends on the git version; where it
+does not, the user writes `gitdir: <git dir>`
 with the path `git rev-parse --absolute-git-dir` prints. The startup line and
 the refusal to switch to such a worktree give that line. For a `.git` link, the
 user points it directly at the git dir and runs `git config core.worktree
@@ -1022,7 +1042,9 @@ policy `manage_worktree` uses, a delegate's lane or own box, a delegate restore)
 is accepted only when, on canonical paths:
 
 - its common dir is the **root session's** common dir, and that git dir was
-  accepted as belonging to its worktree; or
+  accepted as belonging to its worktree. A folder that is writable in place of
+  its repository must also be inside the current worktree root, or inside the
+  folder the root session started in; or
 - its worktree root is at or inside the current environment's worktree root, and
   its common dir is inside that root too or it grants nothing outside its own
   worktree root (a repository made during the session, a submodule, a

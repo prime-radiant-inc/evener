@@ -57,8 +57,7 @@ func TestClassifyRefusesAPointerAtAnotherWorktreesEntry(t *testing.T) {
 }
 
 // A pointer that reaches the git dir through a symlink grants nothing outside.
-// The startup line and the refusal of a switch there give the pointer that does,
-// which git worktree repair would leave alone.
+// The startup line and the refusal of a switch there give the pointer that does.
 func TestAPointerThroughALinkIsRefusedWithThePointerToWrite(t *testing.T) {
 	requireGit(t)
 	cwd := materializeWorkspace(t, LinkedWorktree)
@@ -76,8 +75,6 @@ func TestAPointerThroughALinkIsRefusedWithThePointerToWrite(t *testing.T) {
 	advised := "gitdir: " + l.GitDir
 
 	writePointer(t, cwd, filepath.Join(link, rel))
-	gittest.Run(t, cwd, "worktree", "repair")
-	gittest.Run(t, main, "worktree", "repair", cwd)
 	if got := classify(t, cwd); grantsOutside(got) {
 		t.Fatalf("a pointer through a link was granted: %+v", got)
 	}

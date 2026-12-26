@@ -53,7 +53,9 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 //
 //   - its common dir is the root session's, and classification accepted it
 //     (a worktree switch, a delegate lane, the control policy of a linked
-//     worktree); or
+//     worktree), but a folder that was narrowed to (GitLayout.narrowedTo) must
+//     also be inside this policy's worktree root or the folder the root session
+//     was narrowed to; or
 //   - its worktree root is at or inside this policy's worktree root, and its
 //     common dir lies inside that root too or it grants nothing outside its
 //     own worktree (a repository made during the session, a submodule, a
@@ -80,12 +82,13 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 	g := child.Git
 	workspace, worktree, common := onDiskSpelling(rp.Git.WorktreeRoot), onDiskSpelling(g.WorktreeRoot), onDiskSpelling(g.CommonDir)
 	rootCommon := rp.rootCommonDir != "" && common == onDiskSpelling(rp.rootCommonDir)
-	sameRepository := rootCommon && !g.OutsideRefused
+	sameRepository := rootCommon && !g.OutsideRefused && (g.narrowedFrom == "" ||
+		identifier.PathUnder(worktree, workspace) || rp.rootFolder != "" && identifier.PathUnder(worktree, onDiskSpelling(rp.rootFolder)))
 	inside := identifier.PathUnder(worktree, workspace) &&
 		(g.CommonDir == "" || identifier.PathUnder(common, workspace) || !grantsOutsideWorktree(g))
 	if !sameRepository && !inside {
 		reason := g.WorktreeRoot + " is outside the repository and workspace this session's sandbox was chosen for"
-		if g.pointerLinked && rootCommon {
+		if g.pointerLinked() && rootCommon {
 			reason = g.outsideRefusal()
 		}
 		return ResolvedPolicy{}, child.refuse(RefusalDefinitive, reason)
@@ -100,7 +103,7 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 		child.Git.ProtectedPaths = dedupeRoots(slices.Concat(g.ProtectedPaths, rp.Git.ProtectedPaths))
 		child.registries = dedupeRoots(slices.Concat(child.registries, rp.registries))
 	}
-	child.rootCommonDir = rp.rootCommonDir
+	child.rootCommonDir, child.rootFolder = rp.rootCommonDir, rp.rootFolder
 	return child, nil
 }
 

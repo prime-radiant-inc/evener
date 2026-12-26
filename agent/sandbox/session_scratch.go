@@ -22,10 +22,10 @@ var (
 const sessionScratchLeaseName = ".evener-session.lock"
 
 // IsSessionScopedPath reports whether path lies inside a directory Evener
-// reclaims for a session: one of the trees of a per-user directory, or a directory
-// an older evener names evener-sandbox-* or evener-scratch-* and removes itself. A
-// long-lived process must not keep such a path as its temp dir: it can be removed
-// while the process still runs.
+// reclaims for a session: one of the trees of a per-user directory, an older
+// scratch tree, or a directory an older evener names evener-sandbox-* and removes
+// itself. A long-lived process must not keep such a path as its temp dir: it can be
+// removed while the process still runs.
 func IsSessionScopedPath(path string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
@@ -34,7 +34,7 @@ func IsSessionScopedPath(path string) bool {
 		if isUserTempTree(dir, scratchTreeName) || isUserTempTree(dir, disposableTreeName) || isUserTempTree(dir, tmpTreeName) {
 			return true
 		}
-		if name := filepath.Base(dir); strings.HasPrefix(name, "evener-sandbox-") || strings.HasPrefix(name, "evener-scratch-") {
+		if strings.HasPrefix(filepath.Base(dir), "evener-sandbox-") || isOlderScratchTree(dir) {
 			return true
 		}
 		parent := filepath.Dir(dir)
@@ -138,13 +138,9 @@ func (s *SessionScratch) Cleanup() error {
 	}
 	dir := filepath.Clean(s.Dir)
 	base := filepath.Clean(s.base)
-	var above []string
-	switch {
-	case isUserTempTree(base, disposableTreeName):
+	above := scratchTreeDirs(base)
+	if isUserTempTree(base, disposableTreeName) {
 		above = []string{filepath.Dir(base), base}
-	case isSessionScratchTree(base):
-		scratch := filepath.Dir(base)
-		above = []string{filepath.Dir(scratch), scratch, base}
 	}
 	if s.base == "" || filepath.Dir(dir) != base || above == nil {
 		return fmt.Errorf("sandbox: refuse cleanup outside session scratch namespace: %q", s.Dir)

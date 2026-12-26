@@ -4,6 +4,7 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,11 +212,33 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	if err := os.WriteFile(unusableBase, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Scratch skips an unusable base for the next one. When no base serves, the
+	// environment stays unsandboxed and nothing is left behind.
+	processTemp := os.Getenv("TMPDIR")
+	t.Setenv("TMPDIR", unusableBase)
+	restoreBases := sandbox.SetWorldTempBasesForTesting(nil)
+	before := sandboxLifecycleTree(t, base)
 	tmpFailure := NewLocalExecutionEnvironment(worktree)
 	tmpFailure.sandboxTmpBase = unusableBase
 	if err := tmpFailure.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err == nil || tmpFailure.Sandbox != nil || tmpFailure.Wrapper != nil || tmpFailure.ownedScratch != nil {
-		t.Fatalf("unusable scratch base state err=%v sandbox=%v wrapper=%v tmp=%v", err, tmpFailure.Sandbox, tmpFailure.Wrapper, tmpFailure.ownedScratch)
+		t.Fatalf("no usable scratch base state err=%v sandbox=%v wrapper=%v tmp=%v", err, tmpFailure.Sandbox, tmpFailure.Wrapper, tmpFailure.ownedScratch)
 	}
+	if after := sandboxLifecycleTree(t, base); !slices.Equal(after, before) {
+		t.Fatalf("a refused sandbox left something behind: %v, before %v", after, before)
+	}
+	nextBase := filepath.Join(base, "next-base")
+	if err := errors.Join(os.Mkdir(nextBase, 0o700), os.Chmod(nextBase, 0o777|os.ModeSticky)); err != nil {
+		t.Fatal(err)
+	}
+	sandbox.SetWorldTempBasesForTesting([]string{nextBase})
+	if err := tmpFailure.EnableSandbox(sandboxLifecyclePolicy(t, sandbox.ModeRestricted, host, worktree)); err != nil {
+		t.Fatalf("EnableSandbox with a second usable base: %v", err)
+	}
+	sandboxLifecycleAssertWithin(t, nextBase, tmpFailure.ownedScratch.Dir)
+	sandboxLifecycleAssertWithin(t, nextBase, tmpFailure.Wrapper.TmpDir())
+	tmpFailure.DisposeSandboxScratch()
+	restoreBases()
+	t.Setenv("TMPDIR", processTemp)
 
 	// DisposeSandboxScratch owns both its cached fd layer and its fixture-local
 	// scratch without waiting for or signalling any process.
@@ -319,6 +342,19 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 		t.Fatalf("sandbox lifecycle trace escaped fixture: %#v", trace)
 	}
 	return trace
+}
+
+// sandboxLifecycleTree lists every path under base.
+func sandboxLifecycleTree(t *testing.T, base string) []string {
+	t.Helper()
+	var paths []string
+	if err := filepath.WalkDir(base, func(path string, _ os.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }
 
 func sandboxLifecyclePolicy(t *testing.T, mode sandbox.Mode, host sandbox.HostFacts, worktree string) *sandbox.ResolvedPolicy {

@@ -27,6 +27,8 @@ import (
 //     refuses the command.
 //     The one exception is the worktree root's own .git when the policy was
 //     built with it as a link: it must still be that link (gitLink.intact).
+//   - On bubblewrap, a read root named through a link inside a writable root
+//     must not lead elsewhere now: the sandbox shows the link as it is.
 //   - On bubblewrap, a protected git surface or worktree registry that is
 //     missing is then created beneath its root's descriptor with inert
 //     content, so the read-only bind that protects it pins a real file or
@@ -88,6 +90,13 @@ func (w *Wrapper) checkSpawn(names []string) error {
 	}
 	if rp.Backend != BackendBwrap {
 		return nil
+	}
+	if rp.Spawned.Read != ReadAnywhere {
+		for _, r := range rp.relinkedReadRoots() {
+			if at := rp.spawnedReadRootAt(r); holdingRoot(r, writeRoots) != "" && pathExists(r) && resolveExistingPrefix(r) != at {
+				return relocatedRefusal(rp, r)
+			}
+		}
 	}
 	registries := rp.readOnlyRegistries()
 	for _, p := range slices.Concat(registries, rp.pinnedSurfaces()) {

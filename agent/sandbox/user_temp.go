@@ -121,7 +121,7 @@ func (rp *ResolvedPolicy) CheckSessionDir(dir string) error {
 	if rp == nil || dir == "" {
 		return nil
 	}
-	if root := rp.writeRootAround(dir, true); root != "" {
+	if root := rootAround(rp.writableRoots(), dir, true); root != "" {
 		return rp.refuse(RefusalDefinitive,
 			fmt.Sprintf("the session directory %q is inside the writable root %q", dir, root))
 	}

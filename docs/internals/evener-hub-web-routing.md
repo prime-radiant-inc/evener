@@ -223,7 +223,9 @@ directory.
 An absolute path may also name a file in the session's named scratch
 directory, the tree its recorded meta names (`<base>/evener-<uid>/scratch/<tree
 root>/<sessionID>`, under the temp base the session's daemon recorded, this
-hub's own, or a world temp base). Tools write screenshots and other
+hub's own, or a world temp base; a session that has none there is served from an
+older tree, `<base>/evener-scratch-<tree root>/<sessionID>`, also while an older
+daemon runs it). Tools write screenshots and other
 session-local output there and name those files by absolute path in messages
 and tool results, so the transcript turns such a path into a document read the
 same way. The `<sessionID>` in that path is the session that owns the

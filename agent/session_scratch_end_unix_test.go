@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -510,5 +512,45 @@ func TestResumeReopensTheSameScratch(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(scratch, "notes.md")); err != nil {
 		t.Fatalf("the restored session's scratch lost its file: %v", err)
+	}
+}
+
+// A session whose scratch is in the base its meta records, which this process
+// would not look in by itself, reopens it there.
+func TestResumeReopensTheScratchInTheRecordedBase(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	meta := artifactRestoreMeta(t)
+	meta.ScratchTempDir = base
+	scratch := filepath.Join(base, "evener-scratch-"+meta.ID, meta.ID)
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, artifactRestoreConfig(t, t.TempDir()))
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	if got := mintRootScratch(t, sess); got != scratch {
+		t.Errorf("the resumed session's scratch is %s, its files are in %s", got, scratch)
+	}
+	if got := sess.Meta().ScratchTempDir; got != base {
+		t.Errorf("the resumed session records base %s, want %s", got, base)
+	}
+
+	child := artifactRestoreMeta(t)
+	child.ScratchTempDir = base
+	childScratch := filepath.Join(base, "evener-scratch-"+meta.ID, child.ID)
+	if err := os.MkdirAll(childScratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := delegatestore.Descriptor{ChildSessionID: child.ID, WorkingDir: testfs.CanonicalTempDir(t)}
+	restored, _, _, err := sess.restoreDelegateEnvironmentFor(descriptor, child, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := restored.(*execenv.LocalExecutionEnvironment)
+	t.Cleanup(func() { _ = env.EndSessionScratch() })
+	if got, _, err := env.EnsureSessionScratch(); err != nil || got != childScratch {
+		t.Errorf("the restored delegate's scratch is %s (%v), its files are in %s", got, err, childScratch)
 	}
 }

@@ -121,6 +121,11 @@ type LocalExecutionEnvironment struct {
 	// session swapping onto a clone carries it there with AdoptSessionScratch.
 	scratchRoot, scratchSession string
 
+	// scratchRecordedBase is the temp base that session's last run recorded
+	// (SetRecordedScratchBase), "" for none. Guarded by scratchMu, and it goes
+	// where the name above goes.
+	scratchRecordedBase string
+
 	// sandboxGrant, when its path is non-empty, is a single per-invocation grant
 	// (M7 escalation approve), threaded onto a short-lived clone by
 	// WithSandboxInvocationGrant. The clone's lazily-built sandboxFS widens

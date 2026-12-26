@@ -280,7 +280,7 @@ func (s *Session) restoreDelegateEnvironmentFor(descriptor delegatestore.Descrip
 		if envDir == "" {
 			return nil, "", false, errors.New("delegate has a persisted worktree but no restore root or working directory")
 		}
-		env, ownsFresh, err := s.prepareSubagentEnvironmentFor(envDir, policy, descriptor.ChildSessionID)
+		env, ownsFresh, err := s.prepareSubagentEnvironmentFor(envDir, policy, descriptor.ChildSessionID, meta.ScratchTempDir)
 		return env, envDir, ownsFresh, err
 	}
 	// A shared child (no worktree isolation, no per-delegate sandbox) ran on its
@@ -289,7 +289,7 @@ func (s *Session) restoreDelegateEnvironmentFor(descriptor delegatestore.Descrip
 	if shared := s.sharedRestoreEnvironment(descriptor); shared != nil {
 		return shared, strings.TrimSpace(descriptor.WorkingDir), false, nil
 	}
-	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(descriptor.WorkingDir, policy, descriptor.ChildSessionID)
+	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(descriptor.WorkingDir, policy, descriptor.ChildSessionID, meta.ScratchTempDir)
 	return env, strings.TrimSpace(descriptor.WorkingDir), ownsFresh, err
 }
 

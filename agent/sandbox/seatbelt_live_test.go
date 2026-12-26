@@ -1459,3 +1459,8 @@ func TestSeatbeltLiveWorktreeConfigLinkedAfterResolve(t *testing.T) {
 		})
 	}
 }
+
+func TestSeatbeltLiveNarrowedFolderCommits(t *testing.T) {
+	requireLiveSeatbelt(t)
+	testNarrowedFolderCommits(t, varTmpDir(t), RealProber{}.Probe())
+}

@@ -336,6 +336,41 @@ func TestDocFile_ServesAnUploadFromBeforeAResume(t *testing.T) {
 	}
 }
 
+// An upload in an older scratch tree is served at the path its link names, whether
+// the session has ended or an older daemon still runs it. The running session keeps
+// its tree when it is archived.
+func TestDocFile_ServesAnUploadFromAnOlderScratchTree(t *testing.T) {
+	web, _, sessionID, current := docScratchTestServer(t)
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	older := filepath.Join(agentsandbox.SessionScratchBaseOf(current), "evener-scratch-"+sessionID, sessionID)
+	upload := filepath.Join(older, "uploads", "note.md")
+	if err := os.MkdirAll(filepath.Dir(upload), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("uploaded to an older tree")
+	if err := os.WriteFile(upload, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir, now := t.TempDir(), time.Now()
+	writeRendezvous(t, runDir, startAliasRecoveryDaemon(t, sessionID, sessionID).entry)
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
+	roster.Refresh()
+	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	if err := archive.Set("", "session", sessionID, true, now); err != nil {
+		t.Fatal(err)
+	}
+	reconcileArchivedScratch(t.Context(), web.cfg.Past, archive, roster, now)
+	live := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Past: web.cfg.Past, Roster: roster})
+	for state, web := range map[string]*WebServer{"ended": web, "running": live} {
+		rec := docRawRequest(t, web, sessionID, upload)
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), content) {
+			t.Errorf("%s: the upload is not served: %d %q", state, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 // A planted tree must not be served. Scratch bases are shared temp dirs: once
 // an archived session's real tree is gone, another local user can create the
 // same tree and session names and fill them with files. The doc route accepts

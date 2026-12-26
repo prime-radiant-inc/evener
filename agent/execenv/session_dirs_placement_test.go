@@ -3,6 +3,7 @@
 package execenv
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -178,6 +179,37 @@ func TestAResumedSessionReopensTheScratchThatHoldsItsFiles(t *testing.T) {
 				t.Errorf("the resumed session's scratch is %s, its files are in %s", resumed, earlier)
 			}
 		})
+	}
+}
+
+// A session whose scratch is in an older tree keeps working there, also when only
+// its record says which base that is in.
+func TestAResumedSessionReopensAnOlderScratch(t *testing.T) {
+	for name, provision := range scratchProvisions {
+		for _, recorded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recorded %v", name, recorded), func(t *testing.T) {
+				base := openTempBase(t, filepath.Join(testfs.CanonicalTempDir(t), "base"))
+				t.Setenv("TMPDIR", base)
+				t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
+				env := NewLocalExecutionEnvironment(testfs.CanonicalTempDir(t))
+				env.SetScratchIdentity("ROOT", "S1")
+				if recorded {
+					base = testfs.CanonicalTempDir(t)
+					env.SetRecordedScratchBase(base)
+				}
+				t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+				earlier := filepath.Join(base, "evener-scratch-ROOT", "S1")
+				if err := os.MkdirAll(earlier, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if dir := provision(t, env); dir != earlier {
+					t.Errorf("the resumed session's scratch is %s, its files are in %s", dir, earlier)
+				}
+				if env.SessionScratchBase() != base || env.SessionScratchTreeRoot() != "ROOT" {
+					t.Errorf("recorded base %s and root %s", env.SessionScratchBase(), env.SessionScratchTreeRoot())
+				}
+			})
+		}
 	}
 }
 
