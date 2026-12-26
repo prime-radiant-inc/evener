@@ -173,9 +173,8 @@ func TestGenerate_ParallelToolCalls_ExecuteConcurrently(t *testing.T) {
 
 		started := make(chan struct{}, 2)
 		release := make(chan struct{})
-		exec := func(name string) func(ctx context.Context, args any) (any, error) {
-			return func(ctx context.Context, args any) (any, error) {
-				_ = args
+		exec := func(name string) func(context.Context, any) (any, error) {
+			return func(ctx context.Context, _ any) (any, error) {
 				select {
 				case started <- struct{}{}:
 				case <-ctx.Done():
@@ -212,8 +211,7 @@ func TestGenerate_ParallelToolCalls_ExecuteConcurrently(t *testing.T) {
 
 		// If tool calls aren't executed concurrently, the first execution blocks and the
 		// second never starts. Use a timeout on each receive so a serial implementation
-		// produces a clean, attributable failure rather than a silent hang until the
-		// global test timeout.
+		// produces a clean, attributable failure instead of hanging.
 		for i := range 2 {
 			select {
 			case <-started:
@@ -550,78 +548,51 @@ func TestGenerate_ToolLoop(t *testing.T) {
 	t.Parallel()
 	rounds := func(n int) *int { return &n }
 
-	var (
-		toolResultSeen      bool
-		toolResultErrored   bool
-		schemaErrSeen       bool
-		schemaErrContent    bool
-		schemaExecs         atomic.Int32
-		retryUnexpectedMsg  bool
-		retryResultSeen     bool
-		retryExecs          atomic.Int32
-		callCtx             ToolCallContext
-		callCtxOK           bool
-		repairCalled        bool
-		repairedResultOK    bool
-		repairFailedErrSeen bool
-		unknownErrSeen      atomic.Bool
-		execErrNonError     bool
-		execErrContentBad   bool
-		stopFinishExecuted  bool
-	)
-
-	multiStepCalls := make([]func(Request) (Response, error), 0, 4)
-	for i := 1; i <= 3; i++ {
-		multiStepCalls = append(multiStepCalls, toolCallStep(toolCall(
-			fmt.Sprintf("call_%d", i), "step_tool", fmt.Sprintf(`{"step":%d}`, i),
-		)))
-	}
-	multiStepCalls = append(multiStepCalls, func(Request) (Response, error) {
-		return Response{Message: Assistant("done after 3 rounds"), Finish: FinishReason{Reason: "stop"}}, nil
-	})
-
 	cases := []toolLoopCase{
-		{
-			name:      "executes tools and continues",
-			prompt:    "compute",
-			maxRounds: rounds(1),
-			tools:     []Tool{addTool(sumAdd)},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("call1", "add", `{"a":1,"b":2}`)),
-				func(req Request) (Response, error) {
-					r, ok := toolResultFor(req, "call1")
-					toolResultSeen = ok
-					toolResultErrored = ok && r.IsError
-					return Response{Message: Assistant("Done")}, nil
+		func() toolLoopCase {
+			var toolResultSeen, toolResultErrored bool
+			return toolLoopCase{
+				name:      "executes tools and continues",
+				prompt:    "compute",
+				maxRounds: rounds(1),
+				tools:     []Tool{addTool(sumAdd)},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("call1", "add", `{"a":1,"b":2}`)),
+					func(req Request) (Response, error) {
+						r, ok := toolResultFor(req, "call1")
+						toolResultSeen = ok
+						toolResultErrored = ok && r.IsError
+						return Response{Message: Assistant("Done")}, nil
+					},
 				},
-			},
-			check: func(t *testing.T, res *GenerateResult, _ []Request) {
-				if !toolResultSeen {
-					t.Fatalf("expected tool result message in continuation request")
-				}
-				if toolResultErrored {
-					t.Fatalf("unexpected tool error in continuation request")
-				}
-				if strings.TrimSpace(res.Text) != "Done" {
-					t.Fatalf("text: %q", res.Text)
-				}
-				if len(res.Steps) != 2 {
-					t.Fatalf("steps: got %d want 2", len(res.Steps))
-				}
-				if len(res.Steps[0].ToolCalls) != 1 {
-					t.Fatalf("tool calls: got %d want 1", len(res.Steps[0].ToolCalls))
-				}
-				if len(res.Steps[0].ToolResults) != 1 {
-					t.Fatalf("tool results: got %d want 1", len(res.Steps[0].ToolResults))
-				}
-				if res.Steps[0].ToolResults[0].IsError {
-					t.Fatalf("unexpected tool error: %+v", res.Steps[0].ToolResults[0])
-				}
-				if res.Steps[0].ToolResults[0].Content != 3 {
-					t.Fatalf("tool result = %v, want 3", res.Steps[0].ToolResults[0].Content)
-				}
-			},
-		},
+				check: func(t *testing.T, res *GenerateResult, _ []Request) {
+					if !toolResultSeen {
+						t.Fatalf("expected tool result message in continuation request")
+					}
+					if toolResultErrored {
+						t.Fatalf("unexpected tool error in continuation request")
+					}
+					if strings.TrimSpace(res.Text) != "Done" {
+						t.Fatalf("text: %q", res.Text)
+					}
+					if len(res.Steps) != 2 {
+						t.Fatalf("steps: got %d want 2", len(res.Steps))
+					}
+					if len(res.Steps[0].ToolCalls) != 1 {
+						t.Fatalf("tool calls: got %d want 1", len(res.Steps[0].ToolCalls))
+					}
+					if len(res.Steps[0].ToolResults) != 1 {
+						t.Fatalf("tool results: got %d want 1", len(res.Steps[0].ToolResults))
+					}
+					if res.Steps[0].ToolResults[0].IsError {
+						t.Fatalf("unexpected tool error: %+v", res.Steps[0].ToolResults[0])
+					}
+					if res.Steps[0].ToolResults[0].Content != 3 {
+						t.Fatalf("tool result = %v, want 3", res.Steps[0].ToolResults[0].Content)
+					}
+				},
+			}
+		}(),
 		{
 			name:   "passive tool call returns calls without looping",
 			prompt: "do",
@@ -646,41 +617,45 @@ func TestGenerate_ToolLoop(t *testing.T) {
 				}
 			},
 		},
-		{
-			name:      "invalid tool arguments return an error result without executing",
-			prompt:    "compute",
-			maxRounds: rounds(1),
-			tools: []Tool{addTool(func(context.Context, any) (any, error) {
-				schemaExecs.Add(1)
-				return 0, nil
-			})},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("call1", "add", `{"a":"nope","b":2}`)),
-				func(req Request) (Response, error) {
-					r, ok := toolResultFor(req, "call1")
-					schemaErrSeen = ok && r.IsError
-					if ok {
-						content, _ := r.Content.(string)
-						schemaErrContent = content != ""
-					}
-					return Response{Message: Assistant("ok")}, nil
+		func() toolLoopCase {
+			var schemaErrSeen, schemaErrContent bool
+			var schemaExecs atomic.Int32
+			return toolLoopCase{
+				name:      "invalid tool arguments return an error result without executing",
+				prompt:    "compute",
+				maxRounds: rounds(1),
+				tools: []Tool{addTool(func(context.Context, any) (any, error) {
+					schemaExecs.Add(1)
+					return 0, nil
+				})},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("call1", "add", `{"a":"nope","b":2}`)),
+					func(req Request) (Response, error) {
+						r, ok := toolResultFor(req, "call1")
+						schemaErrSeen = ok && r.IsError
+						if ok {
+							content, _ := r.Content.(string)
+							schemaErrContent = content != ""
+						}
+						return Response{Message: Assistant("ok")}, nil
+					},
 				},
-			},
-			check: func(t *testing.T, res *GenerateResult, _ []Request) {
-				if !schemaErrSeen {
-					t.Fatalf("expected is_error=true tool result in continuation request")
-				}
-				if !schemaErrContent {
-					t.Fatalf("expected validation error content")
-				}
-				if schemaExecs.Load() != 0 {
-					t.Fatalf("expected tool not to execute; execCalls=%d", schemaExecs.Load())
-				}
-				if strings.TrimSpace(res.Text) != "ok" {
-					t.Fatalf("text: %q", res.Text)
-				}
-			},
-		},
+				check: func(t *testing.T, res *GenerateResult, _ []Request) {
+					if !schemaErrSeen {
+						t.Fatalf("expected is_error=true tool result in continuation request")
+					}
+					if !schemaErrContent {
+						t.Fatalf("expected validation error content")
+					}
+					if schemaExecs.Load() != 0 {
+						t.Fatalf("expected tool not to execute; execCalls=%d", schemaExecs.Load())
+					}
+					if strings.TrimSpace(res.Text) != "ok" {
+						t.Fatalf("text: %q", res.Text)
+					}
+				},
+			}
+		}(),
 		{
 			name:      "zero max tool rounds disables auto execution",
 			prompt:    "compute",
@@ -703,173 +678,190 @@ func TestGenerate_ToolLoop(t *testing.T) {
 				}
 			},
 		},
-		{
-			name:      "retries apply per step rather than the whole operation",
-			prompt:    "hi",
-			maxRounds: rounds(1),
-			retry: &RetryPolicy{
-				MaxRetries: 1,
-				BaseDelay:  time.Millisecond,
-				MaxDelay:   time.Millisecond,
-				Jitter:     false,
-			},
-			sleep: func(context.Context, time.Duration) error { return nil },
-			tools: []Tool{{
-				Definition: ToolDefinition{Name: "t1", Parameters: map[string]any{"type": "object", "properties": map[string]any{}}},
-				Execute: func(context.Context, any) (any, error) {
-					retryExecs.Add(1)
-					return "done", nil
+		func() toolLoopCase {
+			var retryUnexpectedMsg, retryResultSeen bool
+			var retryExecs atomic.Int32
+			return toolLoopCase{
+				name:      "retries apply per step rather than the whole operation",
+				prompt:    "hi",
+				maxRounds: rounds(1),
+				retry: &RetryPolicy{
+					MaxRetries: 1,
+					BaseDelay:  time.Millisecond,
+					MaxDelay:   time.Millisecond,
+					Jitter:     false,
 				},
-			}},
-			steps: []func(Request) (Response, error){
-				func(req Request) (Response, error) {
-					for _, m := range req.Messages {
-						if m.Role == RoleTool {
-							retryUnexpectedMsg = true
-						}
-					}
-					return toolCallResponse(toolCall("call1", "t1", `{}`)), nil
-				},
-				func(req Request) (Response, error) {
-					_, ok := toolResultFor(req, "call1")
-					retryResultSeen = ok
-					return Response{}, ErrorFromHTTPStatus("openai", 429, "rate limited", map[string]any{"error": "rate limited"}, nil)
-				},
-				textStep("ok"),
-			},
-			check: func(t *testing.T, _ *GenerateResult, reqs []Request) {
-				if retryUnexpectedMsg {
-					t.Fatalf("unexpected tool results in step-1 request")
-				}
-				if !retryResultSeen {
-					t.Fatalf("expected tool result message in step-2 request")
-				}
-				if retryExecs.Load() != 1 {
-					t.Fatalf("tool execute count: got %d want 1", retryExecs.Load())
-				}
-				if len(reqs) != 3 {
-					t.Fatalf("adapter calls: got %d want 3", len(reqs))
-				}
-			},
-		},
-		{
-			name:      "tool call context is available in the handler",
-			prompt:    "do",
-			maxRounds: rounds(1),
-			tools: []Tool{{
-				Definition: ToolDefinition{Name: "t1"},
-				Execute: func(ctx context.Context, _ any) (any, error) {
-					callCtx, callCtxOK = ToolCallContextFromCtx(ctx)
-					return "done", nil
-				},
-			}},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("call1", "t1", `{}`)),
-				textStep("ok"),
-			},
-			check: func(t *testing.T, _ *GenerateResult, _ []Request) {
-				if !callCtxOK {
-					t.Fatalf("ToolCallContextFromCtx returned ok=false")
-				}
-				if callCtx.ToolCallID != "call1" {
-					t.Fatalf("ToolCallID: %q, want %q", callCtx.ToolCallID, "call1")
-				}
-				if len(callCtx.Messages) == 0 {
-					t.Fatalf("Messages is empty")
-				}
-			},
-		},
-		{
-			name:      "repair fixes invalid arguments",
-			prompt:    "compute",
-			maxRounds: rounds(1),
-			tools:     []Tool{addTool(sumAdd)},
-			repair: func(context.Context, ToolCallData, error) (json.RawMessage, error) {
-				repairCalled = true
-				return json.RawMessage(`{"a":1,"b":2}`), nil
-			},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("call1", "add", `{"a":"nope","b":2}`)),
-				func(req Request) (Response, error) {
-					r, ok := toolResultFor(req, "call1")
-					repairedResultOK = ok && !r.IsError
-					return Response{Message: Assistant("ok")}, nil
-				},
-			},
-			check: func(t *testing.T, _ *GenerateResult, _ []Request) {
-				if !repairCalled {
-					t.Fatalf("RepairToolCall was not called")
-				}
-				if !repairedResultOK {
-					t.Fatalf("expected non-error tool result for call1 after repair")
-				}
-			},
-		},
-		{
-			name:      "failed repair sends an error result to the model",
-			prompt:    "compute",
-			maxRounds: rounds(1),
-			tools: []Tool{addTool(func(context.Context, any) (any, error) {
-				return 0, nil
-			})},
-			repair: func(context.Context, ToolCallData, error) (json.RawMessage, error) {
-				return nil, errors.New("cannot repair")
-			},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("call1", "add", `{"a":"nope","b":2}`)),
-				func(req Request) (Response, error) {
-					for _, m := range req.Messages {
-						if m.Role != RoleTool {
-							continue
-						}
-						for _, p := range m.Content {
-							if p.Kind == ContentToolResult && p.ToolResult != nil && p.ToolResult.IsError {
-								repairFailedErrSeen = true
+				sleep: func(context.Context, time.Duration) error { return nil },
+				tools: []Tool{{
+					Definition: ToolDefinition{Name: "t1", Parameters: map[string]any{"type": "object", "properties": map[string]any{}}},
+					Execute: func(context.Context, any) (any, error) {
+						retryExecs.Add(1)
+						return "done", nil
+					},
+				}},
+				steps: []func(Request) (Response, error){
+					func(req Request) (Response, error) {
+						for _, m := range req.Messages {
+							if m.Role == RoleTool {
+								retryUnexpectedMsg = true
 							}
 						}
-					}
-					return Response{Message: Assistant("ok")}, nil
+						return toolCallResponse(toolCall("call1", "t1", `{}`)), nil
+					},
+					func(req Request) (Response, error) {
+						_, ok := toolResultFor(req, "call1")
+						retryResultSeen = ok
+						return Response{}, ErrorFromHTTPStatus("openai", 429, "rate limited", map[string]any{"error": "rate limited"}, nil)
+					},
+					textStep("ok"),
 				},
-			},
-			check: func(t *testing.T, _ *GenerateResult, _ []Request) {
-				if !repairFailedErrSeen {
-					t.Fatalf("expected error tool result")
-				}
-			},
-		},
-		{
-			name:      "unknown tool call sends an error result to the model",
-			prompt:    "go",
-			maxRounds: rounds(1),
-			tools: []Tool{{
-				Definition: ToolDefinition{Name: "t1"},
-				Execute:    func(context.Context, any) (any, error) { return "x", nil },
-			}},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("c1", "missing", `{}`)),
-				func(req Request) (Response, error) {
-					for _, m := range req.Messages {
-						if m.Role != RoleTool {
-							continue
-						}
-						for _, p := range m.Content {
-							if p.Kind == ContentToolResult && p.ToolResult != nil && p.ToolResult.IsError {
-								unknownErrSeen.Store(true)
+				check: func(t *testing.T, _ *GenerateResult, reqs []Request) {
+					if retryUnexpectedMsg {
+						t.Fatalf("unexpected tool results in step-1 request")
+					}
+					if !retryResultSeen {
+						t.Fatalf("expected tool result message in step-2 request")
+					}
+					if retryExecs.Load() != 1 {
+						t.Fatalf("tool execute count: got %d want 1", retryExecs.Load())
+					}
+					if len(reqs) != 3 {
+						t.Fatalf("adapter calls: got %d want 3", len(reqs))
+					}
+				},
+			}
+		}(),
+		func() toolLoopCase {
+			var callCtx ToolCallContext
+			var callCtxOK bool
+			return toolLoopCase{
+				name:      "tool call context is available in the handler",
+				prompt:    "do",
+				maxRounds: rounds(1),
+				tools: []Tool{{
+					Definition: ToolDefinition{Name: "t1"},
+					Execute: func(ctx context.Context, _ any) (any, error) {
+						callCtx, callCtxOK = ToolCallContextFromCtx(ctx)
+						return "done", nil
+					},
+				}},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("call1", "t1", `{}`)),
+					textStep("ok"),
+				},
+				check: func(t *testing.T, _ *GenerateResult, _ []Request) {
+					if !callCtxOK {
+						t.Fatalf("ToolCallContextFromCtx returned ok=false")
+					}
+					if callCtx.ToolCallID != "call1" {
+						t.Fatalf("ToolCallID: %q, want %q", callCtx.ToolCallID, "call1")
+					}
+					if len(callCtx.Messages) == 0 {
+						t.Fatalf("Messages is empty")
+					}
+				},
+			}
+		}(),
+		func() toolLoopCase {
+			var repairCalled, repairedResultOK bool
+			return toolLoopCase{
+				name:      "repair fixes invalid arguments",
+				prompt:    "compute",
+				maxRounds: rounds(1),
+				tools:     []Tool{addTool(sumAdd)},
+				repair: func(context.Context, ToolCallData, error) (json.RawMessage, error) {
+					repairCalled = true
+					return json.RawMessage(`{"a":1,"b":2}`), nil
+				},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("call1", "add", `{"a":"nope","b":2}`)),
+					func(req Request) (Response, error) {
+						r, ok := toolResultFor(req, "call1")
+						repairedResultOK = ok && !r.IsError
+						return Response{Message: Assistant("ok")}, nil
+					},
+				},
+				check: func(t *testing.T, _ *GenerateResult, _ []Request) {
+					if !repairCalled {
+						t.Fatalf("RepairToolCall was not called")
+					}
+					if !repairedResultOK {
+						t.Fatalf("expected non-error tool result for call1 after repair")
+					}
+				},
+			}
+		}(),
+		func() toolLoopCase {
+			var repairFailedErrSeen bool
+			return toolLoopCase{
+				name:      "failed repair sends an error result to the model",
+				prompt:    "compute",
+				maxRounds: rounds(1),
+				tools: []Tool{addTool(func(context.Context, any) (any, error) {
+					return 0, nil
+				})},
+				repair: func(context.Context, ToolCallData, error) (json.RawMessage, error) {
+					return nil, errors.New("cannot repair")
+				},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("call1", "add", `{"a":"nope","b":2}`)),
+					func(req Request) (Response, error) {
+						for _, m := range req.Messages {
+							if m.Role != RoleTool {
+								continue
+							}
+							for _, p := range m.Content {
+								if p.Kind == ContentToolResult && p.ToolResult != nil && p.ToolResult.IsError {
+									repairFailedErrSeen = true
+								}
 							}
 						}
-					}
-					return Response{Message: Assistant("ok")}, nil
+						return Response{Message: Assistant("ok")}, nil
+					},
 				},
-			},
-			check: func(t *testing.T, res *GenerateResult, _ []Request) {
-				if strings.TrimSpace(res.Text) != "ok" {
-					t.Fatalf("text: %q", res.Text)
-				}
-				if !unknownErrSeen.Load() {
-					t.Fatalf("expected error tool result to be sent to model for unknown tool call")
-				}
-			},
-		},
+				check: func(t *testing.T, _ *GenerateResult, _ []Request) {
+					if !repairFailedErrSeen {
+						t.Fatalf("expected error tool result")
+					}
+				},
+			}
+		}(),
+		func() toolLoopCase {
+			var unknownErrSeen atomic.Bool
+			return toolLoopCase{
+				name:      "unknown tool call sends an error result to the model",
+				prompt:    "go",
+				maxRounds: rounds(1),
+				tools: []Tool{{
+					Definition: ToolDefinition{Name: "t1"},
+					Execute:    func(context.Context, any) (any, error) { return "x", nil },
+				}},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("c1", "missing", `{}`)),
+					func(req Request) (Response, error) {
+						for _, m := range req.Messages {
+							if m.Role != RoleTool {
+								continue
+							}
+							for _, p := range m.Content {
+								if p.Kind == ContentToolResult && p.ToolResult != nil && p.ToolResult.IsError {
+									unknownErrSeen.Store(true)
+								}
+							}
+						}
+						return Response{Message: Assistant("ok")}, nil
+					},
+				},
+				check: func(t *testing.T, res *GenerateResult, _ []Request) {
+					if strings.TrimSpace(res.Text) != "ok" {
+						t.Fatalf("text: %q", res.Text)
+					}
+					if !unknownErrSeen.Load() {
+						t.Fatalf("expected error tool result to be sent to model for unknown tool call")
+					}
+				},
+			}
+		}(),
 		{
 			name:      "stop when halts after the configured step count",
 			prompt:    "go",
@@ -890,94 +882,108 @@ func TestGenerate_ToolLoop(t *testing.T) {
 				}
 			},
 		},
-		{
-			name:      "tool execution error is sent as an error result",
-			provider:  "mock",
-			model:     "test",
-			prompt:    "use the tool",
-			maxRounds: rounds(2),
-			tools: []Tool{{
-				Definition: ToolDefinition{Name: "failing_tool", Parameters: map[string]any{"type": "object", "properties": map[string]any{}}},
-				Execute: func(context.Context, any) (any, error) {
-					return nil, errors.New("something went wrong")
-				},
-			}},
-			steps: []func(Request) (Response, error){
-				toolCallStep(toolCall("call_1", "failing_tool", `{}`)),
-				func(req Request) (Response, error) {
-					for _, m := range req.Messages {
-						if m.Role != RoleTool {
-							continue
-						}
-						for _, p := range m.Content {
-							if p.Kind != ContentToolResult || p.ToolResult == nil {
+		func() toolLoopCase {
+			var execErrNonError, execErrContentBad bool
+			return toolLoopCase{
+				name:      "tool execution error is sent as an error result",
+				provider:  "mock",
+				model:     "test",
+				prompt:    "use the tool",
+				maxRounds: rounds(2),
+				tools: []Tool{{
+					Definition: ToolDefinition{Name: "failing_tool", Parameters: map[string]any{"type": "object", "properties": map[string]any{}}},
+					Execute: func(context.Context, any) (any, error) {
+						return nil, errors.New("something went wrong")
+					},
+				}},
+				steps: []func(Request) (Response, error){
+					toolCallStep(toolCall("call_1", "failing_tool", `{}`)),
+					func(req Request) (Response, error) {
+						for _, m := range req.Messages {
+							if m.Role != RoleTool {
 								continue
 							}
-							if !p.ToolResult.IsError {
-								execErrNonError = true
-							}
-							content, _ := p.ToolResult.Content.(string)
-							if !strings.Contains(content, "something went wrong") {
-								execErrContentBad = true
+							for _, p := range m.Content {
+								if p.Kind != ContentToolResult || p.ToolResult == nil {
+									continue
+								}
+								if !p.ToolResult.IsError {
+									execErrNonError = true
+								}
+								content, _ := p.ToolResult.Content.(string)
+								if !strings.Contains(content, "something went wrong") {
+									execErrContentBad = true
+								}
 							}
 						}
-					}
-					return Response{Message: Assistant("recovered"), Finish: FinishReason{Reason: FinishReasonStop}}, nil
+						return Response{Message: Assistant("recovered"), Finish: FinishReason{Reason: FinishReasonStop}}, nil
+					},
 				},
-			},
-			check: func(t *testing.T, res *GenerateResult, reqs []Request) {
-				if res.Text != "recovered" {
-					t.Fatalf("text = %q, want %q", res.Text, "recovered")
-				}
-				if len(reqs) != 2 {
-					t.Fatalf("adapter calls: got %d want 2", len(reqs))
-				}
-				if execErrNonError {
-					t.Fatalf("expected is_error=true in tool result")
-				}
-				if execErrContentBad {
-					t.Fatalf("error content did not contain the tool error")
-				}
-			},
-		},
-		{
-			name:      "multi-step tool loop runs three rounds",
-			provider:  "mock",
-			model:     "test",
-			prompt:    "run steps",
-			maxRounds: rounds(5),
-			tools: []Tool{{
-				Definition: ToolDefinition{
-					Name:        "step_tool",
-					Description: "a multi-step tool",
-					Parameters:  map[string]any{"type": "object", "properties": map[string]any{"step": map[string]any{"type": "integer"}}},
-				},
-				Execute: func(_ context.Context, args any) (any, error) {
-					m, _ := args.(map[string]any)
-					return fmt.Sprintf("completed step %v", m["step"]), nil
-				},
-			}},
-			steps: multiStepCalls,
-			check: func(t *testing.T, res *GenerateResult, reqs []Request) {
-				if len(res.Steps) != 4 {
-					t.Fatalf("steps = %d, want 4", len(res.Steps))
-				}
-				for i := range 3 {
-					if len(res.Steps[i].ToolResults) != 1 {
-						t.Fatalf("step %d tool results = %d, want 1", i, len(res.Steps[i].ToolResults))
+				check: func(t *testing.T, res *GenerateResult, reqs []Request) {
+					if res.Text != "recovered" {
+						t.Fatalf("text = %q, want %q", res.Text, "recovered")
 					}
-					if res.Steps[i].ToolResults[0].IsError {
-						t.Fatalf("step %d tool result is_error", i)
+					if len(reqs) != 2 {
+						t.Fatalf("adapter calls: got %d want 2", len(reqs))
 					}
-				}
-				if res.Text != "done after 3 rounds" {
-					t.Fatalf("final text = %q", res.Text)
-				}
-				if len(reqs) != 4 {
-					t.Fatalf("adapter calls: got %d want 4", len(reqs))
-				}
-			},
-		},
+					if execErrNonError {
+						t.Fatalf("expected is_error=true in tool result")
+					}
+					if execErrContentBad {
+						t.Fatalf("error content did not contain the tool error")
+					}
+				},
+			}
+		}(),
+		func() toolLoopCase {
+			multiStepCalls := make([]func(Request) (Response, error), 0, 4)
+			for i := 1; i <= 3; i++ {
+				multiStepCalls = append(multiStepCalls, toolCallStep(toolCall(
+					fmt.Sprintf("call_%d", i), "step_tool", fmt.Sprintf(`{"step":%d}`, i),
+				)))
+			}
+			multiStepCalls = append(multiStepCalls, func(Request) (Response, error) {
+				return Response{Message: Assistant("done after 3 rounds"), Finish: FinishReason{Reason: "stop"}}, nil
+			})
+			return toolLoopCase{
+				name:      "multi-step tool loop runs three rounds",
+				provider:  "mock",
+				model:     "test",
+				prompt:    "run steps",
+				maxRounds: rounds(5),
+				tools: []Tool{{
+					Definition: ToolDefinition{
+						Name:        "step_tool",
+						Description: "a multi-step tool",
+						Parameters:  map[string]any{"type": "object", "properties": map[string]any{"step": map[string]any{"type": "integer"}}},
+					},
+					Execute: func(_ context.Context, args any) (any, error) {
+						m, _ := args.(map[string]any)
+						return fmt.Sprintf("completed step %v", m["step"]), nil
+					},
+				}},
+				steps: multiStepCalls,
+				check: func(t *testing.T, res *GenerateResult, reqs []Request) {
+					if len(res.Steps) != 4 {
+						t.Fatalf("steps = %d, want 4", len(res.Steps))
+					}
+					for i := range 3 {
+						if len(res.Steps[i].ToolResults) != 1 {
+							t.Fatalf("step %d tool results = %d, want 1", i, len(res.Steps[i].ToolResults))
+						}
+						if res.Steps[i].ToolResults[0].IsError {
+							t.Fatalf("step %d tool result is_error", i)
+						}
+					}
+					if res.Text != "done after 3 rounds" {
+						t.Fatalf("final text = %q", res.Text)
+					}
+					if len(reqs) != 4 {
+						t.Fatalf("adapter calls: got %d want 4", len(reqs))
+					}
+				},
+			}
+		}(),
 		{
 			name:      "step tool calls have parsed arguments",
 			prompt:    "what's the weather?",
@@ -1011,43 +1017,46 @@ func TestGenerate_ToolLoop(t *testing.T) {
 				}
 			},
 		},
-		{
-			name:      "tool calls with stop finish do not execute",
-			prompt:    "weather?",
-			maxRounds: rounds(1),
-			tools: []Tool{{
-				Definition: ToolDefinition{
-					Name:        "get_weather",
-					Description: "Get weather",
-					Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+		func() toolLoopCase {
+			var stopFinishExecuted bool
+			return toolLoopCase{
+				name:      "tool calls with stop finish do not execute",
+				prompt:    "weather?",
+				maxRounds: rounds(1),
+				tools: []Tool{{
+					Definition: ToolDefinition{
+						Name:        "get_weather",
+						Description: "Get weather",
+						Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+					},
+					Execute: func(context.Context, any) (any, error) {
+						stopFinishExecuted = true
+						return "sunny", nil
+					},
+				}},
+				steps: []func(Request) (Response, error){
+					func(Request) (Response, error) {
+						call := toolCall("call_1", "get_weather", `{}`)
+						return Response{
+							Message: Message{Role: RoleAssistant, Content: []ContentPart{
+								{Kind: ContentText, Text: "Here is the weather"},
+								{Kind: ContentToolCall, ToolCall: &call},
+							}},
+							Finish: FinishReason{Reason: FinishReasonStop, Raw: "stop"},
+							Usage:  Usage{InputTokens: 10, OutputTokens: 20, TotalTokens: 30},
+						}, nil
+					},
 				},
-				Execute: func(context.Context, any) (any, error) {
-					stopFinishExecuted = true
-					return "sunny", nil
+				check: func(t *testing.T, res *GenerateResult, _ []Request) {
+					if stopFinishExecuted {
+						t.Fatalf("tool was executed but finish_reason was 'stop', not 'tool_calls'")
+					}
+					if len(res.ToolCalls) == 0 {
+						t.Fatalf("expected tool calls in result even though they weren't executed")
+					}
 				},
-			}},
-			steps: []func(Request) (Response, error){
-				func(Request) (Response, error) {
-					call := toolCall("call_1", "get_weather", `{}`)
-					return Response{
-						Message: Message{Role: RoleAssistant, Content: []ContentPart{
-							{Kind: ContentText, Text: "Here is the weather"},
-							{Kind: ContentToolCall, ToolCall: &call},
-						}},
-						Finish: FinishReason{Reason: FinishReasonStop, Raw: "stop"},
-						Usage:  Usage{InputTokens: 10, OutputTokens: 20, TotalTokens: 30},
-					}, nil
-				},
-			},
-			check: func(t *testing.T, res *GenerateResult, _ []Request) {
-				if stopFinishExecuted {
-					t.Error("tool was executed but finish_reason was 'stop', not 'tool_calls'")
-				}
-				if len(res.ToolCalls) == 0 {
-					t.Error("expected tool calls in result even though they weren't executed")
-				}
-			},
-		},
+			}
+		}(),
 	}
 
 	for _, tc := range cases {
