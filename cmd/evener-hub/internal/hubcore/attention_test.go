@@ -124,15 +124,6 @@ func TestAttentionWatcher_DiffEmitsOncePerChangeAndSeedsSilently(t *testing.T) {
 	}
 }
 
-func TestDeriveAttention_CarriesAskPending(t *testing.T) {
-	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{SessionID: "01A", Status: "awaiting", PendingAsk: true}}
-	entries, _ := DeriveAttention(metas, live, nil)
-	if !entries["01A"].AskPending {
-		t.Fatalf("expected AttentionEntry.AskPending=true, got %+v", entries["01A"])
-	}
-}
-
 // TestDeriveAttention_CarriesNeedsResponse: a session that rests
 // awaiting without a pending question ended its turn with needs_response, and
 // the entry says so, so a client can treat a needs-your-reply like a question.
@@ -158,69 +149,6 @@ func TestDeriveAttention_CarriesNeedsResponse(t *testing.T) {
 		if got := entries["01A"].NeedsResponse; got != tc.want {
 			t.Fatalf("%s: NeedsResponse = %v, want %v (entry %+v)", tc.name, got, tc.want, entries["01A"])
 		}
-	}
-}
-
-// TestDeriveAttention_CarriesAwaitingAnswer: a send_and_await_answer
-// raise needs a person without a pending ask_user question. The attention
-// entry says so, is needs_you, and is not the legacy needs_response rest.
-func TestDeriveAttention_CarriesAwaitingAnswer(t *testing.T) {
-	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	entries, sum := DeriveAttention(metas, []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true}}, nil)
-	e := entries["01A"]
-	if e.Level != "needs_you" || !e.AwaitingAnswer || e.NeedsResponse || e.AskPending {
-		t.Fatalf("entry = %+v, want needs_you carrying AwaitingAnswer alone", e)
-	}
-	if sum.NeedsYou != 1 {
-		t.Fatalf("summary = %+v, want one needs-you session", sum)
-	}
-}
-
-// TestDeriveAttention_CarriesApprovalPending: the attention entry says
-// why an escalation-promoted session needs you, beside the promotion, so a
-// client can show an approval.
-func TestDeriveAttention_CarriesApprovalPending(t *testing.T) {
-	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusActive, PendingEscalation: true}}
-	entries, _ := DeriveAttention(metas, live, nil)
-	if got := entries["01A"]; !got.ApprovalPending || got.Level != "needs_you" {
-		t.Fatalf("entry = %+v, want ApprovalPending at level needs_you", got)
-	}
-	live = []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusActive}}
-	entries, _ = DeriveAttention(metas, live, nil)
-	if entries["01A"].ApprovalPending {
-		t.Fatalf("entry without an escalation carries ApprovalPending: %+v", entries["01A"])
-	}
-}
-
-func TestDeriveAttention_PendingEscalationPromotesToNeedsYou(t *testing.T) {
-	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	// A sandbox escalation blocks MID-TURN, so the daemon status is still "active"
-	// (level "working"). The pending-escalation flag must promote it to needs_you so
-	// the owning session lights up cross-session.
-	live := []LiveEntry{{SessionID: "01A", Status: "active", PendingEscalation: true}}
-	entries, sum := DeriveAttention(metas, live, nil)
-	if entries["01A"].Level != "needs_you" {
-		t.Fatalf("a pending escalation must promote an active session to needs_you, got %+v", entries["01A"])
-	}
-	if sum.NeedsYou != 1 || sum.Working != 0 {
-		t.Fatalf("summary must count it as needs_you, got %+v", sum)
-	}
-
-	// Clearing the escalation returns it to working (no residual attention).
-	live = []LiveEntry{{SessionID: "01A", Status: "active", PendingEscalation: false}}
-	entries, sum = DeriveAttention(metas, live, nil)
-	if entries["01A"].Level != "working" || sum.NeedsYou != 0 {
-		t.Fatalf("clearing the escalation must return the session to working, got %+v / %+v", entries["01A"], sum)
-	}
-}
-
-func TestDeriveAttention_PendingEscalationNeverDowngradesError(t *testing.T) {
-	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusSystemError, PendingEscalation: true}}
-	entries, _ := DeriveAttention(metas, live, nil)
-	if entries["01A"].Level != "error" {
-		t.Fatalf("a pending escalation must not downgrade an error state, got %+v", entries["01A"])
 	}
 }
 
@@ -320,74 +248,6 @@ func TestDeriveAttention_PendingFlagsAndEscalations(t *testing.T) {
 			}
 			tc.check(t, got)
 		})
-	}
-}
-
-func TestAttentionWatcher_TicksOnAskOnlyFlip(t *testing.T) {
-	var got []appwire.AttentionChangedPayload
-	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
-	base := map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AskPending: false}}
-	w.Tick(base, appwire.AttentionSummary{}) // seed, silent
-
-	flipped := map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AskPending: true}}
-	w.Tick(flipped, appwire.AttentionSummary{})
-	if len(got) != 1 {
-		t.Fatalf("expected one emitted payload for an ask-only flip (Level unchanged), got %d", len(got))
-	}
-	if !got[0].Changed[0].AskPending {
-		t.Fatalf("changed entry must carry the new AskPending=true, got %+v", got[0].Changed[0])
-	}
-}
-
-// TestAttentionWatcher_TicksOnApprovalOnlyFlip: level and ask can hold
-// still while the approval moves; a client keyed on the approval must hear it,
-// and a session that goes away clears it.
-func TestAttentionWatcher_TicksOnApprovalOnlyFlip(t *testing.T) {
-	var got []appwire.AttentionChangedPayload
-	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
-	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AskPending: true}}, appwire.AttentionSummary{})
-	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AskPending: true, ApprovalPending: true}}, appwire.AttentionSummary{})
-	if len(got) != 1 || !got[0].Changed[0].ApprovalPending {
-		t.Fatalf("payloads = %+v, want one change carrying ApprovalPending", got)
-	}
-	w.Tick(map[string]appwire.AttentionEntry{}, appwire.AttentionSummary{})
-	if len(got) != 2 || got[1].Changed[0].ApprovalPending {
-		t.Fatalf("payloads = %+v, want the gone entry with ApprovalPending cleared", got)
-	}
-}
-
-// TestAttentionWatcher_TicksOnNeedsResponseOnlyFlip: level and ask can
-// hold still while needs_response moves (a warning settling into the rest), so
-// the hub reports the flip like an ask or approval flip, and a session that
-// goes away clears it; the web fires when the flip makes the row loud.
-func TestAttentionWatcher_TicksOnNeedsResponseOnlyFlip(t *testing.T) {
-	var got []appwire.AttentionChangedPayload
-	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
-	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you"}}, appwire.AttentionSummary{})
-	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", NeedsResponse: true}}, appwire.AttentionSummary{})
-	if len(got) != 1 || !got[0].Changed[0].NeedsResponse {
-		t.Fatalf("payloads = %+v, want one change carrying NeedsResponse", got)
-	}
-	w.Tick(map[string]appwire.AttentionEntry{}, appwire.AttentionSummary{})
-	if len(got) != 2 || got[1].Changed[0].NeedsResponse {
-		t.Fatalf("payloads = %+v, want the gone entry with NeedsResponse cleared", got)
-	}
-}
-
-// TestAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip: level and the
-// other pending flags can hold still while awaitingAnswer moves, so the hub
-// reports that flip too, and a session that goes away clears it.
-func TestAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip(t *testing.T) {
-	var got []appwire.AttentionChangedPayload
-	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
-	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you"}}, appwire.AttentionSummary{})
-	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AwaitingAnswer: true}}, appwire.AttentionSummary{})
-	if len(got) != 1 || !got[0].Changed[0].AwaitingAnswer {
-		t.Fatalf("payloads = %+v, want one change carrying AwaitingAnswer", got)
-	}
-	w.Tick(map[string]appwire.AttentionEntry{}, appwire.AttentionSummary{})
-	if len(got) != 2 || got[1].Changed[0].AwaitingAnswer {
-		t.Fatalf("payloads = %+v, want the gone entry with AwaitingAnswer cleared", got)
 	}
 }
 
