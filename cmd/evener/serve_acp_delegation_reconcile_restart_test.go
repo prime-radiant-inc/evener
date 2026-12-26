@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -429,30 +428,23 @@ func TestServeACPDelegationSIGTERMServeHelper(t *testing.T) {
 
 // delegationServeProcess is one real serve subprocess.
 type delegationServeProcess struct {
-	cmd  *exec.Cmd
-	addr string
-	out  *syncBuffer
-	once sync.Once
-	err  error
+	cmd    *exec.Cmd
+	runDir string
+	out    *syncBuffer
+	once   sync.Once
+	err    error
 }
 
-// startDelegationServe boots the test binary as a serve process on a free port.
+// startDelegationServe boots the test binary as a serve process on a port it
+// chooses itself.
 func startDelegationServe(t *testing.T, f *acpMCPFixture, extra ...string) *delegationServeProcess {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve a serve port: %v", err)
-	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatalf("release the serve port: %v", err)
-	}
-	args := append([]string{"--acp-harness", "fixture", "--addr", addr, "--dir", f.wd, "--state-dir", f.state, "--run-dir", f.run}, extra...)
+	args := append([]string{"--acp-harness", "fixture", "--addr", "127.0.0.1:0", "--dir", f.wd, "--state-dir", f.state, "--run-dir", f.run}, extra...)
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestServeACPDelegationSIGTERMServeHelper$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), delegationServeHelperEnv+"=1",
 		delegationHarnessRegistryEnv+"="+filepath.Join(f.root, "acp-harnesses.toml"),
 		delegationTokenEnv+"="+delegationToken)
-	proc := &delegationServeProcess{cmd: cmd, addr: addr, out: &syncBuffer{}}
+	proc := &delegationServeProcess{cmd: cmd, runDir: f.run, out: &syncBuffer{}}
 	cmd.Stdout, cmd.Stderr = proc.out, proc.out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -482,13 +474,19 @@ func (p *delegationServeProcess) wait(t *testing.T, budget time.Duration) error 
 }
 
 // dialDelegationServe waits for the serve process to accept AppWire and returns
-// the root session's rendezvous view.
+// the root session's rendezvous view. It takes the address from the entry this
+// process registered: a killed owner leaves its own entry in the run directory.
 func dialDelegationServe(ctx context.Context, t *testing.T, proc *delegationServeProcess) (*appwire.Client, rendezvous.Entry) {
 	t.Helper()
 	var client *appwire.Client
 	var entry rendezvous.Entry
 	testwait.UntilSeen(t, "the serve process to accept AppWire", func() (bool, string) {
-		transport, err := dialServeURL(ctx, "ws://"+proc.addr+"/rpc", delegationToken)
+		entries, err := rendezvous.List(proc.runDir)
+		own := slices.IndexFunc(entries, func(e rendezvous.Entry) bool { return e.PID == proc.cmd.Process.Pid })
+		if own < 0 {
+			return false, fmt.Sprintf("not registered: %v\n%s", err, proc.out.String())
+		}
+		transport, err := dialServeEntry(ctx, entries[own])
 		if err != nil {
 			return false, fmt.Sprintf("dial: %v\n%s", err, proc.out.String())
 		}
