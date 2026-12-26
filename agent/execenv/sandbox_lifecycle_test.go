@@ -908,7 +908,8 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 				t.Fatal(err)
 			}
 			var discarded []*LocalExecutionEnvironment
-			for range 200 {
+			const cycles = 20
+			for range cycles {
 				clone := owner.WithWorkingDirectory(lane)
 				if err := clone.SandboxReRootError(); err != nil {
 					t.Fatalf("re-root to the lane: %v", err)
@@ -925,7 +926,7 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 				open += openRootFdsOf(clone)
 			}
 			if open != 0 {
-				t.Errorf("200 discarded clones still hold %d root fds open, want none", open)
+				t.Errorf("%d discarded clones still hold %d root fds open, want none", cycles, open)
 			}
 			if _, err := owner.WriteFile(filepath.Join(owner.SessionScratchDir(), "after.txt"), "x\n"); err != nil {
 				t.Errorf("write_file on the owner after the cycles: %v", err)

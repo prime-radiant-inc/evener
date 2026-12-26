@@ -6,12 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/internal/e2ecap"
 )
 
 // TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader is the
@@ -31,16 +30,18 @@ import (
 // loop appending a byte to heartbeatPath every 20ms via a plain `&` job, so
 // it inherits the leader's process group rather than being setsid'd away)
 // and then blocks. The test cancels the context once the heartbeat is
-// confirmed running, then asserts the heartbeat stops growing — the child
-// died alongside the leader because the whole group was signaled, not just
-// the leader.
+// confirmed running, then asserts the heartbeat child is gone — it died
+// alongside the leader because the whole group was signaled, not just the
+// leader.
 func TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader(t *testing.T) {
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	e2ecap.RequireProcessInspect(t)
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "heartbeat")
-	script := fmt.Sprintf(`(while true; do printf x >> %q; sleep 0.02; done) & sleep 300`, heartbeat)
+	pidPath := filepath.Join(dir, "heartbeat.pid")
+	script := fmt.Sprintf(`(while true; do printf x >> %q; sleep 0.02; done) & echo $! > %q; sleep 300`, heartbeat, pidPath)
 
 	env := NewLocalExecutionEnvironment(dir)
 	zeroGrace := 50 * time.Millisecond
@@ -55,15 +56,11 @@ func TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader(t *testin
 		_, execErr = env.ExecArgv(ctx, "sh", []string{"-c", script}, 10_000, dir, nil)
 	}()
 
-	// Wait for the heartbeat child to actually start writing before canceling,
-	// so a slow-starting child can't produce a false pass.
-	testwait.UntilSeen(t, "the heartbeat child to start writing", func() (bool, string) {
-		info, statErr := os.Stat(heartbeat)
-		if statErr != nil {
-			return false, statErr.Error()
-		}
-		return info.Size() > 0, fmt.Sprintf("size=%d", info.Size())
-	})
+	// Wait until the heartbeat child is writing and the leader has recorded
+	// its pid before canceling: the pid write is the leader's next command
+	// after the `&`, so the child's first byte can beat it under load, and a
+	// cancel that wins that race would leave no pid to wait on.
+	awaitRecordedBackgroundChild(t, heartbeat)
 
 	cancel()
 	select {
@@ -75,20 +72,5 @@ func TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader(t *testin
 		t.Fatalf("ExecArgv after cancellation = %v, want context.Canceled", execErr)
 	}
 
-	settledInfo, statErr := os.Stat(heartbeat)
-	if statErr != nil {
-		t.Fatalf("stat heartbeat: %v", statErr)
-	}
-	settled := settledInfo.Size()
-
-	// A dead process gets no further chance to write; a live one gets every
-	// chance to prove it's still alive.
-	time.Sleep(300 * time.Millisecond)
-	afterInfo, statErr := os.Stat(heartbeat)
-	if statErr != nil {
-		t.Fatalf("stat heartbeat after grace: %v", statErr)
-	}
-	if afterInfo.Size() > settled {
-		t.Fatalf("heartbeat child kept writing after cancellation (size %d -> %d): the process group was not fully terminated", settled, afterInfo.Size())
-	}
+	waitForBackgroundChildGone(t, pidPath)
 }
