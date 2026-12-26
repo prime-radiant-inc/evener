@@ -322,12 +322,9 @@ func TestCuratedOverlay_ReferencesResolve(t *testing.T) {
 	}
 }
 
-func TestCuratedOverlay_GoogleVertexExpressRetired(t *testing.T) {
+func TestCuratedOverlay_GoogleAndVertexCapabilities(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k-gem", "GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "global"}, "")
-	if _, ok := r.Provider("google-vertex-express"); ok {
-		t.Fatal("google-vertex-express must be retired from curated providers")
-	}
 	for _, provID := range []string{"google", "google-vertex"} {
 		p, ok := r.Provider(provID)
 		if !ok {

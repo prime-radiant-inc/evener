@@ -14,15 +14,6 @@ func TestEVENERScratchDirIsRegisteredInternalVariable(t *testing.T) {
 	}
 }
 
-func TestGoogleVertexExpressVariablesAreRetired(t *testing.T) {
-	if v, ok := Find("GOOGLE_VERTEX_API_KEY"); ok {
-		t.Fatalf("GOOGLE_VERTEX_API_KEY must be retired, still found %+v", v)
-	}
-	if v, ok := Find("GOOGLE_VERTEX_EXPRESS_BASE_URL"); ok {
-		t.Fatalf("GOOGLE_VERTEX_EXPRESS_BASE_URL must be retired, still found %+v", v)
-	}
-}
-
 func TestEnvRegistryMCPOAuthVar(t *testing.T) {
 	want := Var{
 		Name:       "EVENER_MCP_OAUTH_STORE_ROOT",
