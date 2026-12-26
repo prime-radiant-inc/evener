@@ -2,6 +2,8 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
@@ -37,6 +39,28 @@ func TestProfileToolRegistryForUnmarshalableDefinitionsIsNotCached(t *testing.T)
 	}
 	if after := cacheSize(); after != before {
 		t.Fatalf("shared registry cache grew from %d to %d entries", before, after)
+	}
+}
+
+// Every registry built for one set of definitions is its own copy, whether it
+// was the first (which fills the cache) or came from the cache.
+func TestProfileToolRegistriesForTheSameDefinitionsAreIndependent(t *testing.T) {
+	defs := []llm.ToolDefinition{{Name: "registry_isolation_probe", Parameters: map[string]any{"type": "object"}}}
+	for i := range 3 {
+		reg := newProfileToolRegistryForDefs(defs)
+		if reg.Get("registry_isolation_probe") == nil {
+			t.Fatalf("registry %d lost the tool an earlier registry removed", i)
+		}
+		reg.Remove("registry_isolation_probe")
+	}
+}
+
+func TestSkippedToolResultCarriesTheReasonAndIdentity(t *testing.T) {
+	call := llm.ToolCallData{ID: "skipped", Name: "probe"}
+	reason := errors.New("injected-skip-reason")
+	got := skippedToolResult(call, reason)
+	if !got.IsError || got.CallID != call.ID || got.ToolName != call.Name || !strings.Contains(got.Output, reason.Error()) {
+		t.Fatalf("skipped result = %#v, want an error for the call naming its reason", got)
 	}
 }
 

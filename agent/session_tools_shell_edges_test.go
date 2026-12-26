@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -108,5 +109,15 @@ func TestShellStringPtrOrNilDropsEmptyStrings(t *testing.T) {
 	}
 	if got := shellStringPtrOrNil("x"); got == nil || *got != "x" {
 		t.Fatalf("non-empty string = %v", got)
+	}
+}
+
+// A single entry larger than the listing budget is still returned, so a caller
+// paging by offset always moves past it.
+func TestPaginateDirEntriesReturnsAnEntryLargerThanTheBudget(t *testing.T) {
+	entries := []execenv.DirEntry{{Name: strings.Repeat("x", listDirCharBudget)}, {Name: "tail"}}
+	got := paginateDirEntries(".", entries, 0, 0)
+	if got.Returned != 1 || !got.Truncated || got.Entries[0].Name != entries[0].Name {
+		t.Fatalf("page returned %d entries, truncated %v, want the oversized entry alone", got.Returned, got.Truncated)
 	}
 }
