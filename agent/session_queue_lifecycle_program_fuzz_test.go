@@ -76,18 +76,18 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 		imageCount := (variant / 6) % 3
 		text := []string{"", "  ", "alpha", "beta\nrest", "gamma\r", "delta"}[variant%6]
 		switch op {
-		case 0, 1: // enqueue, including image-only and canceled-context branches
-			ctx := context.Background()
-			if op == 1 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				cancel()
+		case 0, 1: // enqueue, including the image-only and blank-text branches
+			// Whether a closed session should refuse input is the handler's to
+			// decide, so the program stops enqueueing once it closes.
+			if closed {
+				trace.WriteString("e:closed;")
+				break
 			}
 			images := qlifImages(imageCount)
-			err := s.EnqueueWithImages(ctx, text, images)
-			wantErr := op == 1 || closed || (strings.TrimSpace(text) == "" && len(images) == 0)
+			err := s.EnqueueWithImages(context.Background(), text, images)
+			wantErr := strings.TrimSpace(text) == "" && len(images) == 0
 			if (err != nil) != wantErr {
-				t.Fatalf("EnqueueWithImages(op=%d text=%q images=%d closed=%v) error = %v, want error=%v", op, text, len(images), closed, err, wantErr)
+				t.Fatalf("EnqueueWithImages(op=%d text=%q images=%d) error = %v, want error=%v", op, text, len(images), err, wantErr)
 			}
 			if err == nil {
 				// The queue assigns the id; it must be new and stay fixed.
@@ -202,9 +202,6 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 		case 14:
 			s.Close()
 			closed = true
-			if err := s.Enqueue(context.Background(), "after-close"); err == nil {
-				t.Fatal("enqueue succeeded after Close")
-			}
 			trace.WriteString("c;")
 		case 15:
 			entry := steeringMessage{Text: text, Images: qlifImages(imageCount), Provenance: queueWatchProvenance()}

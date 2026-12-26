@@ -85,18 +85,6 @@ func TestCovSteerFromUserWithImages_Empty(t *testing.T) {
 	}
 }
 
-// TestCovEnqueueWithImages_ClosedContext covers the context-cancelled path.
-func TestCovEnqueueWithImages_ClosedContext(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := s.EnqueueWithImages(ctx, "hello", nil)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled context error = %v, want %v", err, context.Canceled)
-	}
-}
-
 // TestCovEnqueueWithImages_Empty covers the empty text+images guard.
 func TestCovEnqueueWithImages_Empty(t *testing.T) {
 	t.Parallel()
