@@ -617,10 +617,14 @@ func (x *MessageSearch) forgetGeneration(sessionID string) int64 {
 // Match finds the messages that hold every word of query, letter case aside: a
 // word outside quotes matches as a prefix, and words inside quotes match as
 // one phrase, whole and in order. It answers for every matching session: how
-// many of its messages match, and its newest hitsPerSession hits. A query with
-// no word of at least two letters or digits searches nothing.
+// many of its messages match, and its newest hitsPerSession hits. A query
+// with no word of at least two letters or digits searches nothing, unless it
+// quotes a phrase of two or more words.
 func (x *MessageSearch) Match(ctx context.Context, query string, hitsPerSession int) (map[string]MessageMatch, error) {
-	if !hasMessageSearchWord(SearchTokens(query)) {
+	// A phrase of one-letter words ("I/O") is as narrow as a longer word: its
+	// words must sit together, so it cannot flood the answer the way a lone
+	// one-letter prefix would.
+	if !hasMessageSearchWord(SearchTokens(query)) && len(SearchPhrase(query)) < 2 {
 		return map[string]MessageMatch{}, nil
 	}
 	rows, err := x.db.QueryContext(ctx, `SELECT m.id, m.session_id, m.transcript_key, m.entry, m.item, m.sub

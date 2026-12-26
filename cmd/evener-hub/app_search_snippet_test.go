@@ -123,3 +123,21 @@ func TestSearchSnippetAnchorsAQuotedPhraseOnThePhrase(t *testing.T) {
 		t.Fatalf("snippet %q, want the phrase itself inside the excerpt", text2.String())
 	}
 }
+
+// A quoted phrase longer than the excerpt keeps its last word: the cut never
+// ends a snippet inside the anchored match, even when the whole phrase runs
+// past the ordinary cut.
+func TestSearchSnippetKeepsALongQuotedPhraseWhole(t *testing.T) {
+	phrase := strings.Repeat("settle race ", 20) + "done"
+	query := `"` + phrase + `"`
+	got := searchSnippet("before "+phrase+" after", hubcore.SearchTokens(query), hubcore.SearchPhrase(query))
+	var marked strings.Builder
+	for _, part := range got {
+		if part.Match {
+			marked.WriteString(part.Text)
+		}
+	}
+	if want := strings.ReplaceAll(phrase, " ", ""); marked.String() != want {
+		t.Fatalf("marked text ends %q..., want the whole phrase's %d words marked", marked.String()[:min(40, len(marked.String()))], len(hubcore.SearchPhrase(query)))
+	}
+}

@@ -69,10 +69,10 @@ func searchSnippet(text string, tokens, phrase []string) []appwire.SearchSnippet
 			}
 		}
 		if !foundCut && first >= 0 && words[last].end > cut {
-			// The first match's own word runs past the ordinary cut (a hash,
-			// a URL, a line with no spaces): keep it whole rather than
-			// cutting inside it and silently losing its mark below.
-			end = words[first].end
+			// The anchored match runs past the ordinary cut (a hash, a URL, a
+			// line with no spaces, a long quoted phrase): keep it whole rather
+			// than cutting inside it and silently losing part of it below.
+			end = words[last].end
 		}
 	}
 	var parts []appwire.SearchSnippetPart
