@@ -221,11 +221,11 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 	}
 	cases := []struct {
 		name  string
-		setup func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string)
+		setup func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error)
 	}{
 		{
 			name: "refuses an expired token without consuming",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				token := mustMint(t, store, mintDefaults("h1", clock.now()))
 				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
@@ -235,12 +235,12 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
-				}, token.Value, true, 0, ErrTokenExpired, ""
+				}, token.Value, true, 0, "", ErrTokenExpired
 			},
 		},
 		{
 			name: "refuses a superseded token",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				first := mustMint(t, store, mintDefaults("h1", clock.now()))
 				second := mustMint(t, store, mintDefaults("h1", clock.now()))
@@ -250,12 +250,12 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: first.Value,
-				}, second.Value, true, 0, ErrTokenSuperseded, ""
+				}, second.Value, true, 0, "", ErrTokenSuperseded
 			},
 		},
 		{
 			name: "refuses a mismatched token",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				token := mustMint(t, store, mintDefaults("h1", clock.now()))
 				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
@@ -264,12 +264,12 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: "not-a-token",
-				}, token.Value, true, 0, ErrTokenMismatched, ""
+				}, token.Value, true, 0, "", ErrTokenMismatched
 			},
 		},
 		{
 			name: "refuses a concurrent terminal operation",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				token := mustMint(t, store, mintDefaults("h1", clock.now()))
 				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
@@ -280,23 +280,23 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value, SequenceBefore: sequenceBefore,
-				}, token.Value, true, 1, nil, other.ID
+				}, token.Value, true, 1, other.ID, nil
 			},
 		},
 		{
 			name: "refuses an unpromotable epoch",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				token := mustMint(t, store, mintDefaults("h1", clock.now()))
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
-				}, token.Value, true, 0, ErrProbeEpochUnavailable, ""
+				}, token.Value, true, 0, "", ErrProbeEpochUnavailable
 			},
 		},
 		{
 			name: "refuses a pair-mismatched epoch",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				token := mustMint(t, store, mintDefaults("h1", clock.now()))
 				if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
@@ -307,12 +307,12 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
-				}, token.Value, true, 0, ErrProbeEpochUnavailable, ""
+				}, token.Value, true, 0, "", ErrProbeEpochUnavailable
 			},
 		},
 		{
 			name: "reads a replayed consumed token as missing",
-			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, error, string) {
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
 				store, _, clock := openClockStore(t)
 				token := mustMint(t, store, mintDefaults("h1", clock.now()))
 				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
@@ -330,14 +330,14 @@ func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
 				return store, OperationCreateRequest{
 					ClientOperationID: "op-2", Host: "h1", Kind: KindDeploy,
 					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
-				}, "", false, 1, ErrTokenMissing, ""
+				}, "", false, 1, "", ErrTokenMissing
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store, request, wantToken, wantTokenPresent, wantRecords, wantErr, wantConcurrentID := tc.setup(t)
+			store, request, wantToken, wantTokenPresent, wantRecords, wantConcurrentID, wantErr := tc.setup(t)
 			_, err := store.ConsumeTokenAndCreateOperation(request)
 			if wantConcurrentID != "" {
 				var concurrent *ConcurrentTerminalOpError
