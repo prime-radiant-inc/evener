@@ -1145,7 +1145,8 @@ func (s *Session) disposeHintForRetainedIdle(target string, handles []string) st
 	if len(plan.SharedChildIDs) > 0 {
 		hints = append(hints, "pass force to remove to retire the retained, idle shared-workspace subagent(s) "+strings.Join(plan.SharedChildIDs, ", ")+" whose recorded working directory is under this lane")
 	}
-	return "All blockers are retained, idle children holding no live work; " + strings.Join(hints, "; or ")
+	return "All blockers are retained, idle children holding no live work; " + strings.Join(hints, "; or ") +
+		"; force also lets delete_branch delete a branch with unmerged commits, so keep delete_branch off unless those commits landed or the user chose to discard them"
 }
 
 // metaDirForProject returns the sidecar directory for a project's managed
