@@ -135,6 +135,13 @@ func TestCovShellEscapeArgs(t *testing.T) {
 		{name: "shell syntax", args: []string{"$(rm -rf /)"}, want: "'$(rm -rf /)'"},
 		{name: "no arguments", args: nil, want: ""},
 		{name: "multiple arguments", args: []string{"git", "commit", "-m", "fix: issue #42"}, want: "git commit -m 'fix: issue #42'"},
+		{name: "plain word", args: []string{"plainword"}, want: "plainword"},
+		{name: "single spaced argument", args: []string{"a b"}, want: "'a b'"},
+		{name: "question mark glob", args: []string{"file?name"}, want: "'file?name'"},
+		{name: "bracket glob", args: []string{"file[name]"}, want: "'file[name]'"},
+		{name: "brace expansion", args: []string{"file{one,two}"}, want: "'file{one,two}'"},
+		{name: "tilde expansion", args: []string{"~user"}, want: "'~user'"},
+		{name: "comment prefix", args: []string{"#comment"}, want: "'#comment'"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

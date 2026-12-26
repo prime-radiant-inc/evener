@@ -607,6 +607,61 @@ func TestLocalExecutionEnvironment_ListDirectory_Depth(t *testing.T) {
 	}
 }
 
+func TestLocalExecutionEnvironment_ListDirectory_Flags(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink/exec-bit semantics differ on Windows")
+	}
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("plain.txt", "hi"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write exec: %v", err)
+	}
+	if err := os.Symlink("plain.txt", filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := env.WriteFile("l1/l2/l3/leaf.txt", "leaf"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	ents, err := env.ListDirectory("", 4)
+	if err != nil {
+		t.Fatalf("ListDirectory: %v", err)
+	}
+	byName := map[string]DirEntry{}
+	for _, e := range ents {
+		byName[e.Name] = e
+	}
+	for _, tc := range []struct {
+		name      string
+		entry     string
+		checkExec bool
+		wantExec  bool
+		wantLink  bool
+		wantSize  int64
+	}{
+		{name: "plain file", entry: "plain.txt", checkExec: true},
+		{name: "executable file", entry: "run.sh", checkExec: true, wantExec: true},
+		{name: "symlink", entry: "link", wantLink: true},
+		{name: "deep leaf", entry: filepath.Join("l1", "l2", "l3", "leaf.txt"), wantSize: int64(len("leaf"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, ok := byName[tc.entry]
+			if !ok {
+				t.Fatalf("missing entry; entries: %+v", ents)
+			}
+			if (tc.checkExec && e.IsExec != tc.wantExec) || e.IsSymlink != tc.wantLink {
+				t.Fatalf("%s = %+v, want exec=%v symlink=%v", tc.entry, e, tc.wantExec, tc.wantLink)
+			}
+			if tc.wantSize != 0 && e.Size != tc.wantSize {
+				t.Fatalf("%s size = %d, want %d", tc.entry, e.Size, tc.wantSize)
+			}
+		})
+	}
+}
+
 func TestEnvVarPolicy_InheritNone(t *testing.T) {
 	t.Setenv("EVENER_TEST_MARKER", "should_not_appear")
 
