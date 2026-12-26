@@ -54,6 +54,13 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 	const reference = "REFERENCE-179"
 	f.admit(t, "PRESENTATION-INPUT-181", false)
 	f.next(t).RespondToolCall("communicate", communicateArgs(canonical))
+	// The idle half of this boundary pins turn-start vs steer selection: the
+	// bridge re-reads ActiveTurnID when submitting and steers whenever it is
+	// non-empty, which would project the reference as a steering item rather
+	// than the userMessage this test counts.
+	f.waitRead(t, "canonical committed and manager idle", func(read appwire.ThreadReadResponse) bool {
+		return read.Thread.Evener.ActiveTurnID == "" && voiceCorrectionItem(read, canonical).ID != ""
+	})
 	peer, delivery := voiceStartSpeech(t, f, canonical)
 	voiceCorrectionAudio(peer, delivery, "reference-response", "reference-item", "AQACAA==")
 	peer.send(fmt.Sprintf(`{"type":"response.output_audio_transcript.done","response_id":"reference-response","item_id":"reference-item","content_index":0,"transcript":%q}`, presented))
@@ -136,9 +143,14 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 	voicePresentationRetry(t, f, intent)
 	read := f.read(t)
 	inputs := 0
+	var matching []string
 	for _, turn := range read.Thread.Turns {
 		for _, item := range turn.Items {
-			if item.Type == "userMessage" && item.ClientMutationID == intent.MutationID {
+			if item.ClientMutationID != intent.MutationID {
+				continue
+			}
+			matching = append(matching, fmt.Sprintf("%s:%s", item.Type, item.ID))
+			if item.Type == "userMessage" {
 				inputs++
 				if item.Text != reference || item.Actor == nil || item.Actor.Kind != "human" {
 					t.Fatalf("presentation rewrote user text or attribution: %+v", item)
@@ -146,8 +158,11 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 			}
 		}
 	}
-	if inputs != 1 || voiceCorrectionItem(read, canonical).ID != delivery.CanonicalSourceItemID {
-		t.Fatal("retry duplicated user input or replaced the canonical source")
+	if inputs != 1 {
+		t.Fatalf("retry changed user message count for mutation %s (method %s): got %d, want 1; matching items=%v", intent.MutationID, intent.Method, inputs, matching)
+	}
+	if canonicalItem := voiceCorrectionItem(read, canonical); canonicalItem.ID != delivery.CanonicalSourceItemID {
+		t.Fatalf("retry replaced canonical source: got item %q (%q), want %q", canonicalItem.ID, canonicalItem.Text, delivery.CanonicalSourceItemID)
 	}
 	request.RespondToolCall("communicate", communicateArgs("REFERENCE-SETTLED-191"))
 }
