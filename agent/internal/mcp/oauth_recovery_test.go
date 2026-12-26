@@ -2074,10 +2074,7 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		case <-dialCtx.Done():
 			return nil, dialCtx.Err()
 		}
-		ct, st := mcpsdk.NewInMemoryTransports()
-		srv := newManagerEchoServer("closing", "ok", nil)
-		go func() { _ = srv.Run(context.Background(), st) }()
-		return ct, nil
+		return newManagerRunningEchoTransport("closing", "ok"), nil
 	}
 
 	cfg := mcpconfig.ServerConfig{Name: "closing", Type: "stdio"}
@@ -2416,10 +2413,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		if dialACount.Add(1) == 1 {
 			return nil, errors.New("initial A offline")
 		}
-		ct, st := mcpsdk.NewInMemoryTransports()
-		srv := newManagerEchoServer("servera", "ok-a", nil)
-		go func() { _ = srv.Run(context.Background(), st) }()
-		return ct, nil
+		return newManagerRunningEchoTransport("servera", "ok-a"), nil
 	}
 	dialB := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 		if dialBCount.Add(1) == 1 {
@@ -2431,10 +2425,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		case <-dialCtx.Done():
 			return nil, dialCtx.Err()
 		}
-		ct, st := mcpsdk.NewInMemoryTransports()
-		srv := newManagerEchoServer("serverb", "ok-b", nil)
-		go func() { _ = srv.Run(context.Background(), st) }()
-		return ct, nil
+		return newManagerRunningEchoTransport("serverb", "ok-b"), nil
 	}
 
 	cfgs := []mcpconfig.ServerConfig{
@@ -2539,10 +2530,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			if dialCount.Add(1) == 1 {
 				return nil, errors.New("initial offline")
 			}
-			ct, st := mcpsdk.NewInMemoryTransports()
-			srv := newManagerEchoServer("postcommit", "ok-postcommit", nil)
-			go func() { _ = srv.Run(context.Background(), st) }()
-			return ct, nil
+			return newManagerRunningEchoTransport("postcommit", "ok-postcommit"), nil
 		}
 
 		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "postcommit", Type: "stdio"}},
@@ -2638,10 +2626,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			if dialCount.Add(1) == 1 {
 				return nil, errors.New("initial offline")
 			}
-			ct, st := mcpsdk.NewInMemoryTransports()
-			srv := newManagerEchoServer("stranded", "ok-stranded", nil)
-			go func() { _ = srv.Run(context.Background(), st) }()
-			return ct, nil
+			return newManagerRunningEchoTransport("stranded", "ok-stranded"), nil
 		}
 
 		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "stranded", Type: "stdio"}},

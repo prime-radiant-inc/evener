@@ -820,6 +820,16 @@ func newManagerInMemoryToolsServer(t *testing.T, name string, toolNames ...strin
 	return connectManagerInMemoryServer(t, newManagerFixedReplyServerTools(name, toolNames...))
 }
 
+// newManagerRunningEchoTransport starts an echo server on an in-memory
+// transport and returns the client-side transport without touching testing.T,
+// so dial factories can build one from the manager's own goroutine.
+func newManagerRunningEchoTransport(name, reply string) mcpsdk.Transport {
+	ct, st := mcpsdk.NewInMemoryTransports()
+	srv := newManagerEchoServer(name, reply, nil)
+	go func() { _ = srv.Run(context.Background(), st) }()
+	return ct
+}
+
 // newManagerListFailServer builds an in-memory MCP server named name whose
 // tools/list request fails with err.
 func newManagerListFailServer(name string, err error) *mcpsdk.Server {
