@@ -50,6 +50,23 @@ func waitForEventCount(t *testing.T, log *startupEventLog, n int, what string, m
 	testwait.Until(t, what, func() bool { return log.count(match) >= n })
 }
 
+// requireEventOrder fails unless events contains the given kinds in order.
+// startupEventLog.waitFor returns a match without consuming earlier events, so
+// tests whose old channel waits consumed one event before the next take one
+// snapshot and assert their order explicitly.
+func requireEventOrder(t *testing.T, events []Event, kinds ...EventKind) {
+	t.Helper()
+	next := 0
+	for _, ev := range events {
+		if next < len(kinds) && ev.Kind == kinds[next] {
+			next++
+		}
+	}
+	if next != len(kinds) {
+		t.Fatalf("events did not contain %v in order: %+v", kinds, events)
+	}
+}
+
 // protocolMismatchRunner answers the launch check and reconnect handshake with
 // the older AppWire protocol once mismatch is set, and counts bridge starts.
 type protocolMismatchRunner struct {
@@ -2147,6 +2164,8 @@ func TestInitialReconnectDelayIsClampedToBackoffMax(t *testing.T) {
 	first.stdio.drop()
 	log.waitFor(t, "the dropped link to detach", startupKind(EventDetached))
 	waitForEventCount(t, log, 2, "the reconnect to attach", startupKind(EventAttached))
+	events := log.snapshot()
+	requireEventOrder(t, events, EventDetached, EventAttached)
 
 	gotSleeps := sleep.recorded()
 	if len(gotSleeps) == 0 {
@@ -2213,6 +2232,8 @@ func TestReconnectBackoffAndFreshStartWithoutHubStart(t *testing.T) {
 
 	log.waitFor(t, "the dropped link to detach", startupKind(EventDetached))
 	waitForEventCount(t, log, 2, "the reconnect to attach", startupKind(EventAttached))
+	events := log.snapshot()
+	requireEventOrder(t, events, EventDetached, EventAttached)
 
 	mu.Lock()
 	gotStarts := startCalls
@@ -3180,6 +3201,7 @@ func TestNotificationOverflowMarksTheLinkLost(t *testing.T) {
 	_ = bridge.floodNotifications(appwire.NotificationBufferCap + 1)
 
 	log.waitFor(t, "the link-lost Detached", startupKind(EventDetached))
+	requireEventOrder(t, log.snapshot(), EventAttached, EventDetached)
 	if !ch.isLost() {
 		t.Fatal("the overflow-triggered transport close did not mark the link lost")
 	}
