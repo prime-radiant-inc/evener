@@ -91,7 +91,7 @@ func TestOutputMatchAttachWithSendLeavesOnePendingDelivery(t *testing.T) {
 	if !result.Watching || !result.Fired {
 		t.Fatalf("sidecar attach result = %+v, want a live watch that fired", result)
 	}
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 || pending[0].state.Key.ResolvedSendTo != runtimeMessageAliasCaller || !strings.Contains(pending[0].state.TriggerReason, "needle sidecar") {
 		t.Fatalf("pending deliveries = %+v, want one for the caller carrying the match", pending)
 	}
@@ -134,7 +134,7 @@ func TestOutputMatchOnAFinishedJobCatchesUpWithoutInstallingAWatch(t *testing.T)
 	if sendResult.Watching || !sendResult.TerminalCatchup || !sendResult.Fired {
 		t.Fatalf("terminal sidecar catch-up result = %+v", sendResult)
 	}
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 || pending[0].state.Key.ResolvedSendTo != runtimeMessageAliasCaller {
 		t.Fatalf("terminal sidecar pending = %+v, want one delivery for the caller", pending)
 	}

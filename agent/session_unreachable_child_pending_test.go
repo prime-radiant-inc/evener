@@ -209,7 +209,6 @@ func TestRetryRestoredPendingWatchSendsKeepsASendWhoseDropFailed(t *testing.T) {
 		}
 		return realAppend(e)
 	}
-	jm.appendEvents = nil
 
 	if err := s.retryRestoredPendingWatchSends(context.Background()); !errors.Is(err, dropFault) {
 		t.Fatalf("retry error = %v, want the drop fault", err)

@@ -185,7 +185,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 				trigger = watchEndedUnfiredMessage(watch.Target, rec.Status, rec.Reason, rec.OutputBytes)
 			}
 		}
-		// A detached config, like the one restoreWatchSendPendingFrom rebuilds for
+		// A detached config, like the one restoreWatchSendPending rebuilds for
 		// a pending frame: enough identity for the send rail to route and settle
 		// this one frame, and never registered in jm.watches.
 		cfg := &watchConfig{

@@ -123,7 +123,7 @@ func FuzzDelegateWatchDelivery(f *testing.F) {
 		if !result.observerHandoff {
 			t.Fatal("stable watch delivery did not report observer handoff")
 		}
-		if pending := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(pending) != 0 {
+		if pending := fixture.sourceJM.pendingWatchSendDeliveries(); len(pending) != 0 {
 			t.Fatalf("stable watch source remained pending: %#v", pending)
 		}
 		if got := countAttentionEntries(t, fixture.rootTranscriptPath, attentionID); got != 1 {
