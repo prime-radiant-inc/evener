@@ -84,6 +84,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public internal(set) var memberOf: String? = nil
     /// Each stretch needs the same choice when the unread divider splits the group.
     var actionFoldIDs: [String] = []
+    /// Moving the unread divider changes the header and count, but not the last action.
+    var lastActionKey: String?
     /// Whether the block is the last one its open action group lists, where
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
@@ -392,6 +394,7 @@ extension TranscriptBlock {
                 append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
                 blocks[header].actionFoldIDs = ids
+                blocks[header].lastActionKey = members.last(where: \.countsAsAction)?.key
                 guard open else {
                     // A closed group stands for everything it hides. Its
                     // rows only Find reveals stand after it on their own.

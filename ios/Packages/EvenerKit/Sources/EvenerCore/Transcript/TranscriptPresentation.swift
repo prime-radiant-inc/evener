@@ -188,14 +188,6 @@ public final class TranscriptPresentation {
         switch block?.content {
         case .actionGroup(_, let open):
             for id in block?.actionFoldIDs ?? [] { opened[id] = !open }
-            // Preserve a default-open group across the unread line when the two
-            // share a header again. Find's temporary reveals don't count.
-            if open, transcript.verbosity.actionGroupOpensByDefault, dividerTurnId != nil,
-                let divider = blocks.firstIndex(where: { if case .seenDivider = $0.content { true } else { false } }),
-                divider > 0, blocks[divider - 1].memberOf == blockID, divider + 1 < blocks.count,
-                case .actionGroup(_, true) = blocks[divider + 1].content, opened[blocks[divider + 1].id] == nil {
-                opened[blocks[divider + 1].id] = true
-            }
         case .row(_, let open), .step(_, let open), .warning(_, let open):
             opened[blockID] = !open
         default:
@@ -272,9 +264,11 @@ public final class TranscriptPresentation {
     private var warnings: [UnplacedWarning] { showingLocatedHistory ? [] : thread.unplacedWarnings }
 
     private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
+        // A saved place can name the turn's time marker rather than a message.
+        func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map { "time:\($0)" } == key }
         for item in arrangedRows(rowsForDisplay(), dividerTurnId: dividerTurnId, warnings: warnings) {
-            if case .group(let ids, let members) = item, members.contains(where: { $0.key == key }) { return ids[0] }
-            if item.firstRow.key == key { return blocks.first { $0.rowKey == key }?.id }
+            if case .group(let ids, let members) = item, members.contains(where: matches) { return ids[0] }
+            if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
         }
         return nil
     }
@@ -300,8 +294,7 @@ public final class TranscriptPresentation {
             }
         }
         guard let block = blocks.last(where: { !waits($0) }) else { return nil }
-        if case .actionGroup(let tally, _) = block.content { return "\(block.id):\(tally.count)" }
-        return block.id
+        return block.lastActionKey ?? block.id
     }
 
     /// The person scrolled away from the live end.
@@ -1023,6 +1016,16 @@ public final class TranscriptPresentation {
             // that reaches the end holds the same turn.
             retryableFailureTurnId: retryableFailureTurnId,
             reply: { [replies] in replies[$0]?.content })
+        // When the divider moves, a closed group above it must not swallow
+        // an independently open group below it. Find's temporary reveals don't count.
+        if transcript.verbosity.actionGroupOpensByDefault, dividerTurnId != nil, !opened.isEmpty,
+            let divider = arranged.firstIndex(where: { if case .seenDivider = $0.content { true } else { false } }),
+            divider > 0, divider + 1 < arranged.count,
+            case .actionGroup(_, false) = arranged[divider - 1].content,
+            case .actionGroup(_, true) = arranged[divider + 1].content, opened[arranged[divider + 1].id] == nil {
+            opened[arranged[divider + 1].id] = true
+            saveFolds()
+        }
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
         var nextPlace: String?

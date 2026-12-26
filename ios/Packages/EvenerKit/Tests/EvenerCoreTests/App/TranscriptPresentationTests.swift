@@ -901,6 +901,32 @@ struct TranscriptPresentationTests {
         }
         #expect(presentation.blocks.first?.id == near.id)
         #expect(presentation.startBlockID == near.id)
+        #expect(!presentation.hasNewBelow)
+    }
+
+    @Test func aSavedTimeAnchorOpensAtTheGroupHoldingItsTurn() async throws {
+        let (hub, scope, _, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        scope.transcript.setReadingPlace(row: "time:turn-3", block: "time:turn-3")
+        #expect(scope.presentation.startBlockID == far.id)
+    }
+
+    @Test func aFoldSavedBeforeUnreadWorkDoesNotHideTheStepBeingRead() async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { scope.presentation.arrangedVerbosity == .tools }
+        scope.transcript.folds = .init(phoneLevelChanges: scope.transcript.phoneLevelChanges, opened: [near.id: false])
+        let presentation = TranscriptPresentation(transcript: scope.transcript, thread: scope.thread)
+        #expect(!presentation.blocks.contains { $0.memberOf == near.id })
+        let step = try #require(presentation.blocks.last { $0.memberOf == far.id })
+        presentation.leftEnd()
+        presentation.settled(on: step.id)
+        scope.transcript.leftFront()
+        scope.transcript.cameToFront(openAtUnread: false)
+        try await settled("the groups join") { !presentation.blocks.contains { $0.id == far.id } }
+        #expect(presentation.blocks.contains { $0.id == step.id && $0.memberOf == near.id })
+        #expect(presentation.startBlockID == step.id)
     }
 
     @Test(arguments: [true, false], [true, false])
