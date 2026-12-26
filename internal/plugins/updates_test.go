@@ -810,18 +810,23 @@ func hangingFetches(t *testing.T) *[]string {
 	return &fetched
 }
 
-// A check whose budget ran out starts its next refresh at the marketplace it
-// left unrefreshed, so the same marketplaces are not starved every time.
-func TestCheckUpdates_RefreshResumesWhereTheLastCheckRanOut(t *testing.T) {
+func newRefreshCheckManager(t *testing.T, names ...string) (*Manager, *[]string) {
+	t.Helper()
 	skipWithoutGit(t)
 	m := NewManager(t.TempDir())
 	m.Stderr = &bytes.Buffer{}
-	for _, name := range []string{"first", "second"} {
+	for _, name := range names {
 		if _, err := m.AddMarketplace(context.Background(), "", Source{Kind: SourceURL, URL: makeMarketplaceRepoWithPlugin(t, name, "widget")}); err != nil {
 			t.Fatalf("AddMarketplace %s: %v", name, err)
 		}
 	}
-	fetched := hangingFetches(t)
+	return m, hangingFetches(t)
+}
+
+// A check whose budget ran out starts its next refresh at the marketplace it
+// left unrefreshed, so the same marketplaces are not starved every time.
+func TestCheckUpdates_RefreshResumesWhereTheLastCheckRanOut(t *testing.T) {
+	m, fetched := newRefreshCheckManager(t, "first", "second")
 	for range 3 {
 		if err := m.CheckUpdates(context.Background()); err != nil {
 			t.Fatalf("CheckUpdates: %v", err)
@@ -857,15 +862,7 @@ func TestCheckUpdates_RefreshFetchesWithTheStoreLockFree(t *testing.T) {
 // A marketplace refresh cut off by the budget partway through goes first next
 // time, so one that is always the one in flight is not starved.
 func TestCheckUpdates_RefreshResumesAtOneTheBudgetCutOff(t *testing.T) {
-	skipWithoutGit(t)
-	m := NewManager(t.TempDir())
-	m.Stderr = &bytes.Buffer{}
-	for _, name := range []string{"first", "second"} {
-		if _, err := m.AddMarketplace(context.Background(), "", Source{Kind: SourceURL, URL: makeMarketplaceRepoWithPlugin(t, name, "widget")}); err != nil {
-			t.Fatalf("AddMarketplace %s: %v", name, err)
-		}
-	}
-	fetched := hangingFetches(t)
+	m, fetched := newRefreshCheckManager(t, "first", "second")
 	hang := marketplaceGitFetch
 	marketplaceGitFetch = func(ctx context.Context, dir string) error {
 		if dir == m.marketplaceDir("first") {
@@ -1051,6 +1048,77 @@ func TestCheckUpdates_ReSourcingToADirectoryWaitsForTheCheckFetch(t *testing.T) 
 		}
 	}) {
 		t.Fatal("the old clone was removed while a check was fetching it")
+	}
+}
+
+func TestCheckUpdates_MarketplaceOperationsWaitForTheCheckFetch(t *testing.T) {
+	tests := []struct {
+		name           string
+		anotherProcess bool
+		call           string
+		op             func(m *Manager, f urlPluginFixture) error
+		want           string
+	}{
+		{
+			name: "explicit refresh",
+			call: "RefreshMarketplace",
+			op: func(m *Manager, _ urlPluginFixture) error {
+				return m.RefreshMarketplace(context.Background(), "acme")
+			},
+			want: "an explicit refresh ran while a check was fetching the same clone",
+		},
+		{
+			name: "remove marketplace",
+			call: "RemoveMarketplace",
+			op: func(m *Manager, _ urlPluginFixture) error {
+				return m.RemoveMarketplace(context.Background(), "acme")
+			},
+			want: "a marketplace was removed while a check was fetching its clone",
+		},
+		{
+			name: "rename marketplace",
+			call: "EditMarketplace",
+			op: func(m *Manager, _ urlPluginFixture) error {
+				_, err := m.EditMarketplace(context.Background(), "acme", "renamed", nil)
+				return err
+			},
+			want: "a marketplace was renamed while a check was fetching its clone",
+		},
+		{
+			name:           "another process removes marketplace",
+			anotherProcess: true,
+			call:           "RemoveMarketplace",
+			op: func(m *Manager, _ urlPluginFixture) error {
+				return m.RemoveMarketplace(context.Background(), "acme")
+			},
+			want: "another process removed a marketplace while a check was fetching its clone",
+		},
+		{
+			name: "re-source to directory",
+			call: "EditMarketplace",
+			op: func(m *Manager, f urlPluginFixture) error {
+				_, err := m.EditMarketplace(context.Background(), "acme", "", &Source{Kind: SourceDirectory, Path: f.mktRepo})
+				return err
+			},
+			want: "the old clone was removed while a check was fetching it",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := installURLPlugin(t, unpinned)
+			m := f.m
+			if test.anotherProcess {
+				m = NewManager(f.m.Root)
+				m.Stderr = &bytes.Buffer{}
+			}
+			if duringCheckFetch(t, f, func() {
+				if err := test.op(m, f); err != nil {
+					t.Errorf("%s: %v", test.call, err)
+				}
+			}) {
+				t.Fatal(test.want)
+			}
+		})
 	}
 }
 
