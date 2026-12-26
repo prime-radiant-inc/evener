@@ -348,17 +348,19 @@ func streamResult(t *testing.T, body string) (text string, resp *llm.Response, s
 		t.Fatalf("Stream: %v", err)
 	}
 	defer stream.Close() //nolint:errcheck
+	var textBuilder strings.Builder
 	for ev := range stream.Events() {
-		if ev.Type == llm.StreamEventTextDelta {
-			text += ev.Delta
-		} else if ev.Type == llm.StreamEventError {
+		switch ev.Type {
+		case llm.StreamEventTextDelta:
+			textBuilder.WriteString(ev.Delta)
+		case llm.StreamEventError:
 			streamErr = ev.Err
 		}
 		if ev.Response != nil {
 			resp = ev.Response
 		}
 	}
-	return text, resp, streamErr
+	return textBuilder.String(), resp, streamErr
 }
 
 // TestFromAnthropicResponse_Refusal covers refusal stop details and warning
