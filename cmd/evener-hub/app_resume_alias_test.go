@@ -405,10 +405,11 @@ func completedRecoveryForTest(t *testing.T, locks *hubcore.ResumeLocks, aliases 
 }
 
 type resumeDeletionFenceCase struct {
-	name    string
-	entry   rendezvous.Entry
-	deleted string
-	params  appwire.ThreadResumeParams
+	name          string
+	entry         rendezvous.Entry
+	deleted       string
+	params        appwire.ThreadResumeParams
+	noResumeLocks bool
 }
 
 // A deletion fence naming the requested alias, the resolved target, or a
@@ -424,6 +425,12 @@ func TestResumeDeletionFenceRefusals(t *testing.T) {
 			entry:   rendezvous.Entry{PID: 101, SessionID: current, ThreadID: current, WorkspaceRef: "local:" + stable},
 			deleted: stable,
 			params:  appwire.ThreadResumeParams{Ref: "local:" + stable},
+		},
+		{
+			name:          "requested ref without resume locks",
+			deleted:       stable,
+			params:        appwire.ThreadResumeParams{Ref: "local:" + stable, Session: current},
+			noResumeLocks: true,
 		},
 		{
 			name:    "resolved target",
@@ -463,7 +470,12 @@ func TestResumeDeletionFenceRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: hubcore.NewResumeLocks(), DeletionStore: store}
-			writeRendezvous(t, cfg.RunDir, tc.entry)
+			if tc.noResumeLocks {
+				cfg.ResumeLocks = nil
+			}
+			if tc.entry.PID != 0 {
+				writeRendezvous(t, cfg.RunDir, tc.entry)
+			}
 			launches := 0
 			cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 				launches++
