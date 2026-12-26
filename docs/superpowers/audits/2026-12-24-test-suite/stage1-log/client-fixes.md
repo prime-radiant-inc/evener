@@ -1,0 +1,16 @@
+2026-12-24 client-fixes
+- CL-02: PR #9390 open, net -137, test/client-live-frame-fixtures
+- CL-07: PR #9393 open, net +62, test/ios-permission-failures
+- CL-05: STOPPED at trace, needs Jesse's decision (where, or whether, to show the warning). No code.
+- CL-02 | PR #9390 | merged 2026-12-25 02:08 UTC (625932ae49) | net -137 | also covered two more reducer tests and one submitRouting test than listed
+- CL-07 | PR #9393 | merged 2026-12-25 02:19 UTC (7c2dbe28d2) | net +62 |
+- CL-06 | PR #9402 | merged (8d0a48954f) | net +36 | adds ACPPermissionDock.test.tsx
+- CL-05 | PR #9407 | merged (a43ef4fd86) | net +106 | warning removed and logged; recovery test for both source kinds
+- CL-03 | PR #9401 | merged (050d64f668) | net +71 | 33 fixtures were rejected on current main, not ten
+- CL-04 (a) | PR #9409 | merged (65a45174b4) | net -67 | default-to-versioned part tried and left: it breaks the legacy-path tests
+- CL-08 (live suite) | PR #9419 | merged (9c444848ad) | net +14 | pairing lane runs all 11 live tests; update check behind its own opt-in
+- WB-02a | PR #9421 | merged (e6bc101cdb) | net -156 | session pane tests
+- WB-02b | PR #9431 | merged (ceacb82d5f) | net -117 | weak web assertions; pending-steer test fixed after review
+- WB-02c | PR #9439 | merged (b9255f731e) | net -152 | fixed pumps in stopRetry left: ten tests catch a resume sent six reads late
+- WB-02b stale layout comments | PR #9451 | merged (399edf9353) | net -37 | comments only
+- LEFT | CL-04 (b) versioned default; CL-08 nightly UI matrix (needs one full hand run of 312 tests); stopRetry pumps; about 25 stylesheets citing deleted tests

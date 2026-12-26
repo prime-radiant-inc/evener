@@ -1226,8 +1226,8 @@ func (s *sandboxFS) walkDirFd(dirFd int, relPrefix, baseAbs string, depth int, v
 // fills the need is never opened, so a huge one beyond the page cannot fail
 // a call whose page is already valid. A nil budget is the legacy walk
 // exactly — the whole-directory read through secureReadDirEntries, no
-// charges, no stops — which is the path ListVisibleDirectory and the
-// fd-edge tests pin.
+// charges, no stops — which is the path ListDirectory and
+// ListVisibleDirectory take.
 func (s *sandboxFS) walkDirFdBudgeted(ctx context.Context, dirFd int, relPrefix, baseAbs string, depth int, visibleOnly bool, out *[]DirEntry, budget *DirListBudget) error {
 	defer func() { _ = unix.Close(dirFd) }()
 	var ents []fs.DirEntry

@@ -108,6 +108,7 @@
 #   scripts/gate/test-timing-budget.sh --web-dir DIR    # override the frontend directory
 #   scripts/gate/test-timing-budget.sh --no-web         # skip the frontend measurement
 #   scripts/gate/test-timing-budget.sh --strict         # force CI's fail-on-1.5x policy
+#   scripts/gate/test-timing-budget.sh --local          # force the warn-only policy
 #   scripts/gate/test-timing-budget.sh --measured FILE  # skip go test/vitest entirely
 #                                                   # and compare FILE's already-
 #                                                   # measured "SUM\t<pkg>\t<secs>" /
@@ -121,7 +122,7 @@
 #                                                   # the web coverage row's reuse of the vitest report
 #
 # --check's exit policy: CI is strict (a $CI-set environment, or --strict);
-# everywhere else is warn-only (--check with $CI unset). Strict fails
+# everywhere else is warn-only (--local, or --check with $CI unset). Strict fails
 # on a per-package ratio over 1.5x, on a blessed-class per-test ceiling breach,
 # and on a broken measurement; an unclassified test over the flat ceiling warns
 # in every mode (see above, #4601). Warn-only prints the identical
@@ -153,7 +154,7 @@ web=true
 modules_overridden=0
 check=false
 bless=false
-strict=$([ -n "${CI:-}" ] && echo true || echo false)
+strict_override=""
 measured_files=()
 
 while [ $# -gt 0 ]; do
@@ -164,7 +165,8 @@ while [ $# -gt 0 ]; do
 		--no-web) web=false; shift ;;
 		--check) check=true; shift ;;
 		--bless) bless=true; shift ;;
-		--strict) strict=true; shift ;;
+		--strict) strict_override=1; shift ;;
+		--local) strict_override=0; shift ;;
 		--measured) measured_files+=("$2"); shift 2 ;;
 		-h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
 		*) echo "unknown flag: $1" >&2; exit 2 ;;
@@ -186,6 +188,12 @@ fi
 # The row contract (go_test_json_to_tsv / vitest_json_to_tsv) is shared with
 # run-module-tests.sh, the gate's single measured producer (issue #144).
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/timing-tsv-lib.sh"
+
+if [ -n "$strict_override" ]; then
+	strict=$([ "$strict_override" = "1" ] && echo true || echo false)
+else
+	strict=$([ -n "${CI:-}" ] && echo true || echo false)
+fi
 
 run_failed=0
 cleanup() { [ "$run_failed" -eq 0 ] && scratch_rm; }

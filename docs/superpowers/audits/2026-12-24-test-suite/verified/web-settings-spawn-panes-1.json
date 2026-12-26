@@ -1,0 +1,460 @@
+[
+ {
+  "id": "web-settings-spawn-panes-1-1",
+  "title": "The hold-a-check preamble is pasted through ProviderConnection tests",
+  "category": "missing-kit",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:1314",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:1681",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:1872",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:1054"
+  ],
+  "evidence": "About 15 tests (1314, 1374, 1427, 1608, 1635, 1659, 1681, 1707, 1738, 1778, 1834, 1872, 1898, 1925, 1976) repeat setup, scriptSave, a deferred auth/test, choose, enter 'fixture-key', click 'Save and test', find 'Testing…' and usually vi.useFakeTimers. Counts: 29 inline copies of the deferred response type, 34 useFakeTimers calls, 91 client.calls.filter calls. scriptCreate, scriptEdit, scriptListing, createCalls and editCalls exist at 1054-1071, yet instance/create and instance/edit handlers are written inline 21 times each.",
+  "fix_plan": "Add in-file startHeldCheck() and settleCheck(status) helpers, convert the listed sites, and use the existing script helpers for create, edit and listing handlers. No test is removed.",
+  "net_loc": -300,
+  "risk": "Tests that also hold the refresh (1806, 1950) need their own setup kept visible.",
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The pasted hold-a-check preamble is real: all 15 listed tests hold a deferred auth/test, click 'Save and test' and find 'Testing…' (1976 does not use fake timers). Counts of 29, 34, 91 and 21+21 reproduce, but the 21s include the helpers' own registrations (1055, 1067, 1080, 1101). Many of the rest are deferred, throwing or arrival-signalling handlers that scriptCreate/scriptEdit cannot replace; roughly half are convertible. The helper saves about 9 lines a site, so -300 is too high, and nothing in the plan touches the 91 calls.filter uses.",
+  "revised_fix_plan": "Add startHeldCheck() and settleCheck(status) in the file and convert the 15 sites. Use scriptCreate only where the handler just returns a listing and installs it for later reads; note scriptEdit does not install the listing, so edit handlers that do need scriptListing too. Leave deferred, throwing and signalling handlers inline.",
+  "revised_net_loc": -170
+ },
+ {
+  "id": "web-settings-spawn-panes-1-2",
+  "title": "Five ProviderConnection tests duplicate or are contained in a neighbor",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:1681",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:1872",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:3910",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:3932",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:2922",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:2127",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:3965"
+  ],
+  "evidence": "1681 and 1872 run the same steps: failed check, Change provider, advance 60000, no further auth/test, not connected. 3910 and 3932 share fingerprints, refusal and click; 3910 adds only the selfRefresh and button-enabled assertions. 2922 adds only a draft-value assertion to 2937. 2127 is a subset of 2401. 3965 checks a fingerprint already in the exact call list at 1249. OAuth pairs 289/326, 383/430 and 2012/2058 run one scenario over two transports.",
+  "fix_plan": "Delete 1681 (survivor 1872). Fold 3910's extra assertions into 3932 and 2922's draft assertion into 2937. Delete 2127 (survivor 2401) and 3965 (survivor 1249). Turn the OAuth pairs and 4464/4486 into test.each tables with every row kept. Give 2959/2993/3227/3270 one unconfirmed-settings helper.",
+  "behavior_at_risk": "Retry cancellation: do not cancel the scheduled retry on Change provider, 1872 must fail. Recovery-read commitment: use a plain fetch(), 3932 must fail. Draft retention: clear the draft on an unconfirmed create, 2937 must fail. Dismissal: disable Cancel while checking, 2401 must fail. Reviewed endpoint: drop the fingerprint from auth/test, 1249 must fail.",
+  "net_loc": -250,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The five overlaps check out, with one catch: 2127 finds the button by the exact 'Close, access stays saved' name during the check, while 2401 accepts Cancel or Close, so 2401 alone would miss a regression that hides the saved-access state during a check. 1681 only adds an emptied listing, which makes it weaker than 1872. 3965 uses a different fingerprint value but the same branch as 1249. The four unconfirmed-settings tests share the same preamble. The OAuth pairs differ in transport script, fake versus real timers and steps, so test.each rows would need per-row callbacks and hide the difference.",
+  "revised_fix_plan": "Delete 1681 (survivor 1872) and 3965 (survivor 1249). Fold 3910's selfRefresh and enabled-button assertions into 3932 and 2922's draft assertion into 2937. Delete 2127 only after narrowing 2401's button name to the saved-access Close button. Add one unconfirmed-settings helper for 2959/2993/3227/3270. For the OAuth pairs, share scriptDeviceSignIn/scriptRedirectSignIn helpers and keep the tests separate. Table 4464/4486 only if it stays readable.",
+  "revised_net_loc": -190
+ },
+ {
+  "id": "web-settings-spawn-panes-1-3",
+  "title": "ProviderConnection.test.tsx is one flat 5,094-line file",
+  "category": "organization",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:935",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:999",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:3907"
+  ],
+  "evidence": "It has 163 tests and no describe, about twice the ~2,500-line guide in testing.md. afterEach is at 935 and shared helpers are at 999-1176, after more than 40 tests. The comment at 3907 cites a test, 'a notification refresh invalidates a pending check and a completed result', that no longer exists.",
+  "fix_plan": "After findings 1 and 2, move helpers to providerConnectionTestHarness.tsx and move tests whole into discovery, OAuth sign-in, save-and-check, unconfirmed/reload and destination-integrity files. Use a pure-move PR with a test-inventory diff. Fix the stale comment.",
+  "net_loc": 40,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "163 top-level tests, no describe, 5,094 lines, afterEach at 935, helpers at 999-1176, and the test cited at 3907 exists nowhere else. Correction: 32 top-level test declarations precede the helpers, not more than 40. A few helpers (Owner, provider, setup, the Copilot ones) also sit above 935 and must move too."
+ },
+ {
+  "id": "web-settings-spawn-panes-1-4",
+  "title": "An unsupported-Copilot test waits out a full lookup and branches on the result",
+  "category": "slow",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:678"
+  ],
+  "evidence": "The test runs `await screen.findByRole(\"button\", { name: \"Continue without verification\" }).catch(() => null)`, then `if (unverified) { ... click }`, then `expect(unverified).toBeNull()`. Every passing run spends the whole findBy timeout, and the branch can only run in a test that is about to fail.",
+  "fix_plan": "The preceding waitFor already waits for the settled state. Replace the lookup with queryByRole, assert null, and delete the branch.",
+  "behavior_at_risk": "Copilot must offer no unverified completion. Mutation: render that action for Copilot; this test must fail.",
+  "net_loc": -5,
+  "runtime_effect": "Removes one full findBy timeout from every run.",
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The wasted findBy timeout and the dead branch are real. The fix rests on a false claim: the preceding waitFor does not wait for the settled state. Its selector looks for a submit button inside form#provider-connection-form, but the button is rendered in the Dialog footer and tied by the form attribute (ProviderConnection.tsx:2031), so it matches nothing and passes at once. Today the slow findBy is what gives the check time to settle; swapping in queryByRole alone could assert before the result renders and pass vacuously.",
+  "revised_fix_plan": "First replace the waitFor with one on document.querySelector('button[type=\"submit\"][form=\"provider-connection-form\"]') being null (the selector used at 3789) together with auth/test having been called once. Then assert queryByRole for the unverified action is null and delete the branch. Prove it by offering the action for Copilot.",
+  "revised_net_loc": -5
+ },
+ {
+  "id": "web-settings-spawn-panes-1-5",
+  "title": "hosts.test.tsx repeats its render and dialog-opening steps",
+  "category": "missing-kit",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:26",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:751",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1201",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1401",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1899",
+   "cmd/evener-hub/frontend/src/stores/hostsTestUtils.ts:4"
+  ],
+  "evidence": "Counts: render(<HostsSection sectionId=\"hosts\" />) 98, connectReadyFakeClient() 105, the identical beta host/list line 32, Deploy dialog finds 33, Repair 17, Restart 9. A startDeploy helper exists at 1401, but opening a dialog is not shared. The local row() at 26 duplicates the shared hostRow.",
+  "fix_plan": "Add renderHosts(rows) and one openHostAction(name, action) helper, and convert the sites listed in the report. Replace row() with hostRow after checking default differences. No test is removed.",
+  "net_loc": -350,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "Counts 98, 105, 33, 17 and 9 reproduce, and the local row() has exactly the same defaults as hostRow, so that swap is safe. The saving is overstated: render is one line, and folding the list line, openHost, click and dialog lookup saves about 2-3 lines a site over some 50 sites. Tests with a changing list handler cannot use renderHosts(rows).",
+  "revised_fix_plan": "Replace row() with hostRow. Add openHostAction(name, action) for the Deploy, Restart and Repair openings, and renderHosts(fake, rows) for fixed listings only. Leave stateful listings inline.",
+  "revised_net_loc": -200
+ },
+ {
+  "id": "web-settings-spawn-panes-1-6",
+  "title": "Technical-details folding is spelled out about 14 times in hosts tests",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:932",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2639",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2967",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2999",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:3146",
+   "appwire-client/typescript/hostDiagnostic.test.ts:123"
+  ],
+  "evidence": "Tests at 630, 932, 1018, 1565, 1598, 1645, 2587, 2639, 2840, 2877, 2967, 2999, 3146 and 3173 each find a '*-diagnostic:<host>' element, check it is closed, open it and compare 'pre code'. Several also pin parser output such as 'Host key verification failed.'. hostDiagnostic.test.ts already covers that parsing, including the shell-quoted preflight string used at 2967.",
+  "fix_plan": "Add expectFoldedDetail(container, testId, detail). Keep one case per rendering surface: attach, operation, deploy no-token, deploy error and restart refusal. Move any raw string the parser suite lacks before dropping its pane case.",
+  "behavior_at_risk": "Each surface must fold raw detail. Mutation: render the raw message inline on one surface; that surface's case must fail. Parsing stays with hostDiagnostic.test.ts.",
+  "net_loc": -180,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The repeated disclosure steps are real, but one case per surface would drop distinct branches. On the attach surface 630 is a structured diagnostic, 1598 is collapse-on-replacement and keep-open-on-rerender, and 2999 is a thrown refusal cleared on retry. On the operation surface 1565 is structured, 1645 is legacy raw text, and 2587 is the latest-operation load. 1018 is the handler-absent summary and 2877 takes the diagnostic from the refreshed row. Only 2840 (same surface and path as 2639) and 2967 (same surface and reason as 932) differ by parser input alone, and hostDiagnostic.test.ts already covers both inputs.",
+  "revised_fix_plan": "Add expectFoldedDetail(container, testId, detail) and use it at the remaining sites. Delete 2840 (survivor 2639) and 2967 (survivor 932, after adding its Retry plan button assertion there). Keep every other case.",
+  "revised_net_loc": -120
+ },
+ {
+  "id": "web-settings-spawn-panes-1-7",
+  "title": "Several hosts tests are contained in others",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:80",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:286",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:424",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:545",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:994",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1018",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2129",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2300"
+  ],
+  "evidence": "994 uses the same handler-absent reason as 1018, which asserts more. 286 (hub.toml row offers Edit and Remove) is covered by 80. 424 (Connect disabled mid-attach) is contained in 545. 2129 (repair dialog closes when the remnant disappears) is a prefix of 2300. 897, 962, 1018, 1048 and 1098 differ only by no-token reason and offered buttons.",
+  "fix_plan": "Delete 994, 286, 424 and 2129, with survivors 1018, 80, 545 and 2300. Fold the no-token reason tests into one table and keep every reason as a row.",
+  "behavior_at_risk": "Mutations: treat handler-absent as retryable (1018), hide Edit for hub.toml rows (80), leave Connect enabled mid-attach (545), keep the repair dialog open after the remnant clears (2300).",
+  "net_loc": -150,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "The four deletions hold: 1018 asserts everything 994 does for handler-absent, 80 checks Edit and Remove on a hub.toml row, 545 starts with the disabled mid-attach button, and 2300 contains 2129's steps and assertion. The no-token table does not hold: 897 connects and re-plans, 962 re-plans, 1048 runs a teardown and plans again, 1018 opens the raw detail, and only 1098 is a static check. A table would need per-row flows or lose them.",
+  "revised_fix_plan": "Delete 994, 286, 424 and 2129 with survivors 1018, 80, 545 and 2300. Do not table the no-token tests; the dialog-opening helper from finding 5 removes their repetition.",
+  "revised_net_loc": -67
+ },
+ {
+  "id": "web-settings-spawn-panes-1-8",
+  "title": "hosts tests assert on message wording",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:528",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1091",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1138",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1722",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1983",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2030",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2389"
+  ],
+  "evidence": "Regexes match full sentences: 'Teardown completed; remnant remnant-7 is resolved.' (6 sites), 'Another operation is running on this host (op-42).' (2), 'Recovered: cleared remnant…' (3), 'does not know teardown remnant remnant-7' (2), 'Teardown failed again at update-host…' and 'Deploy complete'. Line 528 compares with friendlyErrorMessage(err), which is production output. testing.md and AGENTS.md forbid both forms.",
+  "fix_plan": "Assert the existing data-reason markers through refusalReasons(). Where a teardown result has no marker, add a data-outcome attribute in production and assert that plus the remnant or operation id.",
+  "net_loc": 0,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "The listed sites match full sentences built in stores/hostOps.ts (173, 187, 380-392). Refusals already carry data-reason in the deploy, restart and repair views, so host-busy-operation and teardown-unknown-key need no production change. The retried and cleared outcome lines (hosts.tsx, RemnantRepairControls) have no marker and do need one. 1722 can use the existing operationState() helper. Keep the operation and remnant ids asserted, since they are fixture data. At 528 friendlyErrorMessage comes from appwire-client rather than the component, but it is still production output; the fixture's own message is a better oracle.",
+  "revised_fix_plan": "Use refusalReasons() for the busy and unknown-key refusals plus a check that the text contains the fixture id. Use operationState() for 1722. Add data-outcome to the retried and cleared lines and assert it with the remnant id. At 528 assert the fixture's own error text.",
+  "revised_net_loc": 0
+ },
+ {
+  "id": "web-settings-spawn-panes-1-9",
+  "title": "A hosts test names two cases and a missing action, but checks one case and no absence",
+  "category": "coverage-gap",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:3173"
+  ],
+  "evidence": "The title is 'DeployDialog renders structured diagnostics for target-path-mismatch and endpoint-migration without heal buttons'. The body scripts only reason 'target-path-mismatch' and ends after comparing the disclosure text. It has no endpoint-migration case and no assertion that a button is absent.",
+  "fix_plan": "Make it a two-row table over target-path-mismatch and endpoint-migration, and assert in both rows that the heal actions are not rendered.",
+  "behavior_at_risk": "Mutation: offer a heal button for either reason; the table must fail. Today it passes.",
+  "net_loc": 10,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The title does promise two reasons and an absence, and the body scripts only target-path-mismatch with no button check. But there is no 'heal' action in hosts.tsx, so the proposed assertion has nothing to name. The dialog offers one recovery button from planNoTokenAction, and hostOps.test.ts:210-212 already pins target-path-mismatch and both endpoint-migration cases. The remaining gap is only the dialog's rendering.",
+  "revised_fix_plan": "Rename the test to what it checks, or make it a table over target-path-mismatch, attached endpoint-migration (Retry plan only) and detached endpoint-migration (Connect and plan only), asserting the exact recovery button and that Deploy is disabled.",
+  "revised_net_loc": 12
+ },
+ {
+  "id": "web-settings-spawn-panes-1-10",
+  "title": "hosts toast state is reset by each test that needs it",
+  "category": "flaky-risk",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:73",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1875",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2721",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:2770",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:3000"
+  ],
+  "evidence": "resetToastStoreForTests() is called inside four tests and not in the beforeEach at 73. Those four are the ones asserting an exact toastKinds() list (1892, 2757, 2785, 3023), so nothing is order-dependent today. The next exact-toast test would be unless it remembers the call.",
+  "fix_plan": "Move the reset into beforeEach and delete the four calls.",
+  "net_loc": -3,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "resetToastStoreForTests() is called at 1875, 2721, 2770 and 3000 and not in the beforeEach at 73. No current order dependence, as stated."
+ },
+ {
+  "id": "web-settings-spawn-panes-1-11",
+  "title": "Request checks inside FakeClient handlers can be lost",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "locations": [
+   "appwire-client/typescript/testing/fakeClient.ts:315",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:2260",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:1370"
+  ],
+  "evidence": "FakeClient records the call before running the handler and turns a handler throw into a rejected request, so expect(params) inside a handler is an RPC error, not a test failure. A scan found 43 such sites in the slice. Most have a later success assertion and still fail, with a misleading message. At 2260 the only later check is that some auth/apiKey/set call exists. At 1370 the later checks are that a setDefault call exists and, immediately, that no alert is shown yet. I did not check every site.",
+  "fix_plan": "Fix 2260 (or drop it, see finding 14) and 1370 by asserting fake.calls params after the click. Convert the other sites only when their file is edited; the report lists them.",
+  "behavior_at_risk": "Mutation: send the wrong instance name from Make default; 1370 must fail after the fix.",
+  "net_loc": 0,
+  "cross_cutting": true,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "FakeClient records the call and then runs the handler inside a deferred promise, so a failing expect becomes a rejected request. At 1370 the only later checks are that the call exists and an immediate no-alert check that runs before an error toast must appear. At 2260 wrong params still leave the recorded call. The sampled 1407/1428 sites are protected by a later success assertion. I did not recount the 43 sites. Choose the repair for 2260, not the 'or drop it' option: see finding 14.",
+  "revised_fix_plan": "At 2260 and 1370, wait for the call and assert fake.calls params exactly. Convert other sites only when their file is edited.",
+  "revised_net_loc": 0
+ },
+ {
+  "id": "web-settings-spawn-panes-1-12",
+  "title": "Three tests have the wrong oracle, and two absence checks depend on wording",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceRow.test.tsx:328",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceSheet.wire.test.tsx:75",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:3702",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:2738",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:4751",
+   "cmd/evener-hub/frontend/src/widgets/propertyList/propertylist.test.tsx:96"
+  ],
+  "evidence": "InstanceRow 328 'the read-only row carries all of the chrome the tappable row carries' only checks that two class strings are non-empty and never compares them. InstanceSheet.wire 75 reads authModes from the fixture and never renders the sheet. ProviderConnection 3702 asserts className.includes('eyebrowLabel'), which the propertyList test covers. 2738 and 4751 assert that wording is absent; a rewording would make them pass forever.",
+  "fix_plan": "Delete InstanceRow 328. In InstanceSheet.wire 75, render each hub row and assert an available action, or delete it. Move 3702's two-fact count into the access-review test at 3716 and delete it. Replace the wording checks with data-reason or state checks.",
+  "behavior_at_risk": "Shared row chrome was never really covered by InstanceRow 328. Mutation for the wire test: stop rendering the key action for an apiKey row; the rewritten test must fail.",
+  "net_loc": -35,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The weak oracles are real, but two details change. InstanceSheet.wire 75 cannot be rewritten to require an action on every row: the matrix above it expects vertexish and gateway to offer none, so it should be deleted, with the matrix as survivor. At 4751 the line above already asserts reasonShown('reload-failed') is false, which is the reason set with that sentence, so the wording check is redundant. At 2738 production already renders data-state='writes-refused' for the read-only note. InstanceRow 328 never compares the class strings and can be deleted.",
+  "revised_fix_plan": "Delete InstanceRow 328 and InstanceSheet.wire 75. Move 3702's two-fact count into 3716 and delete 3702. At 2738 assert no [data-state=\"writes-refused\"]. Delete the wording line at 4751.",
+  "revised_net_loc": -45
+ },
+ {
+  "id": "web-settings-spawn-panes-1-13",
+  "title": "Credential confirm actions are cloned per action and per concern",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:1726",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:1791",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:1858",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:1882",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:1962",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:2167"
+  ],
+  "evidence": "Clear, Clear stored key and Remove each get a separate test for the call (1726, 1791, 1824, 1858), the fingerprint (1882, 1903, 1934) and the failure toast (2167, 2185, 2211), with conflict tests at 1962 and 2017. Each repeats render, open sheet, click and confirm. The SHADOWED fixture is rebuilt in each group.",
+  "fix_plan": "Add a CONFIRM_ACTIONS table (row, button, dialog, RPC, params) and run it for call-with-fingerprint and for failure. Keep a row without a fingerprint, the credential-JSON row, and the conflict and lost-listing tests.",
+  "behavior_at_risk": "Mutations, one per action: call the wrong RPC, omit the fingerprint, swallow the failure. The matching table row must fail each time.",
+  "net_loc": -200,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "Clear, Clear stored key and Remove repeat the same open-sheet, click, confirm steps for the call, fingerprint and failure cases, and SHADOWED is rebuilt in each group. The handler expects here are protected by the later success toast. The ten foldable tests total about 250 lines, and a readable table with kept rows needs about 100. Assert params from fake.calls in the table.",
+  "revised_net_loc": -150
+ },
+ {
+  "id": "web-settings-spawn-panes-1-14",
+  "title": "Moving-endpoint dialog tests are repeated at section level",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:2235",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsSection.test.tsx:2260",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/instanceDialogs.test.tsx:90",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/instanceDialogs.test.tsx:122"
+  ],
+  "evidence": "Both files have 'a name that resolves to a different endpoint refuses the save…' and 'an unchanged destination submits the captured fingerprint', with the same params. The section adds only that it captures the fingerprint when the dialog opens, which 2235 proves by moving the endpoint. The param check in 2260 is lost (finding 11).",
+  "fix_plan": "Delete CredentialsSection 2260. Keep 2235 for the section wiring and instanceDialogs 122 for the submitted params.",
+  "behavior_at_risk": "Mutations: pass the live fingerprint instead of the captured one, 2235 must fail; drop the fingerprint from the dialog's write, instanceDialogs 122 must fail.",
+  "net_loc": -24,
+  "original_severity": "low",
+  "verdict": "refuted",
+  "note": "Deleting 2260 loses coverage. If the section stopped passing the captured fingerprint (undefined), 2235 would still pass because the dialog refuses undefined against the moved endpoint, and instanceDialogs 122 would still pass because it supplies the prop itself. Only 2260 fails: the dialog would refuse the unchanged row and never send the call. No other API-key save test in CredentialsSection.test.tsx uses a row with a fingerprint.",
+  "revised_fix_plan": "Keep 2260 and repair its param check as part of finding 11.",
+  "revised_net_loc": 0
+ },
+ {
+  "id": "web-settings-spawn-panes-1-15",
+  "title": "InstanceSheet repeats badge cases and a superseded-save preamble",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceSheet.test.tsx:131",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceSheet.test.tsx:1966",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceSheet.test.tsx:2096",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceRow.test.tsx:96",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/InstanceSheet.wire.test.tsx:60"
+  ],
+  "evidence": "1966 is a strict prefix of 2096: same fixture, save, refresh and clean-state assertions, plus an edit count of one. The same 'before' fixture and '/x' save steps appear at 1967, 2006, 2097, 2190, 2226 and 2303. Badge tests at 131-157 are single-assertion clones that InstanceRow 96-155 repeats for the row. Conditional-action tests in 116-400 largely restate the InstanceSheet.wire matrix.",
+  "fix_plan": "Move the edit count into 2096 and delete 1966. Add supersededEndpointSave(). Turn the badge cases into one table per surface and keep both surfaces. Table the conditional actions and remove only rows proven identical to the wire matrix.",
+  "behavior_at_risk": "Mutation: skip re-anchoring after a superseded save; 2096 must fail.",
+  "net_loc": -250,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "1966 is a strict prefix of 2096 plus the one-edit count, and the '/x' save preamble repeats at the listed sites. The claim that the 116-400 action tests largely restate the wire matrix is wrong: that matrix covers only the key, OAuth and Clear buttons. Clear stored key, credential JSON wording, Remove, the danger-zone divider, Make default and the environment badge interplay appear only in InstanceSheet.test.tsx. At most the first four conditional tests overlap.",
+  "revised_fix_plan": "Move the edit count into 2096 and delete 1966. Add supersededEndpointSave() for the '/x' sites, leaving the sentEditParams assertion with the tests that make it. Table the badge cases per surface and the single-assertion action cases, keeping every row; remove a row only if its exact state is in the wire matrix.",
+  "revised_net_loc": -160
+ },
+ {
+  "id": "web-settings-spawn-panes-1-16",
+  "title": "Small fixture builders are copied between files",
+  "category": "duplicate-helpers",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/schedules/useSchedules.test.ts:9",
+   "cmd/evener-hub/frontend/src/panes/schedules/JobRow.test.tsx:31",
+   "cmd/evener-hub/frontend/src/panes/schedules/SchedulesPane.test.tsx:12",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/credentialsTestUtils.ts:1",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ConnectProviderDialog.test.tsx:20",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/oauthFlow.test.ts:125",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.push.test.tsx:40"
+  ],
+  "evidence": "makeJob is the same 18-line function in three schedule tests. credentialsTestUtils.ts exports instance(), but ConnectProviderDialog, oauthFlow and InstanceSheet.models (line 22) define their own builders. CredentialsHostScope (48-67, 148-170) and its push suite (40-73) copy the same rows, listings and store resets.",
+  "fix_plan": "Move makeJob to schedules/schedulesTestUtils.ts. Adopt the shared instance() after comparing defaults. Put the host-scope rows and resets in one credentialsHostScopeFixtures.ts.",
+  "net_loc": -90,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "makeJob is byte-identical in the three schedule tests (same hash). The other builders are not all copies: ConnectProviderDialog's instance() defaults implicit to true and synthesizes a fingerprint, InstanceSheet.models has a fixed entry() row with models, and oauthFlow's differs in protocol. The two host-scope suites share rows and listings, but their resets differ (fake timers and auth statuses in one, host ops, prefs, workspace and chrome in the other).",
+  "revised_fix_plan": "Move makeJob to schedules/schedulesTestUtils.ts. Use the shared instance() in oauthFlow. Share only the host-scope rows and listings. Leave the ConnectProviderDialog and InstanceSheet.models builders and the per-suite resets alone.",
+  "revised_net_loc": -55
+ },
+ {
+  "id": "web-settings-spawn-panes-1-17",
+  "title": "The settings navigation order is pinned several times",
+  "category": "over-testing",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections.test.ts:13",
+   "cmd/evener-hub/frontend/src/panes/settings/sections.test.ts:35",
+   "cmd/evener-hub/frontend/src/panes/settings/sections.test.ts:68",
+   "cmd/evener-hub/frontend/src/panes/settings/SettingsNav.test.tsx:12",
+   "cmd/evener-hub/frontend/src/panes/settings/SettingsNav.test.tsx:87"
+  ],
+  "evidence": "sections.test.ts pins a count of 17, each cluster's id list and slice position, and that about is last. SettingsNav.test.tsx lists all 17 ids in two tests. Adding one section means editing five or more assertions. The SettingsNav filter tests for case-insensitivity and cluster hiding repeat rows of its query table.",
+  "fix_plan": "Keep SettingsNav 12 as the one order pin. In the clear-filter test, compare with the order captured before filtering. Delete the count, cluster-list and last-item tests and the two covered filter tests. Keep id uniqueness, search ownership and the resolve table.",
+  "behavior_at_risk": "Mutation: swap two sections; SettingsNav 12 must fail. Mutation: move a section to another cluster; the query table's cluster column must fail for the sections it covers, so add a cluster-to-ids check to SettingsNav 12 for the rest.",
+  "net_loc": -90,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "The order is pinned as described and adding a section edits five places. The two filter tests are covered by the query table (it has ' ENTER ' and checks the cluster headers on every row). The plan is sound if the cluster-to-ids check is added, but the saving is smaller: the deletable parts total about 65 lines before that check is added.",
+  "revised_fix_plan": "As proposed, with the cluster-to-ids check added in the same change. The mutation proof must include moving a section the query table does not cover, such as hosts, to another cluster.",
+  "revised_net_loc": -55
+ },
+ {
+  "id": "web-settings-spawn-panes-1-18",
+  "title": "The agents-file host-switch race is tested through two entry points",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/agentsDoc.test.tsx:476",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/agentsDoc.test.tsx:517",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/agentsDocHostScope.test.tsx:123",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/agentsDocHostScope.test.tsx:159"
+  ],
+  "evidence": "Both pairs cache beta's document, type a draft, switch host and assert beta's document with Save disabled. One switches by rerender, the other through setSettingsHost. The comment on agentsDoc 517 calls its version the deterministic one.",
+  "fix_plan": "Keep agentsDocHostScope 123 as the wiring check and delete 159. The empty-body hazard stays with agentsDoc 517.",
+  "behavior_at_risk": "Mutation: stop resetting the draft and baseline together on a host change; agentsDoc 517 must fail.",
+  "net_loc": -35,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "AgentsDocHostScope only passes the selected host to AgentsDocSection, so 159 replays agentsDoc 517 through the store, and 123 stays as the wiring check. Correction: 123 does not assert that Save is disabled; add that line when deleting 159.",
+  "revised_net_loc": -40
+ },
+ {
+  "id": "web-settings-spawn-panes-1-19",
+  "title": "LaunchConfigForm.edge.test.tsx is organized around uncovered line numbers",
+  "category": "organization",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/launchShared/LaunchConfigForm.edge.test.tsx:1"
+  ],
+  "evidence": "The header says the file exists to 'close remaining uncovered lines' and lists production line numbers, which section comments repeat. Its behavior is useful: each list field's change reaches onSave. Three tests ('allows removing entries' for pathList, envMap and mcpServerList) differ only by option and value.",
+  "fix_plan": "Fold the three removal tests into one table in LaunchConfigForm.test.tsx, move the explicit-empty test there, and delete the file.",
+  "behavior_at_risk": "Mutation, one per kind: do not wire the list field's onChange into the form draft; its table row must fail.",
+  "net_loc": -70,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "The 146-line file's header and section comments list production line numbers. LaunchConfigForm.test.tsx already declares pathList, modelList, envMap and mcpServerList options with the same fields, so the fixtures and setup go away too and the saving is larger than stated.",
+  "revised_net_loc": -105
+ },
+ {
+  "id": "web-settings-spawn-panes-1-20",
+  "title": "Keybindings tests repeat their failure staging",
+  "category": "duplicate-helpers",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1736",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1808",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1887",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1919"
+  ],
+  "evidence": "The 'foreign.squatter' binding registration is pasted three times, and the act block that flips keybindingsSettings support is written inline in each of these tests, twice at 1736. A wireEditableClient helper already exists.",
+  "fix_plan": "Add squatPaletteDefault() and setSupport(client, supported) in the file. Keep the Reset-preflight test (1703) and the queued-write test (1736); they look alike but reach the row error by different paths.",
+  "net_loc": -35,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "foreign.squatter is registered three times, and the support flip is inlined in these tests, twice at 1736. The third squatter test rewires to a second client, so setSupport must take the client. 1703 and 1736 do reach the row error by different paths.",
+  "revised_net_loc": -25
+ },
+ {
+  "id": "web-settings-spawn-panes-1-21",
+  "title": "DocPane download tests should be a table",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/doc/DocPane.test.tsx:1023"
+  ],
+  "evidence": "From 1023, the local binary, local truncated, host-qualified binary and local image tests each render a file, wait for it, click Download, and call expectDownloadAnchor with a path and name.",
+  "fix_plan": "Fold those four into table rows of ref, response, path, ready check and expected name. Keep the owning-host help, markdown-mode and attached-upload tests.",
+  "behavior_at_risk": "Every row stays. Mutation: drop the session parameter from the download URL; the host-qualified row must fail.",
+  "net_loc": -35,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "The four tests share the click-and-check ending, but they are only 11-16 lines each. The image row needs a different render argument and loadImage(), the truncated row has its own ready check and headers, and the local binary test alone asserts that the button has no aria-describedby. A table with those columns saves little.",
+  "revised_fix_plan": "Fold the local binary, local truncated and host-qualified binary tests into a table, with the no-help assertion kept for local rows. Leave the image test alone, or skip this unless the file is being edited.",
+  "revised_net_loc": -12
+ },
+ {
+  "id": "web-settings-spawn-panes-1-22",
+  "title": "Review rounds and finding numbers appear in test names and comments",
+  "category": "docs",
+  "severity": "low",
+  "locations": [
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1834",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1880",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.test.tsx:1907",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.test.tsx:3426",
+   "cmd/evener-hub/frontend/src/panes/settings/sections/hosts.test.tsx:1897"
+  ],
+  "evidence": "AGENTS.md puts history, review rounds, issue ids and spec section numbers in commit messages. A label grep hits hosts 27 times, CredentialsHostScope 10, keybindings 7, CredentialsSection 5, push 5 and ProviderConnection 4, with a few more elsewhere. Three keybindings test names end in 'finding 37', and two ProviderConnection names start with 'review regression:'.",
+  "fix_plan": "Remove the labels when each file is next edited, keeping the invariant each comment states. Do not open a separate sweep PR.",
+  "net_loc": -20,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "Test names at keybindings 1834, 1880 and 1907 end in 'finding 37', and ProviderConnection 3426 starts with 'review regression:'. The report does not give its grep pattern, so I could not reproduce the per-file counts; my own pattern gave different numbers (hosts 13, keybindings 12, CredentialsHostScope 19). The plan to clean up on next edit is right."
+ }
+]

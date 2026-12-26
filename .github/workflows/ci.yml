@@ -40,13 +40,11 @@ env:
   # The verdict of every aggregate job below (web, static, race-root,
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
-  # cancelled run, or any skip on main or in a dispatched run, where changes
-  # names none) fails the aggregate. The one exception is timing-budget, which
-  # does not run in a merge group.
+  # cancelled run, or any skip in a merge group, in a dispatched run, or on
+  # main, where changes names none) fails the aggregate.
   REQUIRE_LANES: >-
     (.changes.outputs.skip // "") as $s
-    | ((if .changes.result == "success" and $s != "" then $s | fromjson else [] end)
-      + (if env.GITHUB_EVENT_NAME == "merge_group" then ["timing-budget"] else [] end)) as $skipped
+    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
     | del(.changes) | to_entries
     | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
 
@@ -54,22 +52,17 @@ jobs:
   # On a pull request, names the lanes the change cannot reach, as
   # cmd/evener-cilanes decides them (docs/developing-evener/testing.md, "Pull
   # Requests Skip Lanes a Change Cannot Reach"). `skip` lists whole jobs, and
-  # each exclude_* output lists matrix cells to drop.
-  #
-  # In a merge group, names every lane if a full run that ahead.yml dispatched
-  # has passed on exactly the group's files. A dispatched run and a push to
-  # main do not run this job, so they run every lane: no pass rests on another
-  # pass, and main is always tested in full. So does a run in which this job
-  # fails, because its outputs are then empty.
+  # each exclude_* output lists matrix cells to drop. Every lane runs in a
+  # merge group, in a dispatched run, and on main, where this job is skipped,
+  # and when it fails: its outputs are then empty, so nothing is skipped.
+  # Those runs keep main safe from a wrong skip, which can only bounce a pull
+  # request in the merge queue.
   changes:
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
     outputs:
-      skip: ${{ steps.plan.outputs.skip || steps.ahead.outputs.skip }}
+      skip: ${{ steps.plan.outputs.skip }}
       exclude_race_root_parts: ${{ steps.plan.outputs.exclude_race_root_parts }}
       exclude_race_module_shards: ${{ steps.plan.outputs.exclude_race_module_shards }}
       exclude_tests_parts: ${{ steps.plan.outputs.exclude_tests_parts }}
@@ -78,57 +71,16 @@ jobs:
       # The pull request's merge commit and its first parent, the base it
       # merges onto: HEAD^1...HEAD is exactly what the merge changes.
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
 
       - uses: actions/setup-go@v7.1.0
-        if: github.event_name == 'pull_request'
         with:
           go-version-file: go.work
           cache: false
 
       - id: plan
-        if: github.event_name == 'pull_request'
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
-
-      # A pass counts for a day, because the runner image, the date and the
-      # network change without a change to the files. A run that passed only
-      # when some jobs were repeated does not count. A run under way has a head
-      # start on the lanes, so the group waits for it until a job in it fails.
-      - id: ahead
-        if: github.event_name == 'merge_group'
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TREE: ${{ github.event.merge_group.head_commit.tree_id }}
-          LANES: '["web-unit", "web-browser", "api-package", "static-build", "lint-golangci", "lint-tagged", "lint-repository",
-            "fuzz-checks", "go-dependency-review", "race-root-parts", "race-module-shards", "tests-parts", "hub-integration", "fuzz-parts"]'
-        run: |
-          set -euo pipefail
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100"
-          same='(.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree and .run_attempt == 1
-            and (.created_at | fromdate) > now - 86400'
-          tries=3 # an error or an empty answer is not a "none"
-          while [ "$tries" -gt 0 ]; do
-            under_way="$(gh api "$runs" | jq -r --arg tree "${TREE:?}" \
-              "first(.workflow_runs[] | select(.status != \"completed\" and $same).id) // \"none\"")" || under_way=""
-            if [ -z "$under_way" ]; then
-              tries=$((tries - 1))
-            elif [ "$under_way" = none ] || gh api "repos/$GITHUB_REPOSITORY/actions/runs/$under_way/jobs?per_page=100" |
-              jq -e 'any(.jobs[]; .conclusion == "failure")' >/dev/null; then
-              break
-            fi
-            sleep 10
-          done
-          # The list of successes reaches further back, but may lag behind. A pass
-          # in one list counts whether or not the other can be read.
-          run="$({ gh api "$runs"; gh api "$runs&status=success"; true; } |
-            jq -rs --arg tree "$TREE" "first(.[].workflow_runs[]? | select(.conclusion == \"success\" and $same).html_url) // \"\"")"
-          echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ -n "$run" ] || exit 0
-          echo "skip=$LANES" >> "$GITHUB_OUTPUT"
 
   # Every job carries a timeout-minutes of about three times its slowest green
   # run, never under 20, so a hang ends in tens of minutes instead of at the
@@ -422,6 +374,7 @@ jobs:
           CONFIG_HASH: ${{ hashFiles('.tool-versions', '.golangci.yml', '.golangci-appwire.yml') }}
         run: |
           echo "dir=$(scripts/lib/golangci-lint-cache.sh)" >> "$GITHUB_OUTPUT"
+          echo "bin=$(go env GOPATH)/bin/golangci-lint" >> "$GITHUB_OUTPUT"
           echo "prefix=golangci-lint-${ImageOS}-$(go env GOVERSION)-${CONFIG_HASH}-" >> "$GITHUB_OUTPUT"
 
       - id: golangci-restore
@@ -429,18 +382,26 @@ jobs:
         with:
           path: |
             ${{ steps.golangci-cache.outputs.dir }}
-            ~/go/bin/golangci-lint
+            ${{ steps.golangci-cache.outputs.bin }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
           restore-keys: ${{ steps.golangci-cache.outputs.prefix }}
 
-      # A restored entry holds the binary too: its key names .tool-versions and
-      # the Go version, which decide the build.
+      # Verify the restored binary exists, is executable, and matches
+      # .tool-versions before trusting the cache hit, and mark ready only when
+      # the binary is present so a failed install never saves a poisoned cache.
       - name: Install golangci-lint
-        env:
-          RESTORED: ${{ steps.golangci-restore.outputs.cache-matched-key }}
+        id: golangci-install
         run: |
+          set -euo pipefail
+          bin="$(go env GOPATH)/bin/golangci-lint"
+          want="$(awk '$1=="golangci-lint" {print $2}' .tool-versions)"
+          [ -n "$want" ]
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          [ -n "$RESTORED" ] || make tools-golangci
+          if [ ! -x "$bin" ] || ! "$bin" --version 2>/dev/null | awk -v w="$want" '{for (i=1; i<=NF; i++) if ($i=="version" && $(i+1)==w) ok=1} END {exit !ok}'; then
+            make tools-golangci
+          fi
+          [ -x "$bin" ]
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Lint (golangci-lint across all go.work modules)
         env:
@@ -458,11 +419,11 @@ jobs:
         run: make lint-golangci
 
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && matrix.pass == 'host' && matrix.part == 'rest' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.golangci-install.outputs.ready == 'true' && matrix.pass == 'host' && matrix.part == 'rest' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
           path: |
             ${{ steps.golangci-cache.outputs.dir }}
-            ~/go/bin/golangci-lint
+            ${{ steps.golangci-cache.outputs.bin }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
@@ -510,6 +471,7 @@ jobs:
           CONFIG_HASH: ${{ hashFiles('.tool-versions', '.golangci.yml', '.golangci-appwire.yml') }}
         run: |
           echo "dir=$(scripts/lib/golangci-lint-cache.sh)" >> "$GITHUB_OUTPUT"
+          echo "bin=$(go env GOPATH)/bin/golangci-lint" >> "$GITHUB_OUTPUT"
           echo "prefix=golangci-lint-tagged-${ImageOS}-$(go env GOVERSION)-${CONFIG_HASH}-" >> "$GITHUB_OUTPUT"
 
       - id: golangci-restore
@@ -517,18 +479,26 @@ jobs:
         with:
           path: |
             ${{ steps.golangci-cache.outputs.dir }}
-            ~/go/bin/golangci-lint
+            ${{ steps.golangci-cache.outputs.bin }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
           restore-keys: ${{ steps.golangci-cache.outputs.prefix }}
 
-      # A restored entry holds the binary too: its key names .tool-versions and
-      # the Go version, which decide the build.
+      # Verify the restored binary exists, is executable, and matches
+      # .tool-versions before trusting the cache hit, and mark ready only when
+      # the binary is present so a failed install never saves a poisoned cache.
       - name: Install golangci-lint
-        env:
-          RESTORED: ${{ steps.golangci-restore.outputs.cache-matched-key }}
+        id: golangci-install
         run: |
+          set -euo pipefail
+          bin="$(go env GOPATH)/bin/golangci-lint"
+          want="$(awk '$1=="golangci-lint" {print $2}' .tool-versions)"
+          [ -n "$want" ]
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          [ -n "$RESTORED" ] || make tools-golangci
+          if [ ! -x "$bin" ] || ! "$bin" --version 2>/dev/null | awk -v w="$want" '{for (i=1; i<=NF; i++) if ($i=="version" && $(i+1)==w) ok=1} END {exit !ok}'; then
+            make tools-golangci
+          fi
+          [ -x "$bin" ]
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Lint tagged compile floor (${{ matrix.part }})
         env:
@@ -549,11 +519,11 @@ jobs:
         run: make lint-evenerfuzz lint-eval
 
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && matrix.part == 'evenerfuzz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.golangci-install.outputs.ready == 'true' && matrix.part == 'evenerfuzz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
           path: |
             ${{ steps.golangci-cache.outputs.dir }}
-            ~/go/bin/golangci-lint
+            ${{ steps.golangci-cache.outputs.bin }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
@@ -562,8 +532,6 @@ jobs:
           job-status: ${{ job.status }}
 
   lint-repository:
-    needs: [changes]
-    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-repository') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -1178,14 +1146,13 @@ jobs:
   # a file of their own, because the check judges how slow a runner was from the
   # rows of one file.
   #
-  # A merge group skips it, so `web` and `tests` do not wait for it there. A
-  # breach would remove the whole group from the queue, bystanders included, for
-  # what is most often the runner's load. Each member's own pull request was held
-  # to the budget by the parts its change could affect, and main's run of the
-  # merged commit holds every part to it.
+  # In a merge group the check is warn-only: a breach is reported and a broken
+  # measurement still fails. Every member's own pull-request run already
+  # enforced the budget, and a breach here removes the whole group from the
+  # queue, bystanders included, for what is most often the runner's load.
   timing-budget:
     needs: [web-unit, tests-parts]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1209,6 +1176,7 @@ jobs:
 
       - name: Timing budget (the rows of every part, added up)
         env:
+          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
           ROWS_DIR: /tmp/gate-timing
           WEB_RESULT: ${{ needs.web-unit.result }}
         run: |
@@ -1227,7 +1195,7 @@ jobs:
             done
           fi
           status=0
-          scripts/gate/test-timing-budget.sh --check --strict "${measured[@]}" || status=1
+          scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" "${measured[@]}" || status=1
           [ "$status" -eq 0 ] || echo "::notice::Re-running failed jobs judges these rows again. To measure a package again, re-run the job of the part that tests it."
           exit "$status"
 

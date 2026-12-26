@@ -81,8 +81,7 @@ Do not read a file or journal to answer a small question:
   (`LoadEventsWhere`, `ReadEventsWhere`).
 - Ask a store for the records you use. `LoadJob`, `LoadJobsWhere`, and
   `SelectJobs` copy only what they return; `Load` copies every job the session
-  ever ran. A finished job's command, description, intent, task, and output path
-  stay in the journal, so each one returned also costs a read and a decode.
+  ever ran.
 - Drop payloads during the scan, not after it. A resume decodes the whole
   transcript, and `releaseSupersededEntry`
   ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips
@@ -97,15 +96,6 @@ Do not read a file or journal to answer a small question:
   [agent/attention_checkpoint.go](../../agent/attention_checkpoint.go) keeps the
   few lines that decide it beside the transcript. A checkpoint is derived data:
   verify that it still describes its source, and read the source when in doubt.
-
-### Return the heap when the work ends
-
-Allocation drives the collector, so a process that finishes a burst and then
-waits is slow to give the burst's heap back. Hubs and session daemons collect once after a quiet
-interval and return what they no longer use
-([cmd/evener/quiet_memory.go](../../cmd/evener/quiet_memory.go)). That returns
-free memory only. A cache nobody reads still needs its own exit, and long-lived
-objects allocated among short-lived ones leave gaps that nothing returns.
 
 ## Go-specific traps
 

@@ -266,8 +266,8 @@ func fillEventBuffer(s *Session) {
 // no budget existed, so the "a published budget supersedes the lifetime" rule
 // cannot reach it: close publishes the budget and then cancels the session
 // context a few statements later (session_lifecycle.go, step 2), and that
-// cancellation would otherwise drop an event the fresh budget still had 30s to
-// deliver.
+// cancellation would otherwise drop an event the freshly published budget still
+// had time to deliver.
 //
 // This is not a daemon-shutdown path. Every session NewSession or restore builds
 // owns a cancellable context whether or not a LifetimeContext was supplied

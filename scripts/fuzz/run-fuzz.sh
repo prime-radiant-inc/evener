@@ -32,14 +32,6 @@ while IFS= read -r _line; do
 	TARGETS+=("$_line")
 done < "$registry_file"
 
-# The fd-anchored secure-path target exercises Linux-only primitives. Keep it
-# in Linux manifests and campaigns without making macOS registry checks report
-# a live target as stale.
-if [ "$(go env GOOS)" = "linux" ]; then
-	TARGETS+=("native:agent:./execenv:FuzzSecurePathEdgeContractProgram::")
-	TARGETS+=("native:agent:./execenv:FuzzRuntimeBoundaryEdges::command_runtime.go;local_exec.go;securepath.go")
-fi
-
 duration="60s"
 declare -a only=()
 while [ $# -gt 0 ]; do

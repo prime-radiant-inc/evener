@@ -3,23 +3,112 @@ name: Build Binaries
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+  workflow_run:
+    workflows: ["Release Tag"]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing v* tag on main to build, sign, and publish (including commits predating release-tag.yml); leave blank for a snapshot build"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  # Resolve and verify the build target from main's trusted checkout before
+  # checking out a tagged commit or entering the main-only apple-release
+  # Environment. A branch dispatch still builds unsigned snapshot artifacts and
+  # skips signing and publishing.
+  prepare:
+    name: Verify build target
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      mode: ${{ steps.target.outputs.mode }}
+      release_tag: ${{ steps.target.outputs.release_tag }}
+      checkout_ref: ${{ steps.target.outputs.checkout_ref }}
+      checkout_sha: ${{ steps.target.outputs.checkout_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify target commit
+        id: target
+        env:
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            tag_name="${WORKFLOW_RUN_BRANCH:-$WORKFLOW_RUN_TITLE}"
+            scripts/ops/verify-commit-on-main.sh --tag "$tag_name" "$WORKFLOW_RUN_SHA"
+            {
+              echo "mode=release"
+              echo "release_tag=$tag_name"
+              echo "checkout_ref=refs/tags/$tag_name"
+              echo "checkout_sha=$WORKFLOW_RUN_SHA"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_RELEASE_TAG" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "release_tag dispatch requires refs/heads/main, got $GITHUB_REF" >&2
+              exit 1
+            fi
+            resolved_sha="$(scripts/ops/verify-commit-on-main.sh --resolve-tag "$INPUT_RELEASE_TAG")"
+            {
+              echo "mode=release"
+              echo "release_tag=$INPUT_RELEASE_TAG"
+              echo "checkout_ref=refs/tags/$INPUT_RELEASE_TAG"
+              echo "checkout_sha=$resolved_sha"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
+            {
+              echo "mode=snapshot"
+              echo "release_tag="
+              echo "checkout_ref="
+              echo "checkout_sha=$GITHUB_SHA"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "mode=unsigned"
+              echo "release_tag="
+              echo "checkout_ref="
+              echo "checkout_sha=$GITHUB_SHA"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
   # GoReleaser cross-builds all targets on Linux. Publication waits for the
   # macOS job below to replace the unsigned Darwin archive with its signed and
   # notarized equivalent.
   build:
     name: Build unsigned release artifacts
+    needs: prepare
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
           fetch-depth: 1
+
+      - name: Verify checked-out commit matches verified target
+        env:
+          EXPECTED_SHA: ${{ needs.prepare.outputs.checkout_sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_SHA" || {
+            echo "Checked-out HEAD ($actual) does not match verified commit ($EXPECTED_SHA)" >&2
+            exit 1
+          }
 
       - uses: ./.github/actions/setup-toolchain
 
@@ -27,9 +116,9 @@ jobs:
         uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: ${{ github.ref_type == 'tag' && 'release --clean --skip=publish' || 'release --snapshot --clean' }}
+          args: ${{ needs.prepare.outputs.mode == 'release' && 'release --clean --skip=publish' || 'release --snapshot --clean' }}
         env:
-          BUILD_CHANNEL: ${{ github.ref_type == 'tag' && 'release' || 'snapshot' }}
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.mode == 'release' && 'release' || 'snapshot' }}
 
       - name: Inspect archives
         run: |
@@ -46,34 +135,44 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Signing runs only for main and version tags: the apple-release
-  # Environment holding the Apple credentials admits no other ref. A branch
-  # dispatch still builds the unsigned artifacts above.
+  # Signing runs only on main: the apple-release Environment holding the Apple
+  # credentials admits main alone, and tag releases arrive via workflow_run on
+  # main after prepare verifies the tagged commit is on origin/main. Secrets
+  # stay step-scoped after main's own verify-commit-on-main.sh re-verifies the
+  # target. A branch dispatch still builds the unsigned artifacts above.
   sign-macos:
     name: Sign and notarize macOS artifacts
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.ref == 'refs/heads/main' && (needs.prepare.outputs.mode == 'snapshot' || needs.prepare.outputs.mode == 'release')
+    needs: [prepare, build]
     runs-on: xcode-27
     environment: apple-release
-    env:
-      # The certificate is a Developer ID Application certificate exported as
-      # base64 PKCS#12; the App Store Connect API key is the same one used by
-      # ios-testflight.yml.
-      MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64 }}
-      MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
-      MACOS_DEVELOPER_ID_APPLICATION: ${{ vars.MACOS_DEVELOPER_ID_APPLICATION }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-      APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-      APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Verify this commit is on main
-        run: scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
+      - name: Verify target commit is on main
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.prepare.outputs.checkout_sha }}
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            scripts/ops/verify-commit-on-main.sh --tag "$RELEASE_TAG" "$TARGET_SHA"
+          else
+            scripts/ops/verify-commit-on-main.sh "$TARGET_SHA"
+          fi
 
       - name: Validate Apple distribution credentials
         shell: bash
+        env:
+          # The certificate is a Developer ID Application certificate exported
+          # as base64 PKCS#12; the App Store Connect API key is the same one
+          # used by ios-testflight.yml.
+          MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
+          MACOS_DEVELOPER_ID_APPLICATION: ${{ vars.MACOS_DEVELOPER_ID_APPLICATION }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
         run: |
           set -euo pipefail
           for name in \
@@ -98,6 +197,10 @@ jobs:
 
       - name: Import Developer ID certificate
         shell: bash
+        env:
+          MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
+          MACOS_DEVELOPER_ID_APPLICATION: ${{ vars.MACOS_DEVELOPER_ID_APPLICATION }}
         run: |
           set -euo pipefail
           umask 077
@@ -129,6 +232,10 @@ jobs:
       - name: Sign and notarize Darwin archives
         shell: bash
         env:
+          MACOS_DEVELOPER_ID_APPLICATION: ${{ vars.MACOS_DEVELOPER_ID_APPLICATION }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
           NOTARY_API_KEY: ${{ runner.temp }}/evener-notary-key.p8
           NOTARY_ARCHIVE: ${{ runner.temp }}/evener-darwin-notarization.zip
         run: |
@@ -220,8 +327,8 @@ jobs:
   # artifacts are replaced on every green main build.
   snapshot:
     name: Refresh snapshot channel
-    if: github.ref == 'refs/heads/main'
-    needs: sign-macos
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.mode == 'snapshot'
+    needs: [prepare, sign-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -229,7 +336,7 @@ jobs:
       group: snapshot-publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/download-artifact@v8
         with:
@@ -244,7 +351,7 @@ jobs:
       - name: Check this commit is still main's head
         id: freshness
         run: |
-          git fetch --depth=1 origin main
+          git fetch --depth=1 --no-tags origin "refs/heads/main"
           if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
             echo "snapshot: $GITHUB_SHA is no longer main's head; skipping publish"
             echo "stale=true" >> "$GITHUB_OUTPUT"
@@ -268,13 +375,16 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: sign-macos
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.mode == 'release'
+    needs: [prepare, sign-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    concurrency:
+      group: release-publish-${{ needs.prepare.outputs.release_tag }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/download-artifact@v8
         with:
@@ -284,12 +394,16 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.checkout_sha }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt --clobber
+          scripts/ops/verify-commit-on-main.sh --tag "$RELEASE_TAG" "$RELEASE_SHA"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/checksums.txt --clobber
           else
-            gh release create "$GITHUB_REF_NAME" \
-              --title "$GITHUB_REF_NAME" \
+            gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              --title "$RELEASE_TAG" \
               --generate-notes \
               dist/*.tar.gz dist/checksums.txt
           fi

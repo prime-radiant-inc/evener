@@ -1,0 +1,76 @@
+# removals-lead status
+Owns every ungated delete item except GO-B5, HB-07, HB-08.
+## In progress
+- open: none. Ungated Wave 0 deletions done.
+- Final report sent.
+- Scope from the coordinator: finish the ungated Wave 0 deletions, then stop. Waves 1 and 2 are issues #9699 and #9700. No folds or shared kits; an item that needs one is stopped, logged and reported.
+## Log (item | PR | merged/open/stopped | net lines | note)
+- GO-B8 | #9394 | merged 6c834045bf | -1163 | mergeq tests use t.TempDir; also removed orphanpipetest.NewIn
+- HB-14 | #9404 | merged 96afdb09ca | -93 | first timing-budget run failed on five untouched agent/llm packages (1.52x to 1.60x, slow runner, as on #9400); one re-measure passed
+- GO-B7 | #9422 | merged 2f7c274735 | -743 |
+- AS-10 | #9423 | merged 614ca7274a | -1235 | also inlines three injection parameters only the removed scripts used
+- HB-10 first half | #9425 | merged aae99f0c91 | -57 | roadmap said about -441; most of the script asserted nothing, so real tests replace it
+- AP-F1b | #9429 | merged d975f7be41 | -958 | task store tests moved to agent/task
+- AP-F1c | #9438 | merged f71abd6dbe | -725 |
+- HB-46a | none | stopped | 0 | the docs job that would be the survivor is not a required check for merge, so the default-suite copies stay, as the item itself says
+- AP-F1a first part | #9449 | merged 2324131718 | -334 | transcript writer tests moved to agent/transcript
+- HB-10 second half | #9450 | merged ffaa4a9d5c | +65 | most scripted cases asserted something and are now named tests; roadmap said -150
+- AP-F1a second part | #9454 | merged b765f1aa86 | -753 | misplaced agent tests moved to the packages they test
+- HB-13c | #9459 | merged 821b8fff2f | -457 | tests of test helpers removed; added a real check that a permanent history failure is not auto-retried
+- GO-B10 | #9475 | merged e1e49fdca0 | +93 | the script asserted nothing; real tests for result files, exit status and the live kick loop replace it; seven test-only variables gone
+- AS-08 sandbox half | #9476 | merged a8ff572815 | +62 | about 125 checks moved into ordinary tests. The two execenv scripts are Linux-only and not started: they need a Linux machine to prove, and #9359 edits securepath_fdops_unix.go. CPU checked: new tests 0.23 s on the Mac, 0.04 s wall in CI; the 5.82 s run was a slow runner (5.91 and 6.15 without this change on similar ones)
+- GO-B12 | #9481 | merged c34b21907c | -155 | promoter scripts and misnamed identifier tests; put back one check the worker had dropped (failed git command), sharpened the unreadable pointer test
+- GO-B3 first half | #9483 | merged 3d0c24b62e | -463 | first run failed the timing budget on llm/providers/internal/protocolhttp, not touched here; #9485 fixed it and main is merged in for a fresh run. internal/selfupdate's copy left for after #9472
+- AS-11 | #9484 | merged 00c6c6d002 | -685 | about twenty checks moved into ordinary tests before four scripted targets went. Several checks survive only in coverage-named files (HasClient, ApplyThresholdScale, SetCumulativeUsage, ElicitNote success, digest cap); whoever prunes those must port them
+- GO-B3 second half | #9508 | merged 520ac7f11b | -229 | targets whose input never mattered; also covers the plugins and selfupdate replay files (GO-B3 first half's leftovers). Roadmap said -220 for the original part, real -78
+- GO-B6 | #9511 | merged 9c56995399 | +16 | about thirty test-only variables gone; five checks the port had lost were found by seeding bugs and added
+- AS-12a | #9512 | merged ca474c194a | -1049 | three lost checks (deny hook's input change, $MESSAGE, plugin name in diagnostic) found by seeding bugs and restored
+- AS-12b | #9514 | merged a2b4a2f635 | -22 | roadmap said -100; five checks were unique and moved first
+- FZ-01 | #9516 | merged f7c24af379 | +33 | the one allowed re-run of tests / nonroot-rest passed; roadmap said -170; the comparison could not see a store bug, so a hand-written expected fold replaces it; also made an ignored truncate error fail a test
+- AP-D2a | #9519 | merged 50df269c23 | -250 | twelve scripted session targets replaced by 47 new or changed tests; eleven fault points and one dead watch-drain hook gone; #9359, #9490, #9491 and #9150 also edit the session files
+- GO-B9 | #9520 | merged c73b8bf632 | -410 | budget rules tested once, in process; 29 seeded bugs each caught
+- AS-13 provider part | #9522 | merged f6c04b8009 | -185 | about 60 seeded bugs; two old gaps closed (a model switch dropping the cheap model, WithResolved dropping communicate overrides)
+- AS-13 plugin, skill and task part | #9524 | merged 708166c6f7 | -602 | one lost check found by seeding bugs and restored (subdirectories are not components); unused TaskStore.save removed
+- GO-B11 cmd/evener part | #9530 | merged 40fcbeece5 | -940 | the environment-scrub half was already done on main by #9386; four fixture-clock tests go under the test-only-helper rule, their rules kept as comments
+- HB-11 daemon log and web part | #9531 | merged 54cabddc47 | -352 | one lost check found by seeding bugs and restored (remote sources must not claim idempotent starts); the old path guard test could not fail
+- GO-B11 e2e fakes part | #9532 | merged 81f8529968 | -387 | fakes unchanged; six checks kept that stop a fake from misleading its callers
+- WB-03b | #9533 | merged 677b3eab8a | -815 | the old recorded-origin test never used the origin; replaced by one that does. Small product cleanups: residents refresh guard, SessionMenu treeNode prop
+- AS-15 | #9534 | merged 22075f9a5d | -314 | about 90 seeded bugs; unused failedConn removed from manager.go, away from the lines #8979 edits
+- GO-B2 | #9537 | merged 54edf8060c | -279 | one lost check found by seeding bugs and restored (broadcast to an unregistered subscriber); notifier retention, never checked before, now is; eight test-only variables inlined
+- GO-B13 | #9539 | merged fc33c6cf35 | -376 | about a dozen refusals had no test; install.sh unchanged; Makefile/install.sh binary-list check kept
+- GO-B1 first half | #9549 | merged a9a659f4d0 | -231 | 247 tests freed to run in parallel; seven with sub-second limits kept serial; one test-only variable and its unreachable branch removed
+- HB-12 first half | #9550 | merged bc894f710a | -210 | refused refs and forwarded parameters are now really checked
+- bug found while checking GO-B4a | #9552 | merged b8f9a99871 | +79 | product bug: --cpu-profile left an empty file when a run failed
+- HB-12 second half | #9558 | merged 6936219525 | -315 | refusals now assert typed errors; hidden repeats removed
+- GO-B4a | #9559 | merged 6fbb7ff3fc | +305 | grows: hidden or empty checks are now real ordinary tests; led to the profile fix #9552
+- GO-B1 second half | #9560 | merged 40d5834203 | -63 | object generation, tool repair and client routing errors now asserted in ordinary tests
+- AP-D2b | #9570 | merged bd46171355 | -902 | one lost check found by seeding bugs and restored (continuation setting is trimmed on restore)
+- HB-11 relay, credentials and RPC part | #9578 | merged 62bd73a119 | -235 | tests only
+- HB-11 web, spawn and delete part | #9588 | merged d10bbca258 | -154 | removed two helpers only tests called
+- GO-B4b | #9593 | merged 6c07388644 | +344 | four fixed-scenario fuzz targets replaced; one test-only variable inlined
+- AP-D3 | #9599 | merged bf1f3e2290 | -571 | one lost check found by seeding bugs and restored (an exit records the worktree it returns to)
+- AP-F2 plugin part | #9650 | merged 01acc91db6 | -1031 | a session test that never ran without an API key now runs
+- AP-F2 event part | #9651 | merged d143c31bfd | -90 | moved to the events package
+- AP-D1 first part | #9652 | merged 44f56c02a9 | +602 | grows: the old scripts threw away most results; three lost checks found and restored
+- AP-F3 first part | #9670 | merged 1c10ae1009 | -1529 | two checks the deleted tests held now have their own tests
+- AP-D4 first part | #9696 | merged a92a262a7f | -13 | scenarios moved to ordinary tests; two lost checks found by mutation and restored
+- AP-F3 second part | #9697 | merged 0fc8e896d8 | -675 | kept the PDF fixture check, the testing guide relies on it
+- AP-D4, finding "Fuzz helpers are copied between three program files" | none | stopped | 0 | the helper merge is a fold; only its fixed restore table moves to an ordinary test
+- AP-D5, finding "Twenty hand-written byte-cursor readers in package agent" | none | stopped | 0 | a fold into one shared reader, not a deletion
+- AP-D4 second part | #9718 | merged 2480089434 | -157 | four fuzz targets became ordinary tests; SeedCarry already covered by TestAttachScanTokenStraddlingBoundaryFiresOnce
+- AS-13 schema part | #9724 | merged 858653a1bb | +69 | grows: adds a write-failure check and checks the earlier file survives
+- AP-D4 third part | #9725 | merged d8cd31eb6a | -91 | revised after review: unreachable scenarios dropped; three lost checks found and restored
+- AP-D5 | - | stopped in part | 0 | the 20 session tool byte readers and the package-wide byte readers are a shared-kit fold; the deletions in AP-D5 still go ahead
+- AS-14 | #9728 | merged 08758d0aaa | -594 | three OS-versus-memory differential targets; two checks moved into the round-trip targets
+- AP-D1 second part | #9732 | merged b72478c1a4 | -214 | missing-batch-writer fallbacks and single-value hooks removed; closed-job grep helper left in place (test-only callers, reported)
+- CI-03 | #9733 | merged 06c3f0bb3b | -218 | skip pattern landed in #9470; task aggregate check already kept in an ordinary test by #9593
+- AP-E2 | #9734 | merged 37387dd320 | -646 | compile helper had a second user the finding missed; reused the package's existing helper
+- AP-D5a | #9743 | merged e2b02aeafd | -1507 | eight targets; evaluation collector fuzzer dropped without a test (test-only helper), accepted in review
+- job shutdown fix | #9745 | merged cfc020824d | +25 production | product fix, not a removal; does not fix the temp-dir flake
+- temp-dir flake | #9747 | merged 6ac53152d2 | +7 test | helper restores the 5 s close limit in seven sessions; package default unchanged
+- AP-D5b | #9766 | merged 14c44ea32e | -497 | dropped unreachable re-arm rows
+- AP-C1 first part | #9773 | merged 96d75211e4 | -598 | delegate, sandbox, history helpers
+- AP-C1 second part | #9785 | merged b0df35e6f9 | -887 | job output search, watch and delegate wrappers
+- AP-C1 third part | #9794 | merged 63b7d522f1 | -355 | test-only queue wrappers stripped; repaired a hook test that could not fail
+- AP-C2 deletions only | #9800 | merged 57ace9f833 | -86 | helper rebuild stopped: four delegate tests need a new fixture; rebuilt helper kept on local branch shell-start-test-helper
+- AP-C2 helper rebuild | none | stopped | 0 | four delegate tests need a redesigned fixture; local branch shell-start-test-helper kept

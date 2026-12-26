@@ -185,9 +185,10 @@ func servableCacheRoot(rp ResolvedPolicy, c string) bool {
 }
 
 // overlayLowerOK reports whether bwrap can mount an unprivileged overlay with
-// c's recorded location (cacheRootAt) as its lower on this host (HostFacts.OverlayLowerOK, #4220). A nil probe means
-// yes: no overlay support, or a hand-built policy in a test. The probe memoizes
-// per root, so asking at every spawn costs one probe per root per session.
+// c's recorded location (cacheRootAt) as its lower on this host
+// (HostFacts.OverlayLowerOK, #4220). A nil probe means yes: no overlay support,
+// or a hand-built policy in a test. The probe memoizes per root, so asking at
+// every spawn costs one probe per root per session.
 func overlayLowerOK(rp ResolvedPolicy, c string) bool {
 	if rp.resolveHost.OverlayLowerOK == nil {
 		return true

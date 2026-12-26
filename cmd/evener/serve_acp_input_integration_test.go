@@ -3,20 +3,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener/internal/rvreg"
-	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -26,82 +22,23 @@ import (
 // release-<token> in its working directory, so boundary ordering and Stop
 // behavior can be observed against an in-flight vendor turn.
 type inputPeer struct {
-	t          *testing.T
-	ctx        context.Context
-	cancel     context.CancelFunc
-	client     *appwire.Client
-	entry      rendezvous.Entry
-	wd         string
-	state      string
-	run        string
-	closeOwner func()
+	*acpServeHarness
+	client *appwire.Client
+	entry  rendezvous.Entry
 }
 
 func newInputPeer(t *testing.T) *inputPeer {
 	t.Helper()
-	root := isolateServeEnv(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeHarnessConfig(t, root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-queue-peer"})
-	p := &inputPeer{
-		t:     t,
-		wd:    testfs.CanonicalTempDir(t),
-		state: t.TempDir(),
-		run:   t.TempDir(),
-	}
-	p.ctx, p.cancel = context.WithTimeout(t.Context(), testwait.Budget(t))
-	t.Cleanup(p.cancel)
-	life, stop := context.WithCancel(t.Context())
-	deps, _ := serveTestDeps(life, stop)
-	published := make(chan rendezvous.Entry, 1)
-	register := deps.register
-	deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
-		if err := register(r, dir, entry); err != nil {
-			return err
-		}
-		published <- entry
-		return nil
-	}
-	done := make(chan error, 1)
-	args := []string{"--addr", "127.0.0.1:0", "--dir", p.wd, "--state-dir", p.state, "--run-dir", p.run, "--acp-harness", "fixture"}
-	go func() { done <- runServeWithDeps(args, deps) }()
-	select {
-	case err := <-done:
-		stop()
-		t.Fatalf("serve exited before discovery: %v", err)
-	case p.entry = <-published:
-	case <-p.ctx.Done():
-		stop()
-		t.Fatal(p.ctx.Err())
-	}
-	transport, err := dialServeURL(p.ctx, p.entry.Endpoint, p.entry.HubToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.client = appwire.NewClient(transport)
-	p.client.Start(p.ctx)
-	initialized, err := p.client.Initialize(p.ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "input-test", Version: "1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	h := newACPServeHarness(t)
+	writeHarnessConfig(t, h.root, h.exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-queue-peer"})
+	proc := h.start(t, []string{"--acp-harness", "fixture"}, nil)
+	p := &inputPeer{acpServeHarness: h, entry: proc.daemon.entry}
+	client, initialized := proc.connect(t, "input-test", false)
 	if !initialized.Features.TurnSteer {
 		t.Fatalf("owner lacks turn steering: %+v", initialized.Features)
 	}
-	p.closeOwner = sync.OnceFunc(func() {
-		p.client.Close()
-		stop()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("worker shutdown: %v", err)
-			}
-		case <-time.After(testwait.Budget(t)):
-			t.Error("owner did not shut down")
-		}
-	})
-	t.Cleanup(p.closeOwner)
+	p.client = client
+	t.Cleanup(proc.closeOwner(nil))
 	return p
 }
 
@@ -556,7 +493,7 @@ func TestServeACPInputSteeringPendingMutationClearsWhenDelivered(t *testing.T) {
 
 func TestServeACPMCPHumanNoteSteeringReachesHarness(t *testing.T) {
 	f := newOptedInFixture(t)
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	client, entry, closeOwner := f.bootWithShutdown("--acp-harness", "fixture")
 	defer closeOwner()
 	if _, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
 		Ref: entry.WorkspaceRef, ExpectedInstanceID: entry.SessionID,

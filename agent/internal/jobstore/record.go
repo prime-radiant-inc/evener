@@ -258,36 +258,6 @@ type JobRecord struct {
 	// JSON encoding. A later TERMINAL finish replaces the status and clears it, so
 	// a repaired journal records confidence again.
 	StatusFromMalformedFinish bool `json:"-"`
-	// startLine is where the journal holds the job_started event, on a record the
-	// store retains from it. See releaseStartText.
-	startLine journalRange
-}
-
-// journalRange is the place of one line in the journal. No line is at the zero
-// range.
-type journalRange struct {
-	offset int64
-	length int
-}
-
-// releaseStartText drops the text only a reader of the job itself wants, once
-// the job has finished and the journal can give the text back. A long session
-// keeps tens of thousands of finished jobs, and this text is most of their size.
-func (r *JobRecord) releaseStartText() {
-	if r.startTextReleased() {
-		r.setStartText(&Event{})
-	}
-}
-
-// startTextReleased reports whether a retained record leaves its start text in
-// the journal.
-func (r *JobRecord) startTextReleased() bool {
-	return r.startLine.length != 0 && r.Status.IsTerminal()
-}
-
-func (r *JobRecord) setStartText(started *Event) {
-	r.Command, r.Description, r.Intent, r.Task, r.OutputPath =
-		started.Command, started.Description, started.Intent, started.Task, started.OutputPath
 }
 
 func NewJobID(ownerSessionID string) string {

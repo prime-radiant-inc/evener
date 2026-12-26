@@ -21,9 +21,7 @@ type journalFolds struct {
 	outOfOrder bool
 }
 
-// apply extends the folds by e, which the journal holds at line. The zero line
-// says the place is unknown, and keeps the record whole.
-func (f *journalFolds) apply(e Event, line journalRange) {
+func (f *journalFolds) apply(e Event) {
 	if f.jobs == nil {
 		f.jobs = make(map[string]*JobRecord)
 		f.watches = make(map[string]*WatchRecord)
@@ -36,12 +34,7 @@ func (f *journalFolds) apply(e Event, line journalRange) {
 	f.lastSeq = max(f.lastSeq, e.Seq)
 	Apply(f.jobs, f.watches, e)
 	if IsJobRecordEvent(e.Kind) {
-		record := f.jobs[e.JobID]
-		if e.Kind == EventJobStarted {
-			record.startLine = line
-		}
-		f.repeated.share(record)
-		record.releaseStartText()
+		f.repeated.share(f.jobs[e.JobID])
 	}
 	f.sends.apply(e)
 	f.noteSeen(e)
