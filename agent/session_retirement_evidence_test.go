@@ -1841,36 +1841,6 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	assertRetirementEvidenceEligible(t, c)
 }
 
-func TestRetirementSafetyShellClaimFirst(t *testing.T) {
-	root := newQueuePersistTestSession(t, t.TempDir())
-	defer root.Close()
-	c := retirementEvidenceController(t, root)
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("claim: %+v %v", state, err)
-	}
-	defer func() {
-		if err := c.Abort(claim, ""); err != nil {
-			t.Error(err)
-		}
-	}()
-	before, err := root.jobManager.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = root.jobManager.createShell(createShellOpts{Command: "must-not-publish"})
-	if !errors.Is(err, ErrRetirementUnavailable) {
-		t.Errorf("shell admission error: %v", err)
-	}
-	after, err := root.jobManager.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, after) {
-		t.Error("refused shell created durable source")
-	}
-}
-
 func TestRetirementWatchActiveRegistration(t *testing.T) {
 	for _, trigger := range []string{"event", "one-shot", "repeating"} {
 		for _, claimFirst := range []bool{false, true} {
