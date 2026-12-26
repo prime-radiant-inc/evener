@@ -1044,3 +1044,488 @@ func TestAdopted_TruthTable(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanTree(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		prepare   func(t *testing.T, root string)
+		target    func(root string) string
+		wantClean bool
+		wantLines int
+		wantErr   bool
+	}{
+		{
+			name:      "clean worktree",
+			wantClean: true,
+		},
+		{
+			name: "modified tracked file",
+			prepare: func(t *testing.T, root string) {
+				if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("changed\n"), 0o644); err != nil {
+					t.Fatalf("write f.txt: %v", err)
+				}
+			},
+			wantClean: false,
+			wantLines: 1,
+		},
+		{
+			name: "untracked file",
+			prepare: func(t *testing.T, root string) {
+				if err := os.WriteFile(filepath.Join(root, "new.txt"), []byte("new\n"), 0o644); err != nil {
+					t.Fatalf("write new.txt: %v", err)
+				}
+			},
+			wantClean: false,
+			wantLines: 1,
+		},
+		{
+			name:    "nonexistent path",
+			target:  func(root string) string { return filepath.Join(root, "does-not-exist") },
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, _ := initRepo(t)
+			if tt.prepare != nil {
+				tt.prepare(t, root)
+			}
+			path := root
+			if tt.target != nil {
+				path = tt.target(root)
+			}
+			clean, offending, err := CleanTree(makeGitRunner(t, root), path)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("CleanTree(%s) = clean=%v, offending=%v, nil error, want error", tt.name, clean, offending)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CleanTree: %v", err)
+			}
+			if clean != tt.wantClean {
+				t.Fatalf("clean = %v, want %v (offending=%v)", clean, tt.wantClean, offending)
+			}
+			if len(offending) != tt.wantLines {
+				t.Fatalf("len(offending) = %d, want %d: %v", len(offending), tt.wantLines, offending)
+			}
+		})
+	}
+}
+
+func TestUnchanged(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, root, base string)
+		path    func(root string) string
+		tip     func(root, base string) string
+		want    bool
+		wantErr bool
+		unborn  bool
+	}{
+		{
+			name: "clean tree and tip equals base",
+			want: true,
+		},
+		{
+			name: "clean tree but tip moved",
+			prepare: func(t *testing.T, root, base string) {
+				commitFile(t, root, "moved.txt", "moved\n", "moved")
+			},
+			tip:  func(root, base string) string { return "moved-tip" },
+			want: false,
+		},
+		{
+			name: "dirty tree but tip equals base",
+			prepare: func(t *testing.T, root, base string) {
+				if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("dirty\n"), 0o644); err != nil {
+					t.Fatalf("write dirty.txt: %v", err)
+				}
+			},
+			want: false,
+		},
+		{
+			name:    "nonexistent path propagates clean tree error",
+			path:    func(root string) string { return filepath.Join(root, "does-not-exist") },
+			wantErr: true,
+		},
+		{
+			name:    "unborn HEAD error",
+			wantErr: true,
+			unborn:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var root, base string
+			if tt.unborn {
+				root = filepath.Join(t.TempDir(), "unborn")
+				if err := os.Mkdir(root, 0o755); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				runGit(t, root, "init", "-q", "-b", "main")
+				base = "deadbeef"
+			} else {
+				root, base = initRepo(t)
+				if tt.prepare != nil {
+					tt.prepare(t, root, base)
+				}
+			}
+			path := root
+			if tt.path != nil {
+				path = tt.path(root)
+			}
+			tip := base
+			if tt.tip != nil {
+				tip = tt.tip(root, base)
+			}
+			got, err := Unchanged(makeGitRunner(t, root), path, tip)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("Unchanged = %v, nil error, want error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Unchanged: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("Unchanged = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// pushLaneMergeToRemoteTracking builds a bare origin, publishes the fixture's
+// main (or a named branch created from main), merges the lane branch into a
+// scratch clone, pushes the result, and fetches it back into root.
+func pushLaneMergeToRemoteTracking(t *testing.T, root, branch string) {
+	t.Helper()
+	remoteDir := filepath.Join(t.TempDir(), "origin.git")
+	runGit(t, root, "init", "-q", "--bare", remoteDir)
+	runGit(t, root, "remote", "add", "origin", remoteDir)
+	if branch == "main" {
+		runGit(t, root, "push", "-q", "origin", "main")
+	} else {
+		runGit(t, root, "push", "-q", "origin", "main:"+branch)
+	}
+	scratch := filepath.Join(t.TempDir(), "scratch")
+	runGit(t, root, "clone", "-q", remoteDir, scratch)
+	runGit(t, scratch, "config", "user.email", "test@example.com")
+	runGit(t, scratch, "config", "user.name", "Test")
+	runGit(t, scratch, "checkout", "-q", "-B", branch, "origin/"+branch)
+	runGit(t, scratch, "fetch", "-q", root, "lane:lane")
+	runGit(t, scratch, "merge", "-q", "--no-ff", "-m", "merge lane", "lane")
+	runGit(t, scratch, "push", "-q", "origin", branch)
+	runGit(t, root, "fetch", "-q", "origin")
+}
+
+func TestMerged(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		prepare       func(t *testing.T, root, wt, base, tip string) string
+		target        string
+		wantMerged    bool
+		wantArm       string
+		wantTargetRef string
+		wantUnknown   bool
+	}{
+		{
+			name: "true merge ancestry arm",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				runGit(t, root, "merge", "-q", "--no-ff", "-m", "merge lane", "lane")
+				return ""
+			},
+			target:        "main",
+			wantMerged:    true,
+			wantArm:       "ancestry",
+			wantTargetRef: "refs/heads/main",
+		},
+		{
+			name: "fast forward ancestry arm",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				runGit(t, root, "merge", "-q", "--ff-only", "lane")
+				return ""
+			},
+			target:     "main",
+			wantMerged: true,
+			wantArm:    "ancestry",
+		},
+		{
+			name: "rebase merge cherry arm",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				commitFile(t, root, "main.txt", "main work\n", "main commit")
+				runGit(t, wt, "rebase", "-q", "main")
+				runGit(t, root, "merge", "-q", "--ff-only", "lane")
+				return ""
+			},
+			target:     "main",
+			wantMerged: true,
+			wantArm:    "cherry",
+		},
+		{
+			name: "single commit squash cherry arm",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				runGit(t, root, "merge", "-q", "--squash", "lane")
+				runGit(t, root, "commit", "-q", "-m", "squash lane")
+				return ""
+			},
+			target:     "main",
+			wantMerged: true,
+			wantArm:    "cherry",
+		},
+		{
+			name: "multi commit squash not detected",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				commitFile(t, wt, "a.txt", "a\n", "lane commit A")
+				newTip := commitFile(t, wt, "b.txt", "b\n", "lane commit B")
+				runGit(t, root, "merge", "-q", "--squash", "lane")
+				runGit(t, root, "commit", "-q", "-m", "squash lane (2 commits)")
+				return newTip
+			},
+			target:     "main",
+			wantMerged: false,
+		},
+		{
+			name: "detached head reviewing tip not merged",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				runGit(t, root, "checkout", "-q", "--detach", tip)
+				return ""
+			},
+			target:     "main",
+			wantMerged: false,
+		},
+		{
+			name: "remote tracking tip ahead of local",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				pushLaneMergeToRemoteTracking(t, root, "main")
+				return ""
+			},
+			target:        "main",
+			wantMerged:    true,
+			wantTargetRef: "refs/remotes/origin/main",
+		},
+		{
+			name:        "target branch deleted",
+			target:      "does-not-exist",
+			wantMerged:  false,
+			wantUnknown: true,
+		},
+		{
+			name:        "empty merge target",
+			target:      "",
+			wantMerged:  false,
+			wantUnknown: true,
+		},
+		{
+			name: "local target missing remote tracking only",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				pushLaneMergeToRemoteTracking(t, root, "feature")
+				if err := exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", "refs/heads/feature").Run(); err == nil {
+					t.Fatalf("fixture invariant violated: refs/heads/feature exists locally")
+				}
+				return ""
+			},
+			target:        "feature",
+			wantMerged:    true,
+			wantTargetRef: "refs/remotes/origin/feature",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, base := initRepo(t)
+			wt := addWorktree(t, root, "lane", base)
+			tip := commitFile(t, wt, "lane.txt", "lane work\n", "lane commit")
+			if tt.prepare != nil {
+				if returned := tt.prepare(t, root, wt, base, tip); returned != "" {
+					tip = returned
+				}
+			}
+			result, err := Merged(makeGitRunner(t, root), tip, tt.target, base)
+			if err != nil {
+				t.Fatalf("Merged: %v", err)
+			}
+			if result.Merged != tt.wantMerged {
+				t.Fatalf("Merged = %+v, want Merged=%v", result, tt.wantMerged)
+			}
+			if tt.wantArm != "" && result.Arm != tt.wantArm {
+				t.Fatalf("Arm = %q, want %q (result=%+v)", result.Arm, tt.wantArm, result)
+			}
+			if tt.wantTargetRef != "" && result.TargetRef != tt.wantTargetRef {
+				t.Fatalf("TargetRef = %q, want %q (result=%+v)", result.TargetRef, tt.wantTargetRef, result)
+			}
+			if result.TargetUnknown != tt.wantUnknown {
+				t.Fatalf("TargetUnknown = %v, want %v (result=%+v)", result.TargetUnknown, tt.wantUnknown, result)
+			}
+		})
+	}
+}
+
+func TestMerged_PropagatesErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		run  GitRunner
+	}{
+		{
+			name: "remote tracking tips error",
+			run: func(args ...string) (string, error) {
+				switch args[0] {
+				case "rev-parse":
+					return "local-tip\n", nil
+				case "for-each-ref":
+					return "", errors.New("for-each-ref failed")
+				default:
+					return "", nil
+				}
+			},
+		},
+		{
+			name: "isBehind error",
+			run: func(args ...string) (string, error) {
+				switch args[0] {
+				case "rev-parse":
+					return "local-tip\n", nil
+				case "for-each-ref":
+					return "refs/remotes/origin/main remote-tip\n", nil
+				case "merge-base":
+					return "", errors.New("merge-base failed")
+				default:
+					return "", nil
+				}
+			},
+		},
+		{
+			name: "checkMerged error",
+			run: func(args ...string) (string, error) {
+				switch args[0] {
+				case "rev-parse":
+					return "local-tip\n", nil
+				case "merge-base":
+					return "", errors.New("merge-base failed")
+				default:
+					return "", nil
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Merged(tt.run, "tip-sha", "main", "base-sha"); err == nil {
+				t.Fatalf("Merged = nil error, want propagated error")
+			}
+		})
+	}
+}
+
+func TestMergedAncestryLocal(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		prepare      func(t *testing.T, root, wt, base, tip string) string
+		target       string
+		tip          string
+		want         MergedResult
+		wantErr      bool
+		forbidCherry bool
+	}{
+		{
+			name: "merged into local branch",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				runGit(t, root, "merge", "-q", "--no-ff", "-m", "merge lane", "lane")
+				return ""
+			},
+			target: "main",
+			want:   MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/heads/main"},
+		},
+		{
+			name:   "unmerged",
+			target: "main",
+			want:   MergedResult{TargetRef: "refs/heads/main"},
+		},
+		{
+			name:   "empty target",
+			target: "",
+			want:   MergedResult{TargetUnknown: true},
+		},
+		{
+			name:   "deleted target",
+			target: "does-not-exist",
+			want:   MergedResult{TargetUnknown: true},
+		},
+		{
+			name:    "unknown tip propagates isAncestor error",
+			target:  "main",
+			tip:     "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+			wantErr: true,
+		},
+		{
+			name: "remote tracking only is target unknown and never runs cherry",
+			prepare: func(t *testing.T, root, wt, base, tip string) string {
+				pushLaneMergeToRemoteTracking(t, root, "feature")
+				return ""
+			},
+			target:       "feature",
+			want:         MergedResult{TargetUnknown: true},
+			forbidCherry: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, base := initRepo(t)
+			wt := addWorktree(t, root, "lane", base)
+			tip := commitFile(t, wt, "lane.txt", "lane work\n", "lane commit")
+			if tt.prepare != nil {
+				if returned := tt.prepare(t, root, wt, base, tip); returned != "" {
+					tip = returned
+				}
+			}
+			run := makeGitRunner(t, root)
+			testTip := tip
+			if tt.tip != "" {
+				testTip = tt.tip
+			}
+			var calls []string
+			if tt.forbidCherry {
+				run = loggingRunner(run, &calls)
+				loose, err := Merged(run, tip, tt.target, base)
+				if err != nil {
+					t.Fatalf("Merged loose: %v", err)
+				}
+				if !loose.Merged || loose.TargetRef != "refs/remotes/origin/feature" {
+					t.Fatalf("Merged loose = %+v, want merged via refs/remotes/origin/feature", loose)
+				}
+				calls = nil
+			}
+			result, err := MergedAncestryLocal(run, testTip, tt.target)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("MergedAncestryLocal = %+v, nil error, want error", result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("MergedAncestryLocal: %v", err)
+			}
+			if result != tt.want {
+				t.Fatalf("MergedAncestryLocal = %+v, want %+v", result, tt.want)
+			}
+			if tt.forbidCherry {
+				for _, call := range calls {
+					if strings.HasPrefix(call, "cherry") {
+						t.Fatalf("MergedAncestryLocal ran git cherry: %q", call)
+					}
+				}
+			}
+		})
+	}
+}

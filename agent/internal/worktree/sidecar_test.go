@@ -877,3 +877,250 @@ func TestUpdateSidecarToleratesStaleTemp(t *testing.T) {
 		t.Fatalf("stale temp leaked into the listing: %+v, %v", list, err)
 	}
 }
+
+func assertSidecarFieldsEqual(t *testing.T, got, want Sidecar) {
+	t.Helper()
+	switch {
+	case got.Name != want.Name:
+		t.Errorf("Name = %q, want %q", got.Name, want.Name)
+	case got.Branch != want.Branch:
+		t.Errorf("Branch = %q, want %q", got.Branch, want.Branch)
+	case got.BaseSHA != want.BaseSHA:
+		t.Errorf("BaseSHA = %q, want %q", got.BaseSHA, want.BaseSHA)
+	case got.MergeTarget != want.MergeTarget:
+		t.Errorf("MergeTarget = %q, want %q", got.MergeTarget, want.MergeTarget)
+	case got.OriginalRoot != want.OriginalRoot:
+		t.Errorf("OriginalRoot = %q, want %q", got.OriginalRoot, want.OriginalRoot)
+	case got.CreatorSession != want.CreatorSession:
+		t.Errorf("CreatorSession = %q, want %q", got.CreatorSession, want.CreatorSession)
+	case got.DelegateID != want.DelegateID:
+		t.Errorf("DelegateID = %q, want %q", got.DelegateID, want.DelegateID)
+	case got.WorktreeRemoved != want.WorktreeRemoved:
+		t.Errorf("WorktreeRemoved = %v, want %v", got.WorktreeRemoved, want.WorktreeRemoved)
+	case got.TipSHAAtRemoval != want.TipSHAAtRemoval:
+		t.Errorf("TipSHAAtRemoval = %q, want %q", got.TipSHAAtRemoval, want.TipSHAAtRemoval)
+	case got.CreatedAt != want.CreatedAt:
+		t.Errorf("CreatedAt = %q, want %q", got.CreatedAt, want.CreatedAt)
+	}
+}
+
+func TestWriteSidecarExclFilesAndRoundTrip(t *testing.T) {
+	tests := []struct {
+		name      string
+		nameValue string
+		wantFile  string
+	}{
+		{
+			name:      "slash name encoded in filename",
+			nameValue: "feature/foo",
+			wantFile:  "feature%2Ffoo.json",
+		},
+		{
+			name:      "deeply nested name encoded in filename",
+			nameValue: "deeply/nested/name",
+			wantFile:  EncodeSidecarName("deeply/nested/name") + ".json",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sc := testSidecar()
+			sc.Name = tt.nameValue
+			if err := WriteSidecarExcl(dir, sc.Name, sc); err != nil {
+				t.Fatalf("WriteSidecarExcl: %v", err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("os.ReadDir: %v", err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("expected exactly one file, got %d: %+v", len(entries), entries)
+			}
+			if entries[0].Name() != tt.wantFile {
+				t.Fatalf("filename = %q, want %q", entries[0].Name(), tt.wantFile)
+			}
+			encoded := tt.wantFile[:len(tt.wantFile)-len(".json")]
+			decoded, ok := DecodeSidecarName(encoded)
+			if !ok || decoded != sc.Name {
+				t.Fatalf("DecodeSidecarName(%q) = %q, %v, want %q, true", encoded, decoded, ok, sc.Name)
+			}
+			got, err := ReadSidecar(dir, sc.Name)
+			if err != nil {
+				t.Fatalf("ReadSidecar: %v", err)
+			}
+			if got != sc {
+				t.Fatalf("round trip mismatch: got %+v, want %+v", got, sc)
+			}
+			assertSidecarFieldsEqual(t, got, sc)
+		})
+	}
+}
+
+func TestListSidecarsSkipsUnmanagedEntries(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, dir string)
+	}{
+		{
+			name: "non json files and subdirectory",
+			prepare: func(t *testing.T, dir string) {
+				for _, n := range []string{"README.md", ".DS_Store", "notes.txt", "a.json.bak"} {
+					if err := os.WriteFile(filepath.Join(dir, n), []byte("noise"), 0o644); err != nil {
+						t.Fatalf("os.WriteFile(%q): %v", n, err)
+					}
+				}
+				if err := os.Mkdir(filepath.Join(dir, "subdir.json"), 0o755); err != nil {
+					t.Fatalf("os.Mkdir: %v", err)
+				}
+			},
+		},
+		{
+			name: "undecodable filename",
+			prepare: func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "100%done.json"), []byte("{}"), 0o644); err != nil {
+					t.Fatalf("os.WriteFile: %v", err)
+				}
+			},
+		},
+		{
+			name: "garbage json content",
+			prepare: func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "b.json"), []byte("{not valid json"), 0o644); err != nil {
+					t.Fatalf("os.WriteFile: %v", err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sc := testSidecar()
+			sc.Name = "a"
+			if err := WriteSidecarExcl(dir, sc.Name, sc); err != nil {
+				t.Fatalf("WriteSidecarExcl: %v", err)
+			}
+			tt.prepare(t, dir)
+			got, err := ListSidecars(dir)
+			if err != nil {
+				t.Fatalf("ListSidecars: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("ListSidecars returned %d entries, want 1 (unmanaged entries must be skipped): %+v", len(got), got)
+			}
+			if got[0].Name != "a" {
+				t.Fatalf("ListSidecars entry = %+v, want Name %q", got[0], "a")
+			}
+		})
+	}
+}
+
+func TestSidecarMissingEntries(t *testing.T) {
+	tests := []struct {
+		name           string
+		missingDir     bool
+		call           func(t *testing.T, dir string) error
+		wantIsNotExist bool
+	}{
+		{
+			name: "read missing file",
+			call: func(t *testing.T, dir string) error {
+				_, err := ReadSidecar(dir, "nonexistent")
+				return err
+			},
+			wantIsNotExist: true,
+		},
+		{
+			name: "update missing file",
+			call: func(t *testing.T, dir string) error {
+				return UpdateSidecar(dir, "nonexistent", func(s *Sidecar) { s.WorktreeRemoved = true })
+			},
+		},
+		{
+			name: "delete missing file",
+			call: func(t *testing.T, dir string) error {
+				return DeleteSidecar(dir, "nonexistent")
+			},
+			wantIsNotExist: true,
+		},
+		{
+			name: "age missing file",
+			call: func(t *testing.T, dir string) error {
+				_, err := SidecarAge(dir, "nonexistent")
+				return err
+			},
+		},
+		{
+			name:       "list missing dir",
+			missingDir: true,
+			call: func(t *testing.T, dir string) error {
+				_, err := ListSidecars(dir)
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.missingDir {
+				dir = filepath.Join(dir, "does-not-exist")
+			}
+			err := tt.call(t, dir)
+			if err == nil {
+				t.Fatalf("call on missing entry = nil error, want error")
+			}
+			if tt.wantIsNotExist && !os.IsNotExist(err) {
+				t.Fatalf("error = %v, want os.IsNotExist(err) true", err)
+			}
+		})
+	}
+}
+
+func TestSidecarAgeUsesFileMtime(t *testing.T) {
+	tests := []struct {
+		name      string
+		backdate  time.Duration
+		createdAt string
+		minAge    time.Duration
+		maxAge    time.Duration
+	}{
+		{
+			name:     "backdated mtime reports elapsed file age",
+			backdate: 30 * time.Minute,
+			minAge:   29 * time.Minute,
+		},
+		{
+			name:      "stale created_at field is ignored",
+			createdAt: "1999-01-01T00:00:00Z",
+			maxAge:    time.Minute,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sc := testSidecar()
+			if tt.createdAt != "" {
+				sc.CreatedAt = tt.createdAt
+			}
+			if err := WriteSidecarExcl(dir, sc.Name, sc); err != nil {
+				t.Fatalf("WriteSidecarExcl: %v", err)
+			}
+			if tt.backdate > 0 {
+				path := filepath.Join(dir, EncodeSidecarName(sc.Name)+".json")
+				backdate := time.Now().Add(-tt.backdate)
+				if err := os.Chtimes(path, backdate, backdate); err != nil {
+					t.Fatalf("os.Chtimes: %v", err)
+				}
+			}
+			age, err := SidecarAge(dir, sc.Name)
+			if err != nil {
+				t.Fatalf("SidecarAge: %v", err)
+			}
+			if tt.minAge > 0 && age < tt.minAge {
+				t.Fatalf("SidecarAge = %v, want at least %v", age, tt.minAge)
+			}
+			if tt.maxAge > 0 && age > tt.maxAge {
+				t.Fatalf("SidecarAge = %v, want at most %v", age, tt.maxAge)
+			}
+		})
+	}
+}

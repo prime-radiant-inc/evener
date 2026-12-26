@@ -1369,3 +1369,167 @@ func TestCache_ZeroValueReadsWithoutCaching(t *testing.T) {
 		t.Fatal("a missing path must read as absent even with caching disabled")
 	}
 }
+
+func TestCache_FileChangeRescanAndGeneration(t *testing.T) {
+	original := make([]int, 0, 40)
+	for v := 10; v < 50; v++ {
+		original = append(original, v)
+	}
+	tests := []struct {
+		name               string
+		initial            []int
+		wantFirstSum       int
+		mutate             func(t *testing.T, path string, firstMTime time.Time)
+		wantSum            int
+		wantLines          int
+		wantLastOffsetZero bool
+		wantEpoch          string
+	}{
+		{
+			name:         "shrunk file forces full rescan and bumps epoch",
+			initial:      []int{1, 2, 3, 4, 5},
+			wantFirstSum: 15,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				writeLines(t, path, []int{9})
+			},
+			wantSum:            9,
+			wantLines:          1,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "same size different mtime rewrite forces full rescan and bumps epoch",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				laterMTime := firstMTime.Add(2 * time.Second)
+				writeLines(t, path, []int{3, 4})
+				if err := os.Chtimes(path, laterMTime, laterMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            7,
+			wantLines:          2,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "growth with unchanged mtime reads from zero without bumping epoch",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				appendLines(t, path, []int{3})
+				if err := os.Chtimes(path, firstMTime, firstMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            6,
+			wantLines:          3,
+			wantLastOffsetZero: true,
+			wantEpoch:          "same",
+		},
+		{
+			name:         "same size same mtime rewrite is detected via tail probe",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				writeLines(t, path, []int{3, 4})
+				if err := os.Chtimes(path, firstMTime, firstMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            7,
+			wantLines:          2,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "growing rewrite with unchanged mtime bumps epoch",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				writeLines(t, path, []int{30, 40, 50})
+				if err := os.Chtimes(path, firstMTime, firstMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:   120,
+			wantLines: 3,
+			wantEpoch: "moved",
+		},
+		{
+			name:         "growing rewrite with changed mtime is detected via tail probe",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				laterMTime := firstMTime.Add(time.Second)
+				writeLines(t, path, []int{30, 40, 50})
+				if err := os.Chtimes(path, laterMTime, laterMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            120,
+			wantLines:          3,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "same size rewrite keeping its tail bumps the generation",
+			initial:      original,
+			wantFirstSum: 1180,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				rewritten := make([]int, len(original))
+				copy(rewritten, original)
+				for i := range 18 {
+					rewritten[i] = 99
+				}
+				writeLines(t, path, rewritten)
+				stamp := time.Unix(1_000_000, 0)
+				if err := os.Chtimes(path, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:   2629,
+			wantLines: 40,
+			wantEpoch: "next",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []int64
+			path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, tt.initial, &calls)
+			first, err := c.Get(ctx, path, extend)
+			if err != nil {
+				t.Fatalf("first Get: %v", err)
+			}
+			if first.Value.sum != tt.wantFirstSum {
+				t.Fatalf("first sum = %d, want %d", first.Value.sum, tt.wantFirstSum)
+			}
+			tt.mutate(t, path, mustStat(t, path).ModTime())
+			second, err := c.Get(ctx, path, extend)
+			if err != nil {
+				t.Fatalf("second Get: %v", err)
+			}
+			if second.Value.sum != tt.wantSum || second.Value.lines != tt.wantLines {
+				t.Fatalf("second value = %+v, want sum=%d lines=%d", second.Value, tt.wantSum, tt.wantLines)
+			}
+			if tt.wantLastOffsetZero && calls[len(calls)-1] != 0 {
+				t.Fatalf("last call fromOffset = %d, want 0 (a detected change must force a full rescan)", calls[len(calls)-1])
+			}
+			switch tt.wantEpoch {
+			case "same":
+				if second.Epoch != first.Epoch {
+					t.Fatalf("epoch changed (%d -> %d), want unchanged", first.Epoch, second.Epoch)
+				}
+			case "moved":
+				if second.Epoch == first.Epoch {
+					t.Fatalf("epoch unchanged (%d), want it bumped", first.Epoch)
+				}
+			case "next":
+				if second.Epoch != first.Epoch+1 {
+					t.Fatalf("generation = %d, want %d", second.Epoch, first.Epoch+1)
+				}
+			}
+		})
+	}
+}
