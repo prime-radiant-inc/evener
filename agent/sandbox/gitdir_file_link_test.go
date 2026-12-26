@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -243,4 +244,107 @@ func hostWithHome(t *testing.T, goos string) HostFacts {
 	facts := narrowTestFacts(goos)
 	facts.Home = clean(t.TempDir())
 	return facts
+}
+
+// What a command costs stays the same however many linked worktrees keep their
+// config.worktree behind a link: the paths walked before it are constant, and
+// each distinct file the links lead to has one deny rule in the profile. The
+// file tools write none of those files, also in an extra writable root.
+func TestLinkedWorktreeConfigsCostOneRuleEach(t *testing.T) {
+	requireGit(t)
+	type size struct{ names, walked, params, rules int }
+	for _, shared := range []bool{false, true} {
+		for _, where := range []string{"outside", "extra root"} {
+			t.Run(fmt.Sprintf("shared=%v/%s", shared, where), func(t *testing.T) {
+				measure := func(goos string, n int) size {
+					hub, _ := materializeWorktrees(t, n, false)
+					store := varTmpDir(t)
+					policy := SandboxPolicy{Mode: ModeWorkspaceWrite}
+					if where == "extra root" {
+						policy.ExtraWritableRoots = []string{store}
+					}
+					var targets []string
+					for i := range n {
+						target := filepath.Join(store, "shared.cfg")
+						if !shared {
+							target = filepath.Join(store, fmt.Sprintf("lane%d.cfg", i))
+						}
+						if !slices.Contains(targets, target) {
+							appendFile(t, target, "[user]\n\tname = x\n")
+						}
+						entry := filepath.Join(hub, ".git", "worktrees", fmt.Sprintf("lane%d", i), "config.worktree")
+						symlink(t, target, entry)
+						targets = append(targets, target)
+					}
+					rp := mustResolve(t, policy, hostWithHome(t, goos), hub)
+					if goos == "linux" {
+						return size{names: len(rp.spawnNames()), walked: walkedNames(rp), params: len(rp.pinnedSurfaces())}
+					}
+					w, err := NewWrapper(rp, rp.HostBinaryPath(), SessionDirs{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					text, params := SeatbeltPolicy(w.policy, SessionDirs{}, identifier.ResolveClean)
+					for _, target := range targets {
+						if !writeDenied(text, params, target) {
+							t.Errorf("%s is writable by commands", target)
+						}
+						if where == "extra root" && !unlinkDenied(text, params, store) {
+							t.Errorf("%s can be replaced", store)
+						}
+						if !slices.Contains(rp.GitSurfacesHolding(target), target) {
+							t.Errorf("%s is writable by the file tools", target)
+						}
+					}
+					return size{len(rp.spawnNames()), walkedNames(rp), len(params), strings.Count(text, "(deny file-write* ")}
+				}
+				one, many := measure("darwin", 1), measure("darwin", 21)
+				t.Logf("seatbelt: 1 worktree %+v, 21 worktrees %+v", one, many)
+				more := 20 * 2 // a path has two spellings
+				if shared {
+					more = 0
+				}
+				if want := (size{one.names, one.walked, one.params + more, one.rules + more}); many != want {
+					t.Errorf("seatbelt: 21 worktrees cost %+v, want %+v", many, want)
+				}
+				if one, many := measure("linux", 1), measure("linux", 21); one != many {
+					t.Errorf("bubblewrap: 1 worktree costs %+v, 21 cost %+v", one, many)
+				}
+			})
+		}
+	}
+}
+
+// A policy whose commands write nothing derives others whatever became a link.
+func TestReadOnlyPolicyDerivesPastAConfigThatBecameALink(t *testing.T) {
+	requireGit(t)
+	for _, goos := range []string{"linux", "darwin"} {
+		cwd := materializeWorkspace(t, MainCheckout)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly}, hostWithHome(t, goos), cwd)
+		linkConfig(t, cwd, filepath.Join(clean(t.TempDir()), "shared.cfg"), "../included.cfg")
+		if _, err := rp.ReRoot(cwd); err != nil {
+			t.Errorf("%s: %v", goos, err)
+		}
+	}
+}
+
+// A session whose .git is a link moves to a linked worktree of its repository,
+// also when a config names an included file through that link.
+func TestIncludeThroughALinkedGitDirMovesToALinkedWorktree(t *testing.T) {
+	requireGit(t)
+	base := varTmpDir(t)
+	cwd, store, lane := fileLinkCheckout(t, base), filepath.Join(base, "store"), filepath.Join(base, "lane")
+	entry := filepath.Join(cwd, ".git")
+	if err := os.Rename(entry, store); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, store, entry)
+	gittest.Run(t, cwd, "config", "core.worktree", cwd)
+	gittest.Run(t, cwd, "worktree", "add", "-q", lane)
+	appendFile(t, filepath.Join(store, "included.cfg"), "[user]\n\tname = one\n")
+	writeInclude(t, filepath.Join(store, "config"), filepath.Join(entry, "included.cfg"))
+	rp := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd).Policy()
+	if _, err := rp.ReRoot(lane); err != nil {
+		t.Error(err)
+	}
 }

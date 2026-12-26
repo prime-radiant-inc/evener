@@ -1492,7 +1492,7 @@ func checkLinkedGitFilesKeepTheirPlace(t *testing.T, facts HostFacts) {
 		if between := filepath.Join(f.cwd, "between"); isSymlink(between) {
 			held = append(held, between)
 		}
-		target, before := readLink(t, f.link), readAll(t, f.place)
+		target, before, landing := readLink(t, f.link), readFile(t, f.place), physicalLanding(f.link)
 		for _, p := range held {
 			dir := filepath.Dir(p)
 			for _, script := range []string{
@@ -1504,8 +1504,7 @@ func checkLinkedGitFilesKeepTheirPlace(t *testing.T, facts HostFacts) {
 				"mv '" + dir + "' '" + dir + ".moved'",
 			} {
 				out, _ := confineAndRun(t, w, f.cwd, script)
-				if physicalLanding(f.link) != physicalLanding(f.place) && physicalLanding(f.link) != filepath.Dir(f.place) ||
-					readLink(t, f.link) != target || readAll(t, f.place) != before {
+				if readLink(t, f.link) != target || readFile(t, f.place) != before || physicalLanding(f.link) != landing {
 					t.Fatalf("%s changed what git reads: %s", script, out)
 				}
 			}
@@ -1523,11 +1522,68 @@ func checkLinkedGitFilesKeepTheirPlace(t *testing.T, facts HostFacts) {
 	})
 }
 
-func readAll(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("the file is gone: %v", err)
+// A commit writes git data kept outside the project through a link, and no
+// command writes where the link leads once it is changed.
+func TestSeatbeltLiveCommitWithLinkedObjects(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, kind := range []WorkspaceKind{MainCheckout, LinkedWorktree} {
+		t.Run(kind.String(), func(t *testing.T) {
+			cwd := materializeWorkspace(t, kind)
+			link, _ := linkGitData(t, cwd, "objects")
+			w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+			const commit = "echo new > added && git add added && git -c user.name=x -c user.email=x@example.com commit -qm linked && git log -1 --format=%s"
+			if out, err := confineAndRun(t, w, cwd, commit); err != nil || !strings.Contains(out, "linked") {
+				t.Fatalf("committing: %v: %s", err, out)
+			}
+			other := varTmpDir(t)
+			relink(t, other, link)
+			if out, err := confineAndRun(t, w, cwd, "echo x > '"+link+"/file'"); err == nil {
+				t.Errorf("a command wrote where the changed link leads: %s", out)
+			}
+		})
 	}
-	return string(data)
+}
+
+// Commands work by the path a project was opened at when a config includes a
+// file of it through a linked parent folder, and none changes the file.
+func TestSeatbeltLiveIncludeThroughALinkedParent(t *testing.T) {
+	requireLiveSeatbelt(t)
+	base := varTmpDir(t)
+	parent := filepath.Join(varTmpDir(t), "parent")
+	symlink(t, base, parent)
+	fileLinkCheckout(t, base)
+	opened := filepath.Join(parent, "wt")
+	included := filepath.Join(opened, "included.cfg")
+	appendFile(t, included, "[user]\n\tname = one\n")
+	writeInclude(t, filepath.Join(opened, ".git", "config"), included)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite, ExtraWritableRoots: []string{filepath.Dir(parent)}}, opened)
+	if out, err := confineAndRun(t, w, opened, "echo x > '"+opened+"/file' && echo x > '"+base+"/wt/file' && git status --short"); err != nil {
+		t.Errorf("%v: %s", err, out)
+	}
+	for _, script := range []string{"echo x >> '" + included + "'", "rm '" + parent + "'", "ln -sfn /nonexistent '" + parent + "'"} {
+		if out, err := confineAndRun(t, w, opened, script); err == nil {
+			t.Errorf("%s ran: %s", script, out)
+		}
+	}
+}
+
+// A .git link spelled through the data volume leads to the same git dir, and
+// the session starts and commits.
+func TestSeatbeltLiveGitLinkThroughTheDataVolume(t *testing.T) {
+	requireLiveSeatbelt(t)
+	base := varTmpDir(t)
+	cwd, store := fileLinkCheckout(t, base), filepath.Join(base, "store")
+	entry := filepath.Join(cwd, ".git")
+	if err := os.Rename(entry, store); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, firmlinkAlias(store), entry)
+	gittest.Run(t, cwd, "config", "core.worktree", cwd)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+	if out, err := confineAndRun(t, w, cwd, "git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m aliased"); err != nil {
+		t.Errorf("%v: %s", err, out)
+	}
+	if out, err := confineAndRun(t, w, cwd, "echo x >> '"+store+"/config'"); err == nil {
+		t.Errorf("a command changed the config: %s", out)
+	}
 }

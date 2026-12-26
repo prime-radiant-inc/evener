@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"primeradiant.com/evener/identifier"
 )
 
 // The static SBPL sections, embedded verbatim (mirrors Codex's include_str!): a
@@ -202,7 +204,7 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 // entry.
 func pinSection(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) string {
 	sessionDirs := dirs.List()
-	roots, names := worktreeConfigRoots(rp.protectedNames())
+	roots, names := worktreeConfigRoots(slices.Concat(rp.protectedNames(), rp.Git.otherConfigs))
 	if rp.Git.CommonDir != "" {
 		// denySection seeds this worktrees root's scoped deny.
 		roots = append(roots, filepath.Join(rp.Git.CommonDir, "worktrees"))
@@ -358,25 +360,29 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 		mi++
 	}
 	roots, others := worktreeConfigRoots(rp.Git.ProtectedPaths)
-	pi := 0
+	denied := make(map[string]bool)
+	deny := func(at string) {
+		if denied[at] {
+			return
+		}
+		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", len(denied)), at) {
+			rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
+		}
+		denied[at] = true
+	}
+	// A link is denied at its own place.
+	denyLink := func(p string) { deny(filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))) }
 	for _, p := range others {
-		places := []string{ps.canon(p)}
+		if slices.Contains(rp.Git.otherConfigs, p) {
+			continue // denied below, by the links that lead there now
+		}
 		if link := rp.Git.linkAt(p); link != (gitLink{}) {
-			// The link itself is protected, at its own place, and so is a file
-			// it leads to. A directory it leads to stays writable, but for the
-			// protected paths in it.
-			at := filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))
+			denyLink(p)
 			if isRealDir(link.place) {
-				places = nil
+				continue // writable, but for the protected paths in it
 			}
-			places = append(places, at)
 		}
-		for _, at := range places {
-			for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), at) {
-				rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
-			}
-			pi++
-		}
+		deny(ps.canon(p))
 	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the
@@ -394,14 +400,16 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// worktree configuration wherever it points.
 	for _, root := range roots {
 		for _, p := range linkedWorktreeConfigs(root) {
-			c := ps.canon(physicalLanding(p))
-			if worktreeConfigScopedCovered(c, root) {
-				continue
+			places := physicalPlaces(p)
+			last := len(places) - 1
+			for _, link := range places[:last] {
+				if !identifier.PathUnder(link, root) {
+					denyLink(link)
+				}
 			}
-			for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), c) {
-				rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
+			if c := ps.canon(places[last]); !worktreeConfigScopedCovered(c, root) {
+				deny(c)
 			}
-			pi++
 		}
 	}
 	// One require-all rule per firmlink spelling of each worktrees root: the

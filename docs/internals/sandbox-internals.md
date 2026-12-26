@@ -103,7 +103,10 @@ The policy itself depends only on what the user chose:
   chosen writable root and the session's scratch and temp with no symlink
   anywhere in the path, and refuses the command with a sandbox refusal if one is
   now a link. The Seatbelt profile names each of them by its recorded path, so a
-  link put there later grants nothing where it leads.
+  link put there later grants nothing where it leads. On macOS, git data kept
+  elsewhere through a link, such as `.git/objects`, is granted where that link
+  led when the policy was built. A derived policy keeps the places its parent recorded, and
+  gets no other such place outside the parent's worktree root.
 - The **protected names** of a command are every path that must not change under
   a writable root: each mask, each protected git surface, the per-user temp
   directory `<base>/evener-<uid>` of every temp base inside a writable root,
@@ -128,8 +131,11 @@ The policy itself depends only on what the user chose:
   commands and file tools cannot change a link, the file it leads to or the
   directories above either, also where that file lies in an extra writable root,
   and each command and derived policy needs the recorded link, as for `.git`. A
+  policy whose commands write nothing derives others without that check. A link to
+  a folder is held itself; files beneath it that git does not read stay writable. A
   command checks the ones in its own git dir, not those in other linked worktrees'
-  entries, which the profile denies by one rule. Bubblewrap cannot mount on a link,
+  entries, which the profile denies by one rule, plus one for each file they lead
+  to. The file tools write none of those files, on both systems. Bubblewrap cannot mount on a link,
   so a command could replace it: on Linux a writable session is refused, and the
   refusal names the link, where it leads and what to do. Any other protected name
   that is a link, such as `.git/hooks`, refuses the command on both systems.

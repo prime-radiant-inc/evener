@@ -64,8 +64,9 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 // Comparing the first rule against the root session, not this policy, keeps
 // every step in that repository. A child at this
 // policy's own worktree root must also find its .git to be the link this policy
-// recorded, or no link when it recorded none, and so must any child a config or
-// included file both protect. An accepted child writes git data only where this
+// recorded, or no link when it recorded none. Unless this policy's commands
+// write nothing, a child must also find each link both policies protect to be
+// as this policy recorded it. An accepted child writes git data only where this
 // policy recorded it, or inside this policy's worktree root. It inherits the
 // root's common dir and, unless it is in the root's repository, whose surfaces
 // it lists itself, this policy's protected git surfaces, which a write root
@@ -99,7 +100,7 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 	}
 	for _, link := range slices.Concat(rp.Git.links, g.links) {
 		recorded := rp.Git.linkAt(link.entry)
-		if recorded == g.linkAt(link.entry) || !slices.Contains(rp.Git.ProtectedPaths, link.entry) || !slices.Contains(g.ProtectedPaths, link.entry) {
+		if len(rp.Spawned.WriteRoots) == 0 || recorded.sameAs(g.linkAt(link.entry)) || !slices.Contains(rp.Git.ProtectedPaths, link.entry) || !slices.Contains(g.ProtectedPaths, link.entry) {
 			continue
 		}
 		if recorded == (gitLink{}) {
@@ -115,6 +116,7 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 	if !sameRepository {
 		child.Git.links = slices.Compact(slices.Concat(g.links, rp.Git.links))
 		child.Git.ProtectedPaths = dedupeRoots(slices.Concat(g.ProtectedPaths, rp.Git.ProtectedPaths))
+		child.Git.otherConfigs = dedupeRoots(slices.Concat(g.otherConfigs, rp.Git.otherConfigs))
 		child.registries = dedupeRoots(slices.Concat(child.registries, rp.registries))
 	}
 	if goRoot := child.resolveHost.GoRoot; rp.Mode == ModeRestricted && !slices.Contains(rp.Spawned.ReadRoots, goRoot) {

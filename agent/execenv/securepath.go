@@ -441,7 +441,7 @@ func (s *sandboxFS) underMaskedForWrite(abs string) bool {
 // a worktree registry that refuses it.
 func (s *sandboxFS) underProtected(abs string) bool {
 	holds := func(p string) bool { return identifier.PathUnder(abs, p) }
-	return slices.ContainsFunc(s.policy.Git.ProtectedPaths, holds) ||
+	return slices.ContainsFunc(s.policy.GitSurfacesHolding(abs), holds) ||
 		slices.ContainsFunc(s.policy.RegistriesRefusing(abs, false), holds)
 }
 
@@ -487,7 +487,7 @@ func (s *sandboxFS) denyPathPolicy(tool, orig, target string, fold, subtree bool
 	if match(s.policy.MaskedPaths) {
 		return s.deny(tool, orig, denyReasonMasked)
 	}
-	if match(s.policy.Git.ProtectedPaths) || match(s.policy.RegistriesRefusing(t, subtree)) {
+	if match(s.policy.GitSurfacesHolding(t)) || match(s.policy.RegistriesRefusing(t, subtree)) {
 		return s.deny(tool, orig, denyReasonProtected)
 	}
 	return nil
