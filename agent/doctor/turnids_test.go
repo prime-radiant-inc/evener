@@ -201,55 +201,6 @@ func TestScanTurnIDs_ReportsUnreadableTranscriptsInsteadOfCallingThemClean(t *te
 	}
 }
 
-// The rendered sweep is what a human reads before deleting sessions, so it has
-// to name every affected session, the ids that condemn it, and the sessions the
-// sweep could not answer for.
-func TestRenderTurnIDScan_NamesTheAffectedAndTheUnanswerable(t *testing.T) {
-	scan := TurnIDScan{
-		StateBase:       "/state",
-		SessionsScanned: 3,
-		Sessions: []TurnIDSession{{
-			SessionID:      sidA,
-			TranscriptRef:  "proj:" + hash1 + ":" + sidA,
-			TranscriptPath: "/state/sessions/" + sidA + ".transcript.jsonl",
-			ReservedTurns:  []ReservedTurn{{TurnID: "turn_11", EntryIndex: 3, Kind: "USER_INPUT"}},
-		}},
-		Unreadable: []UnreadableTranscript{{
-			SessionID:     sidB,
-			TranscriptRef: "local:" + sidB,
-			Error:         "decode transcript entry: unknown field",
-		}},
-	}
-	got := RenderTurnIDScan(scan)
-	for _, want := range []string{
-		"scanned 3 sessions",
-		"/state",
-		"1 session",
-		"proj:" + hash1 + ":" + sidA,
-		"turn_11",
-		"entry 3",
-		"USER_INPUT",
-		"local:" + sidB,
-		"decode transcript entry: unknown field",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("rendered sweep missing %q:\n%s", want, got)
-		}
-	}
-}
-
-// A clean sweep has to say so in words — an empty affected list rendered as
-// silence reads like the tool failed.
-func TestRenderTurnIDScan_SaysSoWhenNothingIsAffected(t *testing.T) {
-	got := RenderTurnIDScan(TurnIDScan{StateBase: "/state", SessionsScanned: 4})
-	if !strings.Contains(got, "scanned 4 sessions") {
-		t.Errorf("rendered sweep missing the scanned count:\n%s", got)
-	}
-	if !strings.Contains(got, "no session") {
-		t.Errorf("rendered clean sweep must say no session is affected:\n%s", got)
-	}
-}
-
 func TestRenderTurnIDScan_ShowsAffectedAndUnreadableSessions(t *testing.T) {
 	t.Parallel()
 	scan := TurnIDScan{

@@ -226,24 +226,6 @@ func TestWatches_WatchIDFilter(t *testing.T) {
 	}
 }
 
-func TestWatches_RenderMentionsCoalescingAndBreaker(t *testing.T) {
-	base, sid := watchesFixture(t)
-	r, _ := Watches(t.Context(), base, sid, WatchOpts{})
-	out := RenderWatches(r)
-	if !strings.Contains(out, "coalescing collapsed") {
-		t.Error("render should note coalescing on w1")
-	}
-	if !strings.Contains(out, "breaker:") {
-		t.Errorf("render should show the breaker line; got:\n%s", out)
-	}
-	if !strings.Contains(out, "runaway") {
-		t.Errorf("render should flag w2's fired runaway fuse; got:\n%s", out)
-	}
-	if !strings.Contains(out, "3 distinct") {
-		t.Errorf("render should show distinct delivery count; got:\n%s", out)
-	}
-}
-
 func TestRenderWatches_SurfacesCoalescingAndBreakerTelemetry(t *testing.T) {
 	t.Parallel()
 	base, sid := watchesFixture(t)
@@ -310,20 +292,6 @@ func watchViewByID(t *testing.T, r WatchReport, id string) WatchView {
 	}
 	t.Fatalf("watch %q not found in report (%d watches)", id, len(r.Watches))
 	return WatchView{}
-}
-
-func TestEmptyWatchesMessage(t *testing.T) {
-	cases := map[string]string{
-		"":                    "no watches recorded",
-		"self-loops":          "no watches where the runaway fuse fired (self-influence is bounded)",
-		"watch:w9":            "watch w9 not found in this session",
-		"self-loops,watch:w9": "no watches where the runaway fuse fired (self-influence is bounded)",
-	}
-	for filtered, want := range cases {
-		if got := emptyWatchesMessage(filtered); got != want {
-			t.Errorf("emptyWatchesMessage(%q) = %q, want %q", filtered, got, want)
-		}
-	}
 }
 
 func TestRenderWatches_EmptyReportReflectsFilter(t *testing.T) {

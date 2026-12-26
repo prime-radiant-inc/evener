@@ -822,23 +822,6 @@ func TestValidateAPILog_ProblemsAreBoundedToFirstNAndCountStaysHonest(t *testing
 	}
 }
 
-func TestRenderAPILogValidation_CleanMentionsCleanAndCounts(t *testing.T) {
-	res := APILogValidationResult{
-		SessionID:  sidA,
-		APILogPath: "/tmp/x.api.jsonl",
-		FileSize:   120,
-		RecordsOK:  4,
-		Clean:      true,
-	}
-	out := RenderAPILogValidation(res)
-	if !strings.Contains(out, sidA) || !strings.Contains(out, "records_ok=4") {
-		t.Fatalf("clean render missing session/summary: %q", out)
-	}
-	if !strings.Contains(out, "no structural problems") {
-		t.Fatalf("clean render missing no-problems marker: %q", out)
-	}
-}
-
 func TestRenderAPILogValidation_ProblemsShowsOffsetLineMessageAndTruncation(t *testing.T) {
 	res := APILogValidationResult{
 		SessionID: sidA,
@@ -856,18 +839,6 @@ func TestRenderAPILogValidation_ProblemsShowsOffsetLineMessageAndTruncation(t *t
 	}
 	if !strings.Contains(out, "1/2") {
 		t.Fatalf("problems render missing truncation footer 1/2:\n%s", out)
-	}
-}
-
-func TestRenderAPILogValidation_PartialTailNotedSeparately(t *testing.T) {
-	res := APILogValidationResult{
-		SessionID:   sidA,
-		Clean:       true,
-		PartialTail: &APILogPartialTail{Offset: 88, Line: 5},
-	}
-	out := RenderAPILogValidation(res)
-	if !strings.Contains(out, "88") || !strings.Contains(out, "partial") {
-		t.Fatalf("render missing partial tail note:\n%s", out)
 	}
 }
 

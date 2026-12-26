@@ -140,28 +140,6 @@ func TestJobs_JobIDFilter(t *testing.T) {
 	}
 }
 
-// A session that never ran a job has no jobs.jsonl at all. That is a clean
-// answer ("none"), never an error — the same way watches reads the same file.
-func TestJobs_MissingJobsFileIsCleanAnswer(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	writeSession(t, bucket, sidA)
-	if err := os.Remove(filepath.Join(bucket, "sessions", sidA, "jobs.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-
-	r, err := Jobs(t.Context(), base, sidA, JobOpts{})
-	if err != nil {
-		t.Fatalf("Jobs on a session that never ran jobs: %v", err)
-	}
-	if len(r.Jobs) != 0 {
-		t.Errorf("Jobs = %d, want 0", len(r.Jobs))
-	}
-	if out := RenderJobs(r); !strings.Contains(out, "no jobs recorded") {
-		t.Errorf("render should say no jobs recorded; got:\n%s", out)
-	}
-}
-
 func TestRenderJobs_MissingJobsFileShowsSessionIdentity(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -269,35 +247,6 @@ func TestJobs_RenderTellsTheTerminalStory(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("render missing %q; got:\n%s", want, out)
 		}
-	}
-}
-
-func TestEmptyJobsMessage(t *testing.T) {
-	cases := map[string]string{
-		"":                   "no jobs recorded",
-		"job:" + absentJobID: "job " + absentJobID + " not found in this session",
-	}
-	for filtered, want := range cases {
-		if got := emptyJobsMessage(filtered); got != want {
-			t.Errorf("emptyJobsMessage(%q) = %q, want %q", filtered, got, want)
-		}
-	}
-}
-
-// A --job filter that matches nothing must not read as "this session ran no
-// jobs" — it ran jobs, just not that one.
-func TestJobs_UnknownJobIDMessageIsUnambiguous(t *testing.T) {
-	base, sid := jobsFixture(t)
-	r, err := Jobs(t.Context(), base, sid, JobOpts{JobID: absentJobID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := RenderJobs(r)
-	if strings.Contains(out, "no jobs recorded") {
-		t.Errorf("an unmatched --job filter should not say 'no jobs recorded':\n%s", out)
-	}
-	if !strings.Contains(out, "job "+absentJobID+" not found in this session") {
-		t.Errorf("expected the not-found message:\n%s", out)
 	}
 }
 
